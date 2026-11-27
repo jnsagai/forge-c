@@ -27,7 +27,7 @@ from pathlib import Path
 from ..common import pretty_json, utc_now
 from ..contracts.agent_output import parse
 from ..events.emit import emit
-from . import completeness, outage, partial
+from . import completeness, outage, partial, swe1_progress
 from .engine import InspectionError, Store
 
 
@@ -280,8 +280,12 @@ def step_inspect(store: Store, phase: str, text: str) -> int:
         if g["decision"] == "PASS" and report["status"] not in ("PASS", "DISABLED"):
             g = {**g, "decision": "REWORK", "reason": "PARTIAL_INSPECTION_GAPS",
                  "partial_status": report["status"]}
-    _state(store.workspace, phase, {"step": "inspect", "agent_status": res.status, "agent_ok": res.ok,
-                                    "gate": g})
+    evidence = None
+    if res.ok and swe1_progress.selected(store, phase) and (
+            g["reason"].startswith("INS-SWE.1-") or g["reason"] == "PARTIAL_INSPECTION_GAPS"):
+        evidence = swe1_progress.inspection_evidence(store)
+    _state(store.workspace, phase, {"step": "inspect", "agent_status": res.status, "agent_ok": res.ok, "gate": g}
+           | ({"swe1_loop_evidence": evidence} if evidence else {}))
     print(json.dumps(g))
     from ..assurance import observe  # EASA-T022: observe-only assurance gate; never changes this decision
 
@@ -656,11 +660,21 @@ def step_route(store: Store, phase: str) -> int:
     # execution prints a distinct cycle marker (ADR-0005 #5, verified with a model-free loop probe).
     budget = int(g["max_rework_cycles"])
     stuck = stuck_signature(store.workspace, phase, since) if g["decision"] != "PASS" else None
+    extra = extra_cycles()
+    swe1_progress_check = None
+    if swe1_progress.selected(store, phase):
+        budget = min(budget, swe1_progress.DEFAULT_CYCLES)
+        extra = min(extra, swe1_progress.MAX_CYCLES - budget)
+        visits = [json.loads(x) for x in _epoch_lines(store.workspace, phase, since)]
+        swe1_progress_check, repeated = swe1_progress.route_progress(visits)
+        if g["decision"] != "PASS" and not stuck and repeated:
+            stuck = (swe1_progress.RECURRING, *repeated[:6])
     exhausted = cycles >= budget or stuck is not None
     extension = None
-    if exhausted and stuck is None and g["decision"] != "PASS" and cycles < budget + extra_cycles():
+    if exhausted and stuck is None and g["decision"] != "PASS" and cycles < budget + extra:
         # owner decision 2026-10-18: one more cycle at a time, only while the phase measurably progresses
-        extension = {"cycle": cycles - budget + 1, "of": extra_cycles(), **progressing(store, phase, since)}
+        progress = swe1_progress_check if swe1_progress_check is not None else progressing(store, phase, since)
+        extension = {"cycle": cycles - budget + 1, "of": extra, **progress}
         exhausted = not extension["progress"]
     from . import defects
 
@@ -687,11 +701,17 @@ def step_route(store: Store, phase: str) -> int:
         print(json.dumps(g))
         return 1
     if g["decision"] != "PASS" and exhausted:
-        g = {**g, "decision": "BLOCKED", "reason": f"rework budget exhausted ({cycles} failed cycles)" if stuck is None
-             else f"STUCK: identical deterministic rejection twice ({', '.join(stuck)[:120]}); stopped early"}
+        if stuck is None:
+            reason = f"rework budget exhausted ({cycles} failed cycles)"
+        elif stuck[0] == swe1_progress.RECURRING:
+            reason = f"STUCK: {stuck[0]}: {', '.join(stuck[1:])[:120]}; targeted diagnosis required"
+        else:
+            reason = f"STUCK: identical deterministic rejection twice ({', '.join(stuck)[:120]}); stopped early"
+        g = {**g, "decision": "BLOCKED", "reason": reason}
         if partial_mode:
             g = partial_route(store, g, limit=cycles, stuck=stuck)
-        elif advisory_enabled(store.workspace) and store.latest_baseline(phase) and \
+        elif not (stuck and stuck[0] == swe1_progress.RECURRING) \
+                and advisory_enabled(store.workspace) and store.latest_baseline(phase) and \
                 recovery_state(store.workspace, phase)["state"] != "PENDING":
             # the ladder is exhausted (budget, progress extensions, stall detection) and nothing is upstream: register
             # the gap with its attempt record and continue; a phase without a frozen baseline cannot feed the next one

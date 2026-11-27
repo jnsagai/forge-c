@@ -121,3 +121,140 @@ def test_inspection_extension_never_passes_the_cap(tmp_path):
         _ins(ws, n, *findings[n - 1:])
     rc, g = _route(ws)
     assert rc == 1 and g["decision"] == "BLOCKED" and "progress_extension" not in g
+
+
+def _swe1_route(ws, monkeypatch, snapshots, *, rejected=False):
+    from forge_factory.afo.owner_supervised_development import PROFILE
+    from forge_factory.inspection import defects
+
+    manifest = ws / ".forge-run/manifest.json"
+    manifest.write_text(json.dumps({"local_profile": {"id": PROFILE}, "created_at": "2026-11-27T00:00:00Z"}))
+    log = ws / ".forge-run/gates/gate-log.jsonl"
+    for i, snapshot in enumerate(snapshots, 1):
+        G._state(ws, "SWE.1", {"step": "author", "result": "FROZEN"})
+        G._state(ws, "SWE.1", {"step": "inspect", "swe1_loop_evidence": {
+            "inspection": f"INS-SWE.1-{i:03d}", "baseline": f"baseline-{i}",
+            "checklist": "checklist", "guideline": "guideline", **snapshot,
+        }})
+    if rejected:
+        G._state(ws, "SWE.1", {"step": "author", "result": "REJECTED", "issues": ["MISSING_OUTPUT"]})
+
+    def gate(self, phase):
+        return {"decision": "BLOCKED", "reason": "inspection findings", "phase": phase,
+                "failed_inspections": len(snapshots), "max_rework_cycles": 3}
+
+    monkeypatch.setattr(Store, "gate", gate)
+    monkeypatch.setattr(G.partial, "enabled", lambda *_: False)
+    monkeypatch.setattr(G, "advisory_enabled", lambda *_: False)
+    monkeypatch.setattr(defects, "auto_code_defect", lambda *_: None)
+    rc = G.step_route(Store(ws), "SWE.1")
+    return rc, json.loads(log.read_text().splitlines()[-1])["gate"]
+
+
+def _evidence(findings, approved=("task|keep",)):
+    return {"approved": list(approved), "material": list(findings)}
+
+
+def test_omniverse_swe1_rework_extends_on_measured_progress_only(tmp_path, monkeypatch):
+    findings = ["set:SQ-05:SET", "set:SQ-06:SET", "set:SQ-07:SET", "set:SQ-09:SET", "set:SQ-10:SET"]
+    snapshots = [_evidence(findings[i:]) for i in range(5)]
+    for n in (3, 4, 5):
+        root = tmp_path / f"cycle-{n}"
+        rc, gate = _swe1_route(_ws(root), monkeypatch, snapshots[:n])
+        assert rc == (1 if n == 5 else 0)
+        if n < 5:
+            assert gate["progress_extension"]["cycle"] == n - 2
+            assert gate["progress_extension"]["resolved"] == [findings[n - 2]]
+        else:
+            assert gate["decision"] == "BLOCKED"
+            assert "progress_extension" not in gate
+
+
+def test_omniverse_swe1_repeated_findings_go_to_targeted_diagnosis(tmp_path, monkeypatch):
+    snapshots = [_evidence(["set:SQ-05:SET"])] * 3
+    rc, gate = _swe1_route(_ws(tmp_path), monkeypatch, snapshots)
+    assert rc == 1 and gate["decision"] == "BLOCKED"
+    assert gate["reason"] == "STUCK: SWE1_RECURRING_FINDINGS: set:SQ-05:SET; targeted diagnosis required"
+    assert "progress_extension" not in gate
+
+
+def test_omniverse_swe1_cannot_extend_when_a_previously_approved_requirement_regresses(tmp_path, monkeypatch):
+    snapshots = [_evidence(["set:SQ-04:SET", "set:SQ-05:SET", "set:SQ-07:SET"]),
+                 _evidence(["set:SQ-05:SET", "set:SQ-07:SET"]),
+                 _evidence(["set:SQ-07:SET"], approved=[])]
+    rc, gate = _swe1_route(_ws(tmp_path), monkeypatch, snapshots)
+    assert rc == 1 and gate["decision"] == "BLOCKED"
+    assert gate["progress_extension"]["regressed"] == ["task|keep"]
+
+
+def test_omniverse_swe1_author_rejection_cannot_reuse_progress_from_an_older_inspection(tmp_path, monkeypatch):
+    snapshots = [_evidence(["set:SQ-05:SET", "set:SQ-07:SET"]), _evidence(["set:SQ-07:SET"])]
+    rc, gate = _swe1_route(_ws(tmp_path), monkeypatch, snapshots, rejected=True)
+    assert rc == 1 and gate["decision"] == "BLOCKED"
+    assert gate["progress_extension"]["why"] == "comparable independent inspection evidence required"
+
+
+def test_swe1_rework_checks_previous_set_findings_first_with_full_coverage(tmp_path):
+    from forge_factory.lrtx.review import set_criteria
+
+    d = tmp_path / ".forge-run/lrtx/SWE.1/phase2"
+    d.mkdir(parents=True)
+    (d / "set-quality.json").write_text(json.dumps({
+        "baseline_id": "old", "guideline_sha256": "guideline",
+        "findings": {"SQ-03": [{"severity": "CORRECTABLE", "input_uncertainty": False}]},
+    }))
+    checklist = {"guideline": {"sha256": "guideline"}, "set": [{"id": f"SQ-0{i}"} for i in range(1, 4)]}
+    assert [row["id"] for row in set_criteria(tmp_path, {"baseline_id": "new"}, checklist)] == [
+        "SQ-03", "SQ-01", "SQ-02",
+    ]
+    assert set_criteria(tmp_path, {"baseline_id": "old"}, checklist) == checklist["set"]
+
+
+def test_swe1_progress_cannot_reuse_an_older_improvement_on_a_duplicate_or_after_an_evidence_gap():
+    from forge_factory.inspection import swe1_progress
+
+    a = {"inspection": "i1", "baseline": "one", "checklist": "plan", "guideline": "guide",
+         **_evidence(["set:SQ-01:SET", "set:SQ-02:SET"])}
+    b = {**a, "inspection": "i2", "baseline": "two", **_evidence(["set:SQ-02:SET"])}
+    old = {"step": "inspect", "swe1_loop_evidence": a}
+    new = {"step": "inspect", "swe1_loop_evidence": b}
+    assert swe1_progress.route_progress([old, new])[0]["progress"]
+    assert not swe1_progress.route_progress([old, new, new])[0]["progress"]
+    assert not swe1_progress.route_progress([old, {"step": "inspect"}, new])[0]["progress"]
+
+
+def test_swe1_progress_uses_inspection_bound_approval_and_stable_requirement_keys(tmp_path, monkeypatch):
+    from forge_factory.inspection import swe1_progress
+    from forge_factory.lrtx import swe1_quality
+
+    ws = _ws(tmp_path)
+    store = Store(ws)
+    baseline = {"baseline_id": "BL-SWE.1-007", "baseline_hash": "content"}
+    inspection = {"inspection_id": "INS-SWE.1-007", **baseline, "checklist_sha256": "plan",
+                  "items": {"SWE1-02": {"verdict": "FAIL"}},
+                  "findings": [{"id": "SWE1-02", "severity": "major"}]}
+    monkeypatch.setattr(store, "latest_baseline", lambda _: baseline)
+    monkeypatch.setattr(store, "inspections", lambda _: [inspection])
+    monkeypatch.setattr(store, "stale_reason", lambda *_: None)
+    monkeypatch.setattr(swe1_quality, "quality_checklist", lambda: {
+        "guideline": {"sha256": "guideline"}, "set": [{"id": "SQ-03"}],
+    })
+    monkeypatch.setattr(swe1_quality, "requirements", lambda _: [
+        {"task": "requirements:timer", "key": "callback", "swr": "SWR-205", "sha": "seen"},
+    ])
+    verdicts = {("requirements:timer|callback", "seen"): {"passed": True, "findings": []}}
+    monkeypatch.setattr(swe1_quality, "verdicts", lambda _: verdicts)
+    record_path = ws / ".forge-run/lrtx/SWE.1/phase2/set-quality.json"
+    record_path.parent.mkdir(parents=True)
+    record = {"baseline_id": baseline["baseline_id"], "guideline_sha256": "guideline", "unjudged": [],
+              "findings": {"SQ-03": [{"severity": "CORRECTABLE", "requirement_id": "SWR-205"}]}}
+    record_path.write_text(json.dumps(record))
+
+    evidence = swe1_progress.inspection_evidence(store)
+    assert evidence["approved"] == ["requirements:timer|callback"]
+    assert evidence["material"] == ["check:SWE1-02", "set:SQ-03:requirements:timer|callback"]
+    record_path.write_text(json.dumps({**record, "baseline_id": "stale"}))
+    assert swe1_progress.inspection_evidence(store) is None
+    record_path.write_text(json.dumps(record))
+    verdicts.clear()
+    assert swe1_progress.inspection_evidence(store) is None

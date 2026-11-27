@@ -527,6 +527,24 @@ def validate_set(doc: dict, paths: set[str]) -> list[str]:
     return out
 
 
+def set_criteria(ws: Path, baseline: dict, checklist: dict) -> list[dict]:
+    """Recheck previously failed set criteria first, with full coverage of the new baseline."""
+    from .swe1_quality import needs_rework
+
+    criteria = checklist["set"]
+    path = ws / ".forge-run/lrtx/SWE.1/phase2/set-quality.json"
+    try:
+        previous = json.loads(path.read_text())
+        if (previous["baseline_id"] == baseline["baseline_id"]
+                or previous["guideline_sha256"] != checklist["guideline"]["sha256"]):
+            return criteria
+        affected = {criterion for criterion, rows in previous["findings"].items()
+                    if any(needs_rework(row, checklist) for row in rows)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return criteria
+    return sorted(criteria, key=lambda criterion: criterion["id"] not in affected)
+
+
 def set_quality(ws: Path, bl: dict, srcs: list[dict], model: str, budget: dict) -> tuple[dict, dict, list[str]]:
     """Feature 018 phase 2: SQ-01..10 over the frozen set (one checkpointed call each, bound to the baseline hash).
     Returns (findings per SQ id, quality notes per checklist item, notes for unjudged criteria)."""
@@ -539,7 +557,7 @@ def set_quality(ws: Path, bl: dict, srcs: list[dict], model: str, budget: dict) 
     srcs = [*srcs, {"path": PHASE1_SOURCE, "text": text, "sha256": sha256_bytes(text.encode())}]
     paths = {s["path"] for s in srcs}
     found, per_item, unjudged = {}, {}, []
-    for sq in cl["set"]:
+    for sq in set_criteria(ws, bl, cl):
         rec = V.run_task(ws, "SWE.1", f"inspect:{bl['baseline_hash'][:16]}:{sq['id']}",
                          lambda fi, pr, sq=sq: set_packet(ws, sq, bl, srcs, model, fi, pr),
                          lambda d: validate_set(d, paths), budget)
