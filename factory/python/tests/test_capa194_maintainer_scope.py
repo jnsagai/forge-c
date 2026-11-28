@@ -10,7 +10,8 @@ REPO = Path(__file__).resolve().parents[3]
 OPEN = ["line_orders.py", "owner_supervised_development.py", "queue.py", "line_stack_lifecycle.py", "bundle.py",
         "execution_lifecycle.py", "line_recovery_worker.py", "conductor.py"]
 ANCHORS = ["maintainer.py", "line_maintenance_coordinator.py", "line_maintenance.py", "maintenance_binding.py",
-           "maintenance_rework.py", "verification_job.py", "line_verifier_guard.py", "authz.py", "authority.py",
+           "maintenance_rework.py", "verification_job.py", "line_verifier_guard.py", "line_verified_causes.py",
+           "authz.py", "authority.py",
            "policy.py", "owner_launch_guard.py", "owner_launch_guard.sh", "owner_development_allowance.py",
            "mission_ledger.py", "mission_capacity.py", "mission_deadline.py", "mission_admin.py", "acceptance.py",
            "durable.py", "product_role_trial.py", "owner_bootstrap_history.py", "history_qualification.py",

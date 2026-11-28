@@ -575,3 +575,22 @@ def test_capa188_execute_refuses_a_plan_without_an_order():
     plan = SimpleNamespace(order=None, action="PLACE", lineage=SimpleNamespace(key="CMP/x"))
     out = LO.Placer._execute(placer, plan, None, None, [], time.time(), execute=True)
     assert out == {"action": "PLACE", "lineage": "CMP/x", "outcome": "REFUSED", "detail": "ORDER_WITHDRAWN"}
+
+
+def test_capa_hold_allows_diagnosis_and_prevents_a_validated_plan_from_launching(product, monkeypatch):
+    p = product
+    control = p.worker["control_ref"]
+    plan = _ended_plan(p, lineage_sha="new", control=control)
+    reason = "WAITING_CAPA_VERIFICATION:CAPA-273"
+    plan.order, plan.action, plan.state, plan.reason = None, None, "WAITING", reason
+    cmd = {"kind": "REPLAN", "order_id": p.oid, "attempt_id": p.aid, "state": "PENDING"}
+    monkeypatch.setattr(p.store, "commands", lambda: [cmd])
+    monkeypatch.setattr(K, "_spawn", lambda *_: {"outcome": "DURABLE_WORKER_STARTED"})
+    monkeypatch.setattr(K, "_decision", lambda *_: pytest.fail("a recovery plan must not clear a CAPA hold"))
+    placer = SimpleNamespace(_store=lambda **_: p.store, durable_control=control)
+    args = (placer, [plan], None, SimpleNamespace(allow=True), [], time.time())
+    assert K.coordinate(*args, execute=True)[0]["outcome"] == "DURABLE_WORKER_STARTED"
+    assert plan.reason == reason and plan.order is None
+    cmd["state"] = "ACKED"
+    assert K.coordinate(*args, execute=True) == []
+    assert plan.reason == reason and plan.order is None

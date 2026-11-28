@@ -15,6 +15,14 @@ from pathlib import Path
 
 REV = re.compile(r"[0-9a-f]{40}")
 WO = re.compile(r"(?:^|:)(WO-[A-Za-z0-9_-]{1,180})(?=:|$)")
+CAPA = re.compile(r"(?:L)?CAPA-\d{3,}")
+REPRODUCER = re.compile(r"RPR-\d+|AFO-[A-Za-z0-9-]{3,80}")
+RETRY_HOLD = "WAITING_CAPA_VERIFICATION:"
+
+
+def latest_failure(attempts):
+    return max((a for a in attempts if a.status == "ENDED" and a.verdict == "NO"),
+               key=lambda a: ((a.created or 0), a.n), default=None)
 
 
 class Guard:
@@ -131,3 +139,94 @@ class Guard:
                 if not qualified:
                     return "WAITING_EXTERNAL_CHANGE:" + cause["capa"]
         return None
+
+
+class FactoryRetryGate:
+    """Read the independent owner's CRE receipts before admitting another Omniverse run."""
+
+    def __init__(self, path: Path, includes):
+        self.path = path
+        self.includes = includes
+
+    @staticmethod
+    def _linked_capas(db, attempt):
+        core, run = attempt.core or {}, attempt.rec or {}
+        prefix = f"WORK|{run.get('tag')}|{core.get('phase') or attempt.phase}|FACTORY_DEFECT|"
+        rows = db.execute(
+            "SELECT w.capa_id, k.ref FROM cre_capa_links w JOIN cre_capa_links k ON w.capa_id=k.capa_id "
+            "WHERE w.kind='WORK_ORDER' AND w.ref=? AND k.kind='FAILURE_KEY'", (attempt.wo,),
+        )
+        ids = {cid for cid, key in rows if CAPA.fullmatch(cid) and key.startswith(prefix)}
+        named = str(core.get("capa") or "")
+        if not ids and CAPA.fullmatch(named):
+            ids.add(named)
+        return sorted(ids)
+
+    def blocked(self, attempt, revision):
+        if attempt is None or attempt.status != "ENDED" or attempt.verdict != "NO":
+            return None
+        core, queue = attempt.core or {}, attempt.queue or {}
+        if core.get("route") == "CANCELLED":
+            return None
+        named = str(core.get("capa") or "")
+        needs_proof = (core.get("class") in {"FACTORY_DEFECT", "UNKNOWN"}
+                       or queue.get("terminal_reason") == "MAINTENANCE_BLOCKED"
+                       or CAPA.fullmatch(named))
+        try:
+            with closing(sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True, timeout=.25)) as db:
+                db.execute("BEGIN")  # CAPA state, proof and promotion must agree in one read snapshot
+                ids = self._linked_capas(db, attempt)
+                if not ids:
+                    return RETRY_HOLD + "CAPA_REQUIRED" if needs_proof else None
+                return next((RETRY_HOLD + cid for cid in ids
+                             if not self._qualified(db, cid, attempt.revision, revision)), None)
+        except (OSError, sqlite3.Error, ValueError, KeyError, AttributeError, TypeError):
+            if needs_proof:
+                return RETRY_HOLD + (named if CAPA.fullmatch(named) else "EVIDENCE_UNAVAILABLE")
+            return None
+
+    def _qualified(self, db, cid, failed, target):
+        if not REV.fullmatch(failed or "") or not REV.fullmatch(target or "") or failed == target:
+            return False
+        row = db.execute("SELECT record,state,root_cause_status FROM cre_capa WHERE capa_id=?", (cid,)).fetchone()
+        if (not row or row[2] != "VERIFIED"
+                or row[1] not in {"PREVENTION_TESTED", "EFFECTIVENESS_OBSERVING", "EFFECTIVE", "CLOSED"}):
+            return False
+        record = json.loads(row[0])
+        rpr = record.get("reproducer_id") or ""
+        if (record.get("state") != row[1] or record.get("root_cause_status") != row[2]
+                or not REPRODUCER.fullmatch(rpr)):
+            return False
+        refs = record.get("root_cause_evidence_refs") or []
+        if not Guard._receipt(db, rpr, failed, "SYMPTOM_PRESENT", 1, role="BASELINE"):
+            return False
+        fixes = [rev for (rev,) in db.execute(
+            "SELECT ref FROM cre_capa_links WHERE capa_id=? AND kind='FIX_REVISION'", (cid,)
+        ) if REV.fullmatch(rev)]
+        if not any(Guard._receipt(db, rpr, fix, "SYMPTOM_ABSENT", 0, refs, "CANDIDATE")
+                   and self.includes(fix, target) for fix in fixes):
+            return False
+        registered = db.execute(
+            "SELECT registered_revision FROM cre_prevention_tests WHERE test_id=? AND capa_id=? AND reproducer_id=?",
+            (record.get("prevention_test_id"), cid, rpr),
+        ).fetchone()
+        if not registered:
+            return False
+        return any(self._current_proof(db, decision, target, rpr, registered[0]) for (decision,) in db.execute(
+            "SELECT decision_id FROM cre_promotion_decisions WHERE candidate=?", (target,)
+        ))
+
+    @staticmethod
+    def _current_proof(db, decision, target, rpr, registered):
+        evaluated = Guard._decision(db, decision, target)
+        if not evaluated:
+            return False
+        gates = evaluated[2]
+        for name, role in (("prevention", "PREVENTION"), ("reproducer", "CANDIDATE")):
+            gate = gates.get(name, {})
+            if gate.get("result") == "PASS" and Guard._receipt(
+                    db, rpr, target, "SYMPTOM_ABSENT", 0, gate.get("evidence_refs", []), role):
+                return True
+        # The owner observer registers an independent regression for staged tests
+        # that are still outside the global prevention manifest.
+        return registered == target and Guard._receipt(db, rpr, target, "SYMPTOM_ABSENT", 0, role="REGRESSION")

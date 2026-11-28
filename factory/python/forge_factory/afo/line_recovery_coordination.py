@@ -267,6 +267,7 @@ def bind_continuation(store, spec, order_id, attempt_id):
 
 
 def coordinate(placer, plans, policy, grant, campaigns, now, *, execute):
+    from .line_verified_causes import RETRY_HOLD
     from .queue import Store
 
     if not execute:
@@ -347,6 +348,7 @@ def coordinate(placer, plans, policy, grant, campaigns, now, *, execute):
         a = p.current
         if not a or a.status != "ENDED" or a.verdict == "PASS":
             continue
+        verification_hold = p.reason if (p.reason or "").startswith(RETRY_HOLD) else None
         rows = [r for r in store.orders() if r["request_id"] == a.wo]
         if len(rows) == 1 and development.retries_from_seed(rows[0]):
             continue  # The Planner's own retry stands, from the original seed.
@@ -362,19 +364,21 @@ def coordinate(placer, plans, policy, grant, campaigns, now, *, execute):
         if row["state"] in ("BLOCKED", "WAITING_EXTERNAL_CHANGE") and not str(row.get("terminal_reason")).startswith(
             "CONTINUED_AS:"
         ):
-            p.state, p.reason, p.order, p.action = "WAITING", "DURABLE_SOURCE_" + row["state"], None, None
+            p.state, p.reason, p.order, p.action = "WAITING", verification_hold or "DURABLE_SOURCE_" + row["state"], None, None
             continue
         cmds = [c for c in store.commands() if c["kind"] == "REPLAN" and c["order_id"] == row["order_id"]]
         if not cmds:
-            p.state, p.reason, p.order, p.action = "WAITING", "DURABLE_REPLAN_NOT_RECORDED", None, None
+            p.state, p.reason, p.order, p.action = "WAITING", verification_hold or "DURABLE_REPLAN_NOT_RECORDED", None, None
             continue
         cmd = cmds[-1]
         if cmd["state"] != "ACKED":
-            p.state, p.reason, p.order, p.action = "WAITING", "DURABLE_PLANNER_" + cmd["state"], None, None
+            p.state, p.reason, p.order, p.action = "WAITING", verification_hold or "DURABLE_PLANNER_" + cmd["state"], None, None
             if not spawned and cmd["state"] in ("PENDING", "IN_FLIGHT"):
                 actions.append({"action": "DURABLE_RECOVERY", "wo": a.wo, **_spawn(placer, store, cmd, a.wo, now)})
                 spawned = True
             continue
+        if verification_hold:
+            continue  # Diagnosis may run. A plan cannot stand in for the independent CAPA receipts.
         try:
             selected, receipt = _decision(store, cmd)
             owner = selected.get("owner_phase") or selected["affected_phase"]

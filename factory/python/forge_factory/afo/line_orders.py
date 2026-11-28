@@ -20,7 +20,7 @@ SAME fingerprint more than 3 times in a row on one lineage phase stops that line
 issue) and the other lineages go on. Every retry resumes from the last good, quality-checked part. Per class:
   INFRA / INFRA_UNAVAILABLE  orphan sweep, then relaunch with backoff inside the pacing guards;
   MODEL_CONVERGENCE / PRODUCT without an upstream defect / UNKNOWN   retry the phase from the last passed order;
-  FACTORY_DEFECT             WAITING_EXTERNAL_CHANGE, no loop; resumes when the campaign names a newer factory_revision;
+  FACTORY_DEFECT             on Omniverse, wait for independent CAPA verification on the exact built revision;
   PRODUCT with an upstream defect   resume the owning upstream phase from the failed order (the defect route);
   a cancelled run            PARKED until the owner changes the lineage.
 Never: a weakened gate, a changed requirement/checklist/budget, a merge or a promotion (decision 4: only the run-branch
@@ -45,8 +45,9 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..common import REPO_ROOT, canonical_json, load_yaml, sha256_bytes, state_dir
+from ..common import REPO_ROOT, canonical_json, data_root, load_yaml, sha256_bytes, state_dir
 from . import line_campaign as LCMP
+from .line_verified_causes import FactoryRetryGate, Guard, latest_failure
 
 POLICY_PATH = REPO_ROOT / "config/factory/line-policy.yaml"
 POLICY_SCHEMA = "forge-c/line-policy/1"
@@ -347,6 +348,15 @@ class RealLine:
             except self.LL.LaunchError:
                 self._rev[rev] = None
         return self._rev[rev]
+
+    def contains_revision(self, fix: str, target: str) -> bool:
+        if fix == target:
+            return True
+        try:
+            return subprocess.run(["git", "-C", str(self.cfg.repo), "merge-base", "--is-ancestor", fix, target],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
 
     def spec_quality(self, sha: str, example: str) -> tuple[bool, dict | None]:
         """(spec readable, the example's quality block at the revision)."""
@@ -782,12 +792,11 @@ class Planner:
     """Pure planning over one cycle's records: every lineage's state, last good part and next step."""
 
     def __init__(self, campaigns: list[LCMP.Campaign], recs: Records, line, policy: LinePolicy, now: float,
-                 *, durable_control=None):
-        from .line_verified_causes import Guard
-
+                 *, durable_control=None, factory_retry_gate=None):
         self.campaigns, self.recs, self.line, self.policy, self.now = campaigns, recs, line, policy, now
         self.durable_control = durable_control
         self.verified_causes = Guard(getattr(recs, "cre_db", None))
+        self.factory_retry_gate = factory_retry_gate
         self.plans: dict[str, Plan] = {}
 
     def run(self) -> list[Plan]:
@@ -911,6 +920,11 @@ class Planner:
             P.state, P.reason = "WAITING", "FACTORY_REVISION_NOT_ON_HOST"
             return
         ph = P.phase
+        if self.factory_retry_gate is not None:
+            reason = self.factory_retry_gate.blocked(latest_failure(P.atts.get(ph, [])), full)
+            if reason:
+                P.state, P.reason = "WAITING", reason
+                return
         if a is None and not self.line.spec_quality(full, L.example)[0]:
             # feature 019: a missing run input (the step's work-order spec) is held and reported, never improvised
             P.state, P.reason = "WAITING", f"INPUT_GAP:WORKORDER_SPEC:{L.example}"
@@ -927,8 +941,7 @@ class Planner:
             self._place(P, self._order(P, ph, kind, resume_from=prev.wo if prev else None), "PLACE")
             return
         if a.status == "QUEUED":
-            prior = [x for x in P.atts.get(ph, []) if x.status == "ENDED" and x.verdict == "NO"]
-            failed = max(prior, key=lambda x: ((x.created or 0), x.n)) if prior else None
+            failed = latest_failure(P.atts.get(ph, []))
             reason = self.verified_causes.blocked(failed, full, self.recs)
             if reason:
                 P.state, P.reason = (("ESCALATED", "SAME_ISSUE_EXCEEDED_3") if P.strikes > STRIKE_LIMIT
@@ -991,7 +1004,8 @@ class Planner:
             return
         if cls == "FACTORY_DEFECT":
             waited = self.now - (a.ended_at or self.now)
-            if self._same_rev(a.revision, full) and a.core.get("suspected") and waited >= SUSPECTED_WAIT_S:
+            if (self.factory_retry_gate is None and self._same_rev(a.revision, full)
+                    and a.core.get("suspected") and waited >= SUSPECTED_WAIT_S):
                 # CAPA-260: a SUSPECTED factory defect (no CAPA proved it) holds the lineage for the maintainer at most
                 # SUSPECTED_WAIT_S; no fix by then: retry as before (strikes still count), never a silent deadlock
                 self._place(P, self._order(P, ph, "RETRY", resume_from=base.get("resume_from"),
@@ -1347,7 +1361,13 @@ class Placer:
             from .line_recovery_coordination import reference
 
             self.durable_control = reference(self.recovery_config)
-        plans = Planner(campaigns, recs, self.line, policy, now, durable_control=self.durable_control).run()
+        retry_gate = None
+        if self.line_id == "local" and self.owner_supervised_development:
+            path = data_root() / "owner-autodeploy/state/supervisor/incidents.sqlite3"
+            includes = getattr(self.line, "contains_revision", lambda fix, target: fix == target)
+            retry_gate = FactoryRetryGate(path, includes)
+        plans = Planner(campaigns, recs, self.line, policy, now, durable_control=self.durable_control,
+                        factory_retry_gate=retry_gate).run()
         locked = (grant.allow or self.durable_control is not None) and not self.dry_run and not self._take_act_lock()
         acting = grant.allow and not self.dry_run and not locked
         mode = (("OWNER_SUPERVISED_DEVELOPMENT" if self.owner_supervised_development else "ACTING")
@@ -1391,6 +1411,14 @@ class Placer:
             actions += self._cleanup(policy, grant, now, execute=acting)
         recovery_busy = any(a.get("outcome") in ("DURABLE_WORKER_STARTED", "DURABLE_WORKER_ACTIVE") for a in actions)
         for chosen in self._ready(plans, now) if placing_ok and not gpu["busy"] and not recovery_busy else []:
+            if retry_gate is not None and chosen.order:
+                failed = latest_failure(chosen.atts.get(chosen.phase, []))
+                source_wo = (chosen.order.get("durable_recovery") or {}).get("source_work_order")
+                source = next((a for rows in chosen.atts.values() for a in rows if a.wo == source_wo), failed)
+                reason = retry_gate.blocked(source, self.line.resolve(chosen.order["revision"]))
+                if reason:
+                    chosen.state, chosen.reason, chosen.order, chosen.action = "WAITING", reason, None, None
+                    continue
             res = self._execute(chosen, policy, grant, campaigns, now, execute=acting)
             actions.append(res)
             if res["outcome"] not in ("REFUSED", "WOULD_REFUSE", "PACED"):

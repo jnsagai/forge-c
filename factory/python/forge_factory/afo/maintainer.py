@@ -47,6 +47,7 @@ DENY = [  # inside ALLOW, still never the maintainer's: the deciders, the grants
     AFO + "maintenance_*.py",                       # maintenance binding / rework
     AFO + "verification_job.py",                    # the independent review queue
     AFO + "line_verifier_guard.py",
+    AFO + "line_verified_causes.py",                # independently verified evidence for a new run
     AFO + "authz.py",                               # AFO authorization
     AFO + "authority.py",
     AFO + "policy.py",                              # AFO policy
