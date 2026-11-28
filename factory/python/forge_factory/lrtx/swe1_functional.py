@@ -31,6 +31,7 @@ from ..common import canonical_json, sha256_bytes, utc_now
 from ..governance import inventory as GI
 from ..governance import level as L
 from ..governance import package as GP
+from ..input_readiness import static_ram_deferred
 from . import structured as S
 from . import visit as V
 
@@ -250,6 +251,7 @@ def context(ws: Path) -> dict:
     code = {r["name"] for r in inv["inputs"] if r["role"] == GI.UNDER_ANALYSIS}
     code |= {Path(c).name for c in code}
     names = set(json.loads((ws / "configuration/system_names.json").read_text()))
+    budgets = _manifest(ws).get("budgets") or {}
     return {"template": tpl, "schema": requirement_schema(tpl), "inputs": {r["input_id"]: r for r in inv["inputs"]},
             "sections": secs, "code": sorted(code, key=len, reverse=True), "names": names,
             "use_cases": {u["use_case_id"] for u in (pkg or {}).get("use_cases") or []},
@@ -259,6 +261,7 @@ def context(ws: Path) -> dict:
                                and "guideline" in str(r["name"]).lower()), None),
             "in_scope": {a["function"]: a["component"] for a in inv["api"] if a["scope_class"] == "in"},
             "rules": dict(tpl.get("rules") or {}),
+            "static_ram_deferred": static_ram_deferred(budgets),
             "patterns": list((tpl.get("level_rule") or {}).get("patterns") or [])}
 
 
@@ -271,6 +274,12 @@ BARE_REF = re.compile(r"\bSWR-\d{3,}\b(?!\s*\[)")
 META = re.compile(r"\b(?:task owner|regenerat\w*|this answer|(?:consolidated|assembled) work ?products?|new key|"
                   r"(?:IQ|SQ|SWE1)-\d{2}\b|inspectors?\b|inspection findings?|rework\w*|the author)", re.I)
 BUDGET = re.compile(r"\b\d[\d,.]*\s*(?:bytes?|KiB|kB|instructions?|cycles?|microseconds?|µs|us|milliseconds?|ms|MIPS)\b")
+STATIC_RAM = r"(?:\bstatic\s+(?:RAM|memory|storage)\b|\bRAM\s+(?:budget|limit|footprint)\b)"
+BYTE_AMOUNT = r"\b\d[\d,.]*\s*(?:[KMG]i?B|B|bytes?)\b"
+STATIC_RAM_AMOUNT = re.compile(rf"{BYTE_AMOUNT}\s+(?:of\s+)?{STATIC_RAM}"
+                               rf"|{STATIC_RAM}\s*(?:at most\s+|(?:<=|≤|:|=)\s*)?{BYTE_AMOUNT}", re.I)
+STATIC_RAM_PENDING = ("Estimate the module static RAM footprint from the SWE.2 architecture before setting a "
+                      "numeric target.")
 REFERENCE_RULE = ("References: cite another requirement only by its key in brackets, '[key]' or '[task/key]' (the "
                   "factory writes its current SWR id in front); never a bare SWR id - ids change between baselines.")
 META_RULE = ("Requirements and open points describe the module and its inputs, never the authoring process (tasks, keys "
@@ -429,6 +438,8 @@ def requirement_findings(r: dict, origins: list[str] | None, ctx: dict) -> list[
                         "operations"))
     out += text_findings([r["title"], r["statement"], r["precondition"],
                           *[str(ln.get("rationale") or "") for ln in links]], rules)
+    if ctx.get("static_ram_deferred") and STATIC_RAM_AMOUNT.search(r["statement"]):
+        out.append(("NUMERIC_STATIC_RAM_TARGET_DEFERRED", STATIC_RAM_PENDING))
     if rules.get("budget_verified_by_measurement") and r["type"] == "functional" and BUDGET.search(r["statement"]) \
             and r["verification_method"] == "inspection":
         out.append(("BUDGET_NOT_MEASURED", "a requirement that states a budget value is verified by measurement (test "
@@ -664,6 +675,8 @@ def task_packet(ws: Path, task: dict, model: str, findings: list[str] | None = N
     lead = LEAD_DESIGN_V2.format(module=inv["module"], cap=cap) if task["kind"] == "design" and cap else \
         LEAD[task["kind"]].format(group=task.get("group", ""), module=inv["module"])
     instr = lead + _rules(ws, task, ctx)
+    if ctx.get("static_ram_deferred"):
+        instr += " " + STATIC_RAM_PENDING + " Omit numeric static RAM requirements from SWE.1."
     if task.get("part"):  # D24
         pt = task["part"]
         instr += (f" This task covers part {pt['n']} of {pt['of']} of the guideline (its lines {pt['lines'][0]}-"
@@ -757,10 +770,11 @@ def assemble(ws: Path, plan_: list[dict], recs: dict[str, dict]) -> dict:
           "there.", "",
           f"Release scope: work order {m['work_order']} (a single release; every requirement below belongs to it). "
           "Priority: mandatory - every requirement is required for this release; none is optional or deferred."
-          + (" Work-order budgets (" + ", ".join(sorted(k for k in budgets if k != "status")) + ") are development "
+          + (" Work-order budgets (" + ", ".join(sorted(k for k, v in budgets.items() if type(v) is int)) + ") are development "
              "targets set by the work-order owner: the requirements that state them are mandatory like every other "
              "and verified by measurement; a measured exceedance is a failed verification, reported for the owner's "
-             "disposition." if budgets else ""), "",
+             "disposition." if budgets else "")
+          + (" Static RAM target: pending. " + STATIC_RAM_PENDING if static_ram_deferred(budgets or {}) else ""), "",
           "Organization: one section per service group of the module's scope rule, then state behaviour, then the "
           "design constraints of the HAL driver guideline. SWR identifiers are stable within this baseline.", "",
           f"Awaiting traceability: {waiting} of {len(rows)} requirements ({100.0 * waiting / max(len(rows), 1):.1f}%).",
@@ -1094,6 +1108,9 @@ def inspector_notes(ws: Path, item: str) -> list[str]:
     from .c_language_context import for_workspace
 
     out = [prompts.OWNER_SCOPE_NOTE]
+    if static_ram_deferred(_manifest(ws).get("budgets") or {}):
+        out.append("The work order defers the static RAM estimate to SWE.2. Expect the pending decision in SWE.1 "
+                   "and flag any numeric static RAM target. Apply the usual checks to the supplied budgets.")
     if item in ("SWE1-01", "SWE1-05") and R.out_of_context(ws):
         out.append(OUT_OF_CONTEXT_NOTE)
     if note := for_workspace(ws):

@@ -29,9 +29,9 @@
   ],
   "budgets": {
     "flash_bytes": 4096,
-    "static_ram_bytes": 64,
+    "static_ram_estimate_phase": "SWE.2",
     "stack_bytes": 128,
-    "status": "development targets set by the work-order owner (2026-10-15), reused for the feature 015 benchmark set (2026-10-25); simulation performance budget set 2026-11-12 under the owner delegation of timing/CPU decisions (same development target as the ladder HAL orders 0016m/0013m)"
+    "status": "Flash and stack development targets set by the work-order owner on 2026-10-15 and reused for the Feature 015 benchmark on 2026-10-25. The owner withdrew the TIM module static RAM target on 2026-11-28. Estimate the footprint from the SWE.2 architecture before setting a numeric limit. The simulation performance budget was set on 2026-11-12 under the owner delegation of timing and CPU decisions."
   },
   "guideline": "inputs/hal_driver_guideline.md (ST Cube2 HAL SAD v1.2; automated subset = checklist SWE3-07)",
   "inputs": [

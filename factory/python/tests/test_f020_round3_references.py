@@ -103,3 +103,26 @@ def test_the_introduction_states_the_budget_policy(ws, monkeypatch):  # noqa: F8
     assert rep["status"] == "PASS", rep
     md = (ws / F.REQS).read_text()
     assert "Work-order budgets (" in md and "verified by measurement" in md and "none is optional or deferred" in md
+
+
+def test_swe1_records_pending_ram_without_a_numeric_requirement(ws, monkeypatch):  # noqa: F811
+    manifest = ws / ".forge-run/manifest.json"
+    m = json.loads(manifest.read_text())
+    m["budgets"] = {"flash_bytes": 4096, "stack_bytes": 128, "static_ram_estimate_phase": "SWE.2"}
+    manifest.write_text(json.dumps(m))
+    ctx = F.context(ws)
+    tid = "requirements:g_state"
+    task = next(t for t in F.plan(ws) if t["id"] == tid)
+    expected = answers_v2(ws)
+    good = expected[tid]["requirements"][0]
+    claim = dict(good, statement="The SER HAL driver shall use at most 64 B of static RAM.")
+    assert any(rule == "NUMERIC_STATIC_RAM_TARGET_DEFERRED"
+               for rule, _ in F.requirement_findings(claim, task["origins"], ctx))
+    assert F.requirement_findings(good, task["origins"], ctx) == []
+    assert any("static RAM estimate to SWE.2" in note for note in F.inspector_notes(ws, "SWE1-04"))
+
+    rep, _ = author(ws, monkeypatch, expected)
+    assert rep["status"] == "PASS", rep
+    md = (ws / F.REQS).read_text()
+    assert "Static RAM target: pending." in md and F.STATIC_RAM_PENDING in md
+    assert "Work-order budgets (flash_bytes, stack_bytes)" in md

@@ -44,3 +44,13 @@ def test_missing_documents_budgets_target_and_names_are_input_gaps():
 
 def test_non_driver_orders_are_not_checked():
     assert IR.gaps({"layer": "APP"}, purpose="ASPICE_ONLY", upstream_approved=False) == []
+
+
+def test_tim_module_defers_the_ram_estimate_until_architecture():
+    spec = _spec("0013u-st-cube-tim-module")
+    assert "static_ram_bytes" not in spec["budgets"]
+    assert IR.gaps(spec, purpose="ASPICE_ONLY", upstream_approved=False) == []
+    assert IR.gaps(spec, purpose="ASPICE_ONLY", upstream_approved=True) == ["RESOURCE_BUDGET"]
+
+    spec["budgets"].pop("static_ram_estimate_phase")
+    assert IR.gaps(spec, purpose="ASPICE_ONLY", upstream_approved=False) == ["RESOURCE_BUDGET"]
