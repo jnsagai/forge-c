@@ -1,0 +1,1174 @@
+{"at": "2026-11-07T22:14:20.000000Z", "baseline": "66e3bfa3979704d25dc605b02008e2752e009e96", "candidate": "b26a3031b8b5dc557fa9384bc7801de7aeef0f1c", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-07T22:56:27.000000Z", "candidate": "b26a3031b8b5dc557fa9384bc7801de7aeef0f1c", "event": "failed", "reason_sha256": "23272cb46121db9440fc356d5fee1c984df7a9f24a8736606a0daa959c155982", "time_basis": "source"}
+{"at": "2026-11-07T22:58:28.000000Z", "candidate": "b26a3031b8b5dc557fa9384bc7801de7aeef0f1c", "decision": "pd-def26cf24615f13f63f9", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-07T22:58:37.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-08T04:30:55.000000Z", "event": "operator_stop", "time_basis": "source"}
+{"at": "2026-11-08T04:36:48.000000Z", "baseline": "66e3bfa3979704d25dc605b02008e2752e009e96", "candidate": "51f75ef7ea74f97f4ec337fc0dda3799fd43044b", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T04:37:24.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-08T04:38:59.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-08T04:38:59.000000Z", "event": "crash_recovery_failed", "reason_sha256": "a1e6714c1dcc6fff5b09591a45cba34130714773d5cfb7654e700f031a426969", "time_basis": "source"}
+{"at": "2026-11-08T04:39:49.000000Z", "event": "operator_latch_cleared", "time_basis": "source"}
+{"at": "2026-11-08T04:39:50.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-08T04:40:55.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-08T04:40:59.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-08T04:40:59.000000Z", "event": "crash_recovery_failed", "reason_sha256": "384ad75edfd5ac90d0615b67182bbc35d55d50808fb9eb43e9631f2282c789e3", "time_basis": "source"}
+{"at": "2026-11-08T04:46:17.000000Z", "event": "operator_latch_cleared", "time_basis": "source"}
+{"at": "2026-11-08T04:46:19.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-08T04:46:24.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-08T04:46:36.000000Z", "event": "crash_settlement", "time_basis": "source"}
+{"at": "2026-11-08T04:46:36.000000Z", "event": "crash_recovery_failed", "reason_sha256": "e918b70c47a84b7e3c6aeb103f6ff17a7c499f75232817582f451e512e79e492", "time_basis": "source"}
+{"at": "2026-11-08T04:50:33.000000Z", "event": "operator_latch_cleared", "time_basis": "source"}
+{"at": "2026-11-08T04:50:34.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-08T04:50:38.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-08T04:50:39.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-08T04:53:54.000000Z", "event": "crash_settlement", "time_basis": "source"}
+{"at": "2026-11-08T04:53:54.000000Z", "event": "crash_recovery_failed", "reason_sha256": "6aae09b6ab4b388397a7927e1c495db7b2c5fb330e5dad3f7ac0b4abd742f5ad", "time_basis": "source"}
+{"at": "2026-11-08T04:55:02.000000Z", "event": "operator_latch_cleared", "time_basis": "source"}
+{"at": "2026-11-08T04:55:03.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-08T04:55:08.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-08T04:55:09.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-08T04:55:28.000000Z", "event": "crash_settlement", "time_basis": "source"}
+{"at": "2026-11-08T04:55:33.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-08T04:55:33.000000Z", "event": "crash_recovery_failed", "reason_sha256": "1af13c31b7f17ca3acc7149486b486f3e169cd0bf3a317d697a6dfed7b7758d4", "time_basis": "source"}
+{"at": "2026-11-08T04:57:32.000000Z", "event": "operator_latch_cleared", "time_basis": "source"}
+{"at": "2026-11-08T04:57:34.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-08T04:57:38.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-08T04:57:39.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-08T04:57:45.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-08T04:57:45.000000Z", "event": "crash_recovery_failed", "reason_sha256": "b629c6a2de4d72078842d7e70feb549625f397c3b69fcaa3462a7ecf893232fd", "time_basis": "source"}
+{"at": "2026-11-08T05:00:11.000000Z", "event": "operator_latch_cleared", "time_basis": "source"}
+{"at": "2026-11-08T05:00:13.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-08T05:00:18.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-08T05:00:19.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-08T05:00:29.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-08T05:00:30.000000Z", "decision": "pd-c992fa00d62045ab6357", "event": "crash_recovery_target", "time_basis": "source"}
+{"at": "2026-11-08T05:01:54.000000Z", "event": "crash_recovery_failed", "reason_sha256": "cea08ed0b38cb298e285813e18a0daf6e5f895d56299507297381c5a0ba43de5", "time_basis": "source"}
+{"at": "2026-11-08T05:03:00.000000Z", "event": "operator_latch_cleared", "time_basis": "source"}
+{"at": "2026-11-08T05:03:02.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-08T05:03:07.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-08T05:03:08.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-08T05:03:12.000000Z", "decision": "pd-c992fa00d62045ab6357", "event": "crash_recovery_target", "time_basis": "source"}
+{"at": "2026-11-08T05:03:26.000000Z", "event": "crash_recovery_failed", "reason_sha256": "ab8d1b81aaf4bd2b3e796ff788d12c0e909b2ce4f8119398afc9762500958ec1", "time_basis": "source"}
+{"at": "2026-11-08T05:05:20.000000Z", "event": "operator_latch_cleared", "time_basis": "source"}
+{"at": "2026-11-08T05:05:21.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-08T05:05:26.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-08T05:05:27.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-08T05:05:32.000000Z", "decision": "pd-c992fa00d62045ab6357", "event": "crash_recovery_target", "time_basis": "source"}
+{"at": "2026-11-08T05:06:02.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-08T05:06:05.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T05:14:00.000000Z", "event": "crash_recovery_failed", "reason_sha256": "27bd6502103b719bba417aaf005f45ae5faf2288a6f54dd88b8f14afb5421cf6", "time_basis": "source"}
+{"at": "2026-11-08T05:19:55.000000Z", "event": "operator_state_aligned", "time_basis": "source"}
+{"at": "2026-11-08T05:21:39.000000Z", "baseline": "51f75ef7ea74f97f4ec337fc0dda3799fd43044b", "candidate": "49480ff90fc41965c87cf6be6c1eed8c3f7d6075", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T05:22:47.000000Z", "event": "operator_latch_cleared", "time_basis": "source"}
+{"at": "2026-11-08T05:22:49.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-08T05:22:53.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-08T05:23:54.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-08T05:24:21.000000Z", "event": "crash_settlement", "time_basis": "source"}
+{"at": "2026-11-08T05:24:26.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-08T05:24:28.000000Z", "decision": "pd-36884450a900ff2e66eb", "event": "crash_recovery_target", "time_basis": "source"}
+{"at": "2026-11-08T05:26:05.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-08T05:26:09.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T05:26:48.000000Z", "event": "recovery_started", "time_basis": "source"}
+{"at": "2026-11-08T05:42:34.000000Z", "event": "recovered", "time_basis": "source"}
+{"at": "2026-11-08T06:24:51.000000Z", "baseline": "49480ff90fc41965c87cf6be6c1eed8c3f7d6075", "candidate": "383d54621a1575e5c53351703c71a6ee02d69e1d", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T06:35:07.000000Z", "candidate": "383d54621a1575e5c53351703c71a6ee02d69e1d", "decision": "pd-74cc4d924cdca0975d54", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-08T06:35:08.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-08T10:47:13.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-08T10:48:00.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-08T10:49:04.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-08T10:50:36.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-08T10:51:42.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-08T10:52:56.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-08T10:53:02.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-08T10:53:02.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T11:08:34.000000Z", "candidate": "383d54621a1575e5c53351703c71a6ee02d69e1d", "decision": "pd-74cc4d924cdca0975d54", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-08T11:22:49.000000Z", "baseline": "383d54621a1575e5c53351703c71a6ee02d69e1d", "candidate": "ec4034d3b596994b1d4c2489f478c3e478edcc12", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T12:18:28.000000Z", "baseline": "383d54621a1575e5c53351703c71a6ee02d69e1d", "candidate": "482b824b64488b1291f4897c1a378c6424952b0c", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T18:26:40.000000Z", "baseline": "383d54621a1575e5c53351703c71a6ee02d69e1d", "candidate": "7443139708a0c8a9acc98178a2ad10170f6f0402", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T18:32:23.000000Z", "baseline": "383d54621a1575e5c53351703c71a6ee02d69e1d", "candidate": "a41f566719717803be9b654a158e5042ce3b6247", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T20:27:17.000000Z", "candidate": "482b824b64488b1291f4897c1a378c6424952b0c", "decision": "pd-6fe3328abaf0678df37a", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-08T20:27:18.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-08T20:27:18.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-08T20:28:52.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-08T20:29:57.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-08T20:31:12.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-08T20:31:18.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-08T20:31:18.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T20:49:10.000000Z", "candidate": "482b824b64488b1291f4897c1a378c6424952b0c", "decision": "pd-6fe3328abaf0678df37a", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-08T21:02:53.000000Z", "decision": "pd-6fe3328abaf0678df37a", "event": "window_prepared", "revision": "4339ee54df6973ab0fd911c3173eede19274b8af", "time_basis": "source"}
+{"at": "2026-11-08T21:02:53.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-08T21:25:27.000000Z", "baseline": "482b824b64488b1291f4897c1a378c6424952b0c", "candidate": "be3ccc701456afbf30a8ca8fc3b00a4ec5efd268", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T21:42:55.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-08T21:43:43.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-08T21:44:47.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-08T21:46:22.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-08T21:47:27.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-08T21:48:41.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-08T21:48:42.000000Z", "event": "window_released", "revision": "4339ee54df6973ab0fd911c3173eede19274b8af", "time_basis": "source"}
+{"at": "2026-11-08T21:49:47.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-08T21:49:47.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T22:05:19.000000Z", "event": "window_restored", "revision": "4339ee54df6973ab0fd911c3173eede19274b8af", "time_basis": "source"}
+{"at": "2026-11-08T22:09:58.000000Z", "baseline": "4339ee54df6973ab0fd911c3173eede19274b8af", "candidate": "be3ccc701456afbf30a8ca8fc3b00a4ec5efd268", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T22:10:24.000000Z", "candidate": "be3ccc701456afbf30a8ca8fc3b00a4ec5efd268", "decision": "pd-5078dc5ce92c76c1e8f1", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-08T22:10:25.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-08T22:16:25.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-08T22:17:10.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-08T22:18:14.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-08T22:20:00.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-08T22:20:58.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-08T22:22:18.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-08T22:22:27.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-08T22:22:28.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-08T22:37:59.000000Z", "candidate": "be3ccc701456afbf30a8ca8fc3b00a4ec5efd268", "decision": "pd-5078dc5ce92c76c1e8f1", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-08T23:18:23.000000Z", "decision": "pd-5078dc5ce92c76c1e8f1", "event": "window_prepared", "revision": "8828bea2810fc0dfe8ac2cd3254be923de132f3b", "time_basis": "source"}
+{"at": "2026-11-08T23:18:23.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-09T03:22:30.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T03:23:14.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T03:24:18.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T03:25:40.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T03:27:18.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-09T03:28:24.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-09T03:29:37.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-09T03:29:38.000000Z", "event": "window_released", "revision": "8828bea2810fc0dfe8ac2cd3254be923de132f3b", "time_basis": "source"}
+{"at": "2026-11-09T06:36:08.000000Z", "baseline": "8828bea2810fc0dfe8ac2cd3254be923de132f3b", "candidate": "42e48ab4530f972d608e7df479754f32308ff7ca", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T06:45:56.000000Z", "baseline": "8828bea2810fc0dfe8ac2cd3254be923de132f3b", "candidate": "de42bc29524857472f12e2c6550fce818493f72e", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T07:35:05.000000Z", "baseline": "8828bea2810fc0dfe8ac2cd3254be923de132f3b", "candidate": "03d780124a85712a19760da48d5b53f591a40b6a", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T07:40:39.000000Z", "baseline": "8828bea2810fc0dfe8ac2cd3254be923de132f3b", "candidate": "26f0bd8cc3406e5a34174e3e8400666ac614aff7", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T08:35:29.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-09T08:35:30.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T08:51:14.000000Z", "event": "window_restored", "revision": "8828bea2810fc0dfe8ac2cd3254be923de132f3b", "time_basis": "source"}
+{"at": "2026-11-09T08:51:45.000000Z", "candidate": "26f0bd8cc3406e5a34174e3e8400666ac614aff7", "decision": "pd-cdff829f4e31e67536d6", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-09T08:51:46.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-09T08:53:46.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T08:54:36.000000Z", "candidate": "26f0bd8cc3406e5a34174e3e8400666ac614aff7", "decision": "pd-cdff829f4e31e67536d6", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-09T08:54:36.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T08:55:12.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T08:56:16.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T08:57:42.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T08:59:23.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-09T09:00:26.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-09T09:01:56.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-09T09:02:02.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-09T09:02:05.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T09:17:36.000000Z", "candidate": "26f0bd8cc3406e5a34174e3e8400666ac614aff7", "decision": "pd-cdff829f4e31e67536d6", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-09T09:18:10.000000Z", "decision": "pd-cdff829f4e31e67536d6", "event": "window_prepared", "revision": "1b1d7cbbec3b4125c52cf2079172fbf5a108bcad", "time_basis": "source"}
+{"at": "2026-11-09T09:18:10.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-09T09:20:11.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T09:21:03.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T09:22:07.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T09:23:34.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T09:25:07.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-09T09:26:28.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-09T09:27:45.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-09T09:27:46.000000Z", "event": "window_released", "revision": "1b1d7cbbec3b4125c52cf2079172fbf5a108bcad", "time_basis": "source"}
+{"at": "2026-11-09T09:27:57.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-09T09:27:57.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T09:41:41.000000Z", "baseline": "26f0bd8cc3406e5a34174e3e8400666ac614aff7", "candidate": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T09:41:44.000000Z", "baseline": "1b1d7cbbec3b4125c52cf2079172fbf5a108bcad", "candidate": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T09:43:30.000000Z", "event": "window_restored", "revision": "1b1d7cbbec3b4125c52cf2079172fbf5a108bcad", "time_basis": "source"}
+{"at": "2026-11-09T09:48:37.000000Z", "baseline": "1b1d7cbbec3b4125c52cf2079172fbf5a108bcad", "candidate": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T09:49:05.000000Z", "candidate": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "decision": "pd-1ade8fbeee7c629f2ab4", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-09T09:49:05.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-09T09:49:05.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T09:53:23.000000Z", "candidate": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "event": "failed", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-09T09:53:23.000000Z", "candidate": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "event": "aborted_line_restored", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-09T09:56:21.000000Z", "candidate": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "event": "failed", "reason_sha256": "fc1282d5ea8d4a56b5c10662c6c44bcc7172f2ff3d5a163cfd24d0642443b412", "time_basis": "source"}
+{"at": "2026-11-09T09:58:58.000000Z", "candidate": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "event": "failed_candidate_cleared", "reason_sha256": "3d7b6c5f02516a7fea1441886860e687388ce2646bfb6f1697e3bda161da4f1e", "time_basis": "source"}
+{"at": "2026-11-09T09:58:59.000000Z", "candidate": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "decision": "pd-1ade8fbeee7c629f2ab4", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-09T09:58:59.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-09T09:58:59.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T10:00:18.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-09T10:01:21.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-09T10:02:40.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-09T10:02:45.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-09T10:02:45.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T10:18:17.000000Z", "candidate": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "decision": "pd-1ade8fbeee7c629f2ab4", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-09T11:43:42.000000Z", "baseline": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "candidate": "ecec42e97283cab87a9c0387deaabaab5e74efd1", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T11:44:51.000000Z", "baseline": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "candidate": "ecec42e97283cab87a9c0387deaabaab5e74efd1", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T11:45:04.000000Z", "candidate": "ecec42e97283cab87a9c0387deaabaab5e74efd1", "decision": "pd-9c8af361a988b8a7705a", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-09T11:45:04.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-09T11:45:04.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T11:46:09.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-09T11:47:15.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-09T11:48:30.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-09T11:48:38.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-09T11:48:39.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T12:04:13.000000Z", "candidate": "ecec42e97283cab87a9c0387deaabaab5e74efd1", "decision": "pd-9c8af361a988b8a7705a", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-09T12:59:22.000000Z", "baseline": "ecec42e97283cab87a9c0387deaabaab5e74efd1", "candidate": "c052a38cf7199e6bad2a763b790e8b789a125195", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T12:59:35.000000Z", "candidate": "c052a38cf7199e6bad2a763b790e8b789a125195", "decision": "pd-d12da294a243006b4e8c", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-09T12:59:35.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-09T12:59:35.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T13:00:43.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-09T13:01:59.000000Z", "candidate": "c052a38cf7199e6bad2a763b790e8b789a125195", "event": "failed", "reason_sha256": "48dcbe4f5470384150ce0252ce56cae4fa996843eac271b17a1d3ce9a29701dc", "time_basis": "source"}
+{"at": "2026-11-09T13:01:59.000000Z", "candidate": "c052a38cf7199e6bad2a763b790e8b789a125195", "event": "aborted_line_restored", "reason_sha256": "b700db90371dc088d2222fda48c60119dab746aec7b1a26eb1bc1bfecea70c21", "time_basis": "source"}
+{"at": "2026-11-09T13:16:03.000000Z", "baseline": "ecec42e97283cab87a9c0387deaabaab5e74efd1", "candidate": "9bb2c981b059f690aa2ccb7b5006d6fa79ee695e", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T13:16:15.000000Z", "candidate": "9bb2c981b059f690aa2ccb7b5006d6fa79ee695e", "decision": "pd-b70bf9bba6dd14601d82", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-09T13:16:15.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-09T13:16:15.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T13:17:19.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-09T13:18:22.000000Z", "candidate": "9bb2c981b059f690aa2ccb7b5006d6fa79ee695e", "event": "failed", "reason_sha256": "48dcbe4f5470384150ce0252ce56cae4fa996843eac271b17a1d3ce9a29701dc", "time_basis": "source"}
+{"at": "2026-11-09T13:18:22.000000Z", "candidate": "9bb2c981b059f690aa2ccb7b5006d6fa79ee695e", "event": "aborted_line_restored", "reason_sha256": "b700db90371dc088d2222fda48c60119dab746aec7b1a26eb1bc1bfecea70c21", "time_basis": "source"}
+{"at": "2026-11-09T13:20:00.000000Z", "candidate": "9bb2c981b059f690aa2ccb7b5006d6fa79ee695e", "event": "failed_candidate_cleared", "reason_refs": ["CAPA-205"], "reason_sha256": "7fa4c2c353ef95d3338299fcab6d468e63ffec3bef40dfd514fcf1f05ddc00d6", "time_basis": "source"}
+{"at": "2026-11-09T13:28:36.000000Z", "candidate": "9bb2c981b059f690aa2ccb7b5006d6fa79ee695e", "decision": "pd-b70bf9bba6dd14601d82", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-09T13:28:36.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-09T13:28:36.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T13:30:09.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-09T13:31:37.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-09T13:32:29.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-09T13:32:35.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-09T13:32:35.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T13:48:08.000000Z", "candidate": "9bb2c981b059f690aa2ccb7b5006d6fa79ee695e", "decision": "pd-b70bf9bba6dd14601d82", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-09T14:12:17.000000Z", "baseline": "9bb2c981b059f690aa2ccb7b5006d6fa79ee695e", "candidate": "55b0530afb5a2843197d8962428baac07ea04115", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T14:12:29.000000Z", "candidate": "55b0530afb5a2843197d8962428baac07ea04115", "decision": "pd-ec99e2d8f737a94f768a", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-09T14:12:30.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-09T14:12:30.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T14:13:36.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-09T14:14:40.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-09T14:15:55.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-09T14:16:00.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-09T14:16:00.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T14:31:32.000000Z", "candidate": "55b0530afb5a2843197d8962428baac07ea04115", "decision": "pd-ec99e2d8f737a94f768a", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-09T19:07:25.000000Z", "baseline": "55b0530afb5a2843197d8962428baac07ea04115", "candidate": "da54e2d43eb1ebf94b96277daaf4095ecda2783e", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T20:58:24.000000Z", "candidate": "da54e2d43eb1ebf94b96277daaf4095ecda2783e", "decision": "pd-abc8bde2b8a4633974ab", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-09T20:58:24.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-09T20:58:24.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-09T20:59:45.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-09T21:00:51.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-09T21:02:06.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-09T21:02:13.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-09T21:02:14.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T21:17:49.000000Z", "candidate": "da54e2d43eb1ebf94b96277daaf4095ecda2783e", "decision": "pd-abc8bde2b8a4633974ab", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-09T22:22:53.000000Z", "baseline": "da54e2d43eb1ebf94b96277daaf4095ecda2783e", "candidate": "294c826b29e526d568355156a0c8857cda239465", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-09T22:23:06.000000Z", "candidate": "294c826b29e526d568355156a0c8857cda239465", "decision": "pd-a66675aec21235aa7e39", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-09T22:23:07.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T02:27:22.000000Z", "candidate": "294c826b29e526d568355156a0c8857cda239465", "event": "deferred", "reason_code": "SUPERSEDED_BY_TIP", "reason_sha256": "2029adf89948666be1be420c51117b07b27ec4225df1a2d340ca1cc0d69abdad", "time_basis": "source"}
+{"at": "2026-11-10T02:37:44.000000Z", "event": "stale_lock_removed", "time_basis": "source"}
+{"at": "2026-11-10T02:41:54.000000Z", "baseline": "da54e2d43eb1ebf94b96277daaf4095ecda2783e", "candidate": "6b5101c39acceae3ce0e63fdcf030f1c29f724bf", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T02:42:07.000000Z", "candidate": "6b5101c39acceae3ce0e63fdcf030f1c29f724bf", "decision": "pd-6ec003fb41d9df7bdd92", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-10T02:42:07.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T03:17:37.000000Z", "candidate": "6b5101c39acceae3ce0e63fdcf030f1c29f724bf", "event": "deferred", "reason_code": "SUPERSEDED_BY_TIP", "reason_sha256": "2029adf89948666be1be420c51117b07b27ec4225df1a2d340ca1cc0d69abdad", "time_basis": "source"}
+{"at": "2026-11-10T03:27:43.000000Z", "event": "stale_lock_removed", "time_basis": "source"}
+{"at": "2026-11-10T03:31:55.000000Z", "baseline": "da54e2d43eb1ebf94b96277daaf4095ecda2783e", "candidate": "64eb135269d6ffbda0b2248e9a82305e580364c1", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T03:32:06.000000Z", "candidate": "64eb135269d6ffbda0b2248e9a82305e580364c1", "decision": "pd-e337c9e32dec2f7b40c4", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-10T03:32:06.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T04:08:07.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-10T04:09:26.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-10T04:10:31.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-10T04:11:46.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-10T04:11:53.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-10T04:11:54.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T04:27:30.000000Z", "candidate": "64eb135269d6ffbda0b2248e9a82305e580364c1", "decision": "pd-e337c9e32dec2f7b40c4", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-10T04:28:13.000000Z", "decision": "pd-e337c9e32dec2f7b40c4", "event": "window_prepared", "revision": "42aa6c5ca554e49bb299769da6d0e92f868b9ea1", "time_basis": "source"}
+{"at": "2026-11-10T04:28:14.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T06:16:22.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-10T06:17:23.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-10T06:18:52.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-10T06:20:02.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-10T06:21:19.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-10T06:21:20.000000Z", "event": "window_released", "revision": "42aa6c5ca554e49bb299769da6d0e92f868b9ea1", "time_basis": "source"}
+{"at": "2026-11-10T09:43:05.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-10T09:43:06.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T09:59:19.000000Z", "event": "window_restored", "revision": "42aa6c5ca554e49bb299769da6d0e92f868b9ea1", "time_basis": "source"}
+{"at": "2026-11-10T10:35:27.000000Z", "baseline": "42aa6c5ca554e49bb299769da6d0e92f868b9ea1", "candidate": "049270ec08dba238c4a3b88d08e02bc20f4c7124", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T10:35:39.000000Z", "candidate": "049270ec08dba238c4a3b88d08e02bc20f4c7124", "decision": "pd-5ba9b0a887378472b6a7", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-10T10:35:39.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T10:35:39.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-10T10:37:04.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-10T10:38:10.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-10T10:39:27.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-10T10:39:33.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-10T10:39:34.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T10:55:11.000000Z", "candidate": "049270ec08dba238c4a3b88d08e02bc20f4c7124", "decision": "pd-5ba9b0a887378472b6a7", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-10T11:46:11.000000Z", "event": "stack_wedge_observed", "time_basis": "source"}
+{"at": "2026-11-10T11:47:11.000000Z", "event": "stack_repair_start", "time_basis": "source"}
+{"at": "2026-11-10T11:47:34.000000Z", "decision": "pd-5ba9b0a887378472b6a7", "event": "window_prepared", "revision": "add534ed3b1e0cc5475af96b5ca8d354cd1fd7a2", "time_basis": "source"}
+{"at": "2026-11-10T11:47:34.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T11:47:34.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-10T11:48:58.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-10T11:48:58.000000Z", "event": "window_release_failed", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "time_basis": "source"}
+{"at": "2026-11-10T11:48:59.000000Z", "candidate": "add534ed3b1e0cc5475af96b5ca8d354cd1fd7a2", "event": "aborted_line_restored", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "time_basis": "source"}
+{"at": "2026-11-10T11:48:59.000000Z", "event": "stack_repair_refused", "reason_code": "CLEAR_HOLD_FAILED", "reason_sha256": "1a8daa2cc5a8bbf005f913ec1af70e7c2850aa24a163383da506019cd5c5edef", "time_basis": "source"}
+{"at": "2026-11-10T11:59:09.000000Z", "event": "stack_wedge_observed", "time_basis": "source"}
+{"at": "2026-11-10T12:00:09.000000Z", "event": "stack_repair_start", "time_basis": "source"}
+{"at": "2026-11-10T12:00:32.000000Z", "decision": "pd-5ba9b0a887378472b6a7", "event": "window_prepared", "revision": "935022c412e1e743bf83fa313608e2372587adff", "time_basis": "source"}
+{"at": "2026-11-10T12:00:33.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T12:00:33.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-10T12:02:06.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-10T12:02:06.000000Z", "event": "window_release_failed", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "time_basis": "source"}
+{"at": "2026-11-10T12:02:07.000000Z", "candidate": "935022c412e1e743bf83fa313608e2372587adff", "event": "aborted_line_restored", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "time_basis": "source"}
+{"at": "2026-11-10T12:02:07.000000Z", "event": "stack_repair_refused", "reason_code": "CLEAR_HOLD_FAILED", "reason_sha256": "1a8daa2cc5a8bbf005f913ec1af70e7c2850aa24a163383da506019cd5c5edef", "time_basis": "source"}
+{"at": "2026-11-10T12:12:23.000000Z", "event": "stack_wedge_observed", "time_basis": "source"}
+{"at": "2026-11-10T12:13:23.000000Z", "event": "stack_repair_start", "time_basis": "source"}
+{"at": "2026-11-10T12:13:48.000000Z", "decision": "pd-5ba9b0a887378472b6a7", "event": "window_prepared", "revision": "1fefd99d341dd4a31d0bac59ab1a37940499fa52", "time_basis": "source"}
+{"at": "2026-11-10T12:13:48.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T12:13:48.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-10T12:15:17.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-10T12:17:22.000000Z", "event": "window_release_failed", "reason_sha256": "7e09b575bb9e61015e9d4dafa3208fa026df48e5071d4efffce899f60a60794d", "time_basis": "source"}
+{"at": "2026-11-10T12:17:22.000000Z", "candidate": "1fefd99d341dd4a31d0bac59ab1a37940499fa52", "event": "aborted_line_restored", "reason_sha256": "7e09b575bb9e61015e9d4dafa3208fa026df48e5071d4efffce899f60a60794d", "time_basis": "source"}
+{"at": "2026-11-10T12:17:22.000000Z", "event": "stack_repair_refused", "reason_code": "CAPTURE_NOT_CLEAN", "reason_sha256": "64a1c92365dc7d8901c9de3300cf66c4b1afce6be53a672f1e5ba9930ced4939", "time_basis": "source"}
+{"at": "2026-11-10T12:27:30.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-10T12:27:30.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-10T12:27:30.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-10T12:27:31.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-10T12:27:31.000000Z", "event": "crash_recovery_failed", "reason_sha256": "ec1832bcc661e86bb81670d73bef000206eca7278cce36c8206a7df60b4ee613", "time_basis": "source"}
+{"at": "2026-11-10T12:31:28.000000Z", "event": "latch_retry", "time_basis": "source"}
+{"at": "2026-11-10T12:31:28.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-10T12:31:28.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-10T12:31:28.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-10T12:31:30.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-10T12:31:30.000000Z", "decision": "pd-5ba9b0a887378472b6a7", "event": "crash_recovery_target", "time_basis": "source"}
+{"at": "2026-11-10T12:31:48.000000Z", "event": "crash_recovery_failed", "reason_sha256": "1d382e0f0b2e8c586a43d50df47c44d6b8422db600a775d110d6b1b412747b07", "time_basis": "source"}
+{"at": "2026-11-10T12:34:12.000000Z", "event": "same_tree_dropped", "revision": "3dcfaed70fbc45f7fe1225a123bd9c86058eb2cc", "time_basis": "source"}
+{"at": "2026-11-10T12:34:12.000000Z", "event": "latch_retry", "time_basis": "source"}
+{"at": "2026-11-10T12:34:12.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-10T12:34:12.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-10T12:34:12.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-10T12:34:12.000000Z", "decision": "pd-5ba9b0a887378472b6a7", "event": "crash_recovery_target", "time_basis": "source"}
+{"at": "2026-11-10T12:34:36.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-10T12:34:37.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T12:35:15.000000Z", "event": "recovery_started", "time_basis": "source"}
+{"at": "2026-11-10T12:50:16.000000Z", "event": "recovered", "time_basis": "source"}
+{"at": "2026-11-10T13:14:46.000000Z", "baseline": "ea845031248b70e96c636f9b92e4bd5fae20079e", "candidate": "37423f86362ffcbcbbe726e868f96fab08d02723", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T13:14:58.000000Z", "candidate": "37423f86362ffcbcbbe726e868f96fab08d02723", "decision": "pd-fb081b8fa9084b4f9758", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-10T13:14:58.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T18:31:04.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-10T18:32:13.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-10T18:33:18.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-10T18:34:35.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-10T18:34:40.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-10T18:34:41.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T18:50:16.000000Z", "candidate": "37423f86362ffcbcbbe726e868f96fab08d02723", "decision": "pd-fb081b8fa9084b4f9758", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-10T19:00:44.000000Z", "event": "host_resource", "status": "OK", "time_basis": "source"}
+{"at": "2026-11-10T19:04:57.000000Z", "baseline": "37423f86362ffcbcbbe726e868f96fab08d02723", "candidate": "346ae35817893b02bb43b90bd688dcd7a465e34b", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T19:05:09.000000Z", "candidate": "346ae35817893b02bb43b90bd688dcd7a465e34b", "decision": "pd-7d38a0a650edb4e5540e", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-10T19:05:09.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T21:27:11.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-10T21:28:27.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-10T21:29:39.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-10T21:30:40.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-10T21:30:40.000000Z", "candidate": "346ae35817893b02bb43b90bd688dcd7a465e34b", "event": "failed", "reason_sha256": "b472fca1d816006013f11a252a8004ca5e1cd813c7666bf4d0d398c959367983", "time_basis": "source"}
+{"at": "2026-11-10T21:30:40.000000Z", "candidate": "346ae35817893b02bb43b90bd688dcd7a465e34b", "event": "aborted_line_restored", "reason_sha256": "b472fca1d816006013f11a252a8004ca5e1cd813c7666bf4d0d398c959367983", "time_basis": "source"}
+{"at": "2026-11-10T21:42:16.000000Z", "candidate": "346ae35817893b02bb43b90bd688dcd7a465e34b", "event": "failed_candidate_cleared", "reason_refs": ["CAPA-220"], "reason_sha256": "d474410e2ad2bacbf60e374592b4d55a2da38ce3e618eec687b8c6212546daf6", "time_basis": "source"}
+{"at": "2026-11-10T21:50:57.000000Z", "candidate": "346ae35817893b02bb43b90bd688dcd7a465e34b", "decision": "pd-7d38a0a650edb4e5540e", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-10T21:50:57.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T21:50:57.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-10T21:52:20.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-10T21:53:36.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-10T21:54:53.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-10T21:54:59.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-10T21:54:59.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T22:10:36.000000Z", "candidate": "346ae35817893b02bb43b90bd688dcd7a465e34b", "decision": "pd-7d38a0a650edb4e5540e", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-10T22:49:28.000000Z", "baseline": "346ae35817893b02bb43b90bd688dcd7a465e34b", "candidate": "7b2a30088d5e46f0995771b2ded35a56d4bbf6ca", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T22:49:42.000000Z", "candidate": "7b2a30088d5e46f0995771b2ded35a56d4bbf6ca", "decision": "pd-86e6f6a5cde6940c3104", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-10T22:49:42.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T22:58:06.000000Z", "candidate": "7b2a30088d5e46f0995771b2ded35a56d4bbf6ca", "code": "SUPERSEDED_BY_TIP", "event": "deferred", "reason_code": "SUPERSEDED_BY_TIP", "reason_refs": ["CAPA-222"], "reason_sha256": "b5cd5378ed9cf5e973b76dd242055525b177cf20a402f726880489442cca96d5", "time_basis": "source"}
+{"at": "2026-11-10T23:08:31.000000Z", "event": "stale_lock_removed", "time_basis": "source"}
+{"at": "2026-11-10T23:12:29.000000Z", "baseline": "346ae35817893b02bb43b90bd688dcd7a465e34b", "candidate": "c1738241b964d92db4b5e37729949af66be58aee", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T23:12:41.000000Z", "candidate": "c1738241b964d92db4b5e37729949af66be58aee", "decision": "pd-e926d6e3c42398960b1c", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-10T23:12:41.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-10T23:12:41.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-10T23:14:11.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-10T23:15:15.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-10T23:16:33.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-10T23:16:39.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-10T23:16:40.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-10T23:32:16.000000Z", "candidate": "c1738241b964d92db4b5e37729949af66be58aee", "decision": "pd-e926d6e3c42398960b1c", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-11T02:59:53.000000Z", "baseline": "c1738241b964d92db4b5e37729949af66be58aee", "candidate": "d0ea5b40a975f635e9eb803ba54f92bcd77cf63b", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T03:00:06.000000Z", "candidate": "d0ea5b40a975f635e9eb803ba54f92bcd77cf63b", "decision": "pd-0ce65f86d95624d9ac38", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T03:00:07.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-11T03:00:07.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T03:01:40.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T03:02:45.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-11T03:04:11.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-11T03:04:16.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T03:04:17.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T03:19:54.000000Z", "candidate": "d0ea5b40a975f635e9eb803ba54f92bcd77cf63b", "decision": "pd-0ce65f86d95624d9ac38", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-11T03:29:57.000000Z", "baseline": "d0ea5b40a975f635e9eb803ba54f92bcd77cf63b", "candidate": "030c36f0e183ab8b77f20ebc66738e57bbbb7153", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T03:43:59.000000Z", "baseline": "d0ea5b40a975f635e9eb803ba54f92bcd77cf63b", "candidate": "5e4695e5721e886e30866d4d186edd0a9e511f34", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T03:44:10.000000Z", "candidate": "5e4695e5721e886e30866d4d186edd0a9e511f34", "decision": "pd-c1e332e64bb2ad6b21b1", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T03:44:11.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-11T03:44:11.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T03:45:29.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T03:46:36.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-11T03:47:53.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-11T03:48:00.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T03:48:01.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T04:03:37.000000Z", "candidate": "5e4695e5721e886e30866d4d186edd0a9e511f34", "decision": "pd-c1e332e64bb2ad6b21b1", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-11T04:17:32.000000Z", "baseline": "5e4695e5721e886e30866d4d186edd0a9e511f34", "candidate": "8cde5511a2d46d33e11b98534ad3d86bcd149664", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T04:17:44.000000Z", "candidate": "8cde5511a2d46d33e11b98534ad3d86bcd149664", "decision": "pd-2808cf4421d706e56dde", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T04:17:44.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-11T04:17:44.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T04:19:07.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T04:20:10.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-11T04:21:28.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-11T04:21:33.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T04:21:34.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T04:37:10.000000Z", "candidate": "8cde5511a2d46d33e11b98534ad3d86bcd149664", "decision": "pd-2808cf4421d706e56dde", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-11T05:25:51.000000Z", "decision": "pd-2808cf4421d706e56dde", "event": "window_prepared", "revision": "ffab7e2e41a7030a38899619d384689a474cc6cf", "time_basis": "source"}
+{"at": "2026-11-11T05:25:51.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T05:27:13.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T05:28:28.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-11T05:29:45.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-11T05:29:47.000000Z", "event": "window_released", "revision": "ffab7e2e41a7030a38899619d384689a474cc6cf", "time_basis": "source"}
+{"at": "2026-11-11T05:29:51.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T05:29:51.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T05:45:28.000000Z", "event": "window_restored", "revision": "ffab7e2e41a7030a38899619d384689a474cc6cf", "time_basis": "source"}
+{"at": "2026-11-11T09:30:33.354993Z", "event": "config_changed", "time_basis": "source"}
+{"at": "2026-11-11T09:31:38.000000Z", "event": "window_release_failed", "reason_sha256": "8eb74936d3723766c2215afdae9bed9e2b39f43b827610a195b7ed57f742cd6b", "time_basis": "source"}
+{"at": "2026-11-11T09:39:05.000000Z", "decision": "pd-2808cf4421d706e56dde", "event": "window_prepared", "revision": "3a9a97acc63f43a3bf1c8071e3e8cda210155540", "time_basis": "source"}
+{"at": "2026-11-11T09:39:05.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T09:40:16.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T09:41:21.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-11T09:42:42.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-11T09:42:43.000000Z", "event": "window_released", "revision": "3a9a97acc63f43a3bf1c8071e3e8cda210155540", "time_basis": "source"}
+{"at": "2026-11-11T10:12:13.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T10:12:14.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T10:27:52.000000Z", "event": "window_restored", "revision": "3a9a97acc63f43a3bf1c8071e3e8cda210155540", "time_basis": "source"}
+{"at": "2026-11-11T10:34:40.000000Z", "baseline": "3a9a97acc63f43a3bf1c8071e3e8cda210155540", "candidate": "4c19acba4ab57437c3aba52c6375ceee91cb6adf", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T10:48:49.000000Z", "baseline": "3a9a97acc63f43a3bf1c8071e3e8cda210155540", "candidate": "892404d2162145dd5fb3f9a68d340a9bc9343acf", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T10:49:01.000000Z", "candidate": "892404d2162145dd5fb3f9a68d340a9bc9343acf", "decision": "pd-aa06d080791157524d75", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T10:49:02.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-11T10:49:02.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T10:50:14.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T10:51:18.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-11T10:52:36.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-11T10:52:41.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T10:52:42.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T11:08:21.000000Z", "candidate": "892404d2162145dd5fb3f9a68d340a9bc9343acf", "decision": "pd-aa06d080791157524d75", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-11T11:10:58.000000Z", "decision": "pd-aa06d080791157524d75", "event": "window_prepared", "revision": "0f49b8946e2bf47375f4071b29bd7d355d224469", "time_basis": "source"}
+{"at": "2026-11-11T11:10:59.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T11:12:18.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T11:13:22.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-11T11:14:43.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-11T11:14:44.000000Z", "event": "window_released", "revision": "0f49b8946e2bf47375f4071b29bd7d355d224469", "time_basis": "source"}
+{"at": "2026-11-11T12:05:05.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T12:05:06.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T12:20:42.000000Z", "event": "window_restored", "revision": "0f49b8946e2bf47375f4071b29bd7d355d224469", "time_basis": "source"}
+{"at": "2026-11-11T12:33:18.000000Z", "baseline": "0f49b8946e2bf47375f4071b29bd7d355d224469", "candidate": "ba0767fdad595ca99789a03b1592fd8a402fe7f3", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T12:33:30.000000Z", "candidate": "ba0767fdad595ca99789a03b1592fd8a402fe7f3", "event": "failed", "reason_sha256": "718c570b924febbf603c179f35e19d930b47fc731539d9d218474b9fa50727ab", "time_basis": "source"}
+{"at": "2026-11-11T12:43:40.000000Z", "candidate": "ba0767fdad595ca99789a03b1592fd8a402fe7f3", "decision": "pd-08c0c0bd1f5d6ebf7366", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T12:43:40.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-11T12:43:40.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T12:45:05.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T12:46:17.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-11T12:47:37.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-11T12:47:43.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T12:47:44.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T13:03:20.000000Z", "candidate": "ba0767fdad595ca99789a03b1592fd8a402fe7f3", "decision": "pd-08c0c0bd1f5d6ebf7366", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-11T13:27:45.000000Z", "baseline": "ba0767fdad595ca99789a03b1592fd8a402fe7f3", "candidate": "15e7d045bbaa8157d3d2b87f701cd6f66d5cdcd7", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T13:27:57.000000Z", "candidate": "15e7d045bbaa8157d3d2b87f701cd6f66d5cdcd7", "decision": "pd-c990078b1cca12289d3f", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T13:27:58.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-11T13:27:58.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T13:32:27.000000Z", "candidate": "15e7d045bbaa8157d3d2b87f701cd6f66d5cdcd7", "event": "failed", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-11T13:32:28.000000Z", "candidate": "15e7d045bbaa8157d3d2b87f701cd6f66d5cdcd7", "event": "aborted_line_restored", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-11T14:06:57.000000Z", "baseline": "ba0767fdad595ca99789a03b1592fd8a402fe7f3", "candidate": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T14:07:09.000000Z", "candidate": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "decision": "pd-0ada26e2db9c3a3e910c", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T14:07:09.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:07:56.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:09:01.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:10:06.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:11:10.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:12:29.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:13:34.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:14:38.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:15:42.000000Z", "candidate": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "event": "failed", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-11T14:15:43.000000Z", "candidate": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "event": "aborted_line_restored", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-11T14:16:44.775754Z", "event": "config_changed", "time_basis": "source"}
+{"at": "2026-11-11T14:16:45.000000Z", "candidate": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "decision": "pd-0ada26e2db9c3a3e910c", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T14:16:45.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:17:19.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:18:22.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:19:27.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:20:32.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:21:36.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:22:40.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:23:51.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:24:55.000000Z", "candidate": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "event": "failed", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-11T14:24:55.000000Z", "candidate": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "event": "deferred", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-11T14:24:55.000000Z", "candidate": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "event": "aborted_line_restored", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-11T14:29:57.000000Z", "candidate": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "decision": "pd-0ada26e2db9c3a3e910c", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T14:29:58.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:30:58.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T14:32:38.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T14:33:43.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-11T14:35:00.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-11T14:35:07.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T14:35:09.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T14:40:46.000000Z", "candidate": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "decision": "pd-0ada26e2db9c3a3e910c", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-11T15:46:05.000000Z", "baseline": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "candidate": "ae6f8e5f31f9e3d4a5e48d1480988b40358f7626", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T15:46:18.000000Z", "candidate": "ae6f8e5f31f9e3d4a5e48d1480988b40358f7626", "decision": "pd-b227736f42379de5ca96", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T15:46:18.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-11T15:46:18.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T15:47:25.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T15:48:28.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-11T15:49:46.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-11T15:49:51.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T15:49:52.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T15:55:27.000000Z", "candidate": "ae6f8e5f31f9e3d4a5e48d1480988b40358f7626", "decision": "pd-b227736f42379de5ca96", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-11T15:58:01.768212Z", "event": "config_changed", "time_basis": "source"}
+{"at": "2026-11-11T17:11:50.000000Z", "baseline": "ae6f8e5f31f9e3d4a5e48d1480988b40358f7626", "candidate": "31a24a1346515eda8b68aac76f8fed70c7720caf", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T17:12:06.000000Z", "candidate": "31a24a1346515eda8b68aac76f8fed70c7720caf", "decision": "pd-922c96005a6d855d18c0", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T17:12:06.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-11T17:22:06.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T17:23:14.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T17:24:18.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-11T17:25:36.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-11T17:25:42.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T17:25:42.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T17:31:21.000000Z", "candidate": "31a24a1346515eda8b68aac76f8fed70c7720caf", "decision": "pd-922c96005a6d855d18c0", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-11T18:27:59.000000Z", "decision": "pd-922c96005a6d855d18c0", "event": "window_prepared", "revision": "792b6c5c30e0bb1538072350341644bbdb8d4c9e", "time_basis": "source"}
+{"at": "2026-11-11T18:27:59.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T18:29:33.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T18:30:45.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-11T18:32:03.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-11T18:32:04.000000Z", "event": "window_released", "revision": "792b6c5c30e0bb1538072350341644bbdb8d4c9e", "time_basis": "source"}
+{"at": "2026-11-11T19:22:33.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T19:22:34.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T19:28:12.000000Z", "event": "window_restored", "revision": "792b6c5c30e0bb1538072350341644bbdb8d4c9e", "time_basis": "source"}
+{"at": "2026-11-11T19:34:05.000000Z", "baseline": "792b6c5c30e0bb1538072350341644bbdb8d4c9e", "candidate": "354121fafdc0511316092af5720eb6de6d890c8f", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T19:34:19.000000Z", "candidate": "354121fafdc0511316092af5720eb6de6d890c8f", "decision": "pd-0d69e771054af9cdc6db", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T19:34:20.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-11T19:52:20.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T19:53:44.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T19:54:51.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-11T19:56:08.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-11T19:56:20.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T19:56:20.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T20:02:01.000000Z", "candidate": "354121fafdc0511316092af5720eb6de6d890c8f", "decision": "pd-0d69e771054af9cdc6db", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-11T22:04:58.000000Z", "baseline": "354121fafdc0511316092af5720eb6de6d890c8f", "candidate": "f61af7834cf5135d62295578722a7a8b5b43751c", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T22:05:11.000000Z", "candidate": "f61af7834cf5135d62295578722a7a8b5b43751c", "decision": "pd-1985708cc8345089f71a", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-11T22:05:11.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-11T22:05:11.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T22:06:21.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T22:07:26.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-11T22:08:44.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-11T22:08:50.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-11T22:08:51.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-11T22:14:31.000000Z", "candidate": "f61af7834cf5135d62295578722a7a8b5b43751c", "decision": "pd-1985708cc8345089f71a", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-11T23:51:42.000000Z", "decision": "pd-1985708cc8345089f71a", "event": "window_prepared", "revision": "03ac0a847d33ceaf14107fdd6ef046a1e4d970cf", "time_basis": "source"}
+{"at": "2026-11-11T23:51:43.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-11T23:53:15.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-11T23:54:33.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-11T23:55:51.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-11T23:55:52.000000Z", "event": "window_released", "revision": "03ac0a847d33ceaf14107fdd6ef046a1e4d970cf", "time_basis": "source"}
+{"at": "2026-11-12T00:46:28.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-12T00:46:28.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T00:52:08.000000Z", "event": "window_restored", "revision": "03ac0a847d33ceaf14107fdd6ef046a1e4d970cf", "time_basis": "source"}
+{"at": "2026-11-12T01:31:37.000000Z", "decision": "pd-1985708cc8345089f71a", "event": "window_prepared", "revision": "11053824e6471700b273d3f4f8e8259de9159158", "time_basis": "source"}
+{"at": "2026-11-12T01:31:37.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-12T01:32:53.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-12T01:33:58.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-12T01:35:17.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-12T01:35:19.000000Z", "event": "window_released", "revision": "11053824e6471700b273d3f4f8e8259de9159158", "time_basis": "source"}
+{"at": "2026-11-12T01:40:26.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-12T01:40:27.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T01:46:07.000000Z", "event": "window_restored", "revision": "11053824e6471700b273d3f4f8e8259de9159158", "time_basis": "source"}
+{"at": "2026-11-12T01:49:57.000000Z", "decision": "pd-1985708cc8345089f71a", "event": "window_prepared", "revision": "9e2eabb841338dc8aba4c7906a11ba1460893000", "time_basis": "source"}
+{"at": "2026-11-12T01:49:57.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-12T01:51:14.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-12T01:52:18.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-12T01:53:39.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-12T01:53:41.000000Z", "event": "window_released", "revision": "9e2eabb841338dc8aba4c7906a11ba1460893000", "time_basis": "source"}
+{"at": "2026-11-12T01:55:39.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-12T01:55:40.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T02:01:22.000000Z", "event": "window_restored", "revision": "9e2eabb841338dc8aba4c7906a11ba1460893000", "time_basis": "source"}
+{"at": "2026-11-12T02:02:00.000000Z", "decision": "pd-1985708cc8345089f71a", "event": "window_prepared", "revision": "f75ff1099b1f2b458e4cd63cd9f64e53ea25eca6", "time_basis": "source"}
+{"at": "2026-11-12T02:02:00.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-12T02:03:21.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-12T02:04:25.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-12T02:05:44.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-12T02:05:46.000000Z", "event": "window_released", "revision": "f75ff1099b1f2b458e4cd63cd9f64e53ea25eca6", "time_basis": "source"}
+{"at": "2026-11-12T03:03:55.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-12T03:03:55.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T03:09:37.000000Z", "event": "window_restored", "revision": "f75ff1099b1f2b458e4cd63cd9f64e53ea25eca6", "time_basis": "source"}
+{"at": "2026-11-12T03:10:25.000000Z", "decision": "pd-1985708cc8345089f71a", "event": "window_prepared", "revision": "8e670aee98a36b785762ff3436b29ae11f1a9a28", "time_basis": "source"}
+{"at": "2026-11-12T03:10:25.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-12T03:11:31.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-12T03:12:37.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-12T03:13:55.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-12T03:13:57.000000Z", "event": "window_released", "revision": "8e670aee98a36b785762ff3436b29ae11f1a9a28", "time_basis": "source"}
+{"at": "2026-11-12T04:22:32.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-12T04:22:33.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T04:28:15.000000Z", "event": "window_restored", "revision": "8e670aee98a36b785762ff3436b29ae11f1a9a28", "time_basis": "source"}
+{"at": "2026-11-12T04:29:14.000000Z", "decision": "pd-1985708cc8345089f71a", "event": "window_prepared", "revision": "f65a80dcc0152852d614769b01a9e22897ba048c", "time_basis": "source"}
+{"at": "2026-11-12T04:29:14.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-12T04:30:32.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-12T04:31:37.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-12T04:32:56.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-12T04:32:57.000000Z", "event": "window_released", "revision": "f65a80dcc0152852d614769b01a9e22897ba048c", "time_basis": "source"}
+{"at": "2026-11-12T06:19:06.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-12T06:19:07.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T06:24:48.000000Z", "event": "window_restored", "revision": "f65a80dcc0152852d614769b01a9e22897ba048c", "time_basis": "source"}
+{"at": "2026-11-12T06:28:22.000000Z", "decision": "pd-1985708cc8345089f71a", "event": "window_prepared", "revision": "0aefd5d3043f74416a07faddf4a0b2de7c6b7832", "time_basis": "source"}
+{"at": "2026-11-12T06:28:22.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-12T06:29:35.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-12T06:30:41.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-12T06:32:08.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-12T06:32:09.000000Z", "event": "window_released", "revision": "0aefd5d3043f74416a07faddf4a0b2de7c6b7832", "time_basis": "source"}
+{"at": "2026-11-12T06:53:00.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-12T06:53:01.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T06:58:42.000000Z", "event": "window_restored", "revision": "0aefd5d3043f74416a07faddf4a0b2de7c6b7832", "time_basis": "source"}
+{"at": "2026-11-12T07:07:32.000000Z", "baseline": "0aefd5d3043f74416a07faddf4a0b2de7c6b7832", "candidate": "303b46ea533c0c64bdc4f66e73b01027c672f7a8", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T09:09:34.000000Z", "baseline": "0aefd5d3043f74416a07faddf4a0b2de7c6b7832", "candidate": "303b46ea533c0c64bdc4f66e73b01027c672f7a8", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T09:10:04.000000Z", "candidate": "303b46ea533c0c64bdc4f66e73b01027c672f7a8", "decision": "pd-d138bc4d6ac498190e9d", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-12T09:10:04.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-12T09:10:04.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-12T09:11:29.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-12T09:12:34.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-12T09:13:56.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-12T09:14:02.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-12T09:14:02.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T09:19:41.000000Z", "candidate": "303b46ea533c0c64bdc4f66e73b01027c672f7a8", "decision": "pd-d138bc4d6ac498190e9d", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-12T11:43:12.000000Z", "baseline": "303b46ea533c0c64bdc4f66e73b01027c672f7a8", "candidate": "0bc54aaa2e4d80a676e2ce3523e46644b8280a9f", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T11:43:24.000000Z", "candidate": "0bc54aaa2e4d80a676e2ce3523e46644b8280a9f", "decision": "pd-7b3d15dc6c5492ca1a8e", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-12T11:43:25.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-12T11:43:25.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-12T11:44:38.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-12T11:45:43.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-12T11:47:03.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-12T11:47:09.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-12T11:47:09.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T11:52:49.000000Z", "candidate": "0bc54aaa2e4d80a676e2ce3523e46644b8280a9f", "decision": "pd-7b3d15dc6c5492ca1a8e", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-12T12:24:52.000000Z", "baseline": "0bc54aaa2e4d80a676e2ce3523e46644b8280a9f", "candidate": "2943c56b114f34a0d08e00371052d2ee5a38b0b4", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T12:25:06.000000Z", "candidate": "2943c56b114f34a0d08e00371052d2ee5a38b0b4", "decision": "pd-f66809bbc4cbe49af749", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-12T12:25:06.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-12T12:25:06.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-12T12:26:34.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-12T12:27:40.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-12T12:29:01.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-12T12:29:08.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-12T12:29:09.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T12:34:51.000000Z", "candidate": "2943c56b114f34a0d08e00371052d2ee5a38b0b4", "decision": "pd-f66809bbc4cbe49af749", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-12T12:59:53.000000Z", "baseline": "2943c56b114f34a0d08e00371052d2ee5a38b0b4", "candidate": "0bc6f6e7b4e2a225bbf56f62d80c06ae0611c99a", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T13:00:07.000000Z", "candidate": "0bc6f6e7b4e2a225bbf56f62d80c06ae0611c99a", "decision": "pd-b261e8f537366ac77cd7", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-12T13:00:07.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-12T13:00:07.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-12T13:01:36.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-12T13:02:50.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-12T13:04:10.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-12T13:04:16.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-12T13:04:16.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-12T13:09:57.000000Z", "candidate": "0bc6f6e7b4e2a225bbf56f62d80c06ae0611c99a", "decision": "pd-b261e8f537366ac77cd7", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-13T07:11:47.000000Z", "baseline": "0bc6f6e7b4e2a225bbf56f62d80c06ae0611c99a", "candidate": "857440bc84f6bebad7fe90aa116605c765242e49", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T07:11:59.000000Z", "candidate": "857440bc84f6bebad7fe90aa116605c765242e49", "decision": "pd-484f046d1eb8ee54509d", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-13T07:11:59.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-13T07:25:59.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-13T07:27:12.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-13T07:28:18.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-13T07:29:39.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-13T07:29:46.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-13T07:29:46.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T07:35:29.000000Z", "candidate": "857440bc84f6bebad7fe90aa116605c765242e49", "decision": "pd-484f046d1eb8ee54509d", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-13T07:56:20.000000Z", "baseline": "857440bc84f6bebad7fe90aa116605c765242e49", "candidate": "895ef922fc73376b2d325d295e07e57914264cef", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T07:56:35.000000Z", "candidate": "895ef922fc73376b2d325d295e07e57914264cef", "decision": "pd-0bfccec3fb479456b157", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-13T07:56:36.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-13T14:28:40.000000Z", "event": "deferred", "reason_code": "LIVE_GUARDIAN_CRASHED_DURING_QUIESCE", "reason_sha256": "847c960b4f3c81c54a8e5b778f3b5c83e1434a456f51cc8ce3b719b65614a78e", "time_basis": "source"}
+{"at": "2026-11-13T14:29:54.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-13T14:29:54.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-13T14:30:54.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-13T14:31:08.000000Z", "event": "crash_settlement", "time_basis": "source"}
+{"at": "2026-11-13T14:31:11.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-13T14:36:06.000000Z", "baseline": "857440bc84f6bebad7fe90aa116605c765242e49", "candidate": "4f334e2c557fce1d7c512dc04b912f2250f062cf", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T14:36:06.000000Z", "decision": "pd-0dc7bc39905f815986a8", "event": "crash_recovery_target", "time_basis": "source"}
+{"at": "2026-11-13T14:36:19.000000Z", "event": "crash_recovery_failed", "reason_sha256": "718c570b924febbf603c179f35e19d930b47fc731539d9d218474b9fa50727ab", "time_basis": "source"}
+{"at": "2026-11-13T15:02:08.000000Z", "event": "latch_retry", "time_basis": "source"}
+{"at": "2026-11-13T15:02:08.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-13T15:02:08.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-13T15:02:08.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-13T15:07:14.000000Z", "baseline": "857440bc84f6bebad7fe90aa116605c765242e49", "candidate": "d5e4f4a407f5a35b0acd489f2d851c5e07837b0e", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T15:07:14.000000Z", "decision": "pd-e19d097a22572cbed372", "event": "crash_recovery_target", "time_basis": "source"}
+{"at": "2026-11-13T15:07:33.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-13T15:07:34.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T15:08:18.000000Z", "event": "recovery_started", "time_basis": "source"}
+{"at": "2026-11-13T15:13:18.000000Z", "event": "recovered", "time_basis": "source"}
+{"at": "2026-11-13T17:28:36.000000Z", "baseline": "d5e4f4a407f5a35b0acd489f2d851c5e07837b0e", "candidate": "5f20c077ae453d97db698882c46234e6a7d5c1dc", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T17:28:51.000000Z", "candidate": "5f20c077ae453d97db698882c46234e6a7d5c1dc", "decision": "pd-a2851c441a039f0bddc1", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-13T17:28:51.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-13T17:40:44.000000Z", "baseline": "d5e4f4a407f5a35b0acd489f2d851c5e07837b0e", "candidate": "6d2aa5ef69efb23ef91b39d9b5112aea8d180bf7", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T19:20:53.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-13T19:22:13.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-13T19:23:21.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-13T19:24:40.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-13T19:24:47.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-13T19:24:47.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T19:30:32.000000Z", "candidate": "5f20c077ae453d97db698882c46234e6a7d5c1dc", "decision": "pd-a2851c441a039f0bddc1", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-13T21:17:57.000000Z", "baseline": "5f20c077ae453d97db698882c46234e6a7d5c1dc", "candidate": "6d2aa5ef69efb23ef91b39d9b5112aea8d180bf7", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T21:18:09.000000Z", "candidate": "6d2aa5ef69efb23ef91b39d9b5112aea8d180bf7", "decision": "pd-edcd191aeb3d5f84ed2f", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-13T21:18:09.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-13T21:18:09.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-13T21:19:29.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-13T21:20:34.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-13T21:21:56.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-13T21:22:02.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-13T21:22:03.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T21:27:47.000000Z", "candidate": "6d2aa5ef69efb23ef91b39d9b5112aea8d180bf7", "decision": "pd-edcd191aeb3d5f84ed2f", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-13T21:37:25.000000Z", "decision": "pd-edcd191aeb3d5f84ed2f", "event": "window_prepared", "revision": "d829f421bf1fa991a8e4a911794107c0caa118b7", "time_basis": "source"}
+{"at": "2026-11-13T21:38:40.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-13T21:40:12.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-13T21:41:18.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-13T21:42:39.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-13T21:42:41.000000Z", "event": "window_released", "revision": "d829f421bf1fa991a8e4a911794107c0caa118b7", "time_basis": "source"}
+{"at": "2026-11-13T21:43:23.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-13T21:43:23.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T21:49:10.000000Z", "event": "window_restored", "revision": "d829f421bf1fa991a8e4a911794107c0caa118b7", "time_basis": "source"}
+{"at": "2026-11-13T21:54:59.000000Z", "baseline": "d829f421bf1fa991a8e4a911794107c0caa118b7", "candidate": "491012fa4b0b9073bea1e9d279dac712aa681a1d", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T21:55:12.000000Z", "candidate": "491012fa4b0b9073bea1e9d279dac712aa681a1d", "decision": "pd-4706945f979ac2fe2625", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-13T21:55:12.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-13T21:55:12.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-13T21:56:22.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-13T21:57:28.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-13T21:58:48.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-13T21:58:54.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-13T21:58:55.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T22:04:40.000000Z", "candidate": "491012fa4b0b9073bea1e9d279dac712aa681a1d", "decision": "pd-4706945f979ac2fe2625", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-13T22:12:57.000000Z", "decision": "pd-4706945f979ac2fe2625", "event": "window_prepared", "revision": "28020e91e6e4a24787015b0553609e30a79e062f", "time_basis": "source"}
+{"at": "2026-11-13T22:12:57.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-13T22:14:18.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-13T22:15:23.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-13T22:16:45.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-13T22:16:47.000000Z", "event": "window_released", "revision": "28020e91e6e4a24787015b0553609e30a79e062f", "time_basis": "source"}
+{"at": "2026-11-13T22:25:31.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-13T22:25:31.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T22:31:16.000000Z", "event": "window_restored", "revision": "28020e91e6e4a24787015b0553609e30a79e062f", "time_basis": "source"}
+{"at": "2026-11-13T23:05:57.000000Z", "baseline": "28020e91e6e4a24787015b0553609e30a79e062f", "candidate": "ba28e6e93f23a49c0e72e57a3861f6b9550ffdbc", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T23:06:09.000000Z", "candidate": "ba28e6e93f23a49c0e72e57a3861f6b9550ffdbc", "decision": "pd-b847d857d66038c3e0a0", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-13T23:06:10.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-13T23:06:10.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-13T23:07:30.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-13T23:08:42.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-13T23:10:02.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-13T23:10:08.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-13T23:10:09.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-13T23:15:53.000000Z", "candidate": "ba28e6e93f23a49c0e72e57a3861f6b9550ffdbc", "decision": "pd-b847d857d66038c3e0a0", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-14T08:44:35.000000Z", "baseline": "ba28e6e93f23a49c0e72e57a3861f6b9550ffdbc", "candidate": "6d7ec6c11eaa97ed78fd05eb5ee70d9e33c38de1", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-14T08:44:48.000000Z", "candidate": "6d7ec6c11eaa97ed78fd05eb5ee70d9e33c38de1", "decision": "pd-5b8363b77af484ba4dc9", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-14T08:44:48.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-14T12:32:51.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-14T12:34:10.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-14T12:35:17.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-14T12:36:38.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-14T12:36:46.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-14T12:36:46.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-14T12:42:35.000000Z", "candidate": "6d7ec6c11eaa97ed78fd05eb5ee70d9e33c38de1", "decision": "pd-5b8363b77af484ba4dc9", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-14T13:09:23.000000Z", "baseline": "6d7ec6c11eaa97ed78fd05eb5ee70d9e33c38de1", "candidate": "34c2c10be38d0d429645bd3ab3bed8ecbaa0deaf", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-14T13:09:37.000000Z", "candidate": "34c2c10be38d0d429645bd3ab3bed8ecbaa0deaf", "decision": "pd-f2d3799032b212c4ae1d", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-14T13:09:37.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-14T21:09:44.000000Z", "event": "deferred", "reason_code": "LINE_NOT_QUIET_BEFORE_DEADLINE", "reason_sha256": "6824107609f5361b9262338b41332f32984d432771ce354edc1900b06dd89b24", "time_basis": "source"}
+{"at": "2026-11-14T21:16:48.000000Z", "baseline": "6d7ec6c11eaa97ed78fd05eb5ee70d9e33c38de1", "candidate": "45f5189aa8a2ff5f190eb7fb70f5f072dd20668d", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-14T21:17:03.000000Z", "candidate": "45f5189aa8a2ff5f190eb7fb70f5f072dd20668d", "decision": "pd-a87f34500e3584593acc", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-14T21:17:03.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-15T03:39:08.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T03:40:37.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-15T03:41:50.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-15T03:43:05.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-15T03:43:12.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-15T03:43:13.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-15T03:49:19.000000Z", "candidate": "45f5189aa8a2ff5f190eb7fb70f5f072dd20668d", "decision": "pd-a87f34500e3584593acc", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-15T12:48:32.000000Z", "decision": "pd-a87f34500e3584593acc", "event": "window_prepared", "revision": "70ef0c4aa5e5f0690d95ead86db9587cb0a31f63", "time_basis": "source"}
+{"at": "2026-11-15T12:50:27.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T12:51:32.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-15T12:52:39.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-15T12:54:14.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-15T12:54:16.000000Z", "event": "window_released", "revision": "70ef0c4aa5e5f0690d95ead86db9587cb0a31f63", "time_basis": "source"}
+{"at": "2026-11-15T13:16:52.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-15T13:16:53.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-15T13:22:44.000000Z", "event": "window_restored", "revision": "70ef0c4aa5e5f0690d95ead86db9587cb0a31f63", "time_basis": "source"}
+{"at": "2026-11-15T19:01:51.000000Z", "baseline": "70ef0c4aa5e5f0690d95ead86db9587cb0a31f63", "candidate": "3d24d0c44a7706eca1a59fb3bee3853795e72c11", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-15T19:02:03.000000Z", "candidate": "3d24d0c44a7706eca1a59fb3bee3853795e72c11", "decision": "pd-69ea66239c09f8dd13f3", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-15T19:02:03.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-15T22:30:10.000000Z", "candidate": "3d24d0c44a7706eca1a59fb3bee3853795e72c11", "event": "deferred", "reason_code": "SUPERSEDED_BY_TIP", "reason_sha256": "2029adf89948666be1be420c51117b07b27ec4225df1a2d340ca1cc0d69abdad", "time_basis": "source"}
+{"at": "2026-11-15T22:36:31.000000Z", "baseline": "70ef0c4aa5e5f0690d95ead86db9587cb0a31f63", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-15T22:36:44.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "decision": "pd-210860e34338064f0870", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-15T22:36:44.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-15T22:36:44.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:37:20.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:38:24.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:39:27.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:40:35.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:41:38.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:42:42.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:43:50.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:44:55.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "failed", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-15T22:44:55.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "deferred", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-15T22:44:55.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "aborted_line_restored", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-15T22:50:07.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "decision": "pd-210860e34338064f0870", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-15T22:50:07.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-15T22:51:37.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:52:10.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:53:13.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:54:18.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:55:26.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:56:30.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:57:33.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:58:38.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T22:59:50.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "failed", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-15T22:59:50.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "deferred", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-15T22:59:50.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "aborted_line_restored", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-15T23:05:20.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "decision": "pd-210860e34338064f0870", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-15T23:05:20.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-15T23:05:20.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T23:10:02.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "failed", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-15T23:10:03.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "deferred", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-15T23:10:03.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "aborted_line_restored", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "time_basis": "source"}
+{"at": "2026-11-15T23:15:27.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "decision": "pd-210860e34338064f0870", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-15T23:15:27.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-15T23:15:27.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T23:16:39.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-15T23:16:39.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "failed", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "time_basis": "source"}
+{"at": "2026-11-15T23:16:39.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "aborted_line_restored", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "time_basis": "source"}
+{"at": "2026-11-15T23:32:29.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "decision": "pd-210860e34338064f0870", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-15T23:32:30.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-15T23:32:30.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T23:34:02.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-15T23:34:02.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "failed", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "time_basis": "source"}
+{"at": "2026-11-15T23:34:02.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "deferred", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "time_basis": "source"}
+{"at": "2026-11-15T23:34:02.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "aborted_line_restored", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "time_basis": "source"}
+{"at": "2026-11-15T23:39:32.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "decision": "pd-210860e34338064f0870", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-15T23:39:33.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-15T23:39:33.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T23:41:07.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-15T23:41:07.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "failed", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "time_basis": "source"}
+{"at": "2026-11-15T23:41:07.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "deferred", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "time_basis": "source"}
+{"at": "2026-11-15T23:41:07.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "aborted_line_restored", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "time_basis": "source"}
+{"at": "2026-11-15T23:46:37.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "decision": "pd-210860e34338064f0870", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-15T23:46:37.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-15T23:46:37.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-15T23:48:13.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-15T23:49:29.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "failed", "reason_sha256": "c395cb1bd137294145aa09e36ee75c44fdd23ed9f26149efb855e2bd756de9ef", "time_basis": "source"}
+{"at": "2026-11-15T23:49:29.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "aborted_line_restored", "reason_sha256": "def796e0dbfaa767d0eadaf1e586eca31094eb14798a781014720e302f80c76f", "time_basis": "source"}
+{"at": "2026-11-16T00:04:52.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "decision": "pd-210860e34338064f0870", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-16T00:04:53.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-16T00:04:53.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-16T00:06:27.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-16T00:07:33.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-16T00:07:35.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "failed", "reason_sha256": "80f50eb02afefb53bc94faa1e24e7e892512aeb00720172c443551495a9d7d40", "time_basis": "source"}
+{"at": "2026-11-16T00:07:35.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "event": "aborted_line_restored", "reason_sha256": "80f50eb02afefb53bc94faa1e24e7e892512aeb00720172c443551495a9d7d40", "time_basis": "source"}
+{"at": "2026-11-16T06:50:40.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "decision": "pd-210860e34338064f0870", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-16T06:50:40.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-16T06:50:40.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-16T06:51:59.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-16T06:53:07.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-16T06:54:29.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-16T06:54:36.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-16T06:54:37.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-16T07:00:30.000000Z", "candidate": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "decision": "pd-210860e34338064f0870", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-16T08:18:01.000000Z", "baseline": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "candidate": "bb36cee373c171697161a30ffe68ec6e130a4368", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-16T08:18:15.000000Z", "candidate": "bb36cee373c171697161a30ffe68ec6e130a4368", "decision": "pd-87eb61fb54dabe7c86c4", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-16T08:18:15.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-16T12:28:18.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-16T12:29:06.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-16T12:30:40.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-16T12:31:48.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-16T12:33:10.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-16T12:33:17.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-16T12:33:18.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-16T12:39:13.000000Z", "candidate": "bb36cee373c171697161a30ffe68ec6e130a4368", "decision": "pd-87eb61fb54dabe7c86c4", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-17T14:01:38.000000Z", "decision": "pd-87eb61fb54dabe7c86c4", "event": "window_prepared", "revision": "365fbad68ffed00f7fd7284398da16ab1b0e2abd", "time_basis": "source"}
+{"at": "2026-11-17T14:01:38.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-17T14:03:11.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-17T14:04:28.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-17T14:05:50.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-17T14:05:52.000000Z", "event": "window_released", "revision": "365fbad68ffed00f7fd7284398da16ab1b0e2abd", "time_basis": "source"}
+{"at": "2026-11-17T14:39:53.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-17T14:39:54.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-17T14:45:51.000000Z", "event": "window_restored", "revision": "365fbad68ffed00f7fd7284398da16ab1b0e2abd", "time_basis": "source"}
+{"at": "2026-11-17T15:32:06.000000Z", "event": "import_rejected", "reason_code": "GUARDED_TOO_LARGE", "reason_sha256": "3c657302bdbf5bc1544a3803effb76aa4812c515b899d63958fd0df6180cbcb8", "time_basis": "source"}
+{"at": "2026-11-18T14:49:49.000000Z", "decision": "pd-87eb61fb54dabe7c86c4", "event": "window_prepared", "revision": "bab17383eba17e64061ebeb7635d0e345f2731e5", "time_basis": "source"}
+{"at": "2026-11-18T14:49:49.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-18T14:51:17.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-18T14:52:25.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-18T14:53:50.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-18T14:53:52.000000Z", "event": "window_released", "revision": "bab17383eba17e64061ebeb7635d0e345f2731e5", "time_basis": "source"}
+{"at": "2026-11-18T15:04:51.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-18T15:04:52.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-18T15:10:54.000000Z", "event": "window_restored", "revision": "bab17383eba17e64061ebeb7635d0e345f2731e5", "time_basis": "source"}
+{"at": "2026-11-19T02:57:26.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-19T02:57:26.000000Z", "commit": "bab17383eba17e64061ebeb7635d0e345f2731e5", "event": "guardian_crash", "time_basis": "source"}
+{"at": "2026-11-19T02:57:26.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-19T02:58:26.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-19T02:58:46.000000Z", "event": "crash_settlement", "time_basis": "source"}
+{"at": "2026-11-19T02:58:49.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-19T02:58:49.000000Z", "event": "crash_recovery_failed", "reason_sha256": "b8aaf08ebccec12189ddd173281b55066362d4d90e02a16cfdf032d61b9930c0", "time_basis": "source"}
+{"at": "2026-11-19T08:58:56.000000Z", "event": "latch_retry", "time_basis": "source"}
+{"at": "2026-11-19T08:58:56.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-19T08:58:56.000000Z", "commit": "bab17383eba17e64061ebeb7635d0e345f2731e5", "event": "guardian_crash", "time_basis": "source"}
+{"at": "2026-11-19T08:58:56.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-19T08:58:56.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-19T08:58:59.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-19T08:58:59.000000Z", "event": "crash_recovery_failed", "reason_sha256": "b8aaf08ebccec12189ddd173281b55066362d4d90e02a16cfdf032d61b9930c0", "time_basis": "source"}
+{"at": "2026-11-19T14:59:34.000000Z", "event": "latch_retry", "time_basis": "source"}
+{"at": "2026-11-19T14:59:34.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-19T14:59:34.000000Z", "commit": "bab17383eba17e64061ebeb7635d0e345f2731e5", "event": "guardian_crash", "time_basis": "source"}
+{"at": "2026-11-19T14:59:34.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-19T14:59:34.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-19T14:59:37.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-19T14:59:37.000000Z", "event": "crash_recovery_failed", "reason_sha256": "b8aaf08ebccec12189ddd173281b55066362d4d90e02a16cfdf032d61b9930c0", "time_basis": "source"}
+{"at": "2026-11-19T20:59:43.000000Z", "event": "latch_retry", "time_basis": "source"}
+{"at": "2026-11-19T20:59:43.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-19T20:59:43.000000Z", "commit": "bab17383eba17e64061ebeb7635d0e345f2731e5", "event": "guardian_crash", "time_basis": "source"}
+{"at": "2026-11-19T20:59:43.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-19T20:59:43.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-19T20:59:46.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-19T20:59:46.000000Z", "event": "crash_recovery_failed", "reason_sha256": "b8aaf08ebccec12189ddd173281b55066362d4d90e02a16cfdf032d61b9930c0", "time_basis": "source"}
+{"at": "2026-11-20T03:00:07.000000Z", "event": "latch_retry", "time_basis": "source"}
+{"at": "2026-11-20T03:00:07.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-20T03:00:07.000000Z", "commit": "bab17383eba17e64061ebeb7635d0e345f2731e5", "event": "guardian_crash", "time_basis": "source"}
+{"at": "2026-11-20T03:00:07.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-20T03:00:07.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-20T03:00:12.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-20T03:00:12.000000Z", "event": "crash_recovery_failed", "reason_sha256": "b8aaf08ebccec12189ddd173281b55066362d4d90e02a16cfdf032d61b9930c0", "time_basis": "source"}
+{"at": "2026-11-20T09:00:33.000000Z", "event": "latch_retry", "time_basis": "source"}
+{"at": "2026-11-20T09:00:33.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-20T09:00:33.000000Z", "commit": "bab17383eba17e64061ebeb7635d0e345f2731e5", "event": "guardian_crash", "time_basis": "source"}
+{"at": "2026-11-20T09:00:33.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-20T09:00:34.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-20T09:00:36.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-20T09:00:36.000000Z", "event": "crash_recovery_failed", "reason_sha256": "b8aaf08ebccec12189ddd173281b55066362d4d90e02a16cfdf032d61b9930c0", "time_basis": "source"}
+{"at": "2026-11-20T15:00:46.000000Z", "event": "latch_retry", "time_basis": "source"}
+{"at": "2026-11-20T15:00:46.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-20T15:00:46.000000Z", "commit": "bab17383eba17e64061ebeb7635d0e345f2731e5", "event": "guardian_crash", "time_basis": "source"}
+{"at": "2026-11-20T15:00:46.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-20T15:00:46.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-20T15:00:49.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-20T15:00:49.000000Z", "event": "crash_recovery_failed", "reason_sha256": "b8aaf08ebccec12189ddd173281b55066362d4d90e02a16cfdf032d61b9930c0", "time_basis": "source"}
+{"at": "2026-11-20T21:01:12.000000Z", "event": "latch_retry", "time_basis": "source"}
+{"at": "2026-11-20T21:01:12.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-20T21:01:12.000000Z", "commit": "bab17383eba17e64061ebeb7635d0e345f2731e5", "event": "guardian_crash", "time_basis": "source"}
+{"at": "2026-11-20T21:01:12.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-20T21:01:12.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-20T21:01:15.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-20T21:01:15.000000Z", "event": "crash_recovery_failed", "reason_sha256": "b8aaf08ebccec12189ddd173281b55066362d4d90e02a16cfdf032d61b9930c0", "time_basis": "source"}
+{"at": "2026-11-21T03:02:10.000000Z", "event": "latch_retry", "time_basis": "source"}
+{"at": "2026-11-21T03:02:10.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-21T03:02:10.000000Z", "commit": "bab17383eba17e64061ebeb7635d0e345f2731e5", "event": "guardian_crash", "time_basis": "source"}
+{"at": "2026-11-21T03:02:10.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-21T03:02:10.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-21T03:02:13.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-21T03:02:13.000000Z", "event": "crash_recovery_failed", "reason_sha256": "b8aaf08ebccec12189ddd173281b55066362d4d90e02a16cfdf032d61b9930c0", "time_basis": "source"}
+{"at": "2026-11-21T11:17:25.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-21T11:21:32.000000Z", "baseline": "bab17383eba17e64061ebeb7635d0e345f2731e5", "candidate": "77215561d708fd6fb3b5a0669a0635dc382882af", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-21T11:37:19.000000Z", "baseline": "bab17383eba17e64061ebeb7635d0e345f2731e5", "candidate": "bf980d4d97b8b5ea89a78091c6f2ed210fd5472a", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-21T11:37:34.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-21T11:37:34.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-21T11:46:02.000000Z", "decision": "pd-8d15126df84d10a11fe2", "event": "window_prepared", "revision": "2bc39f1bbaeda68b9d8329a3df5ef40878cb622d", "time_basis": "source"}
+{"at": "2026-11-21T11:46:02.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-21T11:47:32.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-21T11:48:53.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-21T11:48:56.000000Z", "event": "window_release_failed", "reason_sha256": "cb1726596666b55ace0aa4649fef2933fff5032bf3e3d020f54223525eda5cd2", "time_basis": "source"}
+{"at": "2026-11-21T11:48:56.000000Z", "candidate": "2bc39f1bbaeda68b9d8329a3df5ef40878cb622d", "event": "aborted_line_restored", "reason_sha256": "cb1726596666b55ace0aa4649fef2933fff5032bf3e3d020f54223525eda5cd2", "time_basis": "source"}
+{"at": "2026-11-21T11:55:45.000000Z", "baseline": "bf980d4d97b8b5ea89a78091c6f2ed210fd5472a", "candidate": "c783acc58313fa6b2c02f0b7321efc8b72dcd300", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-21T11:58:25.000000Z", "candidate": "c783acc58313fa6b2c02f0b7321efc8b72dcd300", "decision": "pd-f0999e4a8f018ca3fde2", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-21T11:58:26.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-21T11:58:26.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-21T11:59:39.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-21T12:00:45.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-21T12:02:15.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-21T12:02:22.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-21T12:02:23.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-21T12:08:23.000000Z", "candidate": "c783acc58313fa6b2c02f0b7321efc8b72dcd300", "decision": "pd-f0999e4a8f018ca3fde2", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-21T12:34:31.000000Z", "baseline": "c783acc58313fa6b2c02f0b7321efc8b72dcd300", "candidate": "4a463589a053046d275418de8e5786f632260c70", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-21T12:35:37.000000Z", "candidate": "4a463589a053046d275418de8e5786f632260c70", "decision": "pd-698623e59377b8bafd23", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-21T12:35:37.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-21T18:37:41.000000Z", "candidate": "4a463589a053046d275418de8e5786f632260c70", "event": "deferred", "reason_code": "SUPERSEDED_BY_TIP", "reason_sha256": "2029adf89948666be1be420c51117b07b27ec4225df1a2d340ca1cc0d69abdad", "time_basis": "source"}
+{"at": "2026-11-21T18:43:24.000000Z", "baseline": "c783acc58313fa6b2c02f0b7321efc8b72dcd300", "candidate": "806fdd13c0a0dbdc65aa10fbe0774b917b6235ac", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-21T18:43:38.000000Z", "candidate": "806fdd13c0a0dbdc65aa10fbe0774b917b6235ac", "decision": "pd-33624a9394d3d25657d2", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-21T18:43:38.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-21T18:49:38.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-21T18:51:06.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-21T18:52:14.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-21T18:53:24.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-21T18:53:24.000000Z", "candidate": "806fdd13c0a0dbdc65aa10fbe0774b917b6235ac", "event": "failed", "reason_sha256": "b472fca1d816006013f11a252a8004ca5e1cd813c7666bf4d0d398c959367983", "time_basis": "source"}
+{"at": "2026-11-21T18:53:24.000000Z", "candidate": "806fdd13c0a0dbdc65aa10fbe0774b917b6235ac", "event": "rollback_begin", "reason_sha256": "b472fca1d816006013f11a252a8004ca5e1cd813c7666bf4d0d398c959367983", "time_basis": "source"}
+{"at": "2026-11-21T18:53:24.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-21T18:53:24.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-21T18:53:24.000000Z", "candidate": "806fdd13c0a0dbdc65aa10fbe0774b917b6235ac", "event": "rollback_failed", "reason_sha256": "c085a0350df38c229b3d41d031445f82d97115f228b0b91c3e71d75bfa4c0c80", "time_basis": "source"}
+{"at": "2026-11-21T18:54:56.000000Z", "event": "crash_recovery_begin", "time_basis": "source"}
+{"at": "2026-11-21T18:54:56.000000Z", "commit": "c783acc58313fa6b2c02f0b7321efc8b72dcd300", "event": "guardian_crash", "time_basis": "source"}
+{"at": "2026-11-21T18:54:56.000000Z", "event": "cgroup_census", "time_basis": "source"}
+{"at": "2026-11-21T18:55:56.000000Z", "event": "rollback_unit_stopped", "time_basis": "source"}
+{"at": "2026-11-21T18:55:59.000000Z", "event": "crash_retirement", "time_basis": "source"}
+{"at": "2026-11-21T18:55:59.000000Z", "decision": "pd-33624a9394d3d25657d2", "event": "crash_recovery_target", "time_basis": "source"}
+{"at": "2026-11-21T18:56:11.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-21T18:56:11.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-21T18:57:15.000000Z", "event": "recovery_started", "time_basis": "source"}
+{"at": "2026-11-21T19:02:16.000000Z", "event": "recovered", "time_basis": "source"}
+{"at": "2026-11-21T19:02:42.000000Z", "candidate": "806fdd13c0a0dbdc65aa10fbe0774b917b6235ac", "event": "latch_archived_after_verified_recovery", "time_basis": "source"}
+{"at": "2026-11-22T04:54:37.000000Z", "decision": "pd-33624a9394d3d25657d2", "event": "window_prepared", "revision": "d0f302045a212c7815b66b741eb2ab40cac6ec15", "time_basis": "source"}
+{"at": "2026-11-22T04:56:42.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-22T04:58:15.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-22T04:59:23.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-22T05:00:48.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-22T05:00:50.000000Z", "event": "window_released", "revision": "d0f302045a212c7815b66b741eb2ab40cac6ec15", "time_basis": "source"}
+{"at": "2026-11-22T05:04:58.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-22T05:04:58.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-22T05:11:02.000000Z", "event": "window_restored", "revision": "d0f302045a212c7815b66b741eb2ab40cac6ec15", "time_basis": "source"}
+{"at": "2026-11-22T14:57:16.000000Z", "decision": "pd-33624a9394d3d25657d2", "event": "window_prepared", "revision": "b8f9ea6878c06f23b7143875506222cd78b942b2", "time_basis": "source"}
+{"at": "2026-11-22T14:57:16.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-22T14:58:23.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-22T14:59:31.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-22T15:00:58.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-22T15:01:00.000000Z", "event": "window_released", "revision": "b8f9ea6878c06f23b7143875506222cd78b942b2", "time_basis": "source"}
+{"at": "2026-11-22T15:05:30.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-22T15:05:30.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-22T15:11:36.000000Z", "event": "window_restored", "revision": "b8f9ea6878c06f23b7143875506222cd78b942b2", "time_basis": "source"}
+{"at": "2026-11-23T08:12:44.000000Z", "decision": "pd-33624a9394d3d25657d2", "event": "window_prepared", "revision": "f45bcf5d138db2a0000fe46bee7723637a42a9ba", "time_basis": "source"}
+{"at": "2026-11-23T08:12:44.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-23T08:14:01.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-23T08:15:10.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-23T08:16:39.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-23T08:16:41.000000Z", "event": "window_released", "revision": "f45bcf5d138db2a0000fe46bee7723637a42a9ba", "time_basis": "source"}
+{"at": "2026-11-23T08:24:36.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-23T08:24:36.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-23T08:24:37.000000Z", "event": "window_restore_failed", "reason_sha256": "045ae8738d6158f9dfa05d9e418e6b832f8d45410513838555fdf5ff4e5dce6b", "time_basis": "source"}
+{"at": "2026-11-23T08:24:37.000000Z", "event": "window_restore_failed", "reason_sha256": "45f17d1845e2d86dba07c14b33d755825aa19d8c84d23a8624d0f292656655ad", "time_basis": "source"}
+{"at": "2026-11-23T10:13:33.000000Z", "event": "window_restored", "revision": "f45bcf5d138db2a0000fe46bee7723637a42a9ba", "time_basis": "source"}
+{"at": "2026-11-23T14:40:40.000000Z", "baseline": "f45bcf5d138db2a0000fe46bee7723637a42a9ba", "candidate": "a07b51abd9e7281e06f8bd394738ce0746c40d61", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-23T14:40:42.000000Z", "baseline": "f45bcf5d138db2a0000fe46bee7723637a42a9ba", "candidate": "a07b51abd9e7281e06f8bd394738ce0746c40d61", "decision": "pd-08e65e607fff0c1c16b0", "event": "capa_candidate_released", "time_basis": "source"}
+{"at": "2026-11-23T14:40:57.000000Z", "candidate": "a07b51abd9e7281e06f8bd394738ce0746c40d61", "decision": "pd-08e65e607fff0c1c16b0", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-23T14:40:57.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-23T14:40:57.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-23T14:42:20.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-23T14:43:28.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-23T14:43:31.000000Z", "candidate": "a07b51abd9e7281e06f8bd394738ce0746c40d61", "event": "failed", "reason_sha256": "8d00b68d861a82a6f6ada09fd44d824e3847491dac3c303f1c1c114cb4dc2d48", "time_basis": "source"}
+{"at": "2026-11-23T14:43:31.000000Z", "candidate": "a07b51abd9e7281e06f8bd394738ce0746c40d61", "event": "aborted_line_restored", "reason_sha256": "8d00b68d861a82a6f6ada09fd44d824e3847491dac3c303f1c1c114cb4dc2d48", "time_basis": "source"}
+{"at": "2026-11-23T14:46:18.000000Z", "baseline": "f45bcf5d138db2a0000fe46bee7723637a42a9ba", "candidate": "a07b51abd9e7281e06f8bd394738ce0746c40d61", "decision": "pd-08e65e607fff0c1c16b0", "event": "capa_pre_stop_retry", "time_basis": "source"}
+{"at": "2026-11-23T14:46:22.000000Z", "candidate": "a07b51abd9e7281e06f8bd394738ce0746c40d61", "decision": "pd-08e65e607fff0c1c16b0", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-23T14:46:22.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-23T14:47:47.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-23T14:49:02.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-23T14:50:11.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-23T14:51:41.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-23T14:51:55.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-23T14:51:55.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-23T14:58:03.000000Z", "candidate": "a07b51abd9e7281e06f8bd394738ce0746c40d61", "decision": "pd-08e65e607fff0c1c16b0", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-23T21:13:31.000000Z", "decision": "pd-08e65e607fff0c1c16b0", "event": "window_prepared", "revision": "003ce8f5e08c408d66a87854c4e9fe5310fba306", "time_basis": "source"}
+{"at": "2026-11-23T21:13:31.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-23T21:14:50.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-23T21:15:58.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-23T21:17:24.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-23T21:17:26.000000Z", "event": "window_released", "revision": "003ce8f5e08c408d66a87854c4e9fe5310fba306", "time_basis": "source"}
+{"at": "2026-11-23T21:55:21.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-23T22:01:28.000000Z", "event": "window_restored", "revision": "003ce8f5e08c408d66a87854c4e9fe5310fba306", "time_basis": "source"}
+{"at": "2026-11-24T20:15:47.000000Z", "decision": "pd-08e65e607fff0c1c16b0", "event": "window_prepared", "revision": "5e4b6cb3292921a4641570f2bf0b6dff1e0917d3", "time_basis": "source"}
+{"at": "2026-11-24T20:15:47.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-24T20:17:14.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-24T20:18:28.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-24T20:19:53.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-24T20:19:55.000000Z", "event": "window_released", "revision": "5e4b6cb3292921a4641570f2bf0b6dff1e0917d3", "time_basis": "source"}
+{"at": "2026-11-24T20:56:47.000000Z", "decision": "pd-766d21d0394e23078be0", "event": "window_restore_cutover_armed", "revision": "f334e9f182b15d1f3f23cd39435e5a88ac7368cb", "time_basis": "source"}
+{"at": "2026-11-24T21:17:48.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-24T21:24:03.000000Z", "event": "window_restored", "revision": "f334e9f182b15d1f3f23cd39435e5a88ac7368cb", "time_basis": "source"}
+{"at": "2026-11-25T08:32:28.000000Z", "baseline": "f334e9f182b15d1f3f23cd39435e5a88ac7368cb", "candidate": "8560acc407431d80cadc89c0c88b0be301302831", "event": "gate", "rc": -15, "time_basis": "source"}
+{"at": "2026-11-25T08:32:28.000000Z", "baseline": "f334e9f182b15d1f3f23cd39435e5a88ac7368cb", "candidate": "31a9ca0d", "event": "gate", "rc": -15, "time_basis": "source"}
+{"at": "2026-11-25T08:32:29.000000Z", "baseline": "f334e9f182b15d1f3f23cd39435e5a88ac7368cb", "candidate": "7a6e6681c69045731cac9debdd2dbb281fa4c483", "event": "gate", "rc": -15, "time_basis": "source"}
+{"at": "2026-11-25T08:35:18.000000Z", "baseline": "f334e9f182b15d1f3f23cd39435e5a88ac7368cb", "candidate": "f35daeeb83228f66b898379f3e311b9bac9f1760", "event": "gate", "rc": -15, "time_basis": "source"}
+{"at": "2026-11-25T08:38:06.000000Z", "baseline": "f334e9f182b15d1f3f23cd39435e5a88ac7368cb", "candidate": "a135272149a074c3d0a497894c1dc39f5f596f2e", "event": "gate", "rc": -15, "time_basis": "source"}
+{"at": "2026-11-25T08:43:23.000000Z", "baseline": "f334e9f182b15d1f3f23cd39435e5a88ac7368cb", "candidate": "23274cb1074e0b3de4ec9bdedbf4c3bfe4a314c0", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-25T08:43:36.000000Z", "candidate": "23274cb1074e0b3de4ec9bdedbf4c3bfe4a314c0", "decision": "pd-202e12df26651d6e2997", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-25T08:43:37.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-25T17:35:43.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-25T17:37:12.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-25T17:38:20.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-25T17:39:48.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-25T17:39:57.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-25T17:39:57.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-25T17:46:08.000000Z", "candidate": "23274cb1074e0b3de4ec9bdedbf4c3bfe4a314c0", "decision": "pd-202e12df26651d6e2997", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-26T05:20:08.000000Z", "decision": "pd-202e12df26651d6e2997", "event": "window_prepared", "revision": "951d5a2e0cfc0e2d1d81e85c3dd4c86647dcaaa0", "time_basis": "source"}
+{"at": "2026-11-26T05:20:08.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-26T05:21:23.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-26T05:22:32.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-26T05:24:01.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-26T05:24:03.000000Z", "event": "window_released", "revision": "951d5a2e0cfc0e2d1d81e85c3dd4c86647dcaaa0", "time_basis": "source"}
+{"at": "2026-11-26T06:21:28.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-26T06:27:42.000000Z", "event": "window_restored", "revision": "951d5a2e0cfc0e2d1d81e85c3dd4c86647dcaaa0", "time_basis": "source"}
+{"at": "2026-11-26T08:49:57.000000Z", "baseline": "951d5a2e0cfc0e2d1d81e85c3dd4c86647dcaaa0", "candidate": "543feec6919b1b3d1a676931a0d42bd73a415188", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-26T08:50:10.000000Z", "candidate": "543feec6919b1b3d1a676931a0d42bd73a415188", "decision": "pd-1508606bb0c275100599", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-26T08:50:10.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-26T15:04:14.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-26T15:05:38.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-26T15:06:55.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-26T15:08:29.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-26T15:08:39.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-26T15:08:39.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-26T15:14:55.000000Z", "candidate": "543feec6919b1b3d1a676931a0d42bd73a415188", "decision": "pd-1508606bb0c275100599", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-27T05:01:32.000000Z", "candidate": "a3f88c663da6703aa39f278169031926a76d681f", "event": "owner_role_update_queued", "time_basis": "source"}
+{"at": "2026-11-27T05:06:40.000000Z", "baseline": "543feec6919b1b3d1a676931a0d42bd73a415188", "candidate": "a3f88c663da6703aa39f278169031926a76d681f", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-27T05:06:56.000000Z", "candidate": "a3f88c663da6703aa39f278169031926a76d681f", "decision": "pd-ae0c97332a11df674c34", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-27T05:06:56.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-27T05:06:56.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-27T05:08:33.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-27T05:09:56.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-27T05:11:28.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-27T05:11:37.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-27T05:11:37.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-27T05:17:58.000000Z", "candidate": "a3f88c663da6703aa39f278169031926a76d681f", "decision": "pd-ae0c97332a11df674c34", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-27T20:40:29.000000Z", "decision": "pd-ae0c97332a11df674c34", "event": "window_prepared", "revision": "d08b6fe2e2b268f1e84e701846bc9a79bde920a6", "time_basis": "source"}
+{"at": "2026-11-27T20:40:29.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-27T20:41:59.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-27T20:43:10.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-27T20:44:40.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-27T20:44:42.000000Z", "event": "window_released", "revision": "d08b6fe2e2b268f1e84e701846bc9a79bde920a6", "time_basis": "source"}
+{"at": "2026-11-27T20:44:52.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-27T20:51:09.000000Z", "event": "window_restored", "revision": "d08b6fe2e2b268f1e84e701846bc9a79bde920a6", "time_basis": "source"}
+{"at": "2026-11-27T21:19:30.000000Z", "candidate": "4f3d55ca4aa1778a25dbf9a0b186bf8e0e19673a", "event": "owner_swe1_loop_update_queued", "time_basis": "source"}
+{"at": "2026-11-27T21:25:00.000000Z", "baseline": "d08b6fe2e2b268f1e84e701846bc9a79bde920a6", "candidate": "4f3d55ca4aa1778a25dbf9a0b186bf8e0e19673a", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-27T21:25:13.000000Z", "candidate": "4f3d55ca4aa1778a25dbf9a0b186bf8e0e19673a", "decision": "pd-0d2d0c6850372a74ddad", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-27T21:25:13.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-28T01:55:16.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-28T01:56:38.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-28T01:57:47.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-28T01:59:17.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-28T01:59:26.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-28T01:59:26.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-28T02:05:44.000000Z", "candidate": "4f3d55ca4aa1778a25dbf9a0b186bf8e0e19673a", "decision": "pd-0d2d0c6850372a74ddad", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-28T04:55:05.000000Z", "candidate": "c193a77519d92c21038eb859c942c28c10018a52", "event": "owner_capa_retry_barrier_queued", "time_basis": "source"}
+{"at": "2026-11-28T05:00:53.000000Z", "baseline": "4f3d55ca4aa1778a25dbf9a0b186bf8e0e19673a", "candidate": "c193a77519d92c21038eb859c942c28c10018a52", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-28T05:01:06.000000Z", "candidate": "c193a77519d92c21038eb859c942c28c10018a52", "decision": "pd-580e925282807b8726aa", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-28T05:21:06.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-28T05:22:15.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-28T05:23:25.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-28T05:24:55.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-28T05:25:05.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-28T05:25:05.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-28T05:31:22.000000Z", "candidate": "c193a77519d92c21038eb859c942c28c10018a52", "decision": "pd-580e925282807b8726aa", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-28T05:58:06.000000Z", "decision": "pd-580e925282807b8726aa", "event": "window_prepared", "revision": "2fdb451232f4b342cc3fb58093fc329495612b3c", "time_basis": "source"}
+{"at": "2026-11-28T05:58:06.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-28T05:59:25.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-28T06:00:33.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-28T06:02:04.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-28T06:02:06.000000Z", "event": "window_released", "revision": "2fdb451232f4b342cc3fb58093fc329495612b3c", "time_basis": "source"}
+{"at": "2026-11-28T06:15:55.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-28T06:22:12.000000Z", "event": "window_restored", "revision": "2fdb451232f4b342cc3fb58093fc329495612b3c", "time_basis": "source"}
+{"at": "2026-11-28T06:22:27.000000Z", "decision": "pd-580e925282807b8726aa", "event": "window_prepared", "revision": "c655bdc7a8b966d585e4d905c0a024577d25e080", "time_basis": "source"}
+{"at": "2026-11-28T06:22:27.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-28T06:24:03.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-28T06:25:17.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-28T06:26:48.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-28T06:26:50.000000Z", "event": "window_released", "revision": "c655bdc7a8b966d585e4d905c0a024577d25e080", "time_basis": "source"}
+{"at": "2026-11-28T07:26:28.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-28T07:32:45.000000Z", "event": "window_restored", "revision": "c655bdc7a8b966d585e4d905c0a024577d25e080", "time_basis": "source"}
+{"at": "2026-11-28T07:56:33.000000Z", "decision": "pd-580e925282807b8726aa", "event": "window_prepared", "revision": "37f3b67fdaf1c9f84ef51a2d3f06cbe564284851", "time_basis": "source"}
+{"at": "2026-11-28T07:56:33.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-28T07:58:05.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-28T07:59:15.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-28T08:00:46.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-28T08:00:48.000000Z", "event": "window_released", "revision": "37f3b67fdaf1c9f84ef51a2d3f06cbe564284851", "time_basis": "source"}
+{"at": "2026-11-28T09:31:12.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-28T09:37:27.000000Z", "event": "window_restored", "revision": "37f3b67fdaf1c9f84ef51a2d3f06cbe564284851", "time_basis": "source"}
+{"at": "2026-11-28T10:16:55.000000Z", "candidate": "536b516a565f9c561691b668536a62f6646f06f3", "commit": "5ee782fcabbf614776f38740f2c1ea2e6c9768ea", "event": "imported", "time_basis": "source"}
+{"at": "2026-11-28T10:22:01.000000Z", "baseline": "37f3b67fdaf1c9f84ef51a2d3f06cbe564284851", "candidate": "5ee782fcabbf614776f38740f2c1ea2e6c9768ea", "event": "gate", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-28T10:22:13.000000Z", "candidate": "5ee782fcabbf614776f38740f2c1ea2e6c9768ea", "decision": "pd-c3f6ad51a393254593f8", "event": "prepared", "time_basis": "source"}
+{"at": "2026-11-28T10:22:13.000000Z", "event": "hold", "time_basis": "source"}
+{"at": "2026-11-28T10:22:13.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-28T10:23:50.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-28T10:24:59.000000Z", "event": "captured", "time_basis": "source"}
+{"at": "2026-11-28T10:26:30.000000Z", "event": "stop", "time_basis": "source"}
+{"at": "2026-11-28T10:26:39.000000Z", "event": "guard_recheck", "time_basis": "source"}
+{"at": "2026-11-28T10:26:39.000000Z", "event": "start", "rc": 0, "time_basis": "source"}
+{"at": "2026-11-28T10:32:56.000000Z", "candidate": "5ee782fcabbf614776f38740f2c1ea2e6c9768ea", "decision": "pd-c3f6ad51a393254593f8", "event": "deployed", "time_basis": "source"}
+{"at": "2026-11-28T15:20:37.000000Z", "decision": "pd-c3f6ad51a393254593f8", "event": "window_prepared", "revision": "06d08818a984ec25df7cdf7db709a4bd4d4f10cd", "time_basis": "source"}
+{"at": "2026-11-28T15:20:37.000000Z", "event": "close_unlaunched", "time_basis": "source"}
+{"at": "2026-11-28T15:22:05.000000Z", "event": "clear_hold", "time_basis": "source"}
+{"at": "2026-11-28T15:23:14.000000Z", "event": "window_captured", "time_basis": "source"}
+{"at": "2026-11-28T15:24:47.000000Z", "event": "window_stop", "time_basis": "source"}
+{"at": "2026-11-28T15:24:49.000000Z", "event": "window_released", "revision": "06d08818a984ec25df7cdf7db709a4bd4d4f10cd", "time_basis": "source"}

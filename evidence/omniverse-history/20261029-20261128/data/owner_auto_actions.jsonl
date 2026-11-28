@@ -1,0 +1,2 @@
+{"action": "CLOSE_STALLED_RECOVERY", "at": "2026-11-17T13:58:24.000000Z", "closed": true, "idle_s": 7439, "order_id": "afo-7133fbdef115e5a3", "request_id": "WO-F014-SWE1-TIMM-20261114-L52B", "time_basis": "source"}
+{"action": "CLOSE_STALLED_RECOVERY", "at": "2026-11-22T04:46:18.000000Z", "closed": true, "idle_s": 7234, "order_id": "afo-23d80004142dba25", "request_id": "WO-F014-SWE1-TIMM-20261114-L52G", "time_basis": "source"}

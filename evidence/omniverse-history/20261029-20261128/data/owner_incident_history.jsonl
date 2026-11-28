@@ -1,0 +1,2 @@
+{"at": "2026-11-03T17:30:47.936509Z", "incident_id": "inc-efb6d9d231ae", "reason_sha256": "e1d46b580155408f060710c32890b0804a7b526723eb8b8ec79e1639e66dded4", "seq": 86, "time_basis": "source", "to_state": "DETECTED"}
+{"at": "2026-11-03T17:30:47.967364Z", "from_state": "DETECTED", "incident_id": "inc-efb6d9d231ae", "reason_sha256": "dac47a5badb94b822f9e1c813d2540fb9480a5faf6206ec2e4f106c41d6b395b", "seq": 87, "time_basis": "source", "to_state": "TRIAGED"}

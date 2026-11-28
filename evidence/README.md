@@ -1,6 +1,8 @@
 # Evidence directory
 
-This directory deliberately has no production evidence. Populate from **real tool invocations** and authenticated review records for a particular build/driver/baseline.
+Evidence comes from real tool invocations and authenticated review records for a particular build, driver, or baseline.
+
+- [Omniverse 30-day self-management and repair review](omniverse-history/20261029-20261128/README.md) includes the offline evidence catalog and analysis tables for Astra.
 
 Mandatory files for the example quality gate:
 - `metrics.json` matching `templates/metrics.example.json` (real hardware/ELF evidence)

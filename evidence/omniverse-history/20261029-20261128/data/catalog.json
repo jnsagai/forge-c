@@ -1,0 +1,1027 @@
+{
+  "datasets": {
+    "afo_attempts": {
+      "bytes": 78556,
+      "coverage": {
+        "seen": 155
+      },
+      "file": "afo_attempts.jsonl",
+      "first": "2026-11-04T09:14:04.814698Z",
+      "last": "2026-11-28T10:36:50.899407Z",
+      "rows": 155,
+      "sha256": "5e1a99fac3b4125c53016fc52034b0ef41e4a8140a9310a13886f1944292ef02",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_attempts"
+    },
+    "afo_checkpoints": {
+      "bytes": 46340,
+      "coverage": {
+        "seen": 140
+      },
+      "file": "afo_checkpoints.jsonl",
+      "first": "2026-11-06T12:39:53.492592Z",
+      "last": "2026-11-16T12:28:00.310563Z",
+      "rows": 140,
+      "sha256": "e3a9fe25bf4dc90a4d93cffd222af107045fa53dc9dc4f4db39939f0427c9b3c",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_checkpoints"
+    },
+    "afo_commands_outbox": {
+      "bytes": 54084,
+      "coverage": {
+        "seen": 224
+      },
+      "file": "afo_commands_outbox.jsonl",
+      "first": "2026-11-04T09:14:04.817205Z",
+      "last": "2026-11-28T14:45:03.967086Z",
+      "rows": 224,
+      "sha256": "4486a7c533712189d04da9334c98cd1ca41c8669681a2aeb4d0159fa330bcd78",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_commands_outbox"
+    },
+    "afo_completion_receipts": {
+      "bytes": 8432,
+      "coverage": {
+        "seen": 12
+      },
+      "file": "afo_completion_receipts.jsonl",
+      "first": "2026-11-07T10:09:59.421474Z",
+      "last": "2026-11-11T19:51:10.411865Z",
+      "rows": 12,
+      "sha256": "c98ad551bbbe3ce48191ce715fb99c2667ab356db34a7594374bc2abe014f26e",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_completion_receipts"
+    },
+    "afo_dead_letters": {
+      "bytes": 10075,
+      "coverage": {
+        "seen": 31
+      },
+      "file": "afo_dead_letters.jsonl",
+      "first": "2026-11-06T15:34:20.701957Z",
+      "last": "2026-11-12T12:45:15.792582Z",
+      "rows": 31,
+      "sha256": "1ce8888d4a063c3461f9a23f7a8eebfe57c89e48f67aeaaa26e270ab83db7c4a",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_dead_letters"
+    },
+    "afo_dependency_waits": {
+      "bytes": 30033,
+      "coverage": {
+        "seen": 125
+      },
+      "file": "afo_dependency_waits.jsonl",
+      "first": "2026-11-06T12:39:52.456378Z",
+      "last": "2026-11-28T14:53:22.397909Z",
+      "rows": 125,
+      "sha256": "2b0a3a95abfad7b8150bfb4011701be90b03a20115f0c230146c98045e1d3764",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_dependency_waits"
+    },
+    "afo_execution_evidence": {
+      "bytes": 1769984,
+      "coverage": {
+        "linked_job_creation": 17931,
+        "seen": 17931
+      },
+      "file": "afo_execution_evidence.jsonl.gz",
+      "first": "2026-11-04T22:47:09.303607Z",
+      "last": "2026-11-28T14:45:14.018536Z",
+      "rows": 17931,
+      "sha256": "41ace63b9d7bdf390b4bf938bfb3125d2eb44f80864029af6715b082096f15f6",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_execution_evidence"
+    },
+    "afo_execution_liveness": {
+      "bytes": 98799,
+      "coverage": {
+        "seen": 161
+      },
+      "file": "afo_execution_liveness.jsonl",
+      "first": "2026-11-04T22:50:59.942801Z",
+      "last": "2026-11-28T14:53:22.877031Z",
+      "rows": 161,
+      "sha256": "a46d1173844face74a3909d41638ce84ad2cdca7890bbbd672de4e9eea911148",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_execution_liveness"
+    },
+    "afo_independent_decisions": {
+      "bytes": 130330,
+      "coverage": {
+        "seen": 306,
+        "undated_snapshot": 206
+      },
+      "file": "afo_independent_decisions.jsonl",
+      "first": "2026-11-05T16:58:21.714764Z",
+      "last": "2026-11-28T15:53:34.633975Z",
+      "rows": 306,
+      "sha256": "b765a40f01d57302d0791840ae5c1377011afc59079a78b719b8bc8d7b345af8",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_independent_decisions"
+    },
+    "afo_lifecycle_events": {
+      "bytes": 834402,
+      "coverage": {
+        "seen": 1929
+      },
+      "file": "afo_lifecycle_events.jsonl",
+      "first": "2026-11-04T09:14:04.659735Z",
+      "last": "2026-11-28T14:53:32.391464Z",
+      "rows": 1929,
+      "sha256": "5955824d78edc594f901c534dcb05cb945b3a19eeb9ae0b702ba5d598ba6c3de",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_lifecycle_events"
+    },
+    "afo_local_agent_jobs": {
+      "bytes": 49707,
+      "coverage": {
+        "seen": 37
+      },
+      "file": "afo_local_agent_jobs.jsonl",
+      "first": "2026-11-06T15:38:06.882168Z",
+      "last": "2026-11-28T14:45:14.018536Z",
+      "rows": 37,
+      "sha256": "5b6d575714c2d62edc720093f94c54b5216b18cd5011f526424370adc8ccb303",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_local_agent_jobs"
+    },
+    "afo_maintainer_proposals": {
+      "bytes": 2431,
+      "coverage": {
+        "seen": 4
+      },
+      "file": "afo_maintainer_proposals.jsonl",
+      "first": "2026-11-17T15:14:14.199435Z",
+      "last": "2026-11-28T10:16:53.329701Z",
+      "rows": 4,
+      "sha256": "43ec9b541d1780f5a2b763f75c8d872043baea273ee8e6e3a69189bb4e4c65d2",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_maintainer_proposals"
+    },
+    "afo_mission_counters": {
+      "bytes": 104141,
+      "coverage": {
+        "linked_job_creation": 4868,
+        "seen": 4868
+      },
+      "file": "afo_mission_counters.jsonl.gz",
+      "first": "2026-11-06T16:55:08.724788Z",
+      "last": "2026-11-28T10:36:50.734056Z",
+      "rows": 4868,
+      "sha256": "25854295333207dda3888ecd96325112382275aaeeed6284e769e3549eb668c8",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_mission_counters"
+    },
+    "afo_mission_executions": {
+      "bytes": 41409,
+      "coverage": {
+        "seen": 161
+      },
+      "file": "afo_mission_executions.jsonl",
+      "first": "2026-11-04T22:50:57.459835Z",
+      "last": "2026-11-28T14:45:15.738450Z",
+      "rows": 161,
+      "sha256": "63d4365ccb8fe309b20c2550cc282482b73281c83b4129d63096b85701a44f25",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_mission_executions"
+    },
+    "afo_mission_orders": {
+      "bytes": 20143,
+      "coverage": {
+        "linked_order_creation": 122,
+        "seen": 122
+      },
+      "file": "afo_mission_orders.jsonl",
+      "first": "2026-11-04T22:47:09.303607Z",
+      "last": "2026-11-28T10:36:50.734056Z",
+      "rows": 122,
+      "sha256": "b20b1c1d5d9694ba267174d0f3202c0a702e8159727a4c0bdb7faf6b5c976d79",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_mission_orders"
+    },
+    "afo_missions": {
+      "bytes": 1637,
+      "coverage": {
+        "seen": 5
+      },
+      "file": "afo_missions.jsonl",
+      "first": "2026-11-04T22:50:57.061356Z",
+      "last": "2026-11-07T17:05:10.439842Z",
+      "rows": 5,
+      "sha256": "18070e57e2e1aa595f62058aa583236832a8e33f886748c54f3f119052aa8b37",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_missions"
+    },
+    "afo_notifications": {
+      "bytes": 9362,
+      "coverage": {
+        "seen": 31
+      },
+      "file": "afo_notifications.jsonl",
+      "first": "2026-11-06T15:34:20.702143Z",
+      "last": "2026-11-12T12:45:15.792703Z",
+      "rows": 31,
+      "sha256": "de2fff4734171f121753ae1a9830e934fe6a41c272a2e9db215de0c7a3754a7e",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_notifications"
+    },
+    "afo_operator_actions": {
+      "bytes": 46255,
+      "coverage": {
+        "seen": 245
+      },
+      "file": "afo_operator_actions.jsonl",
+      "first": "2026-11-06T19:13:04.000523Z",
+      "last": "2026-11-28T15:22:05.656409Z",
+      "rows": 245,
+      "sha256": "339607eb5e29822bf8ccaa9b6f6595e54d5efbea2aa7dc3646a18034f0c1af8c",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_operator_actions"
+    },
+    "afo_product_jobs": {
+      "bytes": 104910,
+      "coverage": {
+        "linked_order_creation": 124,
+        "seen": 124
+      },
+      "file": "afo_product_jobs.jsonl",
+      "first": "2026-11-04T22:47:09.303607Z",
+      "last": "2026-11-28T10:36:50.734056Z",
+      "rows": 124,
+      "sha256": "73df544ca218a48b0c129d79793cd110596c1cfdfdeedb8a3c5807b31b5a567e",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_product_jobs"
+    },
+    "afo_recovery_incidents": {
+      "bytes": 17446,
+      "coverage": {
+        "linked_order_creation": 68,
+        "seen": 68
+      },
+      "file": "afo_recovery_incidents.jsonl",
+      "first": "2026-11-04T22:47:09.303607Z",
+      "last": "2026-11-21T11:38:47.062994Z",
+      "rows": 68,
+      "sha256": "fcf074fbbce5c39c65bb24c8fbfeb8ef8051bab3bd852a82ff178e7bedf66d23",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_recovery_incidents"
+    },
+    "afo_recovery_plans": {
+      "bytes": 32687,
+      "coverage": {
+        "seen": 56
+      },
+      "file": "afo_recovery_plans.jsonl",
+      "first": "2026-11-06T12:40:23.533747Z",
+      "last": "2026-11-28T05:20:09.505453Z",
+      "rows": 56,
+      "sha256": "7445eca97499b90cb950bf69243239c9c6db4568deccf81910fc29d4394437c9",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_recovery_plans"
+    },
+    "afo_request_ledger": {
+      "bytes": 881709,
+      "coverage": {
+        "seen": 13776
+      },
+      "file": "afo_request_ledger.jsonl.gz",
+      "first": "2026-11-06T15:34:33.433367Z",
+      "last": "2026-11-28T14:52:45.139327Z",
+      "rows": 13776,
+      "sha256": "73cf58d1adb92d20d74bcd3b6bad196f3857bac4b51b8b2d9ba14a8e377cf9f7",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_request_ledger"
+    },
+    "afo_semantic_proposals": {
+      "bytes": 1440,
+      "coverage": {
+        "linked_job_creation": 6,
+        "seen": 6
+      },
+      "file": "afo_semantic_proposals.jsonl",
+      "first": "2026-11-07T10:08:37.033636Z",
+      "last": "2026-11-11T19:48:01.203686Z",
+      "rows": 6,
+      "sha256": "0279b42b02635395428d346fc9c070e7c352371aa629aa33f091167e3ada1226",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_semantic_proposals"
+    },
+    "afo_work_orders": {
+      "bytes": 122875,
+      "coverage": {
+        "seen": 180
+      },
+      "file": "afo_work_orders.jsonl",
+      "first": "2026-11-04T09:14:04.659651Z",
+      "last": "2026-11-28T10:36:50.734056Z",
+      "rows": 180,
+      "sha256": "e8b1e3a9f22ff9ac8541ad067af4f26cd3e523a6e527a874200c95c01942652f",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/line-queue.sqlite3#afo_work_orders"
+    },
+    "early_delivery_receipts": {
+      "bytes": 2911,
+      "coverage": {
+        "seen": 7
+      },
+      "file": "early_delivery_receipts.jsonl",
+      "first": "2026-10-30T20:37:46.314114Z",
+      "last": "2026-10-30T21:44:05.537605Z",
+      "rows": 7,
+      "sha256": "75fca8f0c5174f3a612d24586fe23adfce1abca2e7f4c23d3db92fe52ea05294",
+      "source": null
+    },
+    "gate_events": {
+      "bytes": 1255051,
+      "coverage": {
+        "seen": 2720
+      },
+      "file": "gate_events.jsonl",
+      "first": "2026-10-31T20:00:41.481324Z",
+      "last": "2026-11-28T14:44:26.752818Z",
+      "rows": 2720,
+      "sha256": "275f910053370843d317ffa3284e35d1b363d165ee18735716fefa3bf1f8a977",
+      "source": "swe1-fabro-20261031/lrtx/state/workorders/{workspace}/.forge-run/gates/gate-log.jsonl"
+    },
+    "inspection_actions": {
+      "bytes": 912,
+      "coverage": {
+        "seen": 6
+      },
+      "file": "inspection_actions.jsonl",
+      "first": "2026-11-26T15:17:39.211507Z",
+      "last": "2026-11-28T11:03:24.489940Z",
+      "rows": 6,
+      "sha256": "99e4876d3aa583dd3e7aafe70807f19d0d210a0c0cf129a1e593a6d5948ff94a",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/partial-inspection.sqlite3#actions"
+    },
+    "inspection_cycles": {
+      "bytes": 569749,
+      "coverage": {
+        "seen": 819
+      },
+      "file": "inspection_cycles.jsonl",
+      "first": "2026-10-31T20:10:45.546473Z",
+      "last": "2026-11-28T14:44:25.084054Z",
+      "rows": 819,
+      "sha256": "3c0024ecc025027753a6bd8310089bfdc63b823db2c6caf8fc1a1ed3e93a5439",
+      "source": "swe1-fabro-20261031/lrtx/state/workorders/{workspace}/inspection/*/INS-*.json"
+    },
+    "inspection_swe1_score_policies": {
+      "bytes": 135,
+      "coverage": {
+        "seen": 1
+      },
+      "file": "inspection_swe1_score_policies.jsonl",
+      "first": "2026-11-26T08:34:26.582390Z",
+      "last": "2026-11-26T08:34:26.582390Z",
+      "rows": 1,
+      "sha256": "525c0fe8d96c1c1629c519ad0db0242b6cd172144c0081d5b8b2c898cb3e72d7",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/partial-inspection.sqlite3#swe1_score_policies"
+    },
+    "job_experience": {
+      "bytes": 566743,
+      "coverage": {
+        "seen": 1580
+      },
+      "file": "job_experience.jsonl",
+      "first": "2026-10-31T20:00:42.243033Z",
+      "last": "2026-11-28T14:51:03.742237Z",
+      "rows": 1580,
+      "sha256": "2d17ba1233a0b943a89e231a8ce3c74b2d808e31d8770ef1dcfe795575ece7bd",
+      "source": "swe1-fabro-20261031/lrtx/state/knowledge/lessons.sqlite3#job_experience"
+    },
+    "learning_dispositions": {
+      "bytes": 496080,
+      "coverage": {
+        "seen": 1580
+      },
+      "file": "learning_dispositions.jsonl",
+      "first": "2026-10-31T20:00:49.214271Z",
+      "last": "2026-11-28T14:51:04.283886Z",
+      "rows": 1580,
+      "sha256": "1e6c2d743188ea0b0dcc4fb5deb2f114f65c58fc558c13c793d46e7d5efd4c7c",
+      "source": "swe1-fabro-20261031/lrtx/state/knowledge/lessons.sqlite3#learning_dispositions"
+    },
+    "learning_history": {
+      "bytes": 64608,
+      "coverage": {
+        "seen": 3160
+      },
+      "file": "learning_history.jsonl.gz",
+      "first": "2026-10-31T20:00:48.028756Z",
+      "last": "2026-11-28T14:51:04.283886Z",
+      "rows": 3160,
+      "sha256": "0add4f8ea0b7c3f7ce54f997455e70eaecbc2482bd969e06857140c52da7f16d",
+      "source": "swe1-fabro-20261031/lrtx/state/knowledge/lessons.sqlite3#learning_history"
+    },
+    "lesson_history": {
+      "bytes": 1661,
+      "coverage": {
+        "seen": 7
+      },
+      "file": "lesson_history.jsonl",
+      "first": "2026-11-04T12:29:10.746351Z",
+      "last": "2026-11-04T12:33:25.657136Z",
+      "rows": 7,
+      "sha256": "583778aecb0c8981f76c2f5e40e27ab98bd1f8bb89a4b81310775b398e74c1b1",
+      "source": "swe1-fabro-20261031/lrtx/state/knowledge/lessons.sqlite3#lesson_history"
+    },
+    "lesson_qualifications": {
+      "bytes": 1110,
+      "coverage": {
+        "linked_experience_creation": 2,
+        "seen": 2
+      },
+      "file": "lesson_qualifications.jsonl",
+      "first": "2026-11-04T12:10:59.832967Z",
+      "last": "2026-11-04T12:10:59.832967Z",
+      "rows": 2,
+      "sha256": "3f902344d46f01a96c5057d728d7c71056d6004ef8d8dae68a983bc20e7833f5",
+      "source": "swe1-fabro-20261031/lrtx/state/knowledge/lessons.sqlite3#lesson_qualifications"
+    },
+    "lessons": {
+      "bytes": 791,
+      "coverage": {
+        "seen": 2
+      },
+      "file": "lessons.jsonl",
+      "first": "2026-11-04T12:29:10.746351Z",
+      "last": "2026-11-04T12:33:25.440219Z",
+      "rows": 2,
+      "sha256": "abe9bf7983ba8f4cc1a7c54585507a25ae9d7068c123bdafbee1d4d1cdfccc34",
+      "source": "swe1-fabro-20261031/lrtx/state/knowledge/lessons.sqlite3#lessons"
+    },
+    "line_acks": {
+      "bytes": 62,
+      "coverage": {
+        "seen": 1
+      },
+      "file": "line_acks.jsonl",
+      "first": "2026-11-14T06:46:19.000000Z",
+      "last": "2026-11-14T06:46:19.000000Z",
+      "rows": 1,
+      "sha256": "137e6008ac7c08d8775d7b2460e3da826c6f59d39be919eb56b559e5f5031472",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/acks.jsonl"
+    },
+    "line_cre_benchmark_runs": {
+      "bytes": 20434,
+      "coverage": {
+        "seen": 16
+      },
+      "file": "line_cre_benchmark_runs.jsonl",
+      "first": "2026-11-17T14:39:21.335615Z",
+      "last": "2026-11-28T10:13:59.276312Z",
+      "rows": 16,
+      "sha256": "3a7641df30027a032ab0f5b3cf88253ea309668128867e84ea7f7901122eb691",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/incidents.sqlite3#cre_benchmark_runs"
+    },
+    "line_cre_capa": {
+      "bytes": 1404,
+      "coverage": {
+        "seen": 6
+      },
+      "file": "line_cre_capa.jsonl",
+      "first": "2026-11-15T13:13:36.149695Z",
+      "last": "2026-11-28T10:08:44.094348Z",
+      "rows": 6,
+      "sha256": "b56a7518ca8fd50722c8feef8e0422e6151c16e4c616b7af4a53e54e8e706a49",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/incidents.sqlite3#cre_capa"
+    },
+    "line_cre_capa_history": {
+      "bytes": 2810,
+      "coverage": {
+        "seen": 12
+      },
+      "file": "line_cre_capa_history.jsonl",
+      "first": "2026-11-15T13:13:35.589265Z",
+      "last": "2026-11-28T10:08:44.094348Z",
+      "rows": 12,
+      "sha256": "487ec9db0da4211ad91ae04a63116f56685524420cafe285cce9b656ff580a38",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/incidents.sqlite3#cre_capa_history"
+    },
+    "line_cre_capa_links": {
+      "bytes": 3690,
+      "coverage": {
+        "seen": 18
+      },
+      "file": "line_cre_capa_links.jsonl",
+      "first": "2026-11-15T13:13:36.539345Z",
+      "last": "2026-11-28T10:08:47.466139Z",
+      "rows": 18,
+      "sha256": "24786f8b7a2114981e83f1257400071a5f5ec4c424bae3af2d828716792465e0",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/incidents.sqlite3#cre_capa_links"
+    },
+    "line_cre_events": {
+      "bytes": 943032,
+      "coverage": {
+        "seen": 2888
+      },
+      "file": "line_cre_events.jsonl",
+      "first": "2026-10-31T20:00:36.432418Z",
+      "last": "2026-11-28T14:44:29.460926Z",
+      "rows": 2888,
+      "sha256": "b5de1db1a61387be38ad11337471cce4212aa0112f505edc3151fd06a618fec3",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/incidents.sqlite3#cre_events"
+    },
+    "line_cre_promotion_decisions": {
+      "bytes": 63297,
+      "coverage": {
+        "seen": 9
+      },
+      "file": "line_cre_promotion_decisions.jsonl",
+      "first": "2026-11-15T13:16:44.783322Z",
+      "last": "2026-11-28T10:14:00.880328Z",
+      "rows": 9,
+      "sha256": "44e428255bc4a90dc1bfd6b919991ef44efe710e67556d94b6033718d50f8bee",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/incidents.sqlite3#cre_promotion_decisions"
+    },
+    "line_cre_reproducer_runs": {
+      "bytes": 656064,
+      "coverage": {
+        "seen": 1975
+      },
+      "file": "line_cre_reproducer_runs.jsonl",
+      "first": "2026-11-15T13:13:34.740199Z",
+      "last": "2026-11-28T10:13:01.283208Z",
+      "rows": 1975,
+      "sha256": "0b9bc5342e97a64f54ebeb7dfc694e46941a5ee6d3802229610ac5d62e16839d",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/incidents.sqlite3#cre_reproducer_runs"
+    },
+    "line_cre_side_effects": {
+      "bytes": 149808,
+      "coverage": {
+        "seen": 876
+      },
+      "file": "line_cre_side_effects.jsonl",
+      "first": "2026-10-31T20:00:35.312534Z",
+      "last": "2026-11-28T14:44:29.275807Z",
+      "rows": 876,
+      "sha256": "3953262aa485e1f2980cf5ff75115854c2950cababf8ce1f9583b77286c29632",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/incidents.sqlite3#cre_side_effects"
+    },
+    "line_escalations": {
+      "bytes": 368,
+      "coverage": {
+        "seen": 4
+      },
+      "file": "line_escalations.jsonl",
+      "first": "2026-11-04T14:51:14.000000Z",
+      "last": "2026-11-12T12:45:12.000000Z",
+      "rows": 4,
+      "sha256": "79603bcae9d69b3fa2477c9de099e145045b11736e1c5d35b5792ba23223b3bb",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/escalations.jsonl"
+    },
+    "line_events": {
+      "bytes": 1250593,
+      "coverage": {
+        "at_or_after_cutoff": 2,
+        "seen": 34328
+      },
+      "file": "line_events.jsonl.gz",
+      "first": "2026-10-31T20:00:33.492004Z",
+      "last": "2026-11-28T15:52:19.065564Z",
+      "rows": 34326,
+      "sha256": "5f3659dae1d3dc26d28dad4880da303b9557e911000bfc017e6f353d9d89f1d0",
+      "source": "swe1-fabro-20261031/lrtx/state/events/factory-events.jsonl"
+    },
+    "line_issues": {
+      "bytes": 217735,
+      "coverage": {
+        "seen": 472
+      },
+      "file": "line_issues.jsonl",
+      "first": "2026-11-03T08:39:19.000000Z",
+      "last": "2026-11-28T14:44:40.000000Z",
+      "rows": 472,
+      "sha256": "1dc1166f5e31ced5a213c3e56ec0a5e7219df11c90bb4a986e82d07604ad8a86",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/issues.jsonl"
+    },
+    "line_placement": {
+      "bytes": 183653,
+      "coverage": {
+        "seen": 677
+      },
+      "file": "line_placement.jsonl",
+      "first": "2026-11-04T09:14:04.000000Z",
+      "last": "2026-11-28T14:45:02.000000Z",
+      "rows": 677,
+      "sha256": "7ca85e8f2c694c121c21f9a9704c358295757a06d3647737dbf7882e2125129b",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/placement.jsonl"
+    },
+    "maintenance_attempts": {
+      "bytes": 11774,
+      "coverage": {
+        "seen": 23
+      },
+      "file": "maintenance_attempts.jsonl",
+      "first": "2026-11-15T12:48:00.000000Z",
+      "last": "2026-11-28T15:20:00.000000Z",
+      "rows": 23,
+      "sha256": "8ded5e7bbdce414426dce04495d98e012cb86f421dcbe6527ef76523edcafc7c",
+      "source": "owner-autodeploy/deployer/maintenance-attempts.json"
+    },
+    "model_service_outcomes": {
+      "bytes": 161610,
+      "coverage": {
+        "at_or_after_cutoff": 1,
+        "seen": 7579
+      },
+      "file": "model_service_outcomes.jsonl.gz",
+      "first": "2026-11-11T09:42:55.000000Z",
+      "last": "2026-11-28T15:52:18.000000Z",
+      "rows": 7578,
+      "sha256": "49b8e3266e2b5dc219254871c4f88affa0b0d4d825c5b3ef561e14bc6ead8fe2",
+      "source": "model-service/tier-state/outcomes.jsonl"
+    },
+    "model_windows": {
+      "bytes": 353044,
+      "coverage": {
+        "seen": 1520
+      },
+      "file": "model_windows.jsonl",
+      "first": "2026-11-08T16:57:47.000000Z",
+      "last": "2026-11-28T15:20:24.000000Z",
+      "rows": 1520,
+      "sha256": "343af3fda936c837aac3d31b0eed233e9b991d9e08bd28faefac6ae956b5aa0b",
+      "source": "model-service/windows-state/windows/*.json"
+    },
+    "observer_ticks": {
+      "bytes": 295779,
+      "coverage": {
+        "seen": 738
+      },
+      "file": "observer_ticks.jsonl",
+      "first": "2026-11-10T22:38:57.000000Z",
+      "last": "2026-11-28T15:39:30.000000Z",
+      "rows": 738,
+      "sha256": "916d9c44ff5ec979f0b96a2a1de90770f7df01550664fe3ff9309f9c61a10c18",
+      "source": "owner-autodeploy/observer/receipts/*.json"
+    },
+    "owner_auto_actions": {
+      "bytes": 430,
+      "coverage": {
+        "seen": 2
+      },
+      "file": "owner_auto_actions.jsonl",
+      "first": "2026-11-17T13:58:24.000000Z",
+      "last": "2026-11-22T04:46:18.000000Z",
+      "rows": 2,
+      "sha256": "1fb1e70f8922e494f38be0861bbbb58916bbecd2c4e81871a8be034a3f1e6f47",
+      "source": "owner-autodeploy/state/auto-actions.jsonl"
+    },
+    "owner_cre_benchmark_runs": {
+      "bytes": 1956040,
+      "coverage": {
+        "before_window": 760,
+        "seen": 2292
+      },
+      "file": "owner_cre_benchmark_runs.jsonl",
+      "first": "2026-10-31T12:08:51.416460Z",
+      "last": "2026-11-28T10:21:59.814482Z",
+      "rows": 1532,
+      "sha256": "e2ac3a70dc582801bf7d7e116f2b02764c893903a9cb2f005aac5874f7114cc4",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_benchmark_runs"
+    },
+    "owner_cre_breaker_history": {
+      "bytes": 224,
+      "coverage": {
+        "before_window": 4,
+        "seen": 5
+      },
+      "file": "owner_cre_breaker_history.jsonl",
+      "first": "2026-11-03T17:31:48.742076Z",
+      "last": "2026-11-03T17:31:48.742076Z",
+      "rows": 1,
+      "sha256": "4f31be80d2740b607f2bed0656cfd7efed3d1b045b9cbd1c111e271bf0558760",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_breaker_history"
+    },
+    "owner_cre_breakers": {
+      "bytes": 182,
+      "coverage": {
+        "before_window": 9,
+        "seen": 10
+      },
+      "file": "owner_cre_breakers.jsonl",
+      "first": "2026-11-07T23:34:53.671905Z",
+      "last": "2026-11-07T23:34:53.671905Z",
+      "rows": 1,
+      "sha256": "e2a739b041c5db37c006ce1433f3fbecc135d28fbf98d98a4dfbfe4e96d95cc9",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_breakers"
+    },
+    "owner_cre_capa": {
+      "bytes": 89104,
+      "coverage": {
+        "before_window": 40,
+        "seen": 277
+      },
+      "file": "owner_cre_capa.jsonl",
+      "first": "2026-10-31T12:10:02.121207Z",
+      "last": "2026-11-28T15:18:32.310847Z",
+      "rows": 237,
+      "sha256": "d9e91f8545502b9f7491953188b818546f1f3d0c7ba2fcf79bb557dc5d059c00",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_capa"
+    },
+    "owner_cre_capa_history": {
+      "bytes": 348194,
+      "coverage": {
+        "before_window": 564,
+        "seen": 1945
+      },
+      "file": "owner_cre_capa_history.jsonl",
+      "first": "2026-10-31T12:05:06.573206Z",
+      "last": "2026-11-28T15:18:32.310847Z",
+      "rows": 1381,
+      "sha256": "7da8ca73876a7289af65560c8c0d062b072cc4a6072eece39ad657040b25f3f1",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_capa_history"
+    },
+    "owner_cre_capa_links": {
+      "bytes": 1881761,
+      "coverage": {
+        "before_window": 330,
+        "seen": 84949
+      },
+      "file": "owner_cre_capa_links.jsonl.gz",
+      "first": "2026-10-31T12:05:06.622073Z",
+      "last": "2026-11-28T15:39:30.085749Z",
+      "rows": 84619,
+      "sha256": "0ec6152d734d206d849ffe59b8a0dc8b859d0c5dc8da87803047289bffbaea8e",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_capa_links"
+    },
+    "owner_cre_events": {
+      "bytes": 3045079,
+      "coverage": {
+        "before_window": 16904,
+        "seen": 86852
+      },
+      "file": "owner_cre_events.jsonl.gz",
+      "first": "2026-10-31T12:05:06.595361Z",
+      "last": "2026-11-28T15:18:32.694946Z",
+      "rows": 69948,
+      "sha256": "cc32edcd98418c8bf96a33f92549accfd9f4462faeddd58a422f90ee3cf3bbcb",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_events"
+    },
+    "owner_cre_failure_modes": {
+      "bytes": 35380,
+      "coverage": {
+        "before_window": 102,
+        "seen": 172
+      },
+      "file": "owner_cre_failure_modes.jsonl",
+      "first": "2026-11-01T03:08:10.781661Z",
+      "last": "2026-11-28T14:44:29.275367Z",
+      "rows": 70,
+      "sha256": "4ad656d680d693fbc21efaeab5bef71db5760bf89b4bfab219f27cf343664aeb",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_failure_modes"
+    },
+    "owner_cre_failure_observations": {
+      "bytes": 1460662,
+      "coverage": {
+        "before_window": 2679,
+        "seen": 4693
+      },
+      "file": "owner_cre_failure_observations.jsonl",
+      "first": "2026-10-31T20:00:41.481324Z",
+      "last": "2026-11-28T14:44:29.275367Z",
+      "rows": 2014,
+      "sha256": "fe766896cb414a9ba274bbb5737fa4b2c9a77094dbfd541de26e0193ef05853c",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_failure_observations"
+    },
+    "owner_cre_observation_retractions": {
+      "bytes": 0,
+      "coverage": {
+        "before_window": 850,
+        "seen": 850
+      },
+      "file": "owner_cre_observation_retractions.jsonl",
+      "first": null,
+      "last": null,
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_observation_retractions"
+    },
+    "owner_cre_prevention_tests": {
+      "bytes": 34779,
+      "coverage": {
+        "before_window": 72,
+        "seen": 235
+      },
+      "file": "owner_cre_prevention_tests.jsonl",
+      "first": "2026-10-31T12:10:02.039084Z",
+      "last": "2026-11-28T10:36:33.983398Z",
+      "rows": 163,
+      "sha256": "17ed2604b64465abf1bd8344c95097d544ec8775c6dc26baa7352cb08095368b",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_prevention_tests"
+    },
+    "owner_cre_promotion_decisions": {
+      "bytes": 2173546,
+      "coverage": {
+        "before_window": 207,
+        "seen": 635
+      },
+      "file": "owner_cre_promotion_decisions.jsonl",
+      "first": "2026-10-31T12:09:06.858333Z",
+      "last": "2026-11-28T10:22:00.224090Z",
+      "rows": 428,
+      "sha256": "fec9fccbbee74f8919a1ff150017529168571012ba3e92c7653b3470e82e72ba",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_promotion_decisions"
+    },
+    "owner_cre_recovery": {
+      "bytes": 243,
+      "coverage": {
+        "before_window": 18,
+        "seen": 19
+      },
+      "file": "owner_cre_recovery.jsonl",
+      "first": "2026-11-03T17:30:48.020513Z",
+      "last": "2026-11-03T17:30:48.020513Z",
+      "rows": 1,
+      "sha256": "18a6cfa32f772431553130d0f8759423376d2eb680aee2b33b557b26a8eceb18",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_recovery"
+    },
+    "owner_cre_recovery_history": {
+      "bytes": 294,
+      "coverage": {
+        "before_window": 35,
+        "seen": 36
+      },
+      "file": "owner_cre_recovery_history.jsonl",
+      "first": "2026-11-03T17:30:48.020580Z",
+      "last": "2026-11-03T17:30:48.020580Z",
+      "rows": 1,
+      "sha256": "f198de0956ffe6938cfbeb7ac7cc6f4de8418988ead8fc3aa3bf596e9440fa5e",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_recovery_history"
+    },
+    "owner_cre_reproducer_runs": {
+      "bytes": 1853586,
+      "coverage": {
+        "before_window": 11746,
+        "seen": 75989
+      },
+      "file": "owner_cre_reproducer_runs.jsonl.gz",
+      "first": "2026-10-31T12:05:08.282666Z",
+      "last": "2026-11-28T10:36:33.452063Z",
+      "rows": 64243,
+      "sha256": "e63d3f7ee86fa842298167b096009e5822e337cd3aed25e75fe8fd783ca3fc60",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_reproducer_runs"
+    },
+    "owner_cre_retry_attempts": {
+      "bytes": 0,
+      "coverage": {
+        "before_window": 8,
+        "seen": 8
+      },
+      "file": "owner_cre_retry_attempts.jsonl",
+      "first": null,
+      "last": null,
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_retry_attempts"
+    },
+    "owner_cre_side_effects": {
+      "bytes": 0,
+      "coverage": {
+        "before_window": 679,
+        "seen": 679
+      },
+      "file": "owner_cre_side_effects.jsonl",
+      "first": null,
+      "last": null,
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#cre_side_effects"
+    },
+    "owner_deployer_log": {
+      "bytes": 142940,
+      "coverage": {
+        "seen": 1174
+      },
+      "file": "owner_deployer_log.jsonl",
+      "first": "2026-11-07T22:14:20.000000Z",
+      "last": "2026-11-28T15:24:49.000000Z",
+      "rows": 1174,
+      "sha256": "9874a44f648da2a33810aa496598d5a165d6bc6e7e425f24444f340c895e0fb3",
+      "source": "owner-autodeploy/deployer/log.jsonl"
+    },
+    "owner_deployer_state": {
+      "bytes": 20157,
+      "coverage": {
+        "as_of_cutoff": 1,
+        "seen": 113
+      },
+      "file": "owner_deployer_state.jsonl",
+      "first": "2026-11-07T21:53:29.000000Z",
+      "last": "2026-11-28T15:53:34.633975Z",
+      "rows": 113,
+      "sha256": "70682b6624571b8516cdfbad7e1958f611feec28bff5f3ade204a47b44395274",
+      "source": "owner-autodeploy/deployer/state.json"
+    },
+    "owner_easa_records": {
+      "bytes": 0,
+      "coverage": {
+        "before_window": 18,
+        "seen": 18
+      },
+      "file": "owner_easa_records.jsonl",
+      "first": null,
+      "last": null,
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#easa_records"
+    },
+    "owner_events": {
+      "bytes": 634678,
+      "coverage": {
+        "seen": 18359
+      },
+      "file": "owner_events.jsonl.gz",
+      "first": "2026-11-07T23:34:37.793469Z",
+      "last": "2026-11-28T15:18:32.694946Z",
+      "rows": 18359,
+      "sha256": "4a9c2688a8ba1430565eac562a02487fdfe358f23cb1af5896577d268bdf2274",
+      "source": "owner-autodeploy/state/events/factory-events.jsonl"
+    },
+    "owner_incident_history": {
+      "bytes": 459,
+      "coverage": {
+        "before_window": 85,
+        "seen": 87
+      },
+      "file": "owner_incident_history.jsonl",
+      "first": "2026-11-03T17:30:47.936509Z",
+      "last": "2026-11-03T17:30:47.967364Z",
+      "rows": 2,
+      "sha256": "576642b3e741efadae3bd7a41c18b931d54bfd7f31ef017f4d206738631e735d",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#incident_history"
+    },
+    "owner_incidents": {
+      "bytes": 443,
+      "coverage": {
+        "before_window": 18,
+        "seen": 19
+      },
+      "file": "owner_incidents.jsonl",
+      "first": "2026-11-07T23:34:53.655741Z",
+      "last": "2026-11-07T23:34:53.655741Z",
+      "rows": 1,
+      "sha256": "04736fbe1aac1acd86ef6c53d4ecaa244acb19a75ce91aa03e277c8b02ac4013",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#incidents"
+    },
+    "owner_interventions": {
+      "bytes": 6654,
+      "coverage": {
+        "seen": 30
+      },
+      "file": "owner_interventions.jsonl",
+      "first": "2026-11-12T10:50:54.000000Z",
+      "last": "2026-11-17T15:46:21.000000Z",
+      "rows": 30,
+      "sha256": "729d2cd508f9283d0315a4673f4c5554a85c8b0b447276e799426fa55f691375",
+      "source": "owner-autodeploy/state/interventions.jsonl"
+    },
+    "owner_repair_attempts": {
+      "bytes": 0,
+      "coverage": {
+        "before_window": 10,
+        "seen": 10
+      },
+      "file": "owner_repair_attempts.jsonl",
+      "first": null,
+      "last": null,
+      "rows": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "source": "owner-autodeploy/state/supervisor/incidents.sqlite3#repair_attempts"
+    },
+    "service_journal": {
+      "bytes": 409674,
+      "coverage": {
+        "seen": 52233
+      },
+      "file": "service_journal.jsonl.gz",
+      "first": "2026-11-08T05:39:27.789509Z",
+      "last": "2026-11-28T15:52:33.821057Z",
+      "rows": 52233,
+      "sha256": "c10c849b2973fa7d7bbda28e2971e3624cc94d6a553ff3bfdd77ec106ed0fb4f",
+      "source": "Omniverse user journal (selected unit lifecycle records)"
+    },
+    "swe1_attempt_evidence": {
+      "bytes": 42318,
+      "coverage": {
+        "record_or_work_order": 95,
+        "seen": 95
+      },
+      "file": "swe1_attempt_evidence.jsonl",
+      "first": "2026-10-31T20:10:46.449075Z",
+      "last": "2026-11-28T14:44:29.275367Z",
+      "rows": 95,
+      "sha256": "f5ed17479fbd84550c32d5d0b00f3978e742633d639b2390515812dca54c3b3a",
+      "source": "swe1-fabro-20261031/lrtx/state/workorders/{workspace}/.forge-run/lrtx/SWE.1/{inspection-record,partial-review}.json"
+    },
+    "validated_items": {
+      "bytes": 284819,
+      "coverage": {
+        "seen": 5330
+      },
+      "file": "validated_items.jsonl.gz",
+      "first": "2026-11-15T11:26:46.719836Z",
+      "last": "2026-11-28T13:45:52.200275Z",
+      "rows": 5330,
+      "sha256": "1a18ca936681cd8a24bff225bda537fa47fbf547390d3c0caf63e49366d3add3",
+      "source": "swe1-fabro-20261031/lrtx/state/supervisor/validated-items.sqlite3#validated_items"
+    },
+    "workspaces": {
+      "bytes": 231337,
+      "coverage": {
+        "seen": 260
+      },
+      "file": "workspaces.jsonl",
+      "first": "2026-10-31T20:00:46.506683Z",
+      "last": "2026-11-28T14:44:29.275367Z",
+      "rows": 260,
+      "sha256": "e99bb108ac6246e2beb73560285461cccc0d46e1a0cd0003313f21de0dcd2a0b",
+      "source": "swe1-fabro-20261031/lrtx/state/workorders/{workspace}/.forge-run/{manifest,package}.json"
+    }
+  },
+  "malformed_rows": {},
+  "schema": "forge-c/omniverse-history/1",
+  "unavailable_sources": [],
+  "window_end_exclusive": "2026-11-28T15:53:34.633976Z",
+  "window_start_inclusive": "2026-10-29T15:53:34.633976Z",
+  "zone": "UTC on Omniverse"
+}

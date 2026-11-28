@@ -1,0 +1,113 @@
+{"at": "2026-11-07T21:53:29.000000Z", "commit": "66e3bfa3979704d25dc605b02008e2752e009e96", "decision": "pd-e59dae2d0cdf5e4d3637", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-08T05:05:21.000000Z", "kind": "recovered", "record_key": "23a1c0332d914eb2841ae1ddbbc04406", "started": true, "target": "51f75ef7ea74f97f4ec337fc0dda3799fd43044b", "time_basis": "source"}
+{"at": "2026-11-08T05:06:05.000000Z", "commit": "51f75ef7ea74f97f4ec337fc0dda3799fd43044b", "decision": "pd-c992fa00d62045ab6357", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-08T05:22:49.000000Z", "kind": "recovered", "ok": true, "record_key": "2e7d86ddb37c4ecbafd9305977c25734", "started": true, "target": "49480ff90fc41965c87cf6be6c1eed8c3f7d6075", "time_basis": "source"}
+{"at": "2026-11-08T05:26:48.000000Z", "commit": "49480ff90fc41965c87cf6be6c1eed8c3f7d6075", "decision": "pd-36884450a900ff2e66eb", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-08T11:08:34.000000Z", "commit": "383d54621a1575e5c53351703c71a6ee02d69e1d", "decision": "pd-74cc4d924cdca0975d54", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-08T20:49:10.000000Z", "commit": "482b824b64488b1291f4897c1a378c6424952b0c", "decision": "pd-6fe3328abaf0678df37a", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-08T22:05:19.000000Z", "commit": "4339ee54df6973ab0fd911c3173eede19274b8af", "decision": "pd-6fe3328abaf0678df37a", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-08T22:37:59.000000Z", "commit": "be3ccc701456afbf30a8ca8fc3b00a4ec5efd268", "decision": "pd-5078dc5ce92c76c1e8f1", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-09T08:51:14.000000Z", "commit": "8828bea2810fc0dfe8ac2cd3254be923de132f3b", "decision": "pd-5078dc5ce92c76c1e8f1", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-09T09:17:36.000000Z", "commit": "26f0bd8cc3406e5a34174e3e8400666ac614aff7", "decision": "pd-cdff829f4e31e67536d6", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-09T09:43:30.000000Z", "commit": "1b1d7cbbec3b4125c52cf2079172fbf5a108bcad", "decision": "pd-cdff829f4e31e67536d6", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-09T10:18:17.000000Z", "commit": "a58c40185ede8155e4580deccf3f64ebe4bc9a98", "decision": "pd-1ade8fbeee7c629f2ab4", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-09T12:04:13.000000Z", "commit": "ecec42e97283cab87a9c0387deaabaab5e74efd1", "decision": "pd-9c8af361a988b8a7705a", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-09T13:01:59.000000Z", "kind": "failed_candidates", "reason_sha256": "b700db90371dc088d2222fda48c60119dab746aec7b1a26eb1bc1bfecea70c21", "record_key": "c052a38cf7199e6bad2a763b790e8b789a125195", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-09T13:48:08.000000Z", "commit": "9bb2c981b059f690aa2ccb7b5006d6fa79ee695e", "decision": "pd-b70bf9bba6dd14601d82", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-09T14:31:32.000000Z", "commit": "55b0530afb5a2843197d8962428baac07ea04115", "decision": "pd-ec99e2d8f737a94f768a", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-09T21:17:49.000000Z", "commit": "da54e2d43eb1ebf94b96277daaf4095ecda2783e", "decision": "pd-abc8bde2b8a4633974ab", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-10T04:27:30.000000Z", "commit": "64eb135269d6ffbda0b2248e9a82305e580364c1", "decision": "pd-e337c9e32dec2f7b40c4", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-10T09:59:19.000000Z", "commit": "42aa6c5ca554e49bb299769da6d0e92f868b9ea1", "decision": "pd-e337c9e32dec2f7b40c4", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-10T10:55:11.000000Z", "commit": "049270ec08dba238c4a3b88d08e02bc20f4c7124", "decision": "pd-5ba9b0a887378472b6a7", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-10T11:47:11.725479Z", "kind": "stack_repairs", "time_basis": "source"}
+{"at": "2026-11-10T11:48:59.000000Z", "kind": "failed_candidates", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "record_key": "add534ed3b1e0cc5475af96b5ca8d354cd1fd7a2", "time_basis": "source"}
+{"at": "2026-11-10T12:00:09.124400Z", "kind": "stack_repairs", "time_basis": "source"}
+{"at": "2026-11-10T12:02:07.000000Z", "kind": "failed_candidates", "reason_sha256": "1aef82954d7032495a43a8263b72f8d03e2522c30043ca4988cfc0dc6846d68f", "record_key": "935022c412e1e743bf83fa313608e2372587adff", "time_basis": "source"}
+{"at": "2026-11-10T12:13:23.247422Z", "kind": "stack_repairs", "time_basis": "source"}
+{"at": "2026-11-10T12:17:22.000000Z", "kind": "failed_candidates", "reason_sha256": "7e09b575bb9e61015e9d4dafa3208fa026df48e5071d4efffce899f60a60794d", "record_key": "1fefd99d341dd4a31d0bac59ab1a37940499fa52", "time_basis": "source"}
+{"at": "2026-11-10T12:27:30.000000Z", "kind": "recovered_history", "time_basis": "source"}
+{"at": "2026-11-10T12:31:28.000000Z", "kind": "recovered_history", "time_basis": "source"}
+{"at": "2026-11-10T12:34:12.000000Z", "kind": "recovered", "ok": true, "record_key": "8c8f6bddcbe643878e69f1fb1af97ee9", "started": true, "target": "ea845031248b70e96c636f9b92e4bd5fae20079e", "time_basis": "source"}
+{"at": "2026-11-10T12:35:15.000000Z", "commit": "ea845031248b70e96c636f9b92e4bd5fae20079e", "decision": "pd-5ba9b0a887378472b6a7", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-10T18:50:16.000000Z", "commit": "37423f86362ffcbcbbe726e868f96fab08d02723", "decision": "pd-fb081b8fa9084b4f9758", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-10T22:10:36.000000Z", "commit": "346ae35817893b02bb43b90bd688dcd7a465e34b", "decision": "pd-7d38a0a650edb4e5540e", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-10T23:32:16.000000Z", "commit": "c1738241b964d92db4b5e37729949af66be58aee", "decision": "pd-e926d6e3c42398960b1c", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-11T03:19:54.000000Z", "commit": "d0ea5b40a975f635e9eb803ba54f92bcd77cf63b", "decision": "pd-0ce65f86d95624d9ac38", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-11T04:03:37.000000Z", "commit": "5e4695e5721e886e30866d4d186edd0a9e511f34", "decision": "pd-c1e332e64bb2ad6b21b1", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-11T04:37:10.000000Z", "commit": "8cde5511a2d46d33e11b98534ad3d86bcd149664", "decision": "pd-2808cf4421d706e56dde", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-11T05:45:28.000000Z", "commit": "ffab7e2e41a7030a38899619d384689a474cc6cf", "decision": "pd-2808cf4421d706e56dde", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-11T10:27:52.000000Z", "commit": "3a9a97acc63f43a3bf1c8071e3e8cda210155540", "decision": "pd-2808cf4421d706e56dde", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-11T11:08:21.000000Z", "commit": "892404d2162145dd5fb3f9a68d340a9bc9343acf", "decision": "pd-aa06d080791157524d75", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-11T12:20:42.000000Z", "commit": "0f49b8946e2bf47375f4071b29bd7d355d224469", "decision": "pd-aa06d080791157524d75", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-11T13:03:20.000000Z", "commit": "ba0767fdad595ca99789a03b1592fd8a402fe7f3", "decision": "pd-08c0c0bd1f5d6ebf7366", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-11T13:32:28.000000Z", "kind": "failed_candidates", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "record_key": "15e7d045bbaa8157d3d2b87f701cd6f66d5cdcd7", "time_basis": "source"}
+{"at": "2026-11-11T14:15:42.000000Z", "kind": "failed_candidates", "reason_sha256": "430ec120ed7fb84e34e3fb3e9e96a605e009b0f0ace06a6dcc1c3b9aa13f708f", "record_key": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-11T14:40:46.000000Z", "commit": "df40a5905540a2c08c0b5d5ff784f1f0317914fb", "decision": "pd-0ada26e2db9c3a3e910c", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-11T15:55:27.000000Z", "commit": "ae6f8e5f31f9e3d4a5e48d1480988b40358f7626", "decision": "pd-b227736f42379de5ca96", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-11T17:31:21.000000Z", "commit": "31a24a1346515eda8b68aac76f8fed70c7720caf", "decision": "pd-922c96005a6d855d18c0", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-11T19:28:12.000000Z", "commit": "792b6c5c30e0bb1538072350341644bbdb8d4c9e", "decision": "pd-922c96005a6d855d18c0", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-11T20:02:01.000000Z", "commit": "354121fafdc0511316092af5720eb6de6d890c8f", "decision": "pd-0d69e771054af9cdc6db", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-11T22:14:31.000000Z", "commit": "f61af7834cf5135d62295578722a7a8b5b43751c", "decision": "pd-1985708cc8345089f71a", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-12T00:52:08.000000Z", "commit": "03ac0a847d33ceaf14107fdd6ef046a1e4d970cf", "decision": "pd-1985708cc8345089f71a", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-12T01:46:07.000000Z", "commit": "11053824e6471700b273d3f4f8e8259de9159158", "decision": "pd-1985708cc8345089f71a", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-12T02:01:22.000000Z", "commit": "9e2eabb841338dc8aba4c7906a11ba1460893000", "decision": "pd-1985708cc8345089f71a", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-12T03:09:37.000000Z", "commit": "f75ff1099b1f2b458e4cd63cd9f64e53ea25eca6", "decision": "pd-1985708cc8345089f71a", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-12T04:28:15.000000Z", "commit": "8e670aee98a36b785762ff3436b29ae11f1a9a28", "decision": "pd-1985708cc8345089f71a", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-12T06:24:48.000000Z", "commit": "f65a80dcc0152852d614769b01a9e22897ba048c", "decision": "pd-1985708cc8345089f71a", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-12T06:58:42.000000Z", "commit": "0aefd5d3043f74416a07faddf4a0b2de7c6b7832", "decision": "pd-1985708cc8345089f71a", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-12T09:19:41.000000Z", "commit": "303b46ea533c0c64bdc4f66e73b01027c672f7a8", "decision": "pd-d138bc4d6ac498190e9d", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-12T11:52:49.000000Z", "commit": "0bc54aaa2e4d80a676e2ce3523e46644b8280a9f", "decision": "pd-7b3d15dc6c5492ca1a8e", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-12T12:34:51.000000Z", "commit": "2943c56b114f34a0d08e00371052d2ee5a38b0b4", "decision": "pd-f66809bbc4cbe49af749", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-12T13:09:57.000000Z", "commit": "0bc6f6e7b4e2a225bbf56f62d80c06ae0611c99a", "decision": "pd-b261e8f537366ac77cd7", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-13T07:35:29.000000Z", "commit": "857440bc84f6bebad7fe90aa116605c765242e49", "decision": "pd-484f046d1eb8ee54509d", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-13T14:29:54.000000Z", "kind": "recovered_history", "time_basis": "source"}
+{"at": "2026-11-13T15:02:08.000000Z", "kind": "recovered", "ok": true, "record_key": "746924c89c744246a7d51580e239da92", "started": true, "target": "d5e4f4a407f5a35b0acd489f2d851c5e07837b0e", "time_basis": "source"}
+{"at": "2026-11-13T15:08:18.000000Z", "commit": "d5e4f4a407f5a35b0acd489f2d851c5e07837b0e", "decision": "pd-e19d097a22572cbed372", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-13T19:30:32.000000Z", "commit": "5f20c077ae453d97db698882c46234e6a7d5c1dc", "decision": "pd-a2851c441a039f0bddc1", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-13T21:27:47.000000Z", "commit": "6d2aa5ef69efb23ef91b39d9b5112aea8d180bf7", "decision": "pd-edcd191aeb3d5f84ed2f", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-13T21:49:10.000000Z", "commit": "d829f421bf1fa991a8e4a911794107c0caa118b7", "decision": "pd-edcd191aeb3d5f84ed2f", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-13T22:04:40.000000Z", "commit": "491012fa4b0b9073bea1e9d279dac712aa681a1d", "decision": "pd-4706945f979ac2fe2625", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-13T22:31:16.000000Z", "commit": "28020e91e6e4a24787015b0553609e30a79e062f", "decision": "pd-4706945f979ac2fe2625", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-13T23:15:53.000000Z", "commit": "ba28e6e93f23a49c0e72e57a3861f6b9550ffdbc", "decision": "pd-b847d857d66038c3e0a0", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-14T12:42:35.000000Z", "commit": "6d7ec6c11eaa97ed78fd05eb5ee70d9e33c38de1", "decision": "pd-5b8363b77af484ba4dc9", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-15T03:49:19.000000Z", "commit": "45f5189aa8a2ff5f190eb7fb70f5f072dd20668d", "decision": "pd-a87f34500e3584593acc", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-15T13:22:44.000000Z", "commit": "70ef0c4aa5e5f0690d95ead86db9587cb0a31f63", "decision": "pd-a87f34500e3584593acc", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-16T00:07:35.000000Z", "kind": "failed_candidates", "reason_sha256": "80f50eb02afefb53bc94faa1e24e7e892512aeb00720172c443551495a9d7d40", "record_key": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-16T07:00:30.000000Z", "commit": "d17e0be6dd56fcb10dea65bcf8874789a94b28ce", "decision": "pd-210860e34338064f0870", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-16T12:39:13.000000Z", "commit": "bb36cee373c171697161a30ffe68ec6e130a4368", "decision": "pd-87eb61fb54dabe7c86c4", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-17T14:45:51.000000Z", "commit": "365fbad68ffed00f7fd7284398da16ab1b0e2abd", "decision": "pd-87eb61fb54dabe7c86c4", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-17T15:32:06.000000Z", "kind": "imported", "origin": "uncorroborated", "reason_code": "GUARDED_TOO_LARGE", "reason_sha256": "3c657302bdbf5bc1544a3803effb76aa4812c515b899d63958fd0df6180cbcb8", "record_key": "mnt-capa-265-202611171401", "time_basis": "source"}
+{"at": "2026-11-18T15:10:54.000000Z", "commit": "bab17383eba17e64061ebeb7635d0e345f2731e5", "decision": "pd-87eb61fb54dabe7c86c4", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-19T02:57:26.000000Z", "kind": "recovered_history", "time_basis": "source"}
+{"at": "2026-11-19T08:58:56.000000Z", "kind": "recovered_history", "time_basis": "source"}
+{"at": "2026-11-19T14:59:34.000000Z", "kind": "recovered_history", "time_basis": "source"}
+{"at": "2026-11-19T20:59:43.000000Z", "kind": "recovered_history", "time_basis": "source"}
+{"at": "2026-11-20T03:00:07.000000Z", "kind": "recovered_history", "time_basis": "source"}
+{"at": "2026-11-20T09:00:33.000000Z", "kind": "recovered_history", "time_basis": "source"}
+{"at": "2026-11-20T15:00:46.000000Z", "kind": "recovered_history", "time_basis": "source"}
+{"at": "2026-11-20T21:01:12.000000Z", "kind": "recovered_history", "time_basis": "source"}
+{"at": "2026-11-21T03:02:10.000000Z", "kind": "recovered", "record_key": "854c70dec02a455894af53de0cf89ff5", "time_basis": "source"}
+{"at": "2026-11-21T11:38:39.000000Z", "commit": "bf980d4d97b8b5ea89a78091c6f2ed210fd5472a", "decision": "pd-8d15126df84d10a11fe2", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-21T11:48:56.000000Z", "kind": "failed_candidates", "reason_sha256": "cb1726596666b55ace0aa4649fef2933fff5032bf3e3d020f54223525eda5cd2", "record_key": "2bc39f1bbaeda68b9d8329a3df5ef40878cb622d", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-21T12:08:23.000000Z", "commit": "c783acc58313fa6b2c02f0b7321efc8b72dcd300", "decision": "pd-f0999e4a8f018ca3fde2", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-21T18:54:56.000000Z", "kind": "recovered", "ok": true, "record_key": "f3eb96337ef3474385bbe91f2cb474df", "started": true, "target": "806fdd13c0a0dbdc65aa10fbe0774b917b6235ac", "time_basis": "source"}
+{"at": "2026-11-21T18:57:15.000000Z", "commit": "806fdd13c0a0dbdc65aa10fbe0774b917b6235ac", "decision": "pd-33624a9394d3d25657d2", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-22T05:11:02.000000Z", "commit": "d0f302045a212c7815b66b741eb2ab40cac6ec15", "decision": "pd-33624a9394d3d25657d2", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-22T15:11:36.000000Z", "commit": "b8f9ea6878c06f23b7143875506222cd78b942b2", "decision": "pd-33624a9394d3d25657d2", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-23T10:13:33.000000Z", "commit": "f45bcf5d138db2a0000fe46bee7723637a42a9ba", "decision": "pd-33624a9394d3d25657d2", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-23T14:58:03.000000Z", "commit": "a07b51abd9e7281e06f8bd394738ce0746c40d61", "decision": "pd-08e65e607fff0c1c16b0", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-23T22:01:28.000000Z", "commit": "003ce8f5e08c408d66a87854c4e9fe5310fba306", "decision": "pd-08e65e607fff0c1c16b0", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-24T21:24:03.000000Z", "commit": "f334e9f182b15d1f3f23cd39435e5a88ac7368cb", "decision": "pd-766d21d0394e23078be0", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-25T17:46:08.000000Z", "commit": "23274cb1074e0b3de4ec9bdedbf4c3bfe4a314c0", "decision": "pd-202e12df26651d6e2997", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-26T06:27:42.000000Z", "commit": "951d5a2e0cfc0e2d1d81e85c3dd4c86647dcaaa0", "decision": "pd-202e12df26651d6e2997", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-26T15:14:55.000000Z", "commit": "543feec6919b1b3d1a676931a0d42bd73a415188", "decision": "pd-1508606bb0c275100599", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-27T05:17:58.000000Z", "commit": "a3f88c663da6703aa39f278169031926a76d681f", "decision": "pd-ae0c97332a11df674c34", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-27T20:51:09.000000Z", "commit": "d08b6fe2e2b268f1e84e701846bc9a79bde920a6", "decision": "pd-ae0c97332a11df674c34", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-28T02:05:44.000000Z", "commit": "4f3d55ca4aa1778a25dbf9a0b186bf8e0e19673a", "decision": "pd-0d2d0c6850372a74ddad", "kind": "deploys", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-28T05:31:22.000000Z", "commit": "c193a77519d92c21038eb859c942c28c10018a52", "decision": "pd-580e925282807b8726aa", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-28T06:22:12.000000Z", "commit": "2fdb451232f4b342cc3fb58093fc329495612b3c", "decision": "pd-580e925282807b8726aa", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-28T07:32:45.000000Z", "commit": "c655bdc7a8b966d585e4d905c0a024577d25e080", "decision": "pd-580e925282807b8726aa", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-28T09:37:27.000000Z", "commit": "37f3b67fdaf1c9f84ef51a2d3f06cbe564284851", "decision": "pd-580e925282807b8726aa", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-28T10:16:55.000000Z", "candidate": "536b516a565f9c561691b668536a62f6646f06f3", "commit": "5ee782fcabbf614776f38740f2c1ea2e6c9768ea", "guarded": false, "kind": "imported", "origin": "operator_named", "owner_capa": "CAPA-278:LINKED", "record_key": "mnt-capa-278-operator-20261128-r2", "time_basis": "source"}
+{"adopted": false, "at": "2026-11-28T10:32:56.000000Z", "commit": "5ee782fcabbf614776f38740f2c1ea2e6c9768ea", "decision": "pd-c3f6ad51a393254593f8", "kind": "deploys", "time_basis": "source"}
+{"at": "2026-11-28T15:53:34.633975Z", "commit": "5ee782fcabbf614776f38740f2c1ea2e6c9768ea", "kind": "live_snapshot", "time_basis": "as_of_cutoff"}

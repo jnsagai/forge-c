@@ -1,0 +1,99 @@
+{
+  "datasets": 82,
+  "deployer_state_deploy_rows": 82,
+  "executed_window_rows_by_outcome": {
+    "ABORTED_RESTORED": 3,
+    "COMPLETED": 22,
+    "REFUSED": 2,
+    "RESTORE_FAILED": 3,
+    "UNRECORDED": 1
+  },
+  "import_rows": 2,
+  "import_rows_with_commit": 1,
+  "job_experience_rows": 1580,
+  "learning_disposition_snapshot_by_state": {
+    "DEFERRED_BUDGET": 810,
+    "NO_NEW_LESSON": 770
+  },
+  "lesson_snapshot_by_state": {
+    "RETRACTED": 1,
+    "VALIDATED": 1
+  },
+  "lesson_usage_rows": 0,
+  "lifecycle_events": 1929,
+  "live_revision": "5ee782fcabbf614776f38740f2c1ea2e6c9768ea",
+  "maintenance_attempts_by_mode": {
+    "defect": {
+      "ELIGIBLE_FOR_OFFLINE_REVIEW": 2,
+      "IN_PROGRESS_AT_CUTOFF": 1,
+      "NO_SUBMISSION": 9,
+      "REJECTED": 1,
+      "RESTORE_FAILED": 1
+    },
+    "guardian_crash": {
+      "NO_SUBMISSION": 7,
+      "REJECTED": 2
+    }
+  },
+  "model_proposal_id_confirmed_import_and_deploy_rows": 0,
+  "model_service_request_rows": 7448,
+  "model_service_request_rows_by_status": {
+    "200": 7399,
+    "400": 21,
+    "429": 12,
+    "500": 6,
+    "503": 10
+  },
+  "model_service_success_rows_by_model": {
+    "hf.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF:Q8_0": 2095,
+    "qwen3.8:27b-q8_0": 5304
+  },
+  "native_attempt_rows": 155,
+  "native_attempts_with_run_id": 115,
+  "operator_named_import_rows_with_commit": 1,
+  "owner_auto_action_rows": 2,
+  "owner_capa_snapshot_by_state": {
+    "EFFECTIVE": 35,
+    "EFFECTIVENESS_OBSERVING": 161,
+    "REOPENED": 2,
+    "TRIAGED": 38,
+    "UNRESOLVED": 1
+  },
+  "owner_failure_observations": 2014,
+  "owner_intervention_rows_by_actor": {
+    "claude": 24,
+    "codex": 6
+  },
+  "owner_promotion_decisions_by_result": {
+    "ELIGIBLE_FOR_OFFLINE_REVIEW": 388,
+    "REJECTED": 40
+  },
+  "records": 403958,
+  "recovery_plans_by_status": {
+    "EXECUTED": 4,
+    "REJECTED": 8,
+    "VALIDATED": 44
+  },
+  "terminal_workspace_packages": {
+    "BLOCKED": 192,
+    "READY_FOR_OFFLINE_REVIEW": 7
+  },
+  "validated_item_rows": 5330,
+  "window": [
+    "2026-10-29T15:53:34.633976Z",
+    "2026-11-28T15:53:34.633976Z"
+  ],
+  "windows_by_dry_run": {
+    "dry_run": 1489,
+    "executed_mode": 31,
+    "mode_missing": 0
+  },
+  "work_order_rows_by_scope": {
+    "line-local": 180
+  },
+  "work_order_rows_by_state": {
+    "BLOCKED": 179,
+    "PAUSED": 1
+  },
+  "workspaces": 260
+}
