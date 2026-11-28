@@ -109,12 +109,13 @@ def _referenced_files(example: Path) -> list[Path]:
 class LaneRunner:
     """Runs one work order at a time inside the lane's namespace. `run` has `subprocess.run`'s calling shape."""
 
-    def __init__(self, cfg: LaneConfig, profile_id: str):
+    def __init__(self, cfg: LaneConfig, profile_id: str, *, merge_system_messages_for: str | None = None):
         from ..lrtx import profile as lp
 
         check(cfg)
         self.cfg, self.root = cfg, Path(cfg.root)
         self.prof = lp.load(profile_id)
+        self.merge_system_messages_for = merge_system_messages_for
         self.sock = self.root / "run/tier.sock"
         self.logs = self.root / "logs"
 
@@ -140,9 +141,15 @@ class LaneRunner:
         from ..lrtx.request_measurement import policy
 
         prof, adm = self.prof, self.prof["admission"]
+        reasoning = stack.gateway_reasoning(prof)
+        if self.merge_system_messages_for:
+            model_policies = json.loads(reasoning)
+            model_policy = model_policies.setdefault(self.merge_system_messages_for, {"effort": "none"})
+            model_policy["system_message_order"] = "merge_first"
+            reasoning = json.dumps(model_policies)
         g = {**e, "FORGE_GATEWAY_MAX_QUEUE": str(adm["max_queue"]), "FORGE_GATEWAY_MAX_WAIT_S": str(adm["max_wait_s"]),
              "FORGE_GATEWAY_SAMPLE_S": str((prof.get("measurement") or {}).get("sample_s", 10)),
-             "FORGE_GATEWAY_REASONING": stack.gateway_reasoning(prof),
+             "FORGE_GATEWAY_REASONING": reasoning,
              "FORGE_GATEWAY_REQUEST_MEASUREMENT": json.dumps(policy(prof)),
              "FORGE_GATEWAY_REQUEST_TIMEOUT_S": str(stack.gateway_timeout(prof))}
         if (prof.get("gateway") or {}).get("measure_unbound_requests") is True:

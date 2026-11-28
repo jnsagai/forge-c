@@ -4,7 +4,9 @@ from __future__ import annotations
 import json
 import math
 import re
+import sqlite3
 from collections import Counter
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -40,8 +42,15 @@ def _owner_rows(path):
     document = json.loads(path.read_text())
     if not isinstance(document, dict):
         raise ValueError("OWNER_STATE_OBJECT_REQUIRED")
-    imports = [{"kind": "imported", "record_key": pid, **row} for pid, row in (document.get("imported") or {}).items()]
-    deployed = [{"kind": "deploys", **row} for row in (document.get("deploys") or [])]
+    imports = []
+    for pid, row in (document.get("imported") or {}).items():
+        refusal = row.get("reason_code") or str(row.get("rejected") or "").split(":", 1)[0]
+        imports.append({"kind": "imported", "record_key": pid, "candidate": row.get("candidate"), "commit": row.get("commit"),
+                        "at": row.get("at"), "origin": row.get("origin"),
+                        "reason_code": refusal if re.fullmatch(r"[A-Z][A-Z0-9_]{1,80}", refusal) else None})
+    deployed = [{"kind": "deploys", "commit": row.get("commit"), "at": row.get("at"),
+                 "decision": row.get("decision"), "adopted": row.get("adopted")}
+                for row in (document.get("deploys") or [])]
     return imports + deployed
 
 
@@ -159,7 +168,8 @@ def report(attempts, proposals, owner_rows=(), replays=(), *, now, evidence_scop
 
 
 def load_report(*, attempts: Path, owner_state: Path | None, proposals: Path | None, line_db: Path | None,
-                replay_records: Path | None, line_decisions: Path | None, now, evidence_scope):
+                replay_records: Path | None, line_decisions: Path | None, now, evidence_scope,
+                line_cre_db: Path | None = None):
     from ..afo.queue import Store, default_path
 
     if attempts.suffix == ".jsonl":
@@ -169,5 +179,16 @@ def load_report(*, attempts: Path, owner_state: Path | None, proposals: Path | N
         ledger = [{"attempt_key": key, "mode": "defect", "at": row.get("started"), "ended_at": row.get("ended"),
                    **row} for key, row in raw.items() if key.startswith("defect:") and isinstance(row, dict)]
     proposal_rows = _records(proposals) if proposals else Store.maintenance_proposals(line_db or default_path())
+    decisions = _records(line_decisions)
+    if line_cre_db is not None:
+        ids = sorted({pid for row in ledger if (pid := (row.get("result") or {}).get("promotion"))
+                      and re.fullmatch(r"pd-[a-f0-9]{20}", str(pid))})
+        if ids:
+            uri = f"{line_cre_db.resolve().as_uri()}?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as conn:
+                decisions.extend({"decision_id": pid, "candidate": candidate, "decision": decision}
+                                 for pid, candidate, decision in conn.execute(
+                                     "SELECT decision_id,candidate,decision FROM cre_promotion_decisions WHERE "
+                                     f"decision_id IN ({','.join('?' for _ in ids)})", ids))
     return report(ledger, proposal_rows, _owner_rows(owner_state), _records(replay_records),
-                  now=now, evidence_scope=evidence_scope, line_decisions=_records(line_decisions))
+                  now=now, evidence_scope=evidence_scope, line_decisions=decisions)

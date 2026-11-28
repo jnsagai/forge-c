@@ -175,9 +175,20 @@ def run_evidence(ws, phase: str, dom: dict | None = None) -> dict:
     findings = []
     for f in sorted((ws / "inspection" / phase).glob("INS-*.json"))[-1:]:
         try:
-            for x in json.loads(f.read_text()).get("findings", [])[:12]:
-                findings.append({"id": str(x.get("id"))[:40], "severity": str(x.get("severity"))[:20],
-                                 "detail": redact(str(x.get("detail", "")))[:800], "source": f"workspace:{f.relative_to(ws)}"})
+            inspection = json.loads(f.read_text())
+            items = inspection.get("items") or {}
+            for finding in inspection.get("findings", [])[:12]:
+                item_id = str(finding.get("id"))
+                detail = str(finding.get("detail", ""))
+                item = items.get(item_id) if isinstance(items, dict) else None
+                if isinstance(item, dict) and item.get("verdict") == "FAIL" and isinstance(item.get("findings"), list):
+                    # The report's summary only keeps the first 200 characters.
+                    # Match its prefix before taking the full text of that same finding.
+                    full = "; ".join(text for text in item["findings"] if isinstance(text, str))
+                    if detail and full.startswith(detail):
+                        detail = full
+                findings.append({"id": item_id[:40], "severity": str(finding.get("severity"))[:20],
+                                 "detail": redact(detail)[:800], "source": f"workspace:{f.relative_to(ws)}"})
         except (OSError, ValueError, AttributeError):
             continue
     gates = []
