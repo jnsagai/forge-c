@@ -273,3 +273,9 @@ evidence shows the supervisor's reaction only, not the device's. Fourth pass cau
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.
+
+`hi answer` OP-ITC-024 (pass 57, by Claude): the failure handling of a retained-data update is NOT accepted as a gap of
+software integration. The author is to add and run fault-injection cases with the CON-SUP-209 test means, one injection
+per update kind and failure kind, and measure time to outputs low, code 7 report time and processor time on the
+simulator; what the simulator cannot measure stays NOT_RUN. This asks for more verification and relaxes nothing; it
+answers the inspector's blocking finding F-sw-integ-set-r25-005 instead of relabelling it.
