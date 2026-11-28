@@ -263,6 +263,16 @@ def maintenance(ctx: dict, *, spec_path: str | None = None, runner=None,
                 "candidate": recovered.get("candidate_commit"), "promotion": recovered.get("cre_promotion_id"),
                 "submission": recovered.get("submission"), "administrative_recovery": True}
     case = case_for(pid, base=spec["base"], repo=Path(spec["repo"]), capa=capa, evidence=evidence)
+    checkpoint = None
+    if prior := spec.get("retained_proposal"):
+        try:
+            checkpoint = M.seed_retained_checkpoint(case, prior)
+        except FileNotFoundError:
+            checkpoint = {"status": "CHECKPOINT_UNAVAILABLE"}
+        except (M.MaintainerDenied, ValueError, OSError, subprocess.SubprocessError) as exc:
+            M.quarantine(case)
+            return {"proposal_id": pid, "outcome": "SUBMISSION_INTEGRITY_FAILURE",
+                    "checkpoint": {"status": "INTEGRITY_FAILURE", "reason": getattr(exc, "code", type(exc).__name__)}}
     seconds = int(spec.get("agent_seconds") or 3600)
     if ctx["clock"]() + seconds + 900 > ctx["deadline"]:
         seconds = max(600, int(ctx["deadline"] - ctx["clock"]() - 900))
@@ -306,7 +316,8 @@ def maintenance(ctx: dict, *, spec_path: str | None = None, runner=None,
     rec = process_case(pid, producer_quiet=True)
     return {"proposal_id": pid, "capa_id": capa["capa_id"], "drill": bool(spec.get("drill")), "agent_exit": p.returncode,
             "agent_wall_s": round(time.time() - t0), "outcome": rec.get("outcome"), "candidate": rec.get("candidate_commit"),
-            "submission": rec.get("submission"), "diagnosis_status": (diagnostic or {}).get("status"), "changed_paths": rec.get("changed_paths"), "reproducer_id": rec.get("reproducer_id"),
+            "submission": rec.get("submission"), "diagnosis_status": (diagnostic or {}).get("status"),
+            "checkpoint": checkpoint, "changed_paths": rec.get("changed_paths"), "reproducer_id": rec.get("reproducer_id"),
             "line_capa": rec.get("capa_id"), "promotion": rec.get("cre_promotion_id"), "state_dir": str(state)}
 
 
@@ -502,6 +513,20 @@ def defect_evidence(capa: dict, ws: Path, *, alternate_diagnosis: bool = False) 
     ev = {"kind": "FACTORY_DEFECT_SUSPECTED", "work_order": capa["work_order"],
           "routed_capa": {"capa_id": capa["capa_id"], "key": capa["key"], "hypothesis": str(capa.get("hypothesis") or "")[:1500]},
           "run": run_evidence(Path(ws), capa["phase"])}
+    from ..reliability import observe
+
+    try:
+        workspace = Path(ws).resolve()
+        context = observe.attempt_context(workspace)
+        if context and context["input_sha256"] and context["attempt_id"] == capa["work_order"]:
+            revision = context["factory_revision"]
+            binding = {"attempt_id": context["attempt_id"], "revision": revision.get("commit"),
+                       "input_sha256": context["input_sha256"]}
+            if (revision.get("basis") == "recorded_at_launch" and not revision.get("dirty")
+                    and observe.read_bound_inputs(workspace, binding) is not None):
+                ev["verified_input_binding"] = binding
+    except (OSError, ValueError, TypeError, KeyError):
+        pass  # Report legacy/unavailable inputs by leaving the verified binding absent.
     if alternate_diagnosis:
         from .maintenance_diagnosis import engineering_packet
 
@@ -704,7 +729,9 @@ def _dispatch_defect(deployer: Path, minutes: int, window, alternate_diagnosis: 
     order = plan["capa"]["work_order"]
     prior = next((v for v in reversed(list(attempts.values())) if isinstance(v, dict) and v.get("work_order") == order), {})
     last = prior.get("result") or {}
-    technical_outcome = (last.get("submission") or {}).get("disposition")
+    previous_submission = last.get("submission") or {}
+    retained_proposal = last.get("proposal_id") if previous_submission.get("checkpoint_retained") else None
+    technical_outcome = previous_submission.get("disposition")
     if technical_outcome in ("VERIFIED_RECEIPT", "LEGACY_SUBMISSION"):
         technical_outcome = None
     if not technical_outcome and (last.get("error") or last.get("outcome") in ("NO_SUBMISSION", "SUBMISSION_PENDING")):
@@ -720,6 +747,7 @@ def _dispatch_defect(deployer: Path, minutes: int, window, alternate_diagnosis: 
     spec = {"mode": "defect", "capa_id": cid, "base": plan["base"], "repo": plan["repo"], "state_dir": str(LSTATE),
             "owner_cre": str(OWNER_CRE), "run_evidence": str(D / "run-evidence.json"), "drill": False,
             "work_order": order, "alternate_diagnosis": alternate_diagnosis, "technical_outcome": technical_outcome,
+            "retained_proposal": retained_proposal,
             "pid": pid, "agent_seconds": 5400}
     (D / "spec.json").write_text(json.dumps(spec, indent=1))
     os.environ["FORGE_MAINTENANCE_SPEC"] = str(D / "spec.json")

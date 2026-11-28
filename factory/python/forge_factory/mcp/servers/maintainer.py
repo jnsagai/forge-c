@@ -135,6 +135,12 @@ def read_case(ctx: ToolContext, a: NoIn) -> dict:
             if record["case_sha256"] != sha256_file(directory / "case.json"):
                 raise ToolDenied("DIAGNOSIS_CASE_CHANGED")
             body["alternative_diagnosis"] = {**record["diagnosis"], "trust": "UNTRUSTED_HYPOTHESIS"}
+        checkpoint = directory / "checkpoint-source.json"
+        if checkpoint.is_file():
+            source = strict_json(checkpoint.read_bytes(), 4096)
+            if source["case_sha256"] != sha256_file(directory / "case.json"):
+                raise ToolDenied("CHECKPOINT_CASE_CHANGED")
+            body["retained_checkpoint"] = {**source, "trust": "UNVERIFIED_DRAFT"}
         body["submission_status"] = submission_state(c)
     body["reproducer_protocol"] = {
         "registered_signature": "BARE_SUFFIX_WITHOUT_SYMPTOM_PRESENT_PREFIX",

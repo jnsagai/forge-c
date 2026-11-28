@@ -5,35 +5,11 @@ import fcntl
 import json
 import re
 import subprocess
-from pathlib import Path
 
 from ..common import canonical_json, sha256_bytes, utc_now
 from . import observe, reproduce
 
 REV = re.compile(r"[0-9a-f]{40}")
-
-
-def _inputs(workspace, exposure):
-    ctx = observe.attempt_context(workspace) if workspace is not None else None
-    if (not ctx or ctx["attempt_id"] != exposure["attempt_id"]
-            or ctx["factory_revision"].get("commit") != exposure["revision"]
-            or ctx["input_sha256"] is None or ctx["input_sha256"] != exposure.get("input_sha256")):
-        return None
-    data = {}
-    total = 0
-    for entry in ctx["inputs"]:
-        name = entry["path"]
-        path = workspace / name
-        if Path(name).is_absolute() or path.resolve() != path or workspace not in path.parents or not path.is_file():
-            return None
-        total += path.stat().st_size
-        if total > 32 * 1024 * 1024:
-            return None
-        content = path.read_bytes()
-        if sha256_bytes(content) != entry["sha256"]:
-            return None
-        data[name] = content
-    return data
 
 
 def assess(reg, rec, observation, exposure, *, manifests, workspaces, repo, fix):
@@ -65,7 +41,7 @@ def assess(reg, rec, observation, exposure, *, manifests, workspaces, repo, fix)
                 and origin.get("input_sha256") and origin["input_sha256"] == rep.get("replay_input_sha256")
                 and exposure.get("input_sha256") == origin["input_sha256"]):
             try:
-                data = _inputs(workspaces.get(exposure["attempt_id"]), exposure)
+                data = observe.read_bound_inputs(workspaces.get(exposure["attempt_id"]), exposure)
                 if data is not None:
                     with reproduce.WorktreePool(repo) as pool:
                         run = reproduce.run(reg.s, reg.p, rid, revision, "SUCCESSOR_REPLAY", pool, manifests,

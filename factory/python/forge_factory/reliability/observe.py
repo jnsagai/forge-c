@@ -91,6 +91,29 @@ def attempt_context(ws: Path) -> dict | None:
                                or "PENDING owner allocation review" in str(target.get("safety_allocation", ""))}
 
 
+def read_bound_inputs(workspace: Path | None, exposure: dict) -> dict[str, bytes] | None:
+    ctx = attempt_context(workspace) if workspace is not None else None
+    if (not ctx or ctx["attempt_id"] != exposure["attempt_id"]
+            or ctx["factory_revision"].get("commit") != exposure["revision"]
+            or ctx["input_sha256"] is None or ctx["input_sha256"] != exposure.get("input_sha256")):
+        return None
+    data = {}
+    total = 0
+    for entry in ctx["inputs"]:
+        name = entry["path"]
+        path = workspace / name
+        if Path(name).is_absolute() or path.resolve() != path or workspace not in path.parents or not path.is_file():
+            return None
+        total += path.stat().st_size
+        if total > 32 * 1024 * 1024:
+            return None
+        content = path.read_bytes()
+        if sha256_bytes(content) != entry["sha256"]:
+            return None
+        data[name] = content
+    return data
+
+
 def _obs(ctx: dict, *, raw: str, component: str, phase: str | None, step: str, ts: str, outcome: str,
          source_ref: str, line: bytes, source_kind: str, disposition: str = "ACTIVE") -> dict:
     c = classify(raw)

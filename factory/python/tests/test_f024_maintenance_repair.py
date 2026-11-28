@@ -494,3 +494,25 @@ def test_genuine_pre_receipt_broker_output(factory):
     submitted = historical.submit(case, REQUEST["summary"], REQUEST["reproducer"], SIG)
     assert M.submission(case) == (submitted, None)
     assert M.submission_state(case)["disposition"] == "LEGACY_SUBMISSION"
+
+
+def test_retained_source_is_reused_only_on_same_frozen_inputs(factory):
+    incident = {"order_id": "WO-RETAINED"}
+    evidence = {"allocation_input": "same approved scope",
+                "verified_input_binding": {"attempt_id": incident["order_id"], "input_sha256": "a" * 64}}
+    prior = M.prepare("mnt-checkpoint-old", _head(factory), incident, factory, run_evidence=evidence)
+    _good_candidate(prior)
+    M.submission_event(prior, "PRODUCER_FINISHED", agent_exit=124)
+    result = maintenance.process_case(prior["proposal_id"], producer_quiet=True)
+    assert result["submission"]["checkpoint_retained"]
+    changed = M.prepare("mnt-checkpoint-new-input", _head(factory), incident, factory,
+                        run_evidence={"allocation_input": "changed scope"})
+    assert M.seed_retained_checkpoint(changed, prior["proposal_id"])["status"] == "CHECKPOINT_SCOPE_CHANGED"
+    assert not (Path(changed["src"]) / REQUEST["reproducer"]).exists()
+    target = M.prepare("mnt-checkpoint-reused", _head(factory), incident, factory, run_evidence=evidence)
+    checkpoint = M.seed_retained_checkpoint(target, prior["proposal_id"])
+    assert checkpoint["status"] == "CHECKPOINT_REUSED"
+    assert (Path(target["src"]) / REQUEST["reproducer"]).read_bytes() == (Path(prior["src"]) / REQUEST["reproducer"]).read_bytes()
+    assert _head(Path(target["src"])) == target["base"]
+    assert M.submission_state(target)["disposition"] == "UNKNOWN"
+    assert M.submit(target, REQUEST["summary"], REQUEST["reproducer"], SIG)["candidate"] != target["base"]

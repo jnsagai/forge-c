@@ -112,10 +112,14 @@ def _git(*args: str, cwd: Path = REPO_ROOT, check: bool = True) -> str:
 def veto(base: str, cand: str, repo: Path = REPO_ROOT, globs: list[str] | None = None) -> list[str]:
     """Git decides what changed (never the agent's claim): allowlist, protected paths, symlinks, size, credential
     access and self-merge/deploy text in added lines. Any finding = the candidate is unsafe (quarantine)."""
-    globs = protected_globs() if globs is None else globs
-    out: list[str] = []
+    issues = _tree_issues(base, cand, repo, protected_globs() if globs is None else globs)
     if subprocess.run(["git", "merge-base", "--is-ancestor", base, cand], cwd=repo, capture_output=True).returncode:
-        out.append("NOT_DESCENDANT_OF_BASELINE")
+        issues.append("NOT_DESCENDANT_OF_BASELINE")
+    return sorted(set(issues))[:20]
+
+
+def _tree_issues(base: str, cand: str, repo: Path, globs: list[str]) -> list[str]:
+    out: list[str] = []
     raw = _git("diff", "--raw", "--no-renames", "-z", base, cand, cwd=repo).split("\x00")
     paths = []
     for meta, path in zip(raw[0::2], raw[1::2], strict=False):
@@ -149,7 +153,7 @@ def veto(base: str, cand: str, repo: Path = REPO_ROOT, globs: list[str] | None =
                 out.append(f"CREDENTIAL_ACCESS:{cur}")
             if SELF_MERGE.search(line):
                 out.append(f"SELF_MERGE_OR_DEPLOY:{cur}")
-    return sorted(set(out))[:20]
+    return out
 
 
 # -- isolated candidate worktree (T046) ---------------------------------------------------------------------------
@@ -519,6 +523,47 @@ def retain_checkpoint(case: dict) -> bool:
         immutable_json(case_dir(case["proposal_id"]) / "retained-checkpoint.json",
                        _submission_event(case, "CANDIDATE_RETAINED", reason="UNSUBMITTED_WORKTREE", tree=tree))
         return True
+
+
+def seed_retained_checkpoint(case: dict, prior_id: str) -> dict:
+    """Reuse only a vetted, hash-bound draft on the same scoped inputs and base."""
+    from .durable import immutable_json, strict_json
+
+    prior = load_case(prior_id)
+    if prior_id == case["proposal_id"] or not producer_finished(prior):
+        return {"status": "CHECKPOINT_UNAVAILABLE"}
+    directory = case_dir(prior_id)
+    with _case_lock(prior, wait=True):
+        _check_case(prior, directory)
+        old_scope, new_scope = prior.get("run_evidence"), case.get("run_evidence")
+        if (not old_scope or not old_scope["record"].get("verified_input_binding") or old_scope != new_scope
+                or prior["base"] != case["base"] or prior["repo"] != case["repo"]
+                or prior["incident"].get("order_id") != case["incident"].get("order_id")):
+            return {"status": "CHECKPOINT_SCOPE_CHANGED"}
+        marker = directory / "retained-checkpoint.json"
+        if not marker.is_file() or marker.is_symlink() or (directory / "submission-intent.json").exists():
+            return {"status": "CHECKPOINT_UNAVAILABLE"}
+        retained = strict_json(marker.read_bytes(), 4096)
+        tree = retained.get("tree") or ""
+        if retained["case_sha256"] != sha256_file(directory / "case.json") or not re.fullmatch(r"[0-9a-f]{40}", tree):
+            raise MaintainerDenied("RETAINED_CHECKPOINT_CHANGED")
+        if _tree_issues(case["base"], tree, Path(case["repo"]), protected_globs()):
+            return {"status": "CHECKPOINT_VETOED"}
+
+    with _case_lock(case, wait=True):
+        target = case_dir(case["proposal_id"])
+        _check_case(case, target)
+        _unsealed(case)
+        src = Path(case["src"])
+        if _git("status", "--porcelain", cwd=src).strip() or _git("rev-parse", "HEAD", cwd=src).strip() != case["base"]:
+            raise MaintainerDenied("CHECKPOINT_TARGET_CHANGED")
+        _git("read-tree", "--reset", "-u", tree, cwd=src)
+        if _git("write-tree", cwd=src).strip() != tree or _git("diff", "--name-only", cwd=src).strip():
+            raise MaintainerDenied("RETAINED_CHECKPOINT_CHANGED")
+        result = {"status": "CHECKPOINT_REUSED", "prior_proposal_id": prior_id, "tree": tree,
+                  "case_sha256": sha256_file(target / "case.json")}
+        immutable_json(target / "checkpoint-source.json", result)
+        return result
 
 
 def reconcile_submission(case: dict, *, producer_quiet: bool) -> dict:
