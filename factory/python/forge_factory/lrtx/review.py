@@ -378,6 +378,10 @@ def item_packet(ws: Path, phase: str, item: dict, bl: dict, srcs: list[dict], mo
 PENDING_RX = re.compile(r"pending|not (?:yet )?allocated|allocation review|no software safety requirement", re.I)
 NO_VERIF_RX = re.compile(r"(?:no|without|missing|lacks?|not)\s+(?:explicit\s+)?(?:objective\s+)?verif|not "
                          r"(?:explicitly )?(?:verified|verifiable|measurable)", re.I)
+SHARED_VERIFICATION_RX = re.compile(
+    r"\bnot\s+(?:explicitly\s+)?verifiable\s+(?:by|using|with)\s+(?:one|a single|the same)\s+"
+    r"(?:equivalent\s+)?(?:verification\s+)?(?:procedure|method|approach)\s+across\b", re.I
+)
 
 GAP_RX = re.compile(r"NOT_PROVIDED|not (?:been |yet )?provided|upstream (?:coverage )?gap", re.I)
 # ... and only about an upstream input (lrtx9: "depends on an upstream budget that has not been provided"); a missing
@@ -440,10 +444,12 @@ def fact_conflicts(ws: Path, phase: str, item: str, findings: list[str]) -> list
             out.append(f"finding '{f[:80]}...' judges the owner's recorded PENDING allocation decision as a failure: "
                        "per the note it is a gap recorded in traceability/upstream_gaps.md - re-judge the item on the "
                        "other evidence")
+        # A claim about using one method across the set can coexist with a conformance method on each requirement.
+        missing_verification = NO_VERIF_RX.search(SHARED_VERIFICATION_RX.sub(" ", f))
         for s in re.findall(r"SWR-\d{3}", f):
             if s not in known and known:
                 out.append(f"finding names {s}, which is not a requirement of the document")
-            elif s in verif and NO_VERIF_RX.search(f) and "pass" in verif[s].lower():
+            elif s in verif and missing_verification and "pass" in verif[s].lower():
                 out.append(f"finding says {s} lacks verification, but the document gives: '{verif[s][:100]}' - re-judge")
     return list(dict.fromkeys(out))
 
