@@ -88,6 +88,11 @@ CREATE TABLE IF NOT EXISTS cre_observation_retractions (obs_id TEXT PRIMARY KEY,
 CREATE TABLE IF NOT EXISTS cre_capa_links (seq INTEGER PRIMARY KEY AUTOINCREMENT, capa_id TEXT NOT NULL,
   kind TEXT NOT NULL, ref TEXT NOT NULL, at TEXT NOT NULL, UNIQUE(capa_id, kind, ref));
 """ + _append_only("cre_capa_links")),
+    (7, "Scoped gate cause evidence", """
+CREATE TABLE IF NOT EXISTS cre_gate_causes (obs_id TEXT PRIMARY KEY REFERENCES cre_failure_observations(obs_id),
+  record TEXT NOT NULL, recorded_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS cre_obs_attempt ON cre_failure_observations(attempt_id);
+""" + _append_only("cre_gate_causes")),
 ]
 SCHEMA_VERSION = max(v for v, _, _ in MIGRATIONS)
 
@@ -124,6 +129,9 @@ class CREStore:
                     continue
                 c.execute("BEGIN IMMEDIATE")
                 try:
+                    if c.execute("SELECT 1 FROM cre_schema_version WHERE version=?", (v,)).fetchone():
+                        c.execute("COMMIT")
+                        continue
                     for stmt in _statements(sql):
                         c.execute(stmt)
                     c.execute("INSERT INTO cre_schema_version VALUES (?,?,?)", (v, desc, utc_now()))
@@ -165,18 +173,39 @@ class CREStore:
 
     def insert_observation(self, o: dict) -> bool:
         with self.conn() as c:
+            c.execute("BEGIN IMMEDIATE")
             cur = c.execute(f"INSERT OR IGNORE INTO cre_failure_observations({','.join(self.OBS_COLS)}) "  # noqa: S608
                             f"VALUES ({','.join('?' * len(self.OBS_COLS))})", tuple(o.get(k) for k in self.OBS_COLS))
+            if o.get("gate_cause"):
+                c.execute("INSERT OR IGNORE INTO cre_gate_causes VALUES (?,?,?)",
+                          (o["obs_id"], canonical_json(o["gate_cause"]).decode(), utc_now()))
+            c.execute("COMMIT")
             return cur.rowcount == 1
 
-    def observations(self, fingerprint: str | None = None, include_retracted: bool = False) -> list[dict]:
-        q, a = "SELECT * FROM cre_failure_observations o WHERE 1=1", ()
+    def observations(self, fingerprint: str | None = None, include_retracted: bool = False, *,
+                     obs_ids: list[str] | None = None, attempt_ids: list[str] | None = None) -> list[dict]:
+        q = ("SELECT o.*, g.record AS gate_cause FROM cre_failure_observations o"
+             " LEFT JOIN cre_gate_causes g ON g.obs_id=o.obs_id WHERE 1=1")
+        a = ()
         if not include_retracted:
-            q += " AND obs_id NOT IN (SELECT obs_id FROM cre_observation_retractions)"
+            q += " AND o.obs_id NOT IN (SELECT obs_id FROM cre_observation_retractions)"
         if fingerprint:
             q, a = q + " AND fingerprint=?", (fingerprint,)
+        if obs_ids is not None:
+            if not obs_ids:
+                return []
+            q, a = q + f" AND o.obs_id IN ({','.join('?' for _ in obs_ids)})", (*a, *obs_ids)
+        if attempt_ids is not None:
+            if not attempt_ids:
+                return []
+            q, a = q + f" AND o.attempt_id IN ({','.join('?' for _ in attempt_ids)})", (*a, *attempt_ids)
         with self.conn() as c:
-            return [dict(r) for r in c.execute(q + " ORDER BY ts_utc, obs_id", a)]
+            rows = [dict(r) for r in c.execute(q + " ORDER BY ts_utc, o.obs_id", a)]
+        for row in rows:
+            record = row.pop("gate_cause")
+            if record is not None:
+                row["gate_cause"] = json.loads(record)
+        return rows
 
     def retract_observation(self, obs_id: str, reason: str, classifier_version: str) -> bool:
         """Observations are immutable; a superseded one is retracted by an append-only record (never deleted)."""

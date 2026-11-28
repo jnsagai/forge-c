@@ -129,6 +129,11 @@ class Guard:
                         or source.phase != attempt.phase or source.revision != attempt.revision
                         or source.rec.get("tag") != attempt.rec.get("tag")):
                     continue
+                original_gate = (getattr(source, "core", None) or {}).get("gate_cause") or {}
+                current_gate = attempt.core.get("gate_cause") or {}
+                if (original_gate.get("reason_code") and current_gate.get("reason_code")
+                        and original_gate["scoped_id"] != current_gate["scoped_id"]):
+                    continue
                 qualified = False
                 if revision != attempt.revision:
                     try:

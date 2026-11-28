@@ -91,7 +91,7 @@ def case_for(pid: str, *, base: str, repo: Path, capa: dict, evidence: dict) -> 
     from ..afo import maintainer
 
     incident = {"incident_id": f"INC-MAINT-{capa['capa_id']}", "capa_id": capa["capa_id"],
-                "failure_key": capa.get("key") or "", "summary": f"{capa.get('key') or capa['capa_id']}: "
+                "order_id": capa.get("work_order") or "", "failure_key": capa.get("key") or "", "summary": f"{capa.get('key') or capa['capa_id']}: "
                 f"{str(capa.get('hypothesis') or '')[:300]}"}
     return maintainer.prepare(pid, base, incident, Path(repo), run_evidence=evidence)
 
@@ -162,25 +162,55 @@ def case_state(case_path: Path) -> Path:
 def _submitted(case: dict) -> bool:
     from ..afo import maintainer
 
-    try:
-        maintainer.submission(case)
-        return True
-    except Exception:  # noqa: BLE001 - no submission yet is the answer, not an error
-        return False
+    return maintainer.submission_state(case)["disposition"] in ("VERIFIED_RECEIPT", "LEGACY_SUBMISSION")
 
 
 # ---- after the agent ----------------------------------------------------------------------------------------------
-def process_case(pid: str) -> dict:
+def process_case(pid: str, *, producer_quiet: bool = False) -> dict:
+    from ..afo import maintainer
+
+    try:
+        case = maintainer.load_case(pid)
+    except (ValueError, OSError, maintainer.MaintainerDenied) as exc:
+        return {"proposal_id": pid, "outcome": "SUBMISSION_INTEGRITY_FAILURE",
+                "submission": {"disposition": "INTEGRITY_FAILURE", "reason": type(exc).__name__}}
+    with maintainer._case_lock(case, wait=True, processing=True):
+        return _process_case(case, producer_quiet=producer_quiet)
+
+
+def _process_case(case: dict, *, producer_quiet: bool) -> dict:
     from ..afo import maintainer
     from ..afo.queue import Store
     from ..reliability.policy import load as cre_policy
     from ..reliability.store import CREStore
 
-    case = maintainer.load_case(pid)
-    if not _submitted(case):
+    pid = case["proposal_id"]
+    status = maintainer.reconcile_submission(case, producer_quiet=producer_quiet)
+    disposition = status["disposition"]
+    if not producer_quiet:
+        return {"proposal_id": pid, "outcome": "SUBMISSION_PENDING", "submission": status}
+    if disposition in ("VERIFIED_RECEIPT", "LEGACY_SUBMISSION"):
+        store = Store()
+        prior = store.proposal(pid)
+        if prior:
+            record = prior["record"]
+            if record["candidate_commit"] != status["candidate"] or record["baseline_commit"] != case["base"]:
+                return {"proposal_id": pid, "outcome": "SUBMISSION_INTEGRITY_FAILURE",
+                        "submission": {"disposition": "INTEGRITY_FAILURE", "reason": "PROPOSAL_BINDING_CHANGED"}}
+        else:
+            record = maintainer.process(store, pid, CREStore(), cre_policy())
+        return {**record, "submission": status}
+    outcome = {"PENDING_INTENT": "SUBMISSION_PENDING", "SUBMIT_CALL_WITHOUT_INTENT": "SUBMISSION_PENDING",
+               "INTEGRITY_FAILURE": "SUBMISSION_INTEGRITY_FAILURE",
+               "REQUEST_REJECTED": "SUBMISSION_REJECTED"}.get(disposition, "NO_SUBMISSION")
+    if disposition == "INTEGRITY_FAILURE":
         maintainer.quarantine(case)
-        return {"proposal_id": pid, "outcome": "NO_SUBMISSION"}
-    return maintainer.process(Store(), pid, CREStore(), cre_policy())
+    if disposition in ("NO_SUBMIT_CALL", "REQUEST_REJECTED", "SUBMIT_CALL_WITHOUT_INTENT"):
+        retained = maintainer.retain_checkpoint(case)
+        if not retained and disposition == "NO_SUBMIT_CALL":
+            maintainer.quarantine(case)
+        status = {**status, "checkpoint_retained": retained}
+    return {"proposal_id": pid, "outcome": outcome, "submission": status}
 
 
 # ---- the window plan ----------------------------------------------------------------------------------------------
@@ -194,7 +224,8 @@ def spec_of(path: str | None) -> dict:
     return s
 
 
-def maintenance(ctx: dict, *, spec_path: str | None = None, runner=None, lane_root: Path = STATE / "qual-lane") -> dict:
+def maintenance(ctx: dict, *, spec_path: str | None = None, runner=None,
+                lane_root: Path = STATE / "qual-lane", diagnose_request=None) -> dict:
     """Window plan: one maintainer case for one CAPA, the agent on the tier, the proposal processed and recorded in the
     spec's state directory (a drill's own, or the line's for a real repair)."""
     spec = spec_of(spec_path or os.environ.get("FORGE_MAINTENANCE_SPEC"))
@@ -209,15 +240,29 @@ def maintenance(ctx: dict, *, spec_path: str | None = None, runner=None, lane_ro
     capa = (defect_capa if defect_mode else crash_capa)(owner, spec["capa_id"])
     if capa is None:
         return {"refused": "CAPA_NOT_FOUND"}
+    if spec.get("work_order") and capa.get("work_order") != spec["work_order"]:
+        return {"refused": "SEALED_ORDER_CHANGED"}
     journal = Path(spec["journal"]).read_text().splitlines() if spec.get("journal") else []
     latch = json.loads(Path(spec["latch"]).read_text()) if spec.get("latch") else None
     pid = spec.get("pid") or f"mnt-{capa['capa_id'].lower()}-{time.strftime('%Y%m%d%H%M', time.gmtime())}"
     evidence = (json.loads(Path(spec["run_evidence"]).read_text()) if defect_mode and spec.get("run_evidence") else
                 crash_evidence(capa, journal=journal, latch=latch, signature=spec.get("signature")))
-    case = case_for(pid, base=spec["base"], repo=Path(spec["repo"]), capa=capa, evidence=evidence)
-    from ..afo.maintainer import case_dir
+    from ..afo import maintainer as M
+    from ..afo.durable import digest
 
-    case_path = case_dir(pid) / "case.json"
+    case_path = M.case_dir(pid) / "case.json"
+    if case_path.exists():
+        case = M.load_case(pid)
+        if (case["base"] != spec["base"] or Path(case["repo"]).resolve() != Path(spec["repo"]).resolve()
+                or (case.get("run_evidence") or {}).get("sha256") != digest(evidence)):
+            return {"proposal_id": pid, "outcome": "SUBMISSION_INTEGRITY_FAILURE", "reason": "RESUME_CASE_CHANGED"}
+        if not M.producer_finished(case):
+            return {"proposal_id": pid, "outcome": "SUBMISSION_PENDING", "reason": "QUIESCENCE_UNPROVEN"}
+        recovered = process_case(pid, producer_quiet=True)
+        return {"proposal_id": pid, "capa_id": capa["capa_id"], "outcome": recovered["outcome"],
+                "candidate": recovered.get("candidate_commit"), "promotion": recovered.get("cre_promotion_id"),
+                "submission": recovered.get("submission"), "administrative_recovery": True}
+    case = case_for(pid, base=spec["base"], repo=Path(spec["repo"]), capa=capa, evidence=evidence)
     seconds = int(spec.get("agent_seconds") or 3600)
     if ctx["clock"]() + seconds + 900 > ctx["deadline"]:
         seconds = max(600, int(ctx["deadline"] - ctx["clock"]() - 900))
@@ -230,6 +275,22 @@ def maintenance(ctx: dict, *, spec_path: str | None = None, runner=None, lane_ro
         why = runner.ready()
         if why:
             return {"proposal_id": pid, "refused": why}
+    diagnostic = None
+    if defect_mode and spec.get("alternate_diagnosis") is True:
+        from ..afo.durable import immutable_json
+        from ..common import sha256_file
+        from .maintenance_diagnosis import diagnose
+
+        packet = (case.get("run_evidence") or {}).get("record", {}).get("engineering_diagnosis")
+        if packet and packet.get("scope", {}).get("attempt_id") != capa["work_order"]:
+            packet = None
+        remaining = ctx["deadline"] - ctx["clock"]() - seconds - 900
+        diagnostic = diagnose(state / "maintenance-diagnosis", packet, enabled=True, technical_outcome=spec.get("technical_outcome"),
+                              remaining_s=remaining, **({"request": diagnose_request} if diagnose_request else {}))
+        if (packet and diagnostic["status"] == "PROPOSED"
+                and diagnostic["packet_sha256"] == digest(packet)):
+            immutable_json(case_path.parent / "alternative-diagnosis.json",
+                           {"case_sha256": sha256_file(case_path), "diagnosis": diagnostic})
     argv = ["python", "-m", "forge_factory.modelservice.maintenance", "agent", "--case", str(case_path), "--workspace",
             str(ws), "--model", spec.get("model") or DEFAULT_MODEL, "--seconds", str(seconds)]
     relay = getattr(runner, "relay", None)
@@ -241,10 +302,11 @@ def maintenance(ctx: dict, *, spec_path: str | None = None, runner=None, lane_ro
         p = runner.run(argv, capture_output=True, text=True, timeout=seconds + 1200)
     ws.mkdir(parents=True, exist_ok=True)
     (ws / "lane-run.log").write_text(f"{getattr(p, 'stdout', '') or ''}\n--- stderr ---\n{getattr(p, 'stderr', '') or ''}")
-    rec = process_case(pid)
+    M.submission_event(case, "PRODUCER_FINISHED", agent_exit=p.returncode)
+    rec = process_case(pid, producer_quiet=True)
     return {"proposal_id": pid, "capa_id": capa["capa_id"], "drill": bool(spec.get("drill")), "agent_exit": p.returncode,
             "agent_wall_s": round(time.time() - t0), "outcome": rec.get("outcome"), "candidate": rec.get("candidate_commit"),
-            "changed_paths": rec.get("changed_paths"), "reproducer_id": rec.get("reproducer_id"),
+            "submission": rec.get("submission"), "diagnosis_status": (diagnostic or {}).get("status"), "changed_paths": rec.get("changed_paths"), "reproducer_id": rec.get("reproducer_id"),
             "line_capa": rec.get("capa_id"), "promotion": rec.get("cre_promotion_id"), "state_dir": str(state)}
 
 
@@ -410,8 +472,11 @@ LSTATE_WORKORDERS = LSTATE / "workorders"
 
 
 def defect_capa(reg, capa_id: str | None = None) -> dict | None:
-    """The CAPA to work on: the named one, else the newest routable CAPA with a FACTORY_DEFECT work key, an order and
-    no fix yet."""
+    return next(defect_cases(reg, capa_id), None)
+
+
+def defect_cases(reg, capa_id: str | None = None):
+    """The named case, or routable factory defect cases in existing dispatch order."""
     with reg.s.conn() as c:
         rows = c.execute("SELECT capa_id, ref FROM cre_capa_links WHERE kind='FAILURE_KEY' AND ref LIKE 'WORK|%' "
                          "ORDER BY capa_id").fetchall()
@@ -426,18 +491,26 @@ def defect_capa(reg, capa_id: str | None = None) -> dict | None:
         if rec is None or cid not in keys or not orders:
             continue
         if capa_id or (rec["state"] in ROUTABLE and not reg.links(cid, "FIX_REVISION")):
-            return {"capa_id": cid, "state": rec["state"], "key": keys[cid], "phase": DEFECT_KEY.match(keys[cid]).group(1),
-                    "work_order": orders[-1], "hypothesis": rec.get("root_cause_summary") or ""}
-    return None
+            yield {"capa_id": cid, "state": rec["state"], "key": keys[cid], "phase": DEFECT_KEY.match(keys[cid]).group(1),
+                   "work_order": orders[-1], "hypothesis": rec.get("root_cause_summary") or ""}
 
 
-def defect_evidence(capa: dict, ws: Path) -> dict:
+def defect_evidence(capa: dict, ws: Path, *, alternate_diagnosis: bool = False) -> dict:
     """Run evidence for a suspected factory defect: the failed order's bounded view (afo.bundle.run_evidence)."""
     from ..afo.bundle import run_evidence
 
     ev = {"kind": "FACTORY_DEFECT_SUSPECTED", "work_order": capa["work_order"],
           "routed_capa": {"capa_id": capa["capa_id"], "key": capa["key"], "hypothesis": str(capa.get("hypothesis") or "")[:1500]},
           "run": run_evidence(Path(ws), capa["phase"])}
+    if alternate_diagnosis:
+        from .maintenance_diagnosis import engineering_packet
+
+        try:
+            packet = engineering_packet(Path(ws).resolve(), capa["phase"])
+        except (OSError, ValueError, KeyError, TypeError):
+            packet = None
+        if packet and len(json.dumps(packet).encode()) <= 9500:
+            ev["engineering_diagnosis"] = packet
     while len(json.dumps(ev).encode()) > EVIDENCE_MAX and ev["run"].get("gate_tail"):
         ev["run"]["gate_tail"].pop(0)
     return ev
@@ -452,20 +525,42 @@ def defect_plan(*, deployer: Path = DEPLOYER, owner_cre: Path = OWNER_CRE, qroot
     from ..reliability.policy import load as cre_policy
     from ..reliability.store import CREStore
 
-    capa = defect_capa(CapaRegistry(CREStore(Path(owner_cre)), cre_policy()))
-    if capa is None:
-        return {"skip": "NO_UNFIXED_DEFECT_CAPA"}
+    registry = CapaRegistry(CREStore(Path(owner_cre)), cre_policy())
     attempts_p = deployer / "maintenance-attempts.json"
     attempts = json.loads(attempts_p.read_text()) if attempts_p.is_file() else {}
-    tried = defect_attempts(attempts, capa["capa_id"])
-    if tried["running"]:
+    if any(_attempt_running(v) for k, v in attempts.items() if k.startswith("defect:")):
         return {"skip": "ATTEMPT_IN_PROGRESS"}
-    if tried["ran"] >= MAX_DEFECT_ATTEMPTS:
-        return {"skip": "ATTEMPTS_EXHAUSTED_FOR_THIS_CAPA"}
-    key = f"defect:{capa['capa_id']}" + (f"#{tried['records'] + 1}" if tried["records"] else "")
-    ws = Path(workorders) / capa["work_order"] / "workspace"
-    if not ws.is_dir():
-        return {"skip": "WORK_ORDER_WORKSPACE_MISSING"}
+    skipped = "NO_UNFIXED_DEFECT_CAPA"
+    owner_state = None
+    for capa in defect_cases(registry):
+        latest = next((r.get("result") or {} for r in reversed(list(attempts.values())) if isinstance(r, dict)
+                       and r.get("work_order") == capa["work_order"] and r.get("ended")), {})
+        if latest.get("outcome") == "ELIGIBLE_FOR_OFFLINE_REVIEW":
+            if owner_state is None:
+                state_file = deployer / "state.json"
+                owner_state = json.loads(state_file.read_text()) if state_file.is_file() else {}
+            decision = (owner_state.get("imported") or {}).get(latest.get("proposal_id")) or {}
+            if (not isinstance(decision, dict) or not decision.get("reason_code") or decision.get("commit")
+                    or decision.get("candidate") not in (None, latest.get("candidate"))):
+                skipped = "AWAITING_OWNER_DISPOSITION"
+                continue
+        tried = defect_attempts(attempts, capa["capa_id"], work_order=capa["work_order"])
+        if tried["ran"] >= MAX_DEFECT_ATTEMPTS:
+            skipped = "ATTEMPTS_EXHAUSTED_FOR_THIS_CAPA"
+            continue
+        ws = Path(workorders) / capa["work_order"] / "workspace"
+        if not ws.is_dir():
+            skipped = "WORK_ORDER_WORKSPACE_MISSING"
+            continue
+        prefix = f"defect:{capa['capa_id']}"
+        number = sum(k == prefix or k.startswith(prefix + "#") for k in attempts) + 1
+        key = prefix if number == 1 else f"{prefix}#{number}"
+        while key in attempts:
+            number += 1
+            key = f"{prefix}#{number}"
+        break
+    else:
+        return {"skip": skipped}
     live = json.loads((deployer / "state.json").read_text())["live"]["commit"]
     tip = git("rev-parse", BRANCH)
     if tip != live and not gated(tip, live, Path(owner_cre)):
@@ -482,19 +577,30 @@ MAX_DEFECT_ATTEMPTS = 2  # windows in which the maintainer actually ran
 ATTEMPT_RUNNING_S = 5 * 3600  # an unfinished record younger than this is a window in progress; older: a crashed one
 
 
-def defect_attempts(attempts: dict, cid: str) -> dict:
+def _attempt_running(record) -> bool:
+    if not isinstance(record, dict) or record.get("ended"):
+        return False
+    try:
+        started = calendar.timegm(time.strptime(str(record.get("started")), "%Y%m%d%H%M"))
+    except ValueError:
+        return False
+    return time.time() - started < ATTEMPT_RUNNING_S
+
+
+def defect_attempts(attempts: dict, cid: str, *, work_order: str | None = None) -> dict:
     """The defect-mode records of one CAPA: how many exist, how many count as a maintainer attempt (the agent ran, the
     window errored, or the record is unknown/crashed), and whether one is still running. A window refused before the
     maintainer ran (no agent, no outcome, no error) does not count."""
-    recs = [v for k, v in attempts.items() if k == f"defect:{cid}" or k.startswith(f"defect:{cid}#")]
-    now, ran, running = time.time(), 0, False
+    prefix = f"defect:{cid}"
+    recs = [v for k, v in attempts.items() if k.startswith("defect:")
+            and ((k == prefix or k.startswith(prefix + "#"))
+                 or (work_order and isinstance(v, dict) and v.get("work_order") == work_order))]
+    ran, running = 0, False
     for v in recs:
         v = v if isinstance(v, dict) else {}
-        try:
-            started = calendar.timegm(time.strptime(str(v.get("started")), "%Y%m%d%H%M"))
-        except ValueError:
-            started = None
-        if not v.get("ended") and started is not None and now - started < ATTEMPT_RUNNING_S:
+        if work_order and v.get("work_order") not in (None, work_order):
+            continue
+        if _attempt_running(v):
             running = True
             continue
         r = v.get("result") or {}
@@ -522,30 +628,99 @@ def _window(minutes: int, execute: bool) -> dict:
                       max_minutes=minutes, dry_run=not execute)
 
 
-def defect(*, execute: bool = False, deployer: Path = DEPLOYER, minutes: int = 170, window=None) -> dict:
+def defect(*, execute: bool = False, deployer: Path = DEPLOYER, minutes: int = 170, window=None,
+           alternate_diagnosis: bool = False) -> dict:
     """Defect mode: when the lane is idle, one maintenance window for the newest unfixed FACTORY_DEFECT CAPA."""
-    window = window or _window
+    if not execute:
+        return defect_plan(deployer=deployer)
+    from .window import window_lock
+
+    claim = window_lock(deployer / "maintenance-dispatch")
+    if claim is None:
+        return {"skip": "ATTEMPT_IN_PROGRESS"}
+    with claim:
+        return _dispatch_defect(deployer, minutes, window or _window, alternate_diagnosis)
+
+
+def _resume_defect_attempt(attempts: dict) -> tuple[str, dict] | None:
+    """Recover an interrupted handoff under the dispatcher lock and a durable producer completion."""
+    from ..afo import maintainer as M
+
+    for key, attempt in sorted(attempts.items()):
+        if not key.startswith("defect:") or not isinstance(attempt, dict) or not attempt.get("proposal_id"):
+            continue
+        status = (attempt.get("result") or {}).get("outcome")
+        if attempt.get("ended") and status != "SUBMISSION_PENDING":
+            continue
+        pid = attempt["proposal_id"]
+        prior_state = os.environ.get("FORGE_STATE_DIR")
+        os.environ["FORGE_STATE_DIR"] = str(LSTATE)
+        try:
+            try:
+                case = M.load_case(pid)
+                if not M.producer_finished(case) or _tier_active():
+                    continue
+                if (case["base"] != attempt["base"] or case["incident"].get("order_id") != attempt["work_order"]
+                        or case["incident"].get("capa_id") != attempt["capa_id"]):
+                    return key, {"proposal_id": pid, "outcome": "SUBMISSION_INTEGRITY_FAILURE",
+                                 "reason": "ATTEMPT_CASE_BINDING_MISMATCH"}
+            except (OSError, ValueError, KeyError, M.MaintainerDenied):
+                continue
+            result = process_case(pid, producer_quiet=True)
+            if result["outcome"] == "SUBMISSION_PENDING":
+                continue
+            return key, {**(attempt.get("result") or {}), "proposal_id": pid, "outcome": result["outcome"],
+                         "submission": result.get("submission"), "candidate": result.get("candidate_commit"),
+                         "promotion": result.get("cre_promotion_id"), "administrative_recovery": True}
+        finally:
+            if prior_state is None:
+                os.environ.pop("FORGE_STATE_DIR", None)
+            else:
+                os.environ["FORGE_STATE_DIR"] = prior_state
+    return None
+
+
+def _dispatch_defect(deployer: Path, minutes: int, window, alternate_diagnosis: bool) -> dict:
+    from ..afo.line_conductor import atomic_write
+
+    attempts_p = deployer / "maintenance-attempts.json"
+    attempts = json.loads(attempts_p.read_text()) if attempts_p.is_file() else {}
+    if recovery := _resume_defect_attempt(attempts):
+        key, result = recovery
+        attempts[key].update(ended=time.strftime("%Y%m%d%H%M", time.gmtime()), result=result)
+        atomic_write(attempts_p, json.dumps(attempts, indent=1, sort_keys=True).encode())
+        return result
     plan = defect_plan(deployer=deployer)
-    if "skip" in plan or not execute:
+    if "skip" in plan:
         return plan
     dry = window(minutes, False)
     if not (dry.get("checks") or {}).get("lane_idle"):
         return {"skip": "LANE_NOT_IDLE", "detail": str((dry.get("checks") or {}).get("lane_idle_detail") or dry.get("refusal"))[:200]}
     stamp = time.strftime("%Y%m%d%H%M", time.gmtime())
     cid = plan["capa"]["capa_id"]
-    attempts_p = deployer / "maintenance-attempts.json"
-    attempts = json.loads(attempts_p.read_text()) if attempts_p.is_file() else {}
     key = plan.get("attempt_key") or f"defect:{cid}"
-    attempts[key] = {"capa_id": cid, "base": plan["base"], "work_order": plan["capa"]["work_order"], "started": stamp}
-    attempts_p.write_text(json.dumps(attempts, indent=1, sort_keys=True))
-    D = STATE / "maintenance" / f"defect-{stamp}"
+    suffix = "-" + key.split("#", 1)[1] if "#" in key else ""
+    pid = f"mnt-{cid.lower()}-{stamp}{suffix}"
+    order = plan["capa"]["work_order"]
+    prior = next((v for v in reversed(list(attempts.values())) if isinstance(v, dict) and v.get("work_order") == order), {})
+    last = prior.get("result") or {}
+    technical_outcome = (last.get("submission") or {}).get("disposition")
+    if technical_outcome in ("VERIFIED_RECEIPT", "LEGACY_SUBMISSION"):
+        technical_outcome = None
+    if not technical_outcome and (last.get("error") or last.get("outcome") in ("NO_SUBMISSION", "SUBMISSION_PENDING")):
+        technical_outcome = "PRIOR_ADMINISTRATIVE_OUTCOME"
+    attempts[key] = {"capa_id": cid, "base": plan["base"], "work_order": order, "started": stamp, "proposal_id": pid}
+    atomic_write(attempts_p, json.dumps(attempts, indent=1, sort_keys=True).encode())
+    D = STATE / "maintenance" / f"defect-{stamp}{suffix}"
     D.mkdir(parents=True, exist_ok=True)
-    (D / "run-evidence.json").write_text(json.dumps(defect_evidence(plan["capa"], Path(plan["ws"])), indent=1))
+    (D / "run-evidence.json").write_text(json.dumps(
+        defect_evidence(plan["capa"], Path(plan["ws"]), alternate_diagnosis=alternate_diagnosis), indent=1))
     if plan["base"] != plan["live"]:
         checkout(Path(plan["repo"]), plan["base"])
     spec = {"mode": "defect", "capa_id": cid, "base": plan["base"], "repo": plan["repo"], "state_dir": str(LSTATE),
             "owner_cre": str(OWNER_CRE), "run_evidence": str(D / "run-evidence.json"), "drill": False,
-            "pid": f"mnt-{cid.lower()}-{stamp}", "agent_seconds": 5400}
+            "work_order": order, "alternate_diagnosis": alternate_diagnosis, "technical_outcome": technical_outcome,
+            "pid": pid, "agent_seconds": 5400}
     (D / "spec.json").write_text(json.dumps(spec, indent=1))
     os.environ["FORGE_MAINTENANCE_SPEC"] = str(D / "spec.json")
     try:
@@ -554,12 +729,16 @@ def defect(*, execute: bool = False, deployer: Path = DEPLOYER, minutes: int = 1
         result = {**result, "window": {k: rec.get(k) for k in ("window_id", "outcome", "refusal", "error")}}
     except Exception as exc:  # noqa: BLE001 - recorded with the attempt
         result = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
-    if result.get("outcome") == "ELIGIBLE_FOR_OFFLINE_REVIEW":
-        r = subprocess.run([sys.executable if Path(sys.executable).exists() else "python3", str(deployer / "autodeploy.py"),
-                            "import"], capture_output=True, text=True, timeout=1800)
-        result["import"] = (r.stdout + r.stderr).strip()[-600:]
     attempts[key].update(ended=time.strftime("%Y%m%d%H%M", time.gmtime()), result=result)
-    attempts_p.write_text(json.dumps(attempts, indent=1, sort_keys=True, default=str))
+    atomic_write(attempts_p, json.dumps(attempts, indent=1, sort_keys=True, default=str).encode())
+    if result.get("outcome") == "ELIGIBLE_FOR_OFFLINE_REVIEW":
+        try:
+            r = subprocess.run([sys.executable if Path(sys.executable).exists() else "python3", str(deployer / "autodeploy.py"),
+                                "import"], capture_output=True, text=True, timeout=1800)
+            result["import_invocation"] = {"exit_code": r.returncode}
+        except (OSError, subprocess.SubprocessError) as exc:
+            result["import_invocation"] = {"error": type(exc).__name__}
+        atomic_write(attempts_p, json.dumps(attempts, indent=1, sort_keys=True, default=str).encode())
     (D / "result.json").write_text(json.dumps(result, indent=1, default=str))
     return result
 
@@ -578,13 +757,38 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--execute", action="store_true", help="really run (default: report the plan only)")
     d = sub.add_parser("defect", help="a line order stopped on a suspected factory defect: maintenance in a window")
     d.add_argument("--execute", action="store_true", help="really run (default: report the plan only)")
+    d.add_argument("--alternate-diagnosis", action="store_true", help="allow one bounded local diagnosis on a repeated check")
+    compare = sub.add_parser("compare-allocations", help="offline paired replay of synthetic RAM allocation outputs")
+    compare.add_argument("--fixture", type=Path, required=True)
+    compare.add_argument("--budget-seconds", type=int, required=True)
+    report = sub.add_parser("report", help="read-only join of maintenance, proposal and owner evidence")
+    report.add_argument("--attempts", type=Path, default=DEPLOYER / "maintenance-attempts.json")
+    report.add_argument("--owner-state", type=Path)
+    report.add_argument("--proposals", type=Path, help="exported line proposal JSONL")
+    report.add_argument("--line-decisions", type=Path, help="exported CRE line decision JSONL")
+    report.add_argument("--line-db", type=Path, help="existing line database")
+    report.add_argument("--replays", type=Path, help="approved scoped successor replay export JSONL")
+    report.add_argument("--evidence-scope", choices=("archive", "offline", "owner"), required=True)
     args = ap.parse_args(argv)
     if args.cmd == "agent":
         print(json.dumps(agent(args.case, args.workspace, model=args.model, seconds=args.seconds)), flush=True)
     elif args.cmd == "crash":
         print(json.dumps(crash(execute=args.execute), default=str), flush=True)
     elif args.cmd == "defect":
-        print(json.dumps(defect(execute=args.execute), default=str), flush=True)
+        print(json.dumps(defect(execute=args.execute, alternate_diagnosis=args.alternate_diagnosis), default=str), flush=True)
+    elif args.cmd == "compare-allocations":
+        from .maintenance_diagnosis import compare_allocations
+
+        print(json.dumps(compare_allocations(json.loads(args.fixture.read_text()), args.budget_seconds), indent=2))
+    elif args.cmd == "report":
+        from datetime import UTC, datetime
+
+        from .maintenance_report import load_report
+
+        print(json.dumps(load_report(attempts=args.attempts, owner_state=args.owner_state, proposals=args.proposals,
+                                     line_db=args.line_db, replay_records=args.replays, line_decisions=args.line_decisions,
+                                     now=datetime.now(UTC),
+                                     evidence_scope=args.evidence_scope), indent=2, sort_keys=True))
     return 0
 
 

@@ -763,6 +763,14 @@ class Store:
             ).fetchone()
             return {**dict(r), "record": json.loads(r["record"])} if r else None
 
+    @staticmethod
+    def maintenance_proposals(path: Path) -> list[dict]:
+        """Read the append-only proposal records without creating or migrating a database."""
+        from contextlib import closing
+
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as c:
+            return [json.loads(row[0]) for row in c.execute("SELECT record FROM afo_maintainer_proposals ORDER BY seq")]
+
     def proposal_history(self, pid: str) -> list[dict]:
         with self.tx() as c:
             return [

@@ -606,10 +606,15 @@ def _codes(rec: dict, phase: str) -> tuple[list[str], int | None, str]:
         return [], None, ""
     b = blocked[-1]
     reason = str((b.get("gate") or {}).get("reason") or "")
-    if reason.startswith(RETRY_EXHAUSTED + ":"):
+    typed_reason = (b.get("gate") or {}).get("reason_code")
+    if typed_reason == RETRY_EXHAUSTED or reason.startswith(RETRY_EXHAUSTED + ":"):
         return [], b["_line"], RETRY_EXHAUSTED
-    route = "STUCK" if reason.upper().startswith("STUCK") else \
-        "REWORK_BUDGET_EXHAUSTED" if "budget exhausted" in reason.lower() else "BLOCKED"
+    if reason.upper().startswith("STUCK") or typed_reason == "STUCK":
+        route = "STUCK"
+    elif typed_reason == "REWORK_BUDGET_EXHAUSTED" or "budget exhausted" in reason.lower():
+        route = "REWORK_BUDGET_EXHAUSTED"
+    else:
+        route = "BLOCKED"
     rej = [e for e in rec["log"] if e.get("phase") == phase and e.get("step") == "author" and e["_line"] < b["_line"]
            and _result(e) in ("REJECTED", "FREEZE_FAILED")]
     codes: list[str] = []
@@ -809,7 +814,14 @@ def classify_order(rec: dict, life: str | None, capa_of: dict, *, completed_run=
         fp = "sup1-" + _h("COMPLETED_UPSTREAM", ph, *causes)[:40]
     else:
         fp = "sup1-" + _h("CODES", ph, route, *sorted(codes))[:40] if codes else b["fingerprint"]
+    from ..reliability.observe import from_workspace
+
+    cause = next((o["gate_cause"] for o in from_workspace(ws) if o.get("gate_cause")
+                  and o["source_ref"].endswith(f"gate-log.jsonl#{line}")), None) if line else None
+    if cause and cause["reason_code"] and not completed_upstream:
+        fp = "sup1-" + _h("SCOPED_GATE", cause["scoped_id"], *sorted(codes))[:40]
     return {"class": cls, "phase": ph, "error_code": error_code, "route": route or "ENDED", "codes": codes,
+            **({"gate_cause": cause} if cause else {}),
             "suspected": suspected,
             "fingerprint": fp, "cre_fingerprint": b["fingerprint"], "evidence": ev,
             "upstream": sorted({d["target_phase"] for d in up}),

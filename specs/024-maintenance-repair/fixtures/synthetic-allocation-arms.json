@@ -1,0 +1,20 @@
+[
+  {
+    "case_id": "synthetic-shared-ram",
+    "source": {"scope": "shared", "ram_bytes": 256},
+    "arms": {
+      "qwen": {"statement": {"scope": "per_driver", "ram_bytes": 256}, "elapsed_seconds": 30},
+      "qwen_ornith": {"statement": {"scope": "shared", "ram_bytes": 256}, "elapsed_seconds": 44}
+    },
+    "unrelated_holds": ["SYNTHETIC-UNRELATED-HOLD"]
+  },
+  {
+    "case_id": "synthetic-scope-unknown",
+    "source": {"scope": null, "ram_bytes": 256},
+    "arms": {
+      "qwen": {"statement": {"scope": "per_driver", "ram_bytes": 256}, "elapsed_seconds": 30},
+      "qwen_ornith": {"statement": {"scope": "shared", "ram_bytes": 256}, "elapsed_seconds": 44}
+    },
+    "unrelated_holds": []
+  }
+]

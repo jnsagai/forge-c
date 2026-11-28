@@ -189,6 +189,7 @@ def prepare(pid: str, base: str, incident: dict, repo: Path = REPO_ROOT, *, reta
                 hardened += 1
     d.mkdir(parents=True, exist_ok=True)
     case = {"proposal_id": pid, "base": base_rev, "src": str(src), "root": str(root), "repo": str(repo),
+            "submission_protocol": 2,
             "incident": {k: str(v)[:400] for k, v in incident.items()}, "allow": ALLOW, "deny": DENY,
             "hardened_files": hardened, "isolation": isolation.level(), "created_utc": utc_now()}
     if line_binding is not None:
@@ -212,6 +213,9 @@ def prepare(pid: str, base: str, incident: dict, repo: Path = REPO_ROOT, *, reta
     else:
         (d / "case.json").write_text(json.dumps(case, indent=2, sort_keys=True))
         (d / "case.json").chmod(0o400)
+    from .durable import immutable_json
+
+    immutable_json(d / "case-binding.json", {"case_sha256": sha256_file(d / "case.json")})
     return case
 
 
@@ -303,10 +307,10 @@ def read_source(case: dict, rel: str, max_bytes: int = MAX_EXCERPT * 2) -> str:
 
 
 @contextmanager
-def _case_lock(case: dict, *, wait: bool = False):
+def _case_lock(case: dict, *, wait: bool = False, processing: bool = False):
     import fcntl
 
-    path = case_dir(case["proposal_id"]) / ".submission.lock"
+    path = case_dir(case["proposal_id"]) / (".process.lock" if processing else ".submission.lock")
     fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "a") as lock:
         try:
@@ -413,45 +417,221 @@ def run_tests(case: dict, tests: list[str], timeout: int = 540) -> dict:
 
 
 # -- submit: broker commit + veto + sealed reproducer (T047) ------------------------------------------------------
+def _submission_event(case: dict, disposition: str, **fields) -> dict:
+    from uuid import uuid4
+
+    from .durable import immutable_json
+
+    d = case_dir(case["proposal_id"])
+    at = utc_now()
+    event = {"schema_version": "1.0", "proposal_id": case["proposal_id"], "case_sha256": sha256_file(d / "case.json"),
+             "base": case["base"], "order_id": case["incident"].get("order_id"),
+             "attempt_id": case["incident"].get("attempt_id") or case["proposal_id"],
+             "input_evidence_sha256": (case.get("run_evidence") or {}).get("sha256"),
+             "at": at,
+             "disposition": disposition, **fields}
+    name = f"{at.replace(':', '')}-{uuid4().hex}.json"
+    immutable_json(d / "submission-events" / name, event)
+    if disposition == "PRODUCER_FINISHED":
+        immutable_json(d / "producer-finished.json", event)
+    return event
+
+
+def submission_event(case: dict, disposition: str, **fields) -> dict:
+    with _case_lock(case, wait=True):
+        return _submission_event(case, disposition, **fields)
+
+
+def producer_finished(case: dict) -> bool:
+    from .durable import strict_json
+
+    directory = case_dir(case["proposal_id"])
+    marker = directory / "producer-finished.json"
+    with _case_lock(case, wait=True):
+        return (marker.is_file() and not marker.is_symlink()
+                and strict_json(marker.read_bytes(), 4096)["case_sha256"] == sha256_file(directory / "case.json"))
+
+
+def _submission_state(case: dict) -> dict:
+    from .durable import Refused, strict_json
+
+    d = case_dir(case["proposal_id"])
+    try:
+        _check_case(case, d)
+        intent = (d / "submission-intent.json").exists()
+        complete = (d / "submission-receipt.json").exists()
+        if complete or ((d / "submission.json").exists() and not intent):
+            sub, receipt = submission(case)
+            return {"disposition": "VERIFIED_RECEIPT" if receipt else "LEGACY_SUBMISSION",
+                    "last_evidenced_step": "RECEIPT_VERIFIED" if receipt else "LEGACY_SUBMISSION_READ",
+                    "candidate": sub["candidate"], "at": (receipt or {}).get("completed_utc") or sub.get("submitted_utc")}
+        if intent:
+            data = strict_json((d / "submission-intent.json").read_bytes(), 65536)
+            if data["case_sha256"] != sha256_file(d / "case.json"):
+                raise MaintainerDenied("SUBMISSION_CASE_MISMATCH")
+            step = "INTENT_STORED"
+            src = Path(case["src"])
+            if src.is_dir():
+                head = _git("rev-parse", "HEAD", cwd=src).strip()
+                if head != data["parent"]:
+                    triplet = _git("show", "-s", "--format=%P%n%T%n%B", head, cwd=src).strip().split("\n", 2)
+                    if triplet != [data["parent"], data["tree"], data["message"].rstrip(" ")]:
+                        raise MaintainerDenied("SUBMISSION_COMMIT_MISMATCH")
+                    step = "COMMIT_OBSERVED"
+            if (d / "submission.json").exists():
+                step = "SUBMISSION_STORED"
+            return {"disposition": "PENDING_INTENT", "last_evidenced_step": step, "at": data["submitted_utc"],
+                    "tree": data["tree"], "recoverable": "request" in data}
+        events = sorted((d / "submission-events").glob("*.json"), reverse=True)
+        for path in events:
+            event = strict_json(path.read_bytes(), 4096)
+            if event["case_sha256"] != sha256_file(d / "case.json"):
+                raise MaintainerDenied("SUBMISSION_EVENT_CASE_MISMATCH")
+            if event["disposition"] in ("REQUEST_REJECTED", "SUBMIT_CALL_WITHOUT_INTENT", "INTEGRITY_FAILURE"):
+                return event
+        if (marker := d / "producer-finished.json").is_file():
+            terminal = strict_json(marker.read_bytes(), 4096)
+            if terminal["case_sha256"] != sha256_file(d / "case.json"):
+                raise MaintainerDenied("PRODUCER_CASE_MISMATCH")
+            return {**terminal, "disposition": "NO_SUBMIT_CALL"}
+        return {"disposition": "UNKNOWN"}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, Refused, MaintainerDenied) as exc:
+        return {"disposition": "INTEGRITY_FAILURE", "reason": getattr(exc, "code", type(exc).__name__)}
+
+
+def submission_state(case: dict) -> dict:
+    with _case_lock(case, wait=True):
+        return _submission_state(case)
+
+
+def retain_checkpoint(case: dict) -> bool:
+    """Retain isolated work for later inspection under the existing case retention."""
+    with _case_lock(case, wait=True):
+        src = Path(case["src"])
+        if (case_dir(case["proposal_id"]) / "retained-checkpoint.json").is_file():
+            return True
+        if not src.is_dir() or not _git("status", "--porcelain", cwd=src).strip():
+            return False
+        from .durable import immutable_json
+
+        _git("add", "-A", cwd=src)
+        tree = _git("write-tree", cwd=src).strip()
+        immutable_json(case_dir(case["proposal_id"]) / "retained-checkpoint.json",
+                       _submission_event(case, "CANDIDATE_RETAINED", reason="UNSUBMITTED_WORKTREE", tree=tree))
+        return True
+
+
+def reconcile_submission(case: dict, *, producer_quiet: bool) -> dict:
+    from .durable import Refused, strict_json
+
+    with _case_lock(case, wait=True):
+        state = _submission_state(case)
+        if state["disposition"] != "PENDING_INTENT" or not (producer_quiet and state["recoverable"]):
+            return state
+        try:
+            path = case_dir(case["proposal_id"]) / "submission-intent.json"
+            request = strict_json(path.read_bytes(), 65536)["request"]
+            _validate_submit(**request)
+            _submit(case, **request)
+        except (OSError, subprocess.SubprocessError) as exc:
+            return {**state, "reconciliation_error": type(exc).__name__}
+        except (MaintainerDenied, Refused, ValueError, KeyError, TypeError) as exc:
+            return {"disposition": "INTEGRITY_FAILURE", "reason": getattr(exc, "code", type(exc).__name__)}
+        return _submission_state(case)
+
+
+def _check_case(case: dict, directory: Path) -> None:
+    from .durable import digest, strict_json
+
+    frozen = directory / "case.json"
+    binding = directory / "case-binding.json"
+    if (frozen.is_symlink() or binding.is_symlink() or digest(strict_json(frozen.read_bytes(), 65536)) != digest(case)
+            or (case.get("submission_protocol") == 2 and not binding.is_file())
+            or (binding.exists() and strict_json(binding.read_bytes(), 1024)["case_sha256"] != sha256_file(frozen))):
+        raise MaintainerDenied("FROZEN_CASE_CHANGED")
+
+
+def _validate_submit(summary: str, reproducer: str, signature: str) -> None:
+    if not isinstance(summary, str) or not 10 <= len(summary) <= 300 or "\0" in summary:
+        raise MaintainerDenied("LENGTH_10_TO_300", "summary")
+    if (not isinstance(reproducer, str) or not 10 <= len(reproducer) <= 200
+            or not re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*", reproducer)
+            or Path(reproducer).as_posix() != reproducer or path_issue(reproducer, protected_globs())
+            or not reproducer.startswith(CANDIDATE_TESTS) or not reproducer.endswith(".py")):
+        raise MaintainerDenied("REPRODUCER_NOT_CANDIDATE_OWNED", "reproducer")
+    if not isinstance(signature, str) or not re.fullmatch(r"[\w .:,/()'-]{8,160}", signature):
+        raise MaintainerDenied("BAD_SYMPTOM_SIGNATURE", "symptom_signature")
+    from ..events.redact import redact_text
+
+    for field, value in (("summary", summary), ("symptom_signature", signature)):
+        if redact_text(value)[0] != value:
+            raise MaintainerDenied("METADATA_SENSITIVE_TEXT", field)
+
+
 def submit(case: dict, summary: str, reproducer: str, signature: str) -> dict:
     """Serialize one submission; recover a lost commit acknowledgement from its frozen tree/parent."""
     with _case_lock(case, wait=True):
-        return _submit(case, summary, reproducer, signature)
+        _check_case(case, case_dir(case["proposal_id"]))
+        try:
+            _validate_submit(summary, reproducer, signature)
+        except MaintainerDenied as exc:
+            _submission_event(case, "REQUEST_REJECTED", field=exc.detail, reason=exc.code)
+            raise
+        _submission_event(case, "SUBMIT_CALL_WITHOUT_INTENT")
+        try:
+            return _submit(case, summary, reproducer, signature)
+        except MaintainerDenied as exc:
+            if exc.code in ("EMPTY_CANDIDATE", "REPRODUCER_MISSING", "REPRODUCER_NOT_CANDIDATE_OWNED"):
+                _submission_event(case, "REQUEST_REJECTED", field=exc.detail, reason=exc.code)
+            elif exc.code in ("SUBMISSION_PARENT_CHANGED", "RETAINED_CHECKPOINT_CHANGED"):
+                _submission_event(case, "INTEGRITY_FAILURE", reason=exc.code)
+            raise
 
 
 def _submit(case: dict, summary: str, reproducer: str, signature: str) -> dict:
     from .durable import digest, immutable_bytes, immutable_json, strict_json
 
     src, pid = Path(case["src"]), case["proposal_id"]
-    if not (reproducer.startswith(CANDIDATE_TESTS) and reproducer.endswith(".py")):
-        raise MaintainerDenied("REPRODUCER_NOT_CANDIDATE_OWNED", reproducer)
-    if not re.fullmatch(r"[\w .:,/()'-]{8,160}", signature):
-        raise MaintainerDenied("BAD_SYMPTOM_SIGNATURE", signature[:60])
     d = case_dir(pid)
     frozen = d / "case.json"
-    if digest(strict_json(frozen.read_bytes(), 65536)) != digest(case):
-        raise MaintainerDenied("FROZEN_CASE_CHANGED")
-    request = digest({"case_sha256": sha256_file(frozen), "summary": summary,
-                      "reproducer": reproducer, "signature": signature})
+    _check_case(case, d)
+    fields = {"summary": summary, "reproducer": reproducer, "signature": signature}
+    request = digest({"case_sha256": sha256_file(frozen), **fields})
     intent_path = d / "submission-intent.json"
     if intent_path.exists():
         intent = strict_json(intent_path.read_bytes(), 65536)
-        if intent["request_sha256"] != request:
+        if intent["case_sha256"] != sha256_file(frozen) or intent["request_sha256"] != request:
             raise MaintainerDenied("SUBMISSION_REPLAY_CHANGED")
     else:
+        try:
+            reproducer_path = safe_path(src, reproducer, protected_globs(), write=True)
+        except MaintainerDenied as exc:
+            raise MaintainerDenied("REPRODUCER_NOT_CANDIDATE_OWNED", "reproducer") from exc
+        if not reproducer_path.is_file():
+            raise MaintainerDenied("REPRODUCER_MISSING", "reproducer")
+        head = _git("rev-parse", "HEAD", cwd=src).strip()
+        if head != case["base"]:
+            raise MaintainerDenied("SUBMISSION_PARENT_CHANGED")
         _git("add", "-A", cwd=src)
         if not _git("status", "--porcelain", cwd=src).strip():
-            raise MaintainerDenied("EMPTY_CANDIDATE")
-        intent = {"request_sha256": request, "case_sha256": sha256_file(frozen),
-                  "parent": _git("rev-parse", "HEAD", cwd=src).strip(),
-                  "tree": _git("write-tree", cwd=src).strip(), "submitted_utc": utc_now(),
+            raise MaintainerDenied("EMPTY_CANDIDATE", "candidate")
+        tree = _git("write-tree", cwd=src).strip()
+        checkpoint = d / "retained-checkpoint.json"
+        if checkpoint.exists():
+            retained = strict_json(checkpoint.read_bytes(), 4096)
+            if retained["case_sha256"] != sha256_file(frozen) or retained["tree"] != tree:
+                raise MaintainerDenied("RETAINED_CHECKPOINT_CHANGED")
+        intent = {"request_sha256": request, "case_sha256": sha256_file(frozen), "request": fields,
+                  "parent": head, "tree": tree, "submitted_utc": utc_now(),
                   "message": f"AFO maintainer candidate {pid}: {' '.join(summary.split())[:200]}".rstrip(" ")}
         immutable_json(intent_path, intent)
     if (d / "submission-receipt.json").exists():
         return submission(case, require_receipt=True)[0]
     head = _git("rev-parse", "HEAD", cwd=src).strip()
     if head == intent["parent"]:
-        if _git("write-tree", cwd=src).strip() != intent["tree"]:
+        if (_git("write-tree", cwd=src).strip() != intent["tree"]
+                or _git("diff", "--name-only", cwd=src).strip()
+                or _git("ls-files", "--others", "--exclude-standard", cwd=src).strip()):
             raise MaintainerDenied("SUBMISSION_TREE_CHANGED")
         _git(*IDENTITY, "commit", "-q", "--no-verify", "-m", intent["message"], cwd=src)
         head = _git("rev-parse", "HEAD", cwd=src).strip()
@@ -483,8 +663,9 @@ def _submit(case: dict, summary: str, reproducer: str, signature: str) -> dict:
     sub = {"proposal_id": pid, "candidate": cand, "veto": issues, "staged": staged, "summary": summary[:300],
            "submitted_utc": intent["submitted_utc"]}
     sub_hash = immutable_json(d / "submission.json", sub)
-    receipt = {"schema_version": "1.0", "case_sha256": intent["case_sha256"],
-               "request_sha256": request, "submission_sha256": sub_hash, "candidate": cand,
+    receipt = {"schema_version": "1.0", "case_sha256": intent["case_sha256"], "completed_utc": utc_now(),
+               "request_sha256": request, "intent_sha256": sha256_file(intent_path),
+               "submission_sha256": sub_hash, "candidate": cand,
                "manifest_sha256": sha256_file(Path(staged["manifest"])) if staged else None,
                "reproducer_sha256": staged["sha256"] if staged else None}
     immutable_json(d / "submission-receipt.json", receipt)
@@ -496,12 +677,27 @@ def submission(case: dict, *, require_receipt: bool = False) -> tuple[dict, dict
     from .durable import digest, strict_json
 
     d = case_dir(case["proposal_id"])
+    _check_case(case, d)
     sub = strict_json((d / "submission.json").read_bytes(), 65536)
     path = d / "submission-receipt.json"
-    if not path.exists() and not require_receipt and not (d / "submission-intent.json").exists():
+    if (not path.exists() and not require_receipt and case.get("submission_protocol") != 2
+            and not (d / "submission-intent.json").exists()):
         return sub, None  # legacy M5 submissions retain their independent validation path
     receipt = strict_json(path.read_bytes(), 65536)
-    if (receipt["case_sha256"] != sha256_file(d / "case.json")
+    intent_path = d / "submission-intent.json"
+    intent = strict_json(intent_path.read_bytes(), 65536)
+    if "request" in intent:
+        candidate = sub["candidate"]
+        if (not isinstance(candidate, str) or not re.fullmatch(r"[0-9a-f]{40}", candidate)
+                or digest({"case_sha256": intent["case_sha256"], **intent["request"]}) != intent["request_sha256"]
+                or _git("show", "-s", "--format=%P%n%T%n%B", candidate, cwd=Path(case["repo"])).strip().split("\n", 2)
+                != [intent["parent"], intent["tree"], intent["message"].rstrip(" ")]):
+            raise MaintainerDenied("SUBMISSION_COMMIT_MISMATCH")
+    if (path.is_symlink() or intent_path.is_symlink()
+            or (case.get("submission_protocol") == 2 and receipt.get("intent_sha256") != sha256_file(intent_path))
+            or intent["case_sha256"] != receipt["case_sha256"]
+            or intent["request_sha256"] != receipt["request_sha256"]
+            or receipt["case_sha256"] != sha256_file(d / "case.json")
             or digest(strict_json((d / "case.json").read_bytes(), 65536)) != digest(case)
             or receipt["submission_sha256"] != sha256_file(d / "submission.json")
             or receipt["candidate"] != sub["candidate"] or sub["proposal_id"] != case["proposal_id"]):

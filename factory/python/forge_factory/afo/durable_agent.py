@@ -119,6 +119,9 @@ def poll(store, order, job, eff, client, launch_fn):
             try:
                 ctx = Context.from_job(store, job["job_id"])
                 case = json.loads(Path(job["case"]).read_text())
+                submission = maintainer.reconcile_submission(case, producer_quiet=True)
+                if submission["disposition"] != "VERIFIED_RECEIPT":
+                    raise maintainer.MaintainerDenied(submission["disposition"])
                 sub, receipt = maintainer.submission(case, require_receipt=True)
                 receipt_ref = "maintainer-receipt:" + digest(receipt)
                 ex._save_evidence(
@@ -142,7 +145,7 @@ def poll(store, order, job, eff, client, launch_fn):
                 )
                 ex.outcome(job["job_id"], "BLOCKED", "CANDIDATE_REQUIRES_INDEPENDENT_REVIEW", receipt_ref)
             except (OSError, ValueError, KeyError, maintainer.MaintainerDenied) as exc:
-                job.update(state="FAILED", error="NO_VALID_MAINTENANCE_RECEIPT:" + type(exc).__name__)
+                job.update(state="FAILED", error="NO_VALID_MAINTENANCE_RECEIPT:" + getattr(exc, "code", type(exc).__name__))
                 ex.outcome(job["job_id"], "FAILED_PROTOCOL", job["error"])
             L.save(store, job)
             return job

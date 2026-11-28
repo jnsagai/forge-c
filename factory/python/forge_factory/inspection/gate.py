@@ -42,6 +42,17 @@ def fail_code(ws: Path, phase: str, step: str) -> int:
 
 
 def _state(ws: Path, phase: str, payload: dict) -> None:
+    gate = payload.get("gate") or {}
+    if payload.get("step") == "route" and gate.get("decision") == "BLOCKED":
+        reason = str(gate.get("reason") or "")
+        code, _, detail = reason.partition(":")
+        if code == completeness.RETRY_EXHAUSTED:
+            gate = {**gate, "reason_code": code, "reason_refs": [detail.split(":", 1)[0].strip()]}
+        elif reason.lower().startswith(("rework budget exhausted", "development repair exhausted")):
+            gate = {**gate, "reason_code": "REWORK_BUDGET_EXHAUSTED"}
+        elif reason.startswith("STUCK:"):
+            gate = {**gate, "reason_code": "STUCK"}
+        payload = {**payload, "gate": gate}
     d = ws / ".forge-run" / "gates"
     d.mkdir(parents=True, exist_ok=True)
     with (d / "gate-log.jsonl").open("a", encoding="utf-8") as f:
@@ -144,9 +155,8 @@ def step_author(store: Store, phase: str, text: str) -> int:
     from ..layer import swtrace_enabled
 
     if phase != "SWE.1" and swtrace_enabled(store.workspace):  # owner addendum 2026-10-17: trace relations of this phase
-        from .swtrace import check_phase
-
         from ..quality import accept_requirement_findings
+        from .swtrace import check_phase
 
         kept, accepted = accept_requirement_findings(store.workspace, phase, check_phase(store.workspace, phase)[
             "major_findings"])  # owner rule 2026-11-03: requirement coverage at or above the order's minimum
