@@ -298,9 +298,14 @@ def evidence(ws: Path, phase: str) -> tuple[dict, list[dict]]:
         note = json.dumps({"path": f, "sha256": sha256_bytes(data), "bytes": len(data), "content": ENGINE_NOTE}, indent=1)
         srcs.append({"path": f"{f}#sha256", "text": note, "sha256": sha256_bytes(note.encode())})
     m = json.loads((Path(ws) / ".forge-run/manifest.json").read_text())
+    recovery = phase == "SWE.1" and m.get("vendor_code_recovery") is True
+    if recovery:
+        from .swe1_functional import recovered_set_sources
+
+        srcs.extend(recovered_set_sources(Path(ws), m))
     ctx = json.dumps({"work_order": m["work_order"], "layer": m.get("layer"), "scope": m["scope"], "target": m["target"],
-                      "budgets": m["budgets"], "upstream": m.get("upstream")}, indent=1)
-    srcs.append({"path": ".forge-run/manifest.json#scope-target-budgets", "text": ctx,
+                      **({} if recovery else {"budgets": m["budgets"]}), "upstream": m.get("upstream")}, indent=1)
+    srcs.append({"path": ".forge-run/manifest.json#" + ("scope-target" if recovery else "scope-target-budgets"), "text": ctx,
                  "sha256": sha256_bytes(ctx.encode())})
     from ..inspection.assessment_context import view
 

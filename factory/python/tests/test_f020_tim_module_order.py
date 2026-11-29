@@ -57,10 +57,15 @@ def tim(tmp_path, monkeypatch):
     monkeypatch.setattr(U, "EX", EX)
     monkeypatch.setattr(U, "WO_ID", WO_ID)
     ex = U._mirror(tmp_path)
+    # Exercise the earlier Feature 020 route using the same pinned delivery.
+    spec = json.loads((ex / "workorder.json").read_text())
+    spec.pop("vendor_code_recovery", None)
+    spec["delivery"]["code_mode"] = "FROZEN"
+    (ex / "workorder.json").write_text(json.dumps(spec))
     monkeypatch.setattr(WO, "REPO_ROOT", ex.parents[1])
     ws, man = WO.prepare(ex, WO_ID)
     monkeypatch.setattr(WO, "REPO_ROOT", REPO_ROOT)
-    return ws, man, json.loads((REPO_ROOT / "examples" / EX / "workorder.json").read_text())
+    return ws, man, spec
 
 
 def _public() -> tuple[set[str], set[str]]:

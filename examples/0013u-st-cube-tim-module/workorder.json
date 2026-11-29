@@ -1,5 +1,6 @@
 {
   "schema": "forge-c/work-order-spec/0.4",
+  "vendor_code_recovery": true,
   "driver": "STM32N6 TIM module (TIM HAL component + TIM LL component) as delivered by ST (STM32CubeN6 v1.4.0)",
   "target": {
     "part_number": "STM32N657X0 (STM32N6x5/x7 family)",
@@ -13,11 +14,11 @@
     "safety_allocation": "NOT_PROVIDED: no owner safety scope recorded for the TIM module work orders"
   },
   "scope": [
-    "Module TIM as delivered by ST (STM32CubeN6 v1.4.0), FROZEN: the TIM HAL component (classic, handle-based) and the TIM LL component (header-only inline functions) under one functional-level requirement set, for the general-purpose timers TIM2/TIM3/TIM4/TIM5 (RM0486 chapter 54). The delivered HAL does not use the delivered LL: the two components are parallel public APIs over the same peripheral.",
+    "Module TIM as delivered by ST (STM32CubeN6 v1.4.0): the TIM HAL component (classic, handle-based) and the TIM LL component (header-only inline functions) under one functional-level requirement set, for the general-purpose timers TIM2/TIM3/TIM4/TIM5 (RM0486 chapter 54). The delivered HAL does not use the delivered LL: the two components are parallel public APIs over the same peripheral.",
     "In scope (HAL): time base, output compare, PWM, input capture, one-pulse and encoder interface modes, each with initialisation and de-initialisation, platform hooks, channel configuration, blocking, interrupt-driven and DMA-driven start and stop, and state queries; clock source selection; slave-mode and master-mode synchronisation; interrupt handling and software event generation; captured value read-back; callback registration and unregistration and the period-elapsed, compare, capture, pulse-finished, trigger, error and half-complete callbacks; active channel and channel state queries.",
     "In scope (LL): counter enable; time-base configuration (update event and source, one-pulse, counter mode, auto-reload preload, clock division, counter, direction, prescaler, auto-reload); capture/compare channel control; output compare configuration and compare values of channels 1 to 4; input capture configuration and captured values of channels 1 to 4; clock source, encoder mode, trigger output, slave mode, trigger input, master/slave mode and external trigger configuration; DMA requests, interrupts, status flags and event generation for update, channels 1 to 4 and trigger.",
     "Out of scope (delivered; listed by the governance inventory): the vendor-internal helper functions the delivered HAL headers declare, the HAL DMA burst services, output reference clear and input XOR configuration and every extended HAL service (complementary outputs, break and dead time, commutation, Hall sensor, encoder index, dithering, ADC synchronisation, slave-mode preload, pulse on compare, input selection and remap); the LL advanced-control timer features (repetition counter, channels 5 and 6, complementary outputs, break, dead time, lock, off-states, output enable, commutation, second trigger output), encoder index and error detection, and the remaining LL options (update flag remap, dithering, output reference clear, pulse width, input XOR, external trigger source, slave-mode preload, ADC synchronisation, DMA burst, input remap).",
-    "SWE.1 only, at the functional level: register-level detail and concrete negative cases belong to SWE.3."
+    "Recover functional requirements from the applicable datasheet and reference manual and the sealed vendor code. Follow the applicable documents for documented behavior. A verified defect permits a local, scoped SWE.3 correction in the authorized phase."
   ],
   "system_names": [
     "TIM HAL driver",
@@ -31,13 +32,17 @@
     "flash_bytes": 4096,
     "static_ram_estimate_phase": "SWE.2",
     "stack_bytes": 128,
-    "status": "Flash and stack development targets set by the work-order owner on 2026-10-15 and reused for the Feature 015 benchmark on 2026-10-25. The owner withdrew the TIM module static RAM target on 2026-11-28. Estimate the footprint from the SWE.2 architecture before setting a numeric limit. The simulation performance budget was set on 2026-11-12 under the owner delegation of timing and CPU decisions."
+    "status": "Flash and stack development targets are verification context. Estimate the static RAM footprint from the SWE.2 architecture before setting a numeric limit."
   },
   "guideline": "inputs/hal_driver_guideline.md (ST Cube2 HAL SAD v1.2; automated subset = checklist SWE3-07)",
   "inputs": [
     {
       "path": "../0002-arm_55_rcc_st/inputs/DS14791-rev9-stm32n6x5-x7-datasheet.md",
-      "role": "datasheet"
+      "role": "datasheet",
+      "recovery_sections": [
+        "3.38",
+        "3.38.3"
+      ]
     },
     {
       "path": "../0013-tim-st/inputs/RM0486-rev4-ch54-tim2-5.md",
@@ -77,7 +82,7 @@
     }
   ],
   "layer": "LL+HAL",
-  "layer_note": "Feature 020 way of working applied to TIM (owner 2026-11-14: \"after finishing SPI, i want omniverse to place TIM to do the same SWE 1 work\"): one module, the delivered TIM HAL and TIM LL of ST's stm32n6xx-hal-driver v1.4.0, FROZEN, under one functional-level SWE.1 requirement set for the general-purpose timers TIM2-TIM5; requirements are derived from the inputs, never from the code; secure build.",
+  "layer_note": "TIM HAL and TIM LL of ST's stm32n6xx-hal-driver v1.4.0, under one functional-level requirement set for TIM2-TIM5. Feature 025 vendor-code recovery, secure build.",
   "swe1": {
     "level": "functional",
     "template": "swe1-functional-v3"
@@ -247,7 +252,8 @@
         "rm_features": [
           "54.4.3",
           "54.4.4",
-          "54.4.15"
+          "54.4.15",
+          "54.5.12"
         ]
       },
       {
@@ -560,7 +566,7 @@
     ]
   },
   "delivery": {
-    "code_mode": "FROZEN",
+    "code_mode": "FIX_ALLOWED",
     "origin": "STMicroelectronics stm32n6xx-hal-driver v1.4.0 (STM32CubeN6), https://github.com/STMicroelectronics/stm32n6xx-hal-driver tag v1.4.0",
     "licence": "BSD-3-Clause",
     "licence_allows_modification": true,
@@ -904,12 +910,5 @@
       "secure": true
     }
   },
-  "peripheral": "tim",
-  "simulation_performance": {
-    "schema": "forge-c/simulation-performance-budget/1",
-    "instructions_per_call": 2000,
-    "microseconds_per_call": 1000,
-    "performance_mips": 100,
-    "test_source": "software/tests/target/test_performance.c"
-  }
+  "peripheral": "tim"
 }

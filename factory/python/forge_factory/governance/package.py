@@ -82,22 +82,27 @@ def owner_use_cases(ws: Path) -> list[dict]:
     return [{**u, "origin": "owner"} for u in _manifest(ws).get("swe1_use_cases_owner") or []]
 
 
-def skill_reference() -> dict:
+def skill_reference(recovery: bool = False) -> dict:
     """The functional-level reference of the role's skill (T014, D15), bound by its hash like any source."""
     from ..registry.skillgen import FUNCTIONAL_REFERENCES
 
-    rel = FUNCTIONAL_REFERENCES[ROLE]
+    rel = (".fabro/skills/swe1-author/references/vendor-recovery-v1.md" if recovery
+           else FUNCTIONAL_REFERENCES[ROLE])
     data = (REPO_ROOT / rel).read_bytes()
     return {"path": rel, "sha256": sha256_bytes(data), "text": data.decode("utf-8")}
 
 
 def packet(ws: Path, model: str, findings: list[str] | None = None, previous: dict | None = None) -> dict:
     own = owner_use_cases(ws)
-    instructions = INSTRUCTIONS + (
+    recovery = _manifest(ws).get(L.VENDOR_RECOVERY) is True
+    lead = (INSTRUCTIONS.split(" Use the inventory", 1)[0] +
+            " Infer use-case scope from the inventory and section index. Treat goals and assumptions as context. "
+            "Confirmed requirements will need their own vendor recovery evidence." if recovery else INSTRUCTIONS)
+    instructions = lead + (
         "\nOWNER USE CASES (provided by the owner; they are merged into the package as they are - do not repeat "
         "them, but you may reference their actor_id):\n" + json.dumps(own, indent=1) if own else "")
     return S.packet(phase="SWE.1", task=TASK, role=ROLE, instructions=instructions,
-                    sources=[S.source(ws, GI.OUT), S.source(ws, "inputs/index.md"), skill_reference()],
+                    sources=[S.source(ws, GI.OUT), S.source(ws, "inputs/index.md"), skill_reference(recovery)],
                     criteria=CRITERIA,
                     output_schema=ANSWER_SCHEMA, findings=findings, previous=previous, model=model, with_lessons=False)
 

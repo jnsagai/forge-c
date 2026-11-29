@@ -307,6 +307,10 @@ def prepare(example: Path, wo: str, provided_from: str | None = None, resume_lim
     from .upstream import OUT_OF_CONTEXT, out_of_context
 
     upstream = out_of_context(upstream, layer=spec.get("layer", "LL+HAL"), purpose=purpose)  # owner 2026-11-09
+    if level_keys.get(swe1_level_setting.VENDOR_RECOVERY) and (
+        purpose != "ASPICE_ONLY" or upstream["status"] != OUT_OF_CONTEXT or assisted
+    ):
+        raise swe1_level_setting.LevelRefused("VENDOR_RECOVERY_REQUIRES_OUT_OF_CONTEXT_ASPICE_VENDOR_INPUTS")
     target, budgets = dict(spec["target"]), dict(spec["budgets"])
     if upstream["status"] == OUT_OF_CONTEXT:
         target["safety_allocation"] = ("OUT_OF_CONTEXT: no software safety requirement is allocated (driver developed "
@@ -378,9 +382,18 @@ def prepare(example: Path, wo: str, provided_from: str | None = None, resume_lim
     if level_keys:  # feature 020 (T011): the deterministic governance inventory, a listed fingerprinted input;
         from .governance import inventory as GI  # an unclassifiable module is refused here (INPUT_GAP)
 
-        data = GI.render(GI.build(spec, listed, inputs, intake, wo))
+        inventory = GI.build(spec, listed, inputs, intake, wo)
+        data = GI.render(inventory)
         inputs[GI.OUT] = data
         listed.append({"path": GI.OUT, "role": GI.ROLE, "sha256": sha256_bytes(data), "bytes": len(data)})
+        if level_keys.get(swe1_level_setting.VENDOR_RECOVERY):
+            from .brownfield import delivery as BD
+            from .governance import vendor_recovery as VR
+
+            data = VR.build(spec, inventory, listed, inputs, BD.stored(wo))
+            inputs[VR.PATH] = data
+            listed.append({"path": VR.PATH, "role": VR.ROLE, "sha256": sha256_bytes(data), "bytes": len(data)})
+            spec = VR.configure_delivery(wo, spec, inventory, data)
     from .quality import resolve as resolve_quality
 
     if quality is not None:  # autonomous line M3: the campaign's order quality block replaces the example's
@@ -863,7 +876,8 @@ def local_profile_structured(local: dict | None, manifest: dict, model: str) -> 
         # from the code tasks of a local code author, which a delivered-code work order has none of; phases outside
         # the profile's list run as the existing agent nodes (as a HAL work order does). Without the key: unchanged.
         phases, inspect = [x for x in phases if x in keep], [x for x in inspect if x in keep]
-    if manifest.get("development_execution") and (manifest.get("delivery") or {}).get("build", {}).get("style") == "cmsis":
+    if ((manifest.get("development_execution") or manifest.get("vendor_code_recovery"))
+            and (manifest.get("delivery") or {}).get("build", {}).get("style") == "cmsis"):
         # The legacy structured interface schema permits integer-only parameters.
         # The existing native MCP role supports the pinned vendor pointer signatures.
         phases = [x for x in phases if x != "SWE.2"]

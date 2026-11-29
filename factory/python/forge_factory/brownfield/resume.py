@@ -115,7 +115,7 @@ def contract(man: dict) -> dict:
             **version,
             **{k: man[k] for k in ("development_execution", "operation_scope", "provided_requirements",
                                   "inspection_assessment_context", "simulation_performance",
-                                  "cmsis_host_test_linkage") if k in man},
+                                  "cmsis_host_test_linkage", "vendor_code_recovery") if k in man},
             **({"semantic_required_operations": man["semantic_required_operations"]}
                if "semantic_required_operations" in man else {}),
             # feature 020: the SWE.1 level setting, only when the order sets it (other contracts unchanged)

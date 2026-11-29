@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 
 from . import simulation_performance as SP
+from .governance.level import VENDOR_RECOVERY, LevelRefused, validate
 from .upstream import OUT_OF_CONTEXT, OUT_OF_CONTEXT_LAYERS, OUT_OF_CONTEXT_PURPOSES
 
 DRIVER_LAYERS = ("LL", "HAL", "LL+HAL")
@@ -25,6 +26,14 @@ def static_ram_deferred(budgets: dict) -> bool:
 def gaps(spec: dict, *, purpose: str, upstream_approved: bool) -> list[str]:
     """Input-gap codes of a driver work-order spec for SWE.1 (empty: ready). Other layers are not checked."""
     layer = spec.get("layer", "LL+HAL")
+    recovery = VENDOR_RECOVERY in spec
+    if recovery:
+        try:
+            validate(spec)
+        except LevelRefused:
+            return ["VENDOR_RECOVERY_SELECTION"]
+    if recovery and (purpose != "ASPICE_ONLY" or upstream_approved or layer not in OUT_OF_CONTEXT_LAYERS):
+        return ["VENDOR_RECOVERY_CONTEXT"]
     if layer not in DRIVER_LAYERS:
         return []
     out = []
@@ -51,6 +60,6 @@ def gaps(spec: dict, *, purpose: str, upstream_approved: bool) -> list[str]:
     except ValueError:
         out.append("CPU_TIMING_BUDGET_INVALID")
     else:
-        if budget is None:  # SWE1-04 needs a measurable CPU/timing constraint (CAPA-206)
+        if budget is None and not recovery:  # Legacy SWE1-04 input requirement (CAPA-206).
             out.append("CPU_TIMING_BUDGET")
     return out

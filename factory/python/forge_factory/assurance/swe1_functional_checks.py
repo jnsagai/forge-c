@@ -28,13 +28,17 @@ def findings(ws: Path) -> list[str]:
         doc = json.loads(p.read_text())
     except ValueError as exc:
         return [f"{PREFIX}ATTRIBUTES_NOT_JSON:{str(exc)[:120]}"]
-    ctx = F.context(ws)
+    try:
+        ctx = F.context(ws)
+    except (OSError, ValueError) as exc:
+        return [f"{PREFIX}SOURCE_EVIDENCE_INVALID:{str(exc)[:160]}"]
     tpl = ctx["template"]
     out = []
     if doc.get("schema") != F.ATTR_SCHEMA or doc.get("template") != tpl["template_id"]:
         out.append(f"{PREFIX}ATTRIBUTES_SCHEMA: expected schema {F.ATTR_SCHEMA} and template {tpl['template_id']}")
     try:
-        origins = {t["id"]: t["origins"] for t in F.plan(ws)}
+        tasks = {t["id"]: t for t in F.plan(ws)}
+        origins = {id_: t["origins"] for id_, t in tasks.items()}
     except ValueError as exc:
         return out + [f"{PREFIX}{exc}"]
     fixed = dict(tpl["fixed"])
@@ -51,7 +55,11 @@ def findings(ws: Path) -> list[str]:
         ids.append(swr)
         per_task[r.get("task")] = per_task.get(r.get("task"), 0) + 1
         own = {k: v for k, v in r.items() if k not in ("id", "task", *fixed, *derived)}
-        found = F.requirement_findings(own, origins.get(r.get("task")), ctx)
+        if ctx.get("recovery") and (task := tasks.get(r.get("task"))) is not None:
+            found = [("RECOVERY_REQUIREMENT", error)
+                     for error in F.validate_task(ws, {"requirements": [own]}, task, ctx)]
+        else:
+            found = F.requirement_findings(own, origins.get(r.get("task")), ctx)
         if by_key:  # round 3: a '<SWR id> [key]' reference names a key of this set and that key's current id
             texts = [str(r.get("statement") or ""), str(r.get("precondition") or ""),
                      *[str(ln.get("rationale") or "") for ln in r.get("links") or [] if isinstance(ln, dict)]]

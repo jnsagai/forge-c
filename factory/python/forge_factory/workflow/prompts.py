@@ -825,6 +825,8 @@ CONTRACT_SWE3 = ("Implement the interface exactly as workproducts/SWE.2/api_call
 
 
 def contract_step(phase: str) -> list[str]:
+    if (ASSESSMENT["manifest"] or {}).get("vendor_code_recovery"):
+        return []
     hal = _layer() != "LL"
     if phase == "SWE.1":
         ex = ('{\"case\":\"HSE_ENABLE\",\"swr\":\"SWR-002\",\"register\":\"RCC_CR\",\"field\":\"HSEON\",'
@@ -886,6 +888,23 @@ BROWNFIELD_SWE2 = (
     "requirement case, set that case's api_calls function to \"NONE\" (args []) and write 'NONE (no delivered code)' in "
     "its allocation row: the gate reports it as a NO_CODE finding for the owner. Add a section '## Delivered functions "
     "without requirement' listing every delivered scope function that no requirement needs (or 'none').")
+VENDOR_SWE2_CASES = (
+    "Read the recovered requirement attributes and their cited document excerpts using read_file offsets. Allocate "
+    "the functional requirements to their actual vendor operations. Write workproducts/SWE.2/vendor_conformance_cases.json "
+    "with schema forge-c/vendor-conformance-cases/1 and a cases array. Each case contains id, requirement (SWR id), "
+    "operation (exact API), source (input_id, locator, verbatim quote), configuration (applicable device and mode), "
+    "args (instance and scalar as C literals), register (RM register), mask and expected (integers). The observer "
+    "qualifies LL_TIM_SetCounter on TIM2 under RM0486 Rev 4 section 54.5.12 in configuration 'TIM2 UIFREMAP=0 DITHEN=0' "
+    "with register TIM_CNT and mask 4294967295. Select a high-bit test input and derive the expected full counter "
+    "value from the applicable passage. This is one verified case, with other operations outside this observer's "
+    "qualified coverage. Carry unresolved conflicts as DOCUMENT_CONFLICT and uncertain evidence as SOURCE_UNCERTAIN "
+    "in the architecture with the cited sources and affected operations.")
+VENDOR_SWE2_REVIEW = (
+    "Independently check workproducts/SWE.2/vendor_conformance_cases.json against the frozen SWE.1 requirement and "
+    "the cited applicable datasheet or reference manual. Use the document section files from inputs/index.md. Confirm the "
+    "case configuration, mask and expected value using the document and the case inputs. Cite the case and the "
+    "document passage. Mark contradictory or inconclusive source evidence as an input gap. The vendor implementation "
+    "and the test bench do not define the expected value.")
 # CAPA-242 (SPI LL L41E-G: every SWE.2 author request refused CAPABILITY_LIMIT at ~115k input tokens): the manifest
 # without its resume identity, and the delivered code by line ranges from the factory's API index.
 BROWNFIELD_SWE2_BRIEF = (
@@ -991,6 +1010,10 @@ def assessment_scope_note() -> str:
             "example requirement counts do not narrow it. Account for every requested source section and field; "
             "record justified exclusions against the actual out-of-scope text, never an omitted catalog entry. "
             "Missing coverage is a finding, not a completed reduced product. ")
+    if manifest.get("vendor_code_recovery"):
+        return note + ("Use the applicable datasheet and reference manual for documented behavior and the vendor code "
+                       "for observed API behavior outside their coverage. Treat the work-order targets and all benches "
+                       "as verification context. Record the estimated static RAM footprint in SWE.2.")
     if "semantic_required_operations" in manifest:
         note += ("semantic_required_operations lists source-bound engine capability preflight forms. Preserve "
                  "that frozen catalog; it does not allocate additional driver APIs or query requirements. "
@@ -1099,7 +1122,22 @@ def author_prompt(phase: str) -> str:
     if BROWNFIELD["mode"] and phase == "SWE.3":  # feature 008: describe the delivered code, never write it
         body = brownfield_swe3_steps()
     elif BROWNFIELD["mode"] and phase == "SWE.2":
-        body = body[:1] + [BROWNFIELD_SWE2] + body[1:]
+        if (ASSESSMENT.get("manifest") or {}).get("vendor_code_recovery"):
+            body = [
+                "Read the frozen SWE.1 requirements and requirement_attributes.json. Use inputs/index.md to find the "
+                "manual sections cited by the relevant requirements. Describe the actual delivered components, "
+                "their interfaces, dependencies and register access. Capture timing, failures, concurrency, and an "
+                "estimated memory and stack footprint. Map each SWR to its actual delivered APIs. Document unresolved "
+                "engineering decisions and delivered functions without requirements.",
+                "Write workproducts/SWE.2/software_architecture.md and the corresponding component and sequence views "
+                "in architecture_static.puml and architecture_dynamic.puml under workproducts/SWE.2. Use the applicable "
+                "hardware register names and names of delivered operations. Validate the work products using "
+                "mcp__forge_docs_mcp__validate_artifact.",
+                VENDOR_SWE2_CASES,
+                "Reply PASS when the work products are ready for the deterministic gate.",
+            ]
+        else:
+            body = body[:1] + [BROWNFIELD_SWE2] + body[1:]
     if BROWNFIELD["mode"] and phase != "SWE.1":
         body = [delivered_note()] + body
     if _layer() == "HAL" and phase == "SWE.2" and STANDALONE["on"]:  # F015: ST's HAL on the registers, no LL
@@ -1167,6 +1205,8 @@ def inspector_prompt(phase: str, checklist: dict | None = None) -> str:
              *([INSPECT_DEFECT] if phase != "SWE.1" else [OWNER_SCOPE_NOTE]),
              *([provided_code_ownership_note(phase)] if provided_code_ownership_note(phase) else []),
              *([INSPECT_DELIVERED] if BROWNFIELD["mode"] and phase != "SWE.1" else []),
+             *([VENDOR_SWE2_REVIEW]
+               if phase == "SWE.2" and (ASSESSMENT.get("manifest") or {}).get("vendor_code_recovery") else []),
              *([REGISTER_BLOCK_NOTE] if phase in ("SWE.2", "SWE.3") else []),
              *([GATE_DECLARED_CHECK.format(p=phase)] if phase in ("SWE.4", "SWE.5", "SWE.6") else []),
              *([WORK_ORDER_SCOPE_NOTE] if phase in ("SWE.4", "SWE.5", "SWE.6") else []),

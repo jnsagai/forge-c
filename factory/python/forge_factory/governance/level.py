@@ -19,6 +19,7 @@ LATER_PHASES_REFUSED = "SWE1_FUNCTIONAL_LATER_PHASES_NOT_YET"
 SCHEMA = REPO_ROOT / "config/schemas/workorder/swe1-block.schema.json"
 TEMPLATE = CONFIG_DIR / "swe1-functional-template.yaml"
 SPEC_KEYS = ("swe1", "module", "scope_rule", "use_cases_owner")
+VENDOR_RECOVERY = "vendor_code_recovery"
 
 
 class LevelRefused(ValueError):
@@ -73,6 +74,13 @@ def validate(spec: dict) -> dict | None:
     import jsonschema
 
     b = block(spec)
+    swe1 = (b or {}).get("swe1")
+    if VENDOR_RECOVERY in spec and (
+        spec[VENDOR_RECOVERY] is not True or not isinstance(swe1, dict) or swe1.get("level") != FUNCTIONAL
+        or not isinstance(spec.get("delivery"), dict) or not spec["delivery"]
+        or spec.get("delivery_first") or spec.get("provided_requirements")
+    ):
+        raise LevelRefused("VENDOR_RECOVERY_REQUIRES_TRUE_FUNCTIONAL_AND_VENDOR_DELIVERY")
     if b is None:
         return None
     schema = json.loads(SCHEMA.read_text())
@@ -81,7 +89,9 @@ def validate(spec: dict) -> dict | None:
         raise LevelRefused(";".join(f"SWE1_BLOCK_INVALID:{'/'.join(map(str, e.absolute_path)) or '-'}:{e.message[:120]}"
                                     for e in errs[:6]))
     if b["swe1"]["level"] == FUNCTIONAL:
-        load_template(b["swe1"]["template"])
+        tpl = load_template(b["swe1"]["template"])
+        if spec.get(VENDOR_RECOVERY) and "operations" not in tpl["attributes"]:
+            raise LevelRefused("VENDOR_RECOVERY_REQUIRES_OPERATIONS_TEMPLATE")
     return b
 
 
@@ -95,13 +105,20 @@ def manifest_keys(spec: dict) -> dict:
     if b is None or b["swe1"]["level"] != FUNCTIONAL:
         return {}
     return {"swe1_level": FUNCTIONAL, "swe1_template": b["swe1"]["template"],
+            **({VENDOR_RECOVERY: True} if spec.get(VENDOR_RECOVERY) is True else {}),
             **({"swe1_use_cases_owner": b["use_cases_owner"]} if b.get("use_cases_owner") else {}),
             # D36 owner rule: the predecessor runs whose validated SWE.1 artifacts this order keeps (lrtx/swe1_carry.py)
             **({"swe1_carry_from": list(b["swe1"]["carry_from"])} if b["swe1"].get("carry_from") else {})}
 
 
 def check_phase_scope(spec: dict, stop_after: str | None) -> None:
-    """A functional order runs SWE.1 only until the later phases are defined (research R2)."""
+    """Functional SWE.1 uses its original scope unless the vendor pilot has a qualified later-phase observer."""
+    if spec.get(VENDOR_RECOVERY) is True and stop_after in ("SWE.2", "SWE.3"):
+        validate(spec)
+        if ((spec["delivery"].get("build") or {}).get("style") == "cmsis"
+                and "STM32N657" in (spec.get("target") or {}).get("part_number", "")
+                and any("LL_TIM_SetCounter" in group["functions"] for group in spec["scope_rule"]["in"])):
+            return
     if is_functional(spec) and stop_after != "SWE.1":
         raise LevelRefused(f"{LATER_PHASES_REFUSED}: a functional-level SWE.1 order runs with --stop-after SWE.1 "
                            f"(requested: {stop_after or 'all phases'})")

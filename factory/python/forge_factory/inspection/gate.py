@@ -152,6 +152,13 @@ def step_author(store: Store, phase: str, text: str) -> int:
         from .views import check_views  # PlantUML views: syntax/content checked and SVGs rendered before freeze
 
         generated += check_views(store.workspace, render=True)["major_findings"]
+    if phase == "SWE.2":
+        from ..brownfield import manifest_of
+
+        if manifest_of(store.workspace).get("vendor_code_recovery"):
+            from ..brownfield.recovery_conformance import check_plan
+
+            generated += check_plan(store.workspace)
     from ..layer import swtrace_enabled
 
     if phase != "SWE.1" and swtrace_enabled(store.workspace):  # owner addendum 2026-10-17: trace relations of this phase

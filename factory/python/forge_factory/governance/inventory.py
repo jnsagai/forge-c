@@ -25,6 +25,8 @@ import json
 import re
 from pathlib import Path
 
+from .level import VENDOR_RECOVERY
+
 SCHEMA = "forge-c/governance-inventory/1"
 OUT = "inputs/governance-inventory.json"
 ROLE = "governance_inventory"
@@ -91,7 +93,16 @@ def _revision(name: str, provenance: dict[str, dict]) -> dict:
     return {"revision": f"Rev {m.group(1)}"} if m else {}
 
 
-def input_register(listed: list[dict], inputs: dict[str, bytes], delivered: list[dict]) -> list[dict]:
+def document_kind(role: str) -> str | None:
+    if role == "datasheet":
+        return "datasheet"
+    if role.startswith("reference_manual_"):
+        return "reference_manual"
+    return None
+
+
+def input_register(listed: list[dict], inputs: dict[str, bytes], delivered: list[dict],
+                   recovery: bool = False) -> list[dict]:
     provenance: dict[str, dict] = {}
     for item in listed:
         if item["role"] in NOT_A_SOURCE and item["path"].endswith(".json"):
@@ -104,13 +115,16 @@ def input_register(listed: list[dict], inputs: dict[str, bytes], delivered: list
     for item in listed:
         if item["role"] in NOT_A_SOURCE or item["path"] == OUT:
             continue
+        if recovery and not document_kind(item["role"]):
+            continue
         name = Path(item["path"]).name
         row = {"name": name, **_revision(name, provenance), "sha256": item["sha256"], "bytes": item["bytes"],
                "role": UNDER_ANALYSIS if item["role"] in DERIVED_FROM_CODE else SOURCE}
         if item["path"].startswith("inputs/RM") and item["path"].endswith(".md"):
             row["sections"] = sections(inputs[item["path"]].decode("utf-8"), Path(item["path"]).stem.split("-")[0])
         rows.append(row)
-    rows += [{"name": d["path"], "sha256": d["sha256"], "bytes": d["bytes"], "role": UNDER_ANALYSIS}
+    rows += [{"name": d["path"], "sha256": d["sha256"], "bytes": d["bytes"], "role": SOURCE if recovery else UNDER_ANALYSIS,
+              **({"revision": d["origin"]} if recovery else {})}
              for d in delivered if d.get("role") == "delivered_code"]
     return [{"input_id": f"IN-{n:02d}", **r} for n, r in enumerate(rows, 1)]
 
@@ -156,7 +170,7 @@ def build(spec: dict, listed: list[dict], inputs: dict[str, bytes], intake: dict
     api, gaps = delivered_api(module, intake["files"], BD.stored(wo), scope_functions)
     classes, cgaps = classify([a["function"] for a in api], rule)
     gaps += cgaps
-    register = input_register(listed, inputs, intake["files"])
+    register = input_register(listed, inputs, intake["files"], recovery=spec.get(VENDOR_RECOVERY) is True)
     known = {s["section"] for r in register for s in r.get("sections") or []}
     features: dict[str, str] = {}
     for cls in ("in", "out"):

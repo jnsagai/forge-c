@@ -48,6 +48,10 @@ def test_non_driver_orders_are_not_checked():
 
 def test_tim_module_defers_the_ram_estimate_until_architecture():
     spec = _spec("0013u-st-cube-tim-module")
+    spec.pop("vendor_code_recovery", None)
+    from forge_factory.simulation_performance import OUT_OF_CONTEXT_LL
+
+    spec["simulation_performance"] = OUT_OF_CONTEXT_LL
     assert "static_ram_bytes" not in spec["budgets"]
     assert IR.gaps(spec, purpose="ASPICE_ONLY", upstream_approved=False) == []
     assert IR.gaps(spec, purpose="ASPICE_ONLY", upstream_approved=True) == ["RESOURCE_BUDGET"]
