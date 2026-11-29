@@ -9,7 +9,7 @@ import pytest
 from conftest import REFS, SKILLS
 
 SKILL_DIRS = sorted(p for p in SKILLS.iterdir() if p.is_dir())
-ROLES = {"author", "inspector", "gate", "conductor", "intake", "release"}
+ROLES = {"author", "inspector", "gate", "conductor", "intake", "release", "supervisor"}
 STAGES = json.loads((REFS / "stages.json").read_text())
 STAGE_IDS = {s["id"] for s in STAGES["stages"]}
 # Stage skills that later milestones add (US4). Shrinks to empty as they land.

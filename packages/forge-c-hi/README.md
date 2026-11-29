@@ -38,7 +38,7 @@ forge-c-hi turns the standards' expectations into skills and gates the agent can
 | Kind | Name | Purpose |
 |---|---|---|
 | Skills (author + inspector per stage) | `hi-sys-req-*`, `hi-sys-arch-*`, `hi-sw-req-*`, `hi-sw-arch-*`, `hi-sw-design-*`, `hi-unit-verif-*`, `hi-sw-integ-verif-*`, `hi-sw-qual-*`, `hi-sys-verif-*` | the ten V-model stages |
-| Skills (process) | `hi-intake`, `hi-conductor`, `hi-release`, `hi-gates` | set-up, unattended stage runs, sealing, the deterministic engine |
+| Skills (process) | `hi-intake`, `hi-conductor`, `hi-supervisor`, `hi-release`, `hi-gates` | set-up, unattended stage runs, model-free supervision and resume, sealing, the deterministic engine |
 | Agents | `hi-author`, `hi-inspector`, `hi-release` | role definitions for harnesses with sub-agents |
 | Instructions | `hi-core` | eight non-negotiable rules for every role |
 | Hook | `hi-write-scope` | a PreToolUse guard that blocks writes outside the active role's scope |
@@ -112,6 +112,14 @@ and have the inspector skill run in a separate session or by a different model.
 Expect the first run to stop **BLOCKED** on open points: the needs leave real decisions open, and the package asks
 instead of guessing. Each answer goes into `needs/product-decisions.md`, and the next run updates only what the answers
 affect. The example's decision file holds the answers given while recording the evidence, all labelled fictional.
+
+For long unattended runs, let the **`hi-supervisor`** skill watch them. It makes no model call on a healthy cycle,
+classifies every stop and counts strikes. With a grant file that you write, it also starts the next pass after a
+usage limit has reset or a run was killed:
+
+```sh
+python3 .claude/skills/hi-supervisor/scripts/hi_supervisor.py --project demo=$PWD --state ../demo.supervisor --mode ACT
+```
 
 ## Examples
 

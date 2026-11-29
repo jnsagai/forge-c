@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Supervisor of the forge-c-hi line (owner 2026-11-29: "a supervisor with the same features as the omniverse
-supervisor"). The Line Conductor of the factory (forge_factory.afo.line_conductor) carried to forge-c-hi conductor runs.
+"""hi-supervisor skill: the model-free supervisor of forge-c-hi conductor runs (owner 2026-11-29: "a supervisor with the
+same features as the omniverse supervisor", "this must be a skill as well"). The Line Conductor of the Forge-C factory
+(forge_factory.afo.line_conductor) carried to forge-c-hi projects.
 
 Each cycle reads the line's records and writes the issues feed `forge-c/supervisor-issues/1` (the same contract, so the
 plant floor's supervisor station shows it). Model-free: healthy cycles make no model call, and a socket guard blocks
@@ -28,8 +29,12 @@ reset (a probe of the role that hit it, at most every 15 minutes), after a kille
 stop the next pass may settle. It never edits inputs, product decisions, answers or the package, never pushes, and
 never acts on PRODUCT, FACTORY_DEFECT, UNKNOWN or an escalated issue.
 
-    python3 tools/hi_supervisor.py --project FULLV=/path [--interval 60] [--mode ACT] [--once]
-    python3 tools/hi_supervisor.py ack SUP-0123456789 --by owner --note "seen"
+The state folder (feed, journal, grant) lies outside the projects: the conductor's scope gate would count any file
+the supervisor writes inside a project during a role call as a write outside the role's scope.
+
+    python3 <skill>/scripts/hi_supervisor.py --project NAME=/path --state DIR [--interval 60] [--mode ACT] [--once]
+        [--floor-port N] [--launch-env KEY=VALUE]
+    python3 <skill>/scripts/hi_supervisor.py ack SUP-0123456789 --by owner --note "seen" --state DIR
 """
 from __future__ import annotations
 
@@ -48,9 +53,12 @@ import time
 from pathlib import Path
 
 SCHEMA_ID = "forge-c/supervisor-issues/1"
-SCHEMA_PATH = Path(__file__).with_name("supervisor-issues.schema.json")
+SCHEMA_PATH = next((p for p in (Path(__file__).resolve().parents[1] / "references" / "supervisor-issues.schema.json",
+                                 Path(__file__).with_name("supervisor-issues.schema.json")) if p.is_file()),
+                   Path(__file__).with_name("supervisor-issues.schema.json"))
+SKILL_ROOTS = (".claude", ".agents", ".github", ".cursor", ".kiro", ".gemini", ".opencode", ".windsurf")
 LINE = "hi"
-UNIT = "forge-c-hi-supervisor"
+UNIT = os.environ.get("HI_SUPERVISOR_UNIT", "hi-supervisor")
 STRIKE_LIMIT = 3
 STRIKE_RULE = "same issue > 3 times stops the line"
 RESOLVED_KEEP_S = 7 * 86400
@@ -327,7 +335,8 @@ def furthest(root: Path, stages: list[str]) -> tuple[int, dict]:
 # ------------------------------------------------------------------ the supervisor
 class Supervisor:
     def __init__(self, projects: list[tuple[str, Path]], state: Path, *, mode: str = "OBSERVE",
-                 floor_port: int | None = 32412, launch_env: dict | None = None, dry_run: bool = False):
+                 floor_port: int | None = None, launch_env: dict | None = None, dry_run: bool = False,
+                 floor_unit: str | None = None):
         self.projects = projects
         self.state = state
         self.state.mkdir(parents=True, exist_ok=True)
@@ -335,6 +344,10 @@ class Supervisor:
         self.floor_port = floor_port
         self.launch_env = launch_env or {}
         self.dry_run = dry_run
+        self.floor_unit = floor_unit
+        for _, root in projects:
+            if self.state.resolve().is_relative_to(root.resolve()):
+                raise ValueError(f"the state folder {state} lies inside the project {root}; keep it outside")
         self.cycle = 0
         self.mem = load(self.state / "memory.json", {}) or {}  # strikes, probes, launches (persisted)
         self.validator = None
@@ -535,9 +548,10 @@ class Supervisor:
         acts = []
         open_ = [i for i in issues if i["status"] in ("RECOVERING", "OPEN")]
         for i in open_:
-            if i["error_code"] == "FLOOR_ADAPTER_DOWN" and now - self.mem.get("floor_restart_at", 0) > LAUNCH_COOLDOWN_S:
+            if (i["error_code"] == "FLOOR_ADAPTER_DOWN" and self.floor_unit
+                    and now - self.mem.get("floor_restart_at", 0) > LAUNCH_COOLDOWN_S):
                 self.mem["floor_restart_at"] = now
-                ok = self.dry_run or subprocess.run(["systemctl", "--user", "restart", "forge-c-floor-hi"],
+                ok = self.dry_run or subprocess.run(["systemctl", "--user", "restart", self.floor_unit],
                                                     capture_output=True).returncode == 0
                 acts.append(self.action("RESTART_FLOOR_ADAPTER", None, "floor", None, ok, i["error_code"]))
         for ln in lineages:
@@ -627,14 +641,25 @@ class Supervisor:
             if r.returncode:
                 return False, "COMMIT_FAILED"
         out, err = root.parent / f"{root.name}.pass{n}.out", root.parent / f"{root.name}.pass{n}.err"
-        cmd = ["systemd-run", "--user", "--unit", f"hi-pass-{root.name}-{n}", "--collect",
-               f"--working-directory={root}"]
-        for k, v in self.launch_env.items():
-            cmd.append(f"--setenv={k}={v}")
-        cmd += ["/bin/sh", "-c", f"exec python3 .claude/skills/hi-conductor/scripts/conduct.py --stage sys-req "
-                f"--until sys-qual --timeout 5400 > '{out}' 2> '{err}'"]
-        r = subprocess.run(cmd, capture_output=True, text=True)
-        return r.returncode == 0, f"PASS_{n}" if r.returncode == 0 else "SYSTEMD_RUN_FAILED"
+        conduct = next((f"{d}/skills/hi-conductor/scripts/conduct.py" for d in SKILL_ROOTS
+                        if (root / d / "skills/hi-conductor/scripts/conduct.py").is_file()), None)
+        if not conduct:
+            return False, "CONDUCTOR_NOT_INSTALLED"
+        stages = (load(root / ".hi" / "project.json", {}) or {}).get("stages") or ["sys-req"]
+        inner = (f"exec python3 {conduct} --stage {stages[0]} --until {stages[-1]} --timeout 5400 "
+                 f"> '{out}' 2> '{err}'")
+        if shutil.which("systemd-run"):   # detached in a transient user unit: it outlives the supervisor
+            cmd = ["systemd-run", "--user", "--unit", f"hi-pass-{root.name}-{n}", "--collect",
+                   f"--working-directory={root}", *[f"--setenv={k}={v}" for k, v in self.launch_env.items()],
+                   "/bin/sh", "-c", inner]
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            return r.returncode == 0, f"PASS_{n}" if r.returncode == 0 else "SYSTEMD_RUN_FAILED"
+        try:
+            subprocess.Popen(["/bin/sh", "-c", inner], cwd=root, env=dict(os.environ, **self.launch_env),
+                             start_new_session=True, stdin=subprocess.DEVNULL)
+        except OSError:
+            return False, "LAUNCH_FAILED"
+        return True, f"PASS_{n}"
 
     # .................................................................. placement block
     def placement(self, gr: dict, lineages: list[dict], issues: list[dict], actions: list[dict], disk: float) -> dict:
@@ -696,30 +721,32 @@ def parse_projects(values: list[str]) -> list[tuple[str, Path]]:
 
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
-    state_default = os.environ.get("HI_SUPERVISOR_STATE", "hi-supervisor")
+    state_default = os.environ.get("HI_SUPERVISOR_STATE")
     if argv[:1] == ["ack"]:
         ap = argparse.ArgumentParser(prog="hi_supervisor ack")
         ap.add_argument("issue_id")
         ap.add_argument("--by", required=True)
         ap.add_argument("--note", required=True)
-        ap.add_argument("--state", default=state_default)
+        ap.add_argument("--state", default=state_default, required=state_default is None)
         a = ap.parse_args(argv[1:])
         print(json.dumps(acknowledge(Path(a.state), a.issue_id, a.by, a.note)))
         return 0
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--project", action="append", required=True, help="TAG=PATH of a forge-c-hi project")
-    ap.add_argument("--state", default=state_default)
+    ap.add_argument("--state", default=state_default, required=state_default is None,
+                    help="state folder outside the projects (feed, journal, grant); or HI_SUPERVISOR_STATE")
     ap.add_argument("--interval", type=float, default=60)
     ap.add_argument("--mode", choices=("OBSERVE", "ACT"), default="OBSERVE")
     ap.add_argument("--dry-run", action="store_true", help="ACT plans and records but executes nothing")
-    ap.add_argument("--floor-port", type=int, default=32412)
+    ap.add_argument("--floor-port", type=int, help="health port of a floor adapter to watch (optional)")
+    ap.add_argument("--floor-unit", help="systemd user unit of that adapter, restarted when it is down (optional)")
     ap.add_argument("--launch-env", action="append", default=[], help="KEY=VALUE for started passes (RENODE, PATH)")
     ap.add_argument("--once", action="store_true")
     a = ap.parse_args(argv)
     install_guard({a.floor_port} if a.floor_port else set())
     env = dict(kv.split("=", 1) for kv in a.launch_env if "=" in kv)
     sup = Supervisor(parse_projects(a.project), Path(a.state), mode=a.mode, floor_port=a.floor_port, launch_env=env,
-                     dry_run=a.dry_run)
+                     dry_run=a.dry_run, floor_unit=a.floor_unit)
     while True:
         try:
             feed = sup.run_cycle()

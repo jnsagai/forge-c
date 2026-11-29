@@ -1,4 +1,4 @@
-"""The forge-c-hi line supervisor (owner 2026-11-29): the factory's Line Conductor rules on conductor runs."""
+"""hi-supervisor skill (owner 2026-11-29): the factory's Line Conductor rules on forge-c-hi conductor runs."""
 import json
 import os
 import socket
@@ -8,8 +8,9 @@ import time
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools"))
+from conftest import SKILLS
+
+sys.path.insert(0, str(SKILLS / "hi-supervisor" / "scripts"))
 import hi_supervisor as hs  # noqa: E402
 
 NOW = time.time()
@@ -144,3 +145,35 @@ class LineSupervisor(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_the_state_folder_must_lie_outside_the_project(tmp_path):
+    root = tmp_path / "proj"
+    root.mkdir()
+    project(root)
+    try:
+        hs.Supervisor([("P", root)], root / ".hi" / "supervisor")
+    except ValueError as exc:
+        assert "outside" in str(exc)
+    else:
+        raise AssertionError("a state folder inside the project was accepted")
+
+
+def test_a_pass_starts_the_installed_conductor_over_the_projects_stages(tmp_path, monkeypatch):
+    root = tmp_path / "proj"
+    root.mkdir()
+    project(root)
+    calls = []
+    monkeypatch.setattr(hs.shutil, "which", lambda _n: None)
+    monkeypatch.setattr(hs.subprocess, "Popen", lambda cmd, **kw: calls.append((cmd, kw)))
+    monkeypatch.setattr(hs.subprocess, "run", lambda *a, **kw: type("R", (), {"stdout": "", "returncode": 0})())
+    s = hs.Supervisor([("P", root)], tmp_path / "state")
+    assert s.launch(root) == (False, "CONDUCTOR_NOT_INSTALLED")
+    c = root / ".agents/skills/hi-conductor/scripts/conduct.py"
+    c.parent.mkdir(parents=True)
+    c.write_text("")
+    ok, detail = s.launch(root)
+    assert ok and detail == "PASS_1"
+    inner = calls[0][0][-1]
+    assert ".agents/skills/hi-conductor/scripts/conduct.py --stage sys-req --until sw-arch" in inner
+    assert calls[0][1]["start_new_session"] is True
