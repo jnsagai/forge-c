@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import code_gates, doc_index, gate_result, governance, quality, scope, trace
+from . import authorship, code_gates, doc_index, gate_result, governance, quality, scope, trace
 from .config import REFS, effective_rigor, load_project, schema, stages
 from .io import read_json, sha256_file
 from .jsonschema_lite import validate as schema_validate
@@ -142,7 +142,10 @@ def doc_sources(root: Path, stage: str, *, write: bool = True) -> dict:
     return res
 
 
-def independence(root: Path, stage: str, *, write: bool = True) -> dict:
+def independence(root: Path, stage: str, *, write: bool = True, inspector_family: str | None = None) -> dict:
+    """Bindings of different families, and, once the bindings changed inside the project (`.hi/authorship.json`),
+    every item and file of the stage last written by a family other than that of the inspector who judges it:
+    `inspector_family` when given (the inspector who accepted a kept stage), else the inspector binding."""
     root = Path(root)
     project, common = _common(root)
     rule = effective_rigor(project)["independence"]
@@ -158,6 +161,18 @@ def independence(root: Path, stage: str, *, write: bool = True) -> dict:
         elif fa == fi:
             issues.append(gate_result.issue(
                 "IND-SAME-FAMILY", f"author and inspector are both model family '{fa}'; this level needs different families"))
+        judge = (inspector_family or fi).strip().lower()
+        known = authorship.load(root).get("stages", {}).get(stage, {})
+        for unit in authorship.not_independent(root, stage, judge):
+            e = known.get(unit) or {}
+            who = (f"was last written by model family '{e['family']}' ({e.get('model')}), the family of the inspector "
+                   "who judges it" if e and e.get("sha256") and e.get("family") == judge
+                   else "has no recorded author (changed outside an author call)")
+            kind, _, name = unit.partition(":")
+            issues.append(gate_result.issue(
+                "IND-ITEM-SAME-FAMILY",
+                f"{'item' if kind == 'item' else 'file'} {name} {who}. Rewrite it yourself: derive it again from its "
+                "sources and write it anew in your own words, keeping its id or path; a copy is not a rewrite.", name))
     res = gate_result.result("independence", issues, tool={"name": f"forge-c-hi independence ({rule})",
                                                             "version": gate_result.__version__}, **common)
     if write:
@@ -182,7 +197,7 @@ def required_gates(project: dict, stage: str) -> list[str]:
     return out
 
 
-def _one_gate(root: Path, stage: str, g: str, scope_doc: dict | None) -> dict:
+def _one_gate(root: Path, stage: str, g: str, scope_doc: dict | None, inspector_family: str | None = None) -> dict:
     if g == "validate":
         return validate_stage(root, stage)
     if g == "quality":
@@ -199,7 +214,7 @@ def _one_gate(root: Path, stage: str, g: str, scope_doc: dict | None) -> dict:
     if g == "doc-sources":
         return doc_sources(root, stage)
     if g == "independence":
-        return independence(root, stage)
+        return independence(root, stage, inspector_family=inspector_family)
     if g == "build":
         return code_gates.build(root)
     if g == "static-analysis":
@@ -213,8 +228,9 @@ def _one_gate(root: Path, stage: str, g: str, scope_doc: dict | None) -> dict:
     return tool_gate_not_run(root, stage, g)
 
 
-def gate_stage(root: Path, stage: str, *, scope_doc: dict | None = None) -> dict:
-    """Run every gate the profile requires for this stage and level. Returns a summary."""
+def gate_stage(root: Path, stage: str, *, scope_doc: dict | None = None, inspector_family: str | None = None) -> dict:
+    """Run every gate the profile requires for this stage and level. Returns a summary. `inspector_family` judges
+    independence for the inspector who accepted a kept stage."""
     root = Path(root)
     if stage not in stages():
         raise ValueError(f"unknown stage {stage}")
@@ -222,7 +238,7 @@ def gate_stage(root: Path, stage: str, *, scope_doc: dict | None = None) -> dict
     results: dict[str, dict] = {}
     for g in required_gates(project, stage):
         try:
-            results[g] = _one_gate(root, stage, g, scope_doc)
+            results[g] = _one_gate(root, stage, g, scope_doc, inspector_family)
         except (OSError, ValueError) as exc:  # unreadable or invalid JSON input: the validate gate reports it as FAIL
             results[g] = gate_result.result(g, [], not_run_reason=f"an input is not readable: {exc}"[:300], **common)
             gate_result.write(root, stage, results[g])

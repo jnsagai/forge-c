@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import copy
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -42,7 +43,7 @@ SKILLS = HERE.parents[2]
 sys.dont_write_bytecode = True  # never write __pycache__ into the installed skills (scope gate)
 sys.path.insert(0, str(SKILLS / "hi-gates" / "scripts"))
 
-from forge_hi import __version__, answers, api, code_gates, gate_result, gates, governance, scope, trace  # noqa: E402
+from forge_hi import __version__, answers, api, authorship, code_gates, gate_result, gates, governance, scope, trace  # noqa: E402
 from forge_hi.api import compact  # noqa: E402
 from forge_hi.config import REFS, ConfigError, effective_rigor, find_root, load_profile, load_project, schema, stage_order, stages  # noqa: E402,E501
 from forge_hi.io import canonical, read_json, sha256_file, write_json, write_text  # noqa: E402
@@ -309,6 +310,8 @@ class Conductor:
             write_text(prompt_file, text)
             argv = [a.replace("{prompt_file}", str(prompt_file)) for a in argv]
         api.role_set(self.root, role, stage, self.run_id)
+        ledger = role == "author" and authorship.present(self.root)
+        units_before = authorship.units(self.root, stage) if ledger else {}
         snap = scope.snapshot(self.root)
         t0 = time.monotonic()
         env = dict(os.environ, HI_ROLE=role, HI_STAGE=stage, HI_RUN_ID=self.run_id, HI_PHASE=phase)
@@ -326,6 +329,10 @@ class Conductor:
             if use_file and not self.raw:
                 prompt_file.unlink(missing_ok=True)
         dur = round(time.monotonic() - t0, 2)
+        if ledger:
+            authorship.record(self.root, stage, units_before, authorship.units(self.root, stage),
+                              family=binding.get("model_family") or "", model=binding.get("model") or "",
+                              run_id=self.run_id)
         changed = scope.diff(snap, after)
         bad = scope.violations(changed, scope.write_scope(role, stage))
         for p in bad:
@@ -550,7 +557,8 @@ class Conductor:
     def det_issues(self, stage: str) -> tuple[dict, list[dict]]:
         summ = gates.gate_stage(self.root, stage, scope_doc=self.scope_doc())
         # suspect links are cleared by re-inspection, not by the author
-        issues = [i for i in summ["issues"] if i.get("gate") in DET_GATES and i.get("code") != "TR-SUSPECT"]
+        issues = [i for i in summ["issues"] if i.get("gate") in DET_GATES and i.get("code") != "TR-SUSPECT"
+                  or i.get("code") == "IND-ITEM-SAME-FAMILY"]  # the author rewrites work of the inspector's family
         issues += self.op_reuse_issues(stage)
         self.event(stage=stage, step="gate", verdict=summ["verdict"], gates=summ["gates"], issues=len(summ["issues"]))
         return summ, issues
@@ -652,9 +660,16 @@ class Conductor:
             files |= {o for o in stages()[s]["outputs"] if (self.root / o).is_file()}
         files |= {i["path"] for i in self.project["inputs"] if (self.root / i["path"]).is_file()}
         files |= {rel(self.root, f) for f in (self.root / ".hi" / "linked").rglob("*") if f.is_file()}
-        files.add(".hi/project.json")
         return {**{f: sha256_file(self.root / f) for f in sorted(files)},
+                "settings:.hi/project.json": self.settings_hash(),
                 **{f"basis:{k}": v for k, v in self.judging_basis(stage).items()}}
+
+    def settings_hash(self) -> str:
+        """The project settings an acceptance rests on, without the role bindings: a change of model does not change
+        the work, and independence of who wrote what from who judged it is the independence gate's (authorship
+        ledger, owner decision 2026-11-29)."""
+        doc = read_json(self.root / ".hi" / "project.json")
+        return hashlib.sha256(canonical({k: v for k, v in doc.items() if k != "roles"})).hexdigest()
 
     def still_accepted(self, stage: str) -> dict | None:
         """The recorded acceptance when nothing it was judged on changed and every gate passes again, else None.
@@ -666,7 +681,8 @@ class Conductor:
             return None
         if st.get("outcome") != "ACCEPTED" or st.get("fingerprint") != self.fingerprint(stage):
             return None
-        summ = gates.gate_stage(self.root, stage, scope_doc=self.scope_doc())
+        summ = gates.gate_stage(self.root, stage, scope_doc=self.scope_doc(),
+                                inspector_family=st.get("judged_by_family"))
         return summ if summ["verdict"] == "PASS" else None
 
     def input_hashes(self) -> dict[str, str]:
@@ -1098,7 +1114,10 @@ class Conductor:
             self.record_returned(stage, self.returned)
         self.set_state(stage, state, outcome=outcome, reason=reason.strip()[:300], gates=summ["gates"],
                        wp_sha256=sha256_file(self.workproduct(stage)),
-                       **({"fingerprint": self.fingerprint(stage)} if outcome == "ACCEPTED" else {}))
+                       **({"fingerprint": self.fingerprint(stage),
+                           "judged_by_family": (self.project["roles"]["inspector"].get("model_family") or "").lower(),
+                           "judged_by_model": self.project["roles"]["inspector"].get("model")}
+                          if outcome == "ACCEPTED" else {}))
         self.event(stage=stage, step="stage-end", outcome=outcome, gates=summ["gates"],
                    findings_open=sum(1 for f in all_findings if f["status"] in ("open", "carried")))
         return {"stage": stage, "outcome": outcome, "gates": summ["gates"],
@@ -1143,6 +1162,53 @@ class Conductor:
         return summary
 
 
+def rebind(root: Path, roles: dict, note: str) -> dict:
+    """Change the author and inspector bindings of a project inside a run (owner decision 2026-11-29). Accepted stages
+    that nothing changed stay accepted, judged by the inspector who accepted them; the authorship ledger starts with
+    every existing item and file as written by the old author (stated by `note`, which the person backs with the run
+    records), so the new inspector never judges work of its own family without the independence gate saying so."""
+    root = Path(root).resolve()
+    if not note.strip():
+        raise ConfigError("rebind needs --note: why the existing content is the old author's")
+    for r in ("author", "inspector"):
+        b = roles.get(r) or {}
+        if not b.get("command") or not (b.get("model_family") or "").strip():
+            raise ConfigError(f"the new {r} binding needs a command and a model_family")
+    if roles["inspector"].get("read_only") is not True:
+        raise ConfigError("the inspector binding must be read_only: true")
+    if roles["author"]["model_family"].strip().lower() == roles["inspector"]["model_family"].strip().lower():
+        raise ConfigError("the new author and inspector are of the same model family")
+    old = Conductor(root, dry_run=True)
+    old_roles = old.project["roles"]
+    pj = root / ".hi" / "project.json"
+    sp = root / gates.STATE
+    state = read_json(sp) if sp.is_file() else {"schema": "forge-c-hi/state@1", "stages": {}}
+    kept, changed = [], []
+    for stage, st in state.get("stages", {}).items():
+        if st.get("outcome") != "ACCEPTED":
+            continue
+        fp = old.fingerprint(stage)
+        legacy = {k: v for k, v in fp.items() if not k.startswith("settings:")}
+        legacy[".hi/project.json"] = sha256_file(pj)
+        (kept if st.get("fingerprint") in (fp, legacy) else changed).append(stage)
+    ledger = "existing"
+    if not authorship.present(root):
+        ledger = authorship.seed(root, family=old_roles["author"]["model_family"],
+                                 model=old_roles["author"].get("model") or "", note=note)
+    doc = read_json(pj)
+    doc["roles"] = {**doc.get("roles", {}), "author": roles["author"], "inspector": roles["inspector"]}
+    write_json(pj, doc)
+    new = Conductor(root, dry_run=True)
+    for stage in kept:
+        st = state["stages"][stage]
+        st.setdefault("judged_by_family", (old_roles["inspector"].get("model_family") or "").lower())
+        st.setdefault("judged_by_model", old_roles["inspector"].get("model"))
+        st["fingerprint"] = new.fingerprint(stage)
+    write_json(sp, state)
+    return {"cmd": "rebind", "status": "DONE", "kept": kept, "changed_since_acceptance": changed, "ledger": ledger,
+            "author": roles["author"].get("model"), "inspector": roles["inspector"].get("model")}
+
+
 def _terminate(signum, _frame):
     raise SystemExit(128 + signum)  # unwinds through run_role's finally, which clears .hi/active-role.json
 
@@ -1151,7 +1217,9 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGTERM, _terminate)
     signal.signal(signal.SIGHUP, _terminate)
     ap = argparse.ArgumentParser(prog="conduct")
-    ap.add_argument("--stage", required=True)
+    ap.add_argument("--stage")
+    ap.add_argument("--rebind", metavar="ROLES_JSON", help="replace the author and inspector bindings (see rebind)")
+    ap.add_argument("--note", default="", help="with --rebind: why the existing content is the old author's")
     ap.add_argument("--until")
     ap.add_argument("--root")
     ap.add_argument("--timeout", type=int, default=3600)
@@ -1159,6 +1227,15 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--fresh", action="store_true", help="re-author from scratch instead of updating an existing workproduct")
     a = ap.parse_args(argv)
     root = Path(a.root).resolve() if a.root else find_root()
+    if a.rebind:
+        try:
+            print(json.dumps(rebind(root, read_json(Path(a.rebind)), a.note), separators=(",", ":"), sort_keys=True))
+        except (ConfigError, ValueError) as exc:
+            print(json.dumps({"cmd": "rebind", "status": "ERROR", "error": str(exc)[:500]}))
+            return 2
+        return 0
+    if not a.stage:
+        ap.error("--stage is required")
     try:
         summary = Conductor(root, timeout=a.timeout, dry_run=a.dry_run, fresh=a.fresh).run(a.stage, a.until)
     except (ConfigError, ValueError) as exc:

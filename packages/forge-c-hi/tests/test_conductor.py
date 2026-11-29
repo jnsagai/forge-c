@@ -304,7 +304,7 @@ def test_an_accepted_stage_is_kept_only_while_nothing_it_was_judged_on_changed(t
 
     cases = {"input": edit("needs/stakeholder-needs.md", lambda t: t + "\nA clarification.\n"),
              "workproduct": edit("hi/sys-req/requirements.json", touched),
-             "settings": edit(".hi/project.json", lambda t: t + "\n"),
+             "settings": edit(".hi/project.json", lambda t: json.dumps(dict(json.loads(t), trace_capture={"raw_prompts": False}))),
              "gaps": edit(".hi/state.json", gapped)}
     for name, change in cases.items():
         root = tmp_path / name

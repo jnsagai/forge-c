@@ -39,6 +39,18 @@ For each stage it runs these steps, using each role's command template from `.hi
 7. gate
 8. one of: next stage, BLOCKED, or the rework limit reached
 
+`python3 <skills-root>/hi-conductor/scripts/conduct.py --rebind ROLES_JSON --note "<why the existing content is the old author's>"`
+
+Changes the author and inspector bindings inside a project (owner decision 2026-11-29). `ROLES_JSON` holds the new
+`author` and `inspector` bindings; the inspector must be read-only and the two must be of different model families.
+Accepted stages that nothing changed stay accepted and keep the family of the inspector who accepted them
+(`judged_by_family` in `.hi/state.json`); a role change alone no longer changes a stage's fingerprint. The first rebind
+starts `.hi/authorship.json`, which records the model family that last wrote each item and author file; the conductor
+updates it after every author call. Where the profile requires separate model families (HI-3 and above in the generic
+profile), the independence gate reports every item or file last written by the family of the inspector who judges it
+(`IND-ITEM-SAME-FAMILY`), and the author rewrites it before the stage can pass. Output:
+`{"cmd":"rebind","status":"DONE","kept":[...],"changed_since_acceptance":[...],"ledger":...}`.
+
 It writes `.hi/runs/<run_id>/events.jsonl` (see the data model). Raw prompts are captured only when
 `trace_capture.raw_prompts` is true.
 
