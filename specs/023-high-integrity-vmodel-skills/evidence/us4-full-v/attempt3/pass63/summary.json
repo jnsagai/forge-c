@@ -1,0 +1,22 @@
+{
+  "cmd": "conduct",
+  "events": ".hi/runs/r20261129T150738Z-c20cf9/events.jsonl",
+  "run_id": "r20261129T150738Z-c20cf9",
+  "stages": [
+    {
+      "carried": 0,
+      "gates": {
+        "governance": "PASS",
+        "independence": "PASS",
+        "quality": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "outcome": "BLOCKED",
+      "reason": "blocking open points ['OP-SYS-026', 'OP-SYS-027', 'OP-SYS-028']",
+      "stage": "sys-req"
+    }
+  ],
+  "status": "BLOCKED"
+}

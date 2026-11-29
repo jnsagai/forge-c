@@ -279,6 +279,15 @@ read from the model source and the platform self-test: the window watchdog's tic
 its three reset conditions, and that the 10.49 ms of CON-SUP-166 is the self-test setting (WDGTB 1, counter 0x7F, 64
 ticks of 163.84 us), not the allocated one. It relaxes nothing.
 
+Round 53 (pass 63, by Claude): CON-SUP-212 states the window watchdog service instants that the architecture already
+allocated (boundaries 9.5 to 10.5 ms apart also during service requests, writes 0 to 0.9 ms after the boundary, so
+intervals of 8.6 to 11.4 ms that the setting must accept at every prescaler phase); it narrows the service-request
+exemption of CON-SUP-182 and relaxes nothing. CON-SUP-213 defines `LATCHED` after start-up: no task, no alive, timing
+or flow supervision, no window watchdog, the independent watchdog serviced per cycle, the run-time code check kept.
+It reads STK-SUP-005 as met while no task is released, so it is counted as the thirteenth relaxing decision.
+CON-SUP-214 makes the clock paths in CPU Sleep an integrator obligation, a fifth item the integrator confirms on the
+target, because the simulator has no clock tree.
+
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.
