@@ -1,0 +1,33 @@
+{
+  "cmd": "conduct",
+  "events": ".hi/runs/r20261129T173351Z-dece33/events.jsonl",
+  "run_id": "r20261129T173351Z-dece33",
+  "stages": [
+    {
+      "carried": 0,
+      "gates": {
+        "governance": "PASS",
+        "independence": "PASS",
+        "quality": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "outcome": "ACCEPTED",
+      "stage": "sys-req"
+    },
+    {
+      "gates": {
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "FAIL",
+        "validate": "PASS"
+      },
+      "outcome": "BLOCKED",
+      "reason": "inspector harness failed (exit 1) in sys-arch item",
+      "stage": "sys-arch"
+    }
+  ],
+  "status": "BLOCKED"
+}

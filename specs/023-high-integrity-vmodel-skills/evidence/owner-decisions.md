@@ -297,6 +297,10 @@ request call of the supervisor; off is always applied, on only in `OPERATIONAL`,
 every request from fault detection until reset, and PA2 stays the supervisor's alone. The inputs had never said who
 switches the outputs on; this adds a function and relaxes nothing.
 
+Round 56 (pass 66, by Claude): CON-SUP-217 is a workload assumption for budgets: the application makes at most 4
+output request calls per control cycle, inside the architecture's allocation of 30; the supervisor neither counts nor
+limits them. Relaxes nothing.
+
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.
