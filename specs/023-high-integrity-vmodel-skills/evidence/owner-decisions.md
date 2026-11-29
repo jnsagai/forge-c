@@ -292,6 +292,11 @@ Round 54 (pass 64, by Claude): CON-SUP-215 says a count-clearing update that can
 code 7 fault it causes is counted against the count held before the update (with two earlier code 7 detections it
 latches), the same for a CRC computation failure and a differing read-back. The stricter choice; relaxes nothing.
 
+Round 55 (pass 65, by Claude): CON-SUP-216 says the application decides the control output levels through one output
+request call of the supervisor; off is always applied, on only in `OPERATIONAL`, the safe output condition overrides
+every request from fault detection until reset, and PA2 stays the supervisor's alone. The inputs had never said who
+switches the outputs on; this adds a function and relaxes nothing.
+
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.
