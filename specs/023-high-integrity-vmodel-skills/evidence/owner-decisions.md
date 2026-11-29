@@ -301,6 +301,13 @@ Round 56 (pass 66, by Claude): CON-SUP-217 is a workload assumption for budgets:
 output request calls per control cycle, inside the architecture's allocation of 30; the supervisor neither counts nor
 limits them. Relaxes nothing.
 
+Round 57 (pass 68, by Claude): CON-SUP-218 answers where the checked memory lies on the target and how a refused
+check read shows. The memory is read by ordinary loads; which memory it is, and that it stays readable, is the
+integrator's (sixth item the integrator confirms). A refusal is a precise data bus fault inside the marked range of a
+check read; the handler takes the TIM2 count as the refusal instant and returns the read call with refusal status.
+Any other processor fault drives the outputs low and lets the watchdog reset the device. Relaxing (14th): the instant
+is taken up to 2 µs after the refused load.
+
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.

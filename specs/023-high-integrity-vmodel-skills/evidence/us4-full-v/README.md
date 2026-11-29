@@ -80,6 +80,7 @@ returned integration result as well. Every pass up to 42 ended BLOCKED, except p
 | 65 | the system requirements ACCEPTED with round 54; the system architecture ended BLOCKED after its rework limits | OP-SYE-017 (which element commands the control outputs on, and when); answered by CON-SUP-216: the application requests, the supervisor applies on only in `OPERATIONAL` |
 | 66 | the system requirements ACCEPTED with round 55; the system architecture stopped when one Opus inspector call through the API exited 1 after 47 s (no cause recorded), not a verdict | the conductor now records the harness's error type and makes such a call once more; OP-SYE-019 (output request calls per cycle), raised before the stop, answered by CON-SUP-217 |
 | 67 | stopped in the system requirements' first inspector call: through the API it ended in 2 s twice (the new retry), "Credit balance is too low", not a verdict | the Anthropic API credit is used up; the conductor now names it and does not retry, the supervisor sends it to the owner; Claude switched the inspector back to account access (the default) at 18:21 UTC |
+| 68 | inspector on account access: system requirements ACCEPTED again (CON-SUP-217 re-checked); system architecture BLOCKED on OP-SYE-021 after four set inspections | where the checked memory lies on the target and how a refused check read shows and is recovered in the same call; Claude answered it with round 57 (CON-SUP-218) |
 
 Before pass 39 the Lexar drive with the disk image was remounted (2026-11-26 08:19) and the image gave input/output
 errors; it was attached again with the owner's approval, and `git fsck` of the run repository was clean.
@@ -91,9 +92,10 @@ System integration and system qualification had no result up to pass 42; softwar
 - **The product is fictional.** Claude wrote the product decisions, so Claude answered the questions the stages raised.
   Several blocks came from Claude's own earlier decisions: CON-SUP-151 was unsafe and was replaced, and the inspector
   refused the deviation in CON-SUP-165.
-- **Thirteen decisions relaxed something:** CON-SUP-170, 171, 172, 177, 187, 191, 192, 198, 201, 204 with 205, 206 with 207, 208 and 209,
+- **Fourteen decisions relaxed something:** CON-SUP-170, 171, 172, 177, 187, 191, 192, 198, 201, 204 with 205, 206 with 207, 208 and 209,
   210 (the idle wait for an interrupt is not a low-power mode) and 213 (no alive supervision and independent watchdog
-  service in `LATCHED`) (196 and 197 were withdrawn by 198).
+  service in `LATCHED`) and 218 (the refusal instant of a check read is taken up to 2 µs late, at the fault
+  handler's entry) (196 and 197 were withdrawn by 198).
 - **CON-SUP-195 is a hardware assumption accepted without evidence.** The owner let the work continue with it; that is
   not a confirmation of the hardware.
 - **CON-SUP-202 is a second hardware assumption accepted without evidence:** an enabled TIM2 flag that is still set when
@@ -107,6 +109,9 @@ System integration and system qualification had no result up to pass 42; softwar
   supervisor's reaction only.
 - **CON-SUP-214 is a fifth item the integrator confirms on the target:** the clock paths stay enabled during the
   CPU Sleep idle wait (CON-SUP-210). The simulator has no clock tree, so nothing here verifies it.
+- **CON-SUP-218 is a sixth item the integrator confirms on the target:** where the checked memory lies, that it stays
+  readable, and that a refused check read ends in a precise bus fault the supervisor recovers from. The simulator
+  cannot refuse a permitted read, so here only the software reaction to an injected refusal is tested.
 - **CON-SUP-200 is an observation**, made by Claude on the simulator. It is not a product decision.
 - **Coverage is measured on the test build** (`HI_TEST_BUILD`), not on the product build.
 - **Simulation is not hardware.** Renode is not cycle accurate (50 MIPS assumed). Timing results say nothing about
