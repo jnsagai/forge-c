@@ -288,6 +288,10 @@ It reads STK-SUP-005 as met while no task is released, so it is counted as the t
 CON-SUP-214 makes the clock paths in CPU Sleep an integrator obligation, a fifth item the integrator confirms on the
 target, because the simulator has no clock tree.
 
+Round 54 (pass 64, by Claude): CON-SUP-215 says a count-clearing update that cannot be completed clears nothing: the
+code 7 fault it causes is counted against the count held before the update (with two earlier code 7 detections it
+latches), the same for a CRC computation failure and a differing read-back. The stricter choice; relaxes nothing.
+
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.
