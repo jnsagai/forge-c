@@ -308,6 +308,10 @@ check read; the handler takes the TIM2 count as the refusal instant and returns 
 Any other processor fault drives the outputs low and lets the watchdog reset the device. Relaxing (14th): the instant
 is taken up to 2 µs after the refused load.
 
+Round 58 (pass 69, by Claude): CON-SUP-219 says the fallback for any other processor fault covers the interval
+before the independent watchdog counts: the handler drives the outputs low and starts the independent watchdog itself
+with the settings it has, so the watchdog reset follows. No report, nothing recorded. Relaxes nothing.
+
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.
