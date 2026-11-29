@@ -317,6 +317,9 @@ lockup, low-power or brownout flag: independent watchdog, with its code 8 report
 order of accumulated flags cannot be known; this error can only latch earlier, never hide the latest watchdog reset.
 Relaxing (15th).
 
+Round 60 (pass 71, by Claude): CON-SUP-221 clarifies that "inputs" in CON-SUP-132 means the pins are not driven
+(high impedance); the analog reset mode of the microcontroller is such a state. Relaxes nothing.
+
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.

@@ -83,6 +83,7 @@ returned integration result as well. Every pass up to 42 ended BLOCKED, except p
 | 68 | inspector on account access: system requirements ACCEPTED again (CON-SUP-217 re-checked); system architecture BLOCKED on OP-SYE-021 after four set inspections | where the checked memory lies on the target and how a refused check read shows and is recovered in the same call; Claude answered it with round 57 (CON-SUP-218) |
 | 69 | system requirements BLOCKED on OP-GOV-001 after round 57 changed the inputs | what recovers from another processor fault before the independent watchdog counts; Claude answered with round 58 (CON-SUP-219): the fault handler starts the independent watchdog itself with the outputs low |
 | 70 | system requirements ACCEPTED; system architecture BLOCKED on OP-SYE-022 after four set inspections (item rework limit reached once) | the reset cause when the independent watchdog flag comes with a lockup, low-power or brownout flag; Claude answered with round 59 (CON-SUP-220): independent watchdog wins, the conservative error |
+| 71 | system requirements ACCEPTED; system architecture BLOCKED on OP-SYE-023 after one set inspection | whether "inputs" in CON-SUP-132 covers the analog reset mode of the pins; Claude answered with round 60 (CON-SUP-221): it means not driven, high impedance |
 
 Before pass 39 the Lexar drive with the disk image was remounted (2026-11-26 08:19) and the image gave input/output
 errors; it was attached again with the owner's approval, and `git fsck` of the run repository was clean.
