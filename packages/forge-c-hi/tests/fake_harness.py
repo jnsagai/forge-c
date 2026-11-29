@@ -176,6 +176,10 @@ if __name__ == "__main__":
     if once and sys.argv[1] == os.environ.get("FAKE_FAIL_ROLE") and (os.environ.get("FAKE_FAIL_ALWAYS") or not Path(once).exists()):
         Path(once).write_text("failed once")
         sys.stdin.read()
+        if os.environ.get("FAKE_NO_CREDIT"):
+            print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 400,
+                              "result": "Credit balance is too low", "total_cost_usd": 0, "usage": {}}))
+            sys.exit(1)
         print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True,
                           "result": "model words that are never logged", "total_cost_usd": 0.5,
                           "usage": {"input_tokens": 10, "output_tokens": 1}}))

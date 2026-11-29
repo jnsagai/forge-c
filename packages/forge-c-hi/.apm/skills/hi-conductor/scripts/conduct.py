@@ -56,6 +56,8 @@ PROGRAM_BATCH = 4   # the same when each issue asks for a test program
 # A harness prints why the account refuses a call on standard output, which is not recorded (it may hold model text).
 # Full-V attempt 3 pass 25 stopped on a limit with an empty `stderr_tail`. Only the cause is kept, never the text.
 USAGE_LIMIT = re.compile(r"(?:hit|reached|exceeded) (?:your|the) [^\n]{0,40}limit|usage limit|rate limit|quota exceeded", re.I)
+# Pass 67: with the inspector on the API, every call ended in 2 s: "Credit balance is too low" (HTTP 400).
+NO_CREDIT = re.compile(r"credit balance is too low|insufficient[_ ]quota|billing (?:hard )?limit", re.I)
 # Full-V attempt 3 pass 24: each set round fixed one statement of a limit and left its copies in other items
 # contradicting it, so the next set inspection found the same defect elsewhere until the rework limit.
 CONSISTENT = ("Before you change a limit, value, order or rule, search the whole workproduct for every other statement "
@@ -398,8 +400,12 @@ class Conductor:
             rec["reply"] = text_out
         elif code != 0:
             rec["stderr_tail"] = (err or "")[-400:]
-        limit = code != 0 and bool(USAGE_LIMIT.search((out or "")[-400:] + "\n" + (err or "")[-400:]))
-        if limit:
+        tail = (out or "")[-400:] + "\n" + (err or "")[-400:]
+        credit = code != 0 and bool(NO_CREDIT.search(tail))
+        limit = code != 0 and (credit or bool(USAGE_LIMIT.search(tail)))
+        if credit:
+            rec["cause"] = "api-credit-exhausted"
+        elif limit:
             rec["cause"] = "usage-limit"
         elif code != 0 and harness_cause(out or ""):
             rec["cause"] = harness_cause(out or "")
@@ -414,7 +420,8 @@ class Conductor:
             return self.run_role(role, stage, phase, _retried=True, **kw)
         if code != 0:
             raise Blocked(f"{role} harness failed (exit {code}) in {stage} {phase}"
-                          + (": the account's usage limit is reached; run again after it resets" if limit else ""))
+                          + (": the API credit is used up; add credit or switch the role to account access" if credit
+                             else ": the account's usage limit is reached; run again after it resets" if limit else ""))
         if role == "author" and phase not in ("fix-gates",) + GOV_PHASES:
             self.repair_json(stage)
         return reply
@@ -1283,7 +1290,10 @@ def harness_cause(out: str) -> str:
         if not isinstance(doc, dict):
             continue
         if doc.get("type") == "result" and (doc.get("is_error") or doc.get("subtype", "success") != "success"):
-            found = str(doc.get("subtype") or "error")
+            sub = str(doc.get("subtype") or "")
+            status = doc.get("api_error_status")
+            found = (f"api_error_{status}" if isinstance(status, int) else "") if sub in ("", "success") else sub
+            found = found or "error"
         elif doc.get("type") in ("error", "turn.failed"):
             found = str(doc["type"])
     return found if re.fullmatch(r"[a-z_.\-]{1,40}", found) else ("error" if found else "")

@@ -137,3 +137,19 @@ def test_a_second_failure_of_the_same_call_blocks_the_stage(tmp_path):
     assert len([e for e in evs if e.get("step") == "role" and e.get("status") == "error"]) == 2
     assert len([e for e in evs if e.get("step") == "harness-retry"]) == 1
     assert "inspector harness failed (exit 1)" in out["stages"][-1]["reason"]
+
+
+def test_an_api_without_credit_is_named_and_not_retried(tmp_path):
+    """Pass 67: every inspector call through the API ended in 2 s with "Credit balance is too low" (HTTP 400)."""
+    root = tmp_path / "p"
+    root.mkdir()
+    sc = setup(root, clean_scenario())
+    fail = {"FAKE_FAIL_ONCE": str(tmp_path / "failed"), "FAKE_FAIL_ROLE": "inspector", "FAKE_FAIL_ALWAYS": "1",
+            "FAKE_NO_CREDIT": "1"}
+    code, out, calls = conduct(root, sc, "--stage", "sys-req", extra_env=fail)
+    assert code != 0
+    evs = events(root, out)
+    failed = [e for e in evs if e.get("step") == "role" and e.get("status") == "error"]
+    assert [e["cause"] for e in failed] == ["api-credit-exhausted"]
+    assert not [e for e in evs if e.get("step") == "harness-retry"]
+    assert "the API credit is used up" in out["stages"][-1]["reason"]

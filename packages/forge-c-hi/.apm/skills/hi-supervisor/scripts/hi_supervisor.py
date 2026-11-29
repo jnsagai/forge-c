@@ -76,7 +76,7 @@ LAUNCH_COOLDOWN_S = 600
 BUDGETS = {"guard_infra_recoveries_per_hour_host": 6, "guard_infra_cooldown_s": LAUNCH_COOLDOWN_S,
            "guard_probe_interval_s": PROBE_EVERY_S}
 PROPOSAL = {  # code -> strategy (RULE proposals)
-    "USAGE_LIMIT": "RESUME_AFTER_LIMIT_RESET", "RUN_KILLED": "RESUME_WHEN_MEMORY_FREE",
+    "USAGE_LIMIT": "RESUME_AFTER_LIMIT_RESET", "API_CREDIT_EXHAUSTED": "OWNER_ADD_CREDIT_OR_SWITCH_ACCESS", "RUN_KILLED": "RESUME_WHEN_MEMORY_FREE",
     "RUN_STALLED": "STOP_AND_RESUME", "STALE_ROLE_LOCK": "CLEAR_ROLE_LOCK", "FLOOR_ADAPTER_DOWN": "RESTART_FLOOR_ADAPTER",
     "HOST_MEMORY_LOW": "WAIT_FOR_MEMORY", "DISK_LOW": "FREE_DISK", "HARNESS_FAILED": "RESUME_NEXT_PASS",
     "BLOCKED_FINDINGS": "RESUME_NEXT_PASS", "GATE_ISSUES_REMAIN": "RESUME_NEXT_PASS", "RETURNS_USED_UP": "RESUME_NEXT_PASS",
@@ -84,6 +84,7 @@ PROPOSAL = {  # code -> strategy (RULE proposals)
     "CONDUCTOR_ERROR": "FIX_PACKAGE", "BLOCKED_UNCLASSIFIED": "OWNER_REVIEW", "DECIDED_RESUME": "RESUME_NEXT_PASS"}
 SUMMARY = {
     "USAGE_LIMIT": "{stage}: the {role} account reached its usage limit ({model}); the next pass resumes after the reset",
+    "API_CREDIT_EXHAUSTED": "{stage}: the API credit of the {role} binding is used up ({model}); add credit or switch the role to account access",
     "RUN_KILLED": "{stage}: the pass ended without a result (killed); resume when memory is free",
     "RUN_STALLED": "{stage}: no conductor event for {mins} min while {role} runs",
     "STALE_ROLE_LOCK": "role lock {role} in {stage} left with no conductor running",
@@ -100,7 +101,7 @@ SUMMARY = {
     "CONDUCTOR_CRASH": "{stage}: the conductor stopped with a Python exception",
     "CONDUCTOR_ERROR": "the conductor refused to start (configuration error)",
     "BLOCKED_UNCLASSIFIED": "{stage}: BLOCKED for a reason no rule classifies"}
-CLASS = {"USAGE_LIMIT": "INFRA", "RUN_KILLED": "INFRA", "RUN_STALLED": "INFRA", "STALE_ROLE_LOCK": "INFRA",
+CLASS = {"USAGE_LIMIT": "INFRA", "API_CREDIT_EXHAUSTED": "INFRA", "RUN_KILLED": "INFRA", "RUN_STALLED": "INFRA", "STALE_ROLE_LOCK": "INFRA",
          "FLOOR_ADAPTER_DOWN": "INFRA", "HOST_MEMORY_LOW": "INFRA", "DISK_LOW": "INFRA", "HARNESS_FAILED": "INFRA",
          "BLOCKED_FINDINGS": "MODEL_CONVERGENCE", "GATE_ISSUES_REMAIN": "MODEL_CONVERGENCE",
          "RETURNS_USED_UP": "MODEL_CONVERGENCE", "OPEN_POINT_NEEDS_OWNER": "PRODUCT", "DECIDED_RESUME": "PRODUCT", "SCOPE_VIOLATION": "FACTORY_DEFECT",
@@ -274,7 +275,12 @@ def observe_run(tag: str, root: Path, run_dir: Path, alive: bool, now: float) ->
     reason = next((s.get("reason") or "" for s in summ.get("stages", []) if s.get("outcome") == "BLOCKED"), "")
     role_ev = next((e for e in reversed(ev) if e.get("step") == "role"), {})
     lim = next((e for e in reversed(ev) if e.get("step") == "role" and e.get("cause") == "usage-limit"), None)
-    if lim or USAGE_LIMIT.search(reason):
+    credit = next((e for e in reversed(ev) if e.get("step") == "role" and e.get("cause") == "api-credit-exhausted"), None)
+    if credit or "API credit is used up" in reason:
+        e = credit or role_ev
+        rec["stop"] = {"code": "API_CREDIT_EXHAUSTED", "stage": e.get("stage") or stage, "role": e.get("role"),
+                       "model": e.get("model"), "detail": f"{e.get('role')}:{e.get('model')}"}
+    elif lim or USAGE_LIMIT.search(reason):
         e = lim or role_ev
         rec["stop"] = {"code": "USAGE_LIMIT", "stage": e.get("stage") or stage, "role": e.get("role"),
                        "model": e.get("model"), "detail": f"{e.get('role')}:{e.get('model')}"}
@@ -511,6 +517,8 @@ class Supervisor:
                                "status": "PROPOSED", "rank": 1, "reason_codes": [code],
                                "cre_decision_ref": None, **({"args": {"phase": phase}} if phase != "-" else {})}]
             if code == "OPEN_POINT_NEEDS_OWNER":
+                i["status"], esc = "ESCALATED", ("NEEDS_OWNER", "OWNER_DECISION_REQUIRED")
+            elif code == "API_CREDIT_EXHAUSTED":   # only the owner pays or flips the access switch
                 i["status"], esc = "ESCALATED", ("NEEDS_OWNER", "OWNER_DECISION_REQUIRED")
             elif used > STRIKE_LIMIT:
                 i["status"], esc = "ESCALATED", ("LINE_STOPPED", "SAME_ISSUE_EXCEEDED_3")

@@ -75,6 +75,16 @@ class LineSupervisor(unittest.TestCase):
         self.assertEqual(feed["supervisor"]["model_calls_healthy"], 0)
         self.assertEqual(feed["progress"], [])                  # only a system stage is accepted
 
+    def test_an_api_without_credit_needs_the_owner_and_is_never_resumed(self):
+        """Pass 67: the inspector's API credit ran out; only the owner adds credit or flips the access switch."""
+        add_pass(self.root, "r1", ago=600,
+                 reason="inspector harness failed (exit 1) in sys-req item: the API credit is used up; add credit or "
+                        "switch the role to account access")
+        feed = sup(self.tmp, self.root).run_cycle(NOW)
+        i = self.issues(feed)["API_CREDIT_EXHAUSTED"]
+        self.assertEqual((i["class"], i["status"], i["escalation"]["level"]), ("INFRA", "ESCALATED", "NEEDS_OWNER"))
+        self.assertEqual(i["proposals"][0]["strategy"], "OWNER_ADD_CREDIT_OR_SWITCH_ACCESS")
+
     def test_the_same_stop_more_than_three_times_without_progress_stops_the_line(self):
         s = sup(self.tmp, self.root)
         for n in range(4):
