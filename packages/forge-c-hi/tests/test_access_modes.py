@@ -54,3 +54,24 @@ def test_an_unknown_mode_falls_back_to_the_default_and_bindings_without_modes_ar
     sc2 = setup(plain, clean_scenario())
     code, out2, _ = conduct(plain, sc2, "--stage", "sys-req")
     assert code == 0 and all("access" not in e for e in events(plain, out2) if e.get("step") == "role")
+
+
+def test_a_codex_author_may_read_with_the_shell_but_writes_only_with_apply_patch(tmp_path):
+    """Pass 60: GPT Sol 6.2 through Codex replied blocked, because the prompt forbade every shell command and Codex
+    reads files only through its shell."""
+    prompts = {}
+    for harness in ("codex", "claude-code"):
+        root = tmp_path / harness
+        root.mkdir()
+        sc = setup(root, clean_scenario(), raw=True)
+        p = root / ".hi/project.json"
+        proj = json.loads(p.read_text())
+        proj["roles"]["author"]["harness"] = harness
+        p.write_text(json.dumps(proj))
+        code, out, _ = conduct(root, sc, "--stage", "sys-req")
+        assert code == 0, out
+        prompts[harness] = next(e["prompt"] for e in events(root, out)
+                                if e.get("step") == "role" and e["role"] == "author" and e.get("prompt"))
+    assert "read-only shell commands" in prompts["codex"] and "apply_patch" in prompts["codex"]
+    assert "Do not write or run scripts, builds, tests" in prompts["codex"]
+    assert "shell" in prompts["claude-code"] and "do not write or run scripts or shell commands" in prompts["claude-code"]
