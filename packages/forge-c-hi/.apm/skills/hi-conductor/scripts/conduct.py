@@ -290,14 +290,47 @@ class Conductor:
         )
 
     # ---------------------------------------------------------------- harness
+    def binding_for(self, role: str) -> tuple[dict, dict[str, str], list[str], str | None]:
+        """The role's binding for this call, with the environment to add and to remove, and the access mode. Owner
+        2026-11-29 ("dynamically change between account usage and api"): a binding with `modes` reads `mode_file`
+        before every call (the plant floor's switch writes it), so a switch takes effect at the next role call. The
+        mode's `command`/`model` replace the binding's; its `env`, `env_file` (KEY=VALUE lines, values never logged)
+        and `env_unset` shape the environment. Missing or unreadable mode file: `default_mode` (account)."""
+        b = self.project["roles"][role]
+        modes = b.get("modes") or {}
+        if not modes:
+            return b, {}, [], None
+        mode = b.get("default_mode") or "account"
+        mf = b.get("mode_file")
+        if mf:
+            try:
+                m = json.loads(Path(os.path.expanduser(mf)).read_text(encoding="utf-8")).get("mode")
+                mode = m if m in modes else mode
+            except (OSError, ValueError, AttributeError):
+                pass
+        over = modes.get(mode) or {}
+        eff = {**{k: v for k, v in b.items() if k not in ("modes", "mode_file", "default_mode")},
+               **{k: over[k] for k in ("command", "model") if k in over}}
+        env = dict(over.get("env") or {})
+        if over.get("env_file"):
+            try:
+                for line in Path(os.path.expanduser(over["env_file"])).read_text(encoding="utf-8").splitlines():
+                    k, sep, v = line.strip().partition("=")
+                    if sep and k and not k.startswith("#"):
+                        env[k.removeprefix("export ").strip()] = v.strip().strip("'\"")
+            except OSError as exc:
+                raise Blocked(f"{role}: the {mode} mode's env_file cannot be read ({exc.__class__.__name__})")
+        return eff, env, list(over.get("env_unset") or []), mode
+
     def run_role(self, role: str, stage: str, phase: str, **kw) -> dict | None:
-        binding = self.project["roles"][role]
+        binding, env_add, env_del, access = self.binding_for(role)
         t = self.task(role, stage, phase, **kw)
         text = self.prompt(t)
         step = f"{stage}-{role}-{phase}-r{kw.get('round', 0)}" + (f"-{kw['items'][0]}" if phase == "rework" else "")
         ev = {"stage": stage, "step": "role", "role": role, "phase": phase, "round": kw.get("round", 0),
               "items": kw.get("items", [])[:20], "harness": binding.get("harness"),
-              "model": binding.get("model"), "model_family": binding.get("model_family")}
+              "model": binding.get("model"), "model_family": binding.get("model_family"),
+              **({"access": access} if access else {})}
         if self.raw:
             ev["prompt"] = text
         if self.dry_run:
@@ -314,7 +347,9 @@ class Conductor:
         units_before = authorship.units(self.root, stage) if ledger else {}
         snap = scope.snapshot(self.root)
         t0 = time.monotonic()
-        env = dict(os.environ, HI_ROLE=role, HI_STAGE=stage, HI_RUN_ID=self.run_id, HI_PHASE=phase)
+        env = dict(os.environ, **env_add, HI_ROLE=role, HI_STAGE=stage, HI_RUN_ID=self.run_id, HI_PHASE=phase)
+        for k in env_del:
+            env.pop(k, None)
         try:
             proc = subprocess.run(argv, cwd=self.root, input=None if use_file else text, capture_output=True,
                                   text=True, timeout=self.timeout, env=env)

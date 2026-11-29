@@ -87,3 +87,44 @@ class HiFloorLine(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AccessSwitch(unittest.TestCase):
+    """Owner 2026-11-29: the floor's account/API switch drives the conductor's role bindings."""
+
+    def test_station_shows_each_roles_switch_and_calls_by_access(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / 'p'
+            root.mkdir()
+            ev = [{'step': 'stage-start', 'stage': 'sys-req', 'ts': ts(600)},
+                  {'step': 'role', 'role': 'author', 'phase': 'create', 'stage': 'sys-req', 'status': 'ok',
+                   'harness': 'codex', 'model': 'gpt-6.2-sol', 'access': 'api', 'duration_s': 30, 'ts': ts(300)},
+                  {'step': 'role', 'role': 'inspector', 'phase': 'item', 'stage': 'sys-req', 'status': 'ok',
+                   'harness': 'claude-code', 'model': 'claude-opus-5-5', 'access': 'account', 'duration_s': 30,
+                   'ts': ts(100)}]
+            project(root, ev)
+            modes = Path(d) / 'cloud-bridge'
+            modes.mkdir()
+            (modes / 'inspector-mode.json').write_text(json.dumps({'mode': 'api', 'since': '2026-11-29T09:00:00Z'}))
+            pj = json.loads((root / '.hi/project.json').read_text())
+            pj['roles'] = {
+                'author': {'harness': 'codex', 'model': 'gpt-6.2-sol', 'model_family': 'gpt',
+                           'mode_file': str(modes / 'inspector-mode.json'), 'modes': {'account': {}, 'api': {}}},
+                'inspector': {'harness': 'claude-code', 'model': 'claude-opus-5-5', 'model_family': 'claude',
+                              'mode_file': str(modes / 'claude-mode.json'), 'modes': {'account': {}, 'api': {}}}}
+            (root / '.hi/project.json').write_text(json.dumps(pj))
+            st = floor(parse_projects([f'FULLV={root}']), now=NOW)['kpis']['station']
+            self.assertNotIn('account_models', st)        # the page shows the switch, not a fixed account tile
+            self.assertEqual(st['inspector_mode']['mode'], 'api')       # OpenAI switch -> the GPT author
+            self.assertEqual(st['claude_mode']['mode'], 'account')      # no file yet -> the default
+            self.assertEqual(st['mode_rows']['inspector']['label'], 'GPT Sol 6.2 (author)')
+            self.assertEqual(st['mode_rows']['claude']['label'], 'Claude Opus 5.5 (inspector)')
+            by = {(m['model'], m['backend']): m['today'] for m in st['models']}
+            self.assertEqual(by[('gpt-6.2-sol', 'openai')]['calls'], 1)
+            self.assertEqual(by[('claude-opus-5-5', 'claude')]['account_calls'], 1)
+
+    def test_without_modes_the_line_keeps_its_account_models(self):
+        with tempfile.TemporaryDirectory() as d:
+            project(Path(d), START)
+            st = floor(parse_projects([f'RUN={d}']), now=NOW)['kpis']['station']
+            self.assertEqual(st['account_models'], {'author': 'Claude Sonnet', 'inspector': 'gpt-6.1-terra'})

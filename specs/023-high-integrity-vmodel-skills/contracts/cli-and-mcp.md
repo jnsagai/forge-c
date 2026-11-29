@@ -51,6 +51,15 @@ profile), the independence gate reports every item or file last written by the f
 (`IND-ITEM-SAME-FAMILY`), and the author rewrites it before the stage can pass. Output:
 `{"cmd":"rebind","status":"DONE","kept":[...],"changed_since_acceptance":[...],"ledger":...}`.
 
+**Account or API access per role (owner decision 2026-11-29).** A role binding may hold `modes` with an `account`
+and an `api` variant and a `mode_file`. Before every call of that role the conductor reads `{"mode": "account"|"api"}`
+from the file (missing or unreadable: `default_mode`, else `account`), so a change takes effect at the next author or
+inspector call, also inside a running pass. A variant may replace `command` and `model` and shape the environment:
+`env` (variables to set), `env_file` (`KEY=VALUE` lines, for an API key; values are never logged) and `env_unset`
+(variables to remove, so that an account call cannot be billed to an API key by accident). Every role event records
+`access`. The plant floor's account/API switch writes these files (`claude-mode.json` for Anthropic models,
+`inspector-mode.json` for OpenAI models), and the floor's forge-c-hi line shows one switch per role that has modes.
+
 It writes `.hi/runs/<run_id>/events.jsonl` (see the data model). Raw prompts are captured only when
 `trace_capture.raw_prompts` is true.
 

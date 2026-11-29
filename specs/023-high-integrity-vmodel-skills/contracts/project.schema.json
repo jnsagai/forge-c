@@ -165,6 +165,87 @@
             },
             "read_only": {
               "type": "boolean"
+            },
+            "modes": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "account": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "command": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "model": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "env": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "env_file": {
+                      "type": "string"
+                    },
+                    "env_unset": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "api": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "command": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "model": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "env": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "env_file": {
+                      "type": "string"
+                    },
+                    "env_unset": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "mode_file": {
+              "type": "string"
+            },
+            "default_mode": {
+              "enum": [
+                "account",
+                "api"
+              ]
             }
           }
         },
@@ -203,6 +284,87 @@
             },
             "read_only": {
               "type": "boolean"
+            },
+            "modes": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "account": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "command": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "model": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "env": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "env_file": {
+                      "type": "string"
+                    },
+                    "env_unset": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "api": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "command": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "model": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "env": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "env_file": {
+                      "type": "string"
+                    },
+                    "env_unset": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "mode_file": {
+              "type": "string"
+            },
+            "default_mode": {
+              "enum": [
+                "account",
+                "api"
+              ]
             }
           }
         },
@@ -241,6 +403,87 @@
             },
             "read_only": {
               "type": "boolean"
+            },
+            "modes": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "account": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "command": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "model": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "env": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "env_file": {
+                      "type": "string"
+                    },
+                    "env_unset": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                },
+                "api": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "command": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "model": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "env": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    "env_file": {
+                      "type": "string"
+                    },
+                    "env_unset": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "mode_file": {
+              "type": "string"
+            },
+            "default_mode": {
+              "enum": [
+                "account",
+                "api"
+              ]
             }
           }
         }

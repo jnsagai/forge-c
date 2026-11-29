@@ -32,7 +32,13 @@ STAGE_NAMES = {
     "sw-integ": "Software integration test", "sw-qual": "Software qualification test",
     "sys-verif": "System verification",
 }
-MODEL_NAMES = {"sonnet": "Claude Sonnet", "opus": "Claude Opus", "fable": "Claude Fable", "haiku": "Claude Haiku"}
+MODEL_NAMES = {"sonnet": "Claude Sonnet", "opus": "Claude Opus", "fable": "Claude Fable", "haiku": "Claude Haiku",
+               "claude-opus-5-5": "Claude Opus 5.5", "gpt-6.2-sol": "GPT Sol 6.2"}
+# The plant floor's account/API switch writes one mode file per provider (forge_factory floor_api MODE_TARGETS); a role
+# binding with `modes` reads the file named in its `mode_file` before every call (forge-c-hi conductor, 2026-11-29).
+MODE_TARGETS = {"claude-mode.json": "claude", "inspector-mode.json": "inspector"}
+ACCESS = {"claude-code": ("the owner's Claude account (Claude Code)", "Anthropic API", "claude", "anthropic"),
+          "codex": ("the owner's ChatGPT login (Codex CLI)", "OpenAI API", "codex", "openai")}
 REWORK = ("blocking", "major")
 STALE_S = 600  # no role at work and no event for this long: the conductor is gone (between roles it pauses seconds)
 
@@ -86,6 +92,52 @@ def model_label(binding: dict) -> str:
         return MODEL_NAMES.get(m, m)
     fam = binding.get("model_family") or "?"
     return f"{fam} (account default)"
+
+
+def access_station(roles: dict, runs: list, now: float) -> dict:
+    """The floor's cloud station for this line: the account/API switch of every role that reads a mode file, and the
+    calls of each model today by access path. Without modes: the configured account models, as before."""
+    st = {"kind": "cloud_api", "available": True, "models": [], "cost_today_usd": 0}
+    rows = {}
+    for role, b in (roles or {}).items():
+        target = MODE_TARGETS.get(Path(b.get("mode_file") or "").name)
+        if not target or not b.get("modes") or b.get("harness") not in ACCESS:
+            continue
+        acct, api, _, _ = ACCESS[b["harness"]]
+        d = _read_json(Path(b["mode_file"]).expanduser(), {}) or {}
+        mode = d.get("mode") if d.get("mode") in ("api", "account") else b.get("default_mode") or "account"
+        st[f"{target}_mode"] = {"mode": mode, "since": d.get("since")}
+        rows[target] = {"label": f"{model_label(b)} ({role})", "acct": acct, "api": api,
+                        "note_account": f"every {role} call uses {acct} (no API charge)",
+                        "note_api": f"every {role} call uses the {api} (billed)"}
+    if not rows:
+        st["account_models"] = {role: model_label(b) for role, b in (roles or {}).items()}
+        return st
+    st["mode_rows"] = rows
+    day, hour = time.strftime("%Y-%m-%dT00:00:00Z", time.gmtime(now)), now - 3600
+    models: dict[tuple, dict] = {}
+    for r in runs:
+        for e in r.ev:
+            if e.get("step") != "role" or e.get("status") not in ("ok", "error") or (e.get("ts") or "") < day:
+                continue
+            h = e.get("harness")
+            if h not in ACCESS:
+                continue
+            backend = ACCESS[h][3] if e.get("access") == "api" else ACCESS[h][2]
+            m = models.setdefault((e.get("model"), backend), {
+                "model": e.get("model") or "?", "backend": backend, "priced": False, "last_ts": 0,
+                **{k: {"calls": 0, "failed": 0, "prompt": 0, "completion": 0, "reasoning": 0, "cached": 0,
+                       "cost_usd": 0.0, "account_calls": 0, "list_cost_usd": 0.0} for k in ("today", "hour")}})
+            t = _ts(e.get("ts")) or 0
+            m["last_ts"] = max(m["last_ts"], t)
+            for k in (("today", "hour") if t >= hour else ("today",)):
+                m[k]["calls"] += 1
+                m[k]["failed"] += 0 if e.get("status") == "ok" else 1
+                m[k]["account_calls"] += 0 if e.get("access") == "api" else 1
+    for m in models.values():
+        m["last_s"] = round(now - m.pop("last_ts")) if m.get("last_ts") else None
+    st["models"] = sorted(models.values(), key=lambda x: (x["model"], x["backend"]))
+    return st
 
 
 def _findings(root: Path, stage: str, name: str) -> list[dict]:
@@ -368,8 +420,7 @@ def floor(projects: list[tuple[str, Path]], now: float | None = None) -> dict:
             "fpy_swe1": next(iter(fpy.values()), [0, 0]), "fpy_by_hall": fpy,
             "reworks": sum(h["reworks"] for h in halls), "stopped": sum(1 for r in runs if r.state in ("BLOCKED", "STOPPED")),
             "model_hours": round(hours, 1), "out_tokens": 0, "line_tok_s": None,
-            "station": {"kind": "cloud_api", "available": True, "models": [], "cost_today_usd": 0,
-                        "account_models": {role: model_label(b) for role, b in (roles or {}).items()}},
+            "station": access_station(roles, runs, now),
         },
         "halls": halls, "focus": None, "orders": orders,
     }
