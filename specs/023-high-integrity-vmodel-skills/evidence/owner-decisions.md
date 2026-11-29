@@ -270,6 +270,15 @@ read, for which no device indication is cited. That the retained memory never en
 failures with a test build that replaces the driver result, or with the simulator's verification equipment; that
 evidence shows the supervisor's reaction only, not the device's. Fourth pass caused by Claude's CON-SUP-206 wording.
 
+Round 52 (pass 62, by Claude): CON-SUP-210 reads the no-low-power-mode rule (CON-SUP-175, SYS-SUP-186) as a rule about
+the product's power states, and permits the scheduler to wait in CPU Sleep with the wait-for-interrupt instruction in
+OPERATIONAL when nothing is ready: only the core clock stops, watchdogs keep counting, every wait ends at or before the
+next cycle boundary, and the stopped time is not supervisor execution time. This permits what the author read as
+forbidden, so it is counted as the twelfth relaxing decision. CON-SUP-211 is a fact about the simulator (OP-SYE-016),
+read from the model source and the platform self-test: the window watchdog's tick, its free-running prescaler phase,
+its three reset conditions, and that the 10.49 ms of CON-SUP-166 is the self-test setting (WDGTB 1, counter 0x7F, 64
+ticks of 163.84 us), not the allocated one. It relaxes nothing.
+
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.

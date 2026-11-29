@@ -74,6 +74,7 @@ returned integration result as well. Every pass up to 42 ended BLOCKED, except p
 | 59 | software integration ACCEPTED_WITH_GAPS after its fault-injection cases (the blocking finding of pass 57 cleared); qualification updated its cases and its item inspection raised 24 findings; stopped in rework by the author account's usage limit, not a verdict | last pass with Sonnet as author and Terra as inspector |
 | 60 | first pass with GPT Sol 6.2 (high, Codex) as author and Claude Opus 5.5 (high) as inspector; the five accepted stages were kept, unit verification stayed ACCEPTED_WITH_GAPS; stopped by Claude at 08:49 | the Codex author replied blocked without writing: the prompt forbade every shell command and Codex reads files only through its shell; fixed in the package (harness-dependent rule), then restarted as pass 61 |
 | 61 | Sol 6.2 and Opus 5.5 with the access switch: software integration settled its rework; from 09:40 UTC both roles ran through the APIs (owner switch on the floor); stopped by Claude at 09:56 in software qualification to install usage capture | the calls made before the stop carry no token or cost records |
+| 62 | first pass with token and cost records (both roles through the APIs); software integration ACCEPTED_WITH_GAPS again, software qualification ACCEPTED_WITH_GAPS (verification NOT_RUN, 3 open findings), system integration ran for the first time: its tests failed and returned OP-SIT-004 to the system architecture and OP-SIT-006, OP-SIT-007 to the design; the system architecture then ended BLOCKED | OP-SYE-015 (may the scheduler wait for an interrupt when idle, given the no-low-power-mode rule) and OP-SYE-016 (does the simulator's window watchdog reproduce the allocated setting and timing); answered by CON-SUP-210 and CON-SUP-211 |
 
 Before pass 39 the Lexar drive with the disk image was remounted (2026-11-26 08:19) and the image gave input/output
 errors; it was attached again with the owner's approval, and `git fsck` of the run repository was clean.
@@ -85,8 +86,8 @@ System integration and system qualification had no result up to pass 42; softwar
 - **The product is fictional.** Claude wrote the product decisions, so Claude answered the questions the stages raised.
   Several blocks came from Claude's own earlier decisions: CON-SUP-151 was unsafe and was replaced, and the inspector
   refused the deviation in CON-SUP-165.
-- **Eleven decisions relaxed something:** CON-SUP-170, 171, 172, 177, 187, 191, 192, 198, 201, 204 with 205, and 206 with 207, 208 and 209 (196 and 197
-  were withdrawn by 198).
+- **Twelve decisions relaxed something:** CON-SUP-170, 171, 172, 177, 187, 191, 192, 198, 201, 204 with 205, 206 with 207, 208 and 209,
+  and 210 (the idle wait for an interrupt is not a low-power mode) (196 and 197 were withdrawn by 198).
 - **CON-SUP-195 is a hardware assumption accepted without evidence.** The owner let the work continue with it; that is
   not a confirmation of the hardware.
 - **CON-SUP-202 is a second hardware assumption accepted without evidence:** an enabled TIM2 flag that is still set when
