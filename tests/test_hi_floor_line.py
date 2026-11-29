@@ -146,3 +146,45 @@ class SupervisorStation(unittest.TestCase):
             self.assertTrue(st['available'])
             self.assertEqual(st['log'][0]['error_code'], 'USAGE_LIMIT')
             self.assertEqual(supervisor_block(str(p), NOW + 3600)['reason'], 'FEED_STALE')
+
+
+class Cost(unittest.TestCase):
+    def test_tokens_and_cost_per_model_and_access(self):
+        import hi_floor_line as fl
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / 'p'
+            root.mkdir()
+            ev = [{'step': 'stage-start', 'stage': 'sys-req', 'ts': ts(600)},
+                  {'step': 'role', 'role': 'inspector', 'stage': 'sys-req', 'status': 'ok', 'harness': 'claude-code',
+                   'model': 'claude-opus-5-5', 'access': 'api', 'ts': ts(300),
+                   'usage': {'prompt_tokens': 1000, 'cached_prompt_tokens': 400, 'completion_tokens': 50,
+                             'cost_usd': 0.5, 'billing': 'api'}},
+                  {'step': 'role', 'role': 'author', 'stage': 'sys-req', 'status': 'ok', 'harness': 'codex',
+                   'model': 'gpt-6.2-sol', 'access': 'api', 'ts': ts(200),
+                   'usage': {'prompt_tokens': 2_000_000, 'cached_prompt_tokens': 1_000_000, 'completion_tokens': 100_000,
+                             'reasoning_tokens': 10, 'billing': 'api'}},
+                  {'step': 'role', 'role': 'author', 'stage': 'sys-req', 'status': 'ok', 'harness': 'codex',
+                   'model': 'gpt-6.2-sol', 'access': 'account', 'ts': ts(100),
+                   'usage': {'prompt_tokens': 10, 'completion_tokens': 1, 'billing': 'account'}}]
+            project(root, ev)
+            modes = Path(d) / 'm'
+            modes.mkdir()
+            pj = json.loads((root / '.hi/project.json').read_text())
+            pj['roles'] = {'author': {'harness': 'codex', 'model': 'gpt-6.2-sol', 'model_family': 'gpt',
+                                      'mode_file': str(modes / 'inspector-mode.json'), 'modes': {'account': {}, 'api': {}}},
+                           'inspector': {'harness': 'claude-code', 'model': 'claude-opus-5-5', 'model_family': 'claude',
+                                         'mode_file': str(modes / 'claude-mode.json'), 'modes': {'account': {}, 'api': {}}}}
+            (root / '.hi/project.json').write_text(json.dumps(pj))
+            fl.PRICES.clear()
+            st = floor(parse_projects([f'P={root}']), now=NOW)['kpis']['station']
+            by = {(m['model'], m['backend']): m for m in st['models']}
+            opus = by[('claude-opus-5-5', 'anthropic')]
+            self.assertEqual((opus['today']['cost_usd'], opus['today']['prompt'], opus['priced']), (0.5, 1000, True))
+            sol = by[('gpt-6.2-sol', 'openai')]
+            self.assertEqual((sol['today']['cost_usd'], sol['priced']), (0.0, False))      # no price: none invented
+            fl.PRICES.update({'gpt-6.2-sol': {'input': 2.0, 'cached': 0.5, 'output': 10.0, 'source': 'owner table'}})
+            st = floor(parse_projects([f'P={root}']), now=NOW)['kpis']['station']
+            sol = {(m['model'], m['backend']): m for m in st['models']}[('gpt-6.2-sol', 'openai')]
+            self.assertEqual((sol['today']['cost_usd'], sol['price_source']), (3.5, 'owner table'))
+            self.assertEqual(st['cost_today_usd'], 4.0)
+            fl.PRICES.clear()

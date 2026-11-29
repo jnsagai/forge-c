@@ -172,4 +172,21 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    wrap = os.environ.get("FAKE_WRAP")  # claude | codex: wrap the reply as `--output-format json` / `exec --json` do
+    if not wrap:
+        sys.exit(main())
+    import contextlib
+    import io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = main()
+    if wrap == "claude":
+        print(json.dumps({"type": "result", "result": buf.getvalue(), "total_cost_usd": 0.25,
+                          "usage": {"input_tokens": 100, "cache_creation_input_tokens": 10,
+                                    "cache_read_input_tokens": 40, "output_tokens": 20}}))
+    else:
+        print(json.dumps({"type": "thread.started", "thread_id": "t1"}))
+        print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": buf.getvalue()}}))
+        print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 300, "cached_input_tokens": 100,
+                                                               "output_tokens": 30, "reasoning_output_tokens": 5}}))
+    sys.exit(rc)

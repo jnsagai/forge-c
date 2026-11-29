@@ -75,3 +75,36 @@ def test_a_codex_author_may_read_with_the_shell_but_writes_only_with_apply_patch
     assert "read-only shell commands" in prompts["codex"] and "apply_patch" in prompts["codex"]
     assert "Do not write or run scripts, builds, tests" in prompts["codex"]
     assert "shell" in prompts["claude-code"] and "do not write or run scripts or shell commands" in prompts["claude-code"]
+
+
+def test_each_calls_tokens_and_cost_are_recorded_by_billing(tmp_path):
+    """Owner 2026-11-29 ("show the cost on the floor"): Claude Code's result object and Codex's event stream carry
+    the usage; an API call records its cost, an account call the same figure as a list-price equivalent."""
+    root = tmp_path / "p"
+    root.mkdir()
+    sc = setup(root, clean_scenario())
+    with_modes(root, tmp_path)
+    p = root / ".hi/project.json"
+    proj = json.loads(p.read_text())
+    proj["roles"]["author"]["modes"]["api"]["env"]["FAKE_WRAP"] = "codex"
+    proj["roles"]["inspector"]["modes"]["api"]["env"]["FAKE_WRAP"] = "claude"
+    p.write_text(json.dumps(proj))
+    (tmp_path / "author-mode.json").write_text(json.dumps({"mode": "api"}))
+    (tmp_path / "inspector-mode.json").write_text(json.dumps({"mode": "api"}))
+    code, out, _ = conduct(root, sc, "--stage", "sys-req")
+    assert code == 0, out                                   # the wrapped replies were understood
+    roles = [e for e in events(root, out) if e.get("step") == "role"]
+    a = next(e["usage"] for e in roles if e["role"] == "author")
+    i = next(e["usage"] for e in roles if e["role"] == "inspector")
+    assert a == {"prompt_tokens": 300, "cached_prompt_tokens": 100, "completion_tokens": 30, "reasoning_tokens": 5,
+                 "billing": "api"}                          # Codex reports no price
+    assert i == {"prompt_tokens": 150, "cached_prompt_tokens": 40, "completion_tokens": 20, "cost_usd": 0.25,
+                 "billing": "api"}
+    (tmp_path / "inspector-mode.json").write_text(json.dumps({"mode": "account"}))
+    proj["roles"]["inspector"]["modes"]["account"]["env"] = {"FAKE_WRAP": "claude"}
+    p.write_text(json.dumps(proj))
+    needs = root / "needs" / "stakeholder-needs.md"
+    needs.write_text(needs.read_text() + "\nA clarification.\n")
+    code, out, _ = conduct(root, sc, "--stage", "sys-req")
+    i = next(e["usage"] for e in events(root, out) if e.get("step") == "role" and e["role"] == "inspector")
+    assert i["billing"] == "account" and i["list_cost_usd"] == 0.25 and "cost_usd" not in i

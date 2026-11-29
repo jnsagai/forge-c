@@ -383,11 +383,18 @@ class Conductor:
         for p in bad:
             self.scope_issues.append(gate_result.issue(
                 "SCOPE-OUTSIDE", f"{role} {phase} changed {p}; allowed {scope.write_scope(role, stage)}", p))
-        reply = last_json_object(out or "")
+        text_out, usage = unwrap_reply(out or "")
+        reply = last_json_object(text_out)
         rec = dict(ev, status="ok" if code == 0 else "error", exit_code=code, duration_s=dur,
                    changed=changed[:20], scope_violations=bad[:20])
+        if usage:  # an account call's cost is what the same call would list at, not a charge
+            billing = "api" if access == "api" else "account"
+            cost = usage.pop("cost_usd", None)
+            usage.update(billing=billing, **({"cost_usd": cost} if billing == "api" and cost is not None else {}),
+                         **({"list_cost_usd": cost} if billing == "account" and cost is not None else {}))
+            rec["usage"] = usage
         if self.raw:
-            rec["reply"] = out
+            rec["reply"] = text_out
         elif code != 0:
             rec["stderr_tail"] = (err or "")[-400:]
         limit = code != 0 and bool(USAGE_LIMIT.search((out or "")[-400:] + "\n" + (err or "")[-400:]))
@@ -1252,6 +1259,46 @@ def rebind(root: Path, roles: dict, note: str) -> dict:
     write_json(sp, state)
     return {"cmd": "rebind", "status": "DONE", "kept": kept, "changed_since_acceptance": changed, "ledger": ledger,
             "author": roles["author"].get("model"), "inspector": roles["inspector"].get("model")}
+
+
+def unwrap_reply(out: str) -> tuple[str, dict | None]:
+    """The model's reply text and the call's usage when the harness wraps them (owner 2026-11-29: "show the cost on
+    the floor"): Claude Code `--output-format json` (one result object with `usage` and `total_cost_usd`) and Codex
+    `exec --json` (an event stream: agent messages and `turn.completed` usage). Anything else is the reply as it is."""
+    s = (out or "").strip()
+    try:
+        doc = json.loads(s)
+    except ValueError:
+        doc = None
+    if isinstance(doc, dict) and doc.get("type") == "result" and "result" in doc:
+        u = doc.get("usage") or {}
+        cached = int(u.get("cache_read_input_tokens") or 0)
+        return str(doc.get("result") or ""), {
+            "prompt_tokens": int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0) + cached,
+            "cached_prompt_tokens": cached, "completion_tokens": int(u.get("output_tokens") or 0),
+            "cost_usd": doc.get("total_cost_usd")}
+    lines = [ln for ln in s.splitlines() if ln.startswith("{")]
+    events = []
+    for ln in lines:
+        try:
+            events.append(json.loads(ln))
+        except ValueError:
+            continue
+    if events and any(e.get("type") == "turn.completed" or e.get("type") == "thread.started" for e in events
+                      if isinstance(e, dict)):
+        texts = [e["item"].get("text") or "" for e in events if isinstance(e, dict) and e.get("type") == "item.completed"
+                 and isinstance(e.get("item"), dict) and e["item"].get("type") == "agent_message"]
+        use = {"prompt_tokens": 0, "cached_prompt_tokens": 0, "completion_tokens": 0, "reasoning_tokens": 0}
+        seen = False
+        for e in events:
+            if isinstance(e, dict) and e.get("type") == "turn.completed" and isinstance(e.get("usage"), dict):
+                seen, u = True, e["usage"]
+                use["prompt_tokens"] += int(u.get("input_tokens") or 0)
+                use["cached_prompt_tokens"] += int(u.get("cached_input_tokens") or 0)
+                use["completion_tokens"] += int(u.get("output_tokens") or 0)
+                use["reasoning_tokens"] += int(u.get("reasoning_output_tokens") or 0)
+        return (texts[-1] if texts else ""), (dict(use, cost_usd=None) if seen else None)
+    return out or "", None
 
 
 def _terminate(signum, _frame):

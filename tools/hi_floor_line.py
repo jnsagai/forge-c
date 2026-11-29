@@ -130,13 +130,30 @@ def access_station(roles: dict, runs: list, now: float) -> dict:
                        "cost_usd": 0.0, "account_calls": 0, "list_cost_usd": 0.0} for k in ("today", "hour")}})
             t = _ts(e.get("ts")) or 0
             m["last_ts"] = max(m["last_ts"], t)
+            u = e.get("usage") or {}
+            cost, listed = u.get("cost_usd"), u.get("list_cost_usd")
+            rate = PRICES.get(e.get("model") or "")
+            if u and rate and cost is None and listed is None:   # a price table for a model whose calls carry none
+                c = ((int(u.get("prompt_tokens") or 0) - int(u.get("cached_prompt_tokens") or 0)) * rate.get("input", 0)
+                     + int(u.get("cached_prompt_tokens") or 0) * rate.get("cached", 0)
+                     + int(u.get("completion_tokens") or 0) * rate.get("output", 0)) / 1e6
+                cost, listed = (c, None) if u.get("billing") == "api" else (None, c)
+                m["price_source"] = str(rate.get("source") or "price table")[:80]
+            if cost is not None or listed is not None or u.get("billing") == "account":
+                m["priced"] = True
             for k in (("today", "hour") if t >= hour else ("today",)):
                 m[k]["calls"] += 1
                 m[k]["failed"] += 0 if e.get("status") == "ok" else 1
                 m[k]["account_calls"] += 0 if e.get("access") == "api" else 1
+                for f, key in (("prompt", "prompt_tokens"), ("completion", "completion_tokens"),
+                               ("reasoning", "reasoning_tokens"), ("cached", "cached_prompt_tokens")):
+                    m[k][f] += int(u.get(key) or 0)
+                m[k]["cost_usd"] = round(m[k]["cost_usd"] + float(cost or 0), 4)
+                m[k]["list_cost_usd"] = round(m[k]["list_cost_usd"] + float(listed or 0), 4)
     for m in models.values():
         m["last_s"] = round(now - m.pop("last_ts")) if m.get("last_ts") else None
     st["models"] = sorted(models.values(), key=lambda x: (x["model"], x["backend"]))
+    st["cost_today_usd"] = round(sum(m["today"]["cost_usd"] for m in st["models"]), 2)
     return st
 
 
@@ -331,6 +348,7 @@ def cells(run: Run | None, stage: str, bindings: dict, now: float) -> list[dict]
     return [author, gate, inspector, router, desk]
 
 
+PRICES: dict = {}  # --prices: {"<model>": {"input", "cached", "output" in USD per million tokens, "source"}}
 SUPERVISOR = {"feed": None}   # path of the line supervisor's issues feed (tools/hi_supervisor.py), set by --supervisor-feed
 SUPERVISOR_STALE_S = 300
 RESOLVED_SHOWN_S = 7 * 86400
@@ -517,8 +535,11 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--project", action="append", required=True, help="TAG=PATH of a forge-c-hi project")
     ap.add_argument("--once", action="store_true", help="print floor.json once and exit")
-    ap.add_argument("--supervisor-feed", help="issues.json of the line supervisor (tools/hi_supervisor.py)")
+    ap.add_argument("--supervisor-feed", help="issues.json of the line supervisor (hi-supervisor skill)")
+    ap.add_argument("--prices", help="JSON price table for models whose calls report tokens but no cost")
     a = ap.parse_args(argv)
+    if a.prices:
+        PRICES.update(_read_json(Path(a.prices), {}) or {})
     SUPERVISOR["feed"] = a.supervisor_feed
     projects = parse_projects(a.project)
     if a.once:
