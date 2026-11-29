@@ -57,7 +57,9 @@ skill are unchanged. `--fresh` re-authors from scratch.
    outputs, the project settings, the checklists and the inspector skill are unchanged and every gate passes again.
 7. **Final gates** for the profile and level. The stage ends `ACCEPTED`, `ACCEPTED_WITH_GAPS` (a required gate is
    NOT_RUN, or a major finding is still open; both still block the review package) or `BLOCKED` (a gate failed, a
-   blocking finding or blocking open point remains, a role wrote outside its scope, or a harness failed).
+   blocking finding or blocking open point remains, a role wrote outside its scope, or a harness failed twice).
+   A failed harness call that is not a usage limit or a timeout is made once more; the event records the
+   harness's own error type (`cause`), never the model's text.
 
 **Back up the V.** A stage that finds an earlier workproduct wrong or impossible to meet raises a blocking open point
 with `returned_to: <earlier stage>`. When the stage then ends BLOCKED, the run goes back to that stage (if it is in the

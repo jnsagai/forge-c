@@ -40,11 +40,11 @@ def setup(root, scenario, *, level="HI-2", stages=("sys-req",), inspector_family
 GOV_PHASES = ("governance", "fix-governance")
 
 
-def conduct(root, sc, *args, gov=False):
+def conduct(root, sc, *args, gov=False, extra_env=None):
     """Run the conductor. The governance step (entry stage, before the author writes) is left out of the returned
     calls unless `gov` is true: most tests are about the item and set loop."""
     log = root.parent / f"{root.name}-calls.jsonl"
-    env = {"FAKE_SCENARIO": str(sc), "FAKE_LOG": str(log), "PATH": "/usr/bin:/bin"}
+    env = {"FAKE_SCENARIO": str(sc), "FAKE_LOG": str(log), "PATH": "/usr/bin:/bin", **(extra_env or {})}
     r = subprocess.run([sys.executable, str(CONDUCT), *args], cwd=root, capture_output=True, text=True, timeout=120,
                        env=env)
     calls = [json.loads(l) for l in log.read_text().splitlines()] if log.exists() else []

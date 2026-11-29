@@ -333,6 +333,7 @@ class Conductor:
         return eff, env, list(over.get("env_unset") or []), mode
 
     def run_role(self, role: str, stage: str, phase: str, **kw) -> dict | None:
+        retried = kw.pop("_retried", False)
         binding, env_add, env_del, access = self.binding_for(role)
         t = self.task(role, stage, phase, **kw)
         text = self.prompt(t)
@@ -400,9 +401,17 @@ class Conductor:
         limit = code != 0 and bool(USAGE_LIMIT.search((out or "")[-400:] + "\n" + (err or "")[-400:]))
         if limit:
             rec["cause"] = "usage-limit"
+        elif code != 0 and harness_cause(out or ""):
+            rec["cause"] = harness_cause(out or "")
         self.event(**rec)
         if bad:
             raise Blocked(f"{role} wrote outside its write scope: {bad[:5]}")
+        # Full-V attempt 3 pass 66: one inspector call ended in a harness error after 47 s and the whole pass stopped.
+        # A failed call that is not a usage limit or a timeout is made once more before the stage is blocked.
+        if code is not None and code != 0 and not limit and not retried:
+            self.event(stage=stage, step="harness-retry", role=role, phase=phase, round=kw.get("round", 0),
+                       exit_code=code, **({"cause": rec["cause"]} if rec.get("cause") else {}))
+            return self.run_role(role, stage, phase, _retried=True, **kw)
         if code != 0:
             raise Blocked(f"{role} harness failed (exit {code}) in {stage} {phase}"
                           + (": the account's usage limit is reached; run again after it resets" if limit else ""))
@@ -1259,6 +1268,25 @@ def rebind(root: Path, roles: dict, note: str) -> dict:
     write_json(sp, state)
     return {"cmd": "rebind", "status": "DONE", "kept": kept, "changed_since_acceptance": changed, "ledger": ledger,
             "author": roles["author"].get("model"), "inspector": roles["inspector"].get("model")}
+
+
+def harness_cause(out: str) -> str:
+    """Why a harness call failed, from the harness's own fields only (never the model's text): the `subtype` of a
+    Claude Code result object, or the type of a Codex error event. Empty when the output gives none."""
+    s = (out or "").strip()
+    found = ""
+    for ln in ([s] if s.startswith("{") and "\n" not in s else s.splitlines()):
+        try:
+            doc = json.loads(ln)
+        except ValueError:
+            continue
+        if not isinstance(doc, dict):
+            continue
+        if doc.get("type") == "result" and (doc.get("is_error") or doc.get("subtype", "success") != "success"):
+            found = str(doc.get("subtype") or "error")
+        elif doc.get("type") in ("error", "turn.failed"):
+            found = str(doc["type"])
+    return found if re.fullmatch(r"[a-z_.\-]{1,40}", found) else ("error" if found else "")
 
 
 def unwrap_reply(out: str) -> tuple[str, dict | None]:

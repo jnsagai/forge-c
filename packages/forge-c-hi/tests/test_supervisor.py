@@ -51,6 +51,12 @@ def sup(tmp, root, **kw):
 
 class LineSupervisor(unittest.TestCase):
     def setUp(self):
+        # The host checks read the real machine; with little free disk under /tmp a DISK_LOW issue opened in every
+        # test (2026-11-29, 5 GB free). The tests fix the readings.
+        for name, value in (("mem_available_gb", 16.0), ("disk_free_gb", 100.0)):
+            orig = getattr(hs, name)
+            setattr(hs, name, (lambda *a, v=value: v))
+            self.addCleanup(setattr, hs, name, orig)
         self.tmp = Path(tempfile.mkdtemp())
         self.root = self.tmp / "proj"
         self.root.mkdir()

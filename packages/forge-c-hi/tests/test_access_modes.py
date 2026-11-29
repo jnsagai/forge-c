@@ -108,3 +108,32 @@ def test_each_calls_tokens_and_cost_are_recorded_by_billing(tmp_path):
     code, out, _ = conduct(root, sc, "--stage", "sys-req")
     i = next(e["usage"] for e in events(root, out) if e.get("step") == "role" and e["role"] == "inspector")
     assert i["billing"] == "account" and i["list_cost_usd"] == 0.25 and "cost_usd" not in i
+
+
+def test_a_failed_harness_call_is_recorded_with_its_cause_and_made_once_more(tmp_path):
+    """Pass 66: one Opus call through the API exited 1 and the whole pass stopped, with no cause recorded."""
+    root = tmp_path / "p"
+    root.mkdir()
+    sc = setup(root, clean_scenario())
+    fail = {"FAKE_FAIL_ONCE": str(tmp_path / "failed"), "FAKE_FAIL_ROLE": "inspector"}
+    code, out, calls = conduct(root, sc, "--stage", "sys-req", extra_env=fail)
+    assert code == 0, out
+    evs = events(root, out)
+    failed = [e for e in evs if e.get("step") == "role" and e.get("status") == "error"]
+    assert len(failed) == 1 and failed[0]["cause"] == "error_during_execution"
+    assert failed[0]["usage"]["list_cost_usd"] == 0.5   # the failed call's cost is still counted
+    assert [e["cause"] for e in evs if e.get("step") == "harness-retry"] == ["error_during_execution"]
+    assert "never logged" not in (root / out["events"]).read_text()
+
+
+def test_a_second_failure_of_the_same_call_blocks_the_stage(tmp_path):
+    root = tmp_path / "p"
+    root.mkdir()
+    sc = setup(root, clean_scenario())
+    fail = {"FAKE_FAIL_ONCE": str(tmp_path / "failed"), "FAKE_FAIL_ROLE": "inspector", "FAKE_FAIL_ALWAYS": "1"}
+    code, out, calls = conduct(root, sc, "--stage", "sys-req", extra_env=fail)
+    assert code != 0
+    evs = events(root, out)
+    assert len([e for e in evs if e.get("step") == "role" and e.get("status") == "error"]) == 2
+    assert len([e for e in evs if e.get("step") == "harness-retry"]) == 1
+    assert "inspector harness failed (exit 1)" in out["stages"][-1]["reason"]
