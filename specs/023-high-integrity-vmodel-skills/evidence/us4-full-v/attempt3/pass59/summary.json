@@ -1,0 +1,116 @@
+{
+  "cmd": "conduct",
+  "events": ".hi/runs/r20261129T070331Z-c2aedb/events.jsonl",
+  "run_id": "r20261129T070331Z-c2aedb",
+  "stages": [
+    {
+      "carried": 0,
+      "gates": {
+        "governance": "PASS",
+        "independence": "PASS",
+        "quality": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "kept": true,
+      "outcome": "ACCEPTED",
+      "stage": "sys-req"
+    },
+    {
+      "carried": 0,
+      "gates": {
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "kept": true,
+      "outcome": "ACCEPTED",
+      "stage": "sys-arch"
+    },
+    {
+      "carried": 0,
+      "gates": {
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "quality": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "kept": true,
+      "outcome": "ACCEPTED",
+      "stage": "sw-req"
+    },
+    {
+      "carried": 0,
+      "gates": {
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "kept": true,
+      "outcome": "ACCEPTED",
+      "stage": "sw-arch"
+    },
+    {
+      "carried": 0,
+      "gates": {
+        "build": "PASS",
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "static-analysis": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "kept": true,
+      "outcome": "ACCEPTED",
+      "stage": "sw-design"
+    },
+    {
+      "carried": 0,
+      "gates": {
+        "coverage": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "unit-test": "PASS",
+        "validate": "PASS"
+      },
+      "outcome": "ACCEPTED_WITH_GAPS",
+      "reason": "open major findings ['F-unit-verif-set-r34-001']",
+      "stage": "unit-verif"
+    },
+    {
+      "carried": 0,
+      "gates": {
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS",
+        "verification": "NOT_RUN"
+      },
+      "outcome": "ACCEPTED_WITH_GAPS",
+      "reason": "required gates NOT_RUN: verification; open major findings ['F-sw-integ-set-r27-002', 'F-sw-integ-set-r27-003', 'F-sw-integ-set-r27-004']",
+      "stage": "sw-integ"
+    },
+    {
+      "gates": {
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "FAIL",
+        "verification": "NOT_RUN"
+      },
+      "outcome": "BLOCKED",
+      "reason": "author harness failed (exit 1) in sw-qual rework: the account's usage limit is reached; run again after it resets",
+      "stage": "sw-qual"
+    }
+  ],
+  "status": "BLOCKED"
+}
