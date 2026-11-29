@@ -1,0 +1,21 @@
+{
+  "cmd": "conduct",
+  "events": ".hi/runs/r20261129T181535Z-064fac/events.jsonl",
+  "run_id": "r20261129T181535Z-064fac",
+  "stages": [
+    {
+      "gates": {
+        "governance": "PASS",
+        "independence": "PASS",
+        "quality": "PASS",
+        "scope": "PASS",
+        "trace": "FAIL",
+        "validate": "PASS"
+      },
+      "outcome": "BLOCKED",
+      "reason": "inspector harness failed (exit 1) in sys-req item",
+      "stage": "sys-req"
+    }
+  ],
+  "status": "BLOCKED"
+}
