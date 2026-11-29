@@ -128,3 +128,21 @@ class AccessSwitch(unittest.TestCase):
             project(Path(d), START)
             st = floor(parse_projects([f'RUN={d}']), now=NOW)['kpis']['station']
             self.assertEqual(st['account_models'], {'author': 'Claude Sonnet', 'inspector': 'gpt-6.1-terra'})
+
+
+class SupervisorStation(unittest.TestCase):
+    def test_the_line_supervisors_feed_becomes_the_floors_station(self):
+        from hi_floor_line import supervisor_block
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / 'issues.json'
+            self.assertEqual(supervisor_block(None, NOW)['reason'], 'NO_SUPERVISOR_ON_THIS_LINE')
+            self.assertEqual(supervisor_block(str(p), NOW)['reason'], 'FEED_MISSING')
+            issue = {'issue_id': 'SUP-0123456789', 'status': 'RECOVERING', 'class': 'INFRA', 'error_code': 'USAGE_LIMIT',
+                     'wo': 'r1', 'phase': 'SWE.5'}
+            p.write_text(json.dumps({'schema': 'forge-c/supervisor-issues/1', 'generated_at': ts(10),
+                                     'supervisor': {'mode': 'PILOT'}, 'budgets': {}, 'issues': [issue]}))
+            (Path(d) / 'issues.jsonl').write_text(json.dumps({'at': ts(10), 'event': 'OPENED', 'issue': issue}) + '\n')
+            st = supervisor_block(str(p), NOW)
+            self.assertTrue(st['available'])
+            self.assertEqual(st['log'][0]['error_code'], 'USAGE_LIMIT')
+            self.assertEqual(supervisor_block(str(p), NOW + 3600)['reason'], 'FEED_STALE')

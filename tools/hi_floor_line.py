@@ -331,6 +331,54 @@ def cells(run: Run | None, stage: str, bindings: dict, now: float) -> list[dict]
     return [author, gate, inspector, router, desk]
 
 
+SUPERVISOR = {"feed": None}   # path of the line supervisor's issues feed (tools/hi_supervisor.py), set by --supervisor-feed
+SUPERVISOR_STALE_S = 300
+RESOLVED_SHOWN_S = 7 * 86400
+_LOG_RX = {"at": r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", "event": r"[A-Z_]{1,32}", "issue_id": r"SUP-[0-9a-f]{10}",
+           "status": r"[A-Z_]{1,32}", "class": r"[A-Z_]{1,32}", "error_code": r"[A-Za-z0-9_.:/=-]{1,160}",
+           "wo": r"[A-Za-z0-9][A-Za-z0-9_.:@/+-]{0,127}", "phase": r"(SWE\.[1-6]|-)"}
+
+
+def supervisor_block(feed_path: str | None, now: float) -> dict:
+    """The floor's supervisor station for this line, as the factory floor builds it from its Line Conductor's feed
+    (floor_api.supervisor_station): read-only; missing, stale or malformed gives available=false and never hides the
+    floor. The log is the tail of issues.jsonl, codes and identifiers only."""
+    import re
+
+    if not feed_path:
+        return {"available": False, "reason": "NO_SUPERVISOR_ON_THIS_LINE"}
+    p = Path(feed_path)
+    try:
+        feed = json.loads(p.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"available": False, "reason": "FEED_MISSING"}
+    except (OSError, ValueError):
+        return {"available": False, "reason": "FEED_MALFORMED"}
+    if not isinstance(feed, dict) or feed.get("schema") != "forge-c/supervisor-issues/1":
+        return {"available": False, "reason": "FEED_MALFORMED"}
+    age = round(now - (_ts(feed.get("generated_at")) or 0))
+    if age > SUPERVISOR_STALE_S:
+        return {"available": False, "reason": "FEED_STALE", "age_s": age, "generated_at": feed.get("generated_at")}
+    issues = [i for i in feed.get("issues", []) if not (i.get("status") == "RESOLVED"
+              and now - (_ts(i.get("resolved_at")) or now) > RESOLVED_SHOWN_S)]
+    log = []
+    try:
+        for line in p.with_name("issues.jsonl").read_text(encoding="utf-8").splitlines()[-200:]:
+            r = json.loads(line)
+            i = r.get("issue") or {}
+            rec = {"at": r.get("at"), "event": r.get("event"),
+                   **{k: i.get(k) for k in ("issue_id", "status", "class", "error_code", "wo", "phase")}}
+            rec = {k: v if isinstance(v, str) and re.fullmatch(_LOG_RX[k], v) else None for k, v in rec.items()}
+            if rec["at"] and rec["issue_id"] and rec["event"]:
+                log.append(rec)
+    except (OSError, ValueError):
+        pass
+    return {"available": True, "schema": feed["schema"], "generated_at": feed["generated_at"], "age_s": age,
+            "supervisor": feed.get("supervisor"), "budgets": feed.get("budgets", {}), "issues": issues,
+            "set_aside": [], "progress": feed.get("progress", []), "placement": feed.get("placement"),
+            "log": log[-40:][::-1], "floor_watch": []}
+
+
 def floor(projects: list[tuple[str, Path]], now: float | None = None) -> dict:
     now = time.time() if now is None else now
     runs = load_runs(projects, now)
@@ -410,7 +458,7 @@ def floor(projects: list[tuple[str, Path]], now: float | None = None) -> dict:
     day = time.strftime("%Y-%m-%dT00:00:00Z", time.gmtime(now))
     return {
         "schema": "forge-c/factory-floor/1", "updated_at": _iso(now),
-        "supervisor": {"available": False, "reason": "NO_SUPERVISOR_ON_THIS_LINE"},
+        "supervisor": supervisor_block(SUPERVISOR["feed"], now),
         "monitor": {"available": False, "reason": "SOURCE_MONITOR_NOT_REPORTED"},
         "owner_lane": {"available": False, "reason": "NO_LINE_QUEUE"},
         "cre": {"available": True, "capas": [], "decisions": [], "history": []},  # no CRE on this line; keeps the relay from adding the factory's "deployer": {"available": False, "reason": "NO_DEPLOYER_ON_THIS_FLOOR"},
@@ -469,7 +517,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--project", action="append", required=True, help="TAG=PATH of a forge-c-hi project")
     ap.add_argument("--once", action="store_true", help="print floor.json once and exit")
+    ap.add_argument("--supervisor-feed", help="issues.json of the line supervisor (tools/hi_supervisor.py)")
     a = ap.parse_args(argv)
+    SUPERVISOR["feed"] = a.supervisor_feed
     projects = parse_projects(a.project)
     if a.once:
         print(json.dumps(floor(projects), indent=1, ensure_ascii=False))
