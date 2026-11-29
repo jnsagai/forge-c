@@ -327,6 +327,11 @@ INSPECTOR: dict = {"sampling": None}  # a paired trial's recorded sampling (seed
 
 
 def item_lessons(ws: Path, phase: str, item_id: str, srcs: list[dict]) -> list[dict]:
+    if phase == "SWE.1":
+        from ..brownfield import manifest_of
+
+        if manifest_of(ws).get("vendor_code_recovery"):
+            return []
     from ..knowledge import inspection as IL
     from ..layer import layer_of
 

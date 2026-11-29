@@ -1158,6 +1158,10 @@ RECOVERY_REVIEW = (
     RECOVERY_LINK_RULE + " Flag document applicability or conflicts as input uncertainty and require an engineering "
     "decision when they prevent a conclusion. For SWE1-04, evaluate resource or timing obligations supplied by "
     "the sealed normative sources. If no such obligation applies, explain that disposition in the verdict evidence.")
+RECOVERY_SET_REVIEW = (
+    "The complete-set packet carries the sealed code locator catalog. Individual quality inspection evaluates the "
+    "full excerpt and its document precedence for each requirement. At the set level check the code links against "
+    "the catalog and check the supplied document passages for cross-requirement consistency and coverage.")
 
 
 def inspector_notes(ws: Path, item: str) -> list[str]:
@@ -1168,7 +1172,7 @@ def inspector_notes(ws: Path, item: str) -> list[str]:
     from .c_language_context import for_workspace
 
     if _manifest(ws).get(L.VENDOR_RECOVERY):
-        return [RECOVERY_REVIEW, LEVEL_RULE]
+        return [RECOVERY_REVIEW, RECOVERY_SET_REVIEW, LEVEL_RULE]
     out = [prompts.OWNER_SCOPE_NOTE]
     if static_ram_deferred(_manifest(ws).get("budgets") or {}):
         out.append("The work order defers the static RAM estimate to SWE.2. Expect the pending decision in SWE.1 "
@@ -1189,7 +1193,13 @@ def set_sources(ws: Path) -> list[str]:
 
 
 def recovered_set_sources(ws: Path, manifest: dict) -> list[dict]:
+    """Inspect the set with document passages and exact code locators, after individual excerpt review."""
     requirements = json.loads((ws / ATTRS).read_text())["requirements"]
     cited = {(link["input_id"], link["locator"]) for r in requirements for link in r["links"]}
     entries = VR.load(ws, manifest)
-    return VR.sources([e for e in entries if (e["input_id"], e["locator"]) in cited or e.get("general")])
+    docs = [e for e in entries if e["kind"] != "vendor_code"
+            and ((e["input_id"], e["locator"]) in cited or e.get("general") or e.get("groups"))]
+    code = [{k: e[k] for k in ("input_id", "locator", "path", "sha256", "operation")} for e in entries
+            if e["kind"] == "vendor_code"]
+    catalog = _artifact(VR.PATH + "#code-locators", json.dumps(code, separators=(",", ":")))
+    return [*VR.sources(docs), catalog]

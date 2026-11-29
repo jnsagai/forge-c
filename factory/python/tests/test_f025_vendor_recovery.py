@@ -142,6 +142,7 @@ def test_real_tim_seals_only_in_scope_vendor_definitions(tim_case):
     import test_f020_uart_order as uart
     from forge_factory.afo.owner_supervised_development import RUN_MODEL
     from forge_factory.lrtx.runner import _call
+    from forge_factory.lrtx import review
 
     case, spec = tim_case
     ws, manifest = workorder.prepare(case, "WO-F025-TIM-INTAKE", purpose="ASPICE_ONLY")
@@ -158,6 +159,22 @@ def test_real_tim_seals_only_in_scope_vendor_definitions(tim_case):
     for task in swe1_functional.plan(ws):
         packet = _call(ws, swe1_functional.task_packet, ws, task, RUN_MODEL, ctx=context)
         assert packet["accounting"]["fits"] is not False
+    # Exercise the complete-set packet at full source coverage alongside a TIM-sized baseline.
+    entries = [e for e in entries if e.get("operation") or e.get("groups") or e.get("general")]
+    rows = [{"id": f"SWR-{n:03d}", "links": [{k: e[k] for k in ("input_id", "locator")}]}
+            for n, e in enumerate(entries, 1)]
+    attrs = ws / swe1_functional.ATTRS
+    attrs.write_text(json.dumps({"requirements": rows}))
+    sources = swe1_functional.recovered_set_sources(ws, manifest)
+    catalog = json.loads(next(source["text"] for source in sources if source["path"].endswith("#code-locators")))
+    assert {r["operation"] for r in catalog} == functions and all("text" not in r for r in catalog)
+    body = "\n".join(f"- **{row['id']}** " + "Recorded TIM requirement attributes and citations. " * 23
+                     for row in rows)
+    sources.append(swe1_functional._artifact(swe1_functional.REQS, body))
+    item = {"id": "SQ-01", "property": "traceability", "criterion": "Trace every requirement to its original source"}
+    baseline = {"baseline_id": "BL-SWE.1-001", "baseline_hash": "0" * 64}
+    packet = _call(ws, review.set_packet, ws, item, baseline, sources, RUN_MODEL)
+    assert packet["accounting"]["fits"]
 
 
 def test_tim_recovery_graph_reuses_native_cmsis_later_phases(tim_case):
