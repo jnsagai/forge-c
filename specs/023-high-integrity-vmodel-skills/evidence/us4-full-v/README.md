@@ -82,6 +82,7 @@ returned integration result as well. Every pass up to 42 ended BLOCKED, except p
 | 67 | stopped in the system requirements' first inspector call: through the API it ended in 2 s twice (the new retry), "Credit balance is too low", not a verdict | the Anthropic API credit is used up; the conductor now names it and does not retry, the supervisor sends it to the owner; Claude switched the inspector back to account access (the default) at 18:21 UTC |
 | 68 | inspector on account access: system requirements ACCEPTED again (CON-SUP-217 re-checked); system architecture BLOCKED on OP-SYE-021 after four set inspections | where the checked memory lies on the target and how a refused check read shows and is recovered in the same call; Claude answered it with round 57 (CON-SUP-218) |
 | 69 | system requirements BLOCKED on OP-GOV-001 after round 57 changed the inputs | what recovers from another processor fault before the independent watchdog counts; Claude answered with round 58 (CON-SUP-219): the fault handler starts the independent watchdog itself with the outputs low |
+| 70 | system requirements ACCEPTED; system architecture BLOCKED on OP-SYE-022 after four set inspections (item rework limit reached once) | the reset cause when the independent watchdog flag comes with a lockup, low-power or brownout flag; Claude answered with round 59 (CON-SUP-220): independent watchdog wins, the conservative error |
 
 Before pass 39 the Lexar drive with the disk image was remounted (2026-11-26 08:19) and the image gave input/output
 errors; it was attached again with the owner's approval, and `git fsck` of the run repository was clean.
@@ -93,10 +94,11 @@ System integration and system qualification had no result up to pass 42; softwar
 - **The product is fictional.** Claude wrote the product decisions, so Claude answered the questions the stages raised.
   Several blocks came from Claude's own earlier decisions: CON-SUP-151 was unsafe and was replaced, and the inspector
   refused the deviation in CON-SUP-165.
-- **Fourteen decisions relaxed something:** CON-SUP-170, 171, 172, 177, 187, 191, 192, 198, 201, 204 with 205, 206 with 207, 208 and 209,
+- **Fifteen decisions relaxed something:** CON-SUP-170, 171, 172, 177, 187, 191, 192, 198, 201, 204 with 205, 206 with 207, 208 and 209,
   210 (the idle wait for an interrupt is not a low-power mode) and 213 (no alive supervision and independent watchdog
   service in `LATCHED`) and 218 (the refusal instant of a check read is taken up to 2 µs late, at the fault
-  handler's entry) (196 and 197 were withdrawn by 198).
+  handler's entry) and 220 (the independent watchdog flag decides the reset cause even when another flag may mark a
+  later reset) (196 and 197 were withdrawn by 198).
 - **CON-SUP-195 is a hardware assumption accepted without evidence.** The owner let the work continue with it; that is
   not a confirmation of the hardware.
 - **CON-SUP-202 is a second hardware assumption accepted without evidence:** an enabled TIM2 flag that is still set when

@@ -312,6 +312,11 @@ Round 58 (pass 69, by Claude): CON-SUP-219 says the fallback for any other proce
 before the independent watchdog counts: the handler drives the outputs low and starts the independent watchdog itself
 with the settings it has, so the watchdog reset follows. No report, nothing recorded. Relaxes nothing.
 
+Round 59 (pass 70, by Claude): CON-SUP-220 fixes the reset cause when the independent watchdog flag is set with a
+lockup, low-power or brownout flag: independent watchdog, with its code 8 report and its count toward the latch. The
+order of accumulated flags cannot be known; this error can only latch earlier, never hide the latest watchdog reset.
+Relaxing (15th).
+
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.

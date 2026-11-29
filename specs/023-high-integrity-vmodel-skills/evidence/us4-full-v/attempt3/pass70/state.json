@@ -1,0 +1,180 @@
+{
+  "schema": "forge-c-hi/state@1",
+  "stages": {
+    "sw-arch": {
+      "fingerprint": {
+        "basis:checklists/sw-arch.json": "5065c8d8310680665c98f9117239c66fe679a4a3cbc087d340a7069e06d57eff",
+        "basis:hi-sw-arch-inspector": "16cb83ec728d32d22a95f9db714aca1ef87dd6777889ac9441c9aac3332210b9",
+        "docs/rm0486.pdf": "83cb7e9c7f784a4c5dbbedec428adf58d2cbac8cd802d11e2cdc4d504cceaa86",
+        "hi/sw-arch/architecture.json": "6f07c544e221906d21c43f63856677c998b9e3a4c88b68fc1c3a6f552b1fe12b",
+        "hi/sw-req/requirements.json": "9950874ead8b12cce76b5591ccb1cf02198823ed47598907bd657a62710620bc",
+        "hi/sys-arch/architecture.json": "16cbb5ff4779b68364ef9b8e4b223a8bd5fd7ab5f46c316f54284b7a63eb2d26",
+        "hi/sys-req/requirements.json": "4369b8abacd718204587e136112661647e3a3bcaaf11b091bcaa45dd87464dd9",
+        "needs/constraints.md": "5e5f1b304bf001ff76ce780eefc996a109861c4425d7519af3427926846eb585",
+        "needs/product-decisions.md": "cfc2ce6122b5a0a1c31384ffa54f5315f96e4ef0af31863ffa8586ad71d201f4",
+        "needs/stakeholder-needs.md": "0a2790f4a8862a206e86c3d1f51360b29195e9db67474ea104f784617a83d3bd",
+        "settings:.hi/project.json": "44b527f27e71b6ca794f592b1b7944606628ab6ec563a3295033958bc40635ac"
+      },
+      "gates": {
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "judged_by_family": "claude",
+      "judged_by_model": "claude-opus-5-5",
+      "outcome": "ACCEPTED",
+      "reason": "",
+      "run_id": "r20261129T182132Z-076c1c",
+      "state": "accepted",
+      "utc": "2026-11-29T19:26:34Z",
+      "wp_sha256": "6f07c544e221906d21c43f63856677c998b9e3a4c88b68fc1c3a6f552b1fe12b"
+    },
+    "sw-design": {
+      "gates": {
+        "build": "PASS",
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "static-analysis": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "outcome": "BLOCKED",
+      "reason": "open blocking findings ['F-sw-design-set-r53-001', 'F-sw-design-set-r53-002'] blocking open points ['OP-SWU-050', 'OP-SWU-051', 'OP-SWU-053', 'OP-SWU-056']",
+      "run_id": "r20261129T182132Z-076c1c",
+      "state": "blocked",
+      "utc": "2026-11-29T20:32:30Z",
+      "wp_sha256": "2e027e1d793191ad47439346ec38ea9205c33ac166ec9d5bc10212fe1497f9f8"
+    },
+    "sw-integ": {
+      "gates": {
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS",
+        "verification": "NOT_RUN"
+      },
+      "outcome": "ACCEPTED_WITH_GAPS",
+      "reason": "required gates NOT_RUN: verification; open major findings ['F-sw-integ-set-r35-001', 'F-sw-integ-set-r35-002', 'F-sw-integ-set-r35-003']",
+      "run_id": "r20261129T100235Z-e13051",
+      "state": "accepted",
+      "utc": "2026-11-29T11:18:26Z",
+      "wp_sha256": "eea0ad15dd97f407a9510db3d5c6d992f96c0ee98f77648f3b11951ea83a036b"
+    },
+    "sw-qual": {
+      "gates": {
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS",
+        "verification": "NOT_RUN"
+      },
+      "outcome": "ACCEPTED_WITH_GAPS",
+      "reason": "required gates NOT_RUN: verification",
+      "run_id": "r20261129T100235Z-e13051",
+      "state": "accepted",
+      "utc": "2026-11-29T14:11:56Z",
+      "wp_sha256": "b76757408c2195f59ce8eb5cbcb501467c8e53b39bb15a58daedf4277a246ce5"
+    },
+    "sw-req": {
+      "fingerprint": {
+        "basis:checklists/requirements-item.json": "d03998b0a068342407c45ad9f1ecbd82a01000831ae97fbe3b6e9db541c0a25a",
+        "basis:checklists/requirements-set.json": "36a71b105f9cb0f75161ba80803249fb8ce3deabc3cba072e21d2947de9d561f",
+        "basis:hi-sw-req-inspector": "57d712f6501fc240b1d636d551ae178bd80d4bb850dc684cad543953418c667c",
+        "docs/rm0486.pdf": "83cb7e9c7f784a4c5dbbedec428adf58d2cbac8cd802d11e2cdc4d504cceaa86",
+        "hi/sw-req/requirements.json": "9950874ead8b12cce76b5591ccb1cf02198823ed47598907bd657a62710620bc",
+        "hi/sys-arch/architecture.json": "16cbb5ff4779b68364ef9b8e4b223a8bd5fd7ab5f46c316f54284b7a63eb2d26",
+        "hi/sys-req/requirements.json": "4369b8abacd718204587e136112661647e3a3bcaaf11b091bcaa45dd87464dd9",
+        "needs/constraints.md": "5e5f1b304bf001ff76ce780eefc996a109861c4425d7519af3427926846eb585",
+        "needs/product-decisions.md": "cfc2ce6122b5a0a1c31384ffa54f5315f96e4ef0af31863ffa8586ad71d201f4",
+        "needs/stakeholder-needs.md": "0a2790f4a8862a206e86c3d1f51360b29195e9db67474ea104f784617a83d3bd",
+        "settings:.hi/project.json": "44b527f27e71b6ca794f592b1b7944606628ab6ec563a3295033958bc40635ac"
+      },
+      "gates": {
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "quality": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "judged_by_family": "claude",
+      "judged_by_model": "claude-opus-5-5",
+      "outcome": "ACCEPTED",
+      "reason": "",
+      "run_id": "r20261129T182132Z-076c1c",
+      "state": "accepted",
+      "utc": "2026-11-29T18:54:56Z",
+      "wp_sha256": "9950874ead8b12cce76b5591ccb1cf02198823ed47598907bd657a62710620bc"
+    },
+    "sys-arch": {
+      "gates": {
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "outcome": "BLOCKED",
+      "reason": "blocking open points ['OP-SYE-022']",
+      "run_id": "r20261129T211411Z-c759b4",
+      "state": "blocked",
+      "utc": "2026-11-29T21:58:44Z",
+      "wp_sha256": "7758e3b196554f6ca989daf557052d701b71f6ce239ef99e9e3b9d9a2ed070fe"
+    },
+    "sys-integ": {
+      "reason": "test failures returned as OP-SIT-004 to sys-arch, OP-SIT-006 to sw-design, OP-SIT-007 to sw-design",
+      "run_id": "r20261129T100235Z-e13051",
+      "state": "blocked",
+      "utc": "2026-11-29T14:23:00Z"
+    },
+    "sys-req": {
+      "fingerprint": {
+        "basis:checklists/requirements-item.json": "d03998b0a068342407c45ad9f1ecbd82a01000831ae97fbe3b6e9db541c0a25a",
+        "basis:checklists/requirements-set.json": "36a71b105f9cb0f75161ba80803249fb8ce3deabc3cba072e21d2947de9d561f",
+        "basis:hi-sys-req-inspector": "f4f771c86ce12451a4da74884fae2e6c795a384632b147e49a012c93027654ec",
+        "docs/rm0486.pdf": "83cb7e9c7f784a4c5dbbedec428adf58d2cbac8cd802d11e2cdc4d504cceaa86",
+        "hi/sys-req/governance.json": "24a2d756379ff11ba7d9a960e5a60e00bb5e0f8525ebc335d33559c469ad4946",
+        "hi/sys-req/requirements.json": "3bb452a243b1990f75910f85b376e0069e74265dacc6b346a66567c1d997e6a7",
+        "needs/constraints.md": "5e5f1b304bf001ff76ce780eefc996a109861c4425d7519af3427926846eb585",
+        "needs/product-decisions.md": "4911525702e22aaa4bb864e5ad5ce8a188179c2296cdf6463bf4784ca1ee2e8c",
+        "needs/stakeholder-needs.md": "0a2790f4a8862a206e86c3d1f51360b29195e9db67474ea104f784617a83d3bd",
+        "settings:.hi/project.json": "44b527f27e71b6ca794f592b1b7944606628ab6ec563a3295033958bc40635ac"
+      },
+      "gates": {
+        "governance": "PASS",
+        "independence": "PASS",
+        "quality": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "judged_by_family": "claude",
+      "judged_by_model": "claude-opus-5-5",
+      "outcome": "ACCEPTED",
+      "reason": "",
+      "run_id": "r20261129T211411Z-c759b4",
+      "state": "accepted",
+      "utc": "2026-11-29T21:25:55Z",
+      "wp_sha256": "3bb452a243b1990f75910f85b376e0069e74265dacc6b346a66567c1d997e6a7"
+    },
+    "unit-verif": {
+      "gates": {
+        "coverage": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "unit-test": "PASS",
+        "validate": "PASS"
+      },
+      "outcome": "ACCEPTED_WITH_GAPS",
+      "reason": "open major findings ['F-unit-verif-set-r40-001']",
+      "run_id": "r20261129T100235Z-e13051",
+      "state": "accepted",
+      "utc": "2026-11-29T10:05:13Z",
+      "wp_sha256": "9c8a13a85e0bf1d478206c79d3f9e3fb75e53db93237a236c4c13e82c8037009"
+    }
+  }
+}
