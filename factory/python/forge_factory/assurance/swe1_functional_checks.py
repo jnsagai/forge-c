@@ -84,6 +84,8 @@ def findings(ws: Path) -> list[str]:
         if stated.get(swr) != str(r.get("statement", "")).strip():
             found.append(("MARKDOWN_MISMATCH", f"{F.REQS} does not state {swr} as recorded in {F.ATTRS}"))
         out += [f"{PREFIX}{swr} [{key}] {rule}: {detail}" for rule, detail in found]
+    if ctx.get("recovery"):
+        out += _recovery_coverage(ws, tasks, doc.get("requirements") or [], md)
     kinds = {t["id"]: t.get("kind") for t in F.plan(ws)}
     for tid, n in per_task.items():  # template v2 (D31): the per-part cap of design constraints
         lim = F.design_limit(tid, n, ctx) if kinds.get(tid) == "design" else None
@@ -94,4 +96,32 @@ def findings(ws: Path) -> list[str]:
     if ids != [f"SWR-{n:03d}" for n in range(1, len(ids) + 1)]:
         out.append(f"{PREFIX}SWR_NUMBERING: identifiers are SWR-001.. in order")
     out += [f"{PREFIX}{s} MARKDOWN_EXTRA: {s} is not in {F.ATTRS}" for s in stated if s not in ids]
+    return out
+
+
+def _recovery_coverage(ws: Path, tasks: dict, requirements: list, markdown: str) -> list[str]:
+    """Compare the delivered operation inventory to the assembled requirements and published source gaps."""
+    path = ws / ".forge-run/lrtx/SWE.1/assembly.json"
+    try:
+        assembly = json.loads(path.read_text())
+        points = assembly["open_points"]
+        if not isinstance(points, dict):
+            raise ValueError("open_points must be an object")
+    except (OSError, ValueError, KeyError, TypeError):
+        return [f"{PREFIX}RECOVERY_SCOPE_RECORD_INVALID:{path.name}"]
+    published = {m.group(1): m.group(2) for m in re.finditer(
+        r"^- \*\*(OP-[0-9a-f]{16})\*\* [^\n]*?: (.+)$", markdown, re.M)}
+    covered: dict[str, set[str]] = {}
+    for row in requirements:
+        covered.setdefault(row.get("task"), set()).update(row.get("operations") or [])
+    for point_id, point in points.items():
+        if point_id in published and isinstance(point, dict) and isinstance(point.get("task"), str):
+            covered.setdefault(point["task"], set()).update(re.findall(r"\b\w+\b", published[point_id]))
+    out = []
+    for task_id, task in sorted(tasks.items()):
+        if task["kind"] == "group":
+            missing = set(task["functions"]) - covered.get(task_id, set())
+            if missing:
+                out.append(f"{PREFIX}[{task_id}] RECOVERY_OPERATIONS_UNACCOUNTED: " + ", ".join(sorted(missing))
+                           + " — add traceable requirements or record the unresolved authoritative source for each operation")
     return out
