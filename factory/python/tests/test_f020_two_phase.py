@@ -94,7 +94,7 @@ def test_rework_splices_only_the_flagged_requirement(done, monkeypatch):
 
     def rework(p, **_k):
         packets.append(p)
-        doc = {"requirement": new}
+        doc = {"requirement": new, "finding_checks": {"F1": "Checked the completion behavior."}}
         return {"doc": copy.deepcopy(doc), "errors": S.validate(doc, p["output_schema"]), "usage": None,
                 "wall_ms": 1.0, "finish_reason": "stop"}
     monkeypatch.setattr(S, "call", rework)
@@ -106,6 +106,7 @@ def test_rework_splices_only_the_flagged_requirement(done, monkeypatch):
     assert packets[0]["output_schema"]["properties"]["requirement"] == F.requirement_schema(
         L.load_template("swe1-functional-v1"))
     assert "functional-level" in packets[0]["instructions"] and "REGISTER.FIELD" not in packets[0]["instructions"]
+    assert F.FINDING_REPAIR_REFERENCE in [source["path"] for source in packets[0]["sources"]]
     md1 = _blocks((done / REQS).read_text())
     assert set(md1) == set(md0)
     assert [s for s in md0 if md0[s] != md1[s]] == ["SWR-004"] and new["statement"] in md1["SWR-004"]
@@ -130,7 +131,7 @@ def test_an_invalid_rework_is_refused_by_the_functional_validators(done, monkeyp
 
     def rework(p, **_k):
         packets.append(p)
-        doc = {"requirement": bad}
+        doc = {"requirement": bad, "finding_checks": {"F1": "Checked the behavior against the source."}}
         return {"doc": copy.deepcopy(doc), "errors": S.validate(doc, p["output_schema"]), "usage": None,
                 "wall_ms": 1.0, "finish_reason": "stop"}
     monkeypatch.setattr(S, "call", rework)
@@ -140,3 +141,91 @@ def test_an_invalid_rework_is_refused_by_the_functional_validators(done, monkeyp
     assert rows[-1]["status"] == "INVALID"
     assert any("[transmit_blocking] LEVEL_REGISTER_TERM" in e for e in rows[-1]["errors"]), rows[-1]
     assert len(packets) > 1 and any("LEVEL_REGISTER_TERM" in f for f in packets[1]["findings"])
+
+
+def test_incomplete_checklist_stops_before_next_requirement(done, monkeypatch):
+    from forge_factory.lrtx import swe1_quality as Q
+
+    refs = [r for r in Q.requirements(done) if not r["generated"]][:2]
+    first, second = refs
+    keys = [r["key"] for r in refs]
+    judge_call = judge(dict.fromkeys(keys, "review the observable outcome"), [])
+
+    def inspect(packet, **kwargs):
+        response = judge_call(packet, **kwargs)
+        if response["doc"]["requirement_id"] == first["swr"]:
+            old = response["doc"]["findings"][0]
+            response["doc"]["findings"].append({**old, "quality_id": "IQ-04"})
+        return response
+
+    monkeypatch.setattr(S, "call", inspect)
+    assert Q.iq_inspect(done, MODEL)["status"] == "PASS"
+    calls = []
+    before = (done / REQS).read_bytes()
+
+    def incomplete(packet, **_):
+        calls.append(packet)
+        doc = {"requirement": first["obj"], "finding_checks": {"F1": "Checked the source."}}
+        return {"doc": doc, "errors": S.validate(doc, packet["output_schema"]), "usage": None,
+                "wall_ms": 1.0, "finish_reason": "stop"}
+
+    monkeypatch.setattr(S, "call", incomplete)
+    reply = Q.iq_rework(done, MODEL)
+    assert reply["status"] == "BLOCKED"
+    assert f"PHASE1_REWORK_BLOCKED:{first['swr']}" in reply["issues"]
+    assert calls and {p["task"] for p in calls} == {f"iqfix:{first['task']}:{first['key']}"}
+    assert "F1: IQ-03" in calls[0]["instructions"] and "F2: IQ-04" in calls[0]["instructions"]
+    assert (done / REQS).read_bytes() == before
+    summary = Q.summary(done)
+    assert {(f["requirement_id"], f["quality_id"]) for f in summary["carried_findings"]} == {
+        (first["swr"], "IQ-03"), (first["swr"], "IQ-04"), (second["swr"], "IQ-03"),
+    }
+    assert Q.iq_check(done) == 1
+
+
+@pytest.mark.parametrize("inspector_clears_finding", [False, True])
+def test_next_requirement_waits_for_independent_reinspection(done, monkeypatch, inspector_clears_finding):
+    from forge_factory.lrtx import swe1_quality as Q
+
+    refs = [r for r in Q.requirements(done) if r["key"] in {"transmit_blocking", "receive_blocking"}]
+    first, second = refs
+    flags = dict.fromkeys((first["key"], second["key"]), "review the observable outcome")
+    monkeypatch.setattr(S, "call", judge(flags, []))
+    assert Q.iq_inspect(done, MODEL)["status"] == "PASS"
+
+    repair_calls = []
+    new = {**first["obj"], "statement": first["obj"]["statement"].replace("return HAL_OK", "then return HAL_OK")}
+
+    def repair(packet, **_):
+        repair_calls.append(packet["task"])
+        doc = {"requirement": new, "finding_checks": {"F1": "Made successful completion explicit in the statement."}}
+        return {"doc": doc, "errors": S.validate(doc, packet["output_schema"]), "usage": None,
+                "wall_ms": 1.0, "finish_reason": "stop"}
+
+    monkeypatch.setattr(S, "call", repair)
+    response = Q.iq_rework(done, MODEL)
+    assert response["status"] == "PASS" and "PHASE1_REWORKED:1" in response["issues"], response
+    assert repair_calls == [f"iqfix:{first['task']}:{first['key']}"]
+    assert Q.pending_rework(done) == []  # even a direct call cannot take the next requirement yet
+    assert Q.iq_rework(done, MODEL)["status"] == "PASS"
+    assert len(repair_calls) == 1
+
+    if inspector_clears_finding:
+        del flags[first["key"]]
+    inspector_calls = []
+    monkeypatch.setattr(S, "call", judge(flags, inspector_calls))
+    assert Q.iq_inspect(done, MODEL)["status"] == "PASS"
+    assert [p["task"] for p in inspector_calls] == [f"iq:{first['task']}:{first['key']}"]
+    assert [r["key"] for r in Q.pending_rework(done)] == [
+        second["key"] if inspector_clears_finding else first["key"]
+    ]
+
+
+def test_task_rework_packet_carries_checklist(done):
+    from forge_factory.lrtx import swe1_functional as F
+
+    task = next(t for t in F.plan(done) if t["id"] == "requirements:g_blocking_transfer")
+    draft = F.task_packet(done, task, MODEL)
+    repair = F.task_packet(done, task, MODEL, findings=["SWR-004: verify the completion condition"])
+    assert F.FINDING_REPAIR_REFERENCE not in [source["path"] for source in draft["sources"]]
+    assert F.FINDING_REPAIR_REFERENCE in [source["path"] for source in repair["sources"]]

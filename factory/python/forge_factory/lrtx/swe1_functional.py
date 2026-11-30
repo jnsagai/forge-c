@@ -27,7 +27,7 @@ import json
 import re
 from pathlib import Path
 
-from ..common import canonical_json, sha256_bytes, utc_now
+from ..common import REPO_ROOT, canonical_json, sha256_bytes, utc_now
 from ..governance import inventory as GI
 from ..governance import level as L
 from ..governance import package as GP
@@ -710,6 +710,9 @@ LEAD_DESIGN_V2 = (
     "hal_design_constraint, verification_method inspection, linked to the guideline rule(s) it states.")
 
 
+FINDING_REPAIR_REFERENCE = ".fabro/skills/swe1-author/references/finding-repair-checklist.md"
+
+
 def task_packet(ws: Path, task: dict, model: str, findings: list[str] | None = None, previous: dict | None = None,
                 ctx: dict | None = None) -> dict:
     ws = Path(ws)
@@ -735,8 +738,12 @@ def task_packet(ws: Path, task: dict, model: str, findings: list[str] | None = N
             "origin groups of this task only; awaiting_traceability has no links"]
     if task["kind"] == "group":
         crit.append("every function of the service group is covered or named in open_points")
+    sources = task_sources(ws, task, inv) + [GP.skill_reference(bool(ctx.get("recovery")))]
+    if findings:
+        instr += " Apply the finding repair checklist to each finding before submitting the revised requirements."
+        sources.append(S.source(REPO_ROOT, FINDING_REPAIR_REFERENCE))
     return S.packet(phase=PHASE, task=task["id"], role="swe1-author", instructions=instr,
-                    sources=task_sources(ws, task, inv) + [GP.skill_reference(bool(ctx.get("recovery")))],
+                    sources=sources,
                     artifacts=art, criteria=crit,
                     output_schema=answer_schema(ctx["template"]), model=model, findings=findings, previous=previous,
                     with_lessons=False)
