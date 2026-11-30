@@ -332,6 +332,12 @@ Round 63 (pass 77, by Claude): CON-SUP-224 permits short target-only assembly ve
 each, one source file) for the BusFault and HardFault entries, their return path and the checked load with its
 refusal continuation; every decision stays in C11. Relaxing (16th): it extends the deviation CON-SUP-191 from C11.
 
+Round 64 (pass 78, by Claude): CON-SUP-225 gives the Armv8-M core facts the software design asked for (system
+control register, interrupt target state, IPSR, exception return value, stacked frame, fault status) and which frame
+the supervisor accepts as a refusal. CON-SUP-226 bounds watchdog register waits with a kernel clock no slower than
+28 kHz, part of the integrator's oscillator assumption. The core facts are Claude's from the Armv8-M architecture, not
+checked against a document in the controlled inputs. Relaxes nothing.
+
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.
