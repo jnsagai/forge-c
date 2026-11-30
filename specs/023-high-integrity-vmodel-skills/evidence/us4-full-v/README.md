@@ -86,6 +86,7 @@ returned integration result as well. Every pass up to 42 ended BLOCKED, except p
 | 71 | system requirements ACCEPTED; system architecture BLOCKED on OP-SYE-023 after one set inspection | whether "inputs" in CON-SUP-132 covers the analog reset mode of the pins; Claude answered with round 60 (CON-SUP-221): it means not driven, high impedance |
 | 72 | system requirements ACCEPTED; system architecture ACCEPTED (first time in attempt 3 since pass 61); software requirements stopped by the account's usage limit in an item inspection | no product question; the next pass resumes after the limit resets |
 | 73 | temp files on loop29: system requirements, system architecture (kept) and software requirements ACCEPTED; software architecture sent a point back, system architecture then BLOCKED on OP-SYE-024 | whether the checked memory must be readable from interrupt handlers; Claude answered with round 61 (CON-SUP-222): yes, in Handler mode too, part of the sixth integrator item |
+| 74 | system requirements ACCEPTED; system architecture BLOCKED on OP-SYE-025 (one item stuck in rework) | the reaction to a check read rejected before any load; Claude answered with round 62 (CON-SUP-223): it is a failed check, code 5, 6 or 7, instant at the rejection |
 
 Before pass 39 the Lexar drive with the disk image was remounted (2026-11-26 08:19) and the image gave input/output
 errors; it was attached again with the owner's approval, and `git fsck` of the run repository was clean.
