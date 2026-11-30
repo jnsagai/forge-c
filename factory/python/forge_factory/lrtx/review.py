@@ -255,6 +255,26 @@ def upstream_sources(ws: Path, phase: str, bl: dict) -> list[str]:
     return out
 
 
+def _compact_code_catalog(source: dict) -> list[dict]:
+    """Keep each sealed file's identity once and bind every locator to it."""
+    file_numbers = {}
+    locators = []
+    for entry in json.loads(source["text"]):
+        origin = (entry["input_id"], entry["path"], entry["sha256"])
+        number = file_numbers.setdefault(origin, len(file_numbers) + 1)
+        locators.append({"file": number, "locator": entry["locator"], "operation": entry["operation"]})
+    files = [{"file": number, "input_id": input_id, "path": path, "sha256": digest}
+             for (input_id, path, digest), number in file_numbers.items()]
+    index = {"binding": "Each code locator row's file number identifies its input ID, source path and SHA-256 here.",
+             "files": files}
+    index_path = source["path"].removesuffix("#code-locators") + "#code-files"
+    results = []
+    for path, data in ((index_path, index), (source["path"], locators)):
+        text = json.dumps(data, separators=(",", ":"))
+        results.append({"path": path, "text": text, "sha256": sha256_bytes(text.encode())})
+    return results
+
+
 def evidence(ws: Path, phase: str) -> tuple[dict, list[dict]]:
     """The newest frozen baseline of the phase and its files (plus the upstream SWE.1 requirements for SWE.2+)."""
     from ..inspection.engine import Store
@@ -302,7 +322,11 @@ def evidence(ws: Path, phase: str) -> tuple[dict, list[dict]]:
     if recovery:
         from .swe1_functional import recovered_set_sources
 
-        srcs.extend(recovered_set_sources(Path(ws), m))
+        for source in recovered_set_sources(Path(ws), m):
+            if source["path"].endswith("#code-locators"):
+                srcs.extend(_compact_code_catalog(source))
+            else:
+                srcs.append(source)
     ctx = json.dumps({"work_order": m["work_order"], "layer": m.get("layer"), "scope": m["scope"], "target": m["target"],
                       **({} if recovery else {"budgets": m["budgets"]}), "upstream": m.get("upstream")}, indent=1)
     srcs.append({"path": ".forge-run/manifest.json#" + ("scope-target" if recovery else "scope-target-budgets"), "text": ctx,
