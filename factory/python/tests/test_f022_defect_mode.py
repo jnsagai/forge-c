@@ -96,3 +96,52 @@ def test_defect_mode_waits_for_an_idle_lane_and_records_nothing_before(tmp_path,
     out = MS.defect(execute=True, deployer=dep, window=lambda m, ex: {"outcome": "DRY_RUN",
                                                                       "checks": {"lane_idle": False, "lane_idle_detail": "RUNNING L51B"}})
     assert out["skip"] == "LANE_NOT_IDLE" and not (dep / "maintenance-attempts.json").exists()
+
+
+def test_reopened_defect_routes_only_a_frozen_failure_that_contains_its_latest_fix(tmp_path, owner, monkeypatch):
+    cid = "CAPA-904"
+    prior_fix, failure, live, pending = (letter * 40 for letter in "abcd")
+    reopened_order = WO + "-NEWER"
+    owner.link(cid, "WORK_ORDER", reopened_order)
+    owner.link(cid, "FIX_REVISION", prior_fix)
+    get = CapaRegistry.get
+
+    def reopened(registry, capa_id):
+        record = get(registry, capa_id)
+        return {**record, "state": "REOPENED"} if capa_id == cid else record
+
+    monkeypatch.setattr(CapaRegistry, "get", reopened)
+    dep = tmp_path / "deployer"
+    dep.mkdir()
+    (dep / "state.json").write_text(json.dumps({"live": {"commit": live}}))
+    spent = {"work_order": WO, "ended": "202611290100", "result": {"agent_exit": 0}}
+    (dep / "maintenance-attempts.json").write_text(json.dumps({f"defect:{cid}": spent, f"defect:{cid}#2": spent}))
+    meta = tmp_path / "workorders" / reopened_order / "workspace/.forge-run"
+    meta.mkdir(parents=True)
+
+    def git(*args):
+        if args == ("rev-parse", MS.BRANCH):
+            return live
+        if args == ("merge-base", prior_fix, failure):
+            return prior_fix
+        assert args == ("merge-base", pending, failure)
+        return failure
+
+    def plan():
+        return MS.defect_plan(deployer=dep, owner_cre=owner.s.path, workorders=tmp_path / "workorders",
+                              git=git, tier_active=lambda: False)
+
+    assert "skip" in plan()
+    manifest = {"work_order": reopened_order, "factory_revision": {"commit": failure, "dirty": True,
+                                                                   "basis": "recorded_at_launch"}}
+    (meta / "manifest.json").write_text(json.dumps(manifest))
+    (meta / "package.json").write_text(json.dumps({"package_status": "BLOCKED", "archive_sha256": "e" * 64,
+                                                  "finalized_at": "2026-11-30T13:18:29Z"}))
+    assert "skip" in plan()
+    manifest["factory_revision"]["dirty"] = False
+    (meta / "manifest.json").write_text(json.dumps(manifest))
+    chosen = plan()
+    assert chosen["capa"]["work_order"] == reopened_order
+    assert chosen["attempt_key"] == f"defect:{cid}#3"
+    owner.link(cid, "FIX_REVISION", pending)
+    assert "skip" in plan()

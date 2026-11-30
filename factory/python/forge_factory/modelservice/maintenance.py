@@ -540,18 +540,23 @@ def defect_cases(reg, capa_id: str | None = None):
         orders = reg.links(cid, "WORK_ORDER") if rec else []
         if rec is None or cid not in keys or not orders:
             continue
-        if capa_id or (rec["state"] in ROUTABLE and not reg.links(cid, "FIX_REVISION")):
-            yield {"capa_id": cid, "state": rec["state"], "key": keys[cid], "phase": DEFECT_KEY.match(keys[cid]).group(1),
-                   "work_order": orders[-1], "hypothesis": rec.get("root_cause_summary") or ""}
+        fixes = reg.links(cid, "FIX_REVISION")
+        if capa_id or (rec["state"] in ROUTABLE and (not fixes or rec["state"] == "REOPENED")):
+            case = {"capa_id": cid, "state": rec["state"], "key": keys[cid],
+                    "phase": DEFECT_KEY.match(keys[cid]).group(1), "work_order": orders[-1],
+                    "hypothesis": rec.get("root_cause_summary") or ""}
+            if fixes and rec["state"] == "REOPENED":
+                case["prior_fix"] = fixes[-1]
+            yield case
 
 
-def _frozen_defect_evidence(ws: Path, work_order: str) -> str:
-    """The finalized time of a blocked package with a clean, bound launch revision."""
+def _frozen_defect_evidence(ws: Path, work_order: str) -> tuple[str, str] | None:
+    """The finalization time and clean launch revision of a blocked package."""
     meta = ws / ".forge-run"
     try:
         files = [meta / name for name in ("manifest.json", "package.json")]
         if any(p.is_symlink() or p.stat().st_size > 2 * 1024 * 1024 for p in files):
-            return ""
+            return None
         manifest, package = [json.loads(p.read_bytes()) for p in files]
         rev = manifest.get("factory_revision") or {}
         at = package.get("finalized_at") or ""
@@ -560,10 +565,10 @@ def _frozen_defect_evidence(ws: Path, work_order: str) -> str:
                 and package.get("package_status") == "BLOCKED"
                 and re.fullmatch(r"[0-9a-f]{64}", str(package.get("archive_sha256")))
                 and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z", at)):
-            return at
+            return at, rev["commit"]
     except (OSError, ValueError, AttributeError, TypeError):
         pass
-    return ""
+    return None
 
 
 def defect_evidence(capa: dict, ws: Path, *, alternate_diagnosis: bool = False) -> dict:
@@ -651,13 +656,23 @@ def defect_plan(*, deployer: Path = DEPLOYER, owner_cre: Path = OWNER_CRE, qroot
                     or decision.get("commit") or decision.get("candidate") not in (None, prior.get("candidate"))):
                 awaiting_owner = True
                 continue
-        finalized = _frozen_defect_evidence(ws, wo)
+        frozen = _frozen_defect_evidence(ws, wo)
+        if prior_fix := capa.get("prior_fix"):
+            # Route a recurrence only when the new failure actually ran with the last linked fix.
+            # A newer fix linked after that failure still owns the case.
+            if not frozen or not re.fullmatch(r"[0-9a-f]{40}", prior_fix):
+                continue
+            try:
+                if git("merge-base", prior_fix, frozen[1]) != prior_fix:
+                    continue
+            except (OSError, subprocess.SubprocessError):
+                continue
         # Only a newer failed order with frozen, revision-bound evidence gets its own attempt budget.
-        tried = defect_attempts(attempts, cid, work_order=wo if finalized else None)
+        tried = defect_attempts(attempts, cid, work_order=wo if frozen else None)
         if not retry_after_runtime_fix and tried["ran"] >= MAX_DEFECT_ATTEMPTS:
             exhausted = True
             continue
-        available.append((finalized, capa, tried, ws))
+        available.append((frozen[0] if frozen else "", capa, tried, ws))
     if not available:
         if exhausted:
             return {"skip": "ATTEMPTS_EXHAUSTED_FOR_THIS_CAPA"}
