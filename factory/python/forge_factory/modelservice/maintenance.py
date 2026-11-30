@@ -30,7 +30,7 @@ import shlex
 import subprocess
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from ..afo.owner_supervised_development import MAINTAINER_MODEL as DEFAULT_MODEL
@@ -283,6 +283,8 @@ def maintenance(ctx: dict, *, spec_path: str | None = None, runner=None,
             return {"proposal_id": pid, "outcome": "SUBMISSION_INTEGRITY_FAILURE", "reason": "RESUME_CASE_CHANGED"}
         if not M.producer_finished(case):
             return {"proposal_id": pid, "outcome": "SUBMISSION_PENDING", "reason": "QUIESCENCE_UNPROVEN"}
+        if spec.get("publish_after_restore"):
+            return {"proposal_id": pid, "outcome": "SUBMISSION_PENDING", "reason": "WAITING_FOR_LINE_RESTORE"}
         recovered = process_case(pid, producer_quiet=True)
         return {"proposal_id": pid, "capa_id": capa["capa_id"], "outcome": recovered["outcome"],
                 "candidate": recovered.get("candidate_commit"), "promotion": recovered.get("cre_promotion_id"),
@@ -351,7 +353,8 @@ def maintenance(ctx: dict, *, spec_path: str | None = None, runner=None,
             p = run_agent(ws.with_name(ws.name + "-resume"), min(remaining, DRAFT_CONTINUATION_S), resume=True)
             sessions += 1
     M.submission_event(case, "PRODUCER_FINISHED", agent_exit=p.returncode)
-    rec = process_case(pid, producer_quiet=True)
+    rec = ({"outcome": "SUBMISSION_PENDING"} if spec.get("publish_after_restore")
+           else process_case(pid, producer_quiet=True))
     return {"proposal_id": pid, "capa_id": capa["capa_id"], "drill": bool(spec.get("drill")), "agent_exit": p.returncode,
             "agent_sessions": sessions,
             "agent_wall_s": round(time.time() - t0), "outcome": rec.get("outcome"), "candidate": rec.get("candidate_commit"),
@@ -768,7 +771,32 @@ def defect(*, execute: bool = False, deployer: Path = DEPLOYER, minutes: int = 1
         return _dispatch_defect(deployer, minutes, window or _window, alternate_diagnosis, retry_after_runtime_fix)
 
 
-def _resume_defect_attempt(attempts: dict) -> tuple[str, dict] | None:
+@contextmanager
+def _restored_line(deployer: Path):
+    """Hold the deployer's existing lock while appending to the restored line's queue."""
+    lock = deployer / "deploy.lock"
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        yield False
+        return
+    try:
+        with os.fdopen(fd, "w") as stream:
+            stream.write(str(os.getpid()))
+        if (deployer / "WINDOW.json").exists() or (deployer / "FAILED_LATCHED.json").exists():
+            yield False
+            return
+        try:
+            revision = json.loads((deployer / "state.json").read_text())["live"]["commit"]
+            ready = bool(re.fullmatch(r"[0-9a-f]{40}", revision) and _unit_active(revision[:8]))
+        except (OSError, ValueError, KeyError, TypeError):
+            ready = False
+        yield ready
+    finally:
+        lock.unlink(missing_ok=True)
+
+
+def _resume_defect_attempt(attempts: dict, deployer: Path = DEPLOYER) -> tuple[str, dict] | None:
     """Recover an interrupted handoff under the dispatcher lock and a durable producer completion."""
     from ..afo import maintainer as M
 
@@ -792,7 +820,11 @@ def _resume_defect_attempt(attempts: dict) -> tuple[str, dict] | None:
                                  "reason": "ATTEMPT_CASE_BINDING_MISMATCH"}
             except (OSError, ValueError, KeyError, M.MaintainerDenied):
                 continue
-            result = process_case(pid, producer_quiet=True)
+            lease = _restored_line(deployer) if attempt.get("publish_after_restore") else nullcontext(True)
+            with lease as ready:
+                if not ready:
+                    continue
+                result = process_case(pid, producer_quiet=True)
             if result["outcome"] == "SUBMISSION_PENDING":
                 continue
             return key, {**(attempt.get("result") or {}), "proposal_id": pid, "outcome": result["outcome"],
@@ -811,7 +843,7 @@ def _dispatch_defect(deployer: Path, minutes: int, window, alternate_diagnosis: 
 
     attempts_p = deployer / "maintenance-attempts.json"
     attempts = json.loads(attempts_p.read_text()) if attempts_p.is_file() else {}
-    if recovery := _resume_defect_attempt(attempts):
+    if recovery := _resume_defect_attempt(attempts, deployer):
         key, result = recovery
         attempts[key].update(ended=time.strftime("%Y%m%d%H%M", time.gmtime()), result=result)
         atomic_write(attempts_p, json.dumps(attempts, indent=1, sort_keys=True).encode())
@@ -837,7 +869,8 @@ def _dispatch_defect(deployer: Path, minutes: int, window, alternate_diagnosis: 
         technical_outcome = None
     if not technical_outcome and (last.get("error") or last.get("outcome") in ("NO_SUBMISSION", "SUBMISSION_PENDING")):
         technical_outcome = "PRIOR_ADMINISTRATIVE_OUTCOME"
-    attempts[key] = {"capa_id": cid, "base": plan["base"], "work_order": order, "started": stamp, "proposal_id": pid}
+    attempts[key] = {"capa_id": cid, "base": plan["base"], "work_order": order, "started": stamp, "proposal_id": pid,
+                     "publish_after_restore": True}
     if retry_after_runtime_fix:
         attempts[key]["retry_after_runtime_fix"] = True
     atomic_write(attempts_p, json.dumps(attempts, indent=1, sort_keys=True).encode())
@@ -851,7 +884,7 @@ def _dispatch_defect(deployer: Path, minutes: int, window, alternate_diagnosis: 
             "owner_cre": str(OWNER_CRE), "run_evidence": str(D / "run-evidence.json"), "drill": False,
             "work_order": order, "alternate_diagnosis": alternate_diagnosis, "technical_outcome": technical_outcome,
             "retained_proposal": retained_proposal,
-            "pid": pid, "agent_seconds": 5400}
+            "pid": pid, "agent_seconds": 5400, "publish_after_restore": True}
     (D / "spec.json").write_text(json.dumps(spec, indent=1))
     os.environ["FORGE_MAINTENANCE_SPEC"] = str(D / "spec.json")
     try:
@@ -862,6 +895,11 @@ def _dispatch_defect(deployer: Path, minutes: int, window, alternate_diagnosis: 
         result = {"error": f"{type(exc).__name__}: {str(exc)[:300]}"}
     attempts[key].update(ended=time.strftime("%Y%m%d%H%M", time.gmtime()), result=result)
     atomic_write(attempts_p, json.dumps(attempts, indent=1, sort_keys=True, default=str).encode())
+    if result.get("outcome") == "SUBMISSION_PENDING":
+        if resolved := _resume_defect_attempt({key: attempts[key]}, deployer):
+            _, result = resolved
+            attempts[key]["result"] = result
+            atomic_write(attempts_p, json.dumps(attempts, indent=1, sort_keys=True, default=str).encode())
     if result.get("outcome") == "ELIGIBLE_FOR_OFFLINE_REVIEW":
         try:
             r = subprocess.run([sys.executable if Path(sys.executable).exists() else "python3", str(deployer / "autodeploy.py"),

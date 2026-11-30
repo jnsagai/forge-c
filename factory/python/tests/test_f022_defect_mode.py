@@ -145,3 +145,39 @@ def test_reopened_defect_routes_only_a_frozen_failure_that_contains_its_latest_f
     assert chosen["attempt_key"] == f"defect:{cid}#3"
     owner.link(cid, "FIX_REVISION", pending)
     assert "skip" in plan()
+
+
+def test_deferred_proposal_waits_for_a_restored_line(tmp_path, monkeypatch):
+    from forge_factory.afo import maintainer
+
+    dep = tmp_path / "deployer"
+    dep.mkdir()
+    live = "a" * 40
+    pid = "mnt-reopened-case"
+    key = "defect:CAPA-904#2"
+    attempt = {"base": live, "proposal_id": pid, "work_order": WO, "capa_id": "CAPA-904",
+               "ended": "202611301800", "result": {"outcome": "SUBMISSION_PENDING"}, "publish_after_restore": True}
+    attempts = {key: attempt}
+    case = {"base": live, "incident": {"order_id": WO, "capa_id": "CAPA-904"}}
+    monkeypatch.setattr(maintainer, "load_case", lambda _: case)
+    monkeypatch.setattr(maintainer, "producer_finished", lambda _: True)
+    monkeypatch.setattr(MS, "_tier_active", lambda: False)
+    active = []
+    monkeypatch.setattr(MS, "_unit_active", lambda _: bool(active))
+    (dep / "state.json").write_text(json.dumps({"live": {"commit": live}}))
+    calls = []
+
+    def process(proposal, *, producer_quiet):
+        assert (dep / "deploy.lock").exists() and producer_quiet
+        calls.append(proposal)
+        return {"outcome": "ELIGIBLE_FOR_OFFLINE_REVIEW", "candidate_commit": "b" * 40}
+
+    monkeypatch.setattr(MS, "process_case", process)
+    window = dep / "WINDOW.json"
+    window.touch()
+    assert MS._resume_defect_attempt(attempts, dep) is None and not calls
+    window.unlink()
+    assert MS._resume_defect_attempt(attempts, dep) is None and not calls
+    active.append(True)
+    assert MS._resume_defect_attempt(attempts, dep)[0] == key and calls == [pid]
+    assert not (dep / "deploy.lock").exists()
