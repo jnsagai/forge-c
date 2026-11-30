@@ -475,6 +475,19 @@ def _repairable_findings(ref: dict, verdict: dict, partial_enabled: bool) -> tup
     return [], False
 
 
+def _round_limit(ws: Path, checklist: dict) -> int | None:
+    from ..inspection.swe1_progress import workspace_enabled
+
+    return None if _functional(ws) and workspace_enabled(ws) else int(checklist["phase1"]["rounds"])
+
+
+def _findings_by_criterion(verdict: dict, criteria: list[str], checklist: dict):
+    from collections import Counter
+
+    return Counter(f["quality_id"] for f in verdict["findings"]
+                   if needs_rework(f, checklist) or (f["quality_id"] in criteria and f["severity"] != "N/A"))
+
+
 def _settle_rework_target(ws: Path, state: dict, refs: list[dict], verdicts: dict) -> None:
     """Only an independent verdict for the saved replacement can release the next requirement."""
     target = state["rework_target"]
@@ -487,12 +500,23 @@ def _settle_rework_target(ws: Path, state: dict, refs: list[dict], verdicts: dic
         return
     from ..inspection.partial import settings
 
-    progress = state["keys"][target["key"]]
-    if (verdict and not progress["stopped"] and progress["reworks"] < quality_checklist()["phase1"]["rounds"]
-            and _repairable_findings(ref, verdict, settings(ws)["enabled"])[0]):
-        return
+    status = state["keys"][target["key"]]
+    checklist = quality_checklist()
+    limit = _round_limit(ws, checklist)
+    if verdict and not status["stopped"] and _repairable_findings(ref, verdict, settings(ws)["enabled"])[0]:
+        if limit is None:
+            previous = verdicts.get((target["key"], target.get("compared_to", target["before"])))
+            if previous:
+                old = _findings_by_criterion(previous, target["criteria"], checklist)
+                latest = _findings_by_criterion(verdict, target["criteria"], checklist)
+                if latest < old:
+                    target["resolved"] = sorted((old - latest).elements())
+                    return
+            status["stopped"] = "NO_VERIFIED_PROGRESS"
+        elif status["reworks"] < limit:
+            return
     state["rework_blocked"] = target["swr"]
-    progress["stopped"] = progress["stopped"] or "REINSPECTION_NOT_PASSED"
+    status["stopped"] = status["stopped"] or "REINSPECTION_NOT_PASSED"
 
 
 def pending_rework(ws: Path) -> list[dict]:
@@ -507,7 +531,7 @@ def pending_rework(ws: Path) -> list[dict]:
 
     target = st.get("rework_target")
     partial_enabled = settings(ws)["enabled"]
-    rounds = int(quality_checklist()["phase1"]["rounds"])
+    rounds = _round_limit(ws, quality_checklist())
     out = []
     for ref in requirements(ws):
         key = _tk(ref)
@@ -515,7 +539,7 @@ def pending_rework(ws: Path) -> list[dict]:
             continue
         k = st["keys"].get(key) or {"reworks": 0, "stopped": None}
         v = _latest(ws, ref, done)
-        if not v or k["stopped"] or ref["generated"] or k["reworks"] >= rounds:
+        if not v or k["stopped"] or ref["generated"] or (rounds is not None and k["reworks"] >= rounds):
             continue
         fixes, editorial = _repairable_findings(ref, v, partial_enabled)
         if fixes:
@@ -579,7 +603,8 @@ def iq_rework(ws: Path, model: str, resume: bool = False, time_budget_s: float |
                 active = st.get("rework_target") or {}
                 criteria = set(active.get("criteria", [])) | {f["quality_id"] for f in ref["fixes"]}
                 st["rework_target"] = {"key": _tk(ref), "swr": ref["swr"], "after": after,
-                                       "before": active.get("before", ref["sha"]), "criteria": sorted(criteria)}
+                                       "before": active.get("before", ref["sha"]), "compared_to": ref["sha"],
+                                       "criteria": sorted(criteria)}
                 _save_state(ws, st)  # persist the required reinspection before publishing the replacement
             try:
                 author.replace_requirement(ws, ref["task"], ref["key"], new)
@@ -630,13 +655,14 @@ def summary(ws: Path) -> dict:
     refs = requirements(ws)
     rows, carried = [], []
     target = st.get("rework_target")
+    rounds = _round_limit(ws, cl)
     for ref in refs:
         k = st["keys"].get(_tk(ref)) or {"reworks": 0, "stopped": None}
         v = _latest(ws, ref, done)
         open_fs = [f for f in (v or {}).get("findings", []) if needs_rework(f, cl)]
         state = "PENDING" if v is None else ("PASSED" if v["passed"] else (
             "REWORK" if (not st.get("rework_blocked") and not k["stopped"] and not ref["generated"]
-                         and k["reworks"] < cl["phase1"]["rounds"])
+                         and (rounds is None or k["reworks"] < rounds))
             else "CARRIED"))
         if target and target["key"] == _tk(ref) and st.get("rework_blocked"):
             state = "CARRIED"
@@ -648,7 +674,7 @@ def summary(ws: Path) -> dict:
         if state == "CARRIED":
             carried += [{"requirement_id": ref["swr"], **f} for f in open_fs]
     out = {"schema": "forge-c/swe1-phase1-summary/1", "at": utc_now(), "epoch": st["epoch"],
-           "guideline_sha256": cl["guideline"]["sha256"], "rounds": cl["phase1"]["rounds"],
+           "guideline_sha256": cl["guideline"]["sha256"], "rounds": rounds,
            "requirements": len(refs), "passed": sum(r["state"] == "PASSED" for r in rows),
            "carried": sum(r["state"] == "CARRIED" for r in rows), "pending": sum(r["state"] == "PENDING" for r in rows),
            "rework": sum(r["state"] == "REWORK" for r in rows), "rows": rows, "carried_findings": carried}
@@ -670,9 +696,11 @@ def report(ws: Path) -> str:
     p2 = json.loads(p2p.read_text()) if p2p.is_file() else None
     lines = ["# SWE.1 quality inspection (two phases)", ""]
     if p1 and "rows" in p1:
+        rounds = ("rework continues while findings are closed" if p1["rounds"] is None
+                  else f"rounds per requirement: {p1['rounds']}")
         lines += ["## Phase 1 - each requirement on its own (IQ-01..IQ-12)", "",
                   f"Requirements {p1['requirements']}: passed {p1['passed']}, carried {p1['carried']}, "
-                  f"rework pending {p1['rework']}, not judged {p1['pending']} (rounds per requirement: {p1['rounds']}).",
+                  f"rework pending {p1['rework']}, not judged {p1['pending']} ({rounds}).",
                   "", "| SWR | Task | State | Reworks | Open findings | Stop |", "| --- | --- | --- | --- | --- | --- |"]
         lines += [f"| {r['swr']} | {r['task']} | {r['state']} | {r['reworks']} | {r['open']} | {r['stopped'] or ''} |"
                   for r in p1["rows"]]

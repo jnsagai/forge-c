@@ -1,23 +1,45 @@
-"""Evidence for extending Omniverse SWE.1 rework beyond its default three cycles."""
+"""Independently checked progress for Omniverse SWE.1 author rework."""
 from __future__ import annotations
 
 import json
+import re
+from collections import Counter
+from pathlib import Path
 
-DEFAULT_CYCLES = 3
-MAX_CYCLES = 5
 RECURRING = "SWE1_RECURRING_FINDINGS"
+NO_PROGRESS = "SWE1_NO_VERIFIED_PROGRESS"
+_COVERAGE = re.compile(
+    r"^SWE1_FUNCTIONAL:\[([^\]]+)\] RECOVERY_OPERATIONS_UNACCOUNTED: ([A-Za-z_]\w*(?:, [A-Za-z_]\w*)*) — "
+)
+
+
+def enabled(manifest):
+    from ..afo.owner_supervised_development import PROFILE
+
+    return (manifest.get("local_profile") or {}).get("id") == PROFILE
+
+
+def workspace_enabled(workspace: Path):
+    try:
+        return enabled(json.loads((workspace / ".forge-run/manifest.json").read_text()))
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def selected(store, phase):
-    if phase != "SWE.1":
-        return False
-    from ..afo.owner_supervised_development import PROFILE
+    return phase == "SWE.1" and workspace_enabled(store.workspace)
 
-    try:
-        manifest = json.loads((store.workspace / ".forge-run/manifest.json").read_text())
-        return (manifest.get("local_profile") or {}).get("id") == PROFILE
-    except (OSError, ValueError, AttributeError):
-        return False
+
+def author_evidence(issues):
+    """Keep the deterministic gate's operation-level findings distinct when coverage improves."""
+    items = []
+    for issue in issues:
+        if match := _COVERAGE.match(issue):
+            task, operations = match.groups()
+            items.extend(f"coverage:{task}:{operation}" for operation in operations.split(", "))
+        else:
+            items.append(re.sub(r":\d+(?=:|$)", "", issue))
+    return sorted(items)
 
 
 def inspection_evidence(store):
@@ -108,10 +130,10 @@ def history(visits):
 
 def recurring(evidence):
     """A finding that persisted through the initial inspection and both rechecks, without progress."""
-    if len(evidence) < DEFAULT_CYCLES:
+    if len(evidence) < 3:
         return ()
-    first, second, last = evidence[-DEFAULT_CYCLES:]
-    if len({first["inspection"], second["inspection"], last["inspection"]}) < DEFAULT_CYCLES:
+    first, second, last = evidence[-3:]
+    if len({first["inspection"], second["inspection"], last["inspection"]}) < 3:
         return ()
     if any(first[k] != second[k] or second[k] != last[k] for k in ("checklist", "guideline")):
         return ()
@@ -121,7 +143,24 @@ def recurring(evidence):
 
 
 def route_progress(visits):
-    latest_visit = next((visit for visit in reversed(visits) if visit.get("step") in ("author", "inspect")), {})
+    checks = [v for v in visits if v.get("step") == "inspect"
+              or (v.get("step") == "author" and v.get("result") == "REJECTED")]
+    if len(checks) < 2:
+        return comparison(None, None), ()
+    prior, latest_visit = checks[-2:]
+    last_stage = next((v for v in reversed(visits) if v.get("step") in ("author", "inspect")), None)
+    if last_stage is not latest_visit:
+        return comparison(None, None), ()
+    if prior.get("step") == "author":
+        old = prior.get("swe1_author_evidence")
+        if latest_visit.get("step") == "inspect" and latest_visit.get("swe1_loop_evidence"):
+            return {"progress": True, "why": "deterministic gates passed and an independent inspection was recorded"}, ()
+        new = latest_visit.get("swe1_author_evidence")
+        if old and new and Counter(new) < Counter(old):
+            return {"progress": True, "why": "deterministic author findings closed without new findings",
+                    "resolved": sorted((Counter(old) - Counter(new)).elements())[:6]}, ()
+    if prior.get("step") != "inspect" or latest_visit.get("step") != "inspect":
+        return comparison(None, None), ()
     latest = latest_visit.get("swe1_loop_evidence")
     evidence = history(visits)
     if not latest or len(evidence) < 2 or evidence[-1] is not latest:

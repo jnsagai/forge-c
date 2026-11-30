@@ -189,6 +189,14 @@ def build(work_order: str, phases: list[str] | None = None, goal: str | None = N
                 dot = re.sub(pattern, lambda m: m.group(1) + m.group(2) + extra + '"', dot, flags=re.S)
     if structured:
         dot = structured_authors(dot, structured, nodes)
+        from ..inspection.swe1_progress import enabled as progress_rework_enabled
+
+        if progress_rework_enabled(assessment_manifest or {}):
+            import re
+
+            # The evidence gate controls author rework. Keep only the engine guard used for time-box continuations.
+            dot = re.sub(rf"(^  swe1_\w+ \[[^\n]*?\bmax_visits=){MAX_VISITS}\b",
+                         lambda m: m[1] + str(CONTINUATION_MAX_VISITS), dot, flags=re.M)
     from ..development_execution import DEMO, DEMO_REPAIR
 
     if execution_policy and execution_policy.get("name") in (DEMO, DEMO_REPAIR):

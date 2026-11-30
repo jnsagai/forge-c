@@ -232,8 +232,11 @@ def step_author(store: Store, phase: str, text: str) -> int:
                                                                         if outage.is_outage_issue(i)][:5]}))
         return fail_code(store.workspace, phase, "author")
     if missing:  # deterministic presence gate: nothing is frozen while required outputs/tool passes are missing
+        evidence = (swe1_progress.author_evidence(i for i in missing if i not in task_issues)
+                    if swe1_progress.selected(store, phase) else [])
         _state(store.workspace, phase, {"step": "author", "result": "REJECTED", "status": "INCOMPLETE",
-                                        "issues": missing[:20]})
+                                        "issues": missing[:20]}
+               | ({"swe1_author_evidence": evidence} if evidence else {}))
         print(json.dumps({"rejected": "MISSING_REQUIRED_OUTPUTS", "issues": missing[:10]}))
         return fail_code(store.workspace, phase, "author")
     if res.ok and res.status != "PASS":  # the author itself reports it could not complete: honour it (rework)
@@ -677,22 +680,35 @@ def step_route(store: Store, phase: str) -> int:
     # execution prints a distinct cycle marker (ADR-0005 #5, verified with a model-free loop probe).
     budget = int(g["max_rework_cycles"])
     stuck = stuck_signature(store.workspace, phase, since) if g["decision"] != "PASS" else None
-    extra = extra_cycles()
-    swe1_progress_check = None
-    if swe1_progress.selected(store, phase):
-        budget = min(budget, swe1_progress.DEFAULT_CYCLES)
-        extra = min(extra, swe1_progress.MAX_CYCLES - budget)
-        visits = [json.loads(x) for x in _epoch_lines(store.workspace, phase, since)]
-        swe1_progress_check, repeated = swe1_progress.route_progress(visits)
-        if g["decision"] != "PASS" and not stuck and repeated:
-            stuck = (swe1_progress.RECURRING, *repeated[:6])
-    exhausted = cycles >= budget or stuck is not None
+    evidence_policy = swe1_progress.selected(store, phase)
     extension = None
-    if exhausted and stuck is None and g["decision"] != "PASS" and cycles < budget + extra:
-        # owner decision 2026-10-18: one more cycle at a time, only while the phase measurably progresses
-        progress = swe1_progress_check if swe1_progress_check is not None else progressing(store, phase, since)
-        extension = {"cycle": cycles - budget + 1, "of": extra, **progress}
-        exhausted = not extension["progress"]
+    exhausted = cycles >= budget or stuck is not None
+    if evidence_policy and g["decision"] in {"REWORK", "BLOCKED"}:
+        visits = [json.loads(x) for x in _epoch_lines(store.workspace, phase, since)]
+        progress, repeated = swe1_progress.route_progress(visits)
+        last_inspection = next((v.get("swe1_loop_evidence") for v in reversed(visits)
+                                if v.get("step") == "inspect"), None)
+        inspection_budget = (last_inspection and g["failed_inspections"] >= budget
+                             and g["reason"] == last_inspection["inspection"])
+        if g["decision"] == "REWORK" or inspection_budget:
+            if progress["progress"]:
+                stuck = None  # the compact rejection log may omit a verified change in the full evidence
+            if not stuck and repeated:
+                stuck = (swe1_progress.RECURRING, *repeated[:6])
+            if not stuck and cycles > 1:
+                extension = {"cycle": cycles - 1, **progress}
+                if not progress["progress"]:
+                    stuck = (swe1_progress.NO_PROGRESS, progress["why"])
+            exhausted = stuck is not None
+            g = {**g, "rework_policy": "VERIFIED_PROGRESS", "max_rework_cycles": None}
+        else:
+            exhausted = False  # preserve non-budget blocks and still allow the upstream path below
+    elif not evidence_policy and exhausted and stuck is None and g["decision"] != "PASS":
+        extra = extra_cycles()
+        if cycles < budget + extra:
+            # Owner decision 2026-10-18: one more cycle at a time, only while the phase measurably progresses.
+            extension = {"cycle": cycles - budget + 1, "of": extra, **progressing(store, phase, since)}
+            exhausted = not extension["progress"]
     from . import defects
 
     up = defects.open_from(store.workspace, phase)
@@ -720,14 +736,14 @@ def step_route(store: Store, phase: str) -> int:
     if g["decision"] != "PASS" and exhausted:
         if stuck is None:
             reason = f"rework budget exhausted ({cycles} failed cycles)"
-        elif stuck[0] == swe1_progress.RECURRING:
+        elif stuck[0] in {swe1_progress.RECURRING, swe1_progress.NO_PROGRESS}:
             reason = f"STUCK: {stuck[0]}: {', '.join(stuck[1:])[:120]}; targeted diagnosis required"
         else:
             reason = f"STUCK: identical deterministic rejection twice ({', '.join(stuck)[:120]}); stopped early"
         g = {**g, "decision": "BLOCKED", "reason": reason}
         if partial_mode:
             g = partial_route(store, g, limit=cycles, stuck=stuck)
-        elif not (stuck and stuck[0] == swe1_progress.RECURRING) \
+        elif not (stuck and stuck[0] in {swe1_progress.RECURRING, swe1_progress.NO_PROGRESS}) \
                 and advisory_enabled(store.workspace) and store.latest_baseline(phase) and \
                 recovery_state(store.workspace, phase)["state"] != "PENDING":
             # the ladder is exhausted (budget, progress extensions, stall detection) and nothing is upstream: register
@@ -735,17 +751,15 @@ def step_route(store: Store, phase: str) -> int:
             ref = advisory_record(store, phase, since, g, cycles, budget, extension, stuck)
             g = {**g, "decision": "ADVISORY_CONTINUE", "reason": f"{g['reason']}; registered for human review",
                  "advisory_ref": str(ref.relative_to(store.workspace))}
-    elif g["decision"] == "BLOCKED" and extension is not None and extension["progress"]:
-        # CAPA-068 (RPR-072): Store.gate blocks at the checklist maximum of failed INSPECTIONS; a granted progress
-        # extension (same bounded rule: cycles < budget + extra) is one more rework cycle, as for author rejections
-        g = {**g, "decision": "REWORK", "reason": f"{g['reason']} (progress extension {extension['cycle']}/"
-                                                  f"{extension['of']})"}
     if extension is not None:
         g = {**g, "progress_extension": extension}
+        if extension["progress"]:
+            label = ("verified progress" if evidence_policy
+                     else f"progress extension {extension['cycle']}/{extension['of']}")
+            if g["decision"] == "BLOCKED":
+                g = {**g, "decision": "REWORK", "reason": f"{g['reason']} ({label})"}
+            emit("workflow", "INFO", f"{phase} {label}: {extension['why']}", phase=phase)
     _state(store.workspace, phase, {"step": "route", "gate": g})
-    if extension is not None and extension["progress"]:
-        emit("workflow", "INFO", f"{phase} progress extension {extension['cycle']}/{extension['of']}: "
-             f"{extension['why']}", phase=phase)
     if g["decision"] == "BLOCKED":
         emit("workflow", "WARN", f"{phase} rework budget exhausted -> BLOCKED", phase=phase)
         return 1

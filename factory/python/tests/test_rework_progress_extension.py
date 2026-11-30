@@ -123,7 +123,7 @@ def test_inspection_extension_never_passes_the_cap(tmp_path):
     assert rc == 1 and g["decision"] == "BLOCKED" and "progress_extension" not in g
 
 
-def _swe1_route(ws, monkeypatch, snapshots, *, rejected=False):
+def _swe1_route(ws, monkeypatch, snapshots, *, rejected=False, block=None):
     from forge_factory.afo.owner_supervised_development import PROFILE
     from forge_factory.inspection import defects
 
@@ -140,7 +140,8 @@ def _swe1_route(ws, monkeypatch, snapshots, *, rejected=False):
         G._state(ws, "SWE.1", {"step": "author", "result": "REJECTED", "issues": ["MISSING_OUTPUT"]})
 
     def gate(self, phase):
-        return {"decision": "BLOCKED", "reason": "inspection findings", "phase": phase,
+        return {"decision": "BLOCKED" if block or len(snapshots) >= 3 else "REWORK",
+                "reason": block or f"INS-SWE.1-{len(snapshots):03d}", "phase": phase,
                 "failed_inspections": len(snapshots), "max_rework_cycles": 3}
 
     monkeypatch.setattr(Store, "gate", gate)
@@ -156,18 +157,30 @@ def _evidence(findings, approved=("task|keep",)):
 
 
 def test_omniverse_swe1_rework_extends_on_measured_progress_only(tmp_path, monkeypatch):
-    findings = ["set:SQ-05:SET", "set:SQ-06:SET", "set:SQ-07:SET", "set:SQ-09:SET", "set:SQ-10:SET"]
-    snapshots = [_evidence(findings[i:]) for i in range(5)]
-    for n in (3, 4, 5):
+    findings = [f"set:SQ-05:task|requirement_{i:02d}" for i in range(24)]
+    snapshots = [_evidence(findings[i:]) for i in range(len(findings))]
+    for n in (2, 3, 5, 19, 24):
         root = tmp_path / f"cycle-{n}"
         rc, gate = _swe1_route(_ws(root), monkeypatch, snapshots[:n])
-        assert rc == (1 if n == 5 else 0)
-        if n < 5:
-            assert gate["progress_extension"]["cycle"] == n - 2
-            assert gate["progress_extension"]["resolved"] == [findings[n - 2]]
-        else:
-            assert gate["decision"] == "BLOCKED"
-            assert "progress_extension" not in gate
+        assert rc == 0 and gate["decision"] == "REWORK"
+        assert gate["max_rework_cycles"] is None
+        assert gate["progress_extension"]["cycle"] == n - 1
+        assert gate["progress_extension"]["resolved"] == [findings[n - 2]]
+
+
+def test_omniverse_swe1_allows_one_rework_and_stops_on_the_first_nonprogressing_result(tmp_path, monkeypatch):
+    snapshots = [_evidence(["set:SQ-05:SET"])] * 2
+    rc, gate = _swe1_route(_ws(tmp_path / "initial"), monkeypatch, snapshots[:1])
+    assert rc == 0 and gate["decision"] == "REWORK" and "progress_extension" not in gate
+    rc, gate = _swe1_route(_ws(tmp_path / "stalled"), monkeypatch, snapshots)
+    assert rc == 1 and gate["reason"].startswith("STUCK: SWE1_NO_VERIFIED_PROGRESS")
+
+
+def test_omniverse_swe1_progress_cannot_override_a_nonbudget_gate(tmp_path, monkeypatch):
+    snapshots = [_evidence(["set:SQ-05:SET", "set:SQ-07:SET"]), _evidence(["set:SQ-07:SET"])]
+    reason = "INSPECTOR_REFUSED_REPEATEDLY: a record is required"
+    rc, gate = _swe1_route(_ws(tmp_path), monkeypatch, snapshots, block=reason)
+    assert rc == 1 and gate["reason"] == reason
 
 
 def test_omniverse_swe1_repeated_findings_go_to_targeted_diagnosis(tmp_path, monkeypatch):
@@ -221,6 +234,85 @@ def test_swe1_progress_cannot_reuse_an_older_improvement_on_a_duplicate_or_after
     assert swe1_progress.route_progress([old, new])[0]["progress"]
     assert not swe1_progress.route_progress([old, new, new])[0]["progress"]
     assert not swe1_progress.route_progress([old, {"step": "inspect"}, new])[0]["progress"]
+
+
+def test_swe1_progress_needs_deterministic_evidence_for_partial_operation_coverage():
+    from forge_factory.inspection import swe1_progress
+
+    def rejected(*operations):
+        prefix = "SWE1_FUNCTIONAL:[requirements:g_ll_dma_requests] RECOVERY_OPERATIONS_UNACCOUNTED: "
+        issue = prefix + ", ".join(operations) + " — add traceable requirements"
+        return {"step": "author", "result": "REJECTED",
+                "swe1_author_evidence": swe1_progress.author_evidence([issue])}
+
+    earlier = rejected("LL_TIM_DisableDMAReq_CC3", "LL_TIM_DisableDMAReq_CC4")
+    latest = rejected("LL_TIM_DisableDMAReq_CC4")
+    progress, _ = swe1_progress.route_progress([earlier, latest])
+    assert progress["progress"] is True and progress["resolved"] == [
+        "coverage:requirements:g_ll_dma_requests:LL_TIM_DisableDMAReq_CC3"]
+    assert not swe1_progress.route_progress([latest, latest])[0]["progress"]
+    assert not swe1_progress.route_progress([earlier, rejected("LL_TIM_DisableDMAReq_UPDATE")])[0]["progress"]
+    assert not swe1_progress.route_progress([earlier, {"step": "author", "result": "REJECTED"}])[0]["progress"]
+
+
+def test_omniverse_workflow_lets_the_evidence_gate_control_swe1_rework():
+    import re
+
+    from forge_factory.afo.owner_supervised_development import PROFILE
+    from forge_factory.workflow import builder
+
+    structured = {"phases": ["SWE.1", "SWE.2"], "inspect_phases": ["SWE.1", "SWE.2"], "model": "fixture",
+                  "two_phase_inspection": True, "reinspect": True}
+    manifest = {"local_profile": {"id": PROFILE}}
+    for data, expected in ((manifest, builder.CONTINUATION_MAX_VISITS), ({}, builder.MAX_VISITS)):
+        graph, _ = builder.build("WO-PROGRESS", structured=structured, assessment_manifest=data)
+        for node in ("swe1_author", "swe1_inspector"):
+            assert re.search(rf"^  {node} \[[^\n]*\bmax_visits={expected}\b", graph, re.M)
+        assert re.search(rf"^  swe2_author \[[^\n]*\bmax_visits={builder.MAX_VISITS}\b", graph, re.M)
+
+
+def test_omniverse_swe1_rechecks_the_same_requirement_beyond_three_repairs(tmp_path, monkeypatch):
+    from forge_factory.afo.owner_supervised_development import PROFILE
+    from forge_factory.lrtx import swe1_quality as Q
+
+    ws = _ws(tmp_path)
+    (ws / ".forge-run/manifest.json").write_text(json.dumps({"local_profile": {"id": PROFILE}}))
+    monkeypatch.setattr(Q, "_functional", lambda _: True)
+    monkeypatch.setattr(Q, "_author_passed", lambda _: True)
+    assembly = ws / ".forge-run/lrtx/SWE.1/assembly.json"
+    assembly.parent.mkdir(parents=True)
+    assembly.write_text("{}")
+    key = "task|timer"
+    first = {"task": "task", "key": "timer", "swr": "SWR-002", "sha": "v1", "generated": False}
+    second = {**first, "key": "other", "swr": "SWR-003", "sha": "unrelated"}
+
+    def verdict(ids):
+        return {"passed": not ids, "findings": [{"quality_id": i, "severity": "CORRECTABLE"} for i in ids]}
+
+    ids = [f"IQ-{n:02d}" for n in range(1, 8)]
+    done = {(key, "v0"): verdict(ids), ("task|other", "unrelated"): verdict(["IQ-10"])}
+    status = {"reworks": 0, "stopped": None}
+    state = {"keys": {key: status}}
+    monkeypatch.setattr(Q, "_state", lambda _: state)
+    monkeypatch.setattr(Q, "verdicts", lambda _: done)
+    for count in range(1, 7):
+        ref = {**first, "sha": f"v{count}"}
+        status["reworks"] = count
+        state["rework_target"] = {"key": key, "swr": first["swr"], "after": ref["sha"],
+                                  "before": "v0", "compared_to": f"v{count - 1}", "criteria": ids}
+        done[(key, ref["sha"])] = verdict(ids[count:])
+        Q._settle_rework_target(ws, state, [ref, second], done)
+        assert not state.get("rework_blocked")
+        assert state["rework_target"]["resolved"] == [ids[count - 1]]
+        monkeypatch.setattr(Q, "requirements", lambda _, ref=ref: [ref, second])
+        assert [x["key"] for x in Q.pending_rework(ws)] == ["timer"]
+    previous = state["rework_target"]["after"]
+    ref = {**first, "sha": "v7"}
+    state["rework_target"].update(after=ref["sha"], compared_to=previous)
+    done[(key, "v7")] = verdict([ids[-1]])
+    Q._settle_rework_target(ws, state, [ref, second], done)
+    assert state["rework_blocked"] == first["swr"]
+    assert status["stopped"] == "NO_VERIFIED_PROGRESS"
 
 
 def test_swe1_progress_uses_inspection_bound_approval_and_stable_requirement_keys(tmp_path, monkeypatch):
