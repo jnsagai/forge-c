@@ -57,7 +57,10 @@ PROGRAM_BATCH = 4   # the same when each issue asks for a test program
 # Full-V attempt 3 pass 25 stopped on a limit with an empty `stderr_tail`. Only the cause is kept, never the text.
 USAGE_LIMIT = re.compile(r"(?:hit|reached|exceeded) (?:your|the) [^\n]{0,40}limit|usage limit|rate limit|quota exceeded", re.I)
 # Pass 67: with the inspector on the API, every call ended in 2 s: "Credit balance is too low" (HTTP 400).
-NO_CREDIT = re.compile(r"credit balance is too low|insufficient[_ ]quota|billing (?:hard )?limit", re.I)
+# Pass 76: the OpenAI API answered Codex "Quota exceeded. Check your plan and billing details." - no credit, not a
+# limit that resets.
+NO_CREDIT = re.compile(r"credit balance is too low|insufficient[_ ]quota|billing (?:hard )?limit"
+                       r"|quota exceeded\. check your plan and billing", re.I)
 # Full-V attempt 3 pass 24: each set round fixed one statement of a limit and left its copies in other items
 # contradicting it, so the next set inspection found the same defect elsewhere until the rework limit.
 CONSISTENT = ("Before you change a limit, value, order or rule, search the whole workproduct for every other statement "

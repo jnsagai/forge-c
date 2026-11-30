@@ -176,6 +176,11 @@ if __name__ == "__main__":
     if once and sys.argv[1] == os.environ.get("FAKE_FAIL_ROLE") and (os.environ.get("FAKE_FAIL_ALWAYS") or not Path(once).exists()):
         Path(once).write_text("failed once")
         sys.stdin.read()
+        if os.environ.get("FAKE_NO_CREDIT") == "codex":  # pass 76: the OpenAI API through Codex
+            msg = "Quota exceeded. Check your plan and billing details."
+            print(json.dumps({"type": "error", "message": msg}))
+            print(json.dumps({"type": "turn.failed", "error": {"message": msg}}))
+            sys.exit(1)
         if os.environ.get("FAKE_NO_CREDIT"):
             print(json.dumps({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 400,
                               "result": "Credit balance is too low", "total_cost_usd": 0, "usage": {}}))

@@ -153,3 +153,20 @@ def test_an_api_without_credit_is_named_and_not_retried(tmp_path):
     assert [e["cause"] for e in failed] == ["api-credit-exhausted"]
     assert not [e for e in evs if e.get("step") == "harness-retry"]
     assert "the API credit is used up" in out["stages"][-1]["reason"]
+
+
+def test_an_openai_quota_used_up_is_named_and_not_retried(tmp_path):
+    """Pass 76: every author call through the OpenAI API ended "Quota exceeded. Check your plan and billing details."
+    It was taken for a usage limit that resets; it is a used-up credit."""
+    root = tmp_path / "p"
+    root.mkdir()
+    sc = setup(root, clean_scenario())
+    fail = {"FAKE_FAIL_ONCE": str(tmp_path / "failed"), "FAKE_FAIL_ROLE": "inspector", "FAKE_FAIL_ALWAYS": "1",
+            "FAKE_NO_CREDIT": "codex"}
+    code, out, calls = conduct(root, sc, "--stage", "sys-req", extra_env=fail)
+    assert code != 0
+    evs = events(root, out)
+    failed = [e for e in evs if e.get("step") == "role" and e.get("status") == "error"]
+    assert [e["cause"] for e in failed] == ["api-credit-exhausted"]
+    assert not [e for e in evs if e.get("step") == "harness-retry"]
+    assert "the API credit is used up" in out["stages"][-1]["reason"]
