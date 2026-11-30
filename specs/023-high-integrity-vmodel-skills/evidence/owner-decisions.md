@@ -328,6 +328,10 @@ Round 62 (pass 74, by Claude): CON-SUP-223 says a check read rejected before any
 range) fails that check like a refused read: code 5 or 6 at start-up, 7 at run time, detectable at the rejection.
 Relaxes nothing.
 
+Round 63 (pass 77, by Claude): CON-SUP-224 permits short target-only assembly veneers (at most 16 instructions
+each, one source file) for the BusFault and HardFault entries, their return path and the checked load with its
+refusal continuation; every decision stays in C11. Relaxing (16th): it extends the deviation CON-SUP-191 from C11.
+
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.

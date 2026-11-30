@@ -89,6 +89,7 @@ returned integration result as well. Every pass up to 42 ended BLOCKED, except p
 | 74 | system requirements ACCEPTED; system architecture BLOCKED on OP-SYE-025 (one item stuck in rework) | the reaction to a check read rejected before any load; Claude answered with round 62 (CON-SUP-223): it is a failed check, code 5, 6 or 7, instant at the rejection |
 | 75 | system requirements, system architecture and software requirements ACCEPTED; software architecture stopped by the account's usage limit in an item inspection | no product question; the next pass resumes after the limit resets |
 | 76 | system requirements, system architecture, software requirements (kept) and software architecture ACCEPTED; software design returned OP-SWU-058 to the software architecture; then every author call through the OpenAI API ended "Quota exceeded. Check your plan and billing details." | the OpenAI API credit is used up; the conductor took it for a usage limit and now names it; Claude switched the author to account access (the default) after a test call through the account answered |
+| 77 | author and inspector both on account access: requirements and architecture kept; software architecture BLOCKED on OP-SWC-066 with one blocking finding (OP-SWU-058 returned by the software design) | the fault entries and the checked load of CON-SUP-218 cannot be written in C11; Claude answered with round 63 (CON-SUP-224): short target-only assembly veneers |
 
 Before pass 39 the Lexar drive with the disk image was remounted (2026-11-26 08:19) and the image gave input/output
 errors; it was attached again with the owner's approval, and `git fsck` of the run repository was clean.
@@ -100,11 +101,12 @@ System integration and system qualification had no result up to pass 42; softwar
 - **The product is fictional.** Claude wrote the product decisions, so Claude answered the questions the stages raised.
   Several blocks came from Claude's own earlier decisions: CON-SUP-151 was unsafe and was replaced, and the inspector
   refused the deviation in CON-SUP-165.
-- **Fifteen decisions relaxed something:** CON-SUP-170, 171, 172, 177, 187, 191, 192, 198, 201, 204 with 205, 206 with 207, 208 and 209,
+- **Sixteen decisions relaxed something:** CON-SUP-170, 171, 172, 177, 187, 191, 192, 198, 201, 204 with 205, 206 with 207, 208 and 209,
   210 (the idle wait for an interrupt is not a low-power mode) and 213 (no alive supervision and independent watchdog
   service in `LATCHED`) and 218 (the refusal instant of a check read is taken up to 2 µs late, at the fault
   handler's entry) and 220 (the independent watchdog flag decides the reset cause even when another flag may mark a
-  later reset) (196 and 197 were withdrawn by 198).
+  later reset) and 224 (short assembly veneers for the fault entries and the checked load) (196 and 197 were
+  withdrawn by 198).
 - **CON-SUP-195 is a hardware assumption accepted without evidence.** The owner let the work continue with it; that is
   not a confirmation of the hardware.
 - **CON-SUP-202 is a second hardware assumption accepted without evidence:** an enabled TIM2 flag that is still set when
