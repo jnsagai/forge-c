@@ -290,21 +290,61 @@ def _kept(ws: Path, task: str) -> dict:
 
 
 def release(ws: Path, task: str, findings: list[str] | None) -> None:
-    """A later finding that names a kept requirement releases it: a dependency now requires the change."""
+    """Release named keys and record the scoped operation coverage findings for the next merge."""
     kept = _kept(ws, task)
+    if not kept:
+        return
     relevant = {}
+    coverage = {}
+    prefix = f"SWE1_FUNCTIONAL:[{task}] RECOVERY_OPERATIONS_UNACCOUNTED: "
     for finding in findings or []:
         named = _named_keys([finding]) | set(re.findall(r"\bSWR-\d+ \[([a-z][a-z0-9_]*)\]", finding))
         for key in kept.keys() & named:
             relevant.setdefault(key, []).append(finding)
-    if not relevant:
-        return
+        if finding.startswith(prefix):
+            names, separator, _ = finding.removeprefix(prefix).partition(" — ")
+            if separator and re.fullmatch(r"[A-Za-z_]\w*(?:, [A-Za-z_]\w*)*", names):
+                coverage.update(dict.fromkeys(names.split(", "), finding))
     p = _keep_path(ws, task)
     rec = json.loads(p.read_text())
+    if not relevant and not coverage and "coverage_rework" not in rec:
+        return
+    if coverage:
+        rec["coverage_rework"] = coverage
+    else:
+        rec.pop("coverage_rework", None)
+    _release_keys(rec, relevant)
+    p.write_text(pretty_json(rec))
+
+
+def _release_keys(rec: dict, relevant: dict) -> None:
+    if not relevant:
+        return
+    kept = rec["kept"]
     rec["kept"] = {k: v for k, v in kept.items() if k not in relevant}
     rec.setdefault("released", []).extend(sorted(relevant))
     rec.setdefault("release_findings", {}).update(relevant)
-    p.write_text(pretty_json(rec))
+
+
+def _coverage_releases(task: dict, carry: dict, requirements: list) -> dict:
+    """Keep the original supported operations while extending only the keys that cover the reported gap."""
+    kept = carry["kept"]
+    covered = {op for row in kept.values() for op in row.get("operations") or []}
+    findings = carry.get("coverage_rework") or {}
+    missing = (findings.keys() & set(task.get("functions") or [])) - covered
+    if not missing:
+        return {}
+    released = {}
+    for row in requirements:
+        key = row["key"]
+        if key not in kept:
+            continue
+        original = set(kept[key].get("operations") or [])
+        proposed = set(row.get("operations") or [])
+        added = proposed - original
+        if original <= proposed and added and added <= missing:
+            released[key] = sorted({findings[op] for op in added})
+    return released
 
 
 def seed_task(ws: Path, task: dict, base_hash: str, ctx: dict) -> tuple[str, list[str], dict]:
@@ -356,23 +396,35 @@ def merge_kept(ws: Path, task: dict, rec: dict, ctx: dict) -> dict:
     A merge that fails current validation is blocked and returned as a finding."""
     from . import swe1_functional as F
 
-    kept = _kept(ws, task["id"])
-    if rec.get("status") != "VALID" or not kept:
+    if rec.get("status") != "VALID":
+        return rec
+    path = _keep_path(ws, task["id"])
+    try:
+        carry = json.loads(path.read_text())
+        kept = carry["kept"]
+    except (OSError, ValueError, KeyError):
+        return rec
+    if not kept:
         return rec
     ans = rec["doc"]["requirements"]
-    merged = [kept[r["key"]] if r.get("key") in kept else r for r in ans]
+    relevant = _coverage_releases(task, carry, ans) if ctx.get("recovery") else {}
+    preserved = {k: v for k, v in kept.items() if k not in relevant}
+    merged = [preserved.get(r["key"], r) for r in ans]
     have = {r.get("key") for r in merged}
-    merged += [r for k, r in kept.items() if k not in have]  # a kept requirement the answer dropped comes back
+    merged += [r for k, r in preserved.items() if k not in have]  # a kept requirement the answer dropped comes back
     doc = {**rec["doc"], "requirements": merged}
-    if doc == rec["doc"]:
+    if doc == rec["doc"] and not relevant:
         return rec
     errs = F.validate_task(ws, doc, task, ctx)
     ck = V._ckpt(ws, PHASE, task["id"])
     if errs:
         out = {**rec, "doc": doc, "status": "INVALID", "errors": errs, "carry_merge": {"refused": errs[:10]}}
     else:
-        out = {**rec, "doc": doc, "carry_merge": {"restored": sorted(k for k in kept if
-                                                                     kept[k] not in ans)}}
+        out = {**rec, "doc": doc, "carry_merge": {"restored": sorted(k for k, r in preserved.items() if r not in ans)}}
+        if relevant:
+            out["carry_merge"]["coverage_released"] = sorted(relevant)
+            _release_keys(carry, relevant)
+            path.write_text(pretty_json(carry))
     ck.write_text(pretty_json(out))
     return out
 
