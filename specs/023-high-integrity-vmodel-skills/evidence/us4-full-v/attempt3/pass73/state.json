@@ -1,0 +1,165 @@
+{
+  "schema": "forge-c-hi/state@1",
+  "stages": {
+    "sw-arch": {
+      "gates": {
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "outcome": "BLOCKED",
+      "reason": "blocking open points ['OP-SWC-064', 'OP-SWC-065']",
+      "run_id": "r20261130T011614Z-3ad7aa",
+      "state": "blocked",
+      "utc": "2026-11-30T01:54:56Z",
+      "wp_sha256": "e99391495488d7fdc89f9ebb500594dee8c01ffeb5b401e55d6ba7fc02fa1b93"
+    },
+    "sw-design": {
+      "gates": {
+        "build": "PASS",
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "static-analysis": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "outcome": "BLOCKED",
+      "reason": "open blocking findings ['F-sw-design-set-r53-001', 'F-sw-design-set-r53-002'] blocking open points ['OP-SWU-050', 'OP-SWU-051', 'OP-SWU-053', 'OP-SWU-056']",
+      "run_id": "r20261129T182132Z-076c1c",
+      "state": "blocked",
+      "utc": "2026-11-29T20:32:30Z",
+      "wp_sha256": "2e027e1d793191ad47439346ec38ea9205c33ac166ec9d5bc10212fe1497f9f8"
+    },
+    "sw-integ": {
+      "gates": {
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS",
+        "verification": "NOT_RUN"
+      },
+      "outcome": "ACCEPTED_WITH_GAPS",
+      "reason": "required gates NOT_RUN: verification; open major findings ['F-sw-integ-set-r35-001', 'F-sw-integ-set-r35-002', 'F-sw-integ-set-r35-003']",
+      "run_id": "r20261129T100235Z-e13051",
+      "state": "accepted",
+      "utc": "2026-11-29T11:18:26Z",
+      "wp_sha256": "eea0ad15dd97f407a9510db3d5c6d992f96c0ee98f77648f3b11951ea83a036b"
+    },
+    "sw-qual": {
+      "gates": {
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS",
+        "verification": "NOT_RUN"
+      },
+      "outcome": "ACCEPTED_WITH_GAPS",
+      "reason": "required gates NOT_RUN: verification",
+      "run_id": "r20261129T100235Z-e13051",
+      "state": "accepted",
+      "utc": "2026-11-29T14:11:56Z",
+      "wp_sha256": "b76757408c2195f59ce8eb5cbcb501467c8e53b39bb15a58daedf4277a246ce5"
+    },
+    "sw-req": {
+      "fingerprint": {
+        "basis:checklists/requirements-item.json": "d03998b0a068342407c45ad9f1ecbd82a01000831ae97fbe3b6e9db541c0a25a",
+        "basis:checklists/requirements-set.json": "36a71b105f9cb0f75161ba80803249fb8ce3deabc3cba072e21d2947de9d561f",
+        "basis:hi-sw-req-inspector": "57d712f6501fc240b1d636d551ae178bd80d4bb850dc684cad543953418c667c",
+        "docs/rm0486.pdf": "83cb7e9c7f784a4c5dbbedec428adf58d2cbac8cd802d11e2cdc4d504cceaa86",
+        "hi/sw-req/requirements.json": "69f79e01649d2fbc7f222618a8b792846c31f289ebf3c5e1f23f6f331f265902",
+        "hi/sys-arch/architecture.json": "07e753df6341a96b4b3f987f8274f9e33ac00189f909d9c222dc440e28d1b7ec",
+        "hi/sys-req/requirements.json": "b84c765624d7733a8270e2e35f01b4c64706cf7070a2ee3ce4248b09d7a20166",
+        "needs/constraints.md": "5e5f1b304bf001ff76ce780eefc996a109861c4425d7519af3427926846eb585",
+        "needs/product-decisions.md": "f4c19009871d458ef511fc8d6274d6d1e92b1d641f58536c671d5afbc600ce5e",
+        "needs/stakeholder-needs.md": "0a2790f4a8862a206e86c3d1f51360b29195e9db67474ea104f784617a83d3bd",
+        "settings:.hi/project.json": "44b527f27e71b6ca794f592b1b7944606628ab6ec563a3295033958bc40635ac"
+      },
+      "gates": {
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "quality": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "judged_by_family": "claude",
+      "judged_by_model": "claude-opus-5-5",
+      "outcome": "ACCEPTED",
+      "reason": "",
+      "run_id": "r20261130T011614Z-3ad7aa",
+      "state": "accepted",
+      "utc": "2026-11-30T01:37:11Z",
+      "wp_sha256": "69f79e01649d2fbc7f222618a8b792846c31f289ebf3c5e1f23f6f331f265902"
+    },
+    "sys-arch": {
+      "gates": {
+        "doc-sources": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "outcome": "BLOCKED",
+      "reason": "blocking open points ['OP-SYE-024']",
+      "run_id": "r20261130T011614Z-3ad7aa",
+      "state": "blocked",
+      "utc": "2026-11-30T02:19:56Z",
+      "wp_sha256": "cb4ebf674e81ab945bef927c211206dc49e605a16ddaeecedb2a59abf02b43de"
+    },
+    "sys-integ": {
+      "reason": "test failures returned as OP-SIT-004 to sys-arch, OP-SIT-006 to sw-design, OP-SIT-007 to sw-design",
+      "run_id": "r20261129T100235Z-e13051",
+      "state": "blocked",
+      "utc": "2026-11-29T14:23:00Z"
+    },
+    "sys-req": {
+      "fingerprint": {
+        "basis:checklists/requirements-item.json": "d03998b0a068342407c45ad9f1ecbd82a01000831ae97fbe3b6e9db541c0a25a",
+        "basis:checklists/requirements-set.json": "36a71b105f9cb0f75161ba80803249fb8ce3deabc3cba072e21d2947de9d561f",
+        "basis:hi-sys-req-inspector": "f4f771c86ce12451a4da74884fae2e6c795a384632b147e49a012c93027654ec",
+        "docs/rm0486.pdf": "83cb7e9c7f784a4c5dbbedec428adf58d2cbac8cd802d11e2cdc4d504cceaa86",
+        "hi/sys-req/governance.json": "a0728620471fa4d676ed96e3d024a0487923234de0b82214673d7ada6542100f",
+        "hi/sys-req/requirements.json": "b84c765624d7733a8270e2e35f01b4c64706cf7070a2ee3ce4248b09d7a20166",
+        "needs/constraints.md": "5e5f1b304bf001ff76ce780eefc996a109861c4425d7519af3427926846eb585",
+        "needs/product-decisions.md": "f4c19009871d458ef511fc8d6274d6d1e92b1d641f58536c671d5afbc600ce5e",
+        "needs/stakeholder-needs.md": "0a2790f4a8862a206e86c3d1f51360b29195e9db67474ea104f784617a83d3bd",
+        "settings:.hi/project.json": "44b527f27e71b6ca794f592b1b7944606628ab6ec563a3295033958bc40635ac"
+      },
+      "gates": {
+        "governance": "PASS",
+        "independence": "PASS",
+        "quality": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "validate": "PASS"
+      },
+      "judged_by_family": "claude",
+      "judged_by_model": "claude-opus-5-5",
+      "outcome": "ACCEPTED",
+      "reason": "",
+      "run_id": "r20261129T222514Z-269a80",
+      "state": "accepted",
+      "utc": "2026-11-29T22:30:40Z",
+      "wp_sha256": "b84c765624d7733a8270e2e35f01b4c64706cf7070a2ee3ce4248b09d7a20166"
+    },
+    "unit-verif": {
+      "gates": {
+        "coverage": "PASS",
+        "independence": "PASS",
+        "scope": "PASS",
+        "trace": "PASS",
+        "unit-test": "PASS",
+        "validate": "PASS"
+      },
+      "outcome": "ACCEPTED_WITH_GAPS",
+      "reason": "open major findings ['F-unit-verif-set-r40-001']",
+      "run_id": "r20261129T100235Z-e13051",
+      "state": "accepted",
+      "utc": "2026-11-29T10:05:13Z",
+      "wp_sha256": "9c8a13a85e0bf1d478206c79d3f9e3fb75e53db93237a236c4c13e82c8037009"
+    }
+  }
+}

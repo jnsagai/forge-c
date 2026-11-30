@@ -423,3 +423,9 @@ contradictions between earlier decisions.
 | ID | Decision |
 |---|---|
 | CON-SUP-221 | **"Inputs" in CON-SUP-132 means not driven (clarifies CON-SUP-132; relaxes nothing).** "The microcontroller pins are inputs in that interval" means that the microcontroller does not drive PA0, PA1 or PA2: their output drivers are off and the pins are high impedance, so only the external pull-downs set the level. The reset state of the selected microcontroller, analog mode with the internal pulls disabled (RM0486), is such a state and is what CON-SUP-132 intends; a digital input mode is not required. An internal pull-up in that interval would not meet CON-SUP-132. Nothing else in CON-SUP-132 changes: software configures the three pins as outputs driven low before any other start-up step. |
+
+**Sixty-first round.** Answers the system architecture (OP-SYE-024): whether the checked memory must be readable from interrupt handlers.
+
+| ID | Decision |
+|---|---|
+| CON-SUP-222 | **Checked memory readable in Handler mode too (completes CON-SUP-218 (1); relaxes nothing).** Yes. The memory of CON-SUP-218 (1), the application image with the task table, the configuration block and both reference words, is readable by ordinary loads in the secure state in privileged Thread mode and in Handler mode, from any of the supervisor's handlers of CON-SUP-188 and CON-SUP-218 (`SPARE0_IRQHandler` and `SPARE1_IRQHandler` included), from the instant the boot code calls the start entry function until the next reset. Providing that access at the linker addresses is the integrator's, and it is part of the sixth item the integrator confirms (CON-SUP-218 (7)). Which context makes the run-time check reads stays a design matter. |
