@@ -1,0 +1,487 @@
+# Draft inspection checklist for vendor-code recovery architecture (SWE.2).
+#
+# Scope the review to the frozen work order. Record a verdict and evidence
+# locators for each required check. If a conditional topic is outside the
+# scope, cite the affected target, variant, or safety decision and the reason.
+# If applicability or required evidence is unresolved, record a finding.
+# For a finding, cite the affected IDs and source locators, the expected
+# and observed behavior, and the evidence needed to close it.
+# Editable PlantUML (.puml) sources define the SWE.2 architecture. Model
+# the components, interfaces, interactions and applicable states in PlantUML.
+# Use software_architecture.md to record design decisions and their rationale,
+# with links to the affected model elements. Freeze the model, rendered views,
+# decision record, trace matrices and contracts under the same baseline.
+# The author may use the STRADA workshops and USART model as modeling
+# references. Derive target behavior from this work order's approved inputs.
+# Use the approved Automotive SPICE 4.0 baseline and the supplied
+# ISO 26262:2018 reference. The current TIM pilot uses RM0486 (SWE2-15).
+# Apply the ASIL B highly recommended notation, design and verification
+# practices as review criteria for this profile. Record the rationale for
+# selected methods or substitutions against the relevant design objective
+# under ISO 26262-6:2018 4.3. Use the approved safety scope and allocations
+# to establish the actual ASIL (SWE2-25).
+#
+# This draft sits outside the runtime checklist paths. Runtime adoption
+# requires moving the legacy Markdown structure checks to the PlantUML
+# model and its linked interface, register and allocation evidence.
+# The review scopes below also need runtime support for scoped verdicts.
+
+schema: forge-c/inspection-checklist/v0.4
+phase: SWE.2
+version: '0.4'
+extends:
+  path: factory/release-manager/checklists/SWE.2.yaml
+  sha256: 3522b34a4574ab72d29061a8a3c4bb6cbedd3dfbcf7e59244f38ad36f01d6404
+policy_overrides: {}  # v0.4 may only ADD checks; v0.3 policy is inherited unchanged
+review_scopes:
+  per_swc:
+    review_instructions: >-
+      Run this checklist once for each in-scope software component in the frozen
+      PlantUML model. Record verdicts by SWC ID and check ID. Review the component's
+      responsibilities, requirement allocations, provided and required interfaces,
+      scenarios and states, hardware access, resource estimates, and applicable
+      safety behavior. Cite the affected interface, operation or scenario ID on
+      each finding so rework can target it. Treat external participants as
+      dependencies unless the work order also includes them as developed SWCs.
+    check_ids: [
+      SWE2-01, SWE2-02, SWE2-03, SWE2-04, SWE2-05, SWE2-07, SWE2-11, SWE2-12,
+      SWE2-13, SWE2-14, SWE2-15, SWE2-16, SWE2-17, SWE2-18, SWE2-19, SWE2-20,
+      SWE2-21, SWE2-22, SWE2-23, SWE2-24, SWE2-25, SWE2-26, SWE2-28, SWE2-29
+    ]
+  whole_architecture:
+    review_instructions: >-
+      Run one checklist for the complete frozen architecture. Verify full
+      requirement and scenario coverage, consistent contracts at both ends of
+      connections, end-to-end behavior, and decisions affecting multiple SWCs.
+      Review overall scheduling, shared resources and aggregate estimates,
+      applicable safety allocations and interference, and the SWE.3 and SWE.5
+      handoff. Reference the component evidence where it supports a shared check.
+      Record architecture-wide verdicts even when every individual SWC has passed.
+    check_ids: [
+      SWE2-01, SWE2-03, SWE2-04, SWE2-05, SWE2-06, SWE2-07, SWE2-08, SWE2-09,
+      SWE2-10, SWE2-12, SWE2-13, SWE2-14, SWE2-15, SWE2-17, SWE2-18, SWE2-19,
+      SWE2-20, SWE2-22, SWE2-23, SWE2-24, SWE2-25, SWE2-26, SWE2-27, SWE2-28,
+      SWE2-29, SWE2-30
+    ]
+  verdict_reuse: >-
+    Cite the passing inspection and verify that the component evidence, linked
+    requirements, interfaces, variant, dependencies and applicable check criteria
+    still hold on the current baseline before carrying forward a verdict. Reinspect
+    affected component and whole-architecture checks after a change. Apply the
+    inherited inspection policy to all required checks in both scopes.
+
+additional_checks:
+- id: SWE2-07
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Record architecture design decisions in software_architecture.md. Explain the
+    context, decision, rationale, constraints, and any material alternatives or
+    consequences. Link each decision to its affected PlantUML elements and relevant
+    requirements or source evidence. Define the architecture itself in the editable
+    PlantUML model.
+  source: Owner direction for PlantUML architecture and Markdown decision records; Automotive SPICE 4.0 SWE.2 BP3
+  evidence:
+  - markdown_architecture_decision_record
+  - affected_plantuml_elements_and_supporting_evidence
+  - recorded_verdict
+- id: SWE2-08
+  required: true
+  severity_if_failed: major
+  criterion: The architecture provides a static (component) view and a dynamic (sequence) view in PlantUML that
+    are syntactically valid, render, name the driver components, show the allocated driver APIs and, for a HAL
+    (or combined LL+HAL) work order whose HAL has a bounded wait, a timeout path (an LL-only work order shows the
+    caller-bounded ready poll; a HAL that never waits shows none).
+  deterministic_check: architecture_views
+  tool: forge-docs-mcp.validate_artifact
+  source: owner request 2026-10-15 (PlantUML static and dynamic views)
+  evidence:
+  - workproduct_reference
+  - views_report_reference
+  - recorded_verdict
+  revisions:
+  - previous_item_sha256: ccb7ba66e36ddbe5f66149069477223f1e550684ed021a0b7456a4b351e4733b
+    item_sha256: b57e86e1a1e2c39d0639ccf7139db9c9e7aa79f77e7832b41a9c60ffab66ce9a
+    unchanged_for:
+      layer: [LL]
+    decision: owner 2026-11-03 (CAPA-133) - a88b61a5 changed only the HAL timeout-path clause; for an LL-only work
+      order SWE2-08 still asks for the static and dynamic views, the driver components, the allocated APIs and the
+      caller-bounded ready poll
+- id: SWE2-09
+  required: true
+  severity_if_failed: major
+  criterion: The LL and the HAL are separate components, each exactly one <<SWC>> element (SWC_LL / SWC_HAL) in the static
+    architecture diagram; every SW requirement is allocated to an SWC by an 'Allocated:' note in the diagram; every connection
+    carries an interface id IF-nn. Matrix 1 (SWR -> architecture) is generated.
+  deterministic_check: swc_allocation
+  applies_when: owner_trace_profile
+  verification_node: gate --step author --phase SWE.2 (presence) and inspection deterministic item
+  source: owner addendum 2026-10-17 (EASA-OR-001, EASA-OR-002, EASA-OR-010); specs/006-enhanced-ai-software-assurance/owner-addendum-2026-10-17.md
+  evidence:
+  - workproduct_reference
+  - traceability_matrix_reference
+  - recorded_verdict
+
+# Baseline scope, requirements provenance, and divergences
+- id: SWE2-10
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Identify the frozen SWE.1 baseline and its acceptance status, vendor delivery, applicable
+    datasheet and reference manual, pinned HAL guideline, target and silicon revision,
+    in-scope layers, instances, build configurations, API inventory and external dependencies.
+    Record document revisions and frozen input fingerprints. Explain scope exclusions and
+    carry forward applicable open SWE.1 findings with their original status and impact on
+    the architecture.
+  source: Feature 025 FR-001, FR-002 and FR-005; Automotive SPICE 4.0 SWE.2 BP1 and BP4
+  evidence:
+  - frozen_input_manifest_and_target_scope
+  - swe1_baseline_reference_and_open_findings
+  - vendor_api_and_build_configuration_index
+  - recorded_verdict
+- id: SWE2-11
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Reconcile each allocated SWE.1 behavior with its vendor code, datasheet or reference manual
+    locator and exact applicability. Follow the applicable documents for documented behavior
+    and use the delivered code for established software-only behavior outside document coverage.
+    Link observations in the delivered code to the implementation site and build configuration.
+    Classify simulations, tests, fixtures, benchmarks and measurements as verification or
+    analysis evidence only. Route new behavior or an unsupported, contradictory or incomplete
+    requirement through SWE.1 change control.
+  source: Feature 025 FR-002 through FR-005; Automotive SPICE 4.0 SWE.2 BP4
+  evidence:
+  - requirement_provenance_and_source_comparison
+  - code_symbol_or_condition_locator
+  - upstream_change_reference_where_needed
+  - recorded_verdict
+- id: SWE2-12
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    For each confirmed divergence, link the defect, affected SWR, architectural element, API
+    and variant to source locators, the documented intended behavior and the observed delivered
+    behavior. Identify affected static and dynamic views and keep the original fingerprints.
+    Record unresolved authoritative-document conflicts as engineering decisions and suspected
+    differences as unverified. If a verified defect is eligible for the selected local repair
+    mode, identify the bounded SWE.3 correction and independent before/after and regression
+    checks. Keep implementation changes in SWE.3.
+  source: Feature 025 FR-003 and FR-006 through FR-009
+  evidence:
+  - source_comparison_and_deviation_register
+  - affected_architecture_and_repair_or_disposition_reference
+  - recorded_verdict
+
+# Static design and guideline conformance
+- id: SWE2-13
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Model the architecture boundary, component hierarchy and responsibilities in the
+    PlantUML component view (architecture_static.puml). Show the application and external
+    services, scoped HAL and LL, other applicable components and hardware participants,
+    and the interfaces connecting them. Identify software unit boundaries needed for
+    allocation and SWE.3 derivation. Use stable component, port, interface and operation
+    IDs with clear ownership, direction and justified dependencies.
+    Check that the hierarchy reflects cohesive responsibilities and clear ownership
+    from top-level components to unit boundaries. Include an informal context overview
+    in PlantUML with a labeled boundary and external connections. Use natural-language
+    notes in the model to explain architectural constraints and behavior that need clarification.
+    Record why the chosen notations make the design understandable and verifiable.
+  source: >-
+    Automotive SPICE 4.0 SWE.2 BP1; ISO 26262-6:2018 7.4.1 through 7.4.5,
+    ASIL B ++ in Table 2 rows 1a and 1b and Table 3 row 1a;
+    STRADA static workshop and USART example
+  evidence:
+  - plantuml_component_source_and_rendered_view
+  - plantuml_context_overview_and_notation_rationale
+  - component_dependency_and_unit_index
+  - recorded_verdict
+- id: SWE2-14
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    For each provided and required interface, identify the provider, consumers and operations.
+    Define the public signature, parameter and return types, in/out direction, units and valid
+    values, preconditions, state and side effects, result and error semantics, and data
+    ownership, lifetime or callback context where relevant. Identify shared state and its
+    owners. Reuse interface and operation IDs in both views and trace to the public header
+    and applicable configuration. Document any approved intended contract change separately.
+  source: Automotive SPICE 4.0 SWE.2 BP1; ISO 26262-6:2018 7.4.5; HAL guideline 5.1, 10 and 11.6; STRADA static workshop
+  evidence:
+  - provided_and_required_interface_catalog
+  - frozen_header_and_variant_locators
+  - recorded_verdict
+- id: SWE2-15
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Reference the applicable hardware-software interface and document interaction contracts
+    and owners for peripheral instances, clocks and reset, pins, interrupts, DMA and memory
+    where used. Link the register table and affected operations to the applicable manual
+    sections. Verify that every listed register address or offset is numeric and matches
+    the applicable reference manual. Review field and access semantics, reset state, volatile and
+    read-modify-write behavior, write/clear side effects, and hardware sequencing constraints.
+    Identify unresolved HSI assumptions and their impact.
+  source: Automotive SPICE 4.0 SWE.2 BP1; ISO 26262-6:2018 7.3.1 and 7.4.5; HAL guideline 11.7, 11.10 and 12; Feature 025 FR-003
+  evidence:
+  - hardware_software_interface_reference_and_ownership
+  - register_table_and_reference_manual_locators
+  - recorded_verdict
+- id: SWE2-16
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Trace HAL services to applicable LL, core or CMSIS services. Review layer-owned types
+    and resources, translation at layer boundaries, API compatibility, and ownership of
+    state, parameter checks, status, callbacks and timeouts. Review LL independence from
+    HAL, one-shot hardware access and caller ownership of sequencing when applicable.
+    Justify applicable exceptions to normal layering or mixed HAL/LL use against the
+    guideline and the delivered source.
+  source: HAL driver guideline v1.2 sections 3.1, 5, 10, 11.6, 11.10, 12.1 and 12.10 through 12.12
+  evidence:
+  - layer_ownership_and_public_api_comparison
+  - hal_to_ll_core_or_cmsis_operation_map
+  - guideline_conformance_and_exception_disposition
+  - recorded_verdict
+- id: SWE2-17
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Identify feature and device selection, compile-time options, conditional APIs and
+    dependencies for each supported configuration in scope. Review public HAL naming and
+    types, module boundaries, handle and instance ownership, and applicable time base and
+    OS abstraction. Where the selected target exposes security or privilege boundaries,
+    show allowed access, configuration and failure behavior with applicable source locators.
+  source: Automotive SPICE 4.0 SWE.2 BP1; ISO 26262-6:2018 7.4.2 and 7.4.5; HAL guideline 5.1, 7 through 10, 11.8, 11.9, 13 and 14
+  evidence:
+  - variant_and_build_option_map
+  - handle_instance_and_platform_dependency_descriptions
+  - security_or_privilege_applicability_evidence
+  - recorded_verdict
+
+# Dynamic design
+- id: SWE2-18
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Model the dynamic architecture using PlantUML sequence diagrams. Provide the primary
+    dynamic source (architecture_dynamic.puml) and an index linking every in-scope external
+    operation to one or more scenarios, including configuration-dependent APIs and callbacks.
+    Cover lifecycle, configuration, polling, IRQ, DMA, abort, completion and failures for
+    the programming models supported by the selected target. Related operations may share a
+    scenario when their triggers, variant conditions and effects remain traceable.
+  source: Automotive SPICE 4.0 SWE.2 BP2; ISO 26262-6:2018 7.4.5; HAL guideline 11.1 through 11.5; STRADA dynamic workshop and USART example
+  evidence:
+  - operation_to_scenario_coverage_index
+  - plantuml_sequence_sources_and_rendered_views
+  - recorded_verdict
+- id: SWE2-19
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Show the trigger, actors and component lifelines, component-level control and data flow,
+    and observable result. Tie messages to operations from the static interfaces. Distinguish
+    synchronous return from asynchronous start, completion and callbacks. Show relevant
+    guards, alternate and error paths, loop termination, parameter flow, timing and ownership
+    handoffs. State initialization or other independent preconditions and trace them to their
+    requirements or documented source.
+  source: Automotive SPICE 4.0 SWE.2 BP2; ISO 26262-6:2018 7.4.5; HAL guideline 11.3 and 11.4; STRADA dynamic workshop
+  evidence:
+  - scenarios_with_static_operation_references
+  - scenario_preconditions_and_control_data_flow
+  - recorded_verdict
+- id: SWE2-20
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Review task, caller, ISR and DMA contexts where applicable. Show scheduling or priority
+    assumptions, preemption and reentrancy rules for same or different instances, shared
+    resource arbitration, buffer lifetime and visibility, and synchronization or atomicity
+    requirements. Identify event acknowledgement and ownership, race or overlap controls,
+    callback execution context, and the caller or time base responsible for bounded waiting.
+    Show that activation, priorities, blocking and preemption are compatible with
+    required ordering and timing. For each shared hardware or software resource, identify
+    its owner, clients, access rules, and how the design prevents or handles conflicting
+    access. Cite the applicable PlantUML interactions and supporting scheduling or
+    resource analysis.
+  source: >-
+    Automotive SPICE 4.0 SWE.2 BP2 and BP3; ISO 26262-6:2018 7.4.3 and 7.4.5,
+    ASIL B ++ in Table 3 rows 1f and 1i;
+    HAL guideline 3.1, 11.3, 11.4, 11.6, 11.8 and 11.9
+  evidence:
+  - execution_context_and_shared_resource_analysis
+  - scheduling_and_conflicting_access_evidence
+  - annotated_irq_dma_or_polling_scenarios
+  - recorded_verdict
+- id: SWE2-21
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Describe applicable modes and transitions, including entry and exit, configuration
+    prerequisites, ready or busy behavior, error and timeout outcomes, abort or cleanup and
+    restart. Show which component owns state and which transitions a caller can observe.
+    Use a PlantUML state diagram where mode or state affects the contract. Reconcile
+    its transitions with the sequence diagrams and applicable HAL programming model.
+  source: Automotive SPICE 4.0 SWE.2 BP2; ISO 26262-6:2018 7.4.5; HAL guideline 11.1, 11.3, 11.6 and 11.8; STRADA dynamic workshop
+  evidence:
+  - plantuml_state_source_and_rendered_view_where_applicable
+  - lifecycle_error_and_recovery_scenarios
+  - recorded_verdict
+
+# Traceability, analysis, and resource estimates
+- id: SWE2-22
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Check every in-scope SWE.1 requirement forward to its responsible architecture elements
+    and back from those elements to the requirements and supporting sources. Include applicable
+    functional, nonfunctional and safety allocations. Resolve every referenced SWR ID
+    against the baseline. Verify that modeled driver APIs have allocations and resolve
+    to concrete operations. Check that the decision links, register and operation
+    contracts, and allocation matrix agree with the PlantUML model. Resolve missing or
+    stale links and conflicting semantics. Record the impact of changed inputs or
+    requirements and distinguish approved reuse from pending reinspection.
+  source: Automotive SPICE 4.0 SWE.2 BP4; ISO 26262-6:2018 7.4.2 and 7.4.6; Feature 025 FR-005; STRADA static and dynamic workshops
+  evidence:
+  - bidirectional_allocation_and_consistency_results
+  - baseline_change_and_impact_record_where_applicable
+  - recorded_verdict
+- id: SWE2-23
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Assess feasibility on the target hardware, toolchain and operating environment. Record
+    relevant design criteria, assumptions, alternatives or reuse rationale, trade-offs and
+    unresolved risks. Limit component size and complexity to what its responsibilities
+    need. Inspect the PlantUML model for excessive responsibilities, branching, interfaces
+    or shared state and justify material complexity. Verify strong cohesion by checking
+    that each component groups related responsibilities. Verify loose coupling by
+    checking that dependencies use explicit interfaces and that components encapsulate
+    their internals. Record evidence and rationale for material exceptions. Assess
+    configuration, testability, maintainability, and feasibility of unit construction
+    and integration. Trace reuse to the selected vendor revision and integration scope.
+  source: >-
+    Automotive SPICE 4.0 SWE.2 BP3; ISO 26262-6:2018 7.4.1 through 7.4.3,
+    7.4.7 and 7.4.14, ASIL B ++ in Table 3 rows 1b, 1d and 1e
+  evidence:
+  - architecture_analysis_and_decision_records
+  - component_complexity_cohesion_and_coupling_review
+  - target_environment_constraints_and_reuse_assessment
+  - recorded_verdict
+- id: SWE2-24
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Estimate upper bounds during SWE.2 for applicable execution time and CPU load, RAM
+    including static data, stack and heap, program storage, and communication resources.
+    Show allocations by component or shared owner, target and build assumptions, input
+    values, method and uncertainty. Compare to evidenced budgets where allocated and
+    flag unresolved feasibility. Treat measurements as corroboration and record estimates
+    as design evidence, with no numerical requirement created by a benchmark or estimate.
+  source: Automotive SPICE 4.0 SWE.2 BP3; ISO 26262-6:2018 7.4.13; Feature 025 FR-004
+  evidence:
+  - resource_estimate_with_method_allocations_and_assumptions
+  - applicable_budget_provenance_and_feasibility
+  - recorded_verdict
+
+# Functional safety applicability and verification
+- id: SWE2-25
+  required: true
+  severity_if_failed: critical
+  criterion: >-
+    Record approved safety scope and applicability. Where safety requirements apply, cite
+    the software safety baseline, refined HSI and development environment. Allocate safety
+    requirements and their assigned ASIL through components to affected units. Apply the
+    highest allocated ASIL to each component. For unchanged pre-existing elements relied
+    on for safety, record applicable qualification or reuse evidence, or its open gap.
+    Refer unresolved allocations or tailoring to the established safety process.
+  source: ISO 26262-6:2018 7.3 and 7.4.4, 7.4.6 through 7.4.8; ISO 26262-8:2018 clause 12
+  evidence:
+  - approved_safety_scope_and_prerequisite_references
+  - safety_allocation_and_reuse_qualification_evidence
+  - recorded_verdict
+- id: SWE2-26
+  required: true
+  severity_if_failed: critical
+  criterion: >-
+    Where applicable, link the architectural safety analysis and fault effects to the
+    safety mechanism requirements, responsible components, fault detection, notification,
+    containment and safe or degraded behavior. Show recovery and allocated response
+    timing where specified, including fault paths through dependencies. Capture analysis
+    assumptions, effectiveness evidence and unresolved safety findings.
+  source: ISO 26262-6:2018 7.4.10 through 7.4.12 and 7.5.2; ISO 26262-9:2018 clause 8
+  evidence:
+  - architectural_safety_analysis_report_or_scope_rationale
+  - safety_mechanism_and_fault_response_trace
+  - recorded_verdict
+- id: SWE2-27
+  required: true
+  severity_if_failed: critical
+  criterion: >-
+    Where mixed ASIL or safety and nonsafety components coexist, document the highest
+    ASIL treatment or the approved coexistence basis. Where a safety argument relies
+    on independence, freedom from interference or partitioning, link the dependent
+    failure analysis and controls for memory, execution time, shared hardware, communication
+    and data flow. Identify partitioning support and integration evidence needed to
+    demonstrate effectiveness for the applicable ASIL. Trace any decomposition to the
+    approved safety allocation and independence rationale.
+  source: ISO 26262-6:2018 7.4.8 through 7.4.11 and 7.5.3; ISO 26262-9:2018 clauses 5 through 7
+  evidence:
+  - safety_coexistence_and_partitioning_scope_or_evidence
+  - dependent_failure_analysis_and_integration_verification_references
+  - recorded_verdict
+- id: SWE2-28
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Verify that each applicable PlantUML source is editable, renders successfully, and is
+    included in the frozen baseline with its rendered view. Verify that frozen architecture
+    against SWE.1, the target environment and applicable HAL guideline sections.
+    Use independent design inspection of the frozen PlantUML model and linked
+    evidence as the preferred ASIL B verification method. Record the verification
+    objectives, review criteria and results, including the ASIL B design properties
+    in SWE2-13, SWE2-20 and SWE2-23. For applicable safety scope, justify the
+    selection and any alternative or complementary methods against the safety
+    requirements and assigned ASIL. Link results, findings and closure evidence
+    to the exact model revision and reviewer. Existing independent inspection and
+    blocked safety disposition govern unresolved mandatory findings.
+  source: >-
+    ISO 26262-6:2018 4.3, 7.4.14 and 7.5.4, ASIL B ++ in Table 4 row 1b;
+    ISO 26262-8:2018 clause 9; Automotive SPICE 4.0 SWE.2 BP3 and BP4
+  evidence:
+  - frozen_plantuml_sources_and_render_results
+  - architecture_verification_methods_and_report
+  - hal_guideline_review_and_target_compatibility_evidence
+  - independent_inspection_findings_and_closure_references
+  - recorded_verdict
+
+# Downstream handoff and communication
+- id: SWE2-29
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Give SWE.3 the unit boundaries, applicable requirements, interface and state contracts,
+    constraints and verified deviation links needed for detailed design. Give SWE.5 the
+    component interactions, data paths, scenarios, variant conditions and observable
+    outcomes needed for integration verification, including applicable concurrency, timing
+    and failure cases. Keep detailed algorithms and unit construction in SWE.3.
+  source: Automotive SPICE 4.0 SWE.2 BP1 through BP4 and SWE.5; ISO 26262-6:2018 7.4.2 and 7.4.4; STRADA dynamic and detailed design workshops
+  evidence:
+  - swe3_architecture_to_unit_design_handoff
+  - swe5_integration_verification_basis
+  - recorded_verdict
+- id: SWE2-30
+  required: true
+  severity_if_failed: major
+  criterion: >-
+    Identify the agreed architecture revision and the affected parties. Record the
+    technical agreement and communication through the applicable workflow, including
+    design decisions, variants, changes, accepted scope and unresolved findings.
+    Give each outstanding item a traceable impact, disposition and follow-up owner.
+  source: Automotive SPICE 4.0 SWE.2 BP5 and output information items 13-51, 13-52 and 15-51
+  evidence:
+  - architecture_agreement_and_communication_record
+  - decision_and_open_issue_disposition
+  - recorded_verdict

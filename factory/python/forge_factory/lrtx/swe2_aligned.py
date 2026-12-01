@@ -1,0 +1,626 @@
+"""Opt-in SWE.2 pilot for the sealed SPI module baseline and two account models."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import yaml
+
+from ..common import REPO_ROOT, canonical_json, sha256_bytes, sha256_file, utc_now
+from ..inspection.views import plantuml_jar
+from . import structured
+from .cloud_bridge import ClaudeCliBackend, CodexBackend
+
+PHASE = "SWE.2"
+AUTHOR = "gpt-6.1-terra"
+INSPECTOR = "claude-opus-5-5"
+SOURCE_ORDER = "WO-F014-SWE1-SPIM-20261113-L51E"
+SOURCE_BASELINE = "BL-SWE.1-004"
+SOURCE_INSPECTION = "INS-SWE.1-004"
+SOURCE_HASH = "378d1412d0fb605b32d51f7aa63b61c4e88e7614ec2890b6e9538ee7c790ec3b"
+COMPONENTS = ("HAL_SPI", "LL_SPI")
+OVERALL = "whole_architecture"
+SCOPES = (*COMPONENTS, OVERALL)
+CHECKLIST = "specs/025-vendor-code-recovery/checklists/SWE.2.yaml"
+MANIFEST = ".forge-run/manifest.json"
+SWE1 = "workproducts/SWE.1"
+BASELINE = f"configuration/baselines/SWE.1/{SOURCE_BASELINE}.json"
+INSPECTION = f"inspection/SWE.1/{SOURCE_INSPECTION}.json"
+THRESHOLD = 90
+NUMERIC_SOURCE_GAPS = {
+    "SWR-018": "64 B static RAM release limit",
+    "SWR-019": "4096 B flash release limit",
+    "SWR-026": "1000 microsecond transfer limit tied to integration-test conditions",
+}
+
+TEXT = {"type": "string"}
+
+
+def array(item):
+    return {"type": "array", "items": item}
+
+
+def obj(**properties):
+    return {"type": "object", "properties": properties, "required": list(properties), "additionalProperties": False}
+
+
+DESIGN = obj(
+    static=TEXT,
+    dynamic=TEXT,
+    state=TEXT,
+    decisions=TEXT,
+    analyses=TEXT,
+    interfaces=array(obj(id=TEXT, contract=TEXT)),
+    allocation=array(obj(requirement=TEXT, component=TEXT, element=TEXT)),
+    scenarios=array(obj(operation=TEXT, component=TEXT, element=TEXT)),
+    deviations=array(obj(requirement=TEXT, expected=TEXT, observed=TEXT, source=TEXT, disposition=TEXT)),
+    repair=obj(expected=TEXT, changed=TEXT, evidence=TEXT, adjacent_checks=TEXT),
+)
+REVIEW = obj(items=array(obj(
+    id=TEXT,
+    verdict={"type": "string", "enum": ["PASS", "FAIL"]},
+    evidence=TEXT,
+    affected_element=TEXT,
+    expected=TEXT,
+    observed=TEXT,
+    correction=TEXT,
+    editorial={"type": "boolean"},
+)))
+
+
+class Refused(ValueError):
+    """The evidence or runtime failed to support a decision."""
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def identity(value):
+    return sha256_bytes(canonical_json(value))
+
+
+def write(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def source(ws, path, *, text=None):
+    if text is None:
+        return structured.source(ws, path)
+    return {"path": path, "sha256": sha256_file(ws / path), "text": text}
+
+
+def bind_inputs(ws):
+    manifest, baseline, inspection = (read(ws / rel) for rel in (MANIFEST, BASELINE, INSPECTION))
+    if (manifest["work_order"], manifest["peripheral"], manifest["layer"]) != (SOURCE_ORDER, "spi", "LL+HAL"):
+        raise Refused("UNEXPECTED_SWE1_SOURCE")
+    if (baseline["baseline_id"], baseline["baseline_hash"], identity(baseline["files"])) != (
+            SOURCE_BASELINE, SOURCE_HASH, SOURCE_HASH):
+        raise Refused("WRONG_SWE1_BASELINE")
+    if (inspection["baseline_id"], inspection["baseline_hash"], inspection["verdict"],
+            inspection["inspector_role"]) != (SOURCE_BASELINE, SOURCE_HASH, "PASS", "swe1-inspector"):
+        raise Refused("SWE1_PASS_EVIDENCE_MISSING")
+    if inspection.get("findings") or inspection.get("author_role") == inspection["inspector_role"]:
+        raise Refused("SWE1_INSPECTION_HAS_FINDINGS_OR_ROLE_CONFLICT")
+    files = {MANIFEST: sha256_file(ws / MANIFEST), BASELINE: sha256_file(ws / BASELINE),
+             INSPECTION: sha256_file(ws / INSPECTION), **baseline["files"]}
+    for row in [*manifest["inputs"], *manifest["delivered"]]:
+        files[row["path"]] = row["sha256"]
+    for path, digest in files.items():
+        artifact = ws / path
+        if not artifact.is_file() or artifact.is_symlink() or not artifact.resolve().is_relative_to(ws):
+            raise Refused(f"UNSAFE_OR_MISSING_INPUT:{path}")
+        if sha256_file(artifact) != digest:
+            raise Refused(f"FROZEN_INPUT_MISMATCH:{path}")
+    if not any(row["path"].endswith("hal_driver_guideline.md") for row in manifest["inputs"]):
+        raise Refused("HAL_GUIDELINE_MISSING")
+    return manifest, identity(files)
+
+
+def checklist():
+    candidate = yaml.safe_load((REPO_ROOT / CHECKLIST).read_text())
+    base_path = REPO_ROOT / candidate["extends"]["path"]
+    if sha256_file(base_path) != candidate["extends"]["sha256"] or candidate.get("policy_overrides"):
+        raise Refused("CHECKLIST_BASE_INTEGRITY")
+    base = yaml.safe_load(base_path.read_text())
+    checks = {row["id"]: row for row in [*base["checks"], *candidate["additional_checks"]]}
+    scopes = {k: candidate["review_scopes"][k]["check_ids"] for k in ("per_swc", OVERALL)}
+    if set(checks) != {item for ids in scopes.values() for item in ids}:
+        raise Refused("CHECKLIST_SCOPE_COVERAGE")
+    return checks, scopes, sha256_file(REPO_ROOT / CHECKLIST), base["policy"]
+
+
+def selected_requirements(ws, scope):
+    path = f"{SWE1}/requirement_attributes.json"
+    requirements = read(ws / path)["requirements"]
+    if scope in COMPONENTS:
+        prefix = scope + "_"
+        layer = scope.split("_", maxsplit=1)[0]
+        peer_layer = next(c.split("_", maxsplit=1)[0] for c in COMPONENTS if c != scope)
+        requirements = [r for r in requirements if
+                        any(op.startswith(prefix) for op in r["operations"])
+                        or r.get("allocated_interface") in (scope, f"SWC_{scope}")
+                        or (not r["operations"] and (f"SPI {layer} driver" in r["statement"]
+                            or f"SPI {peer_layer} driver" not in r["statement"]))]
+        if not requirements:
+            raise Refused(f"NO_REQUIREMENTS:{scope}")
+    return requirements
+
+
+def inventory(ws, scope):
+    rows = read(ws / "inputs/governance-inventory.json")["api"]
+    return sorted({row["function"] for row in rows
+                   if row["scope_class"] == "in" and (scope == OVERALL or row["component"] == scope)})
+
+
+def evidence(ws, scope, manifest, *, include_delivery=False):
+    req_path = f"{SWE1}/requirement_attributes.json"
+    reqs = selected_requirements(ws, scope)
+    compact = [{k: r[k] for k in ("id", "statement", "operations", "links") if k in r} for r in reqs]
+    sources = [source(ws, req_path, text=json.dumps(compact, ensure_ascii=False)),
+               source(ws, f"{SWE1}/governance/governance-package.json"),
+               source(ws, "inputs/governance-inventory.json",
+                      text=json.dumps({"in_scope_operations": inventory(ws, scope)}))]
+    paths = [row["path"] for row in manifest["inputs"] if row["role"] in
+             ("reference_manual_memory_map", "reference_manual_register_conventions")]
+    if scope in COMPONENTS or include_delivery:
+        paths += [row["path"] for row in manifest["delivered"] if
+                  row["path"].startswith(("software/hal/", "software/ll/"))
+                  and (scope == OVERALL or row["path"].startswith(
+                      "software/" + scope.split("_", maxsplit=1)[0].lower() + "/"))]
+    for rel in paths:
+        sources.append(source(ws, rel))
+    rm = next(row["path"] for row in manifest["inputs"] if row["role"] == "reference_manual_spi_chapter")
+    manual = (ws / rm).read_text()
+    sections = list(re.finditer(r"(?m)^#{2,6} (67\.\d+(?:\.\d+)?)\s+", manual))
+    selected = {"67.1", "67.2", "67.3", "67.4.3", "67.4.4", "67.4.7", "67.4.9", "67.4.10",
+                "67.4.11", "67.4.12", "67.4.13", "67.4.14", "67.5.1", "67.5.2", "67.5.3",
+                "67.6", "67.7", "67.11.15"}
+    for r in reqs:
+        for link in r["links"]:
+            if link.get("input_id") == "IN-02":
+                selected.update(re.findall(r"\b67\.\d+(?:\.\d+)?\b", link.get("locator", "")))
+    indexes = [i for i, match in enumerate(sections) if match[1] in selected and not match[1].startswith("67.9")]
+    manual_text = "\n".join(manual[sections[i].start():sections[i + 1].start() if i + 1 < len(sections) else len(manual)]
+                            for i in indexes)
+    sources.append(source(ws, rm, text=manual_text))
+    vectors = next(row["path"] for row in manifest["inputs"] if row["role"] == "reference_manual_interrupt_mapping")
+    rows = (ws / vectors).read_text().splitlines()
+    sources.append(source(ws, vectors, text="\n".join(f"{i} {line}" for i, line in enumerate(rows, 1)
+                                                       if re.search(r"\bSPI[1-6]\b", line))))
+    guide = "inputs/hal_driver_guideline.md"
+    lines = (ws / guide).read_text().splitlines()
+    ranges = [(282, 318), (349, 410), (3064, 3134), (6586, 6670), (7790, 7816)]
+    excerpts = "\n\n".join(f"Lines {a}–{b}\n" + "\n".join(lines[a - 1:b]) for a, b in ranges)
+    sources.append(source(ws, guide, text=excerpts))
+    ds = next(row["path"] for row in manifest["inputs"] if row["role"] == "datasheet")
+    ds_lines = (ws / ds).read_text().splitlines()
+    matches = [i for i, line in enumerate(ds_lines) if re.search(r"\bSPI\d*\b|\bSTM32N657X0\b", line)]
+    indexes = sorted({j for i in matches for j in range(max(0, i - 1), min(len(ds_lines), i + 2))})
+    excerpts = "\n".join(f"{i + 1} {ds_lines[i]}" for i in indexes)
+    sources.append(source(ws, ds, text=excerpts))
+    gaps = {r["id"]: NUMERIC_SOURCE_GAPS[r["id"]] for r in reqs
+            if r["id"] in NUMERIC_SOURCE_GAPS and not r["links"]}
+    if gaps:
+        sources.append(source(ws, req_path, text=json.dumps({"frozen_numeric_limits_with_open_provenance": gaps})))
+    return sources
+
+
+def model_call(model, role, task, instructions, sources, criteria, schema):
+    packet = structured.packet(
+        phase=PHASE, task=task, role=role, instructions=instructions, sources=sources,
+        criteria=criteria, model=model, output_schema=schema, output_reserve=20000,
+        with_lessons=False,
+    )
+    body = structured.request_body(packet)
+    if model == AUTHOR:
+        backend = CodexBackend(os.environ["FORGE_SPI_CODEX_HOME"])
+        config = {"model": model, "reasoning_effort": "high", "timeout_s": 1800}
+    else:
+        backend = ClaudeCliBackend()
+        config = {"model": model, "effort": "medium", "timeout_s": 1800}
+    try:
+        answer = backend.answer(body, config)
+        result = json.loads(answer["text"])
+    except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
+        raise Refused(f"MODEL_RESPONSE_REFUSED:{role}:{type(exc).__name__}") from exc
+    if errors := structured.validate(result, schema):
+        raise Refused(f"MODEL_SCHEMA:{role}:" + ",".join(errors[:6]))
+    return result
+
+
+VIEWS = {"static": "architecture_static.puml", "dynamic": "architecture_dynamic.puml",
+         "state": "architecture_state.puml"}
+BLOCKS = (*COMPONENTS, "SHARED")
+
+
+FORBIDDEN_PUML = re.compile(r"(?im)^\s*!|%[a-z_]+\s*\(|\[\[|<\s*img\b|https?://")
+
+
+def view_blocks(text):
+    pattern = r"(?ms)^' BEGIN (HAL_SPI|LL_SPI|SHARED)\n(.*?)^' END \1\s*$"
+    blocks = list(re.finditer(pattern, text))
+    if sorted(m[1] for m in blocks) != sorted(BLOCKS):
+        raise Refused("PLANTUML_BLOCKS_MISSING_OR_DUPLICATED")
+    outer = re.sub(pattern, "", text)
+    if outer.strip().split() != ["@startuml", "@enduml"]:
+        raise Refused("PLANTUML_CONTENT_OUTSIDE_BLOCK")
+    return {m[1]: m[2] for m in blocks}
+
+
+def validate_design(ws, design):
+    findings = []
+    for field in ("static", "dynamic", "state"):
+        value = design[field].strip()
+        if field == "state" and not value:
+            continue
+        if (FORBIDDEN_PUML.search(value) or not value.startswith("@startuml\n")
+                or not value.endswith("\n@enduml") or value.count("@startuml") != 1
+                or value.count("@enduml") != 1):
+            findings.append(f"INVALID_PLANTUML:{field}")
+        try:
+            view_blocks(value)
+        except Refused as exc:
+            findings.append(f"{exc}:{field}")
+    static = design["static"]
+    for component in COMPONENTS:
+        if len(re.findall(rf"(?m)^\s*component\b[^\n]*\bas\s+{component}\b", static)) != 1:
+            findings.append(f"COMPONENT_REQUIRED:{component}")
+    if len(re.findall(r"(?m)^\s*component\b[^\n]*<<SWC>>", static)) != len(COMPONENTS):
+        findings.append("SWC_COUNT")
+    model = "\n".join(design[field] for field in ("static", "dynamic", "state"))
+    requirements = {r["id"] for r in selected_requirements(ws, OVERALL)}
+    if {a["requirement"] for a in design["allocation"]} != requirements:
+        findings.append("SWE1_ALLOCATION_COVERAGE")
+    operations = set(inventory(ws, OVERALL))
+    if {s["operation"] for s in design["scenarios"]} != operations:
+        findings.append("API_SCENARIO_COVERAGE")
+    for component in COMPONENTS:
+        mapped = {s["operation"] for s in design["scenarios"] if s["component"] == component}
+        if mapped != set(inventory(ws, component)):
+            findings.append(f"API_SCENARIO_WRONG_COMPONENT:{component}")
+    for a in design["allocation"]:
+        if a["component"] not in COMPONENTS or not a["element"].strip() or a["element"] not in model:
+            findings.append(f"ALLOCATION_TARGET_MISSING:{a['requirement']}")
+    for s in design["scenarios"]:
+        if not s["element"].strip() or s["element"] not in design["dynamic"] or s["operation"] not in design["dynamic"]:
+            findings.append(f"SCENARIO_TARGET_MISSING:{s['operation']}")
+    if not design["interfaces"] or any(not row["id"].strip() or row["id"] not in static
+                                       or not row["contract"].strip() for row in design["interfaces"]):
+        findings.append("INTERFACE_IDS_OR_CONTRACTS_MISSING")
+    if not design["decisions"].strip() or not design["analyses"].strip():
+        findings.append("DECISIONS_OR_ANALYSIS_MISSING")
+    return findings
+
+
+def render(root, design):
+    jar = plantuml_jar()
+    if jar is None:
+        raise Refused("PLANTUML_NOT_AVAILABLE")
+    for field, name in VIEWS.items():
+        if not design[field].strip():
+            for previous in (root / name, (root / name).with_suffix(".svg")):
+                previous.unlink(missing_ok=True)
+            continue
+        path = root / name
+        path.write_text(design[field].strip() + "\n", encoding="utf-8")
+        command = ["java", "-Djava.awt.headless=true", "-DPLANTUML_SECURITY_PROFILE=SANDBOX",
+                   "-Xmx512m", "-jar", str(jar), "-tsvg", name]
+        result = subprocess.run(command, cwd=root, capture_output=True, timeout=120)
+        svg = path.with_suffix(".svg")
+        if result.returncode or not svg.is_file():
+            raise Refused(f"PLANTUML_RENDER_FAILED:{name}")
+
+
+def status(run, **fields):
+    report = {"phase": PHASE, "updated_at": utc_now(), "author": AUTHOR, "inspector": INSPECTOR,
+              "source_order": SOURCE_ORDER, "source_baseline": SOURCE_BASELINE, "threshold": THRESHOLD,
+              **fields}
+    write(run / "status.json", report)
+    print(json.dumps({k: v for k, v in report.items() if k != "findings"}, ensure_ascii=False), flush=True)
+
+
+def create_design(ws, manifest, current=None, fix=None):
+    instructions = (
+        "Author a single SWE.2 architecture from the independent frozen SPI SWE.1 baseline and vendor delivery. "
+        "Integrate HAL and LL in the same component, sequence and applicable state views. "
+        "The delivered SPI HAL and LL are parallel APIs over one peripheral. Confirm their relationship from the code "
+        "and represent it accurately. The HAL guideline describes newer Cube2 layering. Document concrete deviations "
+        "rather than inventing a HAL-to-LL dependency. Follow applicable datasheet and reference manual behavior. "
+        "Keep delivered-code observations and documented intent identifiable. Record any open engineering conflict. "
+        "SWE.1 remains frozen. Vendor source remains frozen. Avoid fixed RAM, CPU or time targets from tests or simulation. "
+        "Where frozen SWE.1 prescribes a numeric limit without an approved source, retain its trace and record an "
+        "upstream provenance finding. Apply an evidence-based estimate without adopting the unresolved limit. "
+        "Estimate resources and identify assumptions. This is ASPICE_ONLY with QM scope and no approved ASIL allocation. "
+        "Apply the ASIL B architecture recommendations in the checklist as design practices. "
+        f"Return editable PlantUML as {list(VIEWS.values())}. Begin each nonempty file with @startuml "
+        "on its own line and close it with @enduml. No preprocessor, URL, images, network resources or includes. "
+        "Inside each nonempty PlantUML source mark three blocks with standalone comment lines "
+        "' BEGIN SHARED and ' END SHARED, ' BEGIN HAL_SPI and ' END HAL_SPI, "
+        "' BEGIN LL_SPI and ' END LL_SPI (the leading apostrophe is PlantUML comment syntax). "
+        "Use SHARED for common actors, hardware and integration interactions. Keep each developed SWC "
+        "and its owned flows in its block. Include all three blocks, allowing an empty block where appropriate. "
+        "Declare lifelines and external components before they are used. "
+        f"Declare each developed component as component \"label\" <<SWC>> as COMPONENT_ID exactly once using "
+        f"the IDs {COMPONENTS}. Use a plain-language context view and notes, label interface IDs, and show typed "
+        "operations, responsibilities, dependencies, and register or interrupt ownership. Include numbered scenario IDs "
+        "in the dynamic source and list each in-scope operation verbatim there. Multiple related operations can share a "
+        "scenario with distinct behavior still visible. Add a state diagram when state affects the contract. "
+        "In allocation, return exactly the supplied SWE.1 IDs (allow multiple rows per ID) with the responsible "
+        "component and element names present in the PlantUML. In scenarios, map exactly the supplied in-scope "
+        "operations to scenario IDs shown "
+        "in the dynamic source. Put design decisions and rationale only in decisions Markdown. Put separate source-linked "
+        "estimates, verification evidence and analyses in analyses. Keep repair fields empty for first authoring."
+    )
+    sources = evidence(ws, fix["scope"] if fix else OVERALL, manifest, include_delivery=not fix)
+    if fix:
+        instructions += (
+            " Repair exactly the supplied finding before moving on. Preserve previously passed evidence and all "
+            "unrelated design, including all unrelated allocation and scenario entries. Return a complete "
+            "unified design and keep the peer component's blocks byte-identical on a local SWC repair. "
+            "Provide expected, changed, evidence, and adjacent_checks to show what was verified "
+            "against the inspector's correction and any connected interface or scenario."
+        )
+        sources += [{"path": "scoped repair finding", "sha256": identity(fix), "text": json.dumps(fix)},
+                    {"path": "previous design", "sha256": identity(current),
+                     "text": json.dumps(current, ensure_ascii=False)}]
+    checks, scopes, _, _ = checklist()
+    ids = scopes[OVERALL] if not fix or fix["scope"] == OVERALL else scopes["per_swc"]
+    criteria = [f"{i} {checks[i]['criterion']}" for i in ids]
+    return model_call(AUTHOR, "swe2-author", "repair" if fix else "design", instructions, sources, criteria, DESIGN)
+
+
+def inspect(ws, scope, manifest, current, checks, assigned):
+    sources = evidence(ws, scope, manifest)
+    material = review_material(scope, current)
+    sources.append({"path": f"frozen PlantUML and evidence for {scope}", "sha256": identity(material),
+                    "text": json.dumps(material, ensure_ascii=False)})
+    instructions = (
+        f"Independently inspect {scope} against every supplied SWE.2 check ID and the frozen inputs. "
+        "Read the actual model, not claims of completeness. PlantUML defines the architecture. Markdown "
+        "records design decisions. Cite a concrete model element or source for each verdict. For a conditional "
+        "topic outside work-order scope, provide the exact scope rationale as evidence. Actual target is QM "
+        "ASPICE_ONLY, with ASIL B architectural practices applied without claiming an allocated ASIL. "
+        "For failures cite the affected model element, expected behavior, observed behavior and one specific "
+        "correction. Editorial is true only for text corrections without behavior, trace, safety or coverage impact. "
+        "SWE2-09 applies when owner trace profile is active. The delivered SPI HAL and SPI LL APIs are parallel "
+        "and share hardware, so inspect their access and ownership assumptions. Historic numeric engineering targets "
+        "require an applicable authoritative allocation. Apply estimates and never promote benchmarks to requirements."
+    )
+    criteria = [f"{i} [{checks[i]['severity_if_failed']}] {checks[i]['criterion']}" for i in assigned]
+    response = model_call(INSPECTOR, "swe2-inspector", f"inspect:{scope}", instructions, sources, criteria, REVIEW)
+    rows = response["items"]
+    if Counter(row["id"] for row in rows) != Counter(assigned):
+        raise Refused(f"INSPECTION_INCOMPLETE:{scope}")
+    for row in rows:
+        if not row["evidence"].strip() or (row["verdict"] == "FAIL" and
+                any(not row[key].strip() for key in ("affected_element", "expected", "observed", "correction"))):
+            raise Refused(f"INSPECTION_EVIDENCE_MISSING:{scope}:{row['id']}")
+    return rows
+
+
+def review_material(scope, design):
+    material = {key: value for key, value in design.items() if key != "repair"}
+    if scope == OVERALL:
+        return material
+    for field in VIEWS:
+        if material[field].strip():
+            blocks = view_blocks(material[field].strip())
+            material[field] = {name: blocks[name] for name in (scope, "SHARED")}
+    material["allocation"] = [row for row in material["allocation"] if row["component"] == scope]
+    material["scenarios"] = [row for row in material["scenarios"] if row["component"] == scope]
+    return material
+
+
+def freeze(run, design, inputs, checklist_seal):
+    baseline = identity({"design": design, "inputs": inputs, "checklist": checklist_seal})
+    root = run / "baselines" / baseline
+    if root.is_dir():
+        return baseline
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=root.parent) as tmp:
+        stage = Path(tmp) / baseline
+        stage.mkdir()
+        render(stage, design)
+        write(stage / "architecture_evidence.json", {key: value for key, value in design.items()
+                                                       if key not in (*VIEWS, "decisions")})
+        (stage / "software_architecture.md").write_text(design["decisions"].strip() + "\n", encoding="utf-8")
+        write(stage / "baseline.json", {"phase": PHASE, "baseline": baseline, "inputs": inputs,
+                                        "checklist": checklist_seal,
+                                        "files": {p.name: sha256_file(p) for p in sorted(stage.iterdir())}})
+        stage.rename(root)
+    return baseline
+
+
+def checks_for(scope, scopes, manifest):
+    chosen = scopes[OVERALL if scope == OVERALL else "per_swc"]
+    return [i for i in chosen if i != "SWE2-09" or bool(manifest.get("trace_profile"))]
+
+
+def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache):
+    evidence = {}
+    for scope in SCOPES:
+        digest = identity({"scope": scope, "evidence": review_material(scope, current), "inputs": inputs,
+                           "checklist": checklist_seal, "inspector": INSPECTOR,
+                           "skill": structured.skill("swe2-inspector")["sha256"]})
+        prior = cache.get(scope) or {}
+        reused = prior.get("digest") == digest and all(row["verdict"] == "PASS" for row in prior["items"])
+        if reused:
+            evidence[scope] = {**prior, "reused": True}
+            continue
+        status(run, state="INSPECTING", baseline=baseline, scope=scope)
+        assigned = checks_for(scope, scopes, manifest)
+        evidence[scope] = {"digest": digest, "inspected_baseline": baseline,
+                           "items": inspect(ws, scope, manifest, current, checks, assigned), "reused": False}
+    cache.update(evidence)
+    return evidence
+
+
+def score(evidence, checks):
+    rows = [dict(row, scope=scope, severity=checks[row["id"]]["severity_if_failed"])
+            for scope, verdict in evidence.items() for row in verdict["items"]]
+    failures = [row for row in rows if row["verdict"] == "FAIL"]
+    passed = len(rows) - len(failures)
+    return {"passed": passed, "total": len(rows),
+            "percentage": round(100 * passed / len(rows), 2), "above_threshold": 100 * passed > THRESHOLD * len(rows),
+            "scope_verdicts": {scope: "PASS" if all(row["verdict"] == "PASS" for row in review["items"]) else "FAIL"
+                               for scope, review in evidence.items()},
+            "findings": failures}
+
+
+def finding_key(row):
+    return row["scope"], row["id"]
+
+
+def progress(previous, latest):
+    """TIM-style extension requires a shrinking failure set without regression."""
+    old = set(map(finding_key, previous["findings"]))
+    new = set(map(finding_key, latest["findings"]))
+    return new < old
+
+
+def unaffected_component_changed(previous, candidate, target):
+    if target not in COMPONENTS:
+        return False
+    peer = next(component for component in COMPONENTS if component != target)
+    if any((view_blocks(previous[field].strip()).get(peer) if previous[field].strip() else "") !=
+           (view_blocks(candidate[field].strip()).get(peer) if candidate[field].strip() else "")
+           for field in VIEWS):
+        return True
+    return any([row for row in previous[field] if row["component"] == peer] !=
+               [row for row in candidate[field] if row["component"] == peer]
+               for field in ("allocation", "scenarios"))
+
+
+def finish(run, baseline, summary, *, clean=False):
+    gaps = summary["findings"]
+    # The existing open-findings path is a review candidate after rework exhaustion.
+    # Model claims cannot waive missing evidence, safety, coverage, or substantive findings.
+    held = bool(summary.get("upstream_holds"))
+    clean = clean and not held
+    eligible = (not held and summary["above_threshold"] and bool(gaps)
+                and all(g["editorial"] and g["id"] in {"SWE2-07", "SWE2-30"} for g in gaps))
+    result = "PASS" if clean else "ELIGIBLE_FOR_OPEN_FINDINGS_REVIEW" if eligible else "BLOCKED"
+    package = {"work_order": run.parent.name, "baseline": baseline, "inspection": summary,
+               "phase_outcome": result, "safety_approval": None, "release_approval": None,
+               "package_status": "REVIEW_CANDIDATE" if clean or eligible else "BLOCKED"}
+    write(run / "offline_review.json", package)
+    status(run, state=result, baseline=baseline, **summary)
+    return 0 if clean else 2
+
+
+def run_pilot(ws, run):
+    manifest, inputs = bind_inputs(ws)
+    checks, scopes, checklist_seal, policy = checklist()
+    upstream = {r["id"]: NUMERIC_SOURCE_GAPS[r["id"]] for r in selected_requirements(ws, OVERALL)
+                if r["id"] in NUMERIC_SOURCE_GAPS and not r["links"]}
+    run.mkdir(parents=True, exist_ok=True)
+    cache = {}
+    current = None
+    pending = None
+    previous = None
+    consecutive_no_progress = 0
+    current_target = None
+    for cycle in range(len(checks) * len(SCOPES) * policy["maximum_rework_cycles"] + 1):
+        state = "REWORKING" if pending else "AUTHORING"
+        status(run, state=state, cycle=cycle, focus=finding_key(pending) if pending else "HAL_SPI + LL_SPI")
+        candidate = None
+        defects = []
+        prior_design = current
+        pinned_finding = pending
+        for attempt in range(policy["maximum_rework_cycles"]):
+            candidate = create_design(ws, manifest, current, pending)
+            defects = validate_design(ws, candidate)
+            if pending and not all(s.strip() for s in candidate["repair"].values()):
+                defects.append("AUTHOR_REPAIR_CHECKLIST_INCOMPLETE")
+            if pinned_finding and review_material(OVERALL, candidate) == review_material(OVERALL, prior_design):
+                defects.append("REPAIR_CHANGED_NO_EVIDENCE")
+            if not defects and pinned_finding and unaffected_component_changed(prior_design, candidate, pinned_finding["scope"]):
+                defects.append("REPAIR_CHANGED_UNAFFECTED_COMPONENT")
+            if defects:
+                write(run / "author_findings.json", {"cycle": cycle, "attempt": attempt, "findings": defects})
+                current = candidate
+                pending = {"scope": (pending or {}).get("scope", OVERALL), "id": "AUTHOR_VALIDATION",
+                           "correction": "Resolve all deterministic author findings.", "observed": defects}
+                continue
+            try:
+                baseline = freeze(run, candidate, inputs, checklist_seal)
+            except Refused as exc:
+                defects = [str(exc)]
+                write(run / "author_findings.json", {"cycle": cycle, "attempt": attempt, "findings": defects})
+                current = candidate
+                pending = {"scope": (pending or {}).get("scope", OVERALL), "id": "AUTHOR_VALIDATION",
+                           "correction": "Repair renderability of the affected PlantUML file.", "observed": defects}
+                continue
+            break
+        else:
+            raise Refused("AUTHOR_VALIDATION_EXHAUSTED:" + ",".join(defects[:8]))
+        if bind_inputs(ws)[1] != inputs:
+            raise Refused("UPSTREAM_CHANGED_AFTER_AUTHOR")
+        current = candidate
+        review = inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache)
+        summary = score(review, checks)
+        summary["upstream_holds"] = upstream
+        if bind_inputs(ws)[1] != inputs:
+            raise Refused("UPSTREAM_CHANGED_DURING_INSPECTION")
+        write(run / f"inspection-{cycle:03d}.json", {"baseline": baseline, "by_scope": review, **summary})
+        if not summary["findings"]:
+            return finish(run, baseline, summary, clean=True)
+        if previous is not None:
+            consecutive_no_progress = 0 if progress(previous, summary) else consecutive_no_progress + 1
+        if consecutive_no_progress >= policy["maximum_rework_cycles"]:
+            return finish(run, baseline, summary)
+        previous = summary
+        unresolved = {finding_key(row): row for row in summary["findings"]}
+        pending = unresolved.get(current_target) if current_target else None
+        if pending is None:
+            pending = min(unresolved.values(), key=lambda row: (row["severity"] != "critical", row["editorial"],
+                                                               row["scope"], row["id"]))
+        current_target = finding_key(pending)
+    return finish(run, baseline, summary)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--preflight", action="store_true")
+    args = parser.parse_args(argv)
+    ws, run = args.source.resolve(), args.output.resolve()
+    if run.is_relative_to(ws) or ws.is_relative_to(run):
+        parser.error("Use separate source and output directories")
+    try:
+        if args.preflight:
+            manifest, inputs = bind_inputs(ws)
+            checks, _, checklist_seal, _ = checklist()
+            if plantuml_jar() is None:
+                raise Refused("PLANTUML_NOT_AVAILABLE")
+            for scope in SCOPES:
+                materials = evidence(ws, scope, manifest, include_delivery=scope == OVERALL)
+                print(scope, len(inventory(ws, scope)), len(selected_requirements(ws, scope)),
+                      sum(len(s["text"]) for s in materials))
+            print(f"PASS: baseline {SOURCE_BASELINE} sealed as {inputs}, {len(checks)} checks ({checklist_seal})")
+            return 0
+        return run_pilot(ws, run)
+    except (Refused, structured.PacketRefused, KeyError, OSError, subprocess.TimeoutExpired) as exc:
+        reason = str(exc)[:400]
+        if not args.preflight:
+            write(run / "offline_review.json", {"package_status": "BLOCKED", "reason": reason,
+                                                "safety_approval": None, "release_approval": None})
+            status(run, state="BLOCKED", reason=reason)
+        else:
+            print(f"BLOCKED: {reason}")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
