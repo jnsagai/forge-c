@@ -57,6 +57,11 @@ def test_agents_installed(consumer):
     assert (consumer / ".codex" / "agents" / "hi-inspector.toml").is_file()
 
 
+def test_prompts_installed_as_claude_commands(consumer):
+    for name in ("hi-start", "hi-stage", "hi-inspect", "hi-seal"):
+        assert (consumer / ".claude" / "commands" / f"{name}.md").is_file(), name
+
+
 def test_mcp_server_declared(consumer):
     mcp = json.loads((consumer / ".mcp.json").read_text())
     assert "forge-c-hi" in mcp["mcpServers"]

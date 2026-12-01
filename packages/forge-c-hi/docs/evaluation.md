@@ -14,7 +14,7 @@ author and inspector replies, errors, usage limits and used-up credit.
 
 ## Test suite
 
-465 tests (2026-12-01), all passing, in `tests/`:
+472 tests (2026-12-01), all passing, in `tests/`:
 
 | Level | Files | What they cover |
 |---|---|---|

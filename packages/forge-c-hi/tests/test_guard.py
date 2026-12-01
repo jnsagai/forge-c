@@ -115,3 +115,23 @@ def test_gate_and_inspection_outputs_are_protected_even_inside_scope(tmp_project
     r = run_guard(tmp_project, claude("Write", tmp_project / rel, tmp_project))
     assert r.returncode == 2
     assert "only by the forge-c-hi gates" in r.stderr
+
+
+@pytest.mark.parametrize("tool", ["fs_write", "fs_append", "str_replace", "delete_file"])
+def test_kiro_write_tools_are_checked(tmp_project, tool):
+    # Kiro sends tool_name/tool_input with the file in `path`; any non-zero exit blocks the call
+    set_role(tmp_project, ["hi/sys-req/**"])
+    out = {"tool_name": tool, "cwd": str(tmp_project), "tool_input": {"path": str(tmp_project / "hi/sw-req/r.json")}}
+    inside = {"tool_name": tool, "cwd": str(tmp_project), "tool_input": {"path": "hi/sys-req/requirements.json"}}
+    assert run_guard(tmp_project, out).returncode == 2
+    assert run_guard(tmp_project, inside).returncode == 0
+
+
+def test_hook_matcher_covers_claude_codex_and_kiro_write_tools():
+    import re
+    from conftest import PKG
+    hook = json.loads((PKG / ".apm" / "hooks" / "hi-write-scope.json").read_text())
+    matcher = re.compile(hook["hooks"]["PreToolUse"][0]["matcher"])
+    for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch", "fs_write", "fs_append", "str_replace",
+                 "delete_file"):
+        assert matcher.search(tool), tool

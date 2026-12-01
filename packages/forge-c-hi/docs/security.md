@@ -34,7 +34,7 @@ through the user's own coding-agent CLI, under that tool's terms.
 - What the coding-agent CLI itself sends to its provider. Use an account or API under your organisation's rules.
 - Whether the content the models write is technically right. The inspector model judges it, and the final judge is the
   offline review by qualified people.
-- Kiro and Cursor were not tried; Copilot was installed but made no model call.
+- Copilot and Kiro were installed but made no model call; Cursor was not tried.
 
 ## Before publishing a project's output
 

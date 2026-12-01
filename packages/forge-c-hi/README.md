@@ -2,6 +2,14 @@
 
 ## Executive Summary
 
+| | |
+|---|---|
+| Artifact | `forge-c-hi` 0.1.1 |
+| Type | APM package: 23 agent skills, 3 agents, 4 prompts, 1 hook, 1 instruction set and 1 MCP server |
+| Capability | Proposed, to be matched to the catalogue's names: embedded and safety-critical software engineering; sub-capability: requirements engineering and V-model verification and validation |
+| Industry | Transversal: automotive, industrial automation, rail, medical devices, aerospace (through standard profiles) |
+| Dependencies | Python 3.10+ (standard library only), git, APM 0.37+, and at least one coding-agent CLI; optional poppler, gcc, cppcheck, gcovr, Renode |
+
 **forge-c-hi** is an [APM](https://github.com/microsoft/apm) package that teaches coding agents (Claude Code, Codex,
 GitHub Copilot, Cursor, Kiro and others) to develop high-integrity software the way safety standards expect: along the
 V-model, from system requirements down to code and back up through verification, with an **independent inspector** for
@@ -83,6 +91,7 @@ EN 50716 or IEC 62304 from the template (see `hi-gates/references/profiles/READM
 | Skills (author + inspector per stage) | `hi-sys-req-*`, `hi-sys-arch-*`, `hi-sw-req-*`, `hi-sw-arch-*`, `hi-sw-design-*`, `hi-unit-verif-*`, `hi-sw-integ-verif-*`, `hi-sw-qual-*`, `hi-sys-verif-*` | the ten V-model stages |
 | Skills (process) | `hi-intake`, `hi-conductor`, `hi-supervisor`, `hi-release`, `hi-gates` | set-up, unattended stage runs, model-free supervision and resume, sealing, the deterministic engine |
 | Agents | `hi-author`, `hi-inspector`, `hi-release` | role definitions for harnesses with sub-agents |
+| Prompts | `hi-start`, `hi-stage`, `hi-inspect`, `hi-seal` | assisted mode in four steps; slash commands in Claude Code, prompts in Copilot and Kiro |
 | Instructions | `hi-core` | eight non-negotiable rules for every role |
 | Hook | `hi-write-scope` | a PreToolUse guard that blocks writes outside the active role's scope |
 | MCP server | `forge-c-hi` | the gate functions as MCP tools (`hi_gate`, `hi_trace_check`, `hi_seal_package`, ...) |
@@ -106,6 +115,7 @@ packages/forge-c-hi/
 │   ├── agents/                          hi-author, hi-inspector, hi-release
 │   ├── instructions/                    hi-core: eight rules for every role
 │   ├── hooks/                           hi-write-scope guard
+│   ├── prompts/                         hi-start, hi-stage, hi-inspect, hi-seal
 │   └── skills/                          23 skills; the runtime source code lives here:
 │       ├── hi-gates/scripts/            hi.py, forge_hi/ (engine), guard.py, hi_mcp.py; references/ (profiles,
 │       │                                checklists, schemas, stage table)
@@ -241,7 +251,7 @@ your project; neither is ever redistributed, and the requirements cite it withou
 ## Testing and Evaluation
 
 ```sh
-sh scripts/validate_package.sh       # required files, 465 tests, 14 evaluation cases, publish check
+sh scripts/validate_package.sh       # required files, 472 tests, 14 evaluation cases, publish check
 ```
 
 The tests use a fake model harness, so they cost nothing. The 14 evaluation cases cover a normal request, missing
@@ -284,7 +294,8 @@ All controls and how each is tested: [docs/security.md](docs/security.md).
 - The gates check form, structure, traceability and evidence; engineering correctness is judged by the inspector model
   and, finally, by the human offline review.
 - The right-checklist-class target for seeded defects (80 %) was missed; results come from a small number of runs.
-- The local-model preset has not been run; Kiro and Cursor were not tried.
+- The local-model preset has not been run. Copilot and Kiro were installed but made no model call; Cursor was not
+  tried. In Kiro the `hi-inspector` agent is not deployed (use the `hi-inspect` prompt in a separate session).
 - The example's product decisions are fictional and were written by Claude for the owner.
 
 Full list, including the deviations from the Forge-C constitution: [docs/limitations.md](docs/limitations.md).
@@ -303,6 +314,7 @@ qualified people. Standards are cited by clause identifier only; no standard or 
 | The conductor stops with `api-credit-exhausted` | The API credit of that role is used up; it is not retried. Switch the role to account access or add credit |
 | The scope gate fails although the role did nothing wrong | Uncommitted files count as writes; commit (or stash) your own changes before a run |
 | `hi` prints `ERROR ... project.json invalid` (exit 2) | Fix the listed schema violations, or run `hi init` again |
+| Kiro: APM warns that the `hi-inspector` agent will not be deployed | Its tool list uses Claude Code names, which Kiro rejects. Inspect with the `hi-inspect` prompt in a separate Kiro session |
 | `hi seal` is `BLOCKED` | Read the gap list in the output and in `hi/packages/<id>/manifest.json`; each gap names its stage and cause |
 
 ## Team

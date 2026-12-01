@@ -32,8 +32,9 @@
 | `hi-supervisor` | `.apm/skills/hi-supervisor/scripts/hi_supervisor.py` | Classifies every stop, counts strikes, and with a grant file you write resumes after a usage limit |
 | `hi-release` | `.apm/skills/hi-release` | Seals the offline review package |
 | Agents (3) | `.apm/agents/` | `hi-author`, `hi-inspector`, `hi-release` role definitions for harnesses with sub-agents |
+| Prompts (4) | `.apm/prompts/` | `hi-start`, `hi-stage`, `hi-inspect`, `hi-seal`: assisted mode step by step |
 | Instructions | `.apm/instructions/hi-core.instructions.md` | The eight non-negotiable rules for every role |
-| Hook | `.apm/hooks/hi-write-scope.json` | Runs `guard.py` before every write tool call |
+| Hook | `.apm/hooks/hi-write-scope.json` | Runs `guard.py` before every write tool call (Claude Code, Codex and Kiro write tools) |
 | MCP server | declared in `apm.yml` | 10 tools: `hi_init`, `hi_doc_index`, `hi_validate`, `hi_quality_rules`, `hi_governance_check`, `hi_trace_check`, `hi_scope_check`, `hi_gate`, `hi_status`, `hi_seal_package` |
 
 ## Engine modules (`forge_hi/`)

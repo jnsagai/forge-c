@@ -15,7 +15,7 @@
 | Requirement stages (`sys-req`, `sw-req`) with models | Done: Safety Supervisor ACCEPTED and sealed READY (run 6); IWDG driver from a reference manual ACCEPTED and sealed READY |
 | Full V-model cycle on one design | **Not completed.** System requirements to software design ACCEPTED; unit verification not yet accepted; integration and software qualification have results only on an earlier design; system integration failed once; system qualification never ran |
 | Local model (`codex-oss-ollama`) | Not run |
-| Harnesses | Claude Code and Codex CLI with models; Copilot installed only (no model call); Kiro and Cursor not tried |
+| Harnesses | Claude Code and Codex CLI with models; Copilot and Kiro installed only (no model call); Cursor not tried |
 | MC/DC coverage | Not measured: levels that require it report NOT_RUN |
 | A person new to Forge-C timed through the demo | Not done |
 
@@ -44,7 +44,10 @@
   install), so that agent may see every MCP server of the session. In conductor runs the inspector is sandboxed by
   `codex exec -s read-only` and the guard hook, and any write still fails the scope gate. When you use the generated
   Codex agent interactively, run it read-only.
-- The guard hook's command uses `CLAUDE_PROJECT_DIR` with `.` as fallback; whether Copilot runs it from the project
-  folder was not checked.
+- The guard hook's command uses `CLAUDE_PROJECT_DIR` with `.` as fallback; whether Copilot and Kiro run it from the
+  project folder was not checked.
+- In Kiro, APM does not deploy the `hi-inspector` agent: its tool list uses Claude Code names, which Kiro rejects.
+  The `hi-inspect` prompt in a separate session does the same job under the guard's read-only inspector role.
+- Kiro does not document the input fields of its write tools; the guard assumes `path` and fails closed otherwise.
 - Long runs depend on the model accounts' usage limits; a used-up limit stops a stage until it resets (the
   `hi-supervisor` skill can resume it).
