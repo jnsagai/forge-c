@@ -1061,6 +1061,40 @@ def test_many_changed_code_items_are_updated_in_batches(tmp_path, monkeypatch):
     assert calls == [(["a.md"], list("ABCDE"))]
 
 
+def test_a_stopped_batch_update_resumes_after_the_finished_calls(tmp_path, monkeypatch):
+    # full-V attempt 3 pass 81: a pass killed part-way through 223 update calls started them all again
+    root = tmp_path / "p"
+    root.mkdir()
+    setup(root, {"author": {"items": SYS_ITEMS}}, stages=("sys-req", "sw-design"))
+    for stage in ("sw-design", "sys-req"):
+        write(root / f"hi/{stage}" / ("design.json" if stage == "sw-design" else "requirements.json"),
+              {"items": [], "open_points": []})
+    sys.path.insert(0, str(CONDUCT.parent))
+    import conduct as cond
+    c = cond.Conductor(root)
+    calls = []
+
+    def role(r, s, p, **k):
+        if k["suspect"] == list("DEF"):
+            raise cond.Blocked("stopped")
+        calls.append((k["changed_inputs"], k["suspect"]))
+
+    monkeypatch.setattr(c, "run_role", role)
+    monkeypatch.setattr(c, "det_issues", lambda s: (None, []))
+    kw = {"changed_inputs": ["a.md"], "suspect": list("ABCDEFG"), "open_points": ["OP-1"], "returned": []}
+    with pytest.raises(cond.Blocked):
+        c.author_with_gates("sw-design", "update", **kw)
+    assert calls == [(["a.md"], []), ([], list("ABC"))]
+    calls.clear()
+    monkeypatch.setattr(c, "run_role", lambda r, s, p, **k: calls.append((k["changed_inputs"], k["suspect"])))
+    c.author_with_gates("sw-design", "update", **kw)          # resumes: no head call, A-C skipped
+    assert calls == [([], list("DEF")), ([], list("G"))]
+    calls.clear()
+    write(root / "hi/sys-req/requirements.json", {"items": [], "open_points": [], "changed": True})
+    c.author_with_gates("sw-design", "update", **kw)          # upstream changed: everything again
+    assert calls == [(["a.md"], []), ([], list("ABC")), ([], list("DEF")), ([], list("G"))]
+
+
 def test_set_rework_makes_every_statement_of_a_rule_agree(tmp_path):
     # full-V attempt 3 pass 24: "changing as little as possible" fixed one statement of a limit per set round and left
     # its copies in other items contradicting it, until the rework limit

@@ -664,10 +664,19 @@ class Conductor:
         suspect = kw.get("suspect") or []
         if phase == "update" and self.writes_code(stage) and len(suspect) > SUSPECT_BATCH:
             # code for many changed items in one call came back nearly untouched (full-V attempt 3 pass 23)
-            self.run_role("author", stage, phase, **dict(kw, suspect=[]))
-            for n in range(0, len(suspect), SUSPECT_BATCH):
+            # Finished calls are recorded, so a pass that is stopped part-way resumes after them instead of starting
+            # the batches again (full-V attempt 3 pass 81 redid all 223 calls of pass 80 after a memory kill).
+            done = self.update_progress(stage)
+            if "head" not in done:
+                self.run_role("author", stage, phase, **dict(kw, suspect=[]))
+                done = self.update_progress(stage, add=["head"])
+            todo = [i for i in suspect if i not in done]
+            if len(todo) < len(suspect):
+                self.event(stage=stage, step="update-resumed", already_done=len(suspect) - len(todo), todo=len(todo))
+            for n in range(0, len(todo), SUSPECT_BATCH):
                 self.run_role("author", stage, phase, changed_inputs=[], open_points=[], returned=[],
-                              suspect=suspect[n:n + SUSPECT_BATCH])
+                              suspect=todo[n:n + SUSPECT_BATCH])
+                done = self.update_progress(stage, add=todo[n:n + SUSPECT_BATCH])
         else:
             self.run_role("author", stage, phase, **kw)
         if self.dry_run:
@@ -706,6 +715,25 @@ class Conductor:
         def last(phase: str) -> int:
             return max([int(p.stem.split("-r")[-1]) for p in d.glob(f"{phase}-r*.json")] or [0]) if d.is_dir() else 0
         return last("item"), last("set")
+
+    def upstream_key(self, stage: str) -> str:
+        """Hash of what a stage's update depends on: inputs, earlier stages' outputs, linked snapshots, settings and
+        judging basis; the stage's own files are left out because the update itself changes them."""
+        own = scope.write_scope("author", stage)
+        fp = {k: v for k, v in self.fingerprint(stage).items()
+              if ":" in k.split("/")[0] or scope.violations([k], own)}
+        return hashlib.sha256(canonical(fp)).hexdigest()
+
+    def update_progress(self, stage: str, add: list[str] | None = None) -> set[str]:
+        """Items (and "head", the call for inputs and open points) already updated against the current upstream."""
+        p = self.root / ".hi" / "update-progress" / f"{stage}.json"
+        key = self.upstream_key(stage)
+        doc = read_json(p) if p.is_file() else {}
+        done = set(doc.get("done", [])) if doc.get("upstream") == key else set()
+        if add:
+            done |= set(add)
+            write_json(p, {"stage": stage, "upstream": key, "done": sorted(done)})
+        return done
 
     def suspect_items(self, stage: str) -> list[str]:
         issues, _, _ = trace.check(self.root, self.project, stage)
