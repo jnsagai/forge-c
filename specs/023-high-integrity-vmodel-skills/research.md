@@ -1,6 +1,6 @@
 # Research: Feature 023 — High-Integrity V-Model Skills (APM package)
 
-**Date:** 2026-11-22. All evidence was produced on loop10 in the session scratchpad. Omniverse2 was not used, per the owner's instruction.
+**Date:** 2026-11-22. All evidence was produced on the owner's workstation in the session scratchpad. The on-premise factory host was not used, per the owner's instruction.
 
 ## R1. APM package format and multi-harness install (verified by spike)
 
@@ -72,7 +72,7 @@
     completeness, structure, consistency, traceability, interdependency, environment, agreement, verification readiness.
 
   The guideline is `docs/SWE1-REQUIREMENTS-QUALITY-GUIDELINE.md`, fetched from the public GitHub ref
-  `origin/publish/omniverse2-campaign-20261111`, not from Omniverse2. The same criteria apply at system level with
+  a campaign branch of this repository (dated 2026-11-11), not from the on-premise factory host. The same criteria apply at system level with
   level-specific wording.
 
   The process follows feature 018 (on the same GitHub ref): judge every item, rework only the flagged ones, each alone,
@@ -152,11 +152,11 @@
 
 ## R10. Local-model run location (risk, needs owner)
 
-- loop10 local model runs were frozen by the owner on 2026-10-22, and Omniverse2 is excluded for this feature.
-- **Resolved (owner 2026-11-22):** run it locally on loop10, as the last task (T080). This lifts the 2026-10-22 freeze
+- Local model runs on the owner's workstation were frozen by the owner on 2026-10-22, and the on-premise factory host is excluded for this feature.
+- **Resolved (owner 2026-11-22):** run it locally on the owner's workstation, as the last task (T080). This lifts the 2026-10-22 freeze
   for this run only.
 
-## Installed tool versions (loop10, 2026-11-22)
+## Installed tool versions (owner's workstation, 2026-11-22)
 
 | Tool | Version | Licence |
 |---|---|---|

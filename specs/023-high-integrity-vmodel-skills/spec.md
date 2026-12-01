@@ -6,7 +6,7 @@
 
 **Status**: Draft
 
-**Input**: User description: "Package Forge-C's factory know-how as a portable, published APM package of reusable skills for the Capgemini Global Agentic Engineering Hackathon 2026 (deadline 2026-12-07 23:59 CET). Led by generic high-integrity standards (ISO 26262 one profile among others), ready for cloud and local models, applying the standard V-model from system requirements. Inputs are natural-language requirements for middleware/application, or datasheets/reference manuals/reference models for HAL/LL. Work cloud-based, not on Omniverse2."
+**Input**: User description: "Package Forge-C's factory know-how as a portable, published APM package of reusable skills for the Capgemini Global Agentic Engineering Hackathon 2026 (deadline 2026-12-07 23:59 CET). Led by generic high-integrity standards (ISO 26262 one profile among others), ready for cloud and local models, applying the standard V-model from system requirements. Inputs are natural-language requirements for middleware/application, or datasheets/reference manuals/reference models for HAL/LL. Work cloud-based, not on [the on-premise factory host]."
 
 ## Context
 
@@ -437,7 +437,7 @@ from its link and reproduces the P1 demo. The impact report's numbers are reprod
 
 - **Fabro-free.** The package is derived from the existing Forge-C skills, checklists, gates and SWE.1 quality guideline,
   rewritten so that it depends on neither the Fabro engine nor the factory's private tool servers.
-- **Scope.** The existing on-premise factory, Omniverse2 and its runs are out of scope. Work happens in the local
+- **Scope.** The existing on-premise factory, its on-premise host and its runs are out of scope. Work happens in the local
   repository, on GitHub and with cloud models.
 - **No copyrighted inputs shipped.** Users supply their own copies of reference manuals, datasheets and standards. The
   package ships identifiers only. Standard texts and coding-rule texts (for example MISRA) are not included.
@@ -459,7 +459,7 @@ from its link and reproduces the P1 demo. The impact report's numbers are reprod
 ## Out of Scope
 
 - Certification, qualification, compliance claims, or tool-confidence claims for any standard.
-- Running or changing the Omniverse2 factory, its line, its maintainer loop or its live runs.
+- Running or changing the on-premise factory, its line, its maintainer loop or its live runs.
 - Self-healing supervision and lessons-learned sharing (factory features), beyond describing them in the README as
   the reference implementation.
 - Reproducing any standard's normative text or any vendor document's content.

@@ -55,7 +55,7 @@ targets).
 
 **Constraints**:
 - No paid API.
-- No Omniverse2.
+- No on-premise factory host.
 - No vendor or standard text in the package.
 - No change to the existing factory's behaviour.
 - The constitution v0.5.0 assisted mode applies.
@@ -147,7 +147,7 @@ code is not modified. Tests run inside the package, and existing suites run as r
 
 ## Risks
 
-- **R10 local-model location.** loop10 is frozen and Omniverse2 is excluded. Needs the owner (SC-003). Non-blocking for
+- **R10 local-model location.** The owner's workstation is frozen and the on-premise factory host is excluded. Needs the owner (SC-003). Non-blocking for
   submission.
 - **Capgemini publication route** is internal and unknown. The fallback is a GitHub tag link.
 - **Hackathon legal/IP terms.** The owner must review them before publishing.

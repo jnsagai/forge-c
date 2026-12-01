@@ -36,7 +36,7 @@ BLOCKED or NOT_RUN.
 - [x] T001 Create the package skeleton: `PKG/apm.yml` (name `forge-c-hi`, version `0.1.0`, description, author, license Apache-2.0, `includes: auto`), `PKG/LICENSE` (Apache-2.0 copied from the repo root), and the folders `PKG/.apm/{skills,agents,instructions,hooks}`, `PKG/examples/`, `PKG/tests/`, `PKG/tools/`
 - [x] T002 [P] Add the pytest configuration `PKG/pyproject.toml` (tool.pytest only, `testpaths=["tests"]`, no runtime dependencies) and the shared fixtures `PKG/tests/conftest.py`. The fixtures are `tmp_project` (a git-initialised temporary dir) and `skills_root` (path to `PKG/.apm/skills`)
 - [x] T003 [P] Write an install smoke test, `PKG/tests/test_apm_install.py`. It is skipped when `apm` is not on PATH. It runs `apm init -y --target claude,codex` and `apm install <PKG>` in a temporary consumer and asserts that `.claude/skills/hi-gates/SKILL.md`, `.agents/skills/hi-gates/SKILL.md`, `.claude/settings.json` hooks, `.codex/hooks.json` and the `.mcp.json` entry `forge-c-hi` all exist, and that `apm audit` exits 0
-- [x] T004 Record the tool and licence inventory in `FEAT/evidence/m0-tool-inventory.md`: apm-cli, Python, Claude Code, Codex CLI, uv, and the optional poppler, gcc and cppcheck versions, with the commands used. Also create `FEAT/evidence/owner-decisions.md`, listing the decisions already made on 2026-11-22: generic standards, per-role models, Claude author and GPT inspector, constitution v0.5.0, no Omniverse2
+- [x] T004 Record the tool and licence inventory in `FEAT/evidence/m0-tool-inventory.md`: apm-cli, Python, Claude Code, Codex CLI, uv, and the optional poppler, gcc and cppcheck versions, with the commands used. Also create `FEAT/evidence/owner-decisions.md`, listing the decisions already made on 2026-11-22: generic standards, per-role models, Claude author and GPT inspector, constitution v0.5.0, no on-premise factory host
 
 ---
 
@@ -70,7 +70,7 @@ BLOCKED or NOT_RUN.
   - `hi-gates/references/checklists/requirements-item.json`: IQ-01..IQ-12, each with id, title, pass criterion, typical defect, and a deterministic flag for the R4 subset;
   - `requirements-set.json`: SQ-01..SQ-10.
 
-  Port the content from `docs/SWE1-REQUIREMENTS-QUALITY-GUIDELINE.md` on GitHub ref `origin/publish/omniverse2-campaign-20261111` (`git show`). Make the wording level-neutral (system and software). Put attribution in `_source`
+  Port the content from `docs/SWE1-REQUIREMENTS-QUALITY-GUIDELINE.md` on a campaign branch of this repository (dated 2026-11-11) (`git show`). Make the wording level-neutral (system and software). Put attribution in `_source`
 - [x] T014 [P] Write the checklists for the other stages in `hi-gates/references/checklists/{sys-arch,sw-arch,sw-design,unit-verif,sw-integ,sw-qual,sys-verif}.json`. Neutralise `factory/checklists/v0.4/SWE.2.yaml`..`SWE.6.yaml` (ASPICE BP references move into the `aspice40` profile `clause_refs`). Write new SYS-ARCH and SYS-VERIF items
 - [x] T015 [P] Write the profiles `hi-gates/references/profiles/{generic,iso26262,iec61508,aspice40,_template}.json`:
   - level maps: generic HI-0..4; ISO 26262 QM/ASIL A–D; IEC 61508 SIL 1–4 (HI-0 unmapped); ASPICE process-only;
@@ -252,7 +252,7 @@ BLOCKED or NOT_RUN.
 - [x] T065 [P] [US4] Write the skill pairs `hi-sw-integ-verif-{author,inspector}/SKILL.md`
 - [x] T066 [P] [US4] Write the skill pairs `hi-sw-qual-{author,inspector}/SKILL.md`
 - [x] T067 [P] [US4] Write the skill pairs `hi-sys-verif-{author,inspector}/SKILL.md` (system integration and system qualification)
-- [ ] T068 [US4] Run each later stage once on the safety-supervisor demo with the reference config and store the evidence in `FEAT/evidence/us4-full-v/`. Record honestly any stage that ends BLOCKED or NOT_RUN
+- [ ] T068 [US4] Run each later stage once on the safety-supervisor demo with the reference config and store the evidence in `FEAT/evidence/us4-full-v/`. Record honestly any stage that ends BLOCKED or NOT_RUN **Not done (closed at the owner's cut-off 2026-12-01):** attempt 3 accepted system requirements to software design; unit verification did not finish, software integration and qualification have results only on an earlier design, system integration failed once, system qualification never ran. See `evidence/us4-full-v/README.md`
 
 ---
 
@@ -297,7 +297,7 @@ BLOCKED or NOT_RUN.
 
 **Independent Test**: quickstart V2 with the `codex-oss-ollama` preset (or another local endpoint). Provenance shows the local model.
 
-- [ ] T080 [US6] Run the P1 demo with a local-model role binding (`codex exec --oss --local-provider ollama -m <model>` for author and/or inspector) and store the evidence in `FEAT/evidence/us6-local/`. Report the metrics side by side with T041, with no claim of equivalence. **[OWNER-DECIDED 2026-11-22: run locally on loop10, as the last task of the feature]**
+- [ ] T080 [US6] Run the P1 demo with a local-model role binding (`codex exec --oss --local-provider ollama -m <model>` for author and/or inspector) and store the evidence in `FEAT/evidence/us6-local/`. Report the metrics side by side with T041, with no claim of equivalence. **[OWNER-DECIDED 2026-11-22: run locally on the owner's workstation, as the last task of the feature]**
 
 ---
 
@@ -363,7 +363,7 @@ BLOCKED or NOT_RUN.
 - **US3 (T054–T057)** needs the US1 engine and can run in parallel with US2.
 - **US4 (T058–T068)** needs US1. The skill pairs T061–T067 are all [P].
 - **US7 (T069–T079)**: T073 needs T071, T072 and US1. T074 needs T073. T077 is followed by T078 and then T079 (owner-gated).
-- **US6 (T080)** runs last, locally on loop10 (owner 2026-11-22). It needs US1.
+- **US6 (T080)** runs last, locally on the owner's workstation (owner 2026-11-22). It needs US1.
 - **Polish (T081–T085)** comes after the stories. T083 must run before T077.
 
 ## Parallel examples

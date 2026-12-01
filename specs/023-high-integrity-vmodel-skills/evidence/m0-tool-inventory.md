@@ -1,6 +1,6 @@
 # M0 tool and licence inventory (T004)
 
-Host: loop10 (owner workstation). Recorded 2026-11-22. Omniverse2 was not used.
+Host: the owner's workstation. Recorded 2026-11-22. The on-premise factory host was not used.
 
 | Tool | Version | Licence | Role in feature 023 | How obtained |
 |---|---|---|---|---|

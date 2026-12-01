@@ -26,7 +26,9 @@ Attempt 2 is the stopped try named above. It has no evidence folder.
 
 ## Attempt 3 (`attempt3/`): not finished
 
-Generic profile, HI-2. Author: Claude Sonnet. Inspector: GPT-6.1 Terra. One pass is one start of the conductor from
+Generic profile, HI-2. Passes 1 to 59: author Claude Sonnet, inspector GPT-6.1 Terra. From pass 60: author GPT-6.2
+Sol (Codex, high), inspector Claude Opus 5.5 (high), each through the owner's account or, when the owner switched it,
+the provider's API. One pass is one start of the conductor from
 system requirements. A stage that nothing changed keeps its result; a stage that gets changed input or a returned point
 gets new rework rounds. A stage accepted after many passes has therefore had many more rounds than one run allows.
 
@@ -90,13 +92,35 @@ returned integration result as well. Every pass up to 42 ended BLOCKED, except p
 | 75 | system requirements, system architecture and software requirements ACCEPTED; software architecture stopped by the account's usage limit in an item inspection | no product question; the next pass resumes after the limit resets |
 | 76 | system requirements, system architecture, software requirements (kept) and software architecture ACCEPTED; software design returned OP-SWU-058 to the software architecture; then every author call through the OpenAI API ended "Quota exceeded. Check your plan and billing details." | the OpenAI API credit is used up; the conductor took it for a usage limit and now names it; Claude switched the author to account access (the default) after a test call through the account answered |
 | 77 | author and inspector both on account access: requirements and architecture kept; software architecture BLOCKED on OP-SWC-066 with one blocking finding (OP-SWU-058 returned by the software design) | the fault entries and the checked load of CON-SUP-218 cannot be written in C11; Claude answered with round 63 (CON-SUP-224): short target-only assembly veneers |
-| 78 | requirements and architecture ACCEPTED, software architecture for the first time in attempt 3; software design BLOCKED on five open points (core facts) and two blocking findings that follow from them (empty idle preparation, checked load that never refuses on the target) | Claude answered with round 64: CON-SUP-225 (Armv8-M core facts: system control, interrupt target state, IPSR, exception return value, frame, fault status, accepted refusal frame) and CON-SUP-226 (slowest watchdog clock for bounding waits, 28 kHz) |
+| 78 | requirements and both architectures ACCEPTED (the software architecture for the first time since pass 62); software design BLOCKED on five open points (core facts) and two blocking findings that follow from them (empty idle preparation, checked load that never refuses on the target) | Claude answered with round 64: CON-SUP-225 (Armv8-M core facts: system control, interrupt target state, IPSR, exception return value, frame, fault status, accepted refusal frame) and CON-SUP-226 (slowest watchdog clock for bounding waits, 28 kHz) |
 | 79 | system requirements, system architecture, software requirements, software architecture and software design ACCEPTED (first time in attempt 3 for the design since pass 62); unit verification stopped by the author's ChatGPT account usage limit, which resets on 2026-12-05 | the OpenAI API credit was already used up (pass 76) and the Anthropic API credit too (pass 67); no second model family is available until the owner adds credit or the account resets |
 
 Before pass 39 the Lexar drive with the disk image was remounted (2026-11-26 08:19) and the image gave input/output
 errors; it was attached again with the owner's approval, and `git fsck` of the run repository was clean.
 
 System integration and system qualification had no result up to pass 42; software qualification had 7 executed cases.
+
+### Where attempt 3 ended (2026-12-01, the owner's cut-off)
+
+The owner set 2026-12-01 as the cut-off for a complete cycle; the cycle was not completed. After pass 79 neither
+model family could run: the author's ChatGPT account limit resets on 2026-12-05, the OpenAI API credit was used up in
+pass 76 and the Anthropic API credit in pass 67. The owner chose to submit what exists.
+
+| Stage | State after pass 79 |
+|---|---|
+| System requirements | ACCEPTED |
+| System architecture | ACCEPTED |
+| Software requirements | ACCEPTED |
+| Software architecture | ACCEPTED |
+| Software design | ACCEPTED |
+| Unit verification | NOT FINISHED: started again after the design changed; stopped by the usage limit; tests and coverage FAIL at that point |
+| Software integration | ACCEPTED_WITH_GAPS in an earlier pass, on an earlier design; not run again on this design |
+| Software qualification | ACCEPTED_WITH_GAPS in an earlier pass, on an earlier design; not run again on this design |
+| System integration | ran once (pass 62) and its tests failed; the failures went back to the architecture and design |
+| System qualification | NOT_RUN: never reached |
+
+So the left side of the V is accepted end to end, and the right side has results only from earlier designs, one
+failed system integration and no system qualification. No review package was sealed for this state.
 
 ### Limits a reader must know
 
