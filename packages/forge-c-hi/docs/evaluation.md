@@ -14,12 +14,12 @@ author and inspector replies, errors, usage limits and used-up credit.
 
 ## Test suite
 
-485 test cases from 291 test functions (some parametrized), all passing on 2026-12-01, in `tests/`:
+486 test cases from 292 test functions (some parametrized), all passing on 2026-12-01, in `tests/`:
 
 | Level | Files | What they cover |
 |---|---|---|
 | Unit | `test_quality_rules`, `test_jsonschema_lite`, `test_schemas`, `test_checklists`, `test_profiles`, `test_locator`, `test_guard`, `test_trace`, `test_governance`, `test_scope_gate`, `test_seal`, `test_publish_check`, `test_doc_index` | each deterministic rule and gate, configuration validation, output formats |
-| Integration | `test_cli`, `test_mcp`, `test_conductor`, `test_access_modes`, `test_code_gates`, `test_vmodel_workproducts`, `test_profile_switch`, `test_rebind`, `test_supervisor`, `test_skills` | engine with conductor and fake harness, MCP server over stdio, compiler and coverage tools, supervisor |
+| Integration | `test_cli`, `test_export`, `test_demo_no_model`, `test_mcp`, `test_conductor`, `test_access_modes`, `test_code_gates`, `test_vmodel_workproducts`, `test_profile_switch`, `test_rebind`, `test_supervisor`, `test_skills` | engine with conductor and fake harness, MCP server over stdio, compiler and coverage tools, supervisor |
 | Install | `test_apm_install` | installs the package with APM into a clean consumer and checks skills, agents, hook, MCP server and `apm audit` (skipped without `apm`) |
 
 ## Behaviour evaluation cases (fake model harness)

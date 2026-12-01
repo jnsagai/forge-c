@@ -105,7 +105,7 @@ from the files on disk, without a model. <b>Not a certification</b>: input for a
              ("Software requirements", len(stage_docs["sw-req"].get("items", []))),
              ("Inspector findings", f"{resolved}/{n_find} resolved"
                                     + (f" (+{n_xref} coverage rows)" if n_xref else "")),
-             ("Blocking / major", f"{sev.get('blocking', 0)} / {sev.get('major', 0)}"),
+             ("Resolved findings: blocking / major", f"{sev.get('blocking', 0)} / {sev.get('major', 0)}"),
              ("Open points left", f"{sum(1 for o in ops if o.get('blocks'))} blocking, "
                                   f"{sum(1 for o in ops if not o.get('blocks'))} deferred")]
     parts.append('<div class="tiles">' + "".join(f'<div class="t"><b>{e(v)}</b>{e(k)}</div>' for k, v in tiles) + "</div>")

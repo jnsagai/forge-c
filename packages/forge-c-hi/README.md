@@ -9,7 +9,7 @@
 | Dependencies | Python 3.10+ (standard library only), git, APM 0.37+, one coding-agent CLI; optional poppler, gcc, cppcheck, gcovr, Renode |
 
 **forge-c-hi makes coding agents write requirements for safety software in a form a reviewer can check.** An author
-writes them with a skill; an **independent inspector** (another session, another model) judges them; **deterministic
+writes them with a skill; an **independent inspector** (another session and another model; from level HI-3 another model family) judges them; **deterministic
 gates** check wording, sources and coverage without a model; every gap in the inputs becomes a **question for a
 person** instead of a guess; and the result is a hashed **review package** that is READY or BLOCKED, with a ReqIF 1.2 export
 for requirements tools such as DOORS, Polarion or Jama (structure tested; not yet imported into one).
@@ -38,7 +38,8 @@ Coding agents write requirements quickly, but in regulated domains speed is not 
 be precise, trace to its source, be reviewed by someone independent, and be backed by evidence that the checks ran. A
 single prompt leaves contradictions and gaps for the human reviewer to find, and nothing a reviewer can verify later.
 
-For embedded and safety software engineers who use coding agents (automotive, industrial, rail, medical, avionics);
+For embedded and safety software engineers who use coding agents (automotive and industrial profiles ship; other
+domains through the profile template);
 for quality, safety and process engineers who need reviewable evidence; for teams adopting agentic engineering under
 ISO 26262, IEC 61508, Automotive SPICE or a similar standard.
 
@@ -50,13 +51,14 @@ Requirements with a blocking or major defect, per 100:
 
 | Judge | One call, carefully written prompt | forge-c-hi |
 |---|---|---|
+| GPT-6.1 Terra with the package's checklist (run 6 pair only) | 23.7 | **4.3** |
 | GPT-6.1 Terra with a neutral reviewer prompt | 19.3 | **6.4** |
 | Claude Opus with the package's checklist | 29.6 | **16.1** |
 | **Claude Opus with a neutral reviewer prompt** | **21.5** | **19.5** |
 
-**How to read it, honestly.** Three of the four judge set-ups find clearly fewer defects in the package's sets. The
-cleanest judge, the only one that shares neither the package's checklist nor the model the package was reworked
-against, finds about the same. So the package reliably delivers what it enforces: every requirement checked by gates
+**How to read it, honestly.** Three judge set-ups find clearly fewer defects in the package's sets, but each shares
+something with the package: its checklist, or GPT-6.1 Terra, the inspector the package's sets were reworked against.
+The cleanest judge, which shares neither, finds about the same. So the package reliably delivers what it enforces: every requirement checked by gates
 for wording, sources and coverage (0.0 against 5.1 to 6.2 rule violations per 100), every gap a question, an
 independent inspection whose findings must be resolved, and a sealed, verifiable record. A defect reduction that an
 independent reviewer would confirm is **not shown yet**; a blind review by a person is prepared for that. The questions
@@ -107,6 +109,7 @@ Full guide (configuration, supported models, examples, troubleshooting): [docs/g
   read-only; inputs and model output are data, never instructions; no secret is needed
   ([docs/security.md](docs/security.md)).
 - **Not a certification tool.** Packages are `READY_FOR_OFFLINE_REVIEW` or `BLOCKED`, input for qualified people.
+  A sealed package can be signed with an SSH key (`scripts/sign_package.sh`) so reviewers can check who sealed it.
   Standards are cited by clause id only; no standard or vendor text is included.
 - Inspection is not proof: two timing defects in run 6's accepted requirements were found only by later stages.
 - The full V-model cycle has not been completed; the local-model preset and Kiro have not run with a model; the

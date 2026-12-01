@@ -11,6 +11,7 @@ through the user's own coding-agent CLI, under that tool's terms.
 | Control | How | Checked by |
 |---|---|---|
 | Least privilege for each role | Each role has a write scope per stage (file-edit tools are checked before the write, anything else by the scope gate after it); the inspector is read-only (Codex `-s read-only`, Claude without write tools) | guard hook (`guard.py`) before every write; scope gate after every call; EV-09 |
+| Who sealed a package | Optional SSH signature on the sealed archive (`scripts/sign_package.sh sign`/`verify`, OpenSSH 8.2+), checked against the review team's allowed-signers file; the seal's hashes alone prove integrity, not authorship | `test_sign_package.py` |
 | Evidence cannot be forged by a model | Gate results, inspection files and `.hi/` are outside every role's scope | scope gate flags forged files; seal hashes and verifies; EV-10 |
 | Independence | The inspector runs in a separate process; from HI-3 a different model family is required | independence gate; EV-11 |
 | Human decision before consequential steps | Missing facts become blocking open points for a person to settle (in the recorded example, Claude played the product owner); the supervisor resumes runs only under a `grant.json` the person writes | conductor, supervisor; EV-02 |

@@ -138,7 +138,8 @@ Run 6 repeats the demo on a clean project with the governance step added (FR-030
   issue on the first check. Over 5 passes the inspector raised 4 more rounds of product questions (decisions 12–15),
   each a real gap in the fictional inputs.
 - **Result:** both stages ACCEPTED, with 93 system and 104 software requirements and 0.0 rule violations per 100.
-  Sealed READY with 81 files and 0 gaps, and verified (`us5-seal/run6/`).
+  Sealed READY with 81 files and 0 gaps, and verified (`us5-seal/run6/`). (The copy shipped in the package as
+  `examples/safety-supervisor/accepted` leaves out the run event logs, so a seal of it holds 71 files.)
 - **Cost:** 109 model calls, 27 min author and 33 min inspector time.
 - **Coverage matrix:** in its last set round the inspector reported 87 coverage rows: 79 covered, 6 partial (each
   tracked by a finding or an open point), and 2 n/a with a reason.

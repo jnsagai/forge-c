@@ -1,205 +1,368 @@
 {
- "seed": 20261201,
  "key": [
   {
    "id": "R01",
    "arm": "package",
-   "original_id": "SYS-SUP-028"
+   "original_id": "SYS-SUP-074"
   },
   {
    "id": "R02",
-   "arm": "package",
-   "original_id": "SYS-SUP-055"
+   "arm": "one-call",
+   "original_id": "SYS-DIA-021"
   },
   {
    "id": "R03",
    "arm": "one-call",
-   "original_id": "SYS-DIA-012"
+   "original_id": "SYS-DIA-017"
   },
   {
    "id": "R04",
    "arm": "package",
-   "original_id": "SYS-SUP-004"
+   "original_id": "SYS-SUP-049"
   },
   {
    "id": "R05",
    "arm": "package",
-   "original_id": "SYS-SUP-044"
+   "original_id": "SYS-SUP-061"
   },
   {
    "id": "R06",
    "arm": "package",
-   "original_id": "SYS-SUP-058"
+   "original_id": "SYS-SUP-006"
   },
   {
    "id": "R07",
-   "arm": "package",
-   "original_id": "SYS-SUP-059"
+   "arm": "one-call",
+   "original_id": "SYS-DIA-015"
   },
   {
    "id": "R08",
-   "arm": "package",
-   "original_id": "SYS-SUP-061"
+   "arm": "one-call",
+   "original_id": "SYS-TIM-005"
   },
   {
    "id": "R09",
    "arm": "one-call",
-   "original_id": "SYS-CFG-004"
+   "original_id": "SYS-WDG-004"
   },
   {
    "id": "R10",
    "arm": "one-call",
-   "original_id": "SYS-MEM-001"
+   "original_id": "SYS-MEM-003"
   },
   {
    "id": "R11",
    "arm": "package",
-   "original_id": "SYS-SUP-042"
+   "original_id": "SYS-SUP-033"
   },
   {
    "id": "R12",
    "arm": "one-call",
-   "original_id": "SYS-WDG-008"
+   "original_id": "SYS-CFG-007"
   },
   {
    "id": "R13",
-   "arm": "one-call",
-   "original_id": "SYS-FLW-002"
+   "arm": "package",
+   "original_id": "SYS-SUP-014"
   },
   {
    "id": "R14",
    "arm": "one-call",
-   "original_id": "SYS-DIA-003"
+   "original_id": "SYS-TST-003"
   },
   {
    "id": "R15",
    "arm": "one-call",
-   "original_id": "SYS-DIA-019"
+   "original_id": "SYS-TIM-003"
   },
   {
    "id": "R16",
-   "arm": "package",
-   "original_id": "SYS-SUP-050"
+   "arm": "one-call",
+   "original_id": "SYS-ALV-003"
   },
   {
    "id": "R17",
    "arm": "one-call",
-   "original_id": "SYS-WDG-003"
+   "original_id": "SYS-DIA-020"
   },
   {
    "id": "R18",
    "arm": "package",
-   "original_id": "SYS-SUP-038"
+   "original_id": "SYS-SUP-053"
   },
   {
    "id": "R19",
    "arm": "one-call",
-   "original_id": "SYS-DIA-014"
+   "original_id": "SYS-MEM-008"
   },
   {
    "id": "R20",
    "arm": "package",
-   "original_id": "SYS-SUP-018"
+   "original_id": "SYS-SUP-019"
   },
   {
    "id": "R21",
-   "arm": "one-call",
-   "original_id": "SYS-FLW-001"
+   "arm": "package",
+   "original_id": "SYS-SUP-052"
   },
   {
    "id": "R22",
-   "arm": "package",
-   "original_id": "SYS-SUP-046"
+   "arm": "one-call",
+   "original_id": "SYS-DIA-019"
   },
   {
    "id": "R23",
-   "arm": "one-call",
-   "original_id": "SYS-MEM-008"
+   "arm": "package",
+   "original_id": "SYS-SUP-024"
   },
   {
    "id": "R24",
    "arm": "one-call",
-   "original_id": "SYS-TIM-006"
+   "original_id": "SYS-MEM-001"
   },
   {
    "id": "R25",
    "arm": "one-call",
-   "original_id": "SYS-FLW-005"
+   "original_id": "SYS-SAF-004"
   },
   {
    "id": "R26",
-   "arm": "one-call",
-   "original_id": "SYS-WDG-001"
+   "arm": "package",
+   "original_id": "SYS-SUP-012"
   },
   {
    "id": "R27",
    "arm": "package",
-   "original_id": "SYS-SUP-069"
+   "original_id": "SYS-SUP-055"
   },
   {
    "id": "R28",
-   "arm": "package",
-   "original_id": "SYS-SUP-031"
+   "arm": "one-call",
+   "original_id": "SYS-RST-002"
   },
   {
    "id": "R29",
    "arm": "one-call",
-   "original_id": "SYS-TIM-002"
+   "original_id": "SYS-DIA-012"
   },
   {
    "id": "R30",
    "arm": "package",
-   "original_id": "SYS-SUP-089"
+   "original_id": "SYS-SUP-078"
   },
   {
    "id": "R31",
    "arm": "package",
-   "original_id": "SYS-SUP-071"
+   "original_id": "SYS-SUP-073"
   },
   {
    "id": "R32",
-   "arm": "package",
-   "original_id": "SYS-SUP-090"
-  },
-  {
-   "id": "R33",
-   "arm": "one-call",
-   "original_id": "SYS-MEM-011"
-  },
-  {
-   "id": "R34",
    "arm": "one-call",
    "original_id": "SYS-CFG-002"
   },
   {
-   "id": "R35",
+   "id": "R33",
    "arm": "package",
-   "original_id": "SYS-SUP-008"
+   "original_id": "SYS-SUP-090"
+  },
+  {
+   "id": "R34",
+   "arm": "package",
+   "original_id": "SYS-SUP-080"
+  },
+  {
+   "id": "R35",
+   "arm": "one-call",
+   "original_id": "SYS-MEM-004"
   },
   {
    "id": "R36",
-   "arm": "one-call",
-   "original_id": "SYS-DIA-006"
+   "arm": "package",
+   "original_id": "SYS-SUP-022"
   },
   {
    "id": "R37",
-   "arm": "one-call",
-   "original_id": "SYS-RCV-010"
+   "arm": "package",
+   "original_id": "SYS-SUP-056"
   },
   {
    "id": "R38",
-   "arm": "package",
-   "original_id": "SYS-SUP-034"
+   "arm": "one-call",
+   "original_id": "SYS-FLW-001"
   },
   {
    "id": "R39",
    "arm": "package",
-   "original_id": "SYS-SUP-026"
+   "original_id": "SYS-SUP-072"
   },
   {
    "id": "R40",
+   "arm": "package",
+   "original_id": "SYS-SUP-070"
+  },
+  {
+   "id": "R41",
    "arm": "one-call",
-   "original_id": "SYS-FLW-003"
+   "original_id": "SYS-DIA-008"
+  },
+  {
+   "id": "R42",
+   "arm": "one-call",
+   "original_id": "SYS-DIA-023"
+  },
+  {
+   "id": "R43",
+   "arm": "one-call",
+   "original_id": "SYS-DIA-007"
+  },
+  {
+   "id": "R44",
+   "arm": "package",
+   "original_id": "SYS-SUP-013"
+  },
+  {
+   "id": "R45",
+   "arm": "package",
+   "original_id": "SYS-SUP-037"
+  },
+  {
+   "id": "R46",
+   "arm": "one-call",
+   "original_id": "SYS-RCV-008"
+  },
+  {
+   "id": "R47",
+   "arm": "one-call",
+   "original_id": "SYS-DIA-010"
+  },
+  {
+   "id": "R48",
+   "arm": "package",
+   "original_id": "SYS-SUP-079"
+  },
+  {
+   "id": "R49",
+   "arm": "package",
+   "original_id": "SYS-SUP-068"
+  },
+  {
+   "id": "R50",
+   "arm": "one-call",
+   "original_id": "SYS-FLW-005"
+  },
+  {
+   "id": "R51",
+   "arm": "package",
+   "original_id": "SYS-SUP-034"
+  },
+  {
+   "id": "R52",
+   "arm": "one-call",
+   "original_id": "SYS-SAF-001"
+  },
+  {
+   "id": "R53",
+   "arm": "one-call",
+   "original_id": "SYS-DIA-018"
+  },
+  {
+   "id": "R54",
+   "arm": "package",
+   "original_id": "SYS-SUP-082"
+  },
+  {
+   "id": "R55",
+   "arm": "package",
+   "original_id": "SYS-SUP-043"
+  },
+  {
+   "id": "R56",
+   "arm": "package",
+   "original_id": "SYS-SUP-010"
+  },
+  {
+   "id": "R57",
+   "arm": "one-call",
+   "original_id": "SYS-DIA-013"
+  },
+  {
+   "id": "R58",
+   "arm": "package",
+   "original_id": "SYS-SUP-050"
+  },
+  {
+   "id": "R59",
+   "arm": "one-call",
+   "original_id": "SYS-DIA-005"
+  },
+  {
+   "id": "R60",
+   "arm": "package",
+   "original_id": "SYS-SUP-021"
+  }
+ ],
+ "part_b": [
+  {
+   "list": "X",
+   "arm": "package",
+   "original_ids": [
+    "SYS-SUP-012",
+    "SYS-SUP-013",
+    "SYS-SUP-014",
+    "SYS-SUP-015",
+    "SYS-SUP-024",
+    "SYS-SUP-027",
+    "SYS-SUP-028",
+    "SYS-SUP-029",
+    "SYS-SUP-064",
+    "SYS-SUP-065",
+    "SYS-SUP-032",
+    "SYS-SUP-034",
+    "SYS-SUP-035",
+    "SYS-SUP-037",
+    "SYS-SUP-039",
+    "SYS-SUP-040",
+    "SYS-SUP-042",
+    "SYS-SUP-069",
+    "SYS-SUP-047",
+    "SYS-SUP-057",
+    "SYS-SUP-059",
+    "SYS-SUP-060",
+    "SYS-SUP-061",
+    "SYS-SUP-070",
+    "SYS-SUP-073"
+   ]
+  },
+  {
+   "list": "Y",
+   "arm": "one-call",
+   "original_ids": [
+    "SYS-CFG-008",
+    "SYS-WDG-005",
+    "SYS-WDG-008",
+    "SYS-SAF-003",
+    "SYS-SAF-005",
+    "SYS-RCV-001",
+    "SYS-RCV-002",
+    "SYS-RCV-003",
+    "SYS-RCV-007",
+    "SYS-RCV-008",
+    "SYS-RCV-009",
+    "SYS-RCV-010",
+    "SYS-RCV-011",
+    "SYS-RST-001",
+    "SYS-RST-002",
+    "SYS-RST-004",
+    "SYS-RST-005",
+    "SYS-RST-006",
+    "SYS-DIA-004",
+    "SYS-DIA-007",
+    "SYS-DIA-011",
+    "SYS-DIA-021",
+    "SYS-DIA-023",
+    "SYS-DIA-024",
+    "SYS-DIA-025"
+   ]
   }
  ]
 }

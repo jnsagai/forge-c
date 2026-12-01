@@ -115,7 +115,7 @@ the APM convention differs from its recommended layout, the APM convention is ke
 | Agent definitions with role, objective, inputs, workflow, tools, guardrails, output, failure handling, escalation | `.apm/agents/*.agent.md` | done |
 | `docs/`: architecture, deployment, security, limitations, evaluation | `packages/forge-c-hi/docs/` | done |
 | `scripts/`: setup, run demo, validate package | `packages/forge-c-hi/scripts/` | done; `validate_package.sh` gives VALIDATION PASS |
-| Unit and integration tests | `tests/` (481 test cases, all passing; split by level in `docs/evaluation.md`, files not moved) | done |
+| Unit and integration tests | `tests/` (486 test cases, all passing; split by level in `docs/evaluation.md`, files not moved) | done |
 | 5–15 evaluation cases with recorded results | `tests/evaluation/cases.json`, `scripts/run_evaluation.py`; 14 of 14 PASS | done |
 | `examples/demo_scenario.md`, inputs, expected outputs, reset, fallback | `packages/forge-c-hi/examples/` | done; fallback is a terminal capture, no screenshots or video |
 | Clean installation tested | `evidence/us7-clean-install.md` | done for the tag; not with a person new to Forge-C |
@@ -137,6 +137,7 @@ the APM convention differs from its recommended layout, the APM convention is ke
 - [ ] Capability confirmed against the catalogue's list (README card, "Proposed")
 - [ ] Kiro run on a machine with Kiro (`evidence/kiro-run/PROTOCOL.md`, about 30 minutes)
 - [ ] Timed run by a person answering the questions (`evidence/person-timed/PROTOCOL.md`, about 30 minutes)
-- [ ] Blind review of 40 requirements by a person (`evidence/blind-review/PROTOCOL.md`, about 40 minutes)
+- [ ] Blind review by a person, ideally from outside the team: 60 single requirements and two 25-requirement lists
+      (`evidence/blind-review/PROTOCOL.md`, about 65 minutes)
 - [ ] Push the release tag `forge-c-hi-v0.1.4` that the install commands name
 - [ ] Submission form filled in by the owner, with the install link and this pack
