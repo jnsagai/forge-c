@@ -83,6 +83,7 @@ def to_reqif(root: Path, created: str) -> str:
     needs = sorted({ln["from"] for ln in _links(root)} - ids)
     dt = _ident(pid, "dt-string")
     otype, rtype = _ident(pid, "obj-type"), _ident(pid, "rel-type")
+    itype = _ident(pid, "input-type")
     stype = _ident(pid, "spec-type")
     attr = {a: _ident(pid, "attr", a) for a in ATTRS}
     x = ['<?xml version="1.0" encoding="UTF-8"?>',
@@ -99,21 +100,30 @@ def to_reqif(root: Path, created: str) -> str:
         x.append(f'<ATTRIBUTE-DEFINITION-STRING IDENTIFIER="{attr[a]}" LAST-CHANGE="{created}" LONG-NAME="{a}">'
                  f'<TYPE><DATATYPE-DEFINITION-STRING-REF>{dt}</DATATYPE-DEFINITION-STRING-REF></TYPE>'
                  '</ATTRIBUTE-DEFINITION-STRING>')
+    x.append('</SPEC-ATTRIBUTES></SPEC-OBJECT-TYPE>')
+    x.append(f'<SPEC-OBJECT-TYPE IDENTIFIER="{itype}" LAST-CHANGE="{created}" LONG-NAME="Input (need, constraint or '
+             'decision)"><SPEC-ATTRIBUTES>')
+    for a in ATTRS:
+        x.append(f'<ATTRIBUTE-DEFINITION-STRING IDENTIFIER="{_ident(pid, "iattr", a)}" LAST-CHANGE="{created}" '
+                 f'LONG-NAME="{a}"><TYPE><DATATYPE-DEFINITION-STRING-REF>{dt}</DATATYPE-DEFINITION-STRING-REF></TYPE>'
+                 '</ATTRIBUTE-DEFINITION-STRING>')
     x += ['</SPEC-ATTRIBUTES></SPEC-OBJECT-TYPE>',
           f'<SPEC-RELATION-TYPE IDENTIFIER="{rtype}" LAST-CHANGE="{created}" LONG-NAME="derives"/>',
           f'<SPECIFICATION-TYPE IDENTIFIER="{stype}" LAST-CHANGE="{created}" LONG-NAME="Requirement set"/>',
           '</SPEC-TYPES><SPEC-OBJECTS>']
 
-    def obj(oid: str, values: dict[str, str]) -> str:
+    def obj(oid: str, values: dict[str, str], is_input: bool = False) -> str:
+        defs = {a: _ident(pid, "iattr", a) for a in ATTRS} if is_input else attr
         vals = "".join(f'<ATTRIBUTE-VALUE-STRING THE-VALUE="{escape(str(v), {chr(34): "&quot;"})}"><DEFINITION>'
-                       f'<ATTRIBUTE-DEFINITION-STRING-REF>{attr[a]}</ATTRIBUTE-DEFINITION-STRING-REF></DEFINITION>'
+                       f'<ATTRIBUTE-DEFINITION-STRING-REF>{defs[a]}</ATTRIBUTE-DEFINITION-STRING-REF></DEFINITION>'
                        '</ATTRIBUTE-VALUE-STRING>' for a, v in values.items())
         return (f'<SPEC-OBJECT IDENTIFIER="{_ident(pid, "obj", oid)}" LAST-CHANGE="{created}" LONG-NAME="{escape(oid)}">'
-                f'<TYPE><SPEC-OBJECT-TYPE-REF>{otype}</SPEC-OBJECT-TYPE-REF></TYPE><VALUES>{vals}</VALUES></SPEC-OBJECT>')
+                f'<TYPE><SPEC-OBJECT-TYPE-REF>{itype if is_input else otype}</SPEC-OBJECT-TYPE-REF></TYPE>'
+                f'<VALUES>{vals}</VALUES></SPEC-OBJECT>')
 
     texts = _input_texts(root, project)
     for n in needs:
-        x.append(obj(n, {"ID": n, "Text": texts.get(n, ""), "Stage": "input", "Status": "input"}))
+        x.append(obj(n, {"ID": n, "Text": texts.get(n, ""), "Stage": "input", "Status": "input"}, is_input=True))
     for it in items:
         x.append(obj(it["id"], {"ID": it["id"], "Text": it.get("text", ""), "Stage": it["stage"],
                                 "Sources": " ".join(s["id"] for s in it.get("sources", [])),

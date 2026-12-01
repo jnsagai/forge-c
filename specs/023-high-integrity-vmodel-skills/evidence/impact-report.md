@@ -217,6 +217,10 @@ not the requirement demo, whose runs predate the recording.
 
 ### 7.4 What a fresh inspection still finds (added after the second review, 2026-12-01)
 
+> **Superseded in part by 7.6.** The conclusion below, that the independent figure is the one to quote, was made
+> before a judge without the package's checklist was tried. With a neutral prompt, Claude Opus finds about the same
+> defect rate in both arms; see 7.6.
+
 The fairest measure of what the package is for: how many defects a requirement set still holds when it reaches the
 reviewer. The package's inspector skill (one item round over all items and one set round, no rework) judged two
 finished sets **fresh**, written from the same inputs (`accepted/needs`, decisions `a7c519`): the engineered-prompt set

@@ -61,3 +61,15 @@ def test_reqif_carries_the_text_of_each_need(tmp_path):
     need = [o for o in doc.iterfind(".//r:SPEC-OBJECT", NS) if o.get("LONG-NAME") == "STK-SUP-001"][0]
     values = [v.get("THE-VALUE") for v in need.iterfind(".//r:ATTRIBUTE-VALUE-STRING", NS)]
     assert any("stops running" in (v or "") for v in values)
+
+
+def test_inputs_have_their_own_object_type(tmp_path):
+    root = accepted(tmp_path)
+    code, out = hi(root, "export", "--format", "reqif")
+    doc = ET.parse(root / out["written"]).getroot()
+    types = {t.get("IDENTIFIER"): t.get("LONG-NAME") for t in doc.iterfind(".//r:SPEC-OBJECT-TYPE", NS)}
+    kinds = {}
+    for o in doc.iterfind(".//r:SPEC-OBJECT", NS):
+        kinds.setdefault(types[o.find("r:TYPE/r:SPEC-OBJECT-TYPE-REF", NS).text], 0)
+        kinds[types[o.find("r:TYPE/r:SPEC-OBJECT-TYPE-REF", NS).text]] += 1
+    assert kinds["Requirement"] == 197 and any(k.startswith("Input") for k in kinds)

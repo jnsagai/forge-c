@@ -11,7 +11,7 @@ assert hashlib.sha256(raw.encode()).hexdigest() == (here / "key.sha256").read_te
 arm = {k["id"]: k["arm"] for k in json.loads(raw)["key"]}
 scores: dict[str, list[int]] = {"one-call": [], "package": []}
 for line in (here / "SHEET.md").read_text().splitlines():
-    m = re.match(r"^\| (R\d\d) \|.*\| *([0-3]) *\|[^|]*\|\s*$", line)
+    m = re.match(r"^\| (R\d\d) \|.*?\| *([0-3]) *\|[^|]*\|[^|]*\|\s*$", line)
     if m:
         scores[arm[m.group(1)]].append(int(m.group(2)))
 for a, s in scores.items():

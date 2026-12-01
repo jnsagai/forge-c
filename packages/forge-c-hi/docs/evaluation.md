@@ -14,7 +14,7 @@ author and inspector replies, errors, usage limits and used-up credit.
 
 ## Test suite
 
-481 test cases from 280 test functions (some parametrized), all passing on 2026-12-01, in `tests/`:
+485 test cases from 291 test functions (some parametrized), all passing on 2026-12-01, in `tests/`:
 
 | Level | Files | What they cover |
 |---|---|---|

@@ -9,7 +9,7 @@
 | 1:00–2:30 | Live, no model | `python3 scripts/demo_no_model.py /tmp/demo`: the accepted project (15 needs, 93 system and 104 software requirements), then a vague word, an invented requirement, a dropped need, an inspector that tries to edit, and a tampered package. Each is caught; then everything is READY again. About 10 seconds; the recording is `docs/images/demo-no-model.svg`. |
 | 2:30–3:15 | The review report | Open `hi/packages/report.html` from the demo: 15 of 15 needs covered, 98 inspector findings (66 blocking) all resolved, the trace from each need to its requirements; then `hi/packages/requirements.reqif`, ready for DOORS, Polarion or Jama. |
 | 3:15–4:15 | Evidence | Three pairs, four judges: three judge set-ups find clearly fewer defective requirements in the package's sets (for example 6.4 against 19.3 per 100); the most independent one finds about the same (19.5 against 21.5). Say it plainly: the package guarantees what it enforces (gates, questions, independent inspection, sealed evidence); a blind review by a person is prepared to settle the rest. About 25 times the model time. |
-| 4:15–5:00 | Close | One package for Claude Code, Codex, Copilot and Kiro (about 10-second install), any standard through profiles, any model per role. Next: a person answering the questions on a real project, a Kiro run, and the later V-model stages out of experimental. |
+| 4:15–5:00 | Close | One package, installed in about 10 seconds; run with Claude Code and Codex, installable for Copilot and Kiro (a Kiro run is the next step). Any standard through profiles, any model per role. Next: a person answering the questions on a real project, the blind review, and the later V-model stages out of experimental. |
 
 ## Inputs
 

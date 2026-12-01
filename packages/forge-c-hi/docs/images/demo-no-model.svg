@@ -97,7 +97,7 @@
 <text class="l l30" x="16" y="633" fill="#e6edf3"></text>
 <text class="l l31" x="16" y="652" fill="#79c0ff">6  Someone edits a sealed review package afterwards</text>
 <text class="l l32" x="16" y="671" fill="#8b949e">   $ hi seal</text>
-<text class="l l33" x="16" y="690" fill="#8b949e">   $ verify_package.py hi/packages/r20261123T050738Z-f2eb81-20261201T223004Z</text>
+<text class="l l33" x="16" y="690" fill="#8b949e">   $ verify_package.py hi/packages/r20261123T050738Z-f2eb81-20261201T235116Z</text>
 <text class="l l34" x="16" y="709" fill="#ff7b72">   ✘ verification failed: hash mismatch files/hi/sys-req/requirements.json</text>
 <text class="l l35" x="16" y="728" fill="#e6edf3"></text>
 <text class="l l36" x="16" y="747" fill="#79c0ff">7  Undo the damage: everything passes again</text>
@@ -106,9 +106,9 @@
 <text class="l l39" x="16" y="804" fill="#8b949e">   $ hi gate sw-req</text>
 <text class="l l40" x="16" y="823" fill="#3fb950">   ✔ sw-req PASS</text>
 <text class="l l41" x="16" y="842" fill="#8b949e">   $ hi seal</text>
-<text class="l l42" x="16" y="861" fill="#3fb950">   ✔ seal READY_FOR_OFFLINE_REVIEW; review it: hi/packages/r20261123T050738Z-f2eb81-20261201T223005Z/</text>
+<text class="l l42" x="16" y="861" fill="#3fb950">   ✔ seal READY_FOR_OFFLINE_REVIEW; review it: hi/packages/r20261123T050738Z-f2eb81-20261201T235116Z/</text>
 <text class="l l43" x="16" y="880" fill="#8b949e">   $ hi export --format reqif</text>
-<text class="l l44" x="16" y="899" fill="#3fb950">   ✔ ReqIF for DOORS, Polarion or Jama: 197 requirements, 410 trace links (hi/packages/requirements.reqif)</text>
+<text class="l l44" x="16" y="899" fill="#3fb950">   ✔ ReqIF 1.2 export: 197 requirements, 410 trace links (hi/packages/requirements.reqif; for tools such as DOORS or Polarion, not yet import-tested)</text>
 <text class="l l45" x="16" y="918" fill="#3fb950">   ✔ readable report: forge-c-hi-demo/hi/packages/report.html</text>
 <text class="l l46" x="16" y="937" fill="#e6edf3"></text>
 <text class="l l47" x="16" y="956" fill="#79c0ff">8  And what the models do (recorded): five loose needs, real questions instead of guesses</text>

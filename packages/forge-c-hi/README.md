@@ -5,7 +5,7 @@
 | Artifact | `forge-c-hi` 0.1.4, APM package: 23 agent skills, 4 agents, 4 prompts, 1 hook, 1 instruction set, 1 MCP server |
 | Capability | Proposed, to be matched to the catalogue's names: embedded and safety-critical software engineering; sub-capability: requirements engineering and V-model verification and validation |
 | Industry | Transversal. Shipped profiles: generic (ISO/IEC/IEEE 29148 quality), ISO 26262, IEC 61508, Automotive SPICE 4.0; others from a template |
-| Agents | Claude Code, Codex, GitHub Copilot, Kiro, Cursor and other APM targets |
+| Agents | Run with Claude Code and Codex; installs for GitHub Copilot, Kiro, Cursor and other APM targets (not yet run there) |
 | Dependencies | Python 3.10+ (standard library only), git, APM 0.37+, one coding-agent CLI; optional poppler, gcc, cppcheck, gcovr, Renode |
 
 **forge-c-hi makes coding agents write requirements for safety software in a form a reviewer can check.** An author
@@ -45,8 +45,8 @@ ISO 26262, IEC 61508, Automotive SPICE or a similar standard.
 ## Measured impact
 
 Three pairs of requirement sets, each written from the same inputs by the same author model: one call with a carefully
-written prompt, and the package's accepted output. Four judges looked at all six sets fresh
-([docs/impact.md](docs/impact.md)). Requirements with a blocking or major defect, per 100:
+written prompt, and the package's accepted output. Judges looked at all six sets fresh ([docs/impact.md](docs/impact.md)).
+Requirements with a blocking or major defect, per 100:
 
 | Judge | One call, carefully written prompt | forge-c-hi |
 |---|---|---|
@@ -59,7 +59,9 @@ cleanest judge, the only one that shares neither the package's checklist nor the
 against, finds about the same. So the package reliably delivers what it enforces: every requirement checked by gates
 for wording, sources and coverage (0.0 against 5.1 to 6.2 rule violations per 100), every gap a question, an
 independent inspection whose findings must be resolved, and a sealed, verifiable record. A defect reduction that an
-independent reviewer would confirm is **not shown yet**; a blind review by a person is prepared for that. The package
+independent reviewer would confirm is **not shown yet**; a blind review by a person is prepared for that. The questions
+are real work for a person: the run 6 example needed 47 product decisions for 15 needs before its system requirements
+were accepted. The package
 costs about 25 times the model time of one call. Other results: seeded defects found 91.3 % against 84.8 %, but the
 pre-registered class-match target (80 %) was missed; no arm invented numeric values; person time is not measured yet.
 

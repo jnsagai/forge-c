@@ -28,8 +28,8 @@ independent, so the per-requirement test statistics (pooled Fisher p from about 
 overstate the certainty; there are three pairs.
 
 **Equal compute.** One call, then one plain review and one fix by the same model (run 6 inputs, 101 requirements):
-Opus with the checklist 22.8 per 100, Terra neutral 9.9, Opus neutral 16.8, between one call and the package or level
-with it. Its fix round also raised the rule violations to 14.9 per 100.
+Opus with the checklist 22.8 per 100 and Terra neutral 9.9, both between one call and the package; Opus neutral 16.8,
+worse than both one call (15.5) and the package (15.1). Its fix round also raised the rule violations to 14.9 per 100.
 
 **Next.** `specs/023-high-integrity-vmodel-skills/evidence/blind-review/`: 40 requirements, 20 from each arm of the run
 6 pair, in random order with the arms hidden, for a person to score.
@@ -63,9 +63,14 @@ for at least 80 %, was **missed** (56.5 % and 60.9 %).
 
 ## 4. Cost
 
-From full-V pass 62 on, the conductor records every call's tokens: 1,039 calls, about 1.25 billion prompt tokens (91 %
-from cache) and 8.6 million output tokens. The only measured money is $98.15 for 67 inspector calls on the Anthropic
-API, about $1.46 per call. The requirement demo predates the recording.
+- **Requirement stages (what is shown):** run 6 took 109 model calls and about 60 minutes of model time for 93 system
+  and 104 software requirements, about 18 s per requirement, against under 1 s for one call. Tokens and money were not
+  recorded for those runs; the presets now ask the harnesses for their usage, so new runs record it per call.
+- **Person time:** the run 6 example needed 47 product decisions for 15 needs. How long that takes a person is not
+  measured yet.
+- **Experimental later stages (for scale only):** from full-V pass 62 the conductor recorded 1,039 calls, about 1.25
+  billion prompt tokens (91 % from cache) and 8.6 million output tokens; the only measured money is $98.15 for 67
+  inspector calls on the Anthropic API. That cycle has not been completed.
 
 ## 5. What is not measured yet
 

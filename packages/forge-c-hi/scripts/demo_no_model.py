@@ -180,8 +180,8 @@ def main() -> int:
     ok(f"seal {seal.get('status')}; review it: {seal.get('package')}/")
     exp = hi(root, "export", "--format", "reqif")
     expect(exp.get("status") == "DONE", "ReqIF export")
-    ok(f"ReqIF for DOORS, Polarion or Jama: {exp.get('requirements')} requirements, {exp.get('links')} trace links "
-       f"({exp.get('written')})")
+    ok(f"ReqIF 1.2 export: {exp.get('requirements')} requirements, {exp.get('links')} trace links "
+       f"({exp.get('written')}; for tools such as DOORS or Polarion, not yet import-tested)")
     report = subprocess.run([sys.executable, "-B", str(PKG / "scripts" / "render_report.py"), str(root)],
                             capture_output=True, text=True)
     if report.returncode == 0:
