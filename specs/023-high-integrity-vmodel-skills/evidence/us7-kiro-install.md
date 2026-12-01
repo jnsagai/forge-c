@@ -37,10 +37,9 @@ and no model call was made. This is installation evidence only.
 
 ## Not working or not checked
 
-- **The `hi-inspector` agent is not deployed for Kiro.** Its `tools` field uses Claude Code's tool names, which Kiro
-  rejects, and APM then skips the agent. Changing it to Kiro's `read` tag would break the Claude Code agent. In Kiro,
-  run the inspection with the `hi-inspect` prompt in a separate session; it sets the inspector role, under which the
-  guard denies every write.
+- **The `hi-inspector` agent is not deployed for Kiro** (its `tools` field uses Claude Code's names). Since
+  2026-12-01 the package also has `hi-inspector-kiro` with Kiro's read-only `read` tag, which APM deploys to
+  `.kiro/agents/` (checked with APM 0.37.0).
 - Whether Kiro passes the project folder to the hook as its working directory (Kiro's docs say hooks run in the project
   root) was not checked in a running Kiro.
 - No Kiro session, so no model run in Kiro.

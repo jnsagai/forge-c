@@ -21,9 +21,9 @@ cloud service of its own. Model calls go only through the coding-agent CLIs the 
 ```sh
 sh scripts/setup.sh                    # check prerequisites (add --dev for a .venv with apm-cli and pytest)
 mkdir my-project && cd my-project && git init
-apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.3 --target claude,codex
+apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.4 --target claude,codex
 apm audit
-python3 .claude/skills/hi-gates/scripts/hi.py --version     # forge-c-hi 0.1.3
+python3 .claude/skills/hi-gates/scripts/hi.py --version     # forge-c-hi 0.1.4
 ```
 
 Other harnesses: `--target copilot`, `cursor`, `kiro`, `gemini`, `opencode`; the skills then land in `.agents/skills/`
@@ -47,7 +47,7 @@ python3 .claude/skills/hi-gates/scripts/hi.py init \
 | `--class` | `natural_language`, `reference_document` | from the entry stage |
 | `--entry` | a V-model stage | `sys-req` |
 | `--input PATH:KIND[:DOC_ID]` | needs, constraints, reference document | none: at least one is required |
-| `--author`, `--inspector` | `claude-code`, `codex`, `codex-oss-ollama`, `manual` | none |
+| `--author`, `--inspector` | `claude-code`, `codex`, `codex-oss-ollama`, `kiro`, `manual` | none |
 | `--author-model`, `--inspector-model`, `--*-family` | any model id and family | the preset's |
 | `--from FILE` | start from an example project file | |
 
@@ -79,8 +79,8 @@ Install with `--target kiro`: skills in `.kiro/skills/`, the four prompts in `.k
 `.kiro/steering/`, the write guard in `.kiro/hooks/`, the MCP server in `.kiro/settings/mcp.json`.
 
 - **Assisted:** in a Kiro chat, use the prompts in order: `hi-start`, `hi-stage sys-req`, then `hi-inspect sys-req` in
-  a **new** session, then `hi-seal`. The `hi-inspector` agent is not deployed for Kiro (APM skips it because its tool
-  list uses Claude Code names); the `hi-inspect` prompt sets the inspector role, under which the guard denies writes.
+  a **new** session, then `hi-seal`. In Kiro, the inspector agent is `hi-inspector-kiro`, which has only Kiro's read-only `read`
+  tools; the `hi-inspect` prompt also sets the inspector role, under which the guard denies writes.
 - **Unattended:** `hi init --author kiro --author-model <id> --author-family claude --inspector codex` (or the other
   way round), then the conductor as usual. Get model ids with `kiro-cli chat --list-models`. Log in once with
   `kiro-cli login`, or set `KIRO_API_KEY`. A Kiro throttling error is treated as a usage limit.

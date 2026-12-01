@@ -31,7 +31,7 @@
 | `hi-conductor` | `.apm/skills/hi-conductor/scripts/conduct.py` | Runs author → gates → item inspection → rework → set inspection per stage; records every call in `.hi/runs/<id>/events.jsonl` |
 | `hi-supervisor` | `.apm/skills/hi-supervisor/scripts/hi_supervisor.py` | Classifies every stop, counts strikes, and with a grant file you write resumes after a usage limit |
 | `hi-release` | `.apm/skills/hi-release` | Seals the offline review package |
-| Agents (3) | `.apm/agents/` | `hi-author`, `hi-inspector`, `hi-release` role definitions for harnesses with sub-agents |
+| Agents (4) | `.apm/agents/` | `hi-author`, `hi-inspector` (`hi-inspector-kiro` for Kiro), `hi-release` role definitions for harnesses with sub-agents |
 | Prompts (4) | `.apm/prompts/` | `hi-start`, `hi-stage`, `hi-inspect`, `hi-seal`: assisted mode step by step |
 | Instructions | `.apm/instructions/hi-core.instructions.md` | The eight non-negotiable rules for every role |
 | Hook | `.apm/hooks/hi-write-scope.json` | Runs `guard.py` before every write tool call (Claude Code, Codex and Kiro write tools) |
@@ -67,7 +67,7 @@
 
 ## Model binding
 
-Each role names a harness preset (`claude-code`, `codex`, `codex-oss-ollama`, `manual`, `custom`) and a model in
+Each role names a harness preset (`claude-code`, `codex`, `codex-oss-ollama`, `kiro`, `manual`, `custom`) and a model in
 `.hi/project.json`. Nothing is hard-wired to a provider; the foundation model is never packaged. A role can switch
 between account and API access per call through a mode file (see `deployment.md`).
 

@@ -26,8 +26,9 @@
 - Results come from a small number of runs; model output varies between runs.
 - The package costs more model time than a plain prompt (system requirements: 74 calls and 23 minutes of model time
   against 1 call under 1 minute). A carefully written prompt (the same rules, "ask, do not guess") reaches 6.2 or 0.0
-  violations per 100 in one call; the package's added value is in the questions (47 against 10 on the same inputs), the
-  independent inspection and the sealed evidence, not in wording.
+  violations per 100 in one call; the package's added value is in what is left for the reviewer (a blocking defect in 20 of 97
+  requirements after one well-prompted call, in 1 of 93 after the package, same inspector), the enforced checks
+  and the sealed evidence, not in wording or in the number of questions (10 against 12 with the same model).
 - Person time spent answering the questions has not been measured: Claude played the product owner.
 - Tokens and cost are recorded per call only from full-V pass 62 on: 1,039 calls, about 1.25 billion prompt tokens (91 %
   cached) and 8.6 million output tokens; the only measured money is $98.15 for 67 inspector calls on the Anthropic API
@@ -52,8 +53,9 @@
   Codex agent interactively, run it read-only.
 - The guard hook's command uses `CLAUDE_PROJECT_DIR` with `.` as fallback; whether Copilot and Kiro run it from the
   project folder was not checked.
-- In Kiro, APM does not deploy the `hi-inspector` agent: its tool list uses Claude Code names, which Kiro rejects.
-  The `hi-inspect` prompt in a separate session does the same job under the guard's read-only inspector role.
+- Agent tool names differ per harness and APM has no per-target tool list, so Kiro gets a separate
+  `hi-inspector-kiro` agent (read-only `read` tools). APM also deploys that copy to Claude Code, where its tool name
+  means nothing; use `hi-inspector` there.
 - Kiro does not document the input fields of its write tools; the guard assumes `path` and fails closed otherwise.
 - Long runs depend on the model accounts' usage limits; a used-up limit stops a stage until it resets (the
   `hi-supervisor` skill can resume it).

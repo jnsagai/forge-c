@@ -270,6 +270,48 @@ def seeded(work: Path, corpus: Path, key_file: Path, out: Path, plain: bool) -> 
                      "harness_versions": harness_versions(), "artefacts": [f"repos/{Path(work).name}"], "created_utc": utc_now()})
 
 
+OPUS_INSPECTOR = {"harness": "claude-code", "model": "opus", "model_family": "claude", "read_only": True,
+                  "command": ["claude", "-p", "--allowedTools", "Read,Grep,Glob", "--disallowedTools",
+                              "Write,Edit,MultiEdit,NotebookEdit,Bash", "--model", "opus"]}
+
+
+def residual(work: Path, reqs: Path, needs: Path, out: Path, opus: bool = False) -> None:
+    """Jury review 2026-12-01: what a finished requirement set still leaves for the reviewer. The package's
+    independent inspector (item phase over all items, then set phase, no rework) judges a set fresh; findings are
+    counted by severity. Run on the engineered-prompt output and on the package's accepted output, same inputs."""
+    work = setup(work)
+    shutil.rmtree(work / "needs")
+    shutil.copytree(needs, work / "needs")
+    (work / "hi/sys-req").mkdir(parents=True, exist_ok=True)
+    doc = read_json(reqs)
+    doc["open_points"] = []  # judge the requirements themselves; open points are a separate measure
+    write_json(work / "hi/sys-req/requirements.json", doc)
+    if opus:  # a judge from another family, which judged neither set before (second jury review, 2026-12-01)
+        proj = read_json(work / ".hi/project.json")
+        proj["roles"]["inspector"] = OPUS_INSPECTOR
+        write_json(work / ".hi/project.json", proj)
+    import conduct
+    c = conduct.Conductor(work, timeout=3600)
+    t0 = time.monotonic()
+    found = c.inspect("sys-req", "item", 1, c.item_ids("sys-req"), [])
+    found += c.inspect("sys-req", "set", 1, [], [])
+    wall = round(time.monotonic() - t0, 1)
+    own = [f for f in found if not re.match(r"coverage\b", f.get("description", ""), re.I)]
+    sev = _count(f.get("severity") for f in own)
+    n = len(doc.get("items", []))
+    write_json(out.with_suffix(".found.json"), {"arm": "residual", "found": found})
+    write_json(out, {"arm": "residual", "inspector_model": "claude opus via claude-code" if opus else
+                     f"gpt {INSPECTOR_MODEL or '(account default)'} via codex",
+                     "judged": str(reqs.name), "inputs_hash": inputs_hash(work),
+                     "metrics": {"items": n, "findings": len(own), "coverage_rows": len(found) - len(own),
+                                 "by_severity": sev,
+                                 "blocking_per_100": round(100.0 * sev.get("blocking", 0) / max(1, n), 1),
+                                 "findings_per_100": round(100.0 * len(own) / max(1, n), 1),
+                                 "wall_time_s": wall, "model_calls": 2},
+                     "harness_versions": harness_versions(), "artefacts": [f"repos/{Path(work).name}"],
+                     "created_utc": utc_now()})
+
+
 def rescore(files: list[Path], repos: Path, note: str) -> None:
     """Recompute the workproduct metrics of stored run records with the current gate code (all arms alike)."""
     for f in files:
@@ -300,6 +342,12 @@ def main() -> int:
     b.add_argument("--needs", help="input folder to use instead of the example's current needs")
     b.add_argument("--work", required=True)
     b.add_argument("--out", required=True)
+    rs = sub.add_parser("residual")
+    rs.add_argument("--work", required=True)
+    rs.add_argument("--requirements", required=True)
+    rs.add_argument("--needs", required=True)
+    rs.add_argument("--out", required=True)
+    rs.add_argument("--opus", action="store_true", help="judge with Claude Opus instead of the example's inspector")
     w = sub.add_parser("with-package")
     w.add_argument("--project", required=True)
     w.add_argument("--out", required=True)
@@ -316,6 +364,9 @@ def main() -> int:
     r = sub.add_parser("report")
     r.add_argument("--dir", required=True)
     a = ap.parse_args()
+    if a.cmd == "residual":
+        residual(Path(a.work), Path(a.requirements), Path(a.needs), Path(a.out), opus=a.opus)
+        return 0
     if a.cmd == "baseline":
         baseline(Path(a.work), Path(a.out), engineered=a.engineered, needs=Path(a.needs) if a.needs else None)
     elif a.cmd == "with-package":

@@ -102,6 +102,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--text", required=True)
     sub.add_parser("status", help="V-model position and verdicts")
     sub.add_parser("seal", help="sealed review package")
+    s = sub.add_parser("export", help="requirements and trace links as CSV or ReqIF 1.2 (DOORS, Polarion, Jama, ...)")
+    s.add_argument("--format", choices=("csv", "reqif"), default="reqif")
+    s.add_argument("--out", help="file to write (default hi/packages/requirements.<format>)")
     s = sub.add_parser("role", help="set or clear the active role for the guard hook")
     rs = s.add_subparsers(dest="action", required=True, parser_class=_Parser)
     r = rs.add_parser("set")
@@ -142,6 +145,11 @@ def dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict]:
         return api.status(root)
     if c == "seal":
         return api.seal(root)
+    if c == "export":
+        from .export import export
+        from .provenance import utc_now
+        out = export(root, args.format, Path(args.out).resolve() if args.out else None, utc_now())
+        return 0, out
     if c == "role":
         return api.role_set(root, args.role, args.stage, args.run_id) if args.action == "set" else api.role_clear(root)
     raise ValueError(f"unknown command {c}")

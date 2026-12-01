@@ -166,11 +166,13 @@ skill, no gate, no inspector, one call. Records: `eval/baseline-4-engineered.jso
 **What this shows, plainly:**
 - A well-written prompt closes most of the wording gap: 6.2 and 0.0 violations per 100 instead of 38.2 and 47.8. The
   38.2-to-0.0 headline compares the package with a weak prompt and should not be read as the package's own effect.
-- On inputs that still had gaps, the package recorded 47 questions and the engineered prompt 10. Run 2 used the
-  account-default models of the time and baseline 5 Sonnet, so the models differ; the questions were not matched one
-  by one. The package's later decision rounds answered its questions, which shows they were real gaps in the inputs.
+- On inputs that still had gaps, the package recorded 47 questions in run 2 and the engineered prompt 10, but run 2
+  used the account-default models of the time. With the same author model (run 3, Sonnet) the package recorded 12,
+  against the engineered prompt's 10: **the number of questions does not separate the arms.** *(Corrected 2026-12-01
+  after a second review; the README had claimed 47 against 10 on the same inputs.)*
 - What a prompt cannot give, the package adds: the rules are enforced by a gate rather than requested; an independent
-  inspector raised 154 findings on run 6 (66 blocking, 88 major), all resolved before acceptance; and the result is a
+  inspector raised 98 findings on run 6 (66 blocking, 32 major; plus 56 coverage-matrix rows that point at
+  them), all resolved before acceptance; and the result is a
   sealed, verifiable package.
 - The cost difference is large: about 25 times the model time per requirement (run 6: about 18 s per requirement over
   both stages; engineered prompt: under 1 s). Person time for the questions was not measured, because Claude played the

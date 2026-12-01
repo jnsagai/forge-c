@@ -7,7 +7,7 @@ shortest run that shows it working there. It needs Kiro installed and logged in 
 
 ```sh
 mkdir kiro-demo && cd kiro-demo && git init
-apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.3 --target kiro
+apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.4 --target kiro
 EX=apm_modules/jnsagai/forge-c/packages/forge-c-hi/examples/battery-monitor
 cp -r "$EX/needs" . && python3 .kiro/skills/hi-gates/scripts/hi.py init --from "$EX/hi-project.example.json"
 git add -A && git commit -qm set-up
@@ -18,7 +18,8 @@ git add -A && git commit -qm set-up
 2. Check the guard: run `python3 .kiro/skills/hi-gates/scripts/hi.py role set author sys-req`, then ask the chat to
    "change hi/trace.json". Expect the write to be blocked by the `forge-c-hi` hook (gate evidence is protected from
    every role). Then `hi.py role clear`. Without an active role the guard allows every write, as in plain use.
-3. In a **new** Kiro chat: run the prompt `hi-inspect` with `sys-req`. Expect findings, and no file changed
+3. In a **new** Kiro chat with the `hi-inspector-kiro` agent (`kiro-cli chat --agent hi-inspector-kiro`): run the
+   prompt `hi-inspect` with `sys-req`. Expect findings, and no file changed
    (`git status` shows only what the author wrote).
 4. Run `python3 .kiro/skills/hi-gates/scripts/hi.py --human status` and the prompt `hi-seal`.
 

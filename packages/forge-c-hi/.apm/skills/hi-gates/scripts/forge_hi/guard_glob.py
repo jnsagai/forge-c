@@ -9,7 +9,7 @@ from functools import lru_cache
 
 
 # Written only by the deterministic gates and the conductor; no role may write them, whatever its scope says.
-PROTECTED = ["hi/*/gates/**", "hi/*/inspection/**", "hi/trace.json", "hi/trace-matrix.md"]
+PROTECTED = ["hi/*/gates/**", "hi/*/inspection/**", "hi/trace.json", "hi/trace-matrix.md", "hi/packages/**"]
 
 
 @lru_cache(maxsize=None)

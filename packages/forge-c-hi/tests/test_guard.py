@@ -135,3 +135,26 @@ def test_hook_matcher_covers_claude_codex_and_kiro_write_tools():
     for tool in ("Write", "Edit", "MultiEdit", "NotebookEdit", "apply_patch", "fs_write", "fs_append", "str_replace",
                  "delete_file"):
         assert matcher.search(tool), tool
+
+
+def test_without_a_role_no_agent_may_write_gate_evidence_or_state(tmp_project):
+    (tmp_project / ".hi").mkdir(exist_ok=True)
+    (tmp_project / ".hi" / "project.json").write_text("{}")
+    for target in ("hi/sys-req/gates/quality.json", "hi/sys-req/inspection/findings.json", "hi/trace.json",
+                   ".hi/state.json", "hi/packages/x/manifest.json"):
+        r = run_guard(tmp_project, claude("Write", tmp_project / target, tmp_project))
+        assert r.returncode == 2, target
+    assert run_guard(tmp_project, claude("Write", tmp_project / "hi/sys-req/requirements.json", tmp_project)).returncode == 0
+
+
+def test_hook_fails_closed_in_a_project_whose_guard_is_missing(tmp_path):
+    import subprocess as sp
+    from conftest import PKG
+    cmd = json.loads((PKG / ".apm" / "hooks" / "hi-write-scope.json").read_text())["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    (tmp_path / ".hi").mkdir()
+    (tmp_path / ".hi" / "project.json").write_text("{}")
+    r = sp.run(["sh", "-c", cmd], cwd=tmp_path, input="{}", capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+    assert r.returncode == 2 and "guard script not found" in r.stderr
+    (tmp_path / ".hi" / "project.json").unlink()
+    assert sp.run(["sh", "-c", cmd], cwd=tmp_path, input="{}", capture_output=True, text=True,
+                  env={"PATH": "/usr/bin:/bin"}).returncode == 0

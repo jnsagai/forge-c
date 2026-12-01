@@ -14,7 +14,7 @@ author and inspector replies, errors, usage limits and used-up credit.
 
 ## Test suite
 
-476 tests (2026-12-01), all passing, in `tests/`:
+481 test cases from 280 test functions (some parametrized), all passing on 2026-12-01, in `tests/`:
 
 | Level | Files | What they cover |
 |---|---|---|
@@ -55,7 +55,7 @@ inspections per pass) is in the repository under `specs/023-high-integrity-vmode
 
 | Run | Models | Result |
 |---|---|---|
-| Impact study: plain prompt, engineered prompt, package | Claude Sonnet author, GPT-6.1 Terra inspector | Rule violations per 100: 38.2 plain, 6.2 engineered, 0.0 package. Questions on inputs with gaps: 0, 10, 47. Numeric values not in the inputs: none in any arm. Seeded defects 91.3 % against 84.8 % plain; right class 56.5 % and 60.9 %, target 80 % **missed**. About 25 times the model time (`impact-report.md`, sections 1 to 7) |
+| Impact study: plain prompt, engineered prompt, package | Claude Sonnet author, GPT-6.1 Terra inspector | Requirements still holding a blocking defect, judged fresh by the same inspector: 20 of 97 after one carefully prompted call, 1 of 93 after the package. Rule violations per 100: 38.2, 6.2, 0.0. Questions on gapped inputs with the same author model: 0, 10, 12. No arm invented numeric values. Seeded defects 91.3 % against 84.8 %; class-match target 80 % **missed**. About 25 times the model time (`docs/impact.md`) |
 | Safety Supervisor requirements, run 6 | same | `sys-req` and `sw-req` ACCEPTED in 5 passes, 93 and 104 requirements, sealed READY (`us1-p1-demo/`) |
 | IWDG driver from a reference manual | same | 51 requirements, 73 citations all resolving, ACCEPTED in 7 passes, sealed READY (`us2-driver/`) |
 | Full V cycle, attempt 3 | GPT-6.2 Sol author, Claude Opus 5.5 inspector (from pass 60) | **Not completed**; see `docs/limitations.md` (`us4-full-v/`) |

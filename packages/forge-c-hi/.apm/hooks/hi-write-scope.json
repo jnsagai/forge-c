@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "sh -c 'cd \"${CLAUDE_PROJECT_DIR:-.}\" 2>/dev/null; for r in .claude .agents .github .cursor .kiro .gemini .opencode .windsurf; do f=\"$r/skills/hi-gates/scripts/guard.py\"; [ -f \"$f\" ] && exec \"${HI_PYTHON:-python3}\" \"$f\"; done; exit 0'"
+            "command": "sh -c 'cd \"${CLAUDE_PROJECT_DIR:-.}\" 2>/dev/null; for r in .claude .agents .github .cursor .kiro .gemini .opencode .windsurf; do f=\"$r/skills/hi-gates/scripts/guard.py\"; [ -f \"$f\" ] && exec \"${HI_PYTHON:-python3}\" \"$f\"; done; if [ -f .hi/project.json ]; then echo \"forge-c-hi: guard script not found in this forge-c-hi project; write denied\" >&2; exit 2; fi; exit 0'"
           }
         ]
       }

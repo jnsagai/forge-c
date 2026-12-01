@@ -1,54 +1,56 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="934" viewBox="0 0 1060 934">
+<svg xmlns="http://www.w3.org/2000/svg" width="1060" height="972" viewBox="0 0 1060 972">
 <style>text{font:13.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre}
-.l{opacity:0;animation:show 29.1s infinite}
-@keyframes k0{0%,2.41%{opacity:0}2.93%,97%{opacity:1}100%{opacity:0}}.l0{animation-name:k0}
-@keyframes k1{0%,3.44%{opacity:0}3.96%,97%{opacity:1}100%{opacity:0}}.l1{animation-name:k1}
-@keyframes k2{0%,4.48%{opacity:0}4.99%,97%{opacity:1}100%{opacity:0}}.l2{animation-name:k2}
-@keyframes k3{0%,5.51%{opacity:0}6.02%,97%{opacity:1}100%{opacity:0}}.l3{animation-name:k3}
-@keyframes k4{0%,9.29%{opacity:0}9.81%,97%{opacity:1}100%{opacity:0}}.l4{animation-name:k4}
-@keyframes k5{0%,10.33%{opacity:0}10.84%,97%{opacity:1}100%{opacity:0}}.l5{animation-name:k5}
-@keyframes k6{0%,12.22%{opacity:0}12.74%,97%{opacity:1}100%{opacity:0}}.l6{animation-name:k6}
-@keyframes k7{0%,14.11%{opacity:0}14.63%,97%{opacity:1}100%{opacity:0}}.l7{animation-name:k7}
-@keyframes k8{0%,15.15%{opacity:0}15.66%,97%{opacity:1}100%{opacity:0}}.l8{animation-name:k8}
-@keyframes k9{0%,17.04%{opacity:0}17.56%,97%{opacity:1}100%{opacity:0}}.l9{animation-name:k9}
-@keyframes k10{0%,18.07%{opacity:0}18.59%,97%{opacity:1}100%{opacity:0}}.l10{animation-name:k10}
-@keyframes k11{0%,21.86%{opacity:0}22.38%,97%{opacity:1}100%{opacity:0}}.l11{animation-name:k11}
-@keyframes k12{0%,22.89%{opacity:0}23.41%,97%{opacity:1}100%{opacity:0}}.l12{animation-name:k12}
-@keyframes k13{0%,24.78%{opacity:0}25.30%,97%{opacity:1}100%{opacity:0}}.l13{animation-name:k13}
-@keyframes k14{0%,25.82%{opacity:0}26.33%,97%{opacity:1}100%{opacity:0}}.l14{animation-name:k14}
-@keyframes k15{0%,29.60%{opacity:0}30.12%,97%{opacity:1}100%{opacity:0}}.l15{animation-name:k15}
-@keyframes k16{0%,30.64%{opacity:0}31.15%,97%{opacity:1}100%{opacity:0}}.l16{animation-name:k16}
-@keyframes k17{0%,32.53%{opacity:0}33.05%,97%{opacity:1}100%{opacity:0}}.l17{animation-name:k17}
-@keyframes k18{0%,33.56%{opacity:0}34.08%,97%{opacity:1}100%{opacity:0}}.l18{animation-name:k18}
-@keyframes k19{0%,37.35%{opacity:0}37.87%,97%{opacity:1}100%{opacity:0}}.l19{animation-name:k19}
-@keyframes k20{0%,38.38%{opacity:0}38.90%,97%{opacity:1}100%{opacity:0}}.l20{animation-name:k20}
-@keyframes k21{0%,40.28%{opacity:0}40.79%,97%{opacity:1}100%{opacity:0}}.l21{animation-name:k21}
-@keyframes k22{0%,41.31%{opacity:0}41.82%,97%{opacity:1}100%{opacity:0}}.l22{animation-name:k22}
-@keyframes k23{0%,43.20%{opacity:0}43.72%,97%{opacity:1}100%{opacity:0}}.l23{animation-name:k23}
-@keyframes k24{0%,44.23%{opacity:0}44.75%,97%{opacity:1}100%{opacity:0}}.l24{animation-name:k24}
-@keyframes k25{0%,48.02%{opacity:0}48.54%,97%{opacity:1}100%{opacity:0}}.l25{animation-name:k25}
-@keyframes k26{0%,49.05%{opacity:0}49.57%,97%{opacity:1}100%{opacity:0}}.l26{animation-name:k26}
-@keyframes k27{0%,50.09%{opacity:0}50.60%,97%{opacity:1}100%{opacity:0}}.l27{animation-name:k27}
-@keyframes k28{0%,51.98%{opacity:0}52.50%,97%{opacity:1}100%{opacity:0}}.l28{animation-name:k28}
-@keyframes k29{0%,53.01%{opacity:0}53.53%,97%{opacity:1}100%{opacity:0}}.l29{animation-name:k29}
-@keyframes k30{0%,54.04%{opacity:0}54.56%,97%{opacity:1}100%{opacity:0}}.l30{animation-name:k30}
-@keyframes k31{0%,57.83%{opacity:0}58.35%,97%{opacity:1}100%{opacity:0}}.l31{animation-name:k31}
-@keyframes k32{0%,58.86%{opacity:0}59.38%,97%{opacity:1}100%{opacity:0}}.l32{animation-name:k32}
-@keyframes k33{0%,59.90%{opacity:0}60.41%,97%{opacity:1}100%{opacity:0}}.l33{animation-name:k33}
-@keyframes k34{0%,61.79%{opacity:0}62.31%,97%{opacity:1}100%{opacity:0}}.l34{animation-name:k34}
-@keyframes k35{0%,62.82%{opacity:0}63.34%,97%{opacity:1}100%{opacity:0}}.l35{animation-name:k35}
-@keyframes k36{0%,66.61%{opacity:0}67.13%,97%{opacity:1}100%{opacity:0}}.l36{animation-name:k36}
-@keyframes k37{0%,67.64%{opacity:0}68.16%,97%{opacity:1}100%{opacity:0}}.l37{animation-name:k37}
-@keyframes k38{0%,69.54%{opacity:0}70.05%,97%{opacity:1}100%{opacity:0}}.l38{animation-name:k38}
-@keyframes k39{0%,70.57%{opacity:0}71.08%,97%{opacity:1}100%{opacity:0}}.l39{animation-name:k39}
-@keyframes k40{0%,72.46%{opacity:0}72.98%,97%{opacity:1}100%{opacity:0}}.l40{animation-name:k40}
-@keyframes k41{0%,73.49%{opacity:0}74.01%,97%{opacity:1}100%{opacity:0}}.l41{animation-name:k41}
-@keyframes k42{0%,75.39%{opacity:0}75.90%,97%{opacity:1}100%{opacity:0}}.l42{animation-name:k42}
-@keyframes k43{0%,77.28%{opacity:0}77.80%,97%{opacity:1}100%{opacity:0}}.l43{animation-name:k43}
-@keyframes k44{0%,78.31%{opacity:0}78.83%,97%{opacity:1}100%{opacity:0}}.l44{animation-name:k44}
-@keyframes k45{0%,79.35%{opacity:0}79.86%,97%{opacity:1}100%{opacity:0}}.l45{animation-name:k45}
+.l{opacity:0;animation:show 29.9s infinite}
+@keyframes k0{0%,2.34%{opacity:0}2.84%,97%{opacity:1}100%{opacity:0}}.l0{animation-name:k0}
+@keyframes k1{0%,3.34%{opacity:0}3.85%,97%{opacity:1}100%{opacity:0}}.l1{animation-name:k1}
+@keyframes k2{0%,4.35%{opacity:0}4.85%,97%{opacity:1}100%{opacity:0}}.l2{animation-name:k2}
+@keyframes k3{0%,5.35%{opacity:0}5.85%,97%{opacity:1}100%{opacity:0}}.l3{animation-name:k3}
+@keyframes k4{0%,9.03%{opacity:0}9.53%,97%{opacity:1}100%{opacity:0}}.l4{animation-name:k4}
+@keyframes k5{0%,10.03%{opacity:0}10.54%,97%{opacity:1}100%{opacity:0}}.l5{animation-name:k5}
+@keyframes k6{0%,11.87%{opacity:0}12.37%,97%{opacity:1}100%{opacity:0}}.l6{animation-name:k6}
+@keyframes k7{0%,13.71%{opacity:0}14.21%,97%{opacity:1}100%{opacity:0}}.l7{animation-name:k7}
+@keyframes k8{0%,14.72%{opacity:0}15.22%,97%{opacity:1}100%{opacity:0}}.l8{animation-name:k8}
+@keyframes k9{0%,16.56%{opacity:0}17.06%,97%{opacity:1}100%{opacity:0}}.l9{animation-name:k9}
+@keyframes k10{0%,17.56%{opacity:0}18.06%,97%{opacity:1}100%{opacity:0}}.l10{animation-name:k10}
+@keyframes k11{0%,21.24%{opacity:0}21.74%,97%{opacity:1}100%{opacity:0}}.l11{animation-name:k11}
+@keyframes k12{0%,22.24%{opacity:0}22.74%,97%{opacity:1}100%{opacity:0}}.l12{animation-name:k12}
+@keyframes k13{0%,24.08%{opacity:0}24.58%,97%{opacity:1}100%{opacity:0}}.l13{animation-name:k13}
+@keyframes k14{0%,25.08%{opacity:0}25.59%,97%{opacity:1}100%{opacity:0}}.l14{animation-name:k14}
+@keyframes k15{0%,28.76%{opacity:0}29.26%,97%{opacity:1}100%{opacity:0}}.l15{animation-name:k15}
+@keyframes k16{0%,29.77%{opacity:0}30.27%,97%{opacity:1}100%{opacity:0}}.l16{animation-name:k16}
+@keyframes k17{0%,31.61%{opacity:0}32.11%,97%{opacity:1}100%{opacity:0}}.l17{animation-name:k17}
+@keyframes k18{0%,32.61%{opacity:0}33.11%,97%{opacity:1}100%{opacity:0}}.l18{animation-name:k18}
+@keyframes k19{0%,36.29%{opacity:0}36.79%,97%{opacity:1}100%{opacity:0}}.l19{animation-name:k19}
+@keyframes k20{0%,37.29%{opacity:0}37.79%,97%{opacity:1}100%{opacity:0}}.l20{animation-name:k20}
+@keyframes k21{0%,39.13%{opacity:0}39.63%,97%{opacity:1}100%{opacity:0}}.l21{animation-name:k21}
+@keyframes k22{0%,40.13%{opacity:0}40.64%,97%{opacity:1}100%{opacity:0}}.l22{animation-name:k22}
+@keyframes k23{0%,41.97%{opacity:0}42.47%,97%{opacity:1}100%{opacity:0}}.l23{animation-name:k23}
+@keyframes k24{0%,42.98%{opacity:0}43.48%,97%{opacity:1}100%{opacity:0}}.l24{animation-name:k24}
+@keyframes k25{0%,46.66%{opacity:0}47.16%,97%{opacity:1}100%{opacity:0}}.l25{animation-name:k25}
+@keyframes k26{0%,47.66%{opacity:0}48.16%,97%{opacity:1}100%{opacity:0}}.l26{animation-name:k26}
+@keyframes k27{0%,48.66%{opacity:0}49.16%,97%{opacity:1}100%{opacity:0}}.l27{animation-name:k27}
+@keyframes k28{0%,50.50%{opacity:0}51.00%,97%{opacity:1}100%{opacity:0}}.l28{animation-name:k28}
+@keyframes k29{0%,51.51%{opacity:0}52.01%,97%{opacity:1}100%{opacity:0}}.l29{animation-name:k29}
+@keyframes k30{0%,52.51%{opacity:0}53.01%,97%{opacity:1}100%{opacity:0}}.l30{animation-name:k30}
+@keyframes k31{0%,56.19%{opacity:0}56.69%,97%{opacity:1}100%{opacity:0}}.l31{animation-name:k31}
+@keyframes k32{0%,57.19%{opacity:0}57.69%,97%{opacity:1}100%{opacity:0}}.l32{animation-name:k32}
+@keyframes k33{0%,58.19%{opacity:0}58.70%,97%{opacity:1}100%{opacity:0}}.l33{animation-name:k33}
+@keyframes k34{0%,60.03%{opacity:0}60.54%,97%{opacity:1}100%{opacity:0}}.l34{animation-name:k34}
+@keyframes k35{0%,61.04%{opacity:0}61.54%,97%{opacity:1}100%{opacity:0}}.l35{animation-name:k35}
+@keyframes k36{0%,64.72%{opacity:0}65.22%,97%{opacity:1}100%{opacity:0}}.l36{animation-name:k36}
+@keyframes k37{0%,65.72%{opacity:0}66.22%,97%{opacity:1}100%{opacity:0}}.l37{animation-name:k37}
+@keyframes k38{0%,67.56%{opacity:0}68.06%,97%{opacity:1}100%{opacity:0}}.l38{animation-name:k38}
+@keyframes k39{0%,68.56%{opacity:0}69.06%,97%{opacity:1}100%{opacity:0}}.l39{animation-name:k39}
+@keyframes k40{0%,70.40%{opacity:0}70.90%,97%{opacity:1}100%{opacity:0}}.l40{animation-name:k40}
+@keyframes k41{0%,71.40%{opacity:0}71.91%,97%{opacity:1}100%{opacity:0}}.l41{animation-name:k41}
+@keyframes k42{0%,73.24%{opacity:0}73.75%,97%{opacity:1}100%{opacity:0}}.l42{animation-name:k42}
+@keyframes k43{0%,74.25%{opacity:0}74.75%,97%{opacity:1}100%{opacity:0}}.l43{animation-name:k43}
+@keyframes k44{0%,76.09%{opacity:0}76.59%,97%{opacity:1}100%{opacity:0}}.l44{animation-name:k44}
+@keyframes k45{0%,77.93%{opacity:0}78.43%,97%{opacity:1}100%{opacity:0}}.l45{animation-name:k45}
+@keyframes k46{0%,78.93%{opacity:0}79.43%,97%{opacity:1}100%{opacity:0}}.l46{animation-name:k46}
+@keyframes k47{0%,79.93%{opacity:0}80.43%,97%{opacity:1}100%{opacity:0}}.l47{animation-name:k47}
 </style>
-<rect width="1060" height="934" rx="8" fill="#0d1117"/>
+<rect width="1060" height="972" rx="8" fill="#0d1117"/>
 <circle cx="24" cy="20" r="5.5" fill="#ff5f56"/>
 <circle cx="42" cy="20" r="5.5" fill="#ffbd2e"/>
 <circle cx="60" cy="20" r="5.5" fill="#27c93f"/>
@@ -68,7 +70,7 @@
 <text class="l l12" x="16" y="291" fill="#8b949e">   $ hi gate sys-req</text>
 <text class="l l13" x="16" y="310" fill="#ff7b72">   ✘ quality FAIL: IQ-03.ambiguous-term on SYS-SUP-001: SYS-SUP-001: ambiguous term(s): fast</text>
 <text class="l l14" x="16" y="329" fill="#e6edf3"></text>
-<text class="l l15" x="16" y="348" fill="#79c0ff">3  A model invents a value nobody asked for (a requirement with no source)</text>
+<text class="l l15" x="16" y="348" fill="#79c0ff">3  A requirement appears that no need or decision asks for (no source)</text>
 <text class="l l16" x="16" y="367" fill="#8b949e">   $ hi gate sys-req</text>
 <text class="l l17" x="16" y="386" fill="#ff7b72">   ✘ gate FAIL (quality, trace, validate): IQ-12.source-missing on SYS-SUP-999: SYS-SUP-999: no source or upstream reference</text>
 <text class="l l18" x="16" y="405" fill="#e6edf3"></text>
@@ -86,7 +88,7 @@
 <text class="l l30" x="16" y="633" fill="#e6edf3"></text>
 <text class="l l31" x="16" y="652" fill="#79c0ff">6  Someone edits a sealed review package afterwards</text>
 <text class="l l32" x="16" y="671" fill="#8b949e">   $ hi seal</text>
-<text class="l l33" x="16" y="690" fill="#8b949e">   $ verify_package.py hi/packages/r20261123T050738Z-f2eb81-20261201T212752Z</text>
+<text class="l l33" x="16" y="690" fill="#8b949e">   $ verify_package.py hi/packages/r20261123T050738Z-f2eb81-20261201T220844Z</text>
 <text class="l l34" x="16" y="709" fill="#ff7b72">   ✘ verification failed: hash mismatch files/hi/sys-req/requirements.json</text>
 <text class="l l35" x="16" y="728" fill="#e6edf3"></text>
 <text class="l l36" x="16" y="747" fill="#79c0ff">7  Undo the damage: everything passes again</text>
@@ -95,8 +97,10 @@
 <text class="l l39" x="16" y="804" fill="#8b949e">   $ hi gate sw-req</text>
 <text class="l l40" x="16" y="823" fill="#3fb950">   ✔ sw-req PASS</text>
 <text class="l l41" x="16" y="842" fill="#8b949e">   $ hi seal</text>
-<text class="l l42" x="16" y="861" fill="#3fb950">   ✔ seal READY_FOR_OFFLINE_REVIEW; review it: hi/packages/r20261123T050738Z-f2eb81-20261201T212753Z/</text>
-<text class="l l43" x="16" y="880" fill="#3fb950">   ✔ readable report: forge-c-hi-demo/hi/packages/report.html</text>
-<text class="l l44" x="16" y="899" fill="#e6edf3"></text>
-<text class="l l45" x="16" y="918" fill="#3fb950">Every break was caught by a deterministic check. No model was called.</text>
+<text class="l l42" x="16" y="861" fill="#3fb950">   ✔ seal READY_FOR_OFFLINE_REVIEW; review it: hi/packages/r20261123T050738Z-f2eb81-20261201T220845Z/</text>
+<text class="l l43" x="16" y="880" fill="#8b949e">   $ hi export --format reqif</text>
+<text class="l l44" x="16" y="899" fill="#3fb950">   ✔ ReqIF for DOORS, Polarion or Jama: 197 requirements, 410 trace links (hi/packages/requirements.reqif)</text>
+<text class="l l45" x="16" y="918" fill="#3fb950">   ✔ readable report: forge-c-hi-demo/hi/packages/report.html</text>
+<text class="l l46" x="16" y="937" fill="#e6edf3"></text>
+<text class="l l47" x="16" y="956" fill="#3fb950">Every break was caught by a deterministic check. No model was called.</text>
 </svg>

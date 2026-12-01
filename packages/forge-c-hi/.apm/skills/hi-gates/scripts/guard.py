@@ -4,7 +4,8 @@
 Reads the hook JSON on stdin and the active role from .hi/active-role.json (nearest ancestor of cwd).
 Exit 0 allows the call. Exit 2 denies it, with the reason on stderr.
 
-- No active role: the guard allows (the gate's scope backstop still applies).
+- No active role: the guard allows ordinary writes, but never a write to the gate evidence or to .hi/ inside a
+  forge-c-hi project (no agent edits a verdict, in any mode).
 - Active role: the guard fails closed. Unparseable input, or a write whose target paths cannot be
   determined, is denied.
 - The .hi/ state directory is never writable by a role.
@@ -45,6 +46,29 @@ def target_paths(payload: dict) -> list[str]:
     return paths
 
 
+def find_project(start: Path) -> Path | None:
+    for cand in (start, *start.parents):
+        if (cand / ".hi" / "project.json").is_file():
+            return cand
+    return None
+
+
+def no_role(cwd: Path, payload: dict | None) -> int:
+    """Without an active role, plain use is not restricted, except that no tool call may write gate evidence."""
+    root = find_project(cwd)
+    if root is None or payload is None:
+        return 0
+    for p in target_paths(payload):
+        full = Path(os.path.normpath(Path(p) if os.path.isabs(p) else cwd / p))
+        try:
+            rel = full.relative_to(root).as_posix()
+        except ValueError:
+            continue
+        if protected(rel):
+            return deny(f"{rel} is written only by the forge-c-hi gates and conductor, never by an agent")
+    return 0
+
+
 def deny(msg: str) -> int:
     print(f"forge-c-hi guard: {msg}", file=sys.stderr)
     return 2
@@ -64,7 +88,7 @@ def main() -> int:
     except (OSError, json.JSONDecodeError) as exc:
         return deny(f"cannot read active role: {exc}")
     if not found:
-        return 0
+        return no_role(cwd, payload)
     root, role = found
     name = role.get("role", "?")
     if payload is None:

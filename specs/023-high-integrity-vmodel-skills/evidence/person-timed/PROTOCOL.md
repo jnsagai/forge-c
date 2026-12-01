@@ -10,7 +10,7 @@ questions are worth answering. This exercise measures that on a small example.
 
 ```sh
 mkdir bat && cd bat && git init
-apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.3 --target claude,codex
+apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.4 --target claude,codex
 EX=apm_modules/jnsagai/forge-c/packages/forge-c-hi/examples/battery-monitor
 cp -r "$EX/needs" . && python3 .claude/skills/hi-gates/scripts/hi.py init --from "$EX/hi-project.example.json"
 git add -A && git commit -qm set-up

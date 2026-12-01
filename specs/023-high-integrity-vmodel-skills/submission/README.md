@@ -8,7 +8,7 @@ Draft prepared by Claude for the owner, who submits personally (deadline 2026-12
 | | |
 |---|---|
 | Name | `forge-c-hi`, version 0.1.3 |
-| Kind | APM package: 23 skills, 3 agents, 4 prompts, 1 hook, instructions and an MCP server for coding agents |
+| Kind | APM package: 23 skills, 4 agents, 4 prompts, 1 hook, instructions and an MCP server for coding agents |
 | Capability (catalogue mapping) | **Owner to confirm against the catalogue's list.** Proposed: embedded and safety-critical software engineering; sub-capability: requirements engineering and V-model verification and validation |
 | Industry | Transversal (automotive, industrial automation, rail, medical devices, aerospace, through standard profiles) |
 | Install | `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.3 --target claude,codex` |
@@ -29,14 +29,13 @@ Draft prepared by Claude for the owner, who submits personally (deadline 2026-12
 
 ## 3. Results in one paragraph
 
-On the fictional Safety Supervisor example, three arms were compared: a plain prompt, a carefully written prompt with
-the same rules, and the package. A good prompt closes most of the wording gap (38.2, 6.2 and 0.0 rule violations per 100
-requirements), so the package's value is not wording. On inputs that still had gaps, the package turned 47 of them into
-questions that block acceptance, against 10 from the good prompt and 0 from the plain one. Its independent inspector
-raised 154 findings on the accepted run, all resolved, and the result was sealed `READY_FOR_OFFLINE_REVIEW` with
-hashes a reviewer can verify. Seeded-defect detection was 91.3 % against 84.8 %; the pre-registered target for the
-right checklist class (80 %) was missed. No arm invented numeric values on these inputs. The package costs about 25
-times the model time.
+On the fictional Safety Supervisor example, the same independent inspector judged, fresh, a requirement set written
+by one carefully prompted call (the package's rules, "ask, do not guess") and the package's accepted set, from the
+same inputs: the one-call set still held a blocking defect in 20 of 97 requirements, the package's in 1 of 93.
+A good prompt fixes the wording (6.2 against 0.0 rule violations per 100) and asks about as many questions with the
+same model (10 against 12), so the package's value is what it leaves for the reviewer, the checks it enforces, and the
+sealed, verifiable evidence with a ReqIF export. It costs about 25 times the model time. Seeded-defect detection was
+91.3 % against 84.8 %; the pre-registered class-match target (80 %) was missed. Person time is not measured yet.
 
 The full V-model cycle was **not** completed. System requirements through software design were accepted. Unit
 verification did not finish because both model accounts ran out. Integration and qualification have results only on an
@@ -82,13 +81,13 @@ the APM convention differs from its recommended layout, the APM convention is ke
 
 | Guideline item | Where | State |
 |---|---|---|
-| README with the recommended sections (summary to team) | `packages/forge-c-hi/README.md` | done |
+| README with the recommended sections (summary to team) | `packages/forge-c-hi/README.md` (one page: card, problem, impact, install and run, examples, limits, team) and `docs/guide.md` (the remaining sections in full) | done |
 | `LICENSE`, `.gitignore`, `.env.example` (placeholders only), dependency declaration | package root; `requirements.txt` (no runtime dependency), `requirements-dev.txt` (pinned) | done |
 | `apm.yml` and `.apm/` (agents, skills, instructions, hook) | package root | done |
 | Agent definitions with role, objective, inputs, workflow, tools, guardrails, output, failure handling, escalation | `.apm/agents/*.agent.md` | done |
 | `docs/`: architecture, deployment, security, limitations, evaluation | `packages/forge-c-hi/docs/` | done |
 | `scripts/`: setup, run demo, validate package | `packages/forge-c-hi/scripts/` | done; `validate_package.sh` gives VALIDATION PASS |
-| Unit and integration tests | `tests/` (476, all passing; split by level in `docs/evaluation.md`, files not moved) | done |
+| Unit and integration tests | `tests/` (481 test cases, all passing; split by level in `docs/evaluation.md`, files not moved) | done |
 | 5–15 evaluation cases with recorded results | `tests/evaluation/cases.json`, `scripts/run_evaluation.py`; 14 of 14 PASS | done |
 | `examples/demo_scenario.md`, inputs, expected outputs, reset, fallback | `packages/forge-c-hi/examples/` | done; fallback is a terminal capture, no screenshots or video |
 | Clean installation tested | `evidence/us7-clean-install.md` | done for the tag; not with a person new to Forge-C |

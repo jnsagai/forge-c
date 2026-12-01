@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ninety-second demo without any model: an accepted project, five ways to break it, and the gates catching each.
+"""Ten-second demo without any model: an accepted project, five ways to break it, and the gates catching each.
 
 Usage:  python3 scripts/demo_no_model.py DIR [--fast]
   DIR     a new folder; the accepted Safety Supervisor project (run 6) is copied there and made a git repository
@@ -126,7 +126,7 @@ def main() -> int:
     caught(f"quality {res.get('gates', {}).get('quality')}: {gate_issue(root, ('IQ-03',))}")
     restore(root)
 
-    title("3", "A model invents a value nobody asked for (a requirement with no source)")
+    title("3", "A requirement appears that no need or decision asks for (no source)")
     edit_requirements(root, "sys-req", lambda d: d["items"].append({
         **d["items"][0], "id": "SYS-SUP-999", "sources": [],
         "text": "The controller shall restart the application within 100 ms after a fault."}))
@@ -178,10 +178,14 @@ def main() -> int:
     seal = hi(root, "seal")
     expect(seal.get("status") == "READY_FOR_OFFLINE_REVIEW", "seal READY after restore")
     ok(f"seal {seal.get('status')}; review it: {seal.get('package')}/")
+    exp = hi(root, "export", "--format", "reqif")
+    expect(exp.get("status") == "DONE", "ReqIF export")
+    ok(f"ReqIF for DOORS, Polarion or Jama: {exp.get('requirements')} requirements, {exp.get('links')} trace links "
+       f"({exp.get('written')})")
     report = subprocess.run([sys.executable, "-B", str(PKG / "scripts" / "render_report.py"), str(root)],
                             capture_output=True, text=True)
     if report.returncode == 0:
-        ok(f"readable report: {os.path.relpath(report.stdout.strip())}")
+        ok(f"readable report: {Path(report.stdout.strip()).relative_to(root.parent)}")
 
     print()
     if failures:
