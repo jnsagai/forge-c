@@ -6,7 +6,7 @@ and run the gates on it without a model.
 - `needs/`: the inputs: 15 stakeholder needs, 7 constraints and the product decisions of rounds 1 to 15. The
   decisions are **fictional and were written by Claude** playing the product owner.
 - `hi/sys-req/`: governance package (actors, use cases, scope), 93 system requirements, gate results, and every item
-  and set inspection round (140 findings, all resolved).
+  and set inspection round (84 findings plus 56 coverage rows that point at them, all resolved).
 - `hi/sw-req/`: 104 software requirements, gates, inspections (14 findings, all resolved).
 - `hi/trace.json`, `hi/trace-matrix.md`: the links from each need to its requirements.
 - `.hi/`: the project settings and the accepted state the gates compare against. The run event logs and sealed

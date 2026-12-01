@@ -88,6 +88,15 @@ Install with `--target kiro`: skills in `.kiro/skills/`, the four prompts in `.k
 The Kiro preset follows Kiro's documented headless CLI and is covered by tests with a fake harness; it has **not** been
 run against Kiro yet.
 
+## On AWS
+
+- **Kiro** (AWS): see "Running in Kiro" above.
+- **Claude Code on Amazon Bedrock**: Claude Code can use Claude models through Bedrock instead of an Anthropic account
+  (`CLAUDE_CODE_USE_BEDROCK=1`, `AWS_REGION`, AWS credentials from your profile). The `claude-code` preset then runs
+  unchanged; give the Bedrock model id with `--author-model` / `--inspector-model`. This set-up has **not** been run with
+  forge-c-hi; check it against your organisation's Bedrock access before relying on it.
+- Nothing in the package calls an AWS service itself; the engine and gates run locally.
+
 ## Upgrade and removal
 
 `apm update` moves to a newer tag; `apm uninstall` removes the installed files. Workproducts in `hi/` and evidence in

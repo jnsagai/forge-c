@@ -110,7 +110,7 @@ the APM convention differs from its recommended layout, the APM convention is ke
 | Primary use case end to end | requirement stages: yes (run 6), and the accepted project ships with the package. Later V-model stages are labelled experimental; full cycle: **no** | done for the scoped claim |
 | Five-minute demo rehearsed | | **owner** |
 | Fallback video | `packages/forge-c-hi/docs/images/demo-no-model.svg` (animated recording of the no-model demo, plays on GitHub and in a browser), `evidence/demo/report.png` | done (no voice-over video) |
-| Final commit pushed and tagged; commit id recorded | tag `forge-c-hi-v0.1.3`, commit 4ba44fe8 | done |
+| Final commit pushed and tagged; commit id recorded | `forge-c-hi-v0.1.3` (4ba44fe8) is pushed; `forge-c-hi-v0.1.4`, which the README's install commands name, is waiting for the owner's approval to push | **owner** |
 | Asset Engine / required repository | T078 | **open** |
 | Points the guideline asks to confirm (APM folder convention, archive, form fields, Kiro CLI) | | **owner** |
 

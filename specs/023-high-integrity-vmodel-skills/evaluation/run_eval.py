@@ -351,6 +351,45 @@ def review_fix(work: Path, reqs: Path, needs: Path, out: Path) -> None:
                      "created_utc": utc_now()})
 
 
+NEUTRAL_JUDGE = """You are a senior requirements reviewer for safety-related embedded software. Review the system requirements in
+hi/sys-req/requirements.json against the stakeholder needs, constraints and product decisions in needs/. Find every
+real defect a reviewer would have to raise: a contradiction with the inputs or between requirements, a wrong or missing
+value, an ambiguity that allows two readings, a requirement that cannot be verified, a need that is not covered.
+Grade each: "blocking" (must be fixed before the requirements can be used), "major" (must be fixed before release),
+"minor" (wording). Do not report style preferences. Do not modify any file. Output only a JSON array of
+{"target_id": "<requirement id, or SET for the whole set>", "severity": "blocking|major|minor",
+"description": "<the defect, with the ids of the inputs or requirements it conflicts with>"}."""
+
+GPT_JUDGE_CMD = ["codex", "exec", "-s", "read-only", "--skip-git-repo-check", "-m", "gpt-6.1-terra"]
+OPUS_JUDGE_CMD = ["claude", "-p", "--allowedTools", "Read,Grep,Glob", "--disallowedTools",
+                  "Write,Edit,MultiEdit,NotebookEdit,Bash", "--model", "opus"]
+
+
+def neutral(work: Path, reqs: Path, needs: Path, out: Path, judge: str) -> None:
+    """Fourth review (2026-12-01): a judge that does not use the package's inspector skill or checklists, with a plain
+    reviewer prompt, so that no arm is judged by the rubric the package was reworked against."""
+    work = setup(work)
+    shutil.rmtree(work / "needs")
+    shutil.copytree(needs, work / "needs")
+    (work / "hi/sys-req").mkdir(parents=True, exist_ok=True)
+    doc = read_json(reqs)
+    doc["open_points"] = []
+    write_json(work / "hi/sys-req/requirements.json", doc)
+    cmd = GPT_JUDGE_CMD if judge == "gpt" else OPUS_JUDGE_CMD
+    t0 = time.monotonic()
+    r = subprocess.run(cmd, input=NEUTRAL_JUDGE, cwd=work, capture_output=True, text=True, timeout=3600)
+    found = last_json(r.stdout)
+    found = [f for f in (found if isinstance(found, list) else []) if isinstance(f, dict)]
+    write_json(out.with_suffix(".found.json"), {"arm": "neutral", "found": found})
+    write_json(out, {"arm": "neutral", "inspector_model": "gpt gpt-6.1-terra via codex" if judge == "gpt"
+                     else "claude opus via claude-code", "judged": str(reqs.name), "inputs_hash": inputs_hash(work),
+                     "metrics": {"items": len(doc.get("items", [])), "findings": len(found),
+                                 "wall_time_s": round(time.monotonic() - t0, 1), "model_calls": 1,
+                                 "harness_exit": r.returncode},
+                     "harness_versions": harness_versions(), "artefacts": [f"repos/{Path(work).name}"],
+                     "created_utc": utc_now()})
+
+
 def rescore(files: list[Path], repos: Path, note: str) -> None:
     """Recompute the workproduct metrics of stored run records with the current gate code (all arms alike)."""
     for f in files:
@@ -381,6 +420,12 @@ def main() -> int:
     b.add_argument("--needs", help="input folder to use instead of the example's current needs")
     b.add_argument("--work", required=True)
     b.add_argument("--out", required=True)
+    nj = sub.add_parser("neutral")
+    nj.add_argument("--work", required=True)
+    nj.add_argument("--requirements", required=True)
+    nj.add_argument("--needs", required=True)
+    nj.add_argument("--out", required=True)
+    nj.add_argument("--judge", choices=("gpt", "opus"), required=True)
     rf = sub.add_parser("review-fix")
     rf.add_argument("--work", required=True)
     rf.add_argument("--requirements", required=True)
@@ -408,6 +453,9 @@ def main() -> int:
     r = sub.add_parser("report")
     r.add_argument("--dir", required=True)
     a = ap.parse_args()
+    if a.cmd == "neutral":
+        neutral(Path(a.work), Path(a.requirements), Path(a.needs), Path(a.out), a.judge)
+        return 0
     if a.cmd == "review-fix":
         review_fix(Path(a.work), Path(a.requirements), Path(a.needs), Path(a.out))
         return 0

@@ -78,6 +78,8 @@ python3 .claude/skills/hi-gates/scripts/hi.py --human status                # BL
 Answer the questions in `needs/product-decisions.md`, run the conductor again, then `hi seal`, `hi export` and
 `scripts/render_report.py .`. Or work **assisted** in your agent with the prompts `hi-start`, `hi-stage`, `hi-inspect`
 (in a new session) and `hi-seal`. No API key is needed: each role runs through your own logged-in agent CLI.
+On AWS: a `kiro` preset runs Kiro headless, and Claude Code can reach Claude through Amazon Bedrock (both documented,
+neither run yet; [docs/deployment.md](docs/deployment.md#on-aws)).
 
 **Inputs:** needs (`STK-...`) and constraints (`CON-...`) in Markdown, or your own copy of a reference manual (cited by
 section and page, never quoted). **Outputs:** `hi/<stage>/requirements.json`, gate and inspection records,

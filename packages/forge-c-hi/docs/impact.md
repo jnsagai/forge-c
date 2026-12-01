@@ -58,7 +58,8 @@ costs about 25 times the model time.
 ## 3. Seeded defects
 
 23 defects were planted in a copy of an accepted set (two samples). The package's inspection named the defective item
-for 91.3 % of them, a plain review by the same model for 84.8 %. The pre-registered target, the right checklist class
+for 91.3 % of them, a plain review by the same model for 84.8 % (only sample 2 was audited by reading each hit; Claude
+wrote the corpus, the answer key and the audit). The pre-registered target, the right checklist class
 for at least 80 %, was **missed** (56.5 % and 60.9 %).
 
 ## 4. Cost

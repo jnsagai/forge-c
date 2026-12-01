@@ -29,6 +29,8 @@
       "command": [
         "claude",
         "-p",
+        "--output-format",
+        "json",
         "--permission-mode",
         "acceptEdits",
         "--allowedTools",
@@ -45,6 +47,7 @@
       "command": [
         "codex",
         "exec",
+        "--json",
         "-s",
         "read-only",
         "--skip-git-repo-check",

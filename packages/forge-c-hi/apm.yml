@@ -1,10 +1,11 @@
 name: forge-c-hi
 version: 0.1.4
 description: >-
-  Forge-C high-integrity V-model skills. Author and independent-inspector skills for every V-model stage, from system
-  requirements to system qualification, under standard profiles (generic, ISO 26262, IEC 61508, ASPICE). Deterministic
-  traceability, quality and scope gates. Sealed READY_FOR_OFFLINE_REVIEW or BLOCKED review packages. Works with cloud
-  and local models. Not a certification tool.
+  Requirements for safety software that a reviewer can check: an author skill, an independent inspector, deterministic
+  quality, trace and scope gates, questions instead of guesses, and a sealed READY or BLOCKED review package with a ReqIF
+  export. Shown end to end for system and software requirements; the later V-model stages are experimental. Standard
+  profiles: generic, ISO 26262, IEC 61508, ASPICE. Any model per role through the agent's own CLI (local models via a
+  preset not yet run). Not a certification tool.
 author: Forge-C contributors
 license: Apache-2.0
 dependencies:

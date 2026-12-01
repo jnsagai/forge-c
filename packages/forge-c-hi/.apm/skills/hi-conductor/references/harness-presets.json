@@ -16,6 +16,8 @@
         "command": [
           "claude",
           "-p",
+          "--output-format",
+          "json",
           "--permission-mode",
           "acceptEdits",
           "--allowedTools",
@@ -27,6 +29,8 @@
         "command": [
           "claude",
           "-p",
+          "--output-format",
+          "json",
           "--allowedTools",
           "Read,Grep,Glob",
           "--disallowedTools",
@@ -45,6 +49,7 @@
         "command": [
           "codex",
           "exec",
+          "--json",
           "-s",
           "workspace-write",
           "--skip-git-repo-check"
@@ -55,6 +60,7 @@
         "command": [
           "codex",
           "exec",
+          "--json",
           "-s",
           "read-only",
           "--skip-git-repo-check"
@@ -72,6 +78,7 @@
         "command": [
           "codex",
           "exec",
+          "--json",
           "--oss",
           "--local-provider",
           "ollama",
@@ -85,6 +92,7 @@
         "command": [
           "codex",
           "exec",
+          "--json",
           "--oss",
           "--local-provider",
           "ollama",

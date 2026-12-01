@@ -1,6 +1,7 @@
 # Install for Kiro (`--target kiro`)
 
-Recorded 2026-12-01 by Claude. APM 0.37.0, the current package from the local branch (after the Kiro fixes below), in
+Recorded 2026-12-01 by Claude (package version 0.1.1 at the time; later versions add the `hi-inspector-kiro` agent).
+APM 0.37.0, the current package from the local branch (after the Kiro fixes below), in
 a fresh git repository with an empty home folder. Kiro itself was **not** installed: no Kiro session used the package
 and no model call was made. This is installation evidence only.
 

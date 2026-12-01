@@ -33,7 +33,9 @@ def test_init_reference_presets(tmp_project):
     assert proj["roles"]["author"]["harness"] == "claude-code"
     assert proj["roles"]["inspector"]["harness"] == "codex"
     assert proj["roles"]["inspector"]["read_only"] is True
-    assert proj["roles"]["inspector"]["command"][:4] == ["codex", "exec", "-s", "read-only"]
+    assert proj["roles"]["inspector"]["command"][:5] == ["codex", "exec", "--json", "-s", "read-only"]
+    # both reference harnesses report usage in their JSON output, so every call's tokens and cost are recorded
+    assert "--output-format" in proj["roles"]["author"]["command"]
     lock = json.loads((tmp_project / ".hi/inputs.lock.json").read_text())
     assert list(lock["inputs"]) == ["needs/stakeholder-needs.md"]
     code, out = hi(tmp_project, "init", "--level", "HI-2")
