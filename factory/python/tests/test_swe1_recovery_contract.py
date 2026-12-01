@@ -137,3 +137,45 @@ def test_unresolved_prior_closure_requires_an_action_on_the_same_obligation():
     assert repairs.validate_closure(answer, prior) == []
     assert repairs.validate_closure({**answer, "closure_checks": []}, prior)
     assert repairs.validate_closure({**answer, "evidence_checked": []}, prior)
+
+
+def test_attribute_residue_retains_exact_unrendered_trace_rationales(tmp_path, monkeypatch):
+    from forge_factory.inspection import recovery_context
+    monkeypatch.setattr(recovery_context, "selected", lambda _: True)
+    attrs, md = tmp_path / review.FUNCTIONAL_ATTRS, tmp_path / review.FUNCTIONAL_REQS
+    attrs.parent.mkdir(parents=True)
+    links = [{"kind": "trace", "input_id": "IN-01", "locator": "3.8", "rationale": "First source applies."},
+             {"kind": "derive", "input_id": "IN-02", "locator": "L22", "rationale": "Service returns status."}]
+    row = {"id": "SWR-002", "task": "ll", "key": "read", "links": links, "verification_method": "test",
+           "test_level": "unit", "verification_criterion": "Read the returned status."}
+    attrs.write_text(json.dumps({"requirements": [row]}))
+    md.write_text("- **SWR-002** The driver shall return the flag.\n"
+                  "  - Links: trace IN-01 3.8; derive IN-02 L22 (rationale: Service returns status.)\n"
+                  "  - Verification: test (unit); passes when Read the returned status.\n")
+    entry, = json.loads(review.attribute_index(tmp_path)["text"])["requirements"]
+    assert entry["trace_rationales"] == {"1": links[0]["rationale"]}
+    assert "links" not in entry and "verification_criterion" not in entry
+    links[1]["locator"] = "L43"
+    row["verification_criterion"] += " Verify the boundary."
+    attrs.write_text(json.dumps({"requirements": [row]}))
+    entry, = json.loads(review.attribute_index(tmp_path)["text"])["requirements"]
+    assert entry["links"] == links and entry["verification_criterion"] == row["verification_criterion"]
+
+
+def test_repeated_source_lines_only_elide_exact_reconstructable_references():
+    from forge_factory.lrtx.swe1_functional import _source_line
+
+    registry = [{"input_id": "IN-02", "name": "manual.md", "revision": "Rev 4", "sha256": "a"*64}]
+    row = {"links": [{"kind": "trace", "input_id": "IN-02", "locator": "3.8"}]}
+    refs = _source_line(row, {"IN-02": registry[0]}, recovery=True)
+    rows = [{**row, "id": f"SWR-{i:03d}"} for i in range(25)]
+    text = "".join(f"- **{r['id']}** The timer shall return status.\n  - Source: {refs}\n"
+                   "  - Links: trace IN-02 3.8\n" for r in rows)
+    # A mismatch in one original reference remains visible.
+    text = text.replace("  - Source:", "  - Source: other source", 1)
+    src = {"path": "requirements", "sha256": sha256_bytes(text.encode()), "text": text}
+    compact, table = review._source_lines_from_links(src, registry, rows)
+    assert compact["text"].count("  - Source: see Links and the input register\n") == 24
+    register = json.loads(table["text"])["inputs"]
+    expanded = compact["text"].replace("see Links and the input register", _source_line(row, register, recovery=True))
+    assert expanded == src["text"] and json.loads(table["text"])["document_sha256"] == src["sha256"]

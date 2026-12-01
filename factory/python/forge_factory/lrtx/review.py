@@ -213,11 +213,30 @@ def attribute_index(ws: Path) -> dict | None:
         return None
     blocks = _md_blocks(pm.read_text())
     rows = []
+    qualified = recovery_context.selected(manifest_of(ws))
     for r in doc["requirements"]:
         fields = blocks.get(str(r.get("id")), {})
-        rows.append({"id": r.get("id"), **{k: v for k, v in r.items() if k != "id" and (
-            k in ("task", "key") or not _rendered(k, v, fields))}})
+        row = {"id": r.get("id"), **{k: v for k, v in r.items() if k != "id" and (
+            k in ("task", "key") or not _rendered(k, v, fields))}}
+        if qualified:
+            links = row.get("links")
+            if isinstance(links, list) and all(isinstance(link, dict) for link in links):
+                plain = [{k: v for k, v in link.items() if k != "rationale" or link.get("kind") != "trace"}
+                         for link in links]
+                if _rendered("links", plain, fields):
+                    del row["links"]
+                    row["trace_rationales"] = {str(i + 1): link["rationale"] for i, link in enumerate(links)
+                                               if link.get("kind") == "trace" and "rationale" in link}
+            criterion = row.get("verification_criterion")
+            if isinstance(criterion, str) and fields.get("Verification") == (
+                    f"{r.get('verification_method')} ({r.get('test_level')}); passes when {criterion}"):
+                del row["verification_criterion"]
+        rows.append(row)
     head = {k: v for k, v in doc.items() if k != "requirements"}
+    if qualified:
+        head["residue_binding"] = ("trace_rationales adds the exact unrendered rationale to the specified one-based "
+                                   "link of that SWR's Links line. The Verification line supplies the "
+                                   "verification_criterion after 'passes when'. Unmatched values are included in full.")
     note = json.dumps({"path": FUNCTIONAL_ATTRS, "sha256": sha256_bytes(data), "bytes": len(data), "content": ATTR_NOTE,
                        **head, "requirements": rows}, indent=None)
     return {"path": f"{FUNCTIONAL_ATTRS}#residue", "text": note, "sha256": sha256_bytes(note.encode())}
@@ -307,6 +326,44 @@ def _compact_requirement_provenance(source: dict, inputs: list[dict]) -> list[di
             {"path": source["path"] + "#source-provenance", "text": index, "sha256": sha256_bytes(index.encode())}]
 
 
+def _source_lines_from_links(source, inputs, rows):
+    """Reuse each row's visible Links field for its Source line only when reconstruction is byte exact."""
+    from .swe1_functional import _links_line, _source_line
+
+    marker = "  - Source: see Links and the input register\n"
+    if marker in source["text"]:
+        return [source]
+    fields = _md_blocks(source["text"])
+    ids = {r["id"]: r for r in rows}
+    register = {r["input_id"]: {k: r[k] for k in ("name", "revision", "sha256")} for r in inputs}
+    lines = source["text"].splitlines(keepends=True)
+    row = None
+    changed = False
+    for i, line in enumerate(lines):
+        match = re.match(r"^- \*\*(SWR-\d{3,})\*\* ", line)
+        if match:
+            row = ids.get(match[1])
+        elif row and line.startswith("  - Source: ") and row["links"]:
+            matched = (fields[row["id"]].get("Links") == _links_line(row)
+                       and all(link["input_id"] in register for link in row["links"]))
+            if matched and line == "  - Source: " + _source_line(row, register, recovery=True) + "\n":
+                lines[i] = marker
+                changed = True
+        elif not line.startswith("  "):
+            row = None
+    if not changed:
+        return [source]
+    text = "".join(lines)
+    table = json.dumps({"document": source["path"], "document_sha256": source["sha256"],
+                        "binding": "Each marked Source line is the same row's ordered Links. For each link, render "
+                                   "'<input_id> <name> <locator> (<revision>, SHA-256 <sha256>)' and join with '; '.",
+                        "inputs": register}, ensure_ascii=False, separators=(",", ":"))
+    if len((text + table).encode()) >= len(source["text"].encode()):
+        return [source]
+    return [{**source, "text": text, "sha256": sha256_bytes(text.encode())},
+            {"path": source["path"] + "#source-from-links", "text": table, "sha256": sha256_bytes(table.encode())}]
+
+
 def _compact_requirement_attributes(source: dict) -> list[dict]:
     """Dictionary-code repeated Markdown attributes. Preserve every line and its position for round-trip review."""
     from collections import Counter
@@ -381,9 +438,14 @@ def evidence(ws: Path, phase: str) -> tuple[dict, list[dict]]:
 
         for i, source in enumerate(srcs):
             if source["path"] == FUNCTIONAL_REQS and source["sha256"] == bl["files"].get(FUNCTIONAL_REQS):
-                pieces = _compact_requirement_provenance(source, inventory.load(ws)["inputs"])
+                inputs = inventory.load(ws)["inputs"]
                 if recovery_context.selected(m):
+                    rows = json.loads((Path(ws) / FUNCTIONAL_ATTRS).read_text())["requirements"]
+                    pieces = _source_lines_from_links(source, inputs, rows)
+                    pieces[:1] = _compact_requirement_provenance(pieces[0], inputs)
                     pieces[:1] = _compact_requirement_attributes(pieces[0])
+                else:
+                    pieces = _compact_requirement_provenance(source, inputs)
                 srcs[i:i + 1] = pieces
                 break
         for source in recovered_set_sources(Path(ws), m):
