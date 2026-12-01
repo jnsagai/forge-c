@@ -1,0 +1,61 @@
+# forge-c-hi: submission pack (Capgemini Global Agentic Engineering Hackathon 2026)
+
+Draft prepared by Claude for the owner, who submits personally (deadline 2026-12-07 23:59 CET). Items marked
+**OPEN** are not done yet.
+
+## 1. The artifact
+
+| | |
+|---|---|
+| Name | `forge-c-hi`, version 0.1.0 |
+| Kind | APM package: skills, agents, instructions, a guard hook and an MCP server for coding agents |
+| Install | `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.0 --target claude,codex` |
+| Install link status | **OPEN:** the tag `forge-c-hi-v0.1.0` is not created and pushed yet, and an install from a clean consumer has not been checked (T077, T076) |
+| Source | `packages/forge-c-hi/` on branch `feat/023-high-integrity-vmodel-skills` of the public repository |
+| Capgemini Agentic AI Artifacts repository | **OPEN:** the owner supplies the route (T078) |
+
+## 2. What to read
+
+| Document | Path |
+|---|---|
+| README (problem, users, install and run, inputs, outputs, parameters, supported models, prerequisites, benefits, examples, limitations) | `packages/forge-c-hi/README.md` |
+| Measured impact, with missed targets reported as missed | `specs/023-high-integrity-vmodel-skills/evidence/impact-report.md` |
+| Demo: terminal capture of the gates and the seal | `specs/023-high-integrity-vmodel-skills/evidence/demo/README.md` |
+| Demo: the model runs of the requirement stages (run 6) | `specs/023-high-integrity-vmodel-skills/evidence/us1-p1-demo/README.md` |
+| The later V-model stages (attempt 3, not completed) | `specs/023-high-integrity-vmodel-skills/evidence/us4-full-v/README.md` |
+
+## 3. Results in one paragraph
+
+On the fictional Safety Supervisor example, using the same models for both arms, requirements written with the package
+had 0.0 deterministic rule violations per 100 requirements. With a plain prompt they had 38.2. Every gap in the needs
+became a blocking open point instead of an invented value. Seeded-defect detection was 91.3 % with the package and
+84.8 % without it. The pre-registered target for the correct checklist class (80 %) was missed: 56.5 % and 60.9 %.
+The requirement stages were accepted and sealed `READY_FOR_OFFLINE_REVIEW`.
+
+The full V-model cycle was **not** completed. System requirements through software design were accepted. Unit
+verification did not finish because both model accounts ran out. Integration and qualification have results only on an
+earlier design. System integration failed once. System qualification never ran.
+
+## 4. Legal and IP acknowledgement
+
+**OPEN: draft for the owner to confirm or change.**
+
+- The package is released under the Apache License 2.0 (`packages/forge-c-hi/LICENSE`).
+- The package and its examples contain no text of any standard (ISO 26262, IEC 61508, Automotive SPICE and others) and
+  no vendor reference-manual text. Standards are cited by clause identifier only, and the reference manual by
+  document, section and page. Users supply their own copy of a reference manual; it is never redistributed.
+- No private benchmark data is included. A publish check (`packages/forge-c-hi/tools/publish_check.py`) scans the
+  package for private literals, e-mail addresses, quoted standard or manual text, hidden Unicode and binary documents.
+  It passes with 0 violations.
+- The example's product decisions are fictional. They were written by Claude on the owner's behalf and are labelled so.
+- The package does not certify, qualify or approve anything. Its output is input for an offline review by qualified
+  people.
+- Third-party tools are used, not bundled: APM, Python, Claude Code, Codex CLI, and optionally poppler, gcc, cppcheck,
+  gcovr and Renode. Each keeps its own licence.
+
+## 5. Checklist before submitting
+
+- [ ] Tag `forge-c-hi-v0.1.0` pushed and installed from a clean consumer (T077, T076)
+- [ ] Capgemini route used (T078)
+- [ ] Legal and IP text above confirmed by the owner
+- [ ] Submission form filled in by the owner, with the install link and this pack
