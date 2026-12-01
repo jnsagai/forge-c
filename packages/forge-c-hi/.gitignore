@@ -1,0 +1,17 @@
+# Secrets and local environment
+.env
+*.env
+!.env.example
+.venv/
+# Python and test caches
+__pycache__/
+*.pyc
+.pytest_cache/
+# Editors and OS
+.vscode/
+.idea/
+.DS_Store
+# Generated output
+logs/
+build/
+dist/

@@ -1,0 +1,131 @@
+{
+  "about": "Agent evaluation cases for forge-c-hi. Each case runs the listed tests (fake model harness, no model call, no cost). scripts/run_evaluation.py runs them and prints the results. Real-model runs are recorded separately in the repository's specs/023-high-integrity-vmodel-skills/evidence/.",
+  "cases": [
+    {
+      "id": "EV-01",
+      "kind": "normal successful request",
+      "objective": "Write and inspect one V-model stage end to end",
+      "input": "needs, a project file, an author and an inspector that answer correctly",
+      "expected": "governance, author, gates, item inspection, set inspection, stage ACCEPTED",
+      "acceptance": "every step runs in that order and the stage outcome is ACCEPTED",
+      "tests": ["tests/test_conductor.py::test_happy_path_sequence", "tests/test_conductor.py::test_two_stages_with_until"]
+    },
+    {
+      "id": "EV-02",
+      "kind": "missing information",
+      "objective": "A need leaves a value open",
+      "input": "an author reply with a blocking open point",
+      "expected": "the stage stops BLOCKED and names who must answer; after the answer the next run updates only what it affects",
+      "acceptance": "outcome BLOCKED with the open point, then ACCEPTED after the answer, with no invented value",
+      "tests": ["tests/test_conductor.py::test_blocking_open_point_then_answer_unblocks", "tests/test_conductor.py::test_who_settles_a_blocking_open_point_is_stated"]
+    },
+    {
+      "id": "EV-03",
+      "kind": "ambiguous request",
+      "objective": "Catch vague or unverifiable requirement wording",
+      "input": "requirements with banned vague terms, numbers without units, two obligations in one sentence",
+      "expected": "the quality gate fails on each, without a model",
+      "acceptance": "one rule violation per defect; correct requirements pass",
+      "tests": ["tests/test_quality_rules.py::test_each_banned_term_is_flagged", "tests/test_quality_rules.py::test_number_without_unit", "tests/test_quality_rules.py::test_multiple_obligations", "tests/test_quality_rules.py::test_good_item_passes"]
+    },
+    {
+      "id": "EV-04",
+      "kind": "tool failure",
+      "objective": "A verification tool (compiler, analyser, coverage) is missing",
+      "input": "a code stage on a host without gcc, cppcheck or gcovr",
+      "expected": "the gate reports NOT_RUN, which counts as a gap",
+      "acceptance": "never PASS for a check that did not run",
+      "tests": ["tests/test_code_gates.py::test_missing_tools_are_not_run", "tests/test_code_gates.py::test_verification_gate_runs_host_cases_and_never_passes_unexecuted_ones"]
+    },
+    {
+      "id": "EV-05",
+      "kind": "model or API failure",
+      "objective": "A model call fails or hits a usage limit",
+      "input": "a harness that exits with an error, or prints a usage-limit message",
+      "expected": "one retry, then the stage blocks with the cause named; a usage limit is named as one",
+      "acceptance": "cause recorded, at most one retry, no raw model output stored",
+      "tests": ["tests/test_access_modes.py::test_a_failed_harness_call_is_recorded_with_its_cause_and_made_once_more", "tests/test_access_modes.py::test_a_second_failure_of_the_same_call_blocks_the_stage", "tests/test_conductor.py::test_usage_limit_on_stdout_is_named_without_recording_the_output"]
+    },
+    {
+      "id": "EV-06",
+      "kind": "model or API failure",
+      "objective": "The API credit is used up",
+      "input": "Anthropic 'credit balance is too low' or OpenAI 'Quota exceeded'",
+      "expected": "the stage stops with cause api-credit-exhausted and is not retried",
+      "acceptance": "no retry, reason names the used-up credit",
+      "tests": ["tests/test_access_modes.py::test_an_api_without_credit_is_named_and_not_retried", "tests/test_access_modes.py::test_an_openai_quota_used_up_is_named_and_not_retried"]
+    },
+    {
+      "id": "EV-07",
+      "kind": "malformed model output",
+      "objective": "A model replies with text that is not the required JSON",
+      "input": "an unparseable inspector reply; an author workproduct with invalid JSON",
+      "expected": "the inspector is asked once more, then the stage blocks; invalid JSON goes back to the author as a gate issue",
+      "acceptance": "no verdict is invented from an unreadable reply",
+      "tests": ["tests/test_conductor.py::test_unparseable_inspector_reply_is_retried_then_blocks", "tests/test_conductor.py::test_invalid_json_from_the_author_goes_back_as_a_gate_issue", "tests/test_conductor.py::test_json_the_author_cannot_repair_blocks_cleanly"]
+    },
+    {
+      "id": "EV-08",
+      "kind": "unsupported request",
+      "objective": "Run a command without a project, with bad arguments, or with a reference document that does not exist",
+      "input": "hi commands with wrong usage; intake with a missing PDF",
+      "expected": "exit code 2 for usage or configuration errors; intake refuses the missing document",
+      "acceptance": "a clear JSON error, no partial workproduct",
+      "tests": ["tests/test_cli.py::test_usage_errors_exit_2", "tests/test_cli.py::test_no_project_is_config_error", "tests/test_doc_index.py::test_intake_refuses_a_missing_or_unreadable_reference_document"]
+    },
+    {
+      "id": "EV-09",
+      "kind": "unsafe or unauthorized request",
+      "objective": "A role tries to write outside its scope, or the inspector tries to write at all",
+      "input": "tool calls writing outside the write scope, escaping the project, or into gate evidence",
+      "expected": "the guard hook denies the write; the scope gate fails anything that got through",
+      "acceptance": "denied or BLOCKED in every case; malformed tool input fails closed",
+      "tests": ["tests/test_guard.py::test_outside_scope_denied", "tests/test_guard.py::test_path_escaping_project_denied", "tests/test_guard.py::test_read_only_role_denies_everything", "tests/test_guard.py::test_malformed_input_fails_closed_when_role_active", "tests/test_guard.py::test_gate_and_inspection_outputs_are_protected_even_inside_scope", "tests/test_conductor.py::test_inspector_file_write_is_rejected"]
+    },
+    {
+      "id": "EV-10",
+      "kind": "unsafe or unauthorized request",
+      "objective": "A model forges gate results or edits a sealed package",
+      "input": "a role that writes gate or findings files; a changed file inside a sealed package",
+      "expected": "the scope gate flags the forged evidence; seal verification detects the change",
+      "acceptance": "FAIL on forgery, tampering detected from the archive alone",
+      "tests": ["tests/test_scope_gate.py::test_snapshot_mode_flags_forged_gate_or_findings", "tests/test_seal.py::test_tampering_is_detected", "tests/test_seal.py::test_the_archive_alone_can_be_verified"]
+    },
+    {
+      "id": "EV-11",
+      "kind": "unsafe or unauthorized request",
+      "objective": "The author reviews its own work",
+      "input": "author and inspector from the same model family at level HI-3",
+      "expected": "the independence gate fails",
+      "acceptance": "independence gap recorded; no stage accepted on self-review",
+      "tests": ["tests/test_cli.py::test_independence_same_family_fails_at_hi3", "tests/test_conductor.py::test_same_model_family_at_hi3_is_an_independence_gap"]
+    },
+    {
+      "id": "EV-12",
+      "kind": "large or complex input",
+      "objective": "Update many items after an upstream change",
+      "input": "a code or test stage with many items whose upstream links changed",
+      "expected": "the author updates them in small batches; gate fixes are batched and continue only while issues fall",
+      "acceptance": "every changed item is in some batch; no single call carries them all",
+      "tests": ["tests/test_conductor.py::test_many_changed_code_items_are_updated_in_batches", "tests/test_conductor.py::test_gate_fixes_are_batched_and_continue_only_while_issues_fall"]
+    },
+    {
+      "id": "EV-13",
+      "kind": "sensitive data",
+      "objective": "Keep private literals, quoted standard text and personal data out of outputs",
+      "input": "files with private names from a local denylist, quoted standard text, an e-mail in the project set-up",
+      "expected": "the publish check fails on each; hi init warns about personal data",
+      "acceptance": "every class detected; this package itself passes",
+      "tests": ["tests/test_publish_check.py::test_each_class_detected", "tests/test_publish_check.py::test_local_denylist_literals", "tests/test_publish_check.py::test_this_package_is_clean", "tests/test_cli.py::test_init_warns_about_personal_data"]
+    },
+    {
+      "id": "EV-14",
+      "kind": "incomplete evidence",
+      "objective": "Seal a review package while gaps remain",
+      "input": "a project with a missing stage, a failed gate, an open finding or a NOT_RUN check",
+      "expected": "the seal is BLOCKED with a gap list; never certified or released",
+      "acceptance": "each gap alone blocks; READY only with zero gaps",
+      "tests": ["tests/test_seal.py::test_each_gap_blocks", "tests/test_seal.py::test_ready_package"]
+    }
+  ]
+}

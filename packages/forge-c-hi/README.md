@@ -1,5 +1,7 @@
 # forge-c-hi: high-integrity V-model skills for coding agents
 
+## Executive Summary
+
 **forge-c-hi** is an [APM](https://github.com/microsoft/apm) package that teaches coding agents (Claude Code, Codex,
 GitHub Copilot, Cursor, Kiro and others) to develop high-integrity software the way safety standards expect: along the
 V-model, from system requirements down to code and back up through verification, with an **independent inspector** for
@@ -10,12 +12,33 @@ It is the portable, assisted-use form of [Forge-C](../../README.md), an open-sou
 safety software. The package is not a certification tool: its packages are `READY_FOR_OFFLINE_REVIEW` or `BLOCKED`,
 never "certified", "compliant" or "released".
 
-## The problem
+Status (2026-12-01): version 0.1.0. The requirement stages run end to end with real models and seal READY; the full
+V-model cycle has **not** been completed (see Known Limitations). Release tag: `forge-c-hi-v0.1.0`.
+
+## Problem and Target Users
 
 Coding agents write requirements, code and tests quickly, but in regulated domains speed is not the bottleneck: every
 requirement must be precise and verifiable, trace to its source, be reviewed by someone independent, and be backed by
 evidence that the checks actually ran. Left alone, a model invents plausible values ("within 100 ms"), marks its own
 work as reviewed, and reports checks as passed that never ran. Teams then spend their review time finding that out.
+
+**Target users**
+
+- Embedded and safety software engineers (automotive, industrial, rail, medical, avionics) who use coding agents.
+- Quality, safety and process engineers who need reviewable evidence rather than chat logs.
+- Teams evaluating agentic engineering under ISO 26262, IEC 61508, ASPICE or a similar standard.
+
+## Business Value
+
+- Review time goes to engineering questions instead of to finding invented values, missing links and checks that never
+  ran: every value comes from the inputs or from a recorded decision, and every verdict from a deterministic gate.
+- Measured on the same models and inputs: 0.0 instead of 38.2 rule violations per 100 system requirements, and every
+  gap in the needs raised as a question instead of filled with a guess (details under Testing and Evaluation).
+- The same skills work in the coding agents teams already use, under the standard their domain requires, with any
+  model per role (a local-model preset exists but has not been run); no paid API and no new server.
+- The cost is model time: the package makes many more, smaller model calls than a plain prompt.
+
+## Solution Overview
 
 forge-c-hi turns the standards' expectations into skills and gates the agent cannot skip:
 
@@ -26,24 +49,6 @@ forge-c-hi turns the standards' expectations into skills and gates the agent can
 - **Independence:** the inspector is a different, read-only process, and from level HI-3 a different model family.
 - **Evidence decides:** PASS, FAIL or NOT_RUN come from deterministic gates; NOT_RUN is a gap, never a pass.
 - **Traceability:** every link is derived and checked both ways; an upstream change makes its links suspect.
-
-## Who it is for
-
-- Embedded and safety software engineers (automotive, industrial, rail, medical, avionics) who use coding agents.
-- Quality, safety and process engineers who need reviewable evidence rather than chat logs.
-- Teams evaluating agentic engineering under ISO 26262, IEC 61508, ASPICE or a similar standard.
-
-## What it contains
-
-| Kind | Name | Purpose |
-|---|---|---|
-| Skills (author + inspector per stage) | `hi-sys-req-*`, `hi-sys-arch-*`, `hi-sw-req-*`, `hi-sw-arch-*`, `hi-sw-design-*`, `hi-unit-verif-*`, `hi-sw-integ-verif-*`, `hi-sw-qual-*`, `hi-sys-verif-*` | the ten V-model stages |
-| Skills (process) | `hi-intake`, `hi-conductor`, `hi-supervisor`, `hi-release`, `hi-gates` | set-up, unattended stage runs, model-free supervision and resume, sealing, the deterministic engine |
-| Agents | `hi-author`, `hi-inspector`, `hi-release` | role definitions for harnesses with sub-agents |
-| Instructions | `hi-core` | eight non-negotiable rules for every role |
-| Hook | `hi-write-scope` | a PreToolUse guard that blocks writes outside the active role's scope |
-| MCP server | `forge-c-hi` | the gate functions as MCP tools (`hi_gate`, `hi_trace_check`, `hi_seal_package`, ...) |
-| References | profiles, checklists, schemas | standard profiles, 9 inspection checklists, JSON contracts |
 
 ### The V-model it follows
 
@@ -71,6 +76,53 @@ hardware fact cited by document, section and page, never quoted).
 Switching profile or level changes only `.hi/project.json`; reports then use the standard's own terms. Add DO-178C,
 EN 50716 or IEC 62304 from the template (see `hi-gates/references/profiles/README.md`).
 
+## Key Features
+
+| Kind | Name | Purpose |
+|---|---|---|
+| Skills (author + inspector per stage) | `hi-sys-req-*`, `hi-sys-arch-*`, `hi-sw-req-*`, `hi-sw-arch-*`, `hi-sw-design-*`, `hi-unit-verif-*`, `hi-sw-integ-verif-*`, `hi-sw-qual-*`, `hi-sys-verif-*` | the ten V-model stages |
+| Skills (process) | `hi-intake`, `hi-conductor`, `hi-supervisor`, `hi-release`, `hi-gates` | set-up, unattended stage runs, model-free supervision and resume, sealing, the deterministic engine |
+| Agents | `hi-author`, `hi-inspector`, `hi-release` | role definitions for harnesses with sub-agents |
+| Instructions | `hi-core` | eight non-negotiable rules for every role |
+| Hook | `hi-write-scope` | a PreToolUse guard that blocks writes outside the active role's scope |
+| MCP server | `forge-c-hi` | the gate functions as MCP tools (`hi_gate`, `hi_trace_check`, `hi_seal_package`, ...) |
+| References | profiles, checklists, schemas | standard profiles, 9 inspection checklists, JSON contracts |
+
+## Architecture
+
+An author and a read-only inspector run per stage, each through its own harness and model. A guard hook blocks every
+write outside the active role's scope. A deterministic engine (Python standard library, no model) runs the gates,
+derives the trace, and seals the review package. The conductor runs stages unattended; the supervisor watches long
+runs without a model call. Diagram, components, modules and data flow: [docs/architecture.md](docs/architecture.md).
+
+## Repository Structure
+
+```
+packages/forge-c-hi/
+├── README.md, LICENSE, apm.yml          package descriptor (APM) and this guide
+├── .gitignore, .env.example             no secret needed; optional settings only
+├── requirements.txt, requirements-dev.txt, pyproject.toml
+├── .apm/                                what APM installs into the coding agent
+│   ├── agents/                          hi-author, hi-inspector, hi-release
+│   ├── instructions/                    hi-core: eight rules for every role
+│   ├── hooks/                           hi-write-scope guard
+│   └── skills/                          23 skills; the runtime source code lives here:
+│       ├── hi-gates/scripts/            hi.py, forge_hi/ (engine), guard.py, hi_mcp.py; references/ (profiles,
+│       │                                checklists, schemas, stage table)
+│       ├── hi-conductor/scripts/        conduct.py; references/harness-presets.json
+│       ├── hi-supervisor/scripts/       hi_supervisor.py
+│       └── hi-<stage>-author|inspector/ one pair per V-model stage, plus hi-intake and hi-release
+├── docs/                                architecture, deployment, security, limitations, evaluation
+├── examples/                            demo_scenario.md; safety-supervisor/ (needs, expected_outputs, sim);
+│                                        iwdg-driver/
+├── scripts/                             setup.sh, run_demo.sh, validate_package.sh, run_evaluation.py
+├── tests/                               unit and integration tests, fake model harness, evaluation/cases.json
+└── tools/                               run_tests.sh, publish_check.py
+```
+
+The runtime code sits inside the skills because APM installs skills with their `scripts/` folders; that is how the
+engine reaches every coding agent.
+
 ## Prerequisites
 
 - Python 3.10 or newer, git, and APM 0.37 or newer (`pip install apm-cli`).
@@ -79,7 +131,9 @@ EN 50716 or IEC 62304 from the template (see `hi-gates/references/profiles/READM
 - Optional tools, each turning a gate from NOT_RUN into a real check: poppler (`pdfinfo`, `pdftotext`) for reference
   documents; `gcc`, `cppcheck` and `gcovr` for build, static analysis, unit tests and coverage.
 
-## Install
+Check them with `sh scripts/setup.sh`.
+
+## Installation
 
 ```sh
 mkdir my-project && cd my-project && git init
@@ -90,7 +144,44 @@ APM places the skills in `.claude/skills/` and `.agents/skills/`, the agents in 
 the guard hook in `.claude/settings.json` and `.codex/hooks.json`, and the MCP server in `.mcp.json`. Use other
 `--target` values for Copilot, Cursor, Kiro, Gemini or OpenCode. Run `apm audit` to check the installed files.
 
-## Run the demo (Safety Supervisor on an STM32N6)
+Full details, other harnesses, upgrade and removal: [docs/deployment.md](docs/deployment.md).
+
+## Configuration
+
+| | |
+|---|---|
+| **Inputs** | needs (`STK-<AREA>-<NNN>` ids) and constraints (`CON-...`) in Markdown; or a reference document you supply (PDF, never redistributed) with `hi doc-index` |
+| **Configuration** | `.hi/project.json` via `hi init`: `--profile`, `--level HI-0..HI-4`, `--class natural_language\|reference_document`, `--entry`, `--input PATH:KIND[:DOC_ID]`, `--author/--inspector <preset>`, `--author-model`, `--inspector-model`, `--*-family` |
+| **Workproducts** | `hi/<entry stage>/governance.json` (actors, use cases, scope), `hi/<stage>/requirements.json`, `architecture.json`, `design.json` + `src/`, `include/`, `test-spec.json` + `tests/` |
+| **Evidence** | `hi/<stage>/gates/*.json`, `hi/<stage>/inspection/*.json`, `hi/trace.json`, `hi/trace-matrix.md`, `.hi/runs/<id>/events.jsonl` |
+| **Package** | `hi/packages/<id>/`: `manifest.json` (hashes, gaps, profile, provenance), `gates.md`, `findings.md`, `trace-matrix.md`, `review.tar.gz` |
+| **Exit codes** | 0 PASS/DONE, 1 FAIL/BLOCKED/NOT_RUN gap, 2 usage or configuration error; stdout is one JSON object of at most 2 KB |
+
+No secret is needed. A role may optionally use an API instead of your account; the key then comes from an `env_file`
+outside the repository and is never logged (see [.env.example](.env.example) and
+[docs/deployment.md](docs/deployment.md#secrets)).
+
+### Supported models
+
+Any harness and model, chosen per role in `.hi/project.json`; the presets are:
+
+| Preset | Runs | Tested |
+|---|---|---|
+| `claude-code` | Claude through Claude Code (`claude -p`) with your account | yes: author (Sonnet) in the requirement demos; inspector (Opus 5.5, high effort) in the full-V passes 60 to 79 |
+| `codex` | GPT through Codex CLI (`codex exec`, read-only sandbox for the inspector) with your ChatGPT login | yes: inspector (GPT-6.1 Terra) in the requirement demos; author (GPT-6.2 Sol, high effort) in the full-V passes 60 to 79 |
+| `codex-oss-ollama` | a local model through Codex with Ollama (`--oss --local-provider ollama`) | no: the local-model run was not done |
+| `manual` | you, in assisted mode | |
+
+Any other CLI can be bound as `custom`: it reads the prompt on stdin, works within the write scope, and prints one JSON
+reply.
+
+**Account or API, per role.** A role runs through your logged-in account by default. A role may also define an `api`
+mode (for example its own `CODEX_HOME`, or an API key taken from the environment) and a `mode_file` that you switch;
+the conductor reads it before every call and records the access used and, when the harness reports it, the cost. When a provider says the credit is
+used up, the conductor stops the stage with that reason and does not retry; a usage limit that resets is named as such,
+and the `hi-supervisor` skill can resume after it.
+
+## How to Run
 
 The example is a supervisor for a small Cortex-M55 controller: task alive, deadline and program-flow monitoring, the
 two hardware watchdogs, CRC self-tests, safe state, reset reasons and a diagnostic line. Its 15 stakeholder needs are
@@ -124,7 +215,17 @@ usage limit has reset or a run was killed:
 python3 .claude/skills/hi-supervisor/scripts/hi_supervisor.py --project demo=$PWD --state ../demo.supervisor --mode ACT
 ```
 
-## Examples
+## Demo Scenario
+
+```sh
+sh scripts/run_demo.sh ~/forge-c-hi-demo                  # no model call: install, configure, status, BLOCKED seal
+sh scripts/run_demo.sh ~/forge-c-hi-demo --with-models    # the author and inspector models on sys-req and sw-req
+```
+
+The five-minute story, inputs, expected outputs, reset and the fallback if a live run fails:
+[examples/demo_scenario.md](examples/demo_scenario.md).
+
+### Examples
 
 | Example | Input class | What it shows | Recorded result |
 |---|---|---|---|
@@ -137,38 +238,18 @@ For the driver example, put your own copy of the vendor reference manual at `doc
 `hi doc-index docs/rm0486.pdf --doc-id RM0486` before the conductor (`--stage sw-req`). The manual and its index stay in
 your project; neither is ever redistributed, and the requirements cite it without quoting it.
 
-## Inputs, outputs and parameters
+## Testing and Evaluation
 
-| | |
-|---|---|
-| **Inputs** | needs (`STK-<AREA>-<NNN>` ids) and constraints (`CON-...`) in Markdown; or a reference document you supply (PDF, never redistributed) with `hi doc-index` |
-| **Configuration** | `.hi/project.json` via `hi init`: `--profile`, `--level HI-0..HI-4`, `--class natural_language\|reference_document`, `--entry`, `--input PATH:KIND[:DOC_ID]`, `--author/--inspector <preset>`, `--author-model`, `--inspector-model`, `--*-family` |
-| **Workproducts** | `hi/<entry stage>/governance.json` (actors, use cases, scope), `hi/<stage>/requirements.json`, `architecture.json`, `design.json` + `src/`, `include/`, `test-spec.json` + `tests/` |
-| **Evidence** | `hi/<stage>/gates/*.json`, `hi/<stage>/inspection/*.json`, `hi/trace.json`, `hi/trace-matrix.md`, `.hi/runs/<id>/events.jsonl` |
-| **Package** | `hi/packages/<id>/`: `manifest.json` (hashes, gaps, profile, provenance), `gates.md`, `findings.md`, `trace-matrix.md`, `review.tar.gz` |
-| **Exit codes** | 0 PASS/DONE, 1 FAIL/BLOCKED/NOT_RUN gap, 2 usage or configuration error; stdout is one JSON object of at most 2 KB |
+```sh
+sh scripts/validate_package.sh       # required files, 465 tests, 14 evaluation cases, publish check
+```
 
-## Supported models
+The tests use a fake model harness, so they cost nothing. The 14 evaluation cases cover a normal request, missing
+information, ambiguous wording, tool and API failures, malformed model output, unsupported and unauthorized requests,
+large input, sensitive data and incomplete evidence; all 14 pass. Results and the real-model runs:
+[docs/evaluation.md](docs/evaluation.md).
 
-Any harness and model, chosen per role in `.hi/project.json`; the presets are:
-
-| Preset | Runs | Tested |
-|---|---|---|
-| `claude-code` | Claude through Claude Code (`claude -p`) with your account | yes: author (Sonnet) in the requirement demos; inspector (Opus 5.5, high effort) in the full-V passes 60 to 79 |
-| `codex` | GPT through Codex CLI (`codex exec`, read-only sandbox for the inspector) with your ChatGPT login | yes: inspector (GPT-6.1 Terra) in the requirement demos; author (GPT-6.2 Sol, high effort) in the full-V passes 60 to 79 |
-| `codex-oss-ollama` | a local model through Codex with Ollama (`--oss --local-provider ollama`) | no: the local-model run was not done |
-| `manual` | you, in assisted mode | |
-
-Any other CLI can be bound as `custom`: it reads the prompt on stdin, works within the write scope, and prints one JSON
-reply.
-
-**Account or API, per role.** A role runs through your logged-in account by default. A role may also define an `api`
-mode (for example its own `CODEX_HOME`, or an API key taken from the environment) and a `mode_file` that you switch;
-the conductor reads it before every call and records the access used and, when the harness reports it, the cost. When a provider says the credit is
-used up, the conductor stops the stage with that reason and does not retry; a usage limit that resets is named as such,
-and the `hi-supervisor` skill can resume after it.
-
-## Benefits and measured impact
+### Benefits and measured impact
 
 Measured on the fictional Safety Supervisor example, with the same models (Claude Sonnet author, GPT-6.1 Terra
 inspector) in both arms:
@@ -186,26 +267,49 @@ See [the impact report](../../specs/023-high-integrity-vmodel-skills/evidence/im
 and without the package on the same model and inputs, seeded-defect detection, traceability coverage, and cost. Every
 number there links to stored run evidence, and missed targets are reported as missed.
 
-## Limitations
+## Security and Responsible AI
 
+- Each role writes only inside its stage's scope (guard hook and scope gate); the inspector is read-only; no role can
+  write gate evidence.
+- Missing facts become open points that a person settles; the package never invents a value and never claims
+  certification.
+- Inputs and model output are data, never instructions; raw prompts are not stored by default; no secret is needed.
+- `tools/publish_check.py` keeps private names, personal data and quoted standard text out of what you publish.
+
+All controls and how each is tested: [docs/security.md](docs/security.md).
+
+## Known Limitations
+
+- **No full V-model cycle has been completed**: the right side of the V has not been run to the end on one design.
 - The gates check form, structure, traceability and evidence; engineering correctness is judged by the inspector model
   and, finally, by the human offline review.
-- Model output varies between runs; results come from a small number of runs.
-- MC/DC coverage is not measured (levels that require it report NOT_RUN).
-- Known deviations from the Forge-C constitution: at HI-0 the inspector may share the author's session, and HI-0 and
-  HI-1 do not require the independence gate; sealed packages carry no tool-confidence or deviation list of their own;
-  there is no per-role call or token budget, only bounded rework rounds.
-- No full V-model cycle has been completed: the right side of the V has not been run to the end on one design.
-- The example's product decisions are fictional and were written by Claude for the owner; some relax the needs, and the
-  processor-core facts in them were not checked against an Arm document.
-- The levels and rigor values in the profiles are Forge-C defaults, not readings of the standards' tables.
-- APM 0.37 drops the `tools` list when it generates the Codex version of the `hi-inspector` agent (it warns at
-  install), so that agent may see every MCP server of the session. In conductor runs the inspector is sandboxed by
-  `codex exec -s read-only` and the guard hook, and any write still fails the scope gate. When you use the generated
-  Codex agent interactively, run it read-only.
+- The right-checklist-class target for seeded defects (80 %) was missed; results come from a small number of runs.
+- The local-model preset has not been run; Kiro and Cursor were not tried.
+- The example's product decisions are fictional and were written by Claude for the owner.
+
+Full list, including the deviations from the Forge-C constitution: [docs/limitations.md](docs/limitations.md).
 
 **This package does not certify, qualify or approve anything.** It produces engineering input for an offline review by
 qualified people. Standards are cited by clause identifier only; no standard or vendor text is included.
+
+## Troubleshooting
+
+| Symptom | Cause and fix |
+|---|---|
+| `apm install` warns that the Codex `hi-inspector` agent lost its `tools` field | Known APM 0.37 behaviour. Conductor runs are unaffected (read-only sandbox); run the generated Codex agent read-only |
+| A stage ends `BLOCKED` on open points | Expected when the needs leave a decision open. Answer in `needs/product-decisions.md` (or `hi answer`) and run the conductor again; only affected items are redone |
+| A gate reports `NOT_RUN` | A tool is missing (`pdftotext`, `gcc`, `cppcheck`, `gcovr`, Renode). Install it or accept the gap; `sh scripts/setup.sh` lists what is missing |
+| The conductor stops with a usage limit | The model account's limit was reached; run again after it resets, or let `hi-supervisor` resume it |
+| The conductor stops with `api-credit-exhausted` | The API credit of that role is used up; it is not retried. Switch the role to account access or add credit |
+| The scope gate fails although the role did nothing wrong | Uncommitted files count as writes; commit (or stash) your own changes before a run |
+| `hi` prints `ERROR ... project.json invalid` (exit 2) | Fix the listed schema violations, or run `hi init` again |
+| `hi seal` is `BLOCKED` | Read the gap list in the output and in `hi/packages/<id>/manifest.json`; each gap names its stage and cause |
+
+## Team
+
+Built by the Forge-C project (GitHub: `jnsagai`) for the Capgemini Global Agentic Engineering Hackathon 2026, with
+Claude Code (Claude Opus) and Codex as coding agents. The example's decisions were written by Claude on the owner's
+behalf.
 
 ## Licence
 

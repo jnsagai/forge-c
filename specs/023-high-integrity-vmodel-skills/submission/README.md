@@ -53,9 +53,36 @@ Accepted by the owner on 2026-12-01 as drafted ("go with your recommendation"); 
 - Third-party tools are used, not bundled: APM, Python, Claude Code, Codex CLI, and optionally poppler, gcc, cppcheck,
   gcovr and Renode. Each keeps its own licence.
 
-## 5. Checklist before submitting
+## 5. Delivery guideline check
+
+Against the hackathon's *Project Delivery Guideline* (received 2026-12-01). The guideline's own rule applies: where
+the APM convention differs from its recommended layout, the APM convention is kept (runtime code lives in
+`.apm/skills/*/scripts/`, because APM installs skills with their scripts).
+
+| Guideline item | Where | State |
+|---|---|---|
+| README with the recommended sections (summary to team) | `packages/forge-c-hi/README.md` | done |
+| `LICENSE`, `.gitignore`, `.env.example` (placeholders only), dependency declaration | package root; `requirements.txt` (no runtime dependency), `requirements-dev.txt` (pinned) | done |
+| `apm.yml` and `.apm/` (agents, skills, instructions, hook) | package root | done |
+| Agent definitions with role, objective, inputs, workflow, tools, guardrails, output, failure handling, escalation | `.apm/agents/*.agent.md` | done |
+| `docs/`: architecture, deployment, security, limitations, evaluation | `packages/forge-c-hi/docs/` | done |
+| `scripts/`: setup, run demo, validate package | `packages/forge-c-hi/scripts/` | done; `validate_package.sh` gives VALIDATION PASS |
+| Unit and integration tests | `tests/` (465, all passing; split by level in `docs/evaluation.md`, files not moved) | done |
+| 5–15 evaluation cases with recorded results | `tests/evaluation/cases.json`, `scripts/run_evaluation.py`; 14 of 14 PASS | done |
+| `examples/demo_scenario.md`, inputs, expected outputs, reset, fallback | `packages/forge-c-hi/examples/` | done; fallback is a terminal capture, no screenshots or video |
+| Clean installation tested | `evidence/us7-clean-install.md` | done for the tag; not with a person new to Forge-C |
+| Primary use case end to end | requirement stages: yes (run 6). Full V cycle: **no** | partly |
+| Five-minute demo rehearsed | | **owner** |
+| Fallback video | | **not made** (terminal capture only) |
+| Final commit pushed and tagged; commit id recorded | tag `forge-c-hi-v0.1.0` predates this structure; a new tag is needed for the submitted revision | **open** |
+| Asset Engine / required repository | T078 | **open** |
+| Points the guideline asks to confirm (APM folder convention, archive, form fields, Kiro CLI) | | **owner** |
+
+## 6. Checklist before submitting
 
 - [x] Tag `forge-c-hi-v0.1.0` pushed and installed from a clean consumer (T077; T076 partly)
 - [ ] Capgemini route used (T078), or the GitHub tag link as the fallback
 - [x] Legal and IP text above confirmed by the owner
+- [ ] New tag on the submitted revision (after the delivery-guideline changes), its commit id recorded here
+- [ ] Five-minute demo rehearsed by the owner
 - [ ] Submission form filled in by the owner, with the install link and this pack

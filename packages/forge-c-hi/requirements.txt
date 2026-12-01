@@ -1,0 +1,2 @@
+# Runtime: none. The engine, gates, conductor, supervisor and MCP server use only the Python >= 3.10 standard library.
+# Installation and tests: see requirements-dev.txt.

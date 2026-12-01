@@ -356,6 +356,7 @@ BLOCKED or NOT_RUN.
   used-up credit named apart from a usage limit. Done: 6ac7a060, 8c54b513, 55d953cd, 3cc77d07, 9c999d91. Tests:
   `PKG/tests/test_access_modes.py`
 - [x] T094 [US4] FR-033: `conduct --rebind` with an authorship ledger. Done: 18e4da1c. Tests: `PKG/tests/test_rebind.py`
+- [x] T095 Align the package with the hackathon Project Delivery Guideline (received 2026-12-01): README sections, `.gitignore`, `.env.example`, requirements files, agent definitions with the guideline's sections, `docs/` (architecture, deployment, security, limitations, evaluation), `scripts/` (setup, run demo, validate, run evaluation), `examples/demo_scenario.md` with expected outputs, 14 evaluation cases. Evidence: `PKG/scripts/validate_package.sh` VALIDATION PASS (465 tests, 14 of 14 cases, publish check 0); mapping in `submission/README.md` section 5
 - [ ] T085 Run `/speckit-analyze` for cross-artifact consistency. Fix the findings, then mark the feature tasks complete only where evidence **Run 2026-12-01: 25 findings. Wording and order fixed (13970435); constitution conflicts recorded as deviations D1 to D3 in the plan; unspecified features covered by FR-031 to FR-033 and T092 to T094; third-harness install recorded (SC-002). Still open: the coding-rule check of FR-019, the SC-005 metric wording, the performance goal and the large-document edge case.** exists
 
 ---

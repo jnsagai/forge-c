@@ -1,0 +1,5 @@
+# Versions validated for this release (Python 3.10.12).
+apm-cli==0.37.0
+pytest==9.2.0
+# Optional: hi-supervisor validates its status feed against its schema when jsonschema is installed; without it the feed is written unvalidated.
+jsonschema==4.26.0

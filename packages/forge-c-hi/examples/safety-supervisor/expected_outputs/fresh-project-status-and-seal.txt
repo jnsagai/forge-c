@@ -1,0 +1,10 @@
+# Expected output of `sh scripts/run_demo.sh DIR` without models (recorded 2026-12-01; dates and ids differ per run).
+
+$ python3 -B .claude/skills/hi-gates/scripts/hi.py init --from <package>/examples/safety-supervisor/hi-project.example.json
+{"cmd":"init","entry":"sys-req","inputs":3,"level":"HI-2","level_name":"HI-2","profile":"generic","project":"safety-supervisor","status":"DONE","warnings":[],"written":".hi/project.json"}
+
+$ python3 -B .claude/skills/hi-gates/scripts/hi.py status
+{"cmd":"status","level":"HI-2","level_name":"HI-2","next":"sys-req","profile":"generic","project":"safety-supervisor","stages":[{"blocking_open_points":0,"gates":{"governance":"-","independence":"-","quality":"-","scope":"-","trace":"-","validate":"-"},"open_findings":0,"open_points":0,"stage":"sys-req","state":"not-started"},{"blocking_open_points":0,"gates":{"doc-sources":"-","independence":"-","quality":"-","scope":"-","trace":"-","validate":"-"},"open_findings":0,"open_points":0,"stage":"sw-req","state":"not-started"}]}
+
+$ python3 -B .claude/skills/hi-gates/scripts/hi.py seal
+{"cmd":"seal","files":7,"gaps":2,"package":"hi/packages/<run-id>-<time>","status":"BLOCKED","top":[{"code":"STAGE-MISSING","source":"sys-req"},{"code":"STAGE-MISSING","source":"sw-req"}]}
