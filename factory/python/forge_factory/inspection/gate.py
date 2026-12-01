@@ -836,7 +836,7 @@ def _step_partial_advisory(store, phase, gate):
     since = store.budget_start()
     cycles = _count(store.workspace, phase, "route", since)
     with partial.database(create=True) as con:
-        if partial.config(con, store.workspace.parent.name) != report["settings"]:
+        if partial.config(con, partial.manifest_for(store.workspace)) != report["settings"]:
             partial.report_hold(store, {**report, "status": "HOLD", "reason": "SETTINGS_CHANGED_DURING_DISPATCH"})
             return 1
         advisory_record(store, phase, since, gate, cycles, gate["max_rework_cycles"], None, None, report)

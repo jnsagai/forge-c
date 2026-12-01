@@ -1,4 +1,4 @@
-"""Opt-in SWE.1 inspection coverage for an independently checked development baseline."""
+"""Partial SWE.1 inspection coverage for an independently checked development baseline."""
 from __future__ import annotations
 
 import json
@@ -84,9 +84,10 @@ def database(*, create=False):
         con.close()
 
 
-def config(con, wo):
-    row = con.execute("SELECT config FROM policies WHERE wo = ?", (wo,)).fetchone() if con else None
-    return json.loads(row[0]) if row else dict(DEFAULT)
+def config(con, manifest):
+    row = (con.execute("SELECT config FROM policies WHERE wo = ?", (manifest["work_order"],)).fetchone()
+           if con and manifest else None)
+    return json.loads(row[0]) if row else {**DEFAULT, "enabled": terminal_scope(manifest)}
 
 
 def settings(ws):
@@ -94,7 +95,7 @@ def settings(ws):
     if not m:
         return dict(DEFAULT)
     with database() as con:
-        return config(con, m["work_order"])
+        return config(con, m)
 
 
 def configure(ws, body, operator):
@@ -110,7 +111,7 @@ def configure(ws, body, operator):
     with database(create=True) as con:
         if has_continuation(ws):
             raise Conflict("The order's inspection decision and evidence are sealed.")
-        old = config(con, wo)
+        old = config(con, m)
         if type(body.get("revision")) is not int or old["revision"] != body["revision"]:
             raise Conflict("Settings changed. Reload and try again.")
         if automatic and not con.execute("SELECT 1 FROM reviews LIMIT 1").fetchone():
@@ -403,7 +404,7 @@ def approve(ws, evidence_sha256, operator):
         raise Conflict("The pending evidence changed or is no longer eligible.")
     wo = current["evidence"]["order"]
     with database(create=True) as con:
-        if config(con, wo) != current["settings"]:
+        if config(con, manifest_for(ws)) != current["settings"]:
             raise Conflict("Settings changed. Review the updated evidence.")
         con.execute("INSERT OR IGNORE INTO reviews VALUES (?, ?, ?, ?)", (wo, evidence_sha256, utc_now(), operator))
     return _assess(ws)

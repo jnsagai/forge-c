@@ -17,13 +17,16 @@ def write(path, value):
 
 
 @pytest.fixture
-def campaign(tmp_path, monkeypatch):
+def campaign(tmp_path, monkeypatch, request):
     monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path))
     monkeypatch.delenv("FORGE_FLOOR_LINES", raising=False)
     wo = "WO-F014-QM-PILOT"
     ws = tmp_path / "workorders" / wo / "workspace"
     manifest = {"work_order": wo, "purpose": "DEVELOPMENT", "target": {"safety_allocation": "OUT_OF_CONTEXT:"},
                 "upstream": {"status": "OUT_OF_CONTEXT"}, partial.MARKER: 1}
+    terminal = getattr(request, "param", False)
+    if terminal:
+        manifest.update(swe1_level="functional", phase_scope={"stop_after": "SWE.1"})
     write(ws / ".forge-run/manifest.json", manifest)
     stmt = "The timer shall  report its configured state."
     swrs = {f"SWR-{i:03}": stmt if i == 1 else f"The timer shall report status {i}."
@@ -31,8 +34,9 @@ def campaign(tmp_path, monkeypatch):
     artifact = ws / partial.ARTIFACT
     artifact.parent.mkdir(parents=True)
     artifact.write_text("\n".join(f"- **{swr}** {text}" for swr, text in swrs.items()))
-    opts = {"revision": 0, "enabled": True, "automatic": False, "threshold": 85}
-    partial.configure(ws, opts, "operator")
+    if not terminal:
+        opts = {"revision": 0, "enabled": True, "automatic": False, "threshold": 85}
+        partial.configure(ws, opts, "operator")
     finding = {"quality_id": "IQ-11", "severity": "EDITORIAL", "evidence": "two spaces after shall",
                "required_action": "Use one space.", "input_uncertainty": False}
     refs = [{"swr": swr, "task": "task", "key": swr, "obj": {"statement": text},
@@ -277,15 +281,36 @@ def test_terminal_functional_order_has_no_swe2_route(campaign):
     assert "swe2_author [" not in graph
 
 
+def test_default_applies_only_to_supported_functional_terminal_orders(tmp_path, monkeypatch):
+    monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path))
+    wo = "WO-NEW"
+    ws = tmp_path / "workorders" / wo / "workspace"
+    path = ws / ".forge-run/manifest.json"
+    manifest = {"work_order": wo, "purpose": "DEVELOPMENT", "target": {"safety_allocation": "OUT_OF_CONTEXT:"},
+                "upstream": {"status": "OUT_OF_CONTEXT"}, partial.MARKER: 1}
+    write(path, manifest)
+    assert partial.settings(ws) == {"revision": 0, "enabled": False, "threshold": 90, "automatic": False}
+    terminal = {**manifest, "swe1_level": "functional", "phase_scope": {"stop_after": "SWE.1"}}
+    write(path, {**terminal, "safety_target": "ASIL B"})
+    assert partial.snapshot(ws)["status"] == "UNAVAILABLE"
+    write(path, terminal)
+    defaults = {"revision": 0, "enabled": True, "threshold": 90, "automatic": False}
+    assert partial.settings(ws) == defaults
+    with pytest.raises(partial.Conflict, match="Approve a pilot case"):
+        partial.configure(ws, {**defaults, "automatic": True}, "operator")
+    saved = partial.configure(ws, {**defaults, "enabled": False}, "operator")
+    assert partial.settings(ws) == saved == {**defaults, "enabled": False, "revision": 1}
+
+
+@pytest.mark.parametrize("campaign", [True], indirect=True)
 def test_terminal_disposition_does_not_mark_a_native_pass(campaign, monkeypatch):
     from forge_factory.afo.line_conductor import classify_order
 
     c = campaign
-    write(c.ws / ".forge-run/manifest.json", {**c.manifest, "swe1_level": "functional",
-          "phase_scope": {"stop_after": "SWE.1"}})
-    basis, _ = partial.basis(c.st)
-    write(partial.assessment_file(c.ws), {"basis_sha256": partial.digest(basis), "findings": c.proposal})
-    token = partial.assess(c.st)["evidence_sha256"]
+    report = partial.assess(c.st)
+    assert report["status"] == "REVIEW_REQUIRED"
+    assert report["settings"] == {"revision": 0, "enabled": True, "threshold": 90, "automatic": False}
+    token = report["evidence_sha256"]
     monkeypatch.setattr(gate.time, "sleep", lambda _: partial.approve(c.ws, token, "operator"))
     assert gate._step_partial_advisory(c.st, "SWE.1", c.st.gate("SWE.1")) == 0
     terminal = partial.terminal_outcome(c.ws)
