@@ -33,6 +33,20 @@ The 83 failing and erroring test ids are **identical** to the list below (`diff`
 In this run pytest ended without its final count line, both times it was run. The counts above come from its
 progress characters (`.` passed, `s` skipped, `F` failed, `E` error), which add up to the 1328 collected tests.
 
+## Rerun before the tag (2026-12-01)
+
+- **Worktree:** fresh detached at `050b49bc`, PYTHONPATH cleared.
+- **Changed outside the package and the feature folder since 2026-11-23:** only `tools/hi_floor_line.py` and its test.
+  Nothing under `factory/` or `config/` (`git diff --stat 3d58d44f..HEAD -- factory config` is empty).
+
+| Suite | Branch at 050b49bc |
+|---|---|
+| tests/spec/validate_design.py | PASS 14 |
+| unittest discover -s tests | 23 OK |
+| pytest factory/python/tests | not rerun: no file under `factory/` changed since the 2026-11-23 run |
+
+Verdict: no change (PASS).
+
 ## Failed / errored test ids (identical on main and branch)
 
 - ERROR factory/python/tests/test_brownfield_checklist.py::test_st_pilot_items_record_vendor_findings
