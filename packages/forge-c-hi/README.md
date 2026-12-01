@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Artifact | `forge-c-hi` 0.1.1 |
+| Artifact | `forge-c-hi` 0.1.2 |
 | Type | APM package: 23 agent skills, 3 agents, 4 prompts, 1 hook, 1 instruction set and 1 MCP server |
 | Capability | Proposed, to be matched to the catalogue's names: embedded and safety-critical software engineering; sub-capability: requirements engineering and V-model verification and validation |
 | Industry | Transversal: automotive, industrial automation, rail, medical devices, aerospace (through standard profiles) |
@@ -20,8 +20,8 @@ It is the portable, assisted-use form of [Forge-C](../../README.md), an open-sou
 safety software. The package is not a certification tool: its packages are `READY_FOR_OFFLINE_REVIEW` or `BLOCKED`,
 never "certified", "compliant" or "released".
 
-Status (2026-12-01): version 0.1.1. The requirement stages run end to end with real models and seal READY; the full
-V-model cycle has **not** been completed (see Known Limitations). Release tag: `forge-c-hi-v0.1.1`.
+Status (2026-12-01): version 0.1.2. The requirement stages run end to end with real models and seal READY; the full
+V-model cycle has **not** been completed (see Known Limitations). Release tag: `forge-c-hi-v0.1.2`.
 
 ## Problem and Target Users
 
@@ -147,7 +147,7 @@ Check them with `sh scripts/setup.sh`.
 
 ```sh
 mkdir my-project && cd my-project && git init
-apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.1 --target claude,codex
+apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.2 --target claude,codex
 ```
 
 APM places the skills in `.claude/skills/` and `.agents/skills/`, the agents in `.claude/agents/` and `.codex/agents/`,

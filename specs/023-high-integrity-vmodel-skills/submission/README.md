@@ -7,11 +7,11 @@ Draft prepared by Claude for the owner, who submits personally (deadline 2026-12
 
 | | |
 |---|---|
-| Name | `forge-c-hi`, version 0.1.1 |
+| Name | `forge-c-hi`, version 0.1.2 |
 | Kind | APM package: 23 skills, 3 agents, 4 prompts, 1 hook, instructions and an MCP server for coding agents |
 | Capability (catalogue mapping) | **Owner to confirm against the catalogue's list.** Proposed: embedded and safety-critical software engineering; sub-capability: requirements engineering and V-model verification and validation |
 | Industry | Transversal (automotive, industrial automation, rail, medical devices, aerospace, through standard profiles) |
-| Install | `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.1 --target claude,codex` |
+| Install | `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.2 --target claude,codex` |
 | Install link status | Tag `forge-c-hi-v0.1.1` on commit fb171db6, pushed on 2026-12-01 (after the delivery-guideline changes). Installed from the link in a clean consumer with an empty home folder: 9 s, 23 skills, `hi --version` 0.1.1, `apm audit` 57 files, no issues. `forge-c-hi-v0.1.0` (24d87fff) stays as the earlier release (`evidence/us7-clean-install.md`) |
 | Source | `packages/forge-c-hi/` on branch `feat/023-high-integrity-vmodel-skills` of the public repository |
 | Capgemini Artifacts Catalogue | **OPEN (T078): publish there and map to at least one capability.** With no internal route, the fallback agreed in the plan is the public GitHub tag link above |
