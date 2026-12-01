@@ -283,7 +283,7 @@ BLOCKED or NOT_RUN.
   - the examples;
   - the limitations and the non-certification statement;
   - the Forge-C factory as the reference implementation
-- [ ] T075 [US7] Record the demo (terminal capture of the P1 demo and the seal) and screenshots into `FEAT/evidence/demo/`. Link them from the README
+- [ ] T075 [US7] Record the demo (terminal capture of the P1 demo and the seal) and screenshots into `FEAT/evidence/demo/`. Link them from the README **Partly done (2026-12-01):** terminal capture of status, gates, trace and seal (READY, 0 gaps) on the accepted run 6 project, linked from the README; the model part is the stored run 6 evidence, as no model could run; no screenshots (host details)
 - [ ] T076 [US7] Clean-machine validation: a fresh user account or container with no Forge-C checkout follows the README only, installing from the git link. Time the hands-on minutes (SC-001) and store them in `FEAT/evidence/us7-clean-install.md`
 - [ ] T077 [US7] Tag the package release `forge-c-hi-v0.1.0`, push the branch and tag to GitHub, and verify `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.0` from a clean consumer. **[OWNER-DECIDED 2026-11-22: public GitHub push and tag authorized now; only after T083 regression is green]**
 - [ ] T078 [US7] Publish to Capgemini's Agentic AI Artifacts repository. **[OWNER-DECIDED 2026-11-22: done at submission time; the owner supplies the Capgemini route or access then]**

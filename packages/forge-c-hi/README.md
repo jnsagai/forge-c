@@ -106,6 +106,9 @@ python3 $HI status
 python3 $HI seal                                                # READY_FOR_OFFLINE_REVIEW or BLOCKED with gaps
 ```
 
+A [terminal capture of the gates and the seal](../../specs/023-high-integrity-vmodel-skills/evidence/demo/README.md) on the
+accepted demo project shows what the last two commands print.
+
 Or work **assisted**: ask your agent to use the `hi-intake` skill, then `hi-sys-req-author`, run `hi gate sys-req`,
 and have the inspector skill run in a separate session or by a different model.
 
