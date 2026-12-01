@@ -55,7 +55,9 @@ FIX_BATCH = 10   # gate issues per fix-gates call
 PROGRAM_BATCH = 4   # the same when each issue asks for a test program
 # A harness prints why the account refuses a call on standard output, which is not recorded (it may hold model text).
 # Full-V attempt 3 pass 25 stopped on a limit with an empty `stderr_tail`. Only the cause is kept, never the text.
-USAGE_LIMIT = re.compile(r"(?:hit|reached|exceeded) (?:your|the) [^\n]{0,40}limit|usage limit|rate limit|quota exceeded", re.I)
+# Kiro CLI (kiro.dev/docs/cli/headless): a throttled run ends with errorType ThrottlingException / THROTTLING.
+USAGE_LIMIT = re.compile(r"(?:hit|reached|exceeded) (?:your|the) [^\n]{0,40}limit|usage limit|rate limit|quota exceeded"
+                         r"|ThrottlingException|\bTHROTTLING\b", re.I)
 # Pass 67: with the inspector on the API, every call ended in 2 s: "Credit balance is too low" (HTTP 400).
 # Pass 76: the OpenAI API answered Codex "Quota exceeded. Check your plan and billing details." - no credit, not a
 # limit that resets.

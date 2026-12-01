@@ -113,15 +113,41 @@ Output only a JSON array. Each element: {{"id": "SYS-<AREA>-<NNN>", "text": "<re
 """
 
 
-def baseline(work: Path, out: Path) -> None:
+# The fair baseline asked for by the jury review (2026-12-01): the same model, told the package's own rules in plain
+# words and told to ask instead of guessing, but without the skills, the gates or the inspector.
+ENGINEERED_PROMPT = """You are a requirements engineer for safety-related embedded software. Write the system requirements
+for the product described by these stakeholder needs, constraints and product decisions.
+
+Rules (they will be checked automatically):
+- One obligation per requirement: exactly one "shall", no "and/or" joining two obligations.
+- No vague words (for example fast, quickly, appropriate, sufficient, as soon as possible, user-friendly, robust,
+  minimal, adequate, etc., flexible, reasonable, normally, if possible).
+- Every number has a unit. Every requirement has a verification method (test, analysis, inspection or demonstration).
+- Every requirement lists its sources: the ids of the needs, constraints or decisions it comes from.
+- Every stakeholder need is covered by at least one requirement.
+- Do NOT invent values, limits or behaviour that the inputs do not give. When a requirement needs a decision the inputs
+  do not contain, write an open point instead: {{"id": "OP-SYS-<NNN>", "text": "<the question>", "blocks": true}}.
+
+Output only one JSON object: {{"items": [{{"id": "SYS-<AREA>-<NNN>", "text": "...", "sources": ["<ids>"],
+"verification_method": "test|analysis|inspection|demonstration"}}], "open_points": [...]}}.
+
+{docs}
+"""
+
+
+def baseline(work: Path, out: Path, engineered: bool = False, needs: Path | None = None) -> None:
     work = setup(work)
-    prompt = BASELINE_PROMPT.format(docs="\n".join(f"--- needs/{p.name} ---\n{p.read_text()}"
+    if needs:
+        shutil.rmtree(work / "needs")
+        shutil.copytree(needs, work / "needs")
+    prompt = (ENGINEERED_PROMPT if engineered else BASELINE_PROMPT).format(docs="\n".join(f"--- needs/{p.name} ---\n{p.read_text()}"
                                                    for p in sorted((work / "needs").glob("*.md"))))
     t0 = time.monotonic()
     r = subprocess.run(AUTHOR_CMD, input=prompt, cwd=work, capture_output=True, text=True, timeout=3600)
     wall = round(time.monotonic() - t0, 1)
     raw = last_json(r.stdout)
     arr = raw if isinstance(raw, list) else (raw or {}).get("items", []) if isinstance(raw, dict) else []
+    ops = [o for o in ((raw or {}).get("open_points") or [] if isinstance(raw, dict) else []) if isinstance(o, dict)]
     items = []
     for it in arr:
         if not isinstance(it, dict):
@@ -137,8 +163,9 @@ def baseline(work: Path, out: Path) -> None:
         "provenance": {"role": "author", "skill": "none (plain prompt)", "skill_version": "-", "harness": "claude-code",
                        "model": AUTHOR_MODEL, "model_family": "claude", "input_hashes": inputs_hash(work),
                        "created_utc": utc_now(), "run_id": "baseline"},
-        "items": items, "open_points": []})
-    write_json(out, {"arm": "baseline", "author_model": f"claude {AUTHOR_MODEL or '(account default)'} via claude-code",
+        "items": items, "open_points": [{"id": str(o.get("id", "")), "text": str(o.get("text", "")),
+                                         "blocks": bool(o.get("blocks", True)), "raised_by": "author"} for o in ops]})
+    write_json(out, {"arm": "baseline-engineered" if engineered else "baseline", "author_model": f"claude {AUTHOR_MODEL or '(account default)'} via claude-code",
                      "inspector_model": None,
                      "inputs_hash": inputs_hash(work), "metrics": dict(metrics_for(work), wall_time_s=wall,
                                                                        model_calls=1, tokens=None,
@@ -269,6 +296,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     sub = ap.add_subparsers(dest="cmd", required=True)
     b = sub.add_parser("baseline")
+    b.add_argument("--engineered", action="store_true", help="the package's rules and 'ask, do not guess' in the prompt")
+    b.add_argument("--needs", help="input folder to use instead of the example's current needs")
     b.add_argument("--work", required=True)
     b.add_argument("--out", required=True)
     w = sub.add_parser("with-package")
@@ -288,7 +317,7 @@ def main() -> int:
     r.add_argument("--dir", required=True)
     a = ap.parse_args()
     if a.cmd == "baseline":
-        baseline(Path(a.work), Path(a.out))
+        baseline(Path(a.work), Path(a.out), engineered=a.engineered, needs=Path(a.needs) if a.needs else None)
     elif a.cmd == "with-package":
         with_package(Path(a.project), Path(a.out))
     elif a.cmd == "seeded":

@@ -25,7 +25,13 @@
   **missed**.
 - Results come from a small number of runs; model output varies between runs.
 - The package costs more model time than a plain prompt (system requirements: 74 calls and 23 minutes of model time
-  against 1 call under 1 minute), in exchange for 0.0 instead of 38.2 rule violations per 100 requirements.
+  against 1 call under 1 minute). A carefully written prompt (the same rules, "ask, do not guess") reaches 6.2 or 0.0
+  violations per 100 in one call; the package's added value is in the questions (47 against 10 on the same inputs), the
+  independent inspection and the sealed evidence, not in wording.
+- Person time spent answering the questions has not been measured: Claude played the product owner.
+- Tokens and cost are recorded per call only from full-V pass 62 on: 1,039 calls, about 1.25 billion prompt tokens (91 %
+  cached) and 8.6 million output tokens; the only measured money is $98.15 for 67 inspector calls on the Anthropic API
+  (impact report, section 7.3).
 
 ## Deviations from the Forge-C constitution
 

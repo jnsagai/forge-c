@@ -15,7 +15,9 @@ step "required files"
 for f in README.md LICENSE apm.yml .gitignore .env.example requirements.txt requirements-dev.txt \
          .apm/agents/hi-author.agent.md .apm/agents/hi-inspector.agent.md .apm/agents/hi-release.agent.md \
          .apm/instructions/hi-core.instructions.md examples/demo_scenario.md tests/evaluation/cases.json \
-         docs/architecture.md docs/deployment.md docs/security.md docs/limitations.md docs/evaluation.md; do
+         docs/architecture.md docs/deployment.md docs/security.md docs/limitations.md docs/evaluation.md \
+         docs/images/demo-no-model.svg scripts/demo_no_model.py scripts/render_report.py \
+         examples/safety-supervisor/accepted/.hi/project.json examples/battery-monitor/hi-project.example.json; do
   [ -f "$f" ] || { echo "MISSING $f"; fail=1; }
 done
 n=$(find .apm/skills -name SKILL.md | wc -l); echo "skills: $n"; [ "$n" -eq 23 ] || fail=1

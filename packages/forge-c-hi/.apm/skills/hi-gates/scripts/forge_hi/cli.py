@@ -36,7 +36,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--input", action="append", default=[], help="PATH:KIND[:DOC_ID], repeatable")
     s.add_argument("--project-id")
     for r in ("author", "inspector"):
-        s.add_argument(f"--{r}", help="harness preset (claude-code, codex, codex-oss-ollama, manual)")
+        s.add_argument(f"--{r}", help="harness preset (claude-code, codex, codex-oss-ollama, kiro, manual)")
         s.add_argument(f"--{r}-model")
         s.add_argument(f"--{r}-family")
     s.add_argument("--from", dest="from_file", help="start from an example project JSON")

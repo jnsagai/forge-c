@@ -36,7 +36,9 @@ Metric: deterministic quality-rule violations per 100 requirements (`hi quality 
 - **Run 2's 1.1:** one violation of the open-point rule, which was added after run 2 and applied to it afterwards.
 
 What the baselines do that the rules cannot see:
-- None of them raised a single open point, so every gap in the needs was filled with a value.
+- None of them recorded an open point. Baseline 1 (needs and constraints only) flagged 12 gaps as `[OPEN: ...]` notes
+  inside the requirement text, some with a proposed value; baselines 2 and 3 flagged none. *(Corrected 2026-12-01: this
+  line said every gap was filled with a value; section 7 measures that and finds it was not so.)*
 - The package runs stopped on those gaps instead, as **blocking open points**, and asked for a decision. The first
   clean run (run 2) stopped on 42 of them.
 
@@ -140,3 +142,73 @@ Run 6 repeats the demo on a clean project with the governance step added (FR-030
 - **Cost:** 109 model calls, 27 min author and 33 min inspector time.
 - **Coverage matrix:** in its last set round the inspector reported 87 coverage rows: 79 covered, 6 partial (each
   tracked by a finding or an open point), and 2 n/a with a reason.
+
+## 7. Added after the jury review (2026-12-01)
+
+A jury-style review pointed out that section 1 measures the package with its own rules, against a deliberately plain
+prompt. Two checks were added; neither uses the package's gates to decide the outcome against the package.
+
+### 7.1 A fair baseline: the same model, told the rules
+
+`run_eval.py baseline --engineered` gives Claude Sonnet the package's rules in plain words (one obligation, no vague
+words, units, verification method, sources, coverage) and tells it to write an open point instead of guessing. No
+skill, no gate, no inspector, one call. Records: `eval/baseline-4-engineered.json`, `eval/baseline-5-engineered.json`.
+
+| Inputs | Arm | Items | Violations / 100 | Open points | Trace coverage | Calls | Model time |
+|---|---|---|---|---|---|---|---|
+| final decisions (run 6's, `a7c519`) | plain prompt (baseline 3 used run 5's, `6e0085`) | 55 | 38.2 | 0 | 100 % | 1 | 50 s |
+| same | **engineered prompt** (baseline 4) | 97 | **6.2** | 0 | 100 % | 1 | 72 s |
+| same | package (run 6, accepted) | 93 | 0.0 | 1 deferred | 100 % | 91 for `sys-req` | 49 min for `sys-req` |
+| earlier decisions with gaps (run 2's, `6c59d1`) | plain prompt (baseline 2) | 46 | 47.8 | 0 | 100 % | 1 | about 1 min |
+| same | **engineered prompt** (baseline 5) | 69 | **0.0** | **10** | 100 % | 1 | 75 s |
+| same | package (run 2, blocked) | 90 | 1.1 | **47** | 100 % | 68 | |
+
+**What this shows, plainly:**
+- A well-written prompt closes most of the wording gap: 6.2 and 0.0 violations per 100 instead of 38.2 and 47.8. The
+  38.2-to-0.0 headline compares the package with a weak prompt and should not be read as the package's own effect.
+- On inputs that still had gaps, the package recorded 47 questions and the engineered prompt 10. Run 2 used the
+  account-default models of the time and baseline 5 Sonnet, so the models differ; the questions were not matched one
+  by one. The package's later decision rounds answered its questions, which shows they were real gaps in the inputs.
+- What a prompt cannot give, the package adds: the rules are enforced by a gate rather than requested; an independent
+  inspector raised 154 findings on run 6 (66 blocking, 88 major), all resolved before acceptance; and the result is a
+  sealed, verifiable package.
+- The cost difference is large: about 25 times the model time per requirement (run 6: about 18 s per requirement over
+  both stages; engineered prompt: under 1 s). Person time for the questions was not measured, because Claude played the
+  product owner.
+
+### 7.2 Values that the inputs do not contain
+
+`evaluation/unsupported_values.py` extracts every number with a unit from each requirement and checks whether the same
+value with the same unit appears anywhere in that run's inputs. It uses none of the package's gates.
+
+| Arm | Items | Values with a unit | Items with a value not in the inputs |
+|---|---|---|---|
+| baseline 1 (plain, no decisions) | 46 | 10 | 1 (a proposed 100 µs resolution, marked `[OPEN]`) |
+| baseline 2 (plain) | 46 | 25 | 0 |
+| baseline 3 (plain) | 55 | 33 | 0 |
+| baseline 4 (engineered) | 97 | 36 | 0 |
+| baseline 5 (engineered) | 69 | 25 | 0 |
+| package run 5 | 85 | 40 | 0 |
+| package run 6 | 93 | 48 | 3 (each a derived width such as "32 bits" from CRC-32 or a 32-bit counter) |
+
+**What this shows:** neither arm invented numeric values on these inputs. The plain prompt without decisions mostly
+avoided numbers (10 values in 46 requirements) rather than inventing them. The README's earlier wording, that a model
+left alone "invents plausible values", is not supported by this example and has been changed.
+
+### 7.3 Tokens and money, where recorded
+
+From full-V pass 62 the conductor records each call's tokens and, when the harness reports it, its cost
+(`us4-full-v/attempt3/pass62` to `pass81`, `events.jsonl`, field `usage`). These are the experimental later stages,
+not the requirement demo, whose runs predate the recording.
+
+| Role, model, access | Calls | Prompt tokens (cached) | Output tokens (reasoning) | Model time | Cost |
+|---|---|---|---|---|---|
+| author, GPT-6.2 Sol, ChatGPT account | 579 | 624 M (571 M) | 3.56 M (0.89 M) | 26.1 h | covered by the account |
+| author, GPT-6.2 Sol, OpenAI API | 270 | 275 M (252 M) | 1.99 M (0.53 M) | 8.2 h | not reported by Codex |
+| inspector, Claude Opus 5.5, Claude account | 123 | 250 M (237 M) | 1.92 M | 6.1 h | covered by the account |
+| inspector, Claude Opus 5.5, Anthropic API | 67 | 96 M (85 M) | 1.15 M | 3.2 h | **$98.15** (reported by Claude Code) |
+
+- About 91 % of prompt tokens were served from the prompt cache.
+- The only measured money is $98.15 for 67 inspector calls on the API, about $1.46 per call. Nothing else is estimated.
+- The large prompt totals come from the code stages, where each call reads the design, the code and the tests; the
+  requirement stages read far less, but their token counts were not recorded.

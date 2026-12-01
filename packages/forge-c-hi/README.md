@@ -10,25 +10,41 @@
 | Industry | Transversal: automotive, industrial automation, rail, medical devices, aerospace (through standard profiles) |
 | Dependencies | Python 3.10+ (standard library only), git, APM 0.37+, and at least one coding-agent CLI; optional poppler, gcc, cppcheck, gcovr, Renode |
 
-**forge-c-hi** is an [APM](https://github.com/microsoft/apm) package that teaches coding agents (Claude Code, Codex,
-GitHub Copilot, Cursor, Kiro and others) to develop high-integrity software the way safety standards expect: along the
-V-model, from system requirements down to code and back up through verification, with an **independent inspector** for
-every author, **deterministic gates** that no model can talk its way past, bidirectional **traceability**, and a sealed
-**offline review package** at the end.
+**forge-c-hi makes coding agents write requirements for safety software that a reviewer can trust.** It is an
+[APM](https://github.com/microsoft/apm) package for Claude Code, Codex, GitHub Copilot, Kiro and other agents. An author
+writes the requirements with a skill; an **independent inspector** (another session, another model) judges them;
+**deterministic gates** check wording, sources and coverage without a model; every gap in the inputs becomes a
+**question for a person** instead of a guess; and the result is a hashed **offline review package** that is READY or
+BLOCKED with a gap list.
+
+**Proven:** system and software requirements, from natural-language needs or from a vendor reference manual, with
+two-way traceability. **Experimental:** the same author and inspector pattern for architecture, design, code and
+verification, down and up the V-model. Those skills are included and have run on the example, but a full cycle has not
+been completed (see Known Limitations).
+
+**See it in 10 seconds, without a model:** `python3 scripts/demo_no_model.py /tmp/forge-c-hi-demo` takes an accepted
+project, breaks it five ways and shows the gates catching each one.
+
+![The no-model demo](docs/images/demo-no-model.svg)
+
+`python3 scripts/render_report.py <project>` turns a project into one page for reviewers ([screenshot of the
+accepted example](../../specs/023-high-integrity-vmodel-skills/evidence/demo/report.png)): needs covered, every
+inspector finding and how it was resolved, and the trace from each need to its requirements.
 
 It is the portable, assisted-use form of [Forge-C](../../README.md), an open-source software factory for embedded
 safety software. The package is not a certification tool: its packages are `READY_FOR_OFFLINE_REVIEW` or `BLOCKED`,
 never "certified", "compliant" or "released".
 
-Status (2026-12-01): version 0.1.2. The requirement stages run end to end with real models and seal READY; the full
-V-model cycle has **not** been completed (see Known Limitations). Release tag: `forge-c-hi-v0.1.2`.
+Status (2026-12-01): version 0.1.2, release tag `forge-c-hi-v0.1.2`. Skills carry their own version, which changes
+only when that skill's text changes.
 
 ## Problem and Target Users
 
 Coding agents write requirements, code and tests quickly, but in regulated domains speed is not the bottleneck: every
 requirement must be precise and verifiable, trace to its source, be reviewed by someone independent, and be backed by
-evidence that the checks actually ran. Left alone, a model invents plausible values ("within 100 ms"), marks its own
-work as reviewed, and reports checks as passed that never ran. Teams then spend their review time finding that out.
+evidence that the checks actually ran. Left alone, a model leaves gaps in the needs unasked or buries them in the text,
+cannot review its own work independently, and produces nothing a reviewer can verify later. Teams then spend their review
+time finding the gaps and rebuilding the evidence.
 
 **Target users**
 
@@ -38,13 +54,15 @@ work as reviewed, and reports checks as passed that never ran. Teams then spend 
 
 ## Business Value
 
-- Review time goes to engineering questions instead of to finding invented values, missing links and checks that never
-  ran: every value comes from the inputs or from a recorded decision, and every verdict from a deterministic gate.
-- Measured on the same models and inputs: 0.0 instead of 38.2 rule violations per 100 system requirements, and every
-  gap in the needs raised as a question instead of filled with a guess (details under Testing and Evaluation).
+- Gaps surface before review, not during it: on the same inputs the package turned 47 gaps into questions that block
+  acceptance, against 10 from a carefully written prompt and 0 from a plain one.
+- Every requirement set is independently inspected and every finding resolved (154 on the example), and every verdict
+  comes from a deterministic gate, so a reviewer starts from verified evidence instead of rebuilding it.
+- The cost is model time, about 25 times a single prompt; it buys the questions, the inspection and the evidence, not
+  better wording (details under Testing and Evaluation).
 - The same skills work in the coding agents teams already use, under the standard their domain requires, with any
-  model per role (a local-model preset exists but has not been run); no paid API and no new server.
-- The cost is model time: the package makes many more, smaller model calls than a plain prompt.
+  model per role (a local-model preset exists but has not been run). The package needs no paid API and no server; it
+  runs through the agents' own logins.
 
 ## Solution Overview
 
@@ -77,11 +95,13 @@ hardware fact cited by document, section and page, never quoted).
 | Profile | Levels | Notes |
 |---|---|---|
 | `generic` (default) | HI-0..HI-4 | requirements quality after ISO/IEC/IEEE 29148 |
-| `iso26262` | QM, ASIL A..D | ISO 26262:2018 parts 4, 6 and 8 by clause id |
-| `iec61508` | SIL 1..4 | IEC 61508:2010 parts 2 and 3 by clause id |
+| `iso26262` | QM, ASIL A..D | level names and reports in the standard's terms; parts 4, 6 and 8 cited by clause id |
+| `iec61508` | SIL 1..4 | level names and reports in the standard's terms; parts 2 and 3 cited by clause id |
 | `aspice40` | process HI-0..HI-4 | Automotive SPICE 4.0 SYS.2-5, SWE.1-6, SUP |
 
-Switching profile or level changes only `.hi/project.json`; reports then use the standard's own terms. Add DO-178C,
+Switching profile or level changes only `.hi/project.json`; reports then use the standard's own terms. The rigor values
+behind each level (which gates, coverage targets, independence) are Forge-C defaults, not readings of the standards'
+tables; check them against your own process. Add DO-178C,
 EN 50716 or IEC 62304 from the template (see `hi-gates/references/profiles/README.md`).
 
 ## Key Features
@@ -99,8 +119,9 @@ EN 50716 or IEC 62304 from the template (see `hi-gates/references/profiles/READM
 
 ## Architecture
 
-An author and a read-only inspector run per stage, each through its own harness and model. A guard hook blocks every
-write outside the active role's scope. A deterministic engine (Python standard library, no model) runs the gates,
+An author and a read-only inspector run per stage, each through its own harness and model. A guard hook denies every
+file-edit tool call outside the active role's scope; a file changed any other way (for example by a shell command) is
+caught afterwards by the scope gate, which compares the project against git. A deterministic engine (Python standard library, no model) runs the gates,
 derives the trace, and seals the review package. The conductor runs stages unattended; the supervisor watches long
 runs without a model call. Diagram, components, modules and data flow: [docs/architecture.md](docs/architecture.md).
 
@@ -122,10 +143,11 @@ packages/forge-c-hi/
 │       ├── hi-conductor/scripts/        conduct.py; references/harness-presets.json
 │       ├── hi-supervisor/scripts/       hi_supervisor.py
 │       └── hi-<stage>-author|inspector/ one pair per V-model stage, plus hi-intake and hi-release
-├── docs/                                architecture, deployment, security, limitations, evaluation
-├── examples/                            demo_scenario.md; safety-supervisor/ (needs, expected_outputs, sim);
-│                                        iwdg-driver/
-├── scripts/                             setup.sh, run_demo.sh, validate_package.sh, run_evaluation.py
+├── docs/                                architecture, deployment, security, limitations, evaluation; images/
+├── examples/                            demo_scenario.md; safety-supervisor/ (needs, accepted project,
+│                                        expected_outputs, sim); iwdg-driver/; battery-monitor/
+├── scripts/                             demo_no_model.py, render_report.py, make_demo_svg.py, setup.sh,
+│                                        run_demo.sh, validate_package.sh, run_evaluation.py
 ├── tests/                               unit and integration tests, fake model harness, evaluation/cases.json
 └── tools/                               run_tests.sh, publish_check.py
 ```
@@ -180,6 +202,7 @@ Any harness and model, chosen per role in `.hi/project.json`; the presets are:
 | `claude-code` | Claude through Claude Code (`claude -p`) with your account | yes: author (Sonnet) in the requirement demos; inspector (Opus 5.5, high effort) in the full-V passes 60 to 79 |
 | `codex` | GPT through Codex CLI (`codex exec`, read-only sandbox for the inspector) with your ChatGPT login | yes: inspector (GPT-6.1 Terra) in the requirement demos; author (GPT-6.2 Sol, high effort) in the full-V passes 60 to 79 |
 | `codex-oss-ollama` | a local model through Codex with Ollama (`--oss --local-provider ollama`) | no: the local-model run was not done |
+| `kiro` | any model Kiro serves, through `kiro-cli chat --v3 --no-interactive` (author trusts read and write tools, inspector read tools only); needs `--author-family`/`--inspector-family` | no: built from Kiro's documentation, not yet run with Kiro |
 | `manual` | you, in assisted mode | |
 
 Any other CLI can be bound as `custom`: it reads the prompt on stdin, works within the write scope, and prints one JSON
@@ -241,8 +264,10 @@ The five-minute story, inputs, expected outputs, reset and the fallback if a liv
 |---|---|---|---|
 | `examples/safety-supervisor` | natural-language needs | Governance (actors, use cases), then system requirements, then software requirements, with two-phase inspection | Run 6: both stages ACCEPTED in 5 passes, 93 system and 104 software requirements, sealed READY ([evidence](../../specs/023-high-integrity-vmodel-skills/evidence/us1-p1-demo/README.md)) |
 | `examples/iwdg-driver` | reference manual (bring your own copy) | Driver interface requirements cited by section and page, checked against a local index of the manual | 51 requirements, 73 citations all resolving in the index, ACCEPTED in 7 passes, sealed READY ([evidence](../../specs/023-high-integrity-vmodel-skills/evidence/us2-driver/README.md)) |
+| `examples/safety-supervisor/accepted` | the accepted run 6 project | The input for the no-model demo and the review report: needs, 93 + 104 requirements, every gate and inspection round | gates PASS, seal READY in about a second ([README](examples/safety-supervisor/accepted/README.md)) |
+| `examples/battery-monitor` | 5 loose needs | A small example for a person to answer the questions, timed | not yet run ([protocol](../../specs/023-high-integrity-vmodel-skills/evidence/person-timed/PROTOCOL.md)) |
 | both, linked | `hi init --link <driver-project>:driver_interface` | Middleware software requirements cite the driver's requirements, and the trace gate checks them across projects | 11 `interfaces` links, all valid, sealed READY |
-| `examples/safety-supervisor`, full V | natural-language needs | The conductor over all ten stages, with C code, unit tests, coverage and Renode simulation | **Not completed.** System requirements to software design ACCEPTED; unit verification unfinished when both model accounts ran out; integration and software qualification results only on an earlier design; system integration failed once; system qualification never ran ([evidence](../../specs/023-high-integrity-vmodel-skills/evidence/us4-full-v/README.md)) |
+| `examples/safety-supervisor`, full V (experimental) | natural-language needs | The conductor over all ten stages, with C code, unit tests, coverage and Renode simulation | **Not completed.** System requirements to software design ACCEPTED. Unit verification: the tests fail on the current code, and the author sent the failures back to design as code defects; rework is in progress. Integration and qualification results exist only for an earlier design; system qualification never ran ([evidence](../../specs/023-high-integrity-vmodel-skills/evidence/us4-full-v/README.md)) |
 
 For the driver example, put your own copy of the vendor reference manual at `docs/rm0486.pdf` and run
 `hi doc-index docs/rm0486.pdf --doc-id RM0486` before the conductor (`--stage sw-req`). The manual and its index stay in
@@ -251,7 +276,7 @@ your project; neither is ever redistributed, and the requirements cite it withou
 ## Testing and Evaluation
 
 ```sh
-sh scripts/validate_package.sh       # required files, 472 tests, 14 evaluation cases, publish check
+sh scripts/validate_package.sh       # required files, 475 tests, 14 evaluation cases, publish check
 ```
 
 The tests use a fake model harness, so they cost nothing. The 14 evaluation cases cover a normal request, missing
@@ -261,28 +286,33 @@ large input, sensitive data and incomplete evidence; all 14 pass. Results and th
 
 ### Benefits and measured impact
 
-Measured on the fictional Safety Supervisor example, with the same models (Claude Sonnet author, GPT-6.1 Terra
-inspector) in both arms:
+Measured on the fictional Safety Supervisor example. Three arms: a plain prompt, an **engineered prompt** (the same
+model told the package's rules and told to ask instead of guessing), and the package.
 
-| | Without the package (plain prompt) | With the package |
-|---|---|---|
-| Deterministic rule violations per 100 system requirements | 38.2 | 0.0 |
-| Gaps in the needs made explicit as open points | 0 (gaps filled with values) | every one, blocking until decided |
-| Trace coverage (needs to requirements) | 100 % | 100 %, re-checked when sealed |
-| Seeded defects found, 23 per sample, 2 samples (finding on the right item) | 84.8 % | 91.3 % |
-| Seeded defects found with the right checklist class (pre-registered target 80 %) | not measurable | 56.5 % and 60.9 %: **missed** |
-| Cost of system requirements | 1 call, under 1 min | 74 calls, 23 min model time, 4 passes |
+| | Plain prompt | Engineered prompt | Package |
+|---|---|---|---|
+| Rule violations per 100 system requirements (same inputs) | 38.2 | 6.2 | **0.0, enforced by a gate** |
+| Questions recorded on inputs that still had gaps (same inputs) | 0 | 10 | **47** |
+| Independent inspection | none | none | **154 findings (66 blocking), all resolved before acceptance** |
+| Numeric values not found in the inputs | 0 | 0 | 0 (3 derived bit widths) |
+| Trace coverage | 100 % | 100 % | 100 %, re-checked when sealed |
+| Evidence | a JSON file | a JSON file | **hashed review package, READY or BLOCKED, verifiable** |
+| Seeded defects found (23 per sample, 2 samples) | 84.8 % (plain review) | not run | 91.3 %; right class 56.5–60.9 %, target 80 % **missed** |
+| Model time per requirement | under 1 s | under 1 s | **about 18 s** (run 6, both stages) |
 
-See [the impact report](../../specs/023-high-integrity-vmodel-skills/evidence/impact-report.md): rule violations with
-and without the package on the same model and inputs, seeded-defect detection, traceability coverage, and cost. Every
-number there links to stored run evidence, and missed targets are reported as missed.
+**How to read it.** A good prompt closes most of the wording gap, so the package is not worth it for wording alone.
+What it adds is what a prompt cannot enforce: about five times as many gaps turned into questions before anything is
+accepted, an independent inspection whose findings must be resolved, gates that do not depend on the model following
+instructions, and evidence a reviewer can verify. It costs about 25 times the model time. Person time spent on the
+questions was not measured, because Claude played the product owner. Details and every run record:
+[the impact report](../../specs/023-high-integrity-vmodel-skills/evidence/impact-report.md), sections 1 to 7.
 
 ## Security and Responsible AI
 
 - Each role writes only inside its stage's scope (guard hook and scope gate); the inspector is read-only; no role can
   write gate evidence.
-- Missing facts become open points that a person settles; the package never invents a value and never claims
-  certification.
+- Missing facts become open points for a person to settle (in the example, Claude played the product owner and wrote
+  the answers, labelled fictional); the package never claims certification.
 - Inputs and model output are data, never instructions; raw prompts are not stored by default; no secret is needed.
 - `tools/publish_check.py` keeps private names, personal data and quoted standard text out of what you publish.
 
@@ -296,7 +326,11 @@ All controls and how each is tested: [docs/security.md](docs/security.md).
 - The right-checklist-class target for seeded defects (80 %) was missed; results come from a small number of runs.
 - The local-model preset has not been run. Copilot and Kiro were installed but made no model call; Cursor was not
   tried. In Kiro the `hi-inspector` agent is not deployed (use the `hi-inspect` prompt in a separate session).
-- The example's product decisions are fictional and were written by Claude for the owner.
+- The example's product decisions are fictional and were written by Claude for the owner: no person has yet answered
+  the open points, so the time a person spends on them is not measured.
+- Three heuristic wording rules (vague terms, two obligations in one sentence, a number without a unit) accept a
+  waiver with a written rationale. The waiver stays visible to the inspector and is refused on safety-relevant
+  requirements; the accepted examples use none.
 
 Full list, including the deviations from the Forge-C constitution: [docs/limitations.md](docs/limitations.md).
 

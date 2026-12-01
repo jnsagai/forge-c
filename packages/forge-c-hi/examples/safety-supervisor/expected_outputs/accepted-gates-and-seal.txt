@@ -1,44 +1,20 @@
-# forge-c-hi demo capture, 2026-12-01 03:46 UTC, on a copy of the accepted P1 demo project (run 6)
+# Expected output on the accepted example (examples/safety-supervisor/accepted), recorded 2026-12-01 21:30 UTC.
+# Ids and dates in the package name differ per run.
 
-$ python3 -B .claude/skills/hi-gates/scripts/hi.py --version
-forge-c-hi 0.1.0
-[exit 0]
+$ hi --version
+forge-c-hi 0.1.2
 
-$ python3 -B .claude/skills/hi-gates/scripts/hi.py status
+$ hi status
 {"cmd":"status","level":"HI-2","level_name":"HI-2","next":null,"profile":"generic","project":"safety-supervisor","stages":[{"blocking_open_points":0,"gates":{"governance":"PASS","independence":"PASS","quality":"PASS","scope":"PASS","trace":"PASS","validate":"PASS"},"open_findings":0,"open_points":1,"stage":"sys-req","state":"accepted"},{"blocking_open_points":0,"gates":{"doc-sources":"PASS","independence":"PASS","quality":"PASS","scope":"PASS","trace":"PASS","validate":"PASS"},"open_findings":0,"open_points":1,"stage":"sw-req","state":"accepted"}]}
-[exit 0]
 
-$ python3 -B .claude/skills/hi-gates/scripts/hi.py gate sys-req
+$ hi gate sys-req
 {"cmd":"gate","gates":{"governance":"PASS","independence":"PASS","quality":"PASS","scope":"PASS","trace":"PASS","validate":"PASS"},"issues":0,"stage":"sys-req","top":[],"verdict":"PASS","written":"hi/sys-req/gates/"}
-[exit 0]
 
-$ python3 -B .claude/skills/hi-gates/scripts/hi.py gate sw-req
+$ hi gate sw-req
 {"cmd":"gate","gates":{"doc-sources":"PASS","independence":"PASS","quality":"PASS","scope":"PASS","trace":"PASS","validate":"PASS"},"issues":0,"stage":"sw-req","top":[],"verdict":"PASS","written":"hi/sw-req/gates/"}
-[exit 0]
 
-$ python3 -B .claude/skills/hi-gates/scripts/hi.py trace
+$ hi trace
 {"cmd":"trace","gate":"trace","issues":0,"top":[],"verdict":"PASS","written":"hi/trace-matrix.md"}
-[exit 0]
 
-$ python3 -B .claude/skills/hi-gates/scripts/hi.py seal
-{"cmd":"seal","files":81,"gaps":0,"package":"hi/packages/r20261123T050738Z-f2eb81-20261201T034655Z","status":"READY_FOR_OFFLINE_REVIEW","top":[]}
-[exit 0]
-
-$ ls hi/packages/*/
-hi/packages/r20261123T050738Z-f2eb81-20261123T052559Z/:
-files
-findings.md
-gates.md
-manifest.json
-review.tar.gz
-review.tar.gz.sha256
-trace-matrix.md
-
-hi/packages/r20261123T050738Z-f2eb81-20261201T034655Z/:
-files
-findings.md
-gates.md
-manifest.json
-review.tar.gz
-review.tar.gz.sha256
-trace-matrix.md
+$ hi seal
+{"cmd":"seal","files":71,"gaps":0,"package":"hi/packages/r20261123T050738Z-f2eb81-20261201T213023Z","status":"READY_FOR_OFFLINE_REVIEW","top":[]}

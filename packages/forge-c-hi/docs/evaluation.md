@@ -14,7 +14,7 @@ author and inspector replies, errors, usage limits and used-up credit.
 
 ## Test suite
 
-472 tests (2026-12-01), all passing, in `tests/`:
+475 tests (2026-12-01), all passing, in `tests/`:
 
 | Level | Files | What they cover |
 |---|---|---|
@@ -22,9 +22,11 @@ author and inspector replies, errors, usage limits and used-up credit.
 | Integration | `test_cli`, `test_mcp`, `test_conductor`, `test_access_modes`, `test_code_gates`, `test_vmodel_workproducts`, `test_profile_switch`, `test_rebind`, `test_supervisor`, `test_skills` | engine with conductor and fake harness, MCP server over stdio, compiler and coverage tools, supervisor |
 | Install | `test_apm_install` | installs the package with APM into a clean consumer and checks skills, agents, hook, MCP server and `apm audit` (skipped without `apm`) |
 
-## Agent evaluation cases
+## Behaviour evaluation cases (fake model harness)
 
-Defined in `tests/evaluation/cases.json` (objective, input, expected behaviour, acceptance criteria, tests) and run by
+These cases check how the package behaves around a model, not how good a model's text is: the model is replaced by
+`tests/fake_harness.py`, which plays the replies, errors and limits each case needs. How the package does with real
+models is in the next section. Defined in `tests/evaluation/cases.json` (objective, input, expected behaviour, acceptance criteria, tests) and run by
 `scripts/run_evaluation.py`. Result on 2026-12-01:
 
 | Case | Kind | Objective | Acceptance criteria | Result |
@@ -53,7 +55,7 @@ inspections per pass) is in the repository under `specs/023-high-integrity-vmode
 
 | Run | Models | Result |
 |---|---|---|
-| Impact study, with and without the package | Claude Sonnet author, GPT-6.1 Terra inspector, both arms | 0.0 against 38.2 rule violations per 100 system requirements; every gap an open point; seeded defects found 91.3 % against 84.8 %; right checklist class 56.5 % and 60.9 %, target 80 % **missed** (`impact-report.md`) |
+| Impact study: plain prompt, engineered prompt, package | Claude Sonnet author, GPT-6.1 Terra inspector | Rule violations per 100: 38.2 plain, 6.2 engineered, 0.0 package. Questions on inputs with gaps: 0, 10, 47. Numeric values not in the inputs: none in any arm. Seeded defects 91.3 % against 84.8 % plain; right class 56.5 % and 60.9 %, target 80 % **missed**. About 25 times the model time (`impact-report.md`, sections 1 to 7) |
 | Safety Supervisor requirements, run 6 | same | `sys-req` and `sw-req` ACCEPTED in 5 passes, 93 and 104 requirements, sealed READY (`us1-p1-demo/`) |
 | IWDG driver from a reference manual | same | 51 requirements, 73 citations all resolving, ACCEPTED in 7 passes, sealed READY (`us2-driver/`) |
 | Full V cycle, attempt 3 | GPT-6.2 Sol author, Claude Opus 5.5 inspector (from pass 60) | **Not completed**; see `docs/limitations.md` (`us4-full-v/`) |

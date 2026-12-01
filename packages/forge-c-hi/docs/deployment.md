@@ -73,6 +73,21 @@ python3 .claude/skills/hi-supervisor/scripts/hi_supervisor.py --project demo=$PW
 The supervisor observes by default. It starts the next pass itself only in `--mode ACT` and only while a
 `grant.json` that you write in its state folder allows it.
 
+## Running in Kiro
+
+Install with `--target kiro`: skills in `.kiro/skills/`, the four prompts in `.kiro/prompts/`, the rules in
+`.kiro/steering/`, the write guard in `.kiro/hooks/`, the MCP server in `.kiro/settings/mcp.json`.
+
+- **Assisted:** in a Kiro chat, use the prompts in order: `hi-start`, `hi-stage sys-req`, then `hi-inspect sys-req` in
+  a **new** session, then `hi-seal`. The `hi-inspector` agent is not deployed for Kiro (APM skips it because its tool
+  list uses Claude Code names); the `hi-inspect` prompt sets the inspector role, under which the guard denies writes.
+- **Unattended:** `hi init --author kiro --author-model <id> --author-family claude --inspector codex` (or the other
+  way round), then the conductor as usual. Get model ids with `kiro-cli chat --list-models`. Log in once with
+  `kiro-cli login`, or set `KIRO_API_KEY`. A Kiro throttling error is treated as a usage limit.
+
+The Kiro preset follows Kiro's documented headless CLI and is covered by tests with a fake harness; it has **not** been
+run against Kiro yet.
+
 ## Upgrade and removal
 
 `apm update` moves to a newer tag; `apm uninstall` removes the installed files. Workproducts in `hi/` and evidence in

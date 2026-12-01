@@ -71,6 +71,26 @@ def test_init_local_model_preset_needs_family(tmp_project):
     assert cmd[-2:] == ["-m", "qwen3-coder:30b"] and "--oss" in cmd
 
 
+def test_init_kiro_preset_runs_kiro_cli_headless_and_the_inspector_trusts_read_tools_only(tmp_project):
+    make_project(tmp_project)
+    code, out = hi(tmp_project, "init", "--level", "HI-3", "--force", "--input", "needs/stakeholder-needs.md:needs",
+                   "--author", "kiro", "--author-model", "claude-sonnet-4.6")
+    assert code == 2 and "model family" in out["error"]      # Kiro serves several model families
+    code, out = hi(tmp_project, "init", "--level", "HI-3", "--force", "--input", "needs/stakeholder-needs.md:needs",
+                   "--author", "kiro", "--author-model", "claude-sonnet-4.6", "--author-family", "claude",
+                   "--inspector", "codex")
+    assert code == 0, out
+    roles = json.loads((tmp_project / ".hi/project.json").read_text())["roles"]
+    assert roles["author"]["command"][:4] == ["kiro-cli", "chat", "--v3", "--no-interactive"]
+    assert roles["author"]["command"][-2:] == ["--model", "claude-sonnet-4.6"]
+    assert roles["author"]["harness"] == "kiro" and roles["author"]["model_family"] == "claude"
+    from conftest import PKG
+    presets = json.loads((PKG / ".apm/skills/hi-conductor/references/harness-presets.json").read_text())["presets"]
+    insp = presets["kiro"]["inspector"]
+    assert insp["read_only"] and "--trust-tools=read" in insp["command"]
+    assert not any(a.startswith("--trust-all") or "write" in a for a in insp["command"])
+
+
 def test_init_warns_about_personal_data(tmp_project):
     make_project(tmp_project)
     (tmp_project / "needs/stakeholder-needs.md").write_text("- **STK-SUP-001** contact jane@example.com\n")

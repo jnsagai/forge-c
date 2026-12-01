@@ -4,12 +4,12 @@
 
 | Time | Part | What to show |
 |---|---|---|
-| 0:00–0:30 | Problem | Coding agents invent values, review their own work and report checks that never ran. In safety software, reviewers then spend their time finding that out. |
-| 0:30–1:00 | Solution | forge-c-hi: an author and an independent inspector per V-model stage, deterministic gates no model can talk past, traceability both ways, and a sealed package that is `READY_FOR_OFFLINE_REVIEW` or `BLOCKED`, never "certified". |
-| 1:00–1:45 | Architecture | `docs/architecture.md`: skills, conductor, gates, guard hook, MCP server; one harness and model per role. |
-| 1:45–3:45 | Live workflow | The commands below: install, configure, run the requirement stages, gates, seal. |
-| 3:45–4:30 | Evidence | `docs/evaluation.md`: 14 evaluation cases, and the measured impact (0.0 against 38.2 rule violations per 100 requirements). |
-| 4:30–5:00 | Close | Any standard through profiles, any model per role, the same skills in Claude Code, Codex, Copilot, Cursor or Kiro. Next: complete a full V cycle and run a local model. |
+| 0:00–0:30 | Problem | A coding agent writes 90 requirements in a minute, but nobody can tell which gaps it skipped over, nobody independent has checked them, and nothing proves what was checked. In safety software that review work is the real cost. |
+| 0:30–1:00 | Solution | forge-c-hi: an author skill and an independent inspector (another session, another model), deterministic gates, every gap a question for a person, and a sealed review package that is READY or BLOCKED, never "certified". |
+| 1:00–2:30 | Live, no model | `python3 scripts/demo_no_model.py /tmp/demo`: the accepted project (15 needs, 93 system and 104 software requirements), then a vague word, an invented requirement, a dropped need, an inspector that tries to edit, and a tampered package. Each is caught; then everything is READY again. About 10 seconds; the recording is `docs/images/demo-no-model.svg`. |
+| 2:30–3:15 | The review report | Open `hi/packages/report.html` from the demo: 15 of 15 needs covered, 154 inspector findings all resolved, the trace from each need to its requirements (`specs/023-high-integrity-vmodel-skills/evidence/demo/report.png` in the repository). |
+| 3:15–4:15 | Evidence | Three arms on the same inputs: a plain prompt (38.2 violations per 100, 0 questions), a well-written prompt (6.2 and 10 questions), the package (0.0 by gate, 47 questions, 154 findings resolved, sealed). Honest costs: about 25 times the model time; the class-match target for seeded defects was missed. |
+| 4:15–5:00 | Close | One package for Claude Code, Codex, Copilot and Kiro (9-second install), any standard through profiles, any model per role. Next: a person answering the questions on a real project, a Kiro run, and the later V-model stages out of experimental. |
 
 ## Inputs
 
@@ -34,7 +34,14 @@ Log in to the agent CLIs you use (`claude`, `codex`) with your own account. No A
 
 ## Run
 
-Without a model (about 15 seconds; shows install, configuration and the gate that refuses to seal an empty project):
+The gates without any model (about 10 seconds, needs only Python and git; no install):
+
+```sh
+python3 scripts/demo_no_model.py /tmp/forge-c-hi-demo
+```
+
+Install and configure a fresh project, without a model (about 15 seconds; ends on the gate that refuses to seal an
+empty project):
 
 ```sh
 sh scripts/run_demo.sh ~/forge-c-hi-demo
@@ -58,6 +65,7 @@ The same steps by hand are in the README, "How to Run".
 | First conductor pass | often `BLOCKED` on open points the needs leave open; never an invented value | run evidence in the repository: `specs/023-high-integrity-vmodel-skills/evidence/us1-p1-demo/` |
 | After the open points are answered | `sys-req` and `sw-req` `ACCEPTED`, every gate PASS | same |
 | `hi gate`, `hi trace`, `hi seal` on the accepted project | all PASS, seal `READY_FOR_OFFLINE_REVIEW` with 0 gaps | `safety-supervisor/expected_outputs/accepted-gates-and-seal.txt` |
+| `scripts/demo_no_model.py` | five breaks caught, then READY again, exit 0 | `docs/images/demo-no-model.svg`; checked by `tests/test_demo_no_model.py` |
 
 **Success criteria:** every gate verdict is PASS, FAIL or NOT_RUN from a deterministic check; no requirement holds a
 value the inputs do not give; the seal is READY only with zero gaps.
@@ -68,8 +76,8 @@ Delete the demo folder and run the script again. The demo never writes outside i
 
 ## Fallback if the live run fails
 
-- Model accounts at their limit, or no network: run without `--with-models` and show
-  `expected_outputs/accepted-gates-and-seal.txt` (a terminal capture of the accepted project's gates and seal).
+- Model accounts at their limit, or no network: the no-model demo needs neither; if even that cannot run, play the
+  recording `docs/images/demo-no-model.svg` in a browser and show `specs/023-high-integrity-vmodel-skills/evidence/demo/report.png` in the repository.
 - The recorded model runs, pass by pass, with every workproduct, gate and inspection, are in the repository under
   `specs/023-high-integrity-vmodel-skills/evidence/us1-p1-demo/`.
-- There are no screenshots: the run view used during recording shows private host details.
+- The accepted project itself is in `safety-supervisor/accepted/`, with its README.

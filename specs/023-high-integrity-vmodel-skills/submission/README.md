@@ -29,11 +29,14 @@ Draft prepared by Claude for the owner, who submits personally (deadline 2026-12
 
 ## 3. Results in one paragraph
 
-On the fictional Safety Supervisor example, using the same models for both arms, requirements written with the package
-had 0.0 deterministic rule violations per 100 requirements. With a plain prompt they had 38.2. Every gap in the needs
-became a blocking open point instead of an invented value. Seeded-defect detection was 91.3 % with the package and
-84.8 % without it. The pre-registered target for the correct checklist class (80 %) was missed: 56.5 % and 60.9 %.
-The requirement stages were accepted and sealed `READY_FOR_OFFLINE_REVIEW`.
+On the fictional Safety Supervisor example, three arms were compared: a plain prompt, a carefully written prompt with
+the same rules, and the package. A good prompt closes most of the wording gap (38.2, 6.2 and 0.0 rule violations per 100
+requirements), so the package's value is not wording. On inputs that still had gaps, the package turned 47 of them into
+questions that block acceptance, against 10 from the good prompt and 0 from the plain one. Its independent inspector
+raised 154 findings on the accepted run, all resolved, and the result was sealed `READY_FOR_OFFLINE_REVIEW` with
+hashes a reviewer can verify. Seeded-defect detection was 91.3 % against 84.8 %; the pre-registered target for the
+right checklist class (80 %) was missed. No arm invented numeric values on these inputs. The package costs about 25
+times the model time.
 
 The full V-model cycle was **not** completed. System requirements through software design were accepted. Unit
 verification did not finish because both model accounts ran out. Integration and qualification have results only on an
@@ -70,7 +73,7 @@ the APM convention differs from its recommended layout, the APM convention is ke
 | Agent definitions with role, objective, inputs, workflow, tools, guardrails, output, failure handling, escalation | `.apm/agents/*.agent.md` | done |
 | `docs/`: architecture, deployment, security, limitations, evaluation | `packages/forge-c-hi/docs/` | done |
 | `scripts/`: setup, run demo, validate package | `packages/forge-c-hi/scripts/` | done; `validate_package.sh` gives VALIDATION PASS |
-| Unit and integration tests | `tests/` (472, all passing; split by level in `docs/evaluation.md`, files not moved) | done |
+| Unit and integration tests | `tests/` (475, all passing; split by level in `docs/evaluation.md`, files not moved) | done |
 | 5–15 evaluation cases with recorded results | `tests/evaluation/cases.json`, `scripts/run_evaluation.py`; 14 of 14 PASS | done |
 | `examples/demo_scenario.md`, inputs, expected outputs, reset, fallback | `packages/forge-c-hi/examples/` | done; fallback is a terminal capture, no screenshots or video |
 | Clean installation tested | `evidence/us7-clean-install.md` | done for the tag; not with a person new to Forge-C |

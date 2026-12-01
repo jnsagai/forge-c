@@ -1112,6 +1112,8 @@ def test_set_rework_makes_every_statement_of_a_rule_agree(tmp_path):
 
 
 @pytest.mark.parametrize("text,limit", [("You've hit your 5-hour limit, resets 7:30pm SECRETWORD", True),
+                                        ('{"type":"runError","data":{"errorType":"ThrottlingException"}} SECRETWORD',
+                                         True),
                                         ("segmentation fault SECRETWORD", False)])
 def test_usage_limit_on_stdout_is_named_without_recording_the_output(tmp_path, text, limit):
     # full-V attempt 3 pass 25: the limit message is on stdout, the event held an empty stderr_tail
