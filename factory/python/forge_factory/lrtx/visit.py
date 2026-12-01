@@ -614,7 +614,24 @@ def attribute_findings(findings: list[str], amap: dict | None, default: str,
     default task) and is recorded as unattributed; nothing is dropped."""
     out: dict[str, list[str]] = {}
     report: list[dict] = []
+    from ..inspection.recovery_findings import decode
     for f in findings:
+        parsed = decode(f)
+        if parsed:
+            fix, finding = parsed
+            targets = [((amap or {}).get("swr") or {}).get(i) for i in fix["targets"]]
+            groups = {r["task"] for r in targets if r}
+            if not groups:
+                groups.add(fix["group"] if fix["group"] != "SET" else "governance")
+            instruction = ("TARGET_KEYS " + json.dumps([r["key"] for r in targets if r]) + f" {finding} Required change: {fix['action']}. Closure check: {fix['closure']}. "
+                           f"Repair only these keys: {[r['key'] for r in targets if r]}. "
+                           f"Read-only examples: {fix['examples']}.")
+            for t in groups:
+                out.setdefault(t, []).append(instruction)
+            report.append({"finding": finding[:300], "targets": fix["targets"], "examples": fix["examples"],
+                           "tasks": sorted(groups), "category": fix["category"], "action": fix["action"],
+                           "closure": fix["closure"], "unattributed": not groups})
+            continue
         text, basis = f, []
         named = set(re.findall(r"\b(requirements:[A-Za-z0-9_]+)", f))  # a visit's own findings name their task
         if named:

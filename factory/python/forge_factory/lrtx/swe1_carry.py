@@ -299,6 +299,9 @@ def release(ws: Path, task: str, findings: list[str] | None) -> None:
     prefix = f"SWE1_FUNCTIONAL:[{task}] RECOVERY_OPERATIONS_UNACCOUNTED: "
     for finding in findings or []:
         named = _named_keys([finding]) | set(re.findall(r"\bSWR-\d+ \[([a-z][a-z0-9_]*)\]", finding))
+        if finding.startswith("TARGET_KEYS "):
+            from ..inspection.recovery_findings import target_keys
+            named = target_keys([finding])
         for key in kept.keys() & named:
             relevant.setdefault(key, []).append(finding)
         if finding.startswith(prefix):
@@ -458,6 +461,10 @@ def verdict_carrier(ws: Path):
         ctx = F.context(ws)
         tasks = {t["id"]: t for t in F.plan(ws)}
     except ValueError:
+        return None
+    from ..inspection.recovery_context import FIELD, POLICY
+    m, old_m = _manifest(ws), _manifest(src)
+    if m.get(POLICY) and (m.get(FIELD) != old_m.get(FIELD) or m.get(POLICY) != old_m.get(POLICY)):
         return None
     old_verdicts = Q.verdicts(src)
     docs: dict[str, dict] = {}

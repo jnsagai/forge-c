@@ -577,7 +577,7 @@ def _build(work_order: str, phases: list[str] | None = None, goal: str | None = 
         nodes[ins] = {"role": f"swe{n}-inspector", "phase": phase}
         resolved = None
         if assessment_manifest and assessment_manifest.get("purpose") == "QM":
-            from ..inspection.assessment_context import checklist
+            from ..inspection.recovery_context import checklist
             from ..inspection.engine import load_checklist
 
             resolved = checklist(assessment_manifest, load_checklist(phase, brownfield=bool(prompts.BROWNFIELD["mode"])))

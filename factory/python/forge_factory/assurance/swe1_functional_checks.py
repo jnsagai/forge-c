@@ -57,7 +57,7 @@ def findings(ws: Path) -> list[str]:
         own = {k: v for k, v in r.items() if k not in ("id", "task", *fixed, *derived)}
         if ctx.get("recovery") and (task := tasks.get(r.get("task"))) is not None:
             found = [("RECOVERY_REQUIREMENT", error)
-                     for error in F.validate_task(ws, {"requirements": [own]}, task, ctx)]
+                     for error in F.validate_task(ws, {"requirements": [own]}, task, ctx, complete=False)]
         else:
             found = F.requirement_findings(own, origins.get(r.get("task")), ctx)
         if by_key:  # round 3: a '<SWR id> [key]' reference names a key of this set and that key's current id
@@ -86,6 +86,12 @@ def findings(ws: Path) -> list[str]:
         out += [f"{PREFIX}{swr} [{key}] {rule}: {detail}" for rule, detail in found]
     if ctx.get("recovery"):
         out += _recovery_coverage(ws, tasks, doc.get("requirements") or [], md)
+        if "verification_criterion" in tpl["attributes"]:
+            from ..governance.vendor_recovery import missing_stop_effects
+            for tid, task in tasks.items():
+                rows = [r for r in doc["requirements"] if r.get("task") == tid and isinstance(r.get("statement"), str)]
+                out.extend(f"{PREFIX}[{tid}] {message}" for message in
+                           missing_stop_effects(rows, ctx["evidence"], set(task.get("functions", []))))
     kinds = {t["id"]: t.get("kind") for t in F.plan(ws)}
     for tid, n in per_task.items():  # template v2 (D31): the per-part cap of design constraints
         lim = F.design_limit(tid, n, ctx) if kinds.get(tid) == "design" else None

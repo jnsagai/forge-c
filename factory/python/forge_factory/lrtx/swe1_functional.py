@@ -65,7 +65,14 @@ def _manifest(ws: Path) -> dict:
 
 
 def template(ws: Path) -> dict:
-    return L.template(_manifest(ws))
+    from ..inspection.recovery_context import selected
+
+    m = _manifest(ws)
+    tpl = L.template(m)
+    if tpl and selected(m):
+        return {**tpl, "attributes": [*tpl["attributes"], "verification_criterion"],
+                "fixed": {**tpl["fixed"], "asil": "not assessed", "cal": "not assessed"}}
+    return tpl
 
 
 def governance_package(ws: Path) -> dict:
@@ -180,6 +187,7 @@ def requirement_schema(tpl: dict) -> dict:
         "use_cases": {"type": "array", "items": {"type": "string", "minLength": 1}},
         "operations": {"type": "array", "items": {"type": "string", "minLength": 1}},  # template v2 (D32)
         "verification_method": {"enum": list(e["verification_method"])}, "test_level": {"enum": list(e["test_level"])}}
+    props["verification_criterion"] = {"type": "string", "minLength": 20, "maxLength": 500}
     return {"type": "object", "additionalProperties": False, "required": list(tpl["attributes"]),
             "properties": {a: props[a] for a in tpl["attributes"]}}
 
@@ -429,6 +437,9 @@ def requirement_findings(r: dict, origins: list[str] | None, ctx: dict) -> list[
             if u not in ctx["use_cases"]]
     out += level_findings(r["statement"] + "\n" + r["precondition"], ctx["terms"], ctx["allowed"], ctx["patterns"])
     out += _ears(r["statement"], r["key"], ctx["names"])
+    if "verification_criterion" in ctx["schema"]["required"]:
+        from ..governance.vendor_recovery import behavior_findings
+        out.extend(behavior_findings(r, ctx["evidence"]))
     if r["type"] == "design_constraint" and r["verification_method"] != "inspection":
         out.append(("DESIGN_CONSTRAINT_NOT_BY_INSPECTION", "a design constraint is verified by inspection"))
     if og == "hal_design_constraint" and r["type"] != "design_constraint":
@@ -462,7 +473,8 @@ def requirement_findings(r: dict, origins: list[str] | None, ctx: dict) -> list[
                         "operations"))
     out += text_findings([r["title"], r["statement"], r["precondition"],
                           *[str(ln.get("rationale") or "") for ln in links]], rules)
-    if ctx.get("static_ram_deferred") and STATIC_RAM_AMOUNT.search(r["statement"]):
+    if (ctx.get("static_ram_deferred") and "verification_criterion" not in ctx["schema"]["required"]
+            and STATIC_RAM_AMOUNT.search(r["statement"])):
         out.append(("NUMERIC_STATIC_RAM_TARGET_DEFERRED", STATIC_RAM_PENDING))
     if rules.get("budget_verified_by_measurement") and r["type"] == "functional" and BUDGET.search(r["statement"]) \
             and r["verification_method"] == "inspection":
@@ -487,7 +499,7 @@ def text_findings(texts: list[str], rules: dict) -> list[tuple[str, str]]:
     return out
 
 
-def validate_task(ws: Path, doc: dict, task: dict, ctx: dict | None = None) -> list[str]:
+def validate_task(ws: Path, doc: dict, task: dict, ctx: dict | None = None, *, complete=True) -> list[str]:
     ctx = ctx or context(ws)
     if ctx.get("recovery"):
         ctx = {**ctx, "evidence": VR.for_task(ctx["evidence"], task)}
@@ -501,7 +513,16 @@ def validate_task(ws: Path, doc: dict, task: dict, ctx: dict | None = None) -> l
         if ctx.get("recovery") and isinstance(r, dict) and isinstance(r.get("operations"), list):
             out += [f"[{k}] RECOVERY_OPERATION_OUTSIDE_TASK: {op}" for op in r["operations"]
                     if op not in task["functions"]]
+    if complete and "verification_criterion" in ctx["schema"]["required"]:
+        valid = [r for r in (doc or {}).get("requirements") or [] if isinstance(r, dict) and isinstance(r.get("statement"), str)
+                 and isinstance(r.get("operations"), list) and r.get("key")]
+        out += VR.missing_stop_effects(valid, ctx["evidence"], set(task.get("functions", [])))
     for n, op in enumerate((doc or {}).get("open_points") or [], 1):
+        if "verification_criterion" in ctx["schema"]["required"] and (
+            not isinstance(op, str) or not re.fullmatch(
+                r"(?:SCOPE|SOURCE_UNCERTAIN|DOCUMENT_CONFLICT|DOWNSTREAM): .+? \| Owner: .+? \| Closure: .+", op)):
+            out.append(f"[open_point {n}] RECOVERY_OPEN_POINT: identify the category, affected obligation, "
+                       "responsible role and closure evidence in the stated format.")
         out += [f"[open_point {n}] {rule}: {detail}" for rule, detail in
                 text_findings([str(op)], ctx.get("rules") or {})]
     if task.get("kind") == "design":
@@ -722,8 +743,21 @@ def task_packet(ws: Path, task: dict, model: str, findings: list[str] | None = N
     lead = LEAD_DESIGN_V2.format(module=inv["module"], cap=cap) if task["kind"] == "design" and cap else \
         LEAD[task["kind"]].format(group=task.get("group", ""), module=inv["module"])
     instr = lead + _rules(ws, task, ctx)
+    if "verification_criterion" in ctx["template"]["attributes"]:
+        from ..inspection.recovery_context import SOURCE_RULE
+        instr += " " + SOURCE_RULE + (
+            " Separate independently callable operations. For every applicable operation capture successful "
+            "and error results, external state transitions, and conditions on returned values or side effects. "
+            "Read callback bodies and conditional macros supplied as supporting definitions. Distinguish active "
+            "channel, channel state and handle state. In verification_criterion identify the stimulus and observable "
+            "pass condition. Keep only distinct unresolved questions. Format each open point as "
+            "'CATEGORY: affected operation or obligation and the issue | Owner: responsible role | Closure: "
+            "the evidence required'. Choose SCOPE, SOURCE_UNCERTAIN, DOCUMENT_CONFLICT or DOWNSTREAM.")
+
     if ctx.get("static_ram_deferred"):
-        instr += " " + STATIC_RAM_PENDING + " Omit numeric static RAM requirements from SWE.1."
+        instr += " " + STATIC_RAM_PENDING
+        if "verification_criterion" not in ctx["template"]["attributes"]:
+            instr += " Omit numeric static RAM requirements from SWE.1."
     if task.get("part"):  # D24
         pt = task["part"]
         instr += (f" This task covers part {pt['n']} of {pt['of']} of the guideline (its lines {pt['lines'][0]}-"
@@ -773,6 +807,8 @@ def _links_line(r: dict) -> str:
 
 def _verification(r: dict) -> str:
     m, lvl = r["verification_method"], r["test_level"]
+    if r.get("verification_criterion"):
+        return f"{m} ({lvl}); passes when {r['verification_criterion'].strip()}"
     crit = {"test": "the test observes the behaviour the statement specifies under its precondition",
             "demonstration": "the demonstration shows the behaviour the statement specifies under its precondition",
             "inspection": "an inspection of the work products confirms the statement",
@@ -840,6 +876,11 @@ def assemble(ws: Path, plan_: list[dict], recs: dict[str, dict]) -> dict:
            "design constraints of the HAL driver guideline. SWR identifiers are stable within this baseline."), "",
           f"Awaiting traceability: {waiting} of {len(rows)} requirements ({100.0 * waiting / max(len(rows), 1):.1f}%).",
           ""]
+    if "verification_criterion" in tpl["attributes"]:
+        from ..inspection.recovery_context import LIFECYCLE
+        md += ["Inspection lifecycle: " + LIFECYCLE,
+               "Configuration and inspection records: configuration/baselines/SWE.1/ and inspection/SWE.1/. "
+               "External approval and distribution receipts are pending unless separately recorded.", ""]
     v2 = "operations" in tpl["attributes"]
     actx = {"template": tpl, "in_scope": {a["function"]: a["component"] for a in inv["api"] if a["scope_class"] == "in"}}
     for row in rows:  # D32 (template v2): the allocation is derived from the operations; v1 keeps the fixed values
@@ -927,8 +968,42 @@ def _run(ws, task, model, budget, ctx, findings=None) -> dict:
                 return {"status": "INVALID", "errors": [str(exc)]}
         else:
             C.release(ws, task["id"], findings)
-    rec = V.run_task(ws, PHASE, task["id"], build, lambda d: validate_task(ws, d, task, ctx), budget, findings)
-    return C.merge_kept(ws, task, rec, ctx) if C.wanted(ws) else rec
+    checked = {}
+    if "verification_criterion" in ctx["template"]["attributes"] and findings:
+        from ..inspection import recovery_lineage
+        from ..inspection.engine import Store
+        from ..inspection.recovery_findings import target_keys
+        selected_keys = target_keys(findings)
+        if selected_keys:
+            baseline = Store(ws).latest_baseline(PHASE)
+            history = recovery_lineage.snapshot(ws, baseline)
+            checked = {r["key"]: {field: r[field] for field in ctx["template"]["attributes"]}
+                       for r in history.values() if r["task"] == task["id"] and r["key"] not in selected_keys}
+
+    def validate_repair(d):
+        errors = validate_task(ws, d, task, ctx)
+        if checked:
+            replacements = {r.get("key"): r for r in d.get("requirements", [])}
+            for key, before in checked.items():
+                after = replacements.get(key)
+                if after is not None:
+                    # Assembly assigns display numbers to existing keyed references.
+                    def without_numbers(row):
+                        return REF.sub(r"[\1]", json.dumps(row, sort_keys=True))
+                    if without_numbers(before) == without_numbers(after):
+                        continue
+                if before != after:
+                    errors.append(f"[{key}] UNRELATED_REQUIREMENT_CHANGED: restore the protected sibling.")
+        return errors
+
+    rec = V.run_task(ws, PHASE, task["id"], build, validate_repair, budget, findings)
+    if C.wanted(ws):
+        rec = C.merge_kept(ws, task, rec, ctx)
+        if checked and rec.get("status") == "VALID":
+            errors = validate_repair(rec["doc"])
+            if errors:
+                return {"status": "INVALID", "errors": errors}
+    return rec
 
 
 def visit(ws: Path, model: str, max_calls: int | None = None, resume: bool = False,
@@ -953,12 +1028,25 @@ def visit(ws: Path, model: str, max_calls: int | None = None, resume: bool = Fal
     budget, findings = V.open_visit(ws, PHASE, resume, lambda: V.rework_findings(ws, PHASE, since) if since else [],
                                     V.author_call_limit(ws, PHASE, role.max_turns, max_calls), time_budget_s)
     routed = {}
+    if findings and amap:
+        from ..inspection.recovery_context import selected
+        from ..inspection.recovery_findings import decode, encode
+        if selected(_manifest(ws)):
+            # One independent freeze/reinspection closes a phase finding before the next row is released.
+            active = next((pair for f in findings if (pair := decode(f)) and pair[0]["targets"]), None)
+            if active:
+                fix, detail = active
+                first = fix["targets"][0]
+                findings = [encode({**r, "targets": [first]}, msg) for f in findings if (pair := decode(f))
+                            for r, msg in [pair] if first in r["targets"]]
     if findings:  # findings name their SWR ids (assembly map) or task ids; the rest go to the state-behaviour task
         routed, report = V.attribute_findings(findings, amap, TASK_STATE)
         S.record(ws, "SWE.1/rework-routing.json", {"schema": "forge-c/lrtx-rework-routing/1", "at": utc_now(),
                                                    "assembly_at": (amap or {}).get("at"), "findings": report,
                                                    "tasks": sorted(routed),
                                                    "unattributed": sum(r["unattributed"] for r in report)})
+    if routed.get("governance"):
+        return reply(ws, "FAILED", ["SWE1_GOVERNANCE_DECISION_REQUIRED: " + r for r in routed["governance"]], budget)
     try:
         return _visit(ws, model, budget, routed, plan_)
     except V.Continue as c:
@@ -1102,6 +1190,9 @@ def _scope_text(ws: Path) -> str:
 
 def iq_instructions(ws: Path, ref: dict) -> str:
     tpl = template(ws)
+    from ..inspection.recovery_context import selected, LIFECYCLE
+    lifecycle = LIFECYCLE if selected(_manifest(ws)) else (
+        "status draft, ASIL QM, CAL 0 and the allocation 'not applicable until SWE.2' are fixed by the lane.")
     recovery_note = (" " + RECOVERY_REVIEW if _manifest(ws).get(L.VENDOR_RECOVERY) else "")
     return (f"Judge ONE functional-level software requirement of module {GI.load(ws)['module']} on its own against the "
             "individual quality criteria IQ-01..IQ-12 (Forge-C SWE.1 requirements quality guideline). The requirement "
@@ -1114,8 +1205,7 @@ def iq_instructions(ws: Path, ref: dict) -> str:
             f"a subject of {_names(ws)}; the functional level names the delivered public API and behaviour, never "
             "registers, bit fields, addresses or reset values (register detail belongs to SWE.3); invalid use is "
             "specified generically (parameter validity, operation permitted in the current state, error reporting); "
-            "status draft, ASIL QM, CAL 0 and the allocation 'not applicable until SWE.2' are fixed by the lane. "
-            "Work-order scope: " + _scope_text(ws))
+            + lifecycle + " Work-order scope: " + _scope_text(ws))
 
 
 def rework_schema(ws: Path) -> dict:
@@ -1178,6 +1268,9 @@ def inspector_notes(ws: Path, item: str) -> list[str]:
     from . import review as R
     from .c_language_context import for_workspace
 
+    from ..inspection.recovery_context import selected, LIFECYCLE, SOURCE_RULE
+    if selected(_manifest(ws)):
+        return [SOURCE_RULE, LIFECYCLE, RECOVERY_REVIEW, RECOVERY_SET_REVIEW, LEVEL_RULE]
     if _manifest(ws).get(L.VENDOR_RECOVERY):
         return [RECOVERY_REVIEW, RECOVERY_SET_REVIEW, LEVEL_RULE]
     out = [prompts.OWNER_SCOPE_NOTE]

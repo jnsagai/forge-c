@@ -64,8 +64,11 @@ def build_xml(markdown: str, trace_csv: str, title: str, functional: dict | None
     dt = _id("DT", "string")
     sot_r, sot_t, srt, st = _id("SOT", "swr"), _id("SOT", "test"), _id("SRT", "verified-by"), _id("ST", "swe1")
     ad = {k: _id("AD", k) for k in ("ForeignID", "Text", "EARS", "Source", "TestID")}
+    attributes = FUNCTIONAL_ATTRS
+    if functional and any("verification_criterion" in r for r in functional["requirements"].values()):
+        attributes += (("VerificationCriterion", "verification_criterion"),)
     if functional is not None:
-        ad.update({k: _id("AD", k) for k, _f in FUNCTIONAL_ATTRS + INPUT_ATTRS})
+        ad.update({k: _id("AD", k) for k, _f in attributes + INPUT_ATTRS})
 
     def attr_def(key: str, name: str) -> str:
         return (f'<ATTRIBUTE-DEFINITION-STRING IDENTIFIER="{ad[key]}" LAST-CHANGE="{T}" LONG-NAME={a(name)}>'
@@ -80,7 +83,7 @@ def build_xml(markdown: str, trace_csv: str, title: str, functional: dict | None
 
     def fvals(req_id: str) -> str:
         rec = functional["requirements"].get(req_id) if functional is not None else None
-        return "".join(val(k, str(rec.get(f, ""))) for k, f in FUNCTIONAL_ATTRS) if rec else ""
+        return "".join(val(k, str(rec.get(f, ""))) for k, f in attributes) if rec else ""
 
     def tid(t: str) -> str:
         # CAPA-021 (r85): a requirement verified by its Robot test is traced as test_id = the SWR id (CAPA-020); the
@@ -142,7 +145,7 @@ def build_xml(markdown: str, trace_csv: str, title: str, functional: dict | None
         f'<SPEC-OBJECT-TYPE IDENTIFIER="{sot_r}" LAST-CHANGE="{T}" LONG-NAME="Software Requirement"><SPEC-ATTRIBUTES>'
         f'{attr_def("ForeignID", "ReqIF.ForeignID")}{attr_def("Text", "ReqIF.Text")}'
         f'{attr_def("EARS", "EARS pattern")}{attr_def("Source", "Source")}'
-        + ("".join(attr_def(k, k) for k, _f in FUNCTIONAL_ATTRS) if functional is not None else "")
+        + ("".join(attr_def(k, k) for k, _f in attributes) if functional is not None else "")
         + '</SPEC-ATTRIBUTES></SPEC-OBJECT-TYPE>'
         f'<SPEC-OBJECT-TYPE IDENTIFIER="{sot_t}" LAST-CHANGE="{T}" LONG-NAME="Verification Test"><SPEC-ATTRIBUTES>'
         f'{attr_def("TestID", "Test ID")}</SPEC-ATTRIBUTES></SPEC-OBJECT-TYPE>'

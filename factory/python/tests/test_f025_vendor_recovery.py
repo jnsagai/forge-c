@@ -111,6 +111,7 @@ def test_author_checks_reject_unsealed_locators_and_wrong_apis(tmp_path, monkeyp
     requirement = {**req("get_state", "When HAL_SER_GetState is called, the SER HAL driver shall return "
                          "the current state of the handle.", origin="out_of_context", links=[link],
                          pre="The handle is initialised"), "operations": ["HAL_SER_GetState"]}
+    requirement["verification_criterion"] = "Read the initialised handle and compare the returned state to its stored state."
     answer = {"requirements": [requirement], "open_points": []}
     assert not swe1_functional.validate_task(ws, answer, task, context)
     link["locator"] = "HAL_SER_GetState:L1-L2"

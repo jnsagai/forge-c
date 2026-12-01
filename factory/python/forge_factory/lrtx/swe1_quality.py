@@ -426,7 +426,9 @@ def iq_inspect(ws: Path, model: str, resume: bool = False, time_budget_s: float 
             if rec["status"] == "VALID":
                 fs = rec["doc"]["findings"]
                 v = {"tk": _tk(ref), "swr": ref["swr"], "task": ref["task"], "key": ref["key"], "sha": ref["sha"],
-                     "round": k["reworks"] + 1, "findings": fs, "passed": not any(needs_rework(f) for f in fs),
+                     "round": k["reworks"] + 1, "findings": fs, "passed": not any(
+                         needs_rework(f) or ("verification_criterion" in (ref.get("obj") or {}) and f.get("input_uncertainty"))
+                         for f in fs),
                      "at": utc_now()}
                 _append(ws, VERDICTS, v)
                 done[(v["tk"], v["sha"])] = v
@@ -465,6 +467,10 @@ def _latest(ws: Path, ref: dict, done: dict) -> dict | None:
 
 
 def _repairable_findings(ref: dict, verdict: dict, partial_enabled: bool) -> tuple[list[dict], bool]:
+    if "verification_criterion" in (ref.get("obj") or {}):
+        rows = [f for f in verdict["findings"] if f["severity"] != "N/A" or f.get("input_uncertainty")]
+        from ..inspection.partial import spacing_finding
+        return rows, bool(rows) and all(spacing_finding(f, ref["obj"]["statement"]) for f in rows)
     if not verdict["passed"]:
         return [f for f in verdict["findings"] if needs_rework(f)], False
     from ..inspection.partial import spacing_finding
@@ -659,7 +665,8 @@ def summary(ws: Path) -> dict:
     for ref in refs:
         k = st["keys"].get(_tk(ref)) or {"reworks": 0, "stopped": None}
         v = _latest(ws, ref, done)
-        open_fs = [f for f in (v or {}).get("findings", []) if needs_rework(f, cl)]
+        open_fs = [f for f in (v or {}).get("findings", []) if needs_rework(f, cl)
+                   or ("verification_criterion" in (ref.get("obj") or {}) and (f["severity"] != "N/A" or f["input_uncertainty"]))]
         state = "PENDING" if v is None else ("PASSED" if v["passed"] else (
             "REWORK" if (not st.get("rework_blocked") and not k["stopped"] and not ref["generated"]
                          and (rounds is None or k["reworks"] < rounds))

@@ -183,6 +183,11 @@ class Store:
             ob = None
         if ob:
             rec["onboarding_sha256"] = ob["sha256"]
+        if phase == "SWE.1":
+            from ..brownfield import manifest_of
+            from . import recovery_context, recovery_lineage
+            if recovery_context.selected(manifest_of(self.workspace)):
+                recovery_lineage.freeze(self.workspace, rec)
         (self.base / phase).mkdir(parents=True, exist_ok=True)
         with open(self.base / phase / f"{rec['baseline_id']}.json", "x", encoding="utf-8") as f:
             f.write(pretty_json(rec))
@@ -397,7 +402,7 @@ class Store:
     def checklist(self, phase: str) -> dict:
         """The checklist of this work order: v0.4-brownfield for a delivery (OD-2026-10-20-02), else v0.4."""
         from ..brownfield import is_brownfield, manifest_of
-        from .assessment_context import checklist
+        from .recovery_context import checklist
 
         manifest = manifest_of(self.workspace)
         return checklist(manifest, load_checklist(phase, brownfield=is_brownfield(manifest)))

@@ -92,7 +92,27 @@ def inspection_evidence(store):
         for item in inspection["findings"]:
             if item["severity"] in {"critical", "major"}:
                 material.add(f"check:{item['id']}")
-        return {"inspection": inspection["inspection_id"], "baseline": baseline["baseline_hash"],
+        from ..brownfield import manifest_of
+        from . import recovery_context, recovery_findings, recovery_lineage
+        qualified = recovery_context.selected(manifest_of(store.workspace))
+        extra = {}
+        if qualified:
+            ledger = recovery_lineage.read(store.workspace, baseline)
+            material.difference_update(x for x in list(material) if x.startswith("check:"))
+            for check, row in inspection["items"].items():
+                if row["verdict"] == "FAIL":
+                    for detail in row.get("findings", []):
+                        entry = recovery_findings.decode(detail)
+                        if entry:
+                            repair, _ = entry
+                            aims = [by_id[i] for i in repair["targets"]] or [repair["group"]]
+                            material.update(f"check:{check}:{repair['category']}:{aim}" for aim in aims)
+                        else:
+                            material.add(f"check:{check}")
+            extra = {"successors": {sha: mapping
+                                   for sha, mapping in ledger["sources"].items()},
+                     "content": {by_id[r["swr"]]: r["sha"] for r in refs}}
+        return {**extra, "inspection": inspection["inspection_id"], "baseline": baseline["baseline_hash"],
                 "checklist": inspection["checklist_sha256"], "guideline": record["guideline_sha256"],
                 "approved": sorted(approved), "material": sorted(material)}
     except (KeyError, OSError, TypeError, ValueError, AttributeError):
@@ -105,9 +125,29 @@ def comparison(previous, latest):
         return {"progress": False, "why": "comparable independent inspection evidence required"}
     if latest["baseline"] == previous["baseline"]:
         return {"progress": False, "why": "frozen requirements are unchanged"}
-    if lost := set(previous["approved"]) - set(latest["approved"]):
+    eligible = set(latest["approved"])
+    lost = set(previous["approved"]) - eligible
+    proof = latest.get("successors", {}).get(previous["baseline"], {})
+    if latest.get("content") and previous.get("content"):
+        # A recorded gap is binding even if the successor reused the same display key.
+        lost = set()
+        for key in previous["approved"]:
+            if key in eligible and latest["content"].get(key) == previous["content"].get(key):
+                continue
+            if not proof.get(key) or not set(proof[key]) <= eligible:
+                lost.add(key)
+    if lost:
         return {"progress": False, "why": "previously approved requirements lost approval", "regressed": sorted(lost)[:6]}
     old, new = set(previous["material"]), set(latest["material"])
+    if latest.get("content") and previous.get("content") and old - new:
+        # New issues on byte-identical requirements predate this edit. Global issues and changed
+        # obligations need independent diagnosis, never an assumption that they are harmless.
+        unchanged = {k for k,v in previous["content"].items() if latest["content"].get(k) == v}
+        def global_issue(f):
+            return f.endswith(":SET")
+        if all(global_issue(f) or any(f.endswith(":" + k) or (":" + k + ":") in f for k in unchanged) for f in new - old):
+            return {"progress": True, "why": "closed defects with retained coverage",
+                    "resolved": sorted(old-new), "newly_discovered": sorted(new-old)}
     if not new < old:
         return {"progress": False, "why": "substantive findings did not shrink without new findings"}
     return {"progress": True, "why": "substantive findings closed and previous approvals retained",
@@ -148,6 +188,10 @@ def route_progress(visits):
     if len(checks) < 2:
         return comparison(None, None), ()
     prior, latest_visit = checks[-2:]
+    if last := latest_visit.get("swe1_loop_evidence"):
+        if last.get("content") and any((v.get("swe1_loop_evidence") or {}).get("material") == last["material"]
+                and (v.get("swe1_loop_evidence") or {}).get("content") == last["content"] for v in checks[:-1]):
+            return {"progress": False, "why": "previously inspected content and findings recurred"}, ()
     last_stage = next((v for v in reversed(visits) if v.get("step") in ("author", "inspect")), None)
     if last_stage is not latest_visit:
         return comparison(None, None), ()

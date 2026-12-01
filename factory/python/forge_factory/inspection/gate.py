@@ -286,6 +286,12 @@ def step_author(store: Store, phase: str, text: str) -> int:
 
 def step_inspect(store: Store, phase: str, text: str) -> int:
     res = parse(text)
+    if res.ok and res.status == "FAILED" and phase == "SWE.1" and any(
+            "CALL_REFUSED:CAPABILITY_LIMIT" in issue or "PACKET_TOO_LARGE:" in issue for issue in res.issues):
+        _state(store.workspace, phase, {"step": "inspect", "result": outage.INFRA, "status": "INSPECTION_CAPACITY",
+                                      "issues": list(res.issues)[:10]})
+        print(json.dumps({"infra_unavailable": "INSPECTION_CAPACITY", "phase": phase}))
+        return fail_code(store.workspace, phase, "inspect")
     if res.ok and res.status == "FAILED" and outage.any_outage(res.issues):
         # CAPA-122: the structured inspector's model calls were refused (bounded wait used up): nothing was judged or
         # recorded; an infrastructure outcome for the route, never a re-use of an earlier verdict
@@ -620,9 +626,20 @@ def step_route(store: Store, phase: str) -> int:
         # rule, no auto-filed defect and no advisory gap record.
         g = outage.route_decision(g, infra)
         _state(store.workspace, phase, {"step": "route", "gate": g})
-        emit("workflow", "WARN", f"{phase} {outage.INFRA}: {outage.CODE} -> BLOCKED (retryable)", phase=phase)
+        emit("workflow", "WARN", f"{phase} {outage.INFRA}: {g['infra_outcome']['code']} -> BLOCKED (retryable)", phase=phase)
         print(json.dumps(g))
         return 1
+    if phase == "SWE.1":
+        from .recovery_context import selected
+        from ..brownfield import manifest_of
+        if selected(manifest_of(store.workspace)):
+            prior = [json.loads(x) for x in _epoch_lines(store.workspace, phase, store.budget_start())]
+            last = next((v for v in reversed(prior) if v.get("step") in {"author", "inspect"}), {})
+            governance = next((i for i in last.get("issues", []) if "SWE1_GOVERNANCE_DECISION_REQUIRED" in i), None)
+            if governance:
+                g = {**g, "decision": "BLOCKED", "reason": governance, "responsible_role": "input-governance"}
+                _state(store.workspace, phase, {"step": "route", "gate": g})
+                return 1
     exhausted = g["decision"] == "BLOCKED" and g["reason"].startswith(completeness.RETRY_EXHAUSTED + ":")
     over = g if exhausted else completeness.route_outcome(store.workspace, phase)
     if over is not None:
@@ -793,11 +810,23 @@ def partial_route(store, gate, *, limit, stuck=None, refused=False):
     latest = next((visit for visit in reversed(visits) if visit.get("step") in ("author", "inspect")), {})
     completed = completed_inspection_loops(visits)
     terminal = partial.terminal_scope(partial.manifest_for(ws))
+    from .recovery_context import selected
+    editorial_stop = (selected(partial.manifest_for(ws)) and stuck and stuck[0] == swe1_progress.NO_PROGRESS
+                      and latest.get("gate", {}).get("reason") == "PARTIAL_INSPECTION_GAPS")
     if (latest.get("step") != "inspect" or not latest.get("agent_ok") or latest.get("agent_status") != "PASS"
             or latest.get("gate", {}).get("reason") != "PARTIAL_INSPECTION_GAPS"
-            or stuck or refused or completed < limit or defects.open_from(ws, partial.PHASE)
+            or (stuck and not editorial_stop) or refused or completed < limit or defects.open_from(ws, partial.PHASE)
             or (not terminal and recovery_state(ws, partial.PHASE)["state"] == "PENDING")
             or store.gate(partial.PHASE)["decision"] != "PASS"):
+        if selected(partial.manifest_for(ws)) and latest.get("step") == "inspect" and completed:
+            last = store.inspections(partial.PHASE)
+            if last:
+                limit_receipt = {"completed": completed, "limit": completed,
+                                 "inspection_sha256": partial.digest(last[-1]), "terminal_hold": gate["reason"]}
+                report = partial.assess(store, loop_limit=limit_receipt)
+                partial.report_hold(store, {**report, "route_reason": gate["reason"],
+                                            "inspection_loops_completed": completed})
+                return {**gate, "partial_loop_limit": limit_receipt, "partial_status": report["status"]}
         partial.report_hold(store, {**partial.assess(store, loop_limit={}), "route_reason": gate["reason"],
                                     "inspection_loops_completed": completed})
         return gate

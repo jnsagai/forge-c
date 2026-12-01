@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -68,6 +69,7 @@ def build(spec: dict, inv: dict, listed: list[dict], inputs: dict[str, bytes],
     for api in inv["api"]:
         if api["scope_class"] == "in":
             functions[api["file"]].append(api)
+    supporting = supporting_definitions(rows, delivery, functions)
     for path, apis in functions.items():
         row = rows[path]
         data = delivery[path]
@@ -87,8 +89,11 @@ def build(spec: dict, inv: dict, listed: list[dict], inputs: dict[str, bytes],
             excerpt = "\n".join(lines[start - 1:end]) + "\n"
             if len(excerpt) > MAX_FUNCTION_CHARS or end < matches[0].line:
                 raise _gap("FUNCTION_NEEDS_BOUNDED_EVIDENCE", operation)
+            names = support_references(strip_comments(excerpt))
+            support = [item for name in sorted(names) for item in supporting.get(name, [])]
             entries.append({**_entry(row, "vendor_code", f"{operation}:L{start}-L{end}",
                                      applicability, excerpt, path, operation),
+                            **({"support": support} if support else {}),
                             "definition": {"name": operation, "file": path, "line": matches[0].line,
                                            "kind": matches[0].kind}})
     return GI.render({"schema": SCHEMA, "entries": entries})
@@ -134,3 +139,131 @@ def configure_delivery(wo: str, spec: dict, inventory: dict, evidence: bytes) ->
              "excluded": excluded, "excluded_count": len(excluded)}
     (store_dir(wo) / "scope.json").write_bytes(GI.render(scope))
     return {**spec, "delivery": {**spec["delivery"], "scope": {"functions": [f["name"] for f in in_scope]}}}
+
+
+def support_references(code: str) -> set[str]:
+    """Installed DMA callbacks and conditional HAL disable macros belonging to a public operation."""
+    callbacks = re.findall(r"->Xfer\w*Callback\s*=\s*(\w+)\s*;", code)
+    macros = re.findall(r"\b(__HAL_\w+_DISABLE)\s*\(", code)
+    return set(callbacks + macros)
+
+
+def supporting_definitions(rows, delivery, functions):
+    wanted = set()
+    for path in functions:
+        wanted.update(support_references(strip_comments(delivery[path].decode())))
+    out = defaultdict(list)
+    for path, data in delivery.items():
+        if not wanted or path not in rows or not path.endswith((".h", ".c")):
+            continue
+        text = data.decode()
+        if not any(name in text for name in wanted):
+            continue
+        row = rows[path]
+        if sha256_bytes(data) != row["sha256"]:
+            raise _gap("DELIVERY_IDENTITY", path)
+        lines, code = text.splitlines(), strip_comments(text).splitlines()
+        for d in index(text, path):
+            if d.name not in wanted:
+                continue
+            start = end = d.line
+            if d.kind == "macro":
+                while end < len(lines) and lines[end - 1].rstrip().endswith(chr(92)):
+                    end += 1
+            else:
+                start, end, _ = _range(lines, code, d.line)
+            excerpt = "\n".join(lines[start - 1:end])
+            if len(excerpt) > MAX_FUNCTION_CHARS:
+                raise _gap("SUPPORT_NEEDS_BOUNDED_EVIDENCE", d.name)
+            out[d.name].append({"name": d.name, "input_id": row["input_id"], "path": path, "sha256": row["sha256"],
+                                "locator": f"{d.name}:L{start}-L{end}", "text": excerpt})
+    return out
+
+
+# Restrict this precheck to resource budgets and deadlines. A data transfer width is a different obligation.
+RESOURCE_LIMIT = re.compile(r"\b(?:budget|footprint|deadline|latency|static RAM|flash memory|stack usage|"
+                            r"CPU cycles|execution time)\b|\bwithin\s+\d", re.I)
+QUANTITY = re.compile(r"\b(\d+(?:[,.]\d+)*)\s*(bytes?|[km]i?b|b|microseconds?|µs|μs|us|milliseconds?|ms|"
+                      r"cycles?|instructions?)\b", re.I)
+
+
+def resource_quantities(text):
+    from decimal import Decimal
+    units = {"byte": ("byte", 1), "bytes": ("byte", 1), "b": ("byte", 1), "kb": ("byte", 1000),
+             "kib": ("byte", 1024), "mb": ("byte", 1000000), "mib": ("byte", 1048576),
+             **{u: ("us", 1) for u in ("µs", "μs", "us", "microsecond", "microseconds")},
+             **{u: ("us", 1000) for u in ("ms", "millisecond", "milliseconds")}}
+    values = set()
+    for amount, unit in QUANTITY.findall(text):
+        unit = unit.lower()
+        kind, factor = units.get(unit, (unit.rstrip("s"), 1))
+        values.add((kind, Decimal(amount.replace(",", "")) * factor))
+    return values
+
+
+def resource_findings(row, entries):
+    statement = row["statement"]
+    quantities = resource_quantities(statement) if RESOURCE_LIMIT.search(statement) else set()
+    if not quantities:
+        return []
+    cited = {(link["input_id"], link["locator"]) for link in row["links"]}
+    allowed = set()
+    for source in entries:
+        if (source["input_id"], source["locator"]) in cited:
+            allowed.update(resource_quantities(source["text"]))
+    if not quantities <= allowed:
+        return [("RECOVERY_RESOURCE_EVIDENCE", "Supply the applicable resource limit in its sealed source "
+                 "or record the unallocated target as an open decision.")]
+    return []
+
+
+def behavior_findings(r, entries):
+    """Check observable claims for vendor stateful interfaces against the sealed, applicable implementation."""
+    out = resource_findings(r, entries)
+    criterion = r.get("verification_criterion", "").lower()
+    if not criterion or re.search(r"(?:observes?|confirms?|shows?|verifies?) (?:the )?(?:behaviou?r|statement|requirement)"
+                                  r"(?: (?:the statement specifies|is met|under its precondition))?[.]?$", criterion):
+        out.append(("RECOVERY_VERIFICATION_INTENT", "Specify the stimulus and an independently observable result."))
+    cited = {(link["input_id"], link["locator"]) for link in r["links"] if link["kind"] == "derive"}
+    ops = set(r["operations"])
+    if len(ops) > 1 and all(op.startswith("LL_") for op in ops):
+        actions = {re.split(r"_(?=[A-Z][a-z])", op)[-1] for op in ops}
+        verbs = {x.group() for a in actions if (x := re.match(r"Get|Set|Enable|Disable|IsEnabled", a))}
+        if len(verbs) > 1:
+            out.append(("RECOVERY_DISTINCT_OBLIGATIONS", "Separate independently callable setters, getters and commands."))
+    for entry in entries:
+        op = entry.get("operation")
+        if op not in ops or not op.startswith("HAL_"):
+            continue
+        if (entry["input_id"], entry["locator"]) not in cited:
+            out.append(("RECOVERY_API_TRACE", f"Trace the software interface {op} to {entry['input_id']} {entry['locator']}."))
+        statement = r["statement"].lower()
+        if op == "HAL_TIM_IC_Start_DMA" and "complet" in statement:
+            effect = statement.partition(" shall ")[2]
+            ready = re.search(r"\b(?:put|set|return|transition|restore|mark|place|become)\b[^.;]{0,100}"
+                              r"\b(?:to |as |is |into (?:the )?)?ready\b", effect)
+            if ready and not re.search(r"\b(?:not|never)\b", effect[:ready.start()]):
+                callbacks = [s for s in entry.get("support", []) if s["name"] == "TIM_DMACaptureCplt"]
+                if not callbacks:
+                    out.append(("RECOVERY_CALLBACK_SOURCE_MISSING", "Retrieve the completion callback definition "
+                                "before claiming a READY transition."))
+                elif not any(re.search(r"CHANNEL_(?:N_)?STATE_SET|->State\s*=", strip_comments(s["text"]))
+                             for s in callbacks):
+                    out.append(("RECOVERY_CALLBACK_EFFECT", "The sealed TIM_DMACaptureCplt selects and clears the "
+                                "active channel. Distinguish that action from restoring the channel or handle state."))
+    return out
+
+
+def missing_stop_effects(requirements, entries, operations):
+    issues = []
+    for entry in entries:
+        op = entry.get("operation")
+        if op not in operations or not re.match(r"HAL_TIM_.*_Stop(?:_IT|_DMA)?$", op):
+            continue
+        if not re.search(r"TIM_CHANNEL_STATE_SET\([^;]*HAL_TIM_CHANNEL_STATE_READY", strip_comments(entry["text"])):
+            continue
+        rows = [r for r in requirements if op in r.get("operations", [])]
+        if rows and not any(re.search(r"\bready\b", r["statement"].split(" shall ")[-1], re.I) for r in rows):
+            issues.append(f"[{rows[0]['key']}] RECOVERY_STOP_STATE: {op} sets the selected channel READY on "
+                          f"successful stop ({entry['input_id']} {entry['locator']}). Cover the observable transition.")
+    return issues

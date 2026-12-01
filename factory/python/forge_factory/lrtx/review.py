@@ -14,7 +14,9 @@ import re
 from pathlib import Path
 
 from ..common import sha256_bytes, utc_now
+from ..brownfield import manifest_of
 from ..inspection.ears import STARTUP_NO_CALL
+from ..inspection import recovery_context, recovery_findings
 from . import structured as S
 from . import visit as V
 
@@ -56,7 +58,7 @@ SAFE_STATE_NOTE = ("This work order is ASPICE-only: the allocated safety safe st
 
 def _assessment_view(ws: Path) -> dict:
     """The order's bound inspection assessment view ({} for an order without one or with a changed binding)."""
-    from ..inspection.assessment_context import view
+    from ..inspection.recovery_context import view
 
     p = Path(ws) / ".forge-run/manifest.json"
     if not p.is_file():
@@ -305,6 +307,30 @@ def _compact_requirement_provenance(source: dict, inputs: list[dict]) -> list[di
             {"path": source["path"] + "#source-provenance", "text": index, "sha256": sha256_bytes(index.encode())}]
 
 
+def _compact_requirement_attributes(source: dict) -> list[dict]:
+    """Dictionary-code repeated Markdown attributes. Preserve every line and its position for round-trip review."""
+    from collections import Counter
+
+    lines = source["text"].splitlines(keepends=True)
+    tag = "  @attr:"
+    if any(line.startswith(tag) for line in lines):
+        return [source]
+    counts = Counter(line for line in lines if line.startswith("  - ") and line.endswith("\n"))
+    repeated = sorted(line for line, count in counts.items() if count >= 3 and len(line) > 18)
+    if not repeated:
+        return [source]
+    bindings = {line: f"{tag}{i}\n" for i, line in enumerate(repeated, 1)}
+    replaced = "".join(bindings.get(line, line) for line in lines)
+    index = json.dumps({"document": source["path"], "input_sha256": source["sha256"],
+                        "binding": "Each @attr line expands to its full requirement attribute below.",
+                        "lines": {key.strip(): line for line, key in bindings.items()}},
+                       ensure_ascii=False, separators=(",", ":"))
+    if len((replaced + index).encode()) >= len(source["text"].encode()):
+        return [source]
+    return [{**source, "text": replaced, "sha256": sha256_bytes(replaced.encode())},
+            {"path": source["path"] + "#repeated-attributes", "text": index, "sha256": sha256_bytes(index.encode())}]
+
+
 def evidence(ws: Path, phase: str) -> tuple[dict, list[dict]]:
     """The newest frozen baseline of the phase and its files (plus the upstream SWE.1 requirements for SWE.2+)."""
     from ..inspection.engine import Store
@@ -355,7 +381,10 @@ def evidence(ws: Path, phase: str) -> tuple[dict, list[dict]]:
 
         for i, source in enumerate(srcs):
             if source["path"] == FUNCTIONAL_REQS and source["sha256"] == bl["files"].get(FUNCTIONAL_REQS):
-                srcs[i:i + 1] = _compact_requirement_provenance(source, inventory.load(ws)["inputs"])
+                pieces = _compact_requirement_provenance(source, inventory.load(ws)["inputs"])
+                if recovery_context.selected(m):
+                    pieces[:1] = _compact_requirement_attributes(pieces[0])
+                srcs[i:i + 1] = pieces
                 break
         for source in recovered_set_sources(Path(ws), m):
             if source["path"].endswith("#code-locators"):
@@ -366,9 +395,12 @@ def evidence(ws: Path, phase: str) -> tuple[dict, list[dict]]:
                       **({} if recovery else {"budgets": m["budgets"]}), "upstream": m.get("upstream")}, indent=1)
     srcs.append({"path": ".forge-run/manifest.json#" + ("scope-target" if recovery else "scope-target-budgets"), "text": ctx,
                  "sha256": sha256_bytes(ctx.encode())})
-    from ..inspection.assessment_context import view
+    from ..inspection.recovery_context import view
 
     context = view(m)
+    if recovery and recovery_context.selected(m):
+        record = f"configuration/baselines/{phase}/{bl['baseline_id']}.json"
+        srcs.append(S.source(ws, record, max_chars=limit))
     if context is not None:
         text = json.dumps(context, sort_keys=True)
         srcs.append({"path": ".forge-run/manifest.json#inspection-assessment-context", "text": text,
@@ -438,9 +470,18 @@ def item_packet(ws: Path, phase: str, item: dict, bl: dict, srcs: list[dict], mo
     ref = lesson_source(lessons or [])
     if ref:  # reference data with provenance, after the frozen work products; without lessons the packet is unchanged
         srcs = [*srcs, ref]
+    schema = VERDICT_SCHEMA
+    if phase == "SWE.1" and recovery_context.selected(manifest_of(ws)):
+        rows = json.loads((Path(ws) / ".forge-run/lrtx/SWE.1/assembly.json").read_text())["swr"]
+        schema = recovery_findings.schema(schema, {s["path"] for s in srcs}, rows)
+        if item["id"] == "SWE1-05" and any(q.startswith("Frozen obligation ") for q in (quality or [])):
+            schema["properties"]["findings"] = {**schema["properties"]["findings"], "maxItems": 9}
+        instr += (" Give a repair for each finding in order. Separate faulty target SWRs from good examples. "
+                  "Use the affected task for a missing requirement or SET for a whole-baseline issue. "
+                  "State the required change and how independent reinspection can prove closure.")
     return S.packet(phase=phase, task=f"inspect:{item['id']}", role=f"swe{phase[-1]}-inspector", instructions=instr,
                     sources=srcs, criteria=[f"{item['id']}: {' '.join(str(item['criterion']).split())}"],
-                    output_schema=VERDICT_SCHEMA, model=model, findings=findings, previous=previous,
+                    output_schema=schema, model=model, findings=findings, previous=previous,
                     output_reserve=2048, assessment_workspace=Path(ws), sampling=inspector_sampling(ws, model))
 
 
@@ -531,7 +572,7 @@ def _norm_path(p: str) -> str:
 
 
 def validate_verdict(doc: dict, paths: set[str], ws: Path | None = None, phase: str = "", item: str = "") -> list[str]:
-    out = []
+    out = recovery_findings.validate(doc) if "repairs" in doc else []
     if ws is not None and doc["verdict"] == "FAIL":
         out += fact_conflicts(ws, phase, item, doc["findings"])
     if doc["verdict"] == "FAIL" and not doc["findings"]:
@@ -588,9 +629,17 @@ def set_packet(ws: Path, sq: dict, bl: dict, srcs: list[dict], model: str, findi
              "contradictory input rather than an author defect. An empty findings list means the criterion is met. "
              "Never ask for invented budgets, behaviours or upstream needs to fill a category. evidence_checked lists "
              "the source paths you used. " + " ".join(_notes(ws, "SWE.1", "SWE1-05")))
+    schema = SET_SCHEMA
+    if recovery_context.selected(manifest_of(ws)):
+        from copy import deepcopy
+        schema = deepcopy(SET_SCHEMA)
+        rows = [r["id"] for r in json.loads((Path(ws) / FUNCTIONAL_ATTRS).read_text())["requirements"]]
+        fields = schema["properties"]
+        fields["findings"]["items"]["properties"]["requirement_id"] = {"enum": ["SET", *sorted(rows)]}
+        fields["evidence_checked"]["items"] = {"enum": sorted(s["path"] for s in srcs)}
     return S.packet(phase="SWE.1", task=f"inspect:{sq['id']}", role="swe1-inspector", instructions=instr,
                     sources=srcs, criteria=[f"{sq['id']} {sq['property']}: {sq['criterion']}"],
-                    output_schema=SET_SCHEMA, model=model, findings=findings, previous=previous, output_reserve=4096,
+                    output_schema=schema, model=model, findings=findings, previous=previous, output_reserve=4096,
                     assessment_workspace=Path(ws), sampling=inspector_sampling(ws, model))
 
 
@@ -641,7 +690,8 @@ def set_quality(ws: Path, bl: dict, srcs: list[dict], model: str, budget: dict) 
             continue
         found[sq["id"]] = rec["doc"]["findings"]
         for f in rec["doc"]["findings"]:
-            if Q.needs_rework(f, cl):
+            if Q.needs_rework(f, cl) or (recovery_context.selected(manifest_of(ws))
+                                       and (f.get("input_uncertainty") or f["severity"] == "EDITORIAL")):
                 per_item.setdefault(SQ_ITEMS[sq["id"]], []).append(
                     f"{sq['id']} {f['severity']} {f['requirement_id']}: {f['evidence']} -> {f['required_action']}")
     for f in carried:
@@ -690,8 +740,29 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
     paths = {s["path"] for s in srcs}
     verdicts, issues, contested, withdrawn, lessons = {}, [], {}, {}, {}
     quality, set_found, unjudged = {}, {}, []
+    if phase == "SWE.1" and recovery_context.selected(manifest_of(ws)):
+        from ..inspection import recovery_lineage
+        try:
+            ledger = recovery_lineage.review(ws, bl, model, budget)
+        except (OSError, ValueError, S.PacketRefused) as exc:
+            return _reply(ws, phase, "FAILED", [f"SWE1_LINEAGE_REVIEW:{exc}"], budget)
+    else:
+        ledger = {}
     if phase == "SWE.1" and two_phase(ws):  # feature 018: the set's quality criteria before the gate items
         set_found, quality, unjudged = set_quality(ws, bl, srcs, model, budget)
+    if ledger and unjudged:
+        return _reply(ws, phase, "FAILED", unjudged, budget)
+    coverage_gaps = []
+    for old, successors in ledger.get("sources", {}).items():
+        for key, matches in successors.items():
+            if not matches:
+                task, identity = key.split("|", 1)
+                detail = f"Frozen obligation {key} from {old[:12]} has no independently verified successor."
+                quality.setdefault("SWE1-05", []).append(detail)
+                coverage_gaps.append(recovery_findings.encode({
+                    "targets": [], "examples": [], "group": task, "category": "source_trace",
+                    "action": f"Restore the supported obligation of {identity} or supply its source-backed successor.",
+                    "closure": "Independent lineage inspection verifies preservation on the new baseline."}, detail))
     for it in items:
         # the checkpoint key binds the verdict to the baseline it judged: a new baseline is a new task
         task = f"inspect:{bl['baseline_hash'][:16]}:{it['id']}"
@@ -717,7 +788,14 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
                 issues += [f"{it['id']}: {e}" for e in rec["errors"][:3]]
                 continue
             contested[it["id"]] = conf
-        verdicts[it["id"]] = {"verdict": d["verdict"], "findings": list(d["findings"]),
+        defects = list(d["findings"])
+        if "repairs" in d:
+            defects = [recovery_findings.encode(r, f) for r, f in zip(d["repairs"], defects, strict=True)]
+        if it["id"] == "SWE1-05":
+            # The sealed ledger retains every gap. Release one actionable predecessor at a time
+            # while preserving all independent phase findings within the evidence MCP's ten slots.
+            defects.extend(coverage_gaps[:1])
+        verdicts[it["id"]] = {"verdict": "FAIL" if defects else d["verdict"], "findings": defects,
                               "evidence_refs": [f"configuration/baselines/{phase}/{bl['baseline_id']}.json",
                                                 *[e for e in d["evidence_checked"]  # lessons are no work product
                                                   if _norm_path(e) != LESSON_SOURCE][:8]]}

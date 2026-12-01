@@ -546,8 +546,10 @@ def prepare(example: Path, wo: str, provided_from: str | None = None, resume_lim
             manifest[GTEST_LINKAGE_FIELD] = GTEST_LINKAGE
             manifest["outputs"]["SWE.4"] = (
                 "workproducts/SWE.4/unit_verification_report.md + software/tests/unit/test_*.cpp")
-    from .inspection import assessment_context
+    from .inspection import recovery_context as assessment_context
 
+    if manifest.get("vendor_code_recovery"):
+        manifest[assessment_context.POLICY] = assessment_context.VERSION
     if aspice_scope or qm_scope:
         manifest[assessment_context.FIELD] = assessment_context.binding(manifest)
     from .delivery_first import contract as delivery_first_contract

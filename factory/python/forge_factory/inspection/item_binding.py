@@ -159,7 +159,7 @@ def recorded(ws: Path, record: dict, phase: str | None = None) -> dict | None:
     if not sha or not phase:
         return None
     from ..brownfield import is_brownfield
-    from .assessment_context import checklist as compose
+    from .recovery_context import checklist as compose
 
     manifest = _manifest(ws)
     head = (_git("rev-parse", "HEAD") or b"").decode().strip()
