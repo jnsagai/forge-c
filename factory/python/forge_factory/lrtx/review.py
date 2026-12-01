@@ -275,6 +275,36 @@ def _compact_code_catalog(source: dict) -> list[dict]:
     return results
 
 
+def _compact_requirement_provenance(source: dict, inputs: list[dict]) -> list[dict]:
+    """Keep the original document identity and encode repeated source attestations once per packet."""
+    attestations = {f" ({row['revision']}, SHA-256 {row['sha256']})" for row in inputs
+                    if row.get("revision") and row.get("sha256")}
+    text = source["text"]
+    if not attestations or " (@source:" in text:
+        return [source]
+    pattern = re.compile("|".join(re.escape(suffix) for suffix in sorted(attestations, key=lambda x: (-len(x), x))))
+    markers = {}
+
+    def replace(match: re.Match[str]) -> str:
+        suffix = match[0]
+        return markers.setdefault(suffix, f" (@source:{len(markers) + 1})")
+
+    compact = "".join(pattern.sub(replace, line) if line.startswith("  - Source: ") else line
+                      for line in text.splitlines(keepends=True))
+    if not markers:
+        return [source]
+    index = json.dumps({
+        "document": source["path"], "document_sha256": source["sha256"],
+        "binding": "Each marker in a Source line stands for the exact revision and SHA-256 text here. "
+                   "The Source lines retain their input IDs and locators.",
+        "source_attestations": {marker: suffix for suffix, marker in markers.items()},
+    }, ensure_ascii=False, separators=(",", ":"))
+    if len((compact + index).encode()) >= len(text.encode()):
+        return [source]
+    return [{**source, "text": compact, "sha256": sha256_bytes(compact.encode())},
+            {"path": source["path"] + "#source-provenance", "text": index, "sha256": sha256_bytes(index.encode())}]
+
+
 def evidence(ws: Path, phase: str) -> tuple[dict, list[dict]]:
     """The newest frozen baseline of the phase and its files (plus the upstream SWE.1 requirements for SWE.2+)."""
     from ..inspection.engine import Store
@@ -320,8 +350,13 @@ def evidence(ws: Path, phase: str) -> tuple[dict, list[dict]]:
     m = json.loads((Path(ws) / ".forge-run/manifest.json").read_text())
     recovery = phase == "SWE.1" and m.get("vendor_code_recovery") is True
     if recovery:
+        from ..governance import inventory
         from .swe1_functional import recovered_set_sources
 
+        for i, source in enumerate(srcs):
+            if source["path"] == FUNCTIONAL_REQS and source["sha256"] == bl["files"].get(FUNCTIONAL_REQS):
+                srcs[i:i + 1] = _compact_requirement_provenance(source, inventory.load(ws)["inputs"])
+                break
         for source in recovered_set_sources(Path(ws), m):
             if source["path"].endswith("#code-locators"):
                 srcs.extend(_compact_code_catalog(source))
