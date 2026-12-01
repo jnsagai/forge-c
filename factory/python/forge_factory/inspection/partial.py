@@ -11,6 +11,7 @@ from .engine import Store
 
 PHASE = "SWE.1"
 MARKER = "swe1_partial_inspection"
+TERMINAL_DEFAULT_MARKER = 2
 DEFAULT = {"enabled": False, "threshold": 90, "automatic": False, "revision": 0}
 MINIMUM = 85
 MAX_FINDINGS = 12
@@ -55,7 +56,8 @@ def in_scope(manifest):
 def manifest_for(ws):
     try:
         m = read(ws / ".forge-run/manifest.json")
-        return m if (m.get(MARKER) == 1 and in_scope(m) and m.get("work_order") == ws.parent.name) else {}
+        return m if (m.get(MARKER) in (1, TERMINAL_DEFAULT_MARKER) and in_scope(m)
+                     and m.get("work_order") == ws.parent.name) else {}
     except (OSError, ValueError, AttributeError):
         return {}
 
@@ -87,7 +89,8 @@ def database(*, create=False):
 def config(con, manifest):
     row = (con.execute("SELECT config FROM policies WHERE wo = ?", (manifest["work_order"],)).fetchone()
            if con and manifest else None)
-    return json.loads(row[0]) if row else {**DEFAULT, "enabled": terminal_scope(manifest)}
+    enabled = manifest.get(MARKER) == TERMINAL_DEFAULT_MARKER and terminal_scope(manifest)
+    return json.loads(row[0]) if row else {**DEFAULT, "enabled": enabled}
 
 
 def settings(ws):

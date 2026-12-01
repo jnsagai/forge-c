@@ -27,6 +27,7 @@ def campaign(tmp_path, monkeypatch, request):
     terminal = getattr(request, "param", False)
     if terminal:
         manifest.update(swe1_level="functional", phase_scope={"stop_after": "SWE.1"})
+        manifest[partial.MARKER] = partial.TERMINAL_DEFAULT_MARKER
     write(ws / ".forge-run/manifest.json", manifest)
     stmt = "The timer shall  report its configured state."
     swrs = {f"SWR-{i:03}": stmt if i == 1 else f"The timer shall report status {i}."
@@ -291,6 +292,9 @@ def test_default_applies_only_to_supported_functional_terminal_orders(tmp_path, 
     write(path, manifest)
     assert partial.settings(ws) == {"revision": 0, "enabled": False, "threshold": 90, "automatic": False}
     terminal = {**manifest, "swe1_level": "functional", "phase_scope": {"stop_after": "SWE.1"}}
+    write(path, terminal)
+    assert partial.settings(ws)["enabled"] is False
+    terminal[partial.MARKER] = partial.TERMINAL_DEFAULT_MARKER
     write(path, {**terminal, "safety_target": "ASIL B"})
     assert partial.snapshot(ws)["status"] == "UNAVAILABLE"
     write(path, terminal)
