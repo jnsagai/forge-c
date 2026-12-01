@@ -51,3 +51,14 @@ Same set-up, with `--target claude,codex,kiro`. The tag points to commit 9e807e4
 | `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.2 --target claude,codex,kiro` | 23 skills; 4 prompts as Claude Code commands and Kiro prompts; agents, rules and hooks for all three targets; 1 MCP server | 9 s |
 | `apm audit` | 93 files scanned, no issues | under 1 s |
 | `hi --version` | `forge-c-hi 0.1.2` | under 1 s |
+
+## Repeated for tag `forge-c-hi-v0.1.3` (2026-12-01)
+
+Same set-up, `--target claude,codex,kiro`; the tag points to commit 4ba44fe8.
+
+| Step | Result | Machine time |
+|---|---|---|
+| `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.3 --target claude,codex,kiro` | 1 APM dependency, 1 MCP server | 10 s |
+| `apm audit` | 93 files scanned, no issues | under 1 s |
+| `hi --version` | `forge-c-hi 0.1.3` | under 1 s |
+| `python3 <installed package>/scripts/demo_no_model.py DIR --fast` | every break caught, READY again, exit 0 | about 6 s |
