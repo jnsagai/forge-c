@@ -128,6 +128,7 @@ python3 .claude/skills/hi-supervisor/scripts/hi_supervisor.py --project demo=$PW
 | `examples/safety-supervisor` | natural-language needs | Governance (actors, use cases), then system requirements, then software requirements, with two-phase inspection | Run 6: both stages ACCEPTED in 5 passes, 93 system and 104 software requirements, sealed READY ([evidence](../../specs/023-high-integrity-vmodel-skills/evidence/us1-p1-demo/README.md)) |
 | `examples/iwdg-driver` | reference manual (bring your own copy) | Driver interface requirements cited by section and page, checked against a local index of the manual | 51 requirements, 73 citations all resolving in the index, ACCEPTED in 7 passes, sealed READY ([evidence](../../specs/023-high-integrity-vmodel-skills/evidence/us2-driver/README.md)) |
 | both, linked | `hi init --link <driver-project>:driver_interface` | Middleware software requirements cite the driver's requirements, and the trace gate checks them across projects | 11 `interfaces` links, all valid, sealed READY |
+| `examples/safety-supervisor`, full V | natural-language needs | The conductor over all ten stages, with C code, unit tests, coverage and Renode simulation | **Not completed.** System requirements to software design ACCEPTED; unit verification unfinished when both model accounts ran out; integration and software qualification results only on an earlier design; system integration failed once; system qualification never ran ([evidence](../../specs/023-high-integrity-vmodel-skills/evidence/us4-full-v/README.md)) |
 
 For the driver example, put your own copy of the vendor reference manual at `docs/rm0486.pdf` and run
 `hi doc-index docs/rm0486.pdf --doc-id RM0486` before the conductor (`--stage sw-req`). The manual and its index stay in
@@ -150,13 +151,19 @@ Any harness and model, chosen per role in `.hi/project.json`; the presets are:
 
 | Preset | Runs | Tested |
 |---|---|---|
-| `claude-code` | Claude through Claude Code (`claude -p`) with your account | yes, as author (reference: `--model sonnet`) |
-| `codex` | GPT through Codex CLI (`codex exec`, read-only sandbox for the inspector) with your ChatGPT login | yes, as inspector (reference: `-m gpt-6.1-terra`) |
-| `codex-oss-ollama` | a local model through Codex with Ollama (`--oss --local-provider ollama`) | see the evidence index |
+| `claude-code` | Claude through Claude Code (`claude -p`) with your account | yes: author (Sonnet) in the requirement demos; inspector (Opus 5.5, high effort) in the full-V passes 60 to 79 |
+| `codex` | GPT through Codex CLI (`codex exec`, read-only sandbox for the inspector) with your ChatGPT login | yes: inspector (GPT-6.1 Terra) in the requirement demos; author (GPT-6.2 Sol, high effort) in the full-V passes 60 to 79 |
+| `codex-oss-ollama` | a local model through Codex with Ollama (`--oss --local-provider ollama`) | no: the local-model run was not done |
 | `manual` | you, in assisted mode | |
 
 Any other CLI can be bound as `custom`: it reads the prompt on stdin, works within the write scope, and prints one JSON
 reply.
+
+**Account or API, per role.** A role runs through your logged-in account by default. A role may also define an `api`
+mode (for example its own `CODEX_HOME`, or an API key taken from the environment) and a `mode_file` that you switch;
+the conductor reads it before every call and records the access used and, when the harness reports it, the cost. When a provider says the credit is
+used up, the conductor stops the stage with that reason and does not retry; a usage limit that resets is named as such,
+and the `hi-supervisor` skill can resume after it.
 
 ## Benefits and measured impact
 
@@ -182,6 +189,9 @@ number there links to stored run evidence, and missed targets are reported as mi
   and, finally, by the human offline review.
 - Model output varies between runs; results come from a small number of runs.
 - MC/DC coverage is not measured (levels that require it report NOT_RUN).
+- No full V-model cycle has been completed: the right side of the V has not been run to the end on one design.
+- The example's product decisions are fictional and were written by Claude for the owner; some relax the needs, and the
+  processor-core facts in them were not checked against an Arm document.
 - The levels and rigor values in the profiles are Forge-C defaults, not readings of the standards' tables.
 - APM 0.37 drops the `tools` list when it generates the Codex version of the `hi-inspector` agent (it warns at
   install), so that agent may see every MCP server of the session. In conductor runs the inspector is sandboxed by
