@@ -10,9 +10,9 @@ Draft prepared by Claude for the owner, who submits personally (deadline 2026-12
 | Name | `forge-c-hi`, version 0.1.0 |
 | Kind | APM package: skills, agents, instructions, a guard hook and an MCP server for coding agents |
 | Install | `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.0 --target claude,codex` |
-| Install link status | **OPEN:** the tag `forge-c-hi-v0.1.0` is not created and pushed yet, and an install from a clean consumer has not been checked (T077, T076) |
+| Install link status | Tag `forge-c-hi-v0.1.0` pushed on 2026-12-01; install from the link verified in a clean consumer (`evidence/us7-clean-install.md`) |
 | Source | `packages/forge-c-hi/` on branch `feat/023-high-integrity-vmodel-skills` of the public repository |
-| Capgemini Agentic AI Artifacts repository | **OPEN:** the owner supplies the route (T078) |
+| Capgemini Agentic AI Artifacts repository | **OPEN (T078).** With no internal route, the fallback agreed in the plan is the public GitHub tag link above |
 
 ## 2. What to read
 
@@ -38,7 +38,7 @@ earlier design. System integration failed once. System qualification never ran.
 
 ## 4. Legal and IP acknowledgement
 
-**OPEN: draft for the owner to confirm or change.**
+Accepted by the owner on 2026-12-01 as drafted ("go with your recommendation"); the owner submits it.
 
 - The package is released under the Apache License 2.0 (`packages/forge-c-hi/LICENSE`).
 - The package and its examples contain no text of any standard (ISO 26262, IEC 61508, Automotive SPICE and others) and
@@ -55,7 +55,7 @@ earlier design. System integration failed once. System qualification never ran.
 
 ## 5. Checklist before submitting
 
-- [ ] Tag `forge-c-hi-v0.1.0` pushed and installed from a clean consumer (T077, T076)
-- [ ] Capgemini route used (T078)
-- [ ] Legal and IP text above confirmed by the owner
+- [x] Tag `forge-c-hi-v0.1.0` pushed and installed from a clean consumer (T077; T076 partly)
+- [ ] Capgemini route used (T078), or the GitHub tag link as the fallback
+- [x] Legal and IP text above confirmed by the owner
 - [ ] Submission form filled in by the owner, with the install link and this pack
