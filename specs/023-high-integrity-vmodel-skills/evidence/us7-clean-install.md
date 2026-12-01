@@ -1,0 +1,32 @@
+# T076 / T077: install from the tag link in a clean consumer
+
+Recorded on 2026-12-01 by Claude, after the tag `forge-c-hi-v0.1.0` was pushed. The tag points to commit 24d87fff, as
+`git ls-remote` showed.
+
+## Set-up
+
+- The consumer was an empty git repository with a **fresh, empty home directory**: no APM cache, no APM
+  configuration, and `GITHUB_TOKEN` and `GH_TOKEN` unset. There was no Forge-C checkout in the consumer.
+- It ran on the owner's workstation, not in a fresh user account or a container. APM 0.37.0 was already installed in
+  a virtual environment, so `pip install apm-cli` is not part of the timing.
+
+## Steps, following the package README
+
+| Step | Command | Result | Machine time |
+|---|---|---|---|
+| Install from the link | `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.0 --target claude,codex` | 1 APM dependency and 1 MCP server installed; 23 skills in `.claude/skills`; one warning, already listed in the README limitations: the Codex `hi-inspector` agent loses its `tools` field | 9 s |
+| Audit | `apm audit` | 57 files scanned, no issues | under 1 s |
+| Engine | `hi.py --version` | `forge-c-hi 0.1.0` | under 1 s |
+| Demo inputs | `cp -r "$EX/needs" .` | copied | under 1 s |
+| Configure | `hi init --from "$EX/hi-project.example.json"` | DONE: generic profile, HI-2, entry `sys-req`, 3 inputs | under 1 s |
+| Status | `hi status` | next stage `sys-req`, no gate run yet | under 1 s |
+| Seal before any stage | `hi seal` | BLOCKED, 2 gaps (`STAGE-MISSING` sys-req and sw-req), as expected | under 1 s |
+
+## Not done here
+
+- **The conductor step was not run in this consumer.** It is the model part of the demo, and the same accounts were
+  running full-V pass 80 at the time. The model part on an equal set-up is recorded in
+  `us1-p1-demo/` (run 6: 5 passes, about 60 minutes of model time; the person's own work is answering open points).
+- **Hands-on minutes (SC-001) were not timed with a person new to Forge-C.** Typing the seven commands above takes a
+  few minutes; the model run and the answers to open points take longer. Run 6 needed several rounds of product
+  decisions. SC-001 is therefore **not shown**.
