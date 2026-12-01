@@ -41,3 +41,13 @@ Same set-up (empty git repository, fresh empty home folder, no GitHub token). Th
 | `apm audit` | 57 files scanned, no issues | under 1 s |
 | `hi --version` | `forge-c-hi 0.1.1` | under 1 s |
 | Package contents under `apm_modules/` | `README.md`, `LICENSE`, `apm.yml`, `docs/`, `examples/`, `scripts/`, `tests/`, `tools/`, requirements files | |
+
+## Repeated for tag `forge-c-hi-v0.1.2` (2026-12-01)
+
+Same set-up, with `--target claude,codex,kiro`. The tag points to commit 9e807e4e.
+
+| Step | Result | Machine time |
+|---|---|---|
+| `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.2 --target claude,codex,kiro` | 23 skills; 4 prompts as Claude Code commands and Kiro prompts; agents, rules and hooks for all three targets; 1 MCP server | 9 s |
+| `apm audit` | 93 files scanned, no issues | under 1 s |
+| `hi --version` | `forge-c-hi 0.1.2` | under 1 s |
