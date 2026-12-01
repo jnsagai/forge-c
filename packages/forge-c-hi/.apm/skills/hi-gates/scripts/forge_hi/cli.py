@@ -15,8 +15,33 @@ class _Parser(argparse.ArgumentParser):
         _emit(2, {"cmd": self.prog, "status": "ERROR", "error": message})
 
 
+_TEXT = False  # --human: the same payload as readable lines for a person; agents and tools keep the JSON
+
+
+def _text(payload: dict) -> str:
+    head = " ".join(str(payload[k]) for k in ("cmd", "stage", "verdict", "status") if payload.get(k) is not None)
+    lines = [head]
+    for s in payload.get("stages") or []:
+        gates = " ".join(f"{g}:{v}" for g, v in (s.get("gates") or {}).items())
+        lines.append(f"  {s.get('stage', '?'):10} {s.get('state', '?'):12} {gates}"
+                     f"  open points {s.get('open_points', 0)} ({s.get('blocking_open_points', 0)} blocking),"
+                     f" open findings {s.get('open_findings', 0)}")
+    for g, v in (payload.get("gates") or {}).items():
+        lines.append(f"  {g:13} {v}")
+    for i in payload.get("top") or []:
+        lines.append("  - " + " ".join(str(i[k]) for k in ("code", "target_id", "source", "message") if i.get(k)))
+    skip = {"cmd", "stage", "verdict", "status", "stages", "gates", "top"}
+    for k, v in payload.items():
+        if k not in skip and not isinstance(v, (list, dict)):
+            lines.append(f"  {k}: {v}")
+    return "\n".join(lines)
+
+
 def _emit(code: int, payload: dict) -> None:
-    sys.stdout.write(json.dumps(api.compact(payload), separators=(",", ":"), sort_keys=True) + "\n")
+    if _TEXT:
+        sys.stdout.write(_text(payload) + "\n")
+    else:
+        sys.stdout.write(json.dumps(api.compact(payload), separators=(",", ":"), sort_keys=True) + "\n")
     sys.stdout.flush()
     raise SystemExit(code)
 
@@ -25,6 +50,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = _Parser(prog="hi", description="forge-c-hi deterministic gates")
     p.add_argument("--root", help="project root (default: nearest folder with .hi/project.json, else cwd)")
     p.add_argument("--version", action="version", version=f"forge-c-hi {__version__}")
+    p.add_argument("--human", action="store_true", help="readable lines instead of one JSON object (for people)")
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
 
     s = sub.add_parser("init", help="create .hi/project.json and hash the inputs")
@@ -122,7 +148,9 @@ def dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict]:
 
 
 def main(argv: list[str] | None = None) -> None:
+    global _TEXT
     args = build_parser().parse_args(argv)
+    _TEXT = bool(getattr(args, "human", False))
     root = Path(args.root).resolve() if args.root else (Path.cwd() if args.cmd == "init" else find_root())
     try:
         code, payload = dispatch(args, root)

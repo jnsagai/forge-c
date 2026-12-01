@@ -7,11 +7,11 @@ Draft prepared by Claude for the owner, who submits personally (deadline 2026-12
 
 | | |
 |---|---|
-| Name | `forge-c-hi`, version 0.1.2 |
+| Name | `forge-c-hi`, version 0.1.3 |
 | Kind | APM package: 23 skills, 3 agents, 4 prompts, 1 hook, instructions and an MCP server for coding agents |
 | Capability (catalogue mapping) | **Owner to confirm against the catalogue's list.** Proposed: embedded and safety-critical software engineering; sub-capability: requirements engineering and V-model verification and validation |
 | Industry | Transversal (automotive, industrial automation, rail, medical devices, aerospace, through standard profiles) |
-| Install | `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.2 --target claude,codex` |
+| Install | `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.3 --target claude,codex` |
 | Install link status | Tag `forge-c-hi-v0.1.2` on commit 9e807e4e, pushed on 2026-12-01. Installed from the link in a clean consumer with an empty home folder for Claude Code, Codex and Kiro at once: 9 s, 23 skills, 4 prompts (Claude Code commands and Kiro prompts), `hi --version` 0.1.2, `apm audit` 93 files, no issues. Earlier releases `forge-c-hi-v0.1.1` (fb171db6) and `forge-c-hi-v0.1.0` (24d87fff) stay (`evidence/us7-clean-install.md`) |
 | Source | `packages/forge-c-hi/` on branch `feat/023-high-integrity-vmodel-skills` of the public repository |
 | Capgemini Artifacts Catalogue | **OPEN (T078): publish there and map to at least one capability.** With no internal route, the fallback agreed in the plan is the public GitHub tag link above |
@@ -59,7 +59,22 @@ Accepted by the owner on 2026-12-01 as drafted ("go with your recommendation"); 
 - Third-party tools are used, not bundled: APM, Python, Claude Code, Codex CLI, and optionally poppler, gcc, cppcheck,
   gcovr and Renode. Each keeps its own licence.
 
-## 5. Delivery guideline check
+## 5. Jury-style review (2026-12-01) and what was done
+
+A cold review by a reviewer playing an AI and embedded CTO on the jury scored the package about 58 of 100 and named
+what stops it from winning. What changed:
+
+| Point | Done |
+|---|---|
+| Impact measured with the package's own rules against a weak prompt | Fair baseline added (same model told the rules: 6.2 and 0.0 violations per 100, 10 questions against 47); values-not-in-inputs proxy (no arm invented numeric values; README claim corrected); tokens and the one measured cost; impact report section 7 |
+| Nothing to watch | `scripts/demo_no_model.py` (accepted project, five breaks caught, READY again, 10 s, no model), animated recording, readable HTML report (`scripts/render_report.py`), `hi --human` |
+| Kiro and AWS absent | `kiro` harness preset, Kiro throttling handled, Running in Kiro section; run protocol for a machine with Kiro (owner) |
+| Promise larger than proof | Pitch narrowed to requirements (proven); later stages labelled experimental |
+| No person answered the questions | Five-need example and a timing protocol (owner) |
+| Catalogue publication open | Owner |
+| Inconsistencies (guard scope, waivers, versions, profile tables, stale rows, "agent evaluation") | Fixed in README and docs |
+
+## 6. Delivery guideline check
 
 Against the hackathon's *Project Delivery Guideline* (received 2026-12-01). The guideline's own rule applies: where
 the APM convention differs from its recommended layout, the APM convention is kept (runtime code lives in
@@ -73,22 +88,26 @@ the APM convention differs from its recommended layout, the APM convention is ke
 | Agent definitions with role, objective, inputs, workflow, tools, guardrails, output, failure handling, escalation | `.apm/agents/*.agent.md` | done |
 | `docs/`: architecture, deployment, security, limitations, evaluation | `packages/forge-c-hi/docs/` | done |
 | `scripts/`: setup, run demo, validate package | `packages/forge-c-hi/scripts/` | done; `validate_package.sh` gives VALIDATION PASS |
-| Unit and integration tests | `tests/` (475, all passing; split by level in `docs/evaluation.md`, files not moved) | done |
+| Unit and integration tests | `tests/` (476, all passing; split by level in `docs/evaluation.md`, files not moved) | done |
 | 5–15 evaluation cases with recorded results | `tests/evaluation/cases.json`, `scripts/run_evaluation.py`; 14 of 14 PASS | done |
 | `examples/demo_scenario.md`, inputs, expected outputs, reset, fallback | `packages/forge-c-hi/examples/` | done; fallback is a terminal capture, no screenshots or video |
 | Clean installation tested | `evidence/us7-clean-install.md` | done for the tag; not with a person new to Forge-C |
-| Primary use case end to end | requirement stages: yes (run 6). Full V cycle: **no** | partly |
+| Primary use case end to end | requirement stages: yes (run 6), and the accepted project ships with the package. Later V-model stages are labelled experimental; full cycle: **no** | done for the scoped claim |
 | Five-minute demo rehearsed | | **owner** |
-| Fallback video | | **not made** (terminal capture only) |
+| Fallback video | `packages/forge-c-hi/docs/images/demo-no-model.svg` (animated recording of the no-model demo, plays on GitHub and in a browser), `evidence/demo/report.png` | done (no voice-over video) |
 | Final commit pushed and tagged; commit id recorded | tag `forge-c-hi-v0.1.2`, commit 9e807e4e | done |
 | Asset Engine / required repository | T078 | **open** |
 | Points the guideline asks to confirm (APM folder convention, archive, form fields, Kiro CLI) | | **owner** |
 
-## 6. Checklist before submitting
+## 7. Checklist before submitting
 
 - [x] Tag `forge-c-hi-v0.1.0` pushed and installed from a clean consumer (T077; T076 partly)
 - [ ] Published in the Capgemini Artifacts Catalogue and mapped to a capability (T078), or the GitHub tag link as the fallback
 - [x] Legal and IP text above confirmed by the owner
 - [x] New tag `forge-c-hi-v0.1.2` (9e807e4e) with the delivery-guideline changes, prompts and Kiro guard coverage
-- [ ] Five-minute demo rehearsed by the owner
+- [ ] Five-minute demo rehearsed by the owner (`packages/forge-c-hi/examples/demo_scenario.md`; the live part is
+      `python3 scripts/demo_no_model.py /tmp/demo`, about 10 seconds, no model)
+- [ ] Capability confirmed against the catalogue's list (README card, "Proposed")
+- [ ] Kiro run on a machine with Kiro (`evidence/kiro-run/PROTOCOL.md`, about 30 minutes)
+- [ ] Timed run by a person answering the questions (`evidence/person-timed/PROTOCOL.md`, about 30 minutes)
 - [ ] Submission form filled in by the owner, with the install link and this pack

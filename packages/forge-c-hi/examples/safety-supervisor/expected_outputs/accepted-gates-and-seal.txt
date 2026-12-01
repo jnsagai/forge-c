@@ -2,7 +2,7 @@
 # Ids and dates in the package name differ per run.
 
 $ hi --version
-forge-c-hi 0.1.2
+forge-c-hi 0.1.3
 
 $ hi status
 {"cmd":"status","level":"HI-2","level_name":"HI-2","next":null,"profile":"generic","project":"safety-supervisor","stages":[{"blocking_open_points":0,"gates":{"governance":"PASS","independence":"PASS","quality":"PASS","scope":"PASS","trace":"PASS","validate":"PASS"},"open_findings":0,"open_points":1,"stage":"sys-req","state":"accepted"},{"blocking_open_points":0,"gates":{"doc-sources":"PASS","independence":"PASS","quality":"PASS","scope":"PASS","trace":"PASS","validate":"PASS"},"open_findings":0,"open_points":1,"stage":"sw-req","state":"accepted"}]}

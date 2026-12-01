@@ -4,7 +4,7 @@
 
 | | |
 |---|---|
-| Artifact | `forge-c-hi` 0.1.2 |
+| Artifact | `forge-c-hi` 0.1.3 |
 | Type | APM package: 23 agent skills, 3 agents, 4 prompts, 1 hook, 1 instruction set and 1 MCP server |
 | Capability | Proposed, to be matched to the catalogue's names: embedded and safety-critical software engineering; sub-capability: requirements engineering and V-model verification and validation |
 | Industry | Transversal: automotive, industrial automation, rail, medical devices, aerospace (through standard profiles) |
@@ -35,7 +35,7 @@ It is the portable, assisted-use form of [Forge-C](../../README.md), an open-sou
 safety software. The package is not a certification tool: its packages are `READY_FOR_OFFLINE_REVIEW` or `BLOCKED`,
 never "certified", "compliant" or "released".
 
-Status (2026-12-01): version 0.1.2, release tag `forge-c-hi-v0.1.2`. Skills carry their own version, which changes
+Status (2026-12-01): version 0.1.3, release tag `forge-c-hi-v0.1.3`. Skills carry their own version, which changes
 only when that skill's text changes.
 
 ## Problem and Target Users
@@ -169,7 +169,7 @@ Check them with `sh scripts/setup.sh`.
 
 ```sh
 mkdir my-project && cd my-project && git init
-apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.2 --target claude,codex
+apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.3 --target claude,codex
 ```
 
 APM places the skills in `.claude/skills/` and `.agents/skills/`, the agents in `.claude/agents/` and `.codex/agents/`,
@@ -187,7 +187,7 @@ Full details, other harnesses, upgrade and removal: [docs/deployment.md](docs/de
 | **Workproducts** | `hi/<entry stage>/governance.json` (actors, use cases, scope), `hi/<stage>/requirements.json`, `architecture.json`, `design.json` + `src/`, `include/`, `test-spec.json` + `tests/` |
 | **Evidence** | `hi/<stage>/gates/*.json`, `hi/<stage>/inspection/*.json`, `hi/trace.json`, `hi/trace-matrix.md`, `.hi/runs/<id>/events.jsonl` |
 | **Package** | `hi/packages/<id>/`: `manifest.json` (hashes, gaps, profile, provenance), `gates.md`, `findings.md`, `trace-matrix.md`, `review.tar.gz` |
-| **Exit codes** | 0 PASS/DONE, 1 FAIL/BLOCKED/NOT_RUN gap, 2 usage or configuration error; stdout is one JSON object of at most 2 KB |
+| **Exit codes** | 0 PASS/DONE, 1 FAIL/BLOCKED/NOT_RUN gap, 2 usage or configuration error; stdout is one JSON object of at most 2 KB for agents and tools, or readable lines with `hi --human <command>` |
 
 No secret is needed. A role may optionally use an API instead of your account; the key then comes from an `env_file`
 outside the repository and is never logged (see [.env.example](.env.example) and
@@ -215,6 +215,10 @@ used up, the conductor stops the stage with that reason and does not retry; a us
 and the `hi-supervisor` skill can resume after it.
 
 ## How to Run
+
+**Start small.** Most teams need only the requirement stages: `hi-intake`, `hi-sys-req-*`, `hi-sw-req-*`, `hi-gates`
+and `hi-release`, with the conductor for unattended runs. The later-stage skills install alongside and stay unused until
+you add their stages to `.hi/project.json`.
 
 The example is a supervisor for a small Cortex-M55 controller: task alive, deadline and program-flow monitoring, the
 two hardware watchdogs, CRC self-tests, safe state, reset reasons and a diagnostic line. Its 15 stakeholder needs are
@@ -276,7 +280,7 @@ your project; neither is ever redistributed, and the requirements cite it withou
 ## Testing and Evaluation
 
 ```sh
-sh scripts/validate_package.sh       # required files, 475 tests, 14 evaluation cases, publish check
+sh scripts/validate_package.sh       # required files, 476 tests, 14 evaluation cases, publish check
 ```
 
 The tests use a fake model harness, so they cost nothing. The 14 evaluation cases cover a normal request, missing

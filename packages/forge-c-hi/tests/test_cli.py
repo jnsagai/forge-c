@@ -239,3 +239,13 @@ def test_init_links_a_driver_project(tmp_project):
         {"project_path": "../drv", "level": "driver_interface"}]
     code, out = hi(app, *args, "--force", "--link", "../nowhere:driver_interface")
     assert code == 2 and "no forge-c-hi project" in out["error"]
+
+
+def test_text_mode_prints_readable_lines_with_the_same_exit_code(tmp_project):
+    make_project(tmp_project)
+    hi(tmp_project, "init", "--level", "HI-1", "--force", "--input", "needs/stakeholder-needs.md:needs")
+    r = subprocess.run([sys.executable, str(HI), "--human", "status"], cwd=tmp_project, capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.startswith("status") and "sys-req" in r.stdout
+    assert not r.stdout.lstrip().startswith("{")
+    r = subprocess.run([sys.executable, str(HI), "--human", "seal"], cwd=tmp_project, capture_output=True, text=True)
+    assert r.returncode == 1 and "BLOCKED" in r.stdout.splitlines()[0] and "STAGE-MISSING" in r.stdout

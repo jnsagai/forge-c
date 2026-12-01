@@ -7,7 +7,7 @@
 set -eu
 dir=${1:?usage: run_demo.sh DIR [--with-models]}
 mode=${2:-}
-src=${FORGE_HI_SOURCE:-jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.2}
+src=${FORGE_HI_SOURCE:-jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.3}
 [ ! -e "$dir" ] || { echo "$dir exists; delete it or choose another folder (the demo starts from an empty project)"; exit 2; }
 mkdir -p "$dir" && cd "$dir" && git init -q
 run() { printf '\n$ %s\n' "$*"; "$@"; }
