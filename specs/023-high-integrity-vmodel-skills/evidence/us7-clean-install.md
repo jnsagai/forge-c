@@ -30,3 +30,14 @@ Recorded on 2026-12-01 by Claude, after the tag `forge-c-hi-v0.1.0` was pushed. 
 - **Hands-on minutes (SC-001) were not timed with a person new to Forge-C.** Typing the seven commands above takes a
   few minutes; the model run and the answers to open points take longer. Run 6 needed several rounds of product
   decisions. SC-001 is therefore **not shown**.
+
+## Repeated for tag `forge-c-hi-v0.1.1` (2026-12-01)
+
+Same set-up (empty git repository, fresh empty home folder, no GitHub token). The tag points to commit fb171db6.
+
+| Step | Result | Machine time |
+|---|---|---|
+| `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.1 --target claude,codex` | 1 APM dependency and 1 MCP server; 23 skills in `.claude/skills`; the known `hi-inspector` Codex `tools` warning | 9 s |
+| `apm audit` | 57 files scanned, no issues | under 1 s |
+| `hi --version` | `forge-c-hi 0.1.1` | under 1 s |
+| Package contents under `apm_modules/` | `README.md`, `LICENSE`, `apm.yml`, `docs/`, `examples/`, `scripts/`, `tests/`, `tools/`, requirements files | |
