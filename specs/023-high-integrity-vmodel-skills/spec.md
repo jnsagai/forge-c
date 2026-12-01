@@ -383,6 +383,19 @@ from its link and reproduces the P1 demo. The impact report's numbers are reprod
 
   Coverage gaps the author cannot close within the rework limit block the stage.
 
+- **FR-031** (added 2026-12-01 for work done 2026-11-29 at the owner's request): the package MUST include a model-free
+  supervisor skill (`hi-supervisor`) that watches conductor runs. It makes no model call on a healthy cycle. It
+  classifies why a pass stopped, counts strikes and proposes the rule-based recovery. It acts only while an owner-written
+  grant is valid, and then only by resuming a pass after a usage limit, a killed run or a stale lock. It never edits
+  inputs, decisions, answers or the package, and never acts on a product question or a package defect.
+- **FR-032** (added 2026-12-01 for work done 2026-11-29 at the owner's request): each role MAY define an account mode
+  (default) and an API mode, switched by a file the owner controls and read before every call. Every call records the
+  access used, the tokens and, when the harness reports it, the cost. A used-up API credit and a usage limit that resets
+  MUST be named as different causes; the first is never retried and goes to the owner.
+- **FR-033** (added 2026-12-01 for work done 2026-11-29): the author and inspector models MAY be changed inside a run
+  (`conduct --rebind`). An authorship ledger records which model family wrote each item, so that independence is still
+  checked per item after the change.
+
 ### Key Entities
 
 - **Project configuration**: the selected standard profile, the integrity level, the input class, the enabled stages,
@@ -462,5 +475,6 @@ from its link and reproduces the P1 demo. The impact report's numbers are reprod
 - Certification, qualification, compliance claims, or tool-confidence claims for any standard.
 - Running or changing the on-premise factory, its line, its maintainer loop or its live runs.
 - Self-healing supervision and lessons-learned sharing (factory features), beyond describing them in the README as
-  the reference implementation.
+  the reference implementation. The package's own model-free run supervisor (FR-031) only watches and resumes conductor
+  runs; it repairs nothing.
 - Reproducing any standard's normative text or any vendor document's content.

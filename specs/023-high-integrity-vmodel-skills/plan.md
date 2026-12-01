@@ -75,14 +75,14 @@ targets).
 | Principle | How this feature complies | Status |
 |---|---|---|
 | I Safety/correctness first, no invented HW facts | FR-018. In driver mode every hardware claim needs a resolvable `{doc, section, page}`, otherwise there is an open point. No footprint work is in scope. | PASS |
-| II Evidence-driven, standard profiles | Verdicts come only from gates (FR-011). Every gate result records the tool, version, exit code and hash. Profiles carry clause IDs only (FR-008). The packager keeps the manifest/hash approach. | PASS |
+| II Evidence-driven, standard profiles | Verdicts come only from gates (FR-011). Every gate result records the tool, version, exit code and hash. Profiles carry clause IDs only (FR-008). The packager keeps the manifest/hash approach. | PASS with deviation D2 |
 | III Unattended run, external release authority | The conductor runs a stage loop with no human approval inside it. Failures give BLOCKED with findings. The disclaimer says no approval or certification. In assisted mode the human is never a release approver. | PASS |
-| IV Versioned SKILLs, author/inspector independence | Each role is a versioned `SKILL.md` with frontmatter metadata. The reference inspector is a different model family in a read-only sandbox. Profiles can require separation. | PASS |
+| IV Versioned SKILLs, author/inspector independence | Each role is a versioned `SKILL.md` with frontmatter metadata. The reference inspector is a different model family in a read-only sandbox. Profiles can require separation. | PASS with deviation D1 |
 | V MCP for production agent tools | `hi_mcp.py` exposes the gates as MCP tools. Assisted-mode harnesses keep their built-in shell, which the constitution accepts. Write scope is enforced by hook plus gate backstop. No shell or flashing is exposed through MCP. | PASS (see Complexity) |
-| VI Model-free supervision/self-healing | Out of scope for the package. The factory supervisor is untouched. The conductor's own checks are deterministic and make zero model calls. | PASS (N/A) |
+| VI Model-free supervision/self-healing | The factory supervisor is untouched. The package's `hi-supervisor` (FR-031, added 2026-11-29) is deterministic, refuses network connections other than an optional floor port, makes zero model calls when healthy, and acts only with an owner grant. The conductor's own checks make zero model calls. | PASS |
 | VII Evidence-based lessons | Out of scope. The package does not ingest lessons into prompts. | PASS (N/A) |
 | VIII Traces | `.hi/runs/<run>/events.jsonl` holds structured events: stage, role, harness, model, verdict, hashes. Raw prompts and completions are OFF by default. Chain-of-thought is never captured. | PASS |
-| IX Minimal model cost | Agents return compact status JSON (contract). Rework is bounded by the profile. Only flagged requirements are reworked and re-judged. | PASS |
+| IX Minimal model cost | Agents return compact status JSON (contract). Rework is bounded by the profile. Only flagged requirements are reworked and re-judged. | PASS with deviation D3 |
 | X Open-source-first | Everything is Apache-2.0 and stdlib. Optional tools are OSS. No commercial API is mandatory. MISRA, ISO and IEC texts are not included. | PASS |
 
 ## Project Structure
@@ -161,6 +161,9 @@ code is not modified. Tests run inside the package, and existing suites run as r
 | Violation | Why Needed | Simpler Alternative Rejected Because |
 |---|---|---|
 | Assisted-mode harnesses keep their built-in shell (Principle V scope) | The skills must run in ordinary coding agents (hackathon, FR-001). Removing shell is not portable across harnesses. | Shell-free operation needs harness-specific tool allow-lists. The conductor uses them where available (`claude -p --allowedTools`, Codex `--sandbox read-only`), while hook plus gate backstop keep write scope fail-closed at gate level. |
+| D1: at HI-0 the profiles allow the inspector in the same session, and HI-0 and HI-1 do not require the independence gate (Principle IV) | Low levels let one person try the skills in one session. | Requiring separate sessions at every level was not done before the deadline. Recorded 2026-12-01 as a known deviation; the README limitations say so. |
+| D2: sealed packages record no tool-confidence assumptions and no deviation list as their own fields (Principle II) | The gates record tool, version, exit code and hash; open points and findings carry the gaps. | Adding the fields and their checks was not done before the deadline. Recorded 2026-12-01 as a known deviation. |
+| D3: no per-role call or token budget that ends a stage BLOCKED (Principle IX) | Rework rounds are bounded per profile, and provider limits stop a stage. | A budget governor was not built before the deadline. Recorded 2026-12-01 as a known deviation. |
 | Hook and MCP scripts reached through an sh locator | APM does not copy hook scripts, and the skill roots differ per target (R1). | Hard-coding `.claude/skills` breaks Codex, Copilot and Kiro. A PyPI package would add an external publish step. |
 
 ## Post-design Constitution re-check

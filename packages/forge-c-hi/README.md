@@ -192,6 +192,9 @@ number there links to stored run evidence, and missed targets are reported as mi
   and, finally, by the human offline review.
 - Model output varies between runs; results come from a small number of runs.
 - MC/DC coverage is not measured (levels that require it report NOT_RUN).
+- Known deviations from the Forge-C constitution: at HI-0 the inspector may share the author's session, and HI-0 and
+  HI-1 do not require the independence gate; sealed packages carry no tool-confidence or deviation list of their own;
+  there is no per-role call or token budget, only bounded rework rounds.
 - No full V-model cycle has been completed: the right side of the V has not been run to the end on one design.
 - The example's product decisions are fictional and were written by Claude for the owner; some relax the needs, and the
   processor-core facts in them were not checked against an Arm document.

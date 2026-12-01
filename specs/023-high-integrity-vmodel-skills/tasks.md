@@ -350,7 +350,13 @@ BLOCKED or NOT_RUN.
 - [x] T091 [US1] Carry hardening: `judged.json` records the judging basis (the hashes of the stage's checklists and
   of the inspector skill). When the basis has changed, every item is judged again (event `basis-changed`). Test:
   `test_a_changed_checklist_or_inspector_skill_invalidates_earlier_judgements`
-- [ ] T085 Run `/speckit-analyze` for cross-artifact consistency. Fix the findings, then mark the feature tasks complete only where evidence exists
+- [x] T092 [US4] FR-031: the `hi-supervisor` skill (model-free supervision, owner grant to act). Done: 7747531e,
+  2d01af27, 3cc77d07. Tests: `PKG/tests/test_supervisor.py`
+- [x] T093 [US4] FR-032: account or API access per role, switched while a run goes on; tokens and cost per call; a
+  used-up credit named apart from a usage limit. Done: 6ac7a060, 8c54b513, 55d953cd, 3cc77d07, 9c999d91. Tests:
+  `PKG/tests/test_access_modes.py`
+- [x] T094 [US4] FR-033: `conduct --rebind` with an authorship ledger. Done: 18e4da1c. Tests: `PKG/tests/test_rebind.py`
+- [ ] T085 Run `/speckit-analyze` for cross-artifact consistency. Fix the findings, then mark the feature tasks complete only where evidence **Run 2026-12-01: 25 findings. Wording and order fixed (13970435); constitution conflicts recorded as deviations D1 to D3 in the plan; unspecified features covered by FR-031 to FR-033 and T092 to T094; third-harness install recorded (SC-002). Still open: the coding-rule check of FR-019, the SC-005 metric wording, the performance goal and the large-document edge case.** exists
 
 ---
 
