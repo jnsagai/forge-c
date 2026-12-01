@@ -52,3 +52,12 @@ def test_export_without_requirements_is_an_error(tmp_project):
     shutil.copy(PKG / "examples" / "safety-supervisor" / "accepted" / ".hi" / "project.json", tmp_project / ".hi")
     code, out = hi(tmp_project, "export")
     assert code == 2 and "no requirements" in out["error"]
+
+
+def test_reqif_carries_the_text_of_each_need(tmp_path):
+    root = accepted(tmp_path)
+    code, out = hi(root, "export", "--format", "reqif")
+    doc = ET.parse(root / out["written"]).getroot()
+    need = [o for o in doc.iterfind(".//r:SPEC-OBJECT", NS) if o.get("LONG-NAME") == "STK-SUP-001"][0]
+    values = [v.get("THE-VALUE") for v in need.iterfind(".//r:ATTRIBUTE-VALUE-STRING", NS)]
+    assert any("stops running" in (v or "") for v in values)

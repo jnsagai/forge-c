@@ -24,7 +24,7 @@
 - Seeded defects found with the right checklist class: 56.5 % and 60.9 %, against a pre-registered target of 80 %:
   **missed**.
 - Results come from a small number of runs; model output varies between runs.
-- The package costs more model time than a plain prompt (system requirements: 74 calls and 23 minutes of model time
+- The package costs more model time than a plain prompt (system requirements in run 6: 91 calls and 49 minutes of model time
   against 1 call under 1 minute). A carefully written prompt (the same rules, "ask, do not guess") reaches 6.2 or 0.0
   violations per 100 in one call; the package's added value is in what is left for the reviewer (by an independent judge, a
   blocking or major defect in 27 of 97 requirements after one well-prompted call and in 17 of 93 after the package), the enforced checks

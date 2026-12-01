@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ten-second demo without any model: an accepted project, five ways to break it, and the gates catching each.
+"""Ten-second demo without any model call: an accepted project, five ways to break it, and the gates catching each.
 
 Usage:  python3 scripts/demo_no_model.py DIR [--fast]
   DIR     a new folder; the accepted Safety Supervisor project (run 6) is copied there and made a git repository
@@ -186,6 +186,17 @@ def main() -> int:
                             capture_output=True, text=True)
     if report.returncode == 0:
         ok(f"readable report: {Path(report.stdout.strip()).relative_to(root.parent)}")
+
+    title("8", "And what the models do (recorded): five loose needs, real questions instead of guesses")
+    rec = json.loads((PKG / "examples" / "battery-monitor" / "recorded-pass1" / "requirements.json").read_text())
+    ops = rec.get("open_points", [])
+    blocking = [o for o in ops if o.get("blocks")]
+    print(f"   Claude Sonnet wrote {len(rec.get('items', []))} requirements from 5 needs; Claude Opus inspected them. "
+          f"The stage stopped on {len(blocking)} questions for a person:")
+    for o in blocking[:5]:
+        print("   " + c("? " + o["id"] + " " + o["text"][:118].rstrip() + ("…" if len(o["text"]) > 118 else ""), "33"))
+    print(f"   … and {len(blocking) - 5} more (examples/battery-monitor/recorded-pass1/QUESTIONS.md)")
+    expect(len(blocking) >= 5, "the recorded pass asked questions")
 
     print()
     if failures:

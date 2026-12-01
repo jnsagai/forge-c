@@ -11,11 +11,11 @@
 **forge-c-hi makes coding agents write requirements for safety software in a form a reviewer can check.** An author
 writes them with a skill; an **independent inspector** (another session, another model) judges them; **deterministic
 gates** check wording, sources and coverage without a model; every gap in the inputs becomes a **question for a
-person** instead of a guess; and the result is a hashed **review package** that is READY or BLOCKED, with an export to
-DOORS, Polarion or Jama (ReqIF).
+person** instead of a guess; and the result is a hashed **review package** that is READY or BLOCKED, with a ReqIF 1.2 export
+for requirements tools such as DOORS, Polarion or Jama (structure tested; not yet imported into one).
 
-**Proven:** system and software requirements, from natural-language needs or from a vendor reference manual, with
-two-way traceability. **Experimental:** the same pattern for architecture, design, code and verification down and up
+**Shown end to end** (on one fictional product and one driver): system and software requirements, from natural-language
+needs or from a vendor reference manual, with two-way traceability. **Experimental:** the same pattern for architecture, design, code and verification down and up
 the V-model; those skills are included and have run, but a full cycle has not been completed.
 
 ## See it in 10 seconds, without a model
@@ -27,7 +27,8 @@ python3 scripts/demo_no_model.py /tmp/forge-c-hi-demo
 
 It takes the project the package produced in run 6 (15 needs, 93 system and 104 software requirements, accepted),
 breaks it five ways, shows the gates catching each one, then seals it READY again, exports ReqIF and writes a review
-report ([screenshot](https://github.com/jnsagai/forge-c/blob/forge-c-hi-v0.1.4/specs/023-high-integrity-vmodel-skills/evidence/demo/report.png)).
+report. It ends with the 12 questions the models actually asked on a fresh five-need example (recorded), instead of
+guessing values ([screenshot](https://github.com/jnsagai/forge-c/blob/forge-c-hi-v0.1.4/specs/023-high-integrity-vmodel-skills/evidence/demo/report.png)).
 
 ![The no-model demo](docs/images/demo-no-model.svg)
 
@@ -43,7 +44,7 @@ ISO 26262, IEC 61508, Automotive SPICE or a similar standard.
 
 ## Measured impact
 
-Same inputs, same inspector, judged fresh ([docs/impact.md](docs/impact.md)):
+Two finished requirement sets from the same inputs, judged fresh by two judges ([docs/impact.md](docs/impact.md)):
 
 | | One call, carefully written prompt | forge-c-hi |
 |---|---|---|

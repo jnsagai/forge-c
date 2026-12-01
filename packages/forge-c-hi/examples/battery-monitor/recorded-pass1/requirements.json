@@ -1,0 +1,380 @@
+{
+  "baseline_id": "SYS-BL-1",
+  "items": [
+    {
+      "attributes": {
+        "allocation": [
+          "software",
+          "hardware"
+        ],
+        "safety_relevant": true,
+        "use_cases": [
+          "UC-BAT-001"
+        ]
+      },
+      "derived": false,
+      "id": "SYS-BAT-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-BAT-001",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-BAT-001",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-BAT-002",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "When the highest of the four battery temperatures read from the NTC sensors exceeds the charge-stop temperature limit, the system shall deactivate the charge enable output.",
+      "title": "Stop charging on over-temperature",
+      "type": "functional",
+      "verification_method": "test"
+    },
+    {
+      "attributes": {
+        "allocation": [
+          "software",
+          "hardware"
+        ],
+        "safety_relevant": true,
+        "use_cases": [
+          "UC-BAT-002"
+        ]
+      },
+      "derived": false,
+      "id": "SYS-BAT-002",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-BAT-002",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-BAT-001",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-BAT-002",
+          "kind": "upstream"
+        }
+      ],
+      "rationale": "STK-BAT-002 limits the motor cut to 'while riding'. The inputs (needs, constraints, product decisions) define no riding signal or riding state, so the system cannot distinguish riding from standstill or charging. The cut therefore applies in every state. This is the conservative reading: opening the main power switch on a dangerous temperature when not riding does not remove the protection the need asks for while riding.",
+      "status": "proposed",
+      "text": "When the highest of the four battery temperatures read from the NTC sensors exceeds the motor-cut temperature limit, the system shall open the main power switch output.",
+      "title": "Cut motor power on dangerous temperature",
+      "type": "functional",
+      "verification_method": "test"
+    },
+    {
+      "attributes": {
+        "allocation": [
+          "software",
+          "hardware"
+        ],
+        "safety_relevant": true,
+        "use_cases": [
+          "UC-BAT-003"
+        ]
+      },
+      "derived": false,
+      "id": "SYS-BAT-003",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-BAT-003",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-BAT-001",
+          "kind": "upstream"
+        }
+      ],
+      "rationale": "STK-BAT-003 names a 'broken or disconnected' sensor. The inputs describe no failure mode beyond a disconnected sensor (open circuit) and a short circuit, which are the two failures of an NTC circuit that a 12-bit ADC reading can show as an out-of-range value. A reading that stays in range but is wrong, stuck or drifting is not covered by this requirement. Whether such modes must also be detected is a product decision that the inputs do not give; it is open point OP-SYS-010. The sensor-fault code of SYS-BAT-004 is sent only while neither the charge stop nor the motor cut is active. The inputs do not say whether the reading of a faulty sensor counts toward the highest of the four temperatures in SYS-BAT-001 and SYS-BAT-002; if an open or short circuit reads as an extreme hot value and counts, the fault itself causes the charge stop or motor cut and the code is not sent. That decision is open point OP-SYS-011 (blocking, person decides). The classification is made in every state. Verification observes it through the sensor-fault code of SYS-BAT-004, which is sent only when no charge stop and no motor cut is active; the requirement makes no claim about the fault mode that would trigger them.",
+      "status": "proposed",
+      "text": "When one of the four NTC temperature sensors is disconnected (open circuit) or short-circuited, the system shall classify that sensor as faulty, whether or not a charge stop or a motor cut is active.",
+      "title": "Detect a faulty temperature sensor",
+      "type": "functional",
+      "verification_method": "test"
+    },
+    {
+      "attributes": {
+        "allocation": [
+          "software"
+        ],
+        "safety_relevant": true,
+        "use_cases": [
+          "UC-BAT-003",
+          "UC-BAT-004"
+        ]
+      },
+      "derived": false,
+      "id": "SYS-BAT-004",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-BAT-003",
+          "kind": "upstream"
+        },
+        {
+          "id": "STK-BAT-004",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-BAT-003",
+          "kind": "upstream"
+        }
+      ],
+      "rationale": "CON-BAT-003 allows one two-digit fault code on the display. When a sensor fault is active together with a charge stop or motor cut (SYS-BAT-005, SYS-BAT-006), which code is shown, or whether the codes alternate, is not given by the inputs. This requirement holds as written when the sensor fault is the only active condition, that is, when neither the charge stop of SYS-BAT-005 nor the motor cut of SYS-BAT-006 is active; the rule for simultaneous conditions is open point OP-SYS-009.",
+      "status": "proposed",
+      "text": "While at least one temperature sensor is classified as faulty, the charge enable output is not deactivated because of the charge-stop temperature limit (SYS-BAT-001) and the main power switch output is not open because of the motor-cut temperature limit (SYS-BAT-002), the system shall send the sensor-fault code and the warning symbol to the display unit.",
+      "title": "Report a faulty sensor",
+      "type": "interface",
+      "verification_method": "test"
+    },
+    {
+      "attributes": {
+        "allocation": [
+          "software"
+        ],
+        "safety_relevant": true,
+        "use_cases": [
+          "UC-BAT-004"
+        ]
+      },
+      "derived": false,
+      "id": "SYS-BAT-005",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-BAT-004",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-BAT-003",
+          "kind": "upstream"
+        }
+      ],
+      "rationale": "CON-BAT-003 allows one two-digit fault code on the display. This requirement holds only when the other two conditions that compete for the display are absent: the main power switch output is not open because of the motor-cut temperature limit (SYS-BAT-006) and no temperature sensor is classified as faulty (SYS-BAT-004). The code for simultaneous conditions is open point OP-SYS-009 and is not decided here.",
+      "status": "proposed",
+      "text": "While the charge enable output is deactivated because of the charge-stop temperature limit (SYS-BAT-001), the main power switch output is not open because of the motor-cut temperature limit (SYS-BAT-002) and no temperature sensor is classified as faulty, the system shall send the charge-over-temperature fault code and the warning symbol to the display unit.",
+      "title": "Report charge stop reason",
+      "type": "interface",
+      "verification_method": "test"
+    },
+    {
+      "attributes": {
+        "allocation": [
+          "software"
+        ],
+        "safety_relevant": true,
+        "use_cases": [
+          "UC-BAT-004"
+        ]
+      },
+      "derived": false,
+      "id": "SYS-BAT-006",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-BAT-004",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-BAT-003",
+          "kind": "upstream"
+        }
+      ],
+      "rationale": "CON-BAT-003 allows one two-digit fault code on the display. Whether the motor-cut limit is above the charge-stop limit is decided together with the two limits in OP-SYS-001 and OP-SYS-002. When it is above, the charge enable output is already deactivated whenever the main power switch opens, so a charge-over-temperature condition and a motor-cut condition are active together. The inputs do not say which code is then shown; that is open point OP-SYS-009 (blocking, person decides). This requirement therefore holds only when the other two conditions that compete for the display are absent: the charge enable output is not deactivated because of the charge-stop temperature limit (SYS-BAT-005), and no temperature sensor is classified as faulty (SYS-BAT-004). The code for simultaneous conditions is not invented here.",
+      "status": "proposed",
+      "text": "While the main power switch output is open because of the motor-cut temperature limit, the charge enable output is not deactivated because of the charge-stop temperature limit (SYS-BAT-001) and no temperature sensor is classified as faulty, the system shall send the motor-cut-over-temperature fault code and the warning symbol to the display unit.",
+      "title": "Report motor cut reason",
+      "type": "interface",
+      "verification_method": "test"
+    },
+    {
+      "attributes": {
+        "allocation": [
+          "software",
+          "hardware"
+        ],
+        "safety_relevant": true,
+        "use_cases": [
+          "UC-BAT-005"
+        ]
+      },
+      "derived": false,
+      "id": "SYS-BAT-007",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-BAT-005",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-BAT-002",
+          "kind": "upstream"
+        }
+      ],
+      "rationale": "STK-BAT-005 gives no cool-down condition. The charge resume condition is the condition for charging to return once the charge enable output has been deactivated because of the charge-stop temperature limit (SYS-BAT-001); it is stated in terms of the highest of the four battery temperatures and may also include a hold time and a rider action. Its content, and whether the motor-power resume condition of SYS-BAT-008 is the same condition or a separate one, is open point OP-SYS-003 (blocking, person decides). The maximum time from the charge resume condition being met to the charge enable output being active is part of open point OP-SYS-005. How this requirement behaves while a temperature sensor is classified as faulty is open point OP-SYS-004.",
+      "status": "proposed",
+      "text": "While the charge enable output is deactivated because of the charge-stop temperature limit (SYS-BAT-001), when the charge resume condition has been met, the system shall activate the charge enable output.",
+      "title": "Re-enable charging after cool-down",
+      "type": "functional",
+      "verification_method": "test"
+    },
+    {
+      "attributes": {
+        "allocation": [
+          "software",
+          "hardware"
+        ],
+        "safety_relevant": true,
+        "use_cases": [
+          "UC-BAT-005"
+        ]
+      },
+      "derived": false,
+      "id": "SYS-BAT-008",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-BAT-005",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-BAT-002",
+          "kind": "upstream"
+        }
+      ],
+      "rationale": "STK-BAT-005 asks that normal operation returns after cool-down without a workshop visit; it does not say whether motor power returns without a rider action. The motor-power resume condition is the condition for motor power to return once the main power switch output has been opened because of the motor-cut temperature limit (SYS-BAT-002); it may include a hold time and a rider action. Its content, and whether it is the same condition as the charge resume condition of SYS-BAT-007 or a separate one, is open point OP-SYS-003 (blocking, person decides). The maximum time in ms from the motor-power resume condition being met to the main power switch output being closed is not given by the inputs; it is part of open point OP-SYS-005 (blocking, person decides). This requirement names no automatic restoration; it applies once the motor-power resume condition is met. How this requirement behaves while a temperature sensor is classified as faulty is open point OP-SYS-004.",
+      "status": "proposed",
+      "text": "While the main power switch output is open because of the motor-cut temperature limit (SYS-BAT-002), when the motor-power resume condition has been met, the system shall close the main power switch output.",
+      "title": "Restore motor power after cool-down",
+      "type": "functional",
+      "verification_method": "test"
+    }
+  ],
+  "open_points": [
+    {
+      "blocks": true,
+      "id": "OP-SYS-001",
+      "raised_by": "author",
+      "returned_to": null,
+      "text": "STK-BAT-001 (use case UC-BAT-001) says 'too hot' without a value; the charge-stop temperature limit (in degrees Celsius) is needed for SYS-BAT-001. It is decided together with the motor-cut temperature limit of OP-SYS-002: whether the motor-cut limit is above the charge-stop limit (as the rationale of SYS-BAT-006 considers) or not."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-002",
+      "raised_by": "author",
+      "returned_to": null,
+      "text": "STK-BAT-002 (use case UC-BAT-002) says 'dangerously hot' without a value; the motor-cut temperature limit (in degrees Celsius) is needed for SYS-BAT-002. It is decided together with the charge-stop temperature limit of OP-SYS-001 (ordering of the two limits)."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-003",
+      "raised_by": "author",
+      "returned_to": null,
+      "text": "STK-BAT-005 (use case UC-BAT-005) says 'after the battery has cooled down' without a condition; the charge resume condition (SYS-BAT-007) and the motor-power resume condition (SYS-BAT-008) are needed: for each, the temperature below which it is met and any hold time or rider action, and whether the two are the same condition or separate ones. The decision is made together with OP-SYS-001 and OP-SYS-002: each resume temperature must lie below the limit it belongs to (charge-stop limit for SYS-BAT-007, motor-cut limit for SYS-BAT-008), with a margin that prevents repeated stopping and resuming, and the relation of the charge resume condition to an open main power switch (motor-cut state) must be stated."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-004",
+      "raised_by": "author",
+      "returned_to": null,
+      "text": "STK-BAT-003 only says a sensor fault must not go unnoticed; which outputs the system takes while a sensor is faulty (keep charge enable and main power switch as they are, deactivate charge enable, open main power switch) is needed. The decision also states how SYS-BAT-007 and SYS-BAT-008 behave while a sensor is faulty: whether the charge enable output and the main power switch output may be activated or closed when the resume condition is met while a sensor is classified as faulty, and whether the resume condition may be met on the other readings while the sensor of the hottest cell is faulty. Affects SYS-BAT-007 and SYS-BAT-008."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-005",
+      "raised_by": "author",
+      "returned_to": null,
+      "text": "The inputs give no maximum reaction time between a limit being exceeded and the output change or display message; the time limits (in ms) for SYS-BAT-001, SYS-BAT-002, the display requirements, the maximum time from the charge resume condition being met to the charge enable output being activated in SYS-BAT-007, the maximum time from the motor-power resume condition being met to the main power switch output being closed in SYS-BAT-008, and the maximum time from a sensor disconnection or short circuit to the sensor-fault classification in SYS-BAT-003 are needed."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-008",
+      "raised_by": "author",
+      "returned_to": null,
+      "text": "The inputs do not say when the faulty classification of a sensor ends: latched until a reset or a rider or workshop action, or cleared automatically once the sensor is connected again and gives a valid reading (and after what hold time). The decision is needed for SYS-BAT-003 and SYS-BAT-004 and affects STK-BAT-005 (no workshop visit)."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-009",
+      "raised_by": "author",
+      "returned_to": null,
+      "text": "CON-BAT-003 limits the display to one two-digit fault code, but a sensor fault (SYS-BAT-004), a charge stop (SYS-BAT-005) and a motor cut (SYS-BAT-006) can be active together. The priority between the codes, or an alternation rule with its period in ms, is needed for every combination of two or three of these conditions, including a charge stop together with a motor cut. Affects SYS-BAT-004, SYS-BAT-005 and SYS-BAT-006."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-010",
+      "raised_by": "author",
+      "returned_to": null,
+      "text": "STK-BAT-003 (use case UC-BAT-003) says 'broken or disconnected' sensor. SYS-BAT-003 covers open circuit and short circuit only. A decision is needed whether other sensor failure modes (a reading that stays in range but is wrong, stuck or drifting, for example a sensor reading that disagrees with the other three) must also be detected, and with which detection criterion."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-011",
+      "raised_by": "author",
+      "returned_to": null,
+      "text": "SYS-BAT-001 and SYS-BAT-002 use the highest of the four battery temperatures and do not say whether the reading of a sensor classified as faulty (open or short circuit) is excluded from it. A decision is needed, for open circuit and for short circuit separately, whether the faulty sensor's reading is excluded from the highest temperature. Without it, a fault that reads as an extreme hot value can trigger the charge stop or motor cut and suppress the sensor-fault code of SYS-BAT-004, so the fault is not observable as SYS-BAT-003 states. Affects SYS-BAT-001, SYS-BAT-002, SYS-BAT-003 and SYS-BAT-004. It also decides whether, while a charge stop or motor cut is active, the hottest cell's sensor can open and let SYS-BAT-007 or SYS-BAT-008 act on the other three readings (see OP-SYS-004)."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-012",
+      "raised_by": "author",
+      "returned_to": null,
+      "text": "The inputs do not state the charge enable output, the main power switch output and the display content at power-on before the first valid temperature reading, nor whether the four sensors are checked at start-up. A decision is needed, for example for a pack that is already above a limit or has a faulty sensor at power-on. Affects SYS-BAT-001 to SYS-BAT-006."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-013",
+      "raised_by": "author",
+      "returned_to": null,
+      "text": "The inputs say the monitor protects the pack while it is charged or used, but not whether monitoring runs while the bike is switched off and charging, nor whether an active charge stop, motor cut or sensor-fault classification persists across a power off and on. A decision is needed. Affects SYS-BAT-001 to SYS-BAT-008 and STK-BAT-005."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-014",
+      "raised_by": "author",
+      "returned_to": null,
+      "text": "SYS-BAT-004, SYS-BAT-005 and SYS-BAT-006 state what is sent while a condition is active. The inputs do not say what the display shows once no condition is active (after SYS-BAT-007, SYS-BAT-008 or the end of a sensor-fault classification, OP-SYS-008): fault code and warning symbol withdrawn, or the last code kept. A decision is needed. Affects SYS-BAT-004 to SYS-BAT-008."
+    },
+    {
+      "blocks": false,
+      "deferred_to": "sw-req",
+      "id": "OP-SYS-006",
+      "raised_by": "author",
+      "text": "The two-digit values of the sensor-fault, charge-over-temperature and motor-cut-over-temperature fault codes and the warning symbol code are not given; the encoding is left to the software requirements."
+    },
+    {
+      "blocks": false,
+      "deferred_to": "sw-req",
+      "id": "OP-SYS-007",
+      "raised_by": "author",
+      "text": "The valid measurement range of a sensor reading (ADC count or temperature bounds that classify a sensor as broken or disconnected) is not given; it is a detail of the 12-bit ADC and NTC circuit that the software requirements fix."
+    }
+  ],
+  "provenance": {
+    "created_utc": "2026-12-01T22:02:47Z",
+    "harness": "claude-code",
+    "input_hashes": {
+      "needs/constraints.md": "b3b058d66262a8338ef4ffb9135c43854fa277884ae6dda71cc66c3b9fc44e43",
+      "needs/product-decisions.md": "d5cdc08a37a2d941db82e2ee6d8a7c579720851c30a8f5f833f355e1dc544761",
+      "needs/stakeholder-needs.md": "5b385b63cb7d9d25510add06c94525aebe63874c158416eb253da6472731dcc0"
+    },
+    "model": "sonnet",
+    "model_family": "claude",
+    "role": "author",
+    "run_id": "r20261201T220149Z-0c7d35",
+    "skill": "hi-sys-req-author",
+    "skill_version": "0.1.3"
+  },
+  "schema": "forge-c-hi/requirement-set@1",
+  "stage": "sys-req",
+  "status": "draft"
+}

@@ -7,11 +7,11 @@ Draft prepared by Claude for the owner, who submits personally (deadline 2026-12
 
 | | |
 |---|---|
-| Name | `forge-c-hi`, version 0.1.3 |
+| Name | `forge-c-hi`, version 0.1.4 |
 | Kind | APM package: 23 skills, 4 agents, 4 prompts, 1 hook, instructions and an MCP server for coding agents |
 | Capability (catalogue mapping) | **Owner to confirm against the catalogue's list.** Proposed: embedded and safety-critical software engineering; sub-capability: requirements engineering and V-model verification and validation |
 | Industry | Transversal (automotive, industrial automation, rail, medical devices, aerospace, through standard profiles) |
-| Install | `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.3 --target claude,codex` |
+| Install | `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.4 --target claude,codex` |
 | Install link status | Tag `forge-c-hi-v0.1.3` on commit 4ba44fe8, pushed on 2026-12-01. Installed from the link in a clean consumer with an empty home folder for Claude Code, Codex and Kiro: 10 s, `hi --version` 0.1.3, `apm audit` 93 files, no issues; the no-model demo ran from the installed copy and caught every break. Earlier releases v0.1.2 (9e807e4e), v0.1.1 (fb171db6) and v0.1.0 (24d87fff) stay (`evidence/us7-clean-install.md`) |
 | Source | `packages/forge-c-hi/` on branch `feat/023-high-integrity-vmodel-skills` of the public repository |
 | Capgemini Artifacts Catalogue | **OPEN (T078): publish there and map to at least one capability.** With no internal route, the fallback agreed in the plan is the public GitHub tag link above |
@@ -39,7 +39,8 @@ sealed, verifiable evidence with a ReqIF export. It costs about 25 times the mod
 91.3 % against 84.8 %; the pre-registered class-match target (80 %) was missed. Person time is not measured yet.
 
 The full V-model cycle was **not** completed. System requirements through software design were accepted. Unit
-verification did not finish because both model accounts ran out. Integration and qualification have results only on an
+verification is in progress: its tests failed on the current code, and the author sent the failures back to design
+as code defects. Integration and qualification have results only on an
 earlier design. System integration failed once. System qualification never ran.
 
 ## 4. Legal and IP acknowledgement

@@ -13,7 +13,7 @@ def test_the_demo_catches_every_break_and_ends_ready(tmp_path):
     assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     out = r.stdout
     for expected in ("IQ-03.ambiguous-term", "IQ-12.source-missing", "TR-UNCOVERED on STK-SUP-005", "seal BLOCKED", "ReqIF",
-                     "write denied", "hash mismatch", "No model was called"):
+                     "write denied", "hash mismatch", "questions for a person", "No model was called"):
         assert expected in out, expected
     report = (tmp_path / "demo" / "hi" / "packages" / "report.html").read_text()
     assert "98/98 resolved (+56 coverage rows)" in report and "15/15" in report

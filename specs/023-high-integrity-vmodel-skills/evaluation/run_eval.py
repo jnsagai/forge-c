@@ -312,6 +312,45 @@ def residual(work: Path, reqs: Path, needs: Path, out: Path, opus: bool = False)
                      "created_utc": utc_now()})
 
 
+REVIEW_PROMPT = """Review the system requirements in hi/sys-req/requirements.json against the stakeholder needs, constraints and
+product decisions in needs/. List every defect: contradictions with the inputs or between requirements, wrong or
+missing values, ambiguity, untestable wording, missing coverage. Do not modify any file. Output only a JSON array of
+{"target_id": "<requirement id or SET>", "problem": "<one sentence>", "change": "<what to change>"}."""
+
+FIX_PROMPT = """Fix the system requirements in hi/sys-req/requirements.json for the review findings below, using the stakeholder
+needs, constraints and product decisions in needs/. Change only what the findings need; keep every other item as it is;
+keep the JSON structure. Write the file directly with your file tools. Then reply with one line: DONE.
+
+Findings:
+{findings}
+"""
+
+
+def review_fix(work: Path, reqs: Path, needs: Path, out: Path) -> None:
+    """Jury review 3 (2026-12-01): an equal-compute baseline. The engineered prompt's set gets one plain review and one
+    fix round by the same author model: three calls, no skills, no gates, no independent inspector."""
+    work = setup(work)
+    shutil.rmtree(work / "needs")
+    shutil.copytree(needs, work / "needs")
+    (work / "hi/sys-req").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(reqs, work / "hi/sys-req/requirements.json")
+    t0 = time.monotonic()
+    r = subprocess.run(AUTHOR_CMD, input=REVIEW_PROMPT, cwd=work, capture_output=True, text=True, timeout=3600)
+    found = last_json(r.stdout)
+    found = [f for f in (found if isinstance(found, list) else []) if isinstance(f, dict)]
+    fix_cmd = ["claude", "-p", "--permission-mode", "acceptEdits", "--allowedTools", "Read,Grep,Glob,Write,Edit"] + \
+        (["--model", AUTHOR_MODEL] if AUTHOR_MODEL else [])
+    r2 = subprocess.run(fix_cmd, input=FIX_PROMPT.format(findings=json.dumps(found, indent=1)), cwd=work,
+                        capture_output=True, text=True, timeout=3600)
+    wall = round(time.monotonic() - t0, 1)
+    write_json(out, {"arm": "engineered-review-fix", "author_model": f"claude {AUTHOR_MODEL} via claude-code",
+                     "inputs_hash": inputs_hash(work), "started_from": str(reqs.name),
+                     "metrics": dict(metrics_for(work), review_findings=len(found), wall_time_s=wall, model_calls=3,
+                                     harness_exit=[r.returncode, r2.returncode]),
+                     "harness_versions": harness_versions(), "artefacts": [f"repos/{Path(work).name}"],
+                     "created_utc": utc_now()})
+
+
 def rescore(files: list[Path], repos: Path, note: str) -> None:
     """Recompute the workproduct metrics of stored run records with the current gate code (all arms alike)."""
     for f in files:
@@ -342,6 +381,11 @@ def main() -> int:
     b.add_argument("--needs", help="input folder to use instead of the example's current needs")
     b.add_argument("--work", required=True)
     b.add_argument("--out", required=True)
+    rf = sub.add_parser("review-fix")
+    rf.add_argument("--work", required=True)
+    rf.add_argument("--requirements", required=True)
+    rf.add_argument("--needs", required=True)
+    rf.add_argument("--out", required=True)
     rs = sub.add_parser("residual")
     rs.add_argument("--work", required=True)
     rs.add_argument("--requirements", required=True)
@@ -364,6 +408,9 @@ def main() -> int:
     r = sub.add_parser("report")
     r.add_argument("--dir", required=True)
     a = ap.parse_args()
+    if a.cmd == "review-fix":
+        review_fix(Path(a.work), Path(a.requirements), Path(a.needs), Path(a.out))
+        return 0
     if a.cmd == "residual":
         residual(Path(a.work), Path(a.requirements), Path(a.needs), Path(a.out), opus=a.opus)
         return 0

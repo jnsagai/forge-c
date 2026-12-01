@@ -13,7 +13,7 @@ import tempfile
 from pathlib import Path
 
 PKG = Path(__file__).resolve().parent.parent
-W, LH, PAD, FS = 1060, 19, 16, 13.5
+W, LH, PAD, FS = 1240, 19, 16, 13.5
 
 
 def colour(line: str) -> str:
@@ -41,7 +41,7 @@ def main() -> int:
     if r.returncode != 0:
         print(r.stdout + r.stderr)
         return 1
-    lines = [ln[:132] for ln in r.stdout.rstrip().splitlines()]
+    lines = [ln[:150] for ln in r.stdout.rstrip().splitlines()]
     t, times = 0.4, []
     for ln in lines:
         s = ln.strip()

@@ -33,7 +33,7 @@ def _text(payload: dict) -> str:
     skip = {"cmd", "stage", "verdict", "status", "stages", "gates", "top"}
     for k, v in payload.items():
         if k not in skip and not isinstance(v, (list, dict)):
-            lines.append(f"  {k}: {v}")
+            lines.append(f"  {k}: {'-' if v is None else v}")
     return "\n".join(lines)
 
 

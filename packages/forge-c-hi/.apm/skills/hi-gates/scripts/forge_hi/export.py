@@ -9,6 +9,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import re
 from pathlib import Path
 from xml.sax.saxutils import escape
 
@@ -16,6 +17,8 @@ from .config import load_project
 from .io import read_json
 
 STAGES = ("sys-req", "sw-req")
+NEED = re.compile(r"^\s*[-*]\s+\*\*((?:STK|CON)-[A-Z0-9_]+-\d{3})\*\*\s+(.*)$")
+ROW = re.compile(r"^\|\s*((?:STK|CON)-[A-Z0-9_]+-\d{3})\s*\|\s*(.*?)\s*\|\s*$")
 ATTRS = ("ID", "Text", "Stage", "Sources", "Verification", "Safety relevant", "Status")
 
 
@@ -26,6 +29,26 @@ def _items(root: Path) -> list[dict]:
         if p.is_file():
             for it in read_json(p).get("items", []):
                 out.append({"stage": stage, **it})
+    return out
+
+
+def _input_texts(root: Path, project: dict) -> dict[str, str]:
+    """The text of each need and constraint, from the Markdown inputs (bullets `- **ID** text` or table rows)."""
+    out: dict[str, str] = {}
+    for inp in project.get("inputs", []):
+        p = root / inp["path"]
+        if p.suffix != ".md" or not p.is_file():
+            continue
+        cur = None
+        for line in p.read_text(encoding="utf-8").splitlines():
+            m = NEED.match(line) or ROW.match(line)
+            if m:
+                cur = m.group(1)
+                out[cur] = m.group(2).strip()
+            elif cur and line.startswith("  ") and line.strip():
+                out[cur] += " " + line.strip()
+            else:
+                cur = None
     return out
 
 
@@ -88,8 +111,9 @@ def to_reqif(root: Path, created: str) -> str:
         return (f'<SPEC-OBJECT IDENTIFIER="{_ident(pid, "obj", oid)}" LAST-CHANGE="{created}" LONG-NAME="{escape(oid)}">'
                 f'<TYPE><SPEC-OBJECT-TYPE-REF>{otype}</SPEC-OBJECT-TYPE-REF></TYPE><VALUES>{vals}</VALUES></SPEC-OBJECT>')
 
+    texts = _input_texts(root, project)
     for n in needs:
-        x.append(obj(n, {"ID": n, "Stage": "input", "Status": "input"}))
+        x.append(obj(n, {"ID": n, "Text": texts.get(n, ""), "Stage": "input", "Status": "input"}))
     for it in items:
         x.append(obj(it["id"], {"ID": it["id"], "Text": it.get("text", ""), "Stage": it["stage"],
                                 "Sources": " ".join(s["id"] for s in it.get("sources", [])),
