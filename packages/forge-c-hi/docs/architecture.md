@@ -28,7 +28,7 @@
 | Stage skills (18) | `.apm/skills/hi-<stage>-author`, `hi-<stage>-inspector` | What to write and how to judge it, for each of the ten V-model stages (system integration and qualification share `hi-sys-verif-*`) |
 | `hi-intake` | `.apm/skills/hi-intake` | Sets up `.hi/project.json` from the user's inputs |
 | `hi-gates` (engine) | `.apm/skills/hi-gates/scripts/` | `hi.py` CLI, `forge_hi/` package, `guard.py`, `hi_mcp.py`; references: profiles, checklists, schemas, stage table |
-| `hi-conductor` | `.apm/skills/hi-conductor/scripts/conduct.py` | Runs author → gates → item inspection → rework → set inspection per stage; records every call in `.hi/runs/<id>/events.jsonl` |
+| `hi-conductor` | `.apm/skills/hi-conductor/scripts/`: `conduct.py` (stage loop), `conduct_roles.py` (prompts, harness binding, calls), `conduct_inspection.py` (item and set rounds, coverage, rework), `conduct_points.py` (open points, returned points, re-tests), `conduct_common.py` | Runs author → gates → item inspection → rework → set inspection per stage; records every call in `.hi/runs/<id>/events.jsonl` |
 | `hi-supervisor` | `.apm/skills/hi-supervisor/scripts/hi_supervisor.py` | Classifies every stop, counts strikes, and with a grant file you write resumes after a usage limit |
 | `hi-release` | `.apm/skills/hi-release` | Seals the offline review package |
 | Agents (4) | `.apm/agents/` | `hi-author`, `hi-inspector` (`hi-inspector-kiro` for Kiro), `hi-release` role definitions for harnesses with sub-agents |

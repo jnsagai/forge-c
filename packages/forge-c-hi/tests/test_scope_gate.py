@@ -106,3 +106,19 @@ def test_running_hi_writes_no_bytecode_into_the_installed_skills(tmp_project):
     subprocess.run([sys.executable, str(installed / "hi-gates/scripts/guard.py")], cwd=tmp_project, input="{}",
                    capture_output=True, text=True)
     assert list(installed.rglob("__pycache__")) == []
+
+
+def test_running_the_conductor_writes_no_bytecode_into_the_installed_skills(tmp_project):
+    """The conductor is split into sibling modules (conduct_common, conduct_roles, ...); importing them must not leave
+    __pycache__ in the installed skills either."""
+    import shutil
+    import subprocess
+    import sys
+    from conftest import SKILLS
+    installed = tmp_project / ".claude" / "skills"
+    for skill in ("hi-gates", "hi-conductor"):
+        shutil.copytree(SKILLS / skill, installed / skill, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    r = subprocess.run([sys.executable, str(installed / "hi-conductor" / "scripts" / "conduct.py"), "--help"],
+                       cwd=tmp_project, capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+    assert r.returncode == 0, r.stderr
+    assert not list(installed.rglob("__pycache__")), list(installed.rglob("__pycache__"))
