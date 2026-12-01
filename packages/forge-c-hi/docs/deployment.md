@@ -21,9 +21,9 @@ cloud service of its own. Model calls go only through the coding-agent CLIs the 
 ```sh
 sh scripts/setup.sh                    # check prerequisites (add --dev for a .venv with apm-cli and pytest)
 mkdir my-project && cd my-project && git init
-apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.0 --target claude,codex
+apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.1 --target claude,codex
 apm audit
-python3 .claude/skills/hi-gates/scripts/hi.py --version     # forge-c-hi 0.1.0
+python3 .claude/skills/hi-gates/scripts/hi.py --version     # forge-c-hi 0.1.1
 ```
 
 Other harnesses: `--target copilot`, `cursor`, `kiro`, `gemini`, `opencode`; the skills then land in `.agents/skills/`
