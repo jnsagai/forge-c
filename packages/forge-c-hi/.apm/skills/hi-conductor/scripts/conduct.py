@@ -358,138 +358,14 @@ class Conductor(RolesMixin, PointsMixin, InspectionMixin):
             self.event(stage=stage, step="stage-end", outcome="ACCEPTED", kept=True, gates=kept["gates"])
             return {"stage": stage, "outcome": "ACCEPTED", "gates": kept["gates"], "carried": 0, "kept": True}
         all_findings: list[dict] = []
-        judged: dict[str, str] = {}
-        base_item = base_set = 0
-        resume = self.workproduct(stage).is_file() and not self.fresh and not self.dry_run
         try:
-            if resume:
-                all_findings = gates.findings(self.root, stage)
-                base_item, base_set = self.last_rounds(stage)
-                jp = self.root / "hi" / stage / "inspection" / "judged.json"
-                rec = read_json(jp) if jp.is_file() else {}
-                judged = rec.get("items", {})
-                if judged and rec.get("basis") != self.judging_basis(stage):
-                    # guideline carry rule: a judgement holds only against the checklist and inspector skill it was
-                    # made with; when either changed, every item is judged again
-                    self.event(stage=stage, step="basis-changed", recorded=rec.get("basis"),
-                               now=self.judging_basis(stage))
-                    judged = {}
-                changes = self.changes(stage)
-                self.returned = changes["returned"]
-                self.event(stage=stage, step="resume", **{k: v[:20] for k, v in changes.items() if k not in ("returned", "answers")},
-                           answers=[a["open_point"] for a in changes["answers"]],
-                           returned=[f"{r['from_stage']}:{r['id']}" for r in self.returned][:20])
-                if self.governed(stage):
-                    self.governance_step(stage, changes["changed_inputs"])
-                if any(changes.values()):
-                    self.author_with_gates(stage, "update", **changes)
-                else:
-                    _, issues = self.det_issues(stage)
-                    if issues:
-                        self.author_with_gates_fix_only(stage, issues)
-                ops_now = {o.get("id") for o in read_json(self.workproduct(stage)).get("open_points", [])
-                           + governance.open_points(self.root, stage)
-                           if isinstance(o, dict)}
-                for f in all_findings:  # judged again in this run, unless still waiting on an open point
-                    if f["status"] == "carried" and f.get("blocked_by") not in ops_now:
-                        f["status"] = "open"
-            else:
-                if self.governed(stage):
-                    if self.fresh:
-                        governance.path(self.root, stage).unlink(missing_ok=True)
-                    self.governance_step(stage, None)
-                self.author_with_gates(stage, "create")
+            judged, base_item, base_set = self.write_or_update(stage, all_findings)
             if self.dry_run:
                 self.inspect(stage, "item", 1, [], [])
                 self.inspect(stage, "set", 1, [], [])
                 return {"stage": stage, "outcome": "DRY_RUN"}
-            # item phase: judge new or changed items and items with open findings; keep the others' judgements
-            hashes = self.item_hashes(stage)
-            pending = {f["target_id"] for f in all_findings if f["status"] == "open" and f["phase"] == "item"}
-            pending |= set(self.suspect_items(stage))
-            to_judge = [i for i in hashes if judged.get(i) != hashes[i] or i in pending]
-            judged_now: set[str] = set()
-            self.unchanged: set[str] = set()
-            prev_live: list[dict] | None = None
-            rnd = base_item + 1
-            while to_judge:
-                new = self.inspect(stage, "item", rnd, to_judge, [])
-                hashes = self.item_hashes(stage)
-                judged.update({i: hashes[i] for i in to_judge if i in hashes})
-                judged_now |= set(to_judge)
-                write_json(self.root / "hi" / stage / "inspection" / "judged.json",
-                           {"schema": "forge-c-hi/judged@1", "items": judged, "inputs": self.input_hashes(),
-                            "basis": self.judging_basis(stage)})
-                for f in all_findings:
-                    if f["status"] == "open" and f["phase"] == "item" and f["target_id"] in to_judge:
-                        f["status"] = "resolved"
-                all_findings += new
-                self.save_findings(stage, all_findings)
-                # a finding that waits on an open point cannot be reworked away: it is carried to the decision
-                live = [f for f in all_findings if f["status"] == "open" and f["phase"] == "item"
-                        and f["severity"] in REWORK_SEVERITIES and not f.get("blocked_by")]
-                # an item the author left unchanged is not reworked again: its findings are carried as they are
-                flagged = sorted({f["target_id"] for f in live} - self.unchanged)
-                if not flagged:
-                    break
-                if not self.keep_going(stage, "item", rnd - base_item - 1, live, prev_live):
-                    break
-                prev_live = live
-                added: list[str] = []
-                for iid in flagged:
-                    mine = [f for f in all_findings if f["status"] == "open" and f["target_id"] == iid
-                            and not f.get("blocked_by")]
-                    added += self.rework_item(stage, iid, mine, rnd)
-                _, issues = self.det_issues(stage)
-                if issues:
-                    self.author_with_gates_fix_only(stage, issues)
-                to_judge, rnd = [i for i in flagged if i not in self.unchanged] + added, rnd + 1
-            if judged_now:  # the inspector judged these items against their current upstream
-                trace.rebaseline(self.root, stage, only=judged_now)
-            for f in all_findings:
-                if f["status"] == "open" and f["phase"] == "item":
-                    f["status"] = "carried"
-            self.save_findings(stage, all_findings)
-            # set phase
-            srnd = base_set + 1
-            prev_set: list[dict] | None = None
-            while True:
-                carried = [f for f in all_findings if f["status"] == "carried"]
-                prior_set = [f for f in all_findings if f["status"] == "open" and f["phase"] == "set"]
-                new = self.inspect(stage, "set", srnd, [], carried + prior_set)
-                # the set inspector judged the whole current set against its current upstream, including items the
-                # set rework changed: their links are no longer suspect
-                trace.rebaseline(self.root, stage)
-                # the set inspector re-judges the carried findings and the earlier set findings: whatever it does
-                # not raise again is resolved; what it still sees wrong comes back as a new open set finding
-                # a finding that waits on an open point stays carried while that open point exists, unless the
-                # set inspector raised it again: the new finding then replaces it (no duplicate per round)
-                ops_now = {o.get("id") for o in read_json(self.workproduct(stage)).get("open_points", [])
-                           + governance.open_points(self.root, stage)
-                           if isinstance(o, dict)}
-                raised = {(f.get("target_id"), f.get("checklist_item")) for f in new}
-                for f in all_findings:
-                    if (f.get("blocked_by") in ops_now and f["status"] in ("carried", "open")
-                            and (f.get("target_id"), f.get("checklist_item")) not in raised):
-                        continue
-                    if f["status"] == "carried" or (f["status"] == "open" and f["phase"] == "set"):
-                        f["status"] = "resolved"
-                all_findings += new
-                self.save_findings(stage, all_findings)
-                open_set = [f for f in new if f["severity"] in REWORK_SEVERITIES and not f.get("blocked_by")]
-                if not open_set:
-                    break
-                if not self.keep_going(stage, "set", srnd - base_set - 1, open_set, prev_set):
-                    break
-                prev_set = open_set
-                self.run_role("author", stage, "rework-set", **self.with_retests(stage, {
-                    "round": srnd, "findings": [{k: f[k] for k in (
-                        "id", "checklist_item", "target_id", "severity", "description", "requested_change") if k in f}
-                        for f in open_set]}))
-                _, issues = self.det_issues(stage)
-                if issues:
-                    self.author_with_gates_fix_only(stage, issues)
-                srnd += 1
+            self.item_phase(stage, all_findings, judged, base_item)
+            self.set_phase(stage, all_findings, base_set)
         except Blocked as exc:
             self.save_findings(stage, all_findings)
             self.record_open_points(stage)
@@ -498,6 +374,146 @@ class Conductor(RolesMixin, PointsMixin, InspectionMixin):
             self.event(stage=stage, step="stage-end", outcome="BLOCKED", reason=str(exc)[:300])
             return {"stage": stage, "outcome": "BLOCKED", "reason": str(exc)[:300],
                     "gates": summ["gates"] if summ else {}}
+        return self.finish_stage(stage, all_findings)
+
+    def write_or_update(self, stage: str, all_findings: list[dict]) -> tuple[dict[str, str], int, int]:
+        """Steps 0-2: write the workproduct, or update an existing one for what changed since it was judged. The
+        recorded findings are loaded into `all_findings` in place, so that a stop during the update keeps them."""
+        judged: dict[str, str] = {}
+        base_item = base_set = 0
+        resume = self.workproduct(stage).is_file() and not self.fresh and not self.dry_run
+        if resume:
+            all_findings.extend(gates.findings(self.root, stage))
+            base_item, base_set = self.last_rounds(stage)
+            jp = self.root / "hi" / stage / "inspection" / "judged.json"
+            rec = read_json(jp) if jp.is_file() else {}
+            judged = rec.get("items", {})
+            if judged and rec.get("basis") != self.judging_basis(stage):
+                # guideline carry rule: a judgement holds only against the checklist and inspector skill it was
+                # made with; when either changed, every item is judged again
+                self.event(stage=stage, step="basis-changed", recorded=rec.get("basis"),
+                           now=self.judging_basis(stage))
+                judged = {}
+            changes = self.changes(stage)
+            self.returned = changes["returned"]
+            self.event(stage=stage, step="resume", **{k: v[:20] for k, v in changes.items() if k not in ("returned", "answers")},
+                       answers=[a["open_point"] for a in changes["answers"]],
+                       returned=[f"{r['from_stage']}:{r['id']}" for r in self.returned][:20])
+            if self.governed(stage):
+                self.governance_step(stage, changes["changed_inputs"])
+            if any(changes.values()):
+                self.author_with_gates(stage, "update", **changes)
+            else:
+                _, issues = self.det_issues(stage)
+                if issues:
+                    self.author_with_gates_fix_only(stage, issues)
+            ops_now = {o.get("id") for o in read_json(self.workproduct(stage)).get("open_points", [])
+                       + governance.open_points(self.root, stage)
+                       if isinstance(o, dict)}
+            for f in all_findings:  # judged again in this run, unless still waiting on an open point
+                if f["status"] == "carried" and f.get("blocked_by") not in ops_now:
+                    f["status"] = "open"
+        else:
+            if self.governed(stage):
+                if self.fresh:
+                    governance.path(self.root, stage).unlink(missing_ok=True)
+                self.governance_step(stage, None)
+            self.author_with_gates(stage, "create")
+        return judged, base_item, base_set
+
+    def item_phase(self, stage: str, all_findings: list[dict], judged: dict[str, str], base_item: int) -> None:
+        """Steps 3-5: judge new or changed items and items with open findings; rework each flagged item alone."""
+        hashes = self.item_hashes(stage)
+        pending = {f["target_id"] for f in all_findings if f["status"] == "open" and f["phase"] == "item"}
+        pending |= set(self.suspect_items(stage))
+        to_judge = [i for i in hashes if judged.get(i) != hashes[i] or i in pending]
+        judged_now: set[str] = set()
+        self.unchanged: set[str] = set()
+        prev_live: list[dict] | None = None
+        rnd = base_item + 1
+        while to_judge:
+            new = self.inspect(stage, "item", rnd, to_judge, [])
+            hashes = self.item_hashes(stage)
+            judged.update({i: hashes[i] for i in to_judge if i in hashes})
+            judged_now |= set(to_judge)
+            write_json(self.root / "hi" / stage / "inspection" / "judged.json",
+                       {"schema": "forge-c-hi/judged@1", "items": judged, "inputs": self.input_hashes(),
+                        "basis": self.judging_basis(stage)})
+            for f in all_findings:
+                if f["status"] == "open" and f["phase"] == "item" and f["target_id"] in to_judge:
+                    f["status"] = "resolved"
+            all_findings += new
+            self.save_findings(stage, all_findings)
+            # a finding that waits on an open point cannot be reworked away: it is carried to the decision
+            live = [f for f in all_findings if f["status"] == "open" and f["phase"] == "item"
+                    and f["severity"] in REWORK_SEVERITIES and not f.get("blocked_by")]
+            # an item the author left unchanged is not reworked again: its findings are carried as they are
+            flagged = sorted({f["target_id"] for f in live} - self.unchanged)
+            if not flagged:
+                break
+            if not self.keep_going(stage, "item", rnd - base_item - 1, live, prev_live):
+                break
+            prev_live = live
+            added: list[str] = []
+            for iid in flagged:
+                mine = [f for f in all_findings if f["status"] == "open" and f["target_id"] == iid
+                        and not f.get("blocked_by")]
+                added += self.rework_item(stage, iid, mine, rnd)
+            _, issues = self.det_issues(stage)
+            if issues:
+                self.author_with_gates_fix_only(stage, issues)
+            to_judge, rnd = [i for i in flagged if i not in self.unchanged] + added, rnd + 1
+        if judged_now:  # the inspector judged these items against their current upstream
+            trace.rebaseline(self.root, stage, only=judged_now)
+        for f in all_findings:
+            if f["status"] == "open" and f["phase"] == "item":
+                f["status"] = "carried"
+        self.save_findings(stage, all_findings)
+
+    def set_phase(self, stage: str, all_findings: list[dict], base_set: int) -> None:
+        """Step 6: set inspection with the carried findings; set rework within the rework limit."""
+        srnd = base_set + 1
+        prev_set: list[dict] | None = None
+        while True:
+            carried = [f for f in all_findings if f["status"] == "carried"]
+            prior_set = [f for f in all_findings if f["status"] == "open" and f["phase"] == "set"]
+            new = self.inspect(stage, "set", srnd, [], carried + prior_set)
+            # the set inspector judged the whole current set against its current upstream, including items the
+            # set rework changed: their links are no longer suspect
+            trace.rebaseline(self.root, stage)
+            # the set inspector re-judges the carried findings and the earlier set findings: whatever it does
+            # not raise again is resolved; what it still sees wrong comes back as a new open set finding
+            # a finding that waits on an open point stays carried while that open point exists, unless the
+            # set inspector raised it again: the new finding then replaces it (no duplicate per round)
+            ops_now = {o.get("id") for o in read_json(self.workproduct(stage)).get("open_points", [])
+                       + governance.open_points(self.root, stage)
+                       if isinstance(o, dict)}
+            raised = {(f.get("target_id"), f.get("checklist_item")) for f in new}
+            for f in all_findings:
+                if (f.get("blocked_by") in ops_now and f["status"] in ("carried", "open")
+                        and (f.get("target_id"), f.get("checklist_item")) not in raised):
+                    continue
+                if f["status"] == "carried" or (f["status"] == "open" and f["phase"] == "set"):
+                    f["status"] = "resolved"
+            all_findings += new
+            self.save_findings(stage, all_findings)
+            open_set = [f for f in new if f["severity"] in REWORK_SEVERITIES and not f.get("blocked_by")]
+            if not open_set:
+                break
+            if not self.keep_going(stage, "set", srnd - base_set - 1, open_set, prev_set):
+                break
+            prev_set = open_set
+            self.run_role("author", stage, "rework-set", **self.with_retests(stage, {
+                "round": srnd, "findings": [{k: f[k] for k in (
+                    "id", "checklist_item", "target_id", "severity", "description", "requested_change") if k in f}
+                    for f in open_set]}))
+            _, issues = self.det_issues(stage)
+            if issues:
+                self.author_with_gates_fix_only(stage, issues)
+            srnd += 1
+
+    def finish_stage(self, stage: str, all_findings: list[dict]) -> dict:
+        """Step 7: final gates; ACCEPTED, ACCEPTED_WITH_GAPS or BLOCKED, and the stage state."""
         summ = gates.gate_stage(self.root, stage, scope_doc=self.scope_doc())
         wp = read_json(self.workproduct(stage))
         open_blocking = [f["id"] for f in all_findings if f["status"] in ("open", "carried") and f["severity"] == "blocking"]

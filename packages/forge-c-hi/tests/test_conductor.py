@@ -1270,3 +1270,23 @@ def test_missing_test_programs_are_asked_for_in_small_batches(tmp_path, monkeypa
     monkeypatch.setattr(c, "det_issues", lambda s: (None, []))
     c.fix_gates("sw-qual", [{"gate": "verification", "code": "VT-MANUAL", "message": str(n)} for n in range(9)], "x")
     assert sizes == [4, 4, 1]
+
+
+def test_a_stop_during_the_update_keeps_the_recorded_findings(tmp_path, monkeypatch):
+    # conductor split (2026-12-01): the findings loaded on resume must still be saved when the update step blocks
+    root = tmp_path / "p"
+    root.mkdir()
+    setup(root, {"author": {"items": SYS_ITEMS}})
+    write(root / "hi/sys-req/requirements.json", {"items": [], "open_points": []})
+    sys.path.insert(0, str(CONDUCT.parent))
+    import conduct as cond
+    c = cond.Conductor(root)
+    recorded = [{"id": "F-1", "status": "carried", "phase": "item", "target_id": "SYS-SUP-001", "severity": "major"}]
+    monkeypatch.setattr(cond.gates, "findings", lambda r, s: [dict(f) for f in recorded])
+    monkeypatch.setattr(c, "changes", lambda s: {"changed_inputs": ["a.md"], "suspect": [], "open_points": [],
+                                                 "returned": [], "answers": []})
+    monkeypatch.setattr(c, "author_with_gates", lambda *a, **k: (_ for _ in ()).throw(cond.Blocked("harness failed")))
+    saved = []
+    monkeypatch.setattr(c, "save_findings", lambda s, fs: saved.append([f["id"] for f in fs]))
+    out = c.run_stage("sys-req")
+    assert out["outcome"] == "BLOCKED" and saved[-1] == ["F-1"]
