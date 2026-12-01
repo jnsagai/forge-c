@@ -4,7 +4,7 @@
 
 **Created**: 2026-11-22
 
-**Status**: Draft
+**Status**: Implemented (hackathon scope); full V-model cycle not completed
 
 **Input**: User description: "Package Forge-C's factory know-how as a portable, published APM package of reusable skills for the Capgemini Global Agentic Engineering Hackathon 2026 (deadline 2026-12-07 23:59 CET). Led by generic high-integrity standards (ISO 26262 one profile among others), ready for cloud and local models, applying the standard V-model from system requirements. Inputs are natural-language requirements for middleware/application, or datasheets/reference manuals/reference models for HAL/LL. Work cloud-based, not on [the on-premise factory host]."
 
@@ -16,7 +16,7 @@ factory. This feature turns it into a **portable skills package**. An engineer i
 agent they already use, and it applies a **standard V-model under a standard-neutral high-integrity core**.
 
 - **Standards.** Individual standards (ISO 26262, IEC 61508, ASPICE and others) plug in as **profiles**. None is hard-wired.
-- **Models.** The package works with **cloud and local models**.
+- **Models.** The package is designed for **cloud and local models**; local models are untested (T080 not run).
 - **Hackathon deliverables.** The published package, its README, measurable-impact evidence and a demo.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -446,8 +446,9 @@ from its link and reproduces the P1 demo. The impact report's numbers are reprod
 - **Measuring impact.** Impact is measured against the same model without the package, not against human engineers.
   Measuring human effort is out of scope for the deadline.
 - **Depth.** Hackathon depth is uneven by design. The system- and software-requirements stages, traceability, the gates
-  and packaging are fully exercised on the demo. The remaining V stages ship as defined skills, checklists and gates and
-  are exercised at least once on the demo.
+  and packaging are fully exercised on the demo. The remaining V stages ship as defined skills, checklists and gates.
+  On the demo they were run in many passes but not to the end of one cycle: system requirements to software design were
+  accepted, system integration failed once and system qualification never ran (T068, not done).
 - **Install route.** Capgemini's Agentic AI Artifacts repository accepts an APM package installable from a git
   reference. If it requires a different publication route, only the publication step changes.
 - **Constitution.** The Forge-C constitution currently names ASPICE SWE.1–SWE.6 and ISO 26262 ASIL B in Principle II. The

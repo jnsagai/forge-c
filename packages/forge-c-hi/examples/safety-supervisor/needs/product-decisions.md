@@ -1,6 +1,8 @@
 # Safety Supervisor: product-owner decisions
 
-**Fictional demo product.** These are the answers a product owner gave after the first run stopped BLOCKED on open
+**Fictional demo product.** These decisions were written by Claude on the owner's behalf (the owner was not asked about
+each one; see the feature's owner-decisions record). Some relax a need or rest on hardware or timing assumptions without
+evidence, and say so. They stand for the answers a product owner gives after the first run stopped BLOCKED on open
 points (the stakeholder needs alone leave these values undecided, and the package refuses to guess them). They are
 demo inputs, not recommendations for a real product. Requirements may cite them like constraints.
 

@@ -11,6 +11,9 @@
 | 2026-11-22 | T077: public GitHub push and tag authorized now. T078: Capgemini repository publication at submission time | owner chat |
 | 2026-11-22 | T079: the package licence is **Apache-2.0** | owner chat |
 | 2026-11-22 | T080: the local-model run goes last, locally on the owner's workstation | owner chat |
+| 2026-11-29 | Full-V runs from pass 60: author **GPT-6.2 Sol** (Codex, high effort), inspector **Claude Opus 5.5** (high effort); the families swap roles against the reference configuration | owner chat |
+| 2026-11-29 | Each role may run through the account or the provider's API, switched on the floor; the owner switched both to the APIs (pass 61). Claude switched them back to account access when each API credit ran out (passes 67 and 76) | owner chat; floor switch |
+| 2026-12-01 | The full V-model cycle is not completed by the cut-off; submit what exists and state which stages did not finish | owner answer |
 
 ## 2026-11-22: demo project
 

@@ -10,7 +10,7 @@ We ship `forge-c-hi`, an APM package in `packages/forge-c-hi/`. It turns Forge-C
 skills for any coding agent. The package has six parts:
 
 - **Skills:** an author and an independent inspector for each V-model stage (10 stages, system requirements down to
-  unit construction and back up to system qualification).
+  unit construction and back up to system qualification; 9 skill pairs, as `hi-sys-verif-*` serves both system stages).
 - **Deterministic engine (`hi-gates` skill):** stdlib Python that does all of the following:
   - checks workproduct structure, traceability and requirement quality;
   - applies a standard profile (generic, ISO 26262, IEC 61508, ASPICE 4.0);
@@ -19,8 +19,9 @@ skills for any coding agent. The package has six parts:
 
   The same engine is exposed as a CLI and as an MCP server.
 - **Conductor (`hi-conductor` skill):** runs a stage loop with a configurable harness and model per role. Reference
-  setup: Claude Code author and Codex/GPT inspector (read-only).
-- **Two demo projects:** a natural-language middleware project (watchdog/health-monitor manager) and a driver project
+  setup: Claude Code author (Claude Sonnet) and Codex inspector (GPT-6.1 Terra, read-only); the full-V passes 60 to 79
+  swapped the families (author GPT-6.2 Sol, inspector Claude Opus 5.5).
+- **Two demo projects:** a natural-language middleware project (the safety supervisor) and a driver project
   (IWDG, traced to reference-manual section and page). They are linked into one V.
 - **Evaluation kit:** an A/B comparison with and without the package, plus a seeded-defect corpus.
 - **Submission material:** the README and the submission pack for the Capgemini hackathon. Target 2026-12-05, hard
@@ -54,14 +55,15 @@ targets).
 30 min of user hands-on time (SC-001).
 
 **Constraints**:
-- No paid API.
+- No mandatory paid API: account access is the default; a role may be switched to a provider API by the owner.
 - No on-premise factory host.
 - No vendor or standard text in the package.
 - No change to the existing factory's behaviour.
 - The constitution v0.5.0 assisted mode applies.
 
 **Scale/Scope**:
-- 10 V stages, giving 20 stage skills plus intake, gates, conductor and release (24 skills);
+- 10 V stages served by 9 author/inspector skill pairs (`hi-sys-verif-*` covers system integration and system
+  qualification), plus intake, gates, conductor, supervisor and release (23 skills);
 - 4 profiles plus a template;
 - 2 demo projects;
 - at least 20 seeded defects.
@@ -140,15 +142,15 @@ code is not modified. Tests run inside the package, and existing suites run as r
 |---|---|---|---|
 | M0 Foundations | Nov 22–23 | scaffold, APM spike as a test, neutral checklists, profile schema plus 4 profiles, contracts | `apm install` smoke test passes, schemas validate |
 | M1 Requirements V (P1) | Nov 24–27 | gates (validate, trace, quality rules), guard, MCP, conductor, the SYS-REQ and SW-REQ skill pairs, safety-supervisor demo, packager | P1 demo READY with the Claude author and Codex inspector; tests green |
-| M2 Driver + whole V + profiles | Nov 28–30 | doc index plus source resolution, IWDG demo linked to the middleware, the other 7 stage pairs (lower depth), profile switching | US2/US3/US4 acceptance runs recorded |
-| M3 Impact + README | Dec 1–3 | seeded corpus, A/B runs, impact report, README, demo recording, local-model run (if R10 decided) | evidence/ with run IDs; README checklist |
+| M2 Driver + whole V + profiles | Nov 28–30 | doc index plus source resolution, IWDG demo linked to the middleware, the other 7 stage pairs (lower depth), profile switching | US2/US3/US4 acceptance runs recorded (US4: not completed, see T068) |
+| M3 Impact + README | Dec 1–3 | seeded corpus, A/B runs, impact report, README, demo recording, local-model run (owner-decided: last, on the owner's workstation) | evidence/ with run IDs; README checklist |
 | M4 Publish | Dec 4–5 | publish check, tag, clean-machine install, Capgemini submission pack | install link works from a clean consumer |
 | Buffer | Dec 6–7 | fixes only | submission sent |
 
 ## Risks
 
-- **R10 local-model location.** The owner's workstation is frozen and the on-premise factory host is excluded. Needs the owner (SC-003). Non-blocking for
-  submission.
+- **R10 local-model location.** Resolved by the owner on 2026-11-22: the local-model run goes last, on the owner's
+  workstation (T080). Non-blocking for submission.
 - **Capgemini publication route** is internal and unknown. The fallback is a GitHub tag link.
 - **Hackathon legal/IP terms.** The owner must review them before publishing.
 - **Harness drift.** Claude Code or Codex flag changes could break the conductor. Commands are config templates, and a
