@@ -9,26 +9,35 @@ Claude Sonnet as author, GPT-6.1 Terra as inspector, through their CLIs with the
 
 ## 1. What a reviewer still has to find (the main result)
 
-Two finished requirement sets, written from the same inputs, were judged **fresh** with the package's inspector skill
-(one item round over all items and one set round, no rework) by two different judges:
+Finished requirement sets were judged **fresh** with the package's inspector skill (one item round over all items and
+one set round, no rework). The judge for the headline is **Claude Opus 5.5**, a model from another family that judged
+none of these sets before. Each pair shares its inputs: the package's accepted set of a run, and one call with a
+carefully written prompt (the package's rules, "ask, do not guess") on that run's inputs.
 
-| Judge | Requirement set | Items | With a blocking or major defect | With a blocking defect | Blocking / major findings |
-|---|---|---|---|---|---|
-| **Claude Opus 5.5** (another family; judged neither set before) | one call, carefully written prompt | 97 | **27 (27.8 per 100)** | 1 | 2 / 31 |
-| **Claude Opus 5.5** | package, run 6 (accepted) | 93 | **17 (18.3 per 100)** | 1 | 2 / 18 |
-| GPT-6.1 Terra (the inspector run 6 was reworked against) | one call | 97 | 23 (23.7 per 100) | 20 | 24 / 6 |
-| GPT-6.1 Terra | package, run 6 | 93 | 4 (4.3 per 100) | 1 | 2 / 8 |
+| Inputs (decisions) | One call: with a blocking or major defect | Package: with a blocking or major defect |
+|---|---|---|
+| run 6 (`a7c519`) | 27 of 97 (27.8 per 100) | 17 of 93 (18.3) |
+| run 5 (`6e0085`) | 33 of 99 (33.3) | 11 of 85 (12.9) |
+| run 4 (`d825ac`) | 21 of 78 (26.9) | 10 of 58 (17.2) |
+| **all three** | **81 of 274 (29.6)** | **38 of 236 (16.1)** |
 
-**How to read it.** With the independent judge, the package's set holds about a third fewer defective requirements
-(18.3 against 27.8 per 100). With the judge it was reworked against, the difference looks far larger (4.3 against
-23.7): part of that is the package fitting its own inspector, so the independent number is the one to quote. The two
-judges also grade severity differently (Terra calls most of these defects blocking, Opus major). The defects in the
-one-call set are mostly contradictions with the given constraints and wrong values; those left in the package's set
-include cases where a watchdog reset can interrupt a required reaction. One sample per arm.
+- The package's set had fewer defective requirements in all three pairs; pooled, about 45 % fewer. Fisher's exact
+  test on the pooled requirements gives p ≈ 0.0003, but requirements in one set are not independent, so the safer
+  reading is 3 pairs out of 3.
+- **Equal compute.** One call, then one plain review and one fix by the same model (three calls, run 6 inputs): 23 of
+  101 (22.8 per 100). Better than one call, worse than the package (18.3), not significant on one pair (p ≈ 0.48); its
+  fix round also raised the rule violations to 14.9 per 100.
+- **The package's own inspector** (GPT-6.1 Terra, run 6 pair): 23 of 97 against 4 of 93. Part of that larger gap is the
+  package fitting the inspector it was reworked against, so the independent figure is the one to quote.
+- Severity grading differs between judges (Terra calls most of these blocking, Opus major), so the comparable count is
+  blocking **or** major. Set-level findings are counted separately (Opus: 1 for the one-call set and 1 for the
+  package's run 6 set, an unspecified latched mode that can lead to a reset loop).
+- The one-call sets' defects are mostly contradictions with the given constraints and wrong values; those left in the
+  package's sets include cases where a watchdog reset can interrupt a required reaction.
 
 Counting rule, the same for every arm (`evaluation/residual_summary.py`): findings that only say the governance file is
-absent are left out (the set-up gave no arm one), coverage-matrix rows are left out, and a requirement counts once.
-Records: `eval/residual-*.json` and `.found.json`.
+absent are left out (the set-up gave no arm one), coverage-matrix rows are left out, a requirement counts once.
+Records: `eval/residual-*.json` with their `.found.json`, `eval/baseline-[4-7]*.json`.
 
 ## 2. Three ways to write the same requirements
 
@@ -42,8 +51,8 @@ Records: `eval/residual-*.json` and `.found.json`.
 | Model time per requirement | under 1 s | under 1 s | about 18 s (run 6, both stages) |
 
 **How to read it:** a good prompt closes most of the wording gap and asks about as many questions with the same model,
-so neither is the package's value. Its value is fewer defects left for the reviewer (about a third fewer by an
-independent judge, section 1), checks that are enforced instead of requested, and evidence a reviewer can verify. It
+so neither is the package's value. Its value is fewer defects left for the reviewer (about 45 % fewer by an
+independent judge over three pairs, section 1), checks that are enforced instead of requested, and evidence a reviewer can verify. It
 costs about 25 times the model time.
 
 ## 3. Seeded defects

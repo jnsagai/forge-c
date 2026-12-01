@@ -31,8 +31,9 @@ Draft prepared by Claude for the owner, who submits personally (deadline 2026-12
 
 On the fictional Safety Supervisor example, the same independent inspector judged, fresh, a requirement set written
 by one carefully prompted call (the package's rules, "ask, do not guess") and the package's accepted set, from the
-same inputs: judged by a model from another family (Claude Opus), the one-call set held a blocking or major defect in 27 of 97
-requirements and the package's in 17 of 93, about a third fewer (by the package's own inspector, 23 against 4).
+same inputs: judged by a model from another family (Claude Opus) over three pairs, the one-call sets held a blocking or major
+defect in 81 of 274 requirements and the package's in 38 of 236, about 45 % fewer, in 3 of 3 pairs (an equal-compute
+baseline of one call, one review and one fix: 23 of 101).
 A good prompt fixes the wording (6.2 against 0.0 rule violations per 100) and asks about as many questions with the
 same model (10 against 12), so the package's value is what it leaves for the reviewer, the checks it enforces, and the
 sealed, verifiable evidence with a ReqIF export. It costs about 25 times the model time. Seeded-defect detection was

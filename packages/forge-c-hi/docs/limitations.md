@@ -26,8 +26,8 @@
 - Results come from a small number of runs; model output varies between runs.
 - The package costs more model time than a plain prompt (system requirements in run 6: 91 calls and 49 minutes of model time
   against 1 call under 1 minute). A carefully written prompt (the same rules, "ask, do not guess") reaches 6.2 or 0.0
-  violations per 100 in one call; the package's added value is in what is left for the reviewer (by an independent judge, a
-  blocking or major defect in 27 of 97 requirements after one well-prompted call and in 17 of 93 after the package), the enforced checks
+  violations per 100 in one call; the package's added value is in what is left for the reviewer (by an independent judge over three
+  pairs, a blocking or major defect in 29.6 per 100 requirements after one well-prompted call and in 16.1 after the package), the enforced checks
   and the sealed evidence, not in wording or in the number of questions (10 against 12 with the same model).
 - Person time spent answering the questions has not been measured: Claude played the product owner.
 - Tokens and cost are recorded per call only from full-V pass 62 on: 1,039 calls, about 1.25 billion prompt tokens (91 %

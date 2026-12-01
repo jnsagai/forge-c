@@ -44,19 +44,21 @@ ISO 26262, IEC 61508, Automotive SPICE or a similar standard.
 
 ## Measured impact
 
-Two finished requirement sets from the same inputs, judged fresh by two judges ([docs/impact.md](docs/impact.md)):
+Finished requirement sets judged fresh by Claude Opus, a model from another family that judged none of them before
+([docs/impact.md](docs/impact.md)); three pairs, each from the same inputs:
 
-| | One call, carefully written prompt | forge-c-hi |
-|---|---|---|
-| Requirements with a blocking or major defect, judged by a model from another family (Claude Opus) | **27 of 97** (27.8 per 100) | **17 of 93** (18.3 per 100) |
-| The same, judged by the inspector the package was reworked against (GPT-6.1 Terra) | 23 of 97 (23.7) | 4 of 93 (4.3) |
-| Rule violations per 100 requirements | 6.2 | 0.0, enforced by a gate |
-| Evidence for the reviewer | a JSON file | hashed package, verifiable, ReqIF export |
-| Model time per requirement | under 1 s | about 18 s |
+| | One call, carefully written prompt | One call + one review + one fix | forge-c-hi |
+|---|---|---|---|
+| Requirements with a blocking or major defect | **81 of 274** (29.6 per 100) | 23 of 101 (22.8, one pair) | **38 of 236** (16.1 per 100) |
+| Pairs where the package's set had fewer | | | 3 of 3 |
+| Rule violations per 100 requirements | 5.1 to 6.2 | 14.9 | 0.0, enforced by a gate |
+| Evidence for the reviewer | a JSON file | a JSON file | hashed package, verifiable, ReqIF export |
+| Model time per requirement | under 1 s | a few s | about 18 s |
 
-A good prompt fixes the wording. Against an independent judge the package leaves about a third fewer defective
-requirements for the reviewer; against its own inspector it looks far better, which is why the README leads with the
-independent judge. It costs about 25 times the model time. Also measured: seeded defects found 91.3 % against 84.8 %
+A good prompt fixes the wording; it does not remove the contradictions with the constraints and the wrong values. The
+package leaves about 45 % fewer defective requirements for the reviewer (Fisher p ≈ 0.0003 counting requirements; three
+sets per arm, so read it as 3 of 3 pairs). Its own inspector rates it far better still, which is why the independent
+judge is quoted. It costs about 25 times the model time. Also measured: seeded defects found 91.3 % against 84.8 %
 for a plain review, but the pre-registered class-match target of 80 % was **missed**; no arm invented numeric values.
 Person time is **not measured yet**: Claude played the product owner in every run.
 

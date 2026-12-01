@@ -242,3 +242,26 @@ against, about five times fewer. **The independent figure is the one to quote.**
   rows (a judge from another family that judged neither set before) check that.
 - The package's set has slightly more major findings; its one remaining blocking defect (SYS-SUP-025) passed its own
   inspections. One sample per arm.
+
+### 7.5 Three pairs and an equal-compute arm (after the third review, 2026-12-01)
+
+The third review asked for more than one sample and for a baseline with the same number of calls. Two more pairs use
+the accepted sets of runs 5 and 4 and an engineered-prompt call on each run's own inputs (`baseline-6-engineered`,
+`baseline-7-engineered`); the equal-compute arm gives baseline 4's set one plain review and one fix by the same model
+(`baseline-4-reviewfix`, `run_eval.py review-fix`). All sets were judged fresh by Claude Opus 5.5.
+
+| Inputs | Arm | Items | With a blocking or major defect | Rule violations / 100 |
+|---|---|---|---|---|
+| run 6 | one call | 97 | 27 (27.8) | 6.2 |
+| run 6 | one call + review + fix | 101 | 23 (22.8) | 14.9 |
+| run 6 | package | 93 | 17 (18.3) | 0.0 |
+| run 5 | one call | 99 | 33 (33.3) | 5.1 |
+| run 5 | package | 85 | 11 (12.9) | 0.0 |
+| run 4 | one call | 78 | 21 (26.9) | 5.1 |
+| run 4 | package | 58 | 10 (17.2) | 0.0 |
+
+- Pooled: one call 81 of 274 (29.6 per 100), package 38 of 236 (16.1 per 100), about 45 % fewer; the package had fewer
+  in each of the three pairs. Fisher's exact test on pooled requirements: p ≈ 0.0003 (requirements in one set are not
+  independent; per pair: p ≈ 0.13, 0.002 and 0.22).
+- Equal compute narrows the gap on its one pair (22.8 against 18.3, p ≈ 0.48) and raises the rule violations.
+- Runs 4 and 5 were accepted with earlier package versions; the comparison is of what reached the reviewer.

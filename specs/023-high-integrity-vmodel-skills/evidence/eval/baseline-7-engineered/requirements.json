@@ -1,0 +1,1515 @@
+{
+  "baseline_id": "baseline",
+  "items": [
+    {
+      "derived": false,
+      "id": "SYS-SUP-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-101",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-006",
+          "kind": "upstream"
+        },
+        {
+          "id": "STK-SUP-004",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall supervise the tasks T_IN, T_CTRL and T_OUT as 10 ms tasks, released in that order every 10 ms, and the task T_DIAG as a 100 ms task, released after T_OUT in every tenth 10 ms period.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-SUP-002",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-102",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall start alive supervision when the start-up integrity checks have passed.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-ALV-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-001",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-102",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-105",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall detect an alive fault (fault code 1) for a supervised task that has not completed an execution for 2 consecutive periods of its own, at the end of that alive window.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-TIM-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-002",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-103",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-128",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall detect a late start (fault code 2) for a supervised task that has not started when its start limit expires, at the instant the start limit expires.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-TIM-002",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-002",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-103",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall detect an overrun (fault code 3) for a supervised task whose execution time exceeds its execution limit, at the instant the execution limit expires.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-TIM-003",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-002",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-103",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall measure start delay and execution time of each supervised task with a resolution of 100 µs.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-TIM-004",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-127",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall treat a measured start delay or execution time equal to its limit as within the limit.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-TIM-005",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-127",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-103",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall detect a violation of a start limit or execution limit no later than 100 µs after the limit expires.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-TIM-006",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-004",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-103",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall hold the start limit and the execution limit of each supervised task as configuration values.",
+      "verification_method": "inspection"
+    },
+    {
+      "derived": false,
+      "id": "SYS-TIM-007",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-103",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall use as default start limit 2 ms after the release of the task.",
+      "verification_method": "inspection"
+    },
+    {
+      "derived": false,
+      "id": "SYS-TIM-008",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-103",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall use as default execution limit 3 ms for each 10 ms task.",
+      "verification_method": "inspection"
+    },
+    {
+      "derived": false,
+      "id": "SYS-TIM-009",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-103",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall use as default execution limit 20 ms for the task T_DIAG.",
+      "verification_method": "inspection"
+    },
+    {
+      "derived": false,
+      "id": "SYS-FLW-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-003",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-104",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-101",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall check the program flow once per control cycle, at the end of the control cycle.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-FLW-002",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-003",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-104",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall detect a flow fault (fault code 4) when a checkpoint of a task released in the control cycle is missing or arrives out of the configured order.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-FLW-003",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-122",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-123",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall determine the entity of a flow fault as the task expected at the first position, compared in configured release order, where the received checkpoint differs or is missing.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-FLW-004",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-122",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall issue at most one flow fault report per control cycle.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-CFG-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-004",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall take the set of supervised tasks, their timing limits and their release order from configuration data, without a change of supervisor code.",
+      "verification_method": "demonstration"
+    },
+    {
+      "derived": false,
+      "id": "SYS-CFG-002",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-115",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-112",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-119",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall detect a configuration fault (fault code 9, entity CONFIG) at start-up for a configuration value outside its allowed range, such as a timing limit longer than the task period, a zero period or an unknown task.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-CFG-003",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-115",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall latch the safe state after a configuration fault (fault code 9) detected at start-up, until the next power-on reset.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-WDG-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-005",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-121",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall refresh neither the independent watchdog nor the window watchdog from the instant a fault is detected.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-WDG-002",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-006",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-106",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall use an independent watchdog with a timeout of 100 ms.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-WDG-003",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-005",
+          "kind": "upstream"
+        },
+        {
+          "id": "STK-SUP-006",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-106",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall refresh the window watchdog once per control cycle, at the end of the control cycle, while no fault has been detected.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-WDG-004",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-006",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-106",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall configure the window watchdog so that a refresh earlier than 6 ms or later than 12 ms after the previous refresh causes a reset.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-WDG-005",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-106",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-002",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The design shall derive the watchdog register values from reference manual RM0486, cited by document id, section and page without copying its text.",
+      "verification_method": "inspection"
+    },
+    {
+      "derived": false,
+      "id": "SYS-INT-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-007",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-107",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall complete the start-up check of the program code and of the configuration data before any task is released.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-INT-002",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-007",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-107",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-124",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall compute at start-up the CRC-32 over the application image between the linker symbols __app_start and __app_end and compare it with the reference value stored in the 4 bytes at linker symbol __app_crc.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-INT-003",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-007",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-107",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall compute at start-up the CRC-32 over the configuration block and compare it with the CRC-32 stored in that block.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-INT-004",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-129",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-107",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall compute every CRC-32 as CRC-32/MPEG-2 (polynomial 0x04C11DB7, initial value 0xFFFFFFFF, no input reflection, no output reflection, no final XOR) over the bytes in increasing address order.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-INT-005",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-129",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall read each stored CRC-32 reference as a 32-bit little-endian word.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-INT-006",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-007",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-112",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall detect a code integrity fault at start-up (fault code 5, entity CODE) when the computed CRC-32 of the program code differs from its reference.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-INT-007",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-007",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-112",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall detect a configuration integrity fault (fault code 6, entity CONFIG) when the computed CRC-32 of the configuration block differs from its stored CRC-32.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-INT-008",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-008",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-108",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall check one 1 KiB segment of the program code per control cycle during run time.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-INT-009",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-008",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-108",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall complete a full run-time check pass of a 1 MiB image within 11 s.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-INT-010",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-008",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-108",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall use at most 0.5 ms of processor time per control cycle for the run-time code check.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-INT-011",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-008",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-112",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-124",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall detect a run-time code integrity fault (fault code 7, entity CODE) when the CRC-32 of a completed pass differs from the reference value.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-009",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-105",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-109",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-133",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall change both control output pins to low within 49 ms of the instant a fault becomes detectable, so that the control outputs are off within 50 ms given the board output stage delay of at most 1 ms.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-002",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-009",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-105",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-109",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-133",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall change the status signal pin to low within 49 ms of the instant a fault becomes detectable, so that the status signal shows not operational within 50 ms given the board output stage delay of at most 1 ms.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-003",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-105",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall take as the instant a fault becomes detectable the end of the alive window for an alive fault, the expiry of the timing limit for a late start or overrun, the end of the control cycle for a flow fault, and the completion of the failing integrity computation for an integrity fault.",
+      "verification_method": "analysis"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-004",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-132",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-109",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall configure the two control outputs and the status signal as outputs driven low before any other start-up step.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-005",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-109",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall keep both control outputs and the status signal low from any reset until the start-up checks have passed.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-006",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-109",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-130",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall drive the status signal high while the supervisor state is OPERATIONAL.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-007",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-010",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-110",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-120",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall request a supervisor (software) reset within 20 ms after the later of the completion of the fault report transmission and the completion of the safe-state entry.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-008",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-010",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-117",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall enter the safe state and transmit the fault report at the first and at the second detection of the same fault code without 60 s of fault-free operation since the first detection, and then request a supervisor reset.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-009",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-010",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-117",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-110",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall latch the safe state at the third detection of the same fault code without 60 s of fault-free operation since the first detection, until the next power-on reset.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-010",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-010",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-117",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall not request a supervisor reset at the third detection of the same fault code without 60 s of fault-free operation since the first detection.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-011",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-110",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall consider two faults as the same fault when their fault codes are the same.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-012",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-135",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-110",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-117",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall count the 60 s of fault-free operation only in the OPERATIONAL state.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-013",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-136",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-135",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall under-count the fault-free operating time by at most 10 ms per reset and by at most 100 µs per update, and never over-count it.",
+      "verification_method": "analysis"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-014",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-010",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-110",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall keep the latch of the safe state in memory that survives software resets and watchdog resets.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-015",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-110",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-125",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall keep the fault history in memory that survives software resets and watchdog resets.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-016",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-005",
+          "kind": "upstream"
+        },
+        {
+          "id": "STK-SUP-012",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-119",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-121",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall report at start-up a watchdog reset as fault code 8 with the entity IWDG or WWDG, according to the watchdog whose reset flag was set.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RCT-017",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-130",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-117",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall count a code 8 report at start-up as a detection of code 8 for the latch rule, without entering the safe state because of it.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RST-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-011",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-111",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall classify at start-up the reset cause from the reset flags as power-on, independent watchdog, window watchdog, supervisor (software) reset or other.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RST-002",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-011",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-111",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall send the classified reset cause in a start-up message on the diagnostic line.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-RST-003",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-011",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-111",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-118",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall answer the request GET RESET with RST,<cause> within 50 ms, with <cause> one of POR, IWDG, WWDG, SW or OTHER.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-012",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-112",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall transmit a fault report for every detected fault as the line FLT,<code>,<entity>,<ms since start> terminated by a line feed.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-002",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-012",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-112",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-120",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall transmit the fault report within 10 ms of the detection of the fault.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-003",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-012",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-112",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall use the fault codes 1 alive, 2 late start, 3 overrun, 4 flow, 5 code integrity at start-up, 6 configuration integrity, 7 code integrity at run time, 8 watchdog reset and 9 configuration out of range.",
+      "verification_method": "inspection"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-004",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-012",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-112",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-122",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall use as entity in a fault report the task name for the fault codes 1, 2, 3 and 4.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-005",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-012",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-112",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-119",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall use as entity CODE in a fault report for the fault codes 5 and 7, and CONFIG for the fault codes 6 and 9.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-006",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-012",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-131",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-126",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall set <ms since start> in a fault report to the time of detection of the fault, counted in milliseconds since the latest reset of any kind.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-007",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-126",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall send <ms since start> as an unsigned 32-bit decimal number that wraps to 0 after 4294967295 ms.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-008",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-007",
+          "kind": "upstream"
+        },
+        {
+          "id": "STK-SUP-012",
+          "kind": "upstream"
+        },
+        {
+          "id": "STK-SUP-013",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall operate the diagnostic serial line at 115200 baud, 8 data bits, no parity, 1 stop bit.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-009",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-013",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-113",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall answer the request GET STATUS with STS,<state>,<fault count> within 50 ms.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-010",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-013",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-125",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-130",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall report <state> as STARTUP from any reset until the start-up checks have passed.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-011",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-013",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-125",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-130",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall report <state> as OPERATIONAL while it supervises with no fault.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-012",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-013",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-125",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-130",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall report <state> as SAFE from the instant a fault is detected until the next reset.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-013",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-013",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-125",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-130",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-117",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall report <state> as LATCHED while the latch of the safe state is set, overriding the other states.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-014",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-013",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-125",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-110",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall report <fault count> as the number of fault reports since the last power-on reset, retained over software resets and watchdog resets.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-015",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-013",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-113",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-134",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall answer the request GET FAULTS with the fault reports held, oldest first, at most 8, one per line, within 50 ms.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-016",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-013",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-134",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall terminate the answer to GET FAULTS with a line END, as the only line when no fault report is held.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-DIA-017",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-013",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-113",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-118",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall answer any request other than GET STATUS, GET FAULTS and GET RESET with ERR.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-LOAD-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-014",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-114",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall use at most 10 % of the processor time over any 1 s window in operation without fault and without service request, measured on the simulator at the configured core clock.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-TST-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-015",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-005",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-116",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall be verifiable by host unit tests built with gcc and measured with gcovr, and by system tests on the Renode simulator with STM32N6 platform descriptions, without real hardware.",
+      "verification_method": "demonstration"
+    },
+    {
+      "derived": false,
+      "id": "SYS-TST-002",
+      "level": "system",
+      "sources": [
+        {
+          "id": "STK-SUP-015",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-116",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall provide a test hook for the injection of each of the fault codes 1 to 9.",
+      "verification_method": "test"
+    },
+    {
+      "derived": false,
+      "id": "SYS-TST-003",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-116",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall contain the test hooks only in test builds.",
+      "verification_method": "inspection"
+    },
+    {
+      "derived": false,
+      "id": "SYS-IMP-001",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-004",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor software shall be written in C11 without dynamic memory allocation and without recursion.",
+      "verification_method": "inspection"
+    },
+    {
+      "derived": false,
+      "id": "SYS-IMP-002",
+      "level": "system",
+      "sources": [
+        {
+          "id": "CON-SUP-001",
+          "kind": "upstream"
+        },
+        {
+          "id": "CON-SUP-003",
+          "kind": "upstream"
+        }
+      ],
+      "status": "proposed",
+      "text": "The supervisor shall use only the peripherals IWDG, WWDG, CRC, TIM, USART, GPIO and RCC of the STM32N657X0.",
+      "verification_method": "inspection"
+    }
+  ],
+  "open_points": [
+    {
+      "blocks": true,
+      "id": "OP-SYS-001",
+      "raised_by": "author",
+      "text": "What is the exact format of the start-up message that carries the reset cause (line syntax, cause tokens, terminator)? CON-SUP-111 requires the message but does not define it."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-002",
+      "raised_by": "author",
+      "text": "At which instant or in which interval is the independent watchdog refreshed while all supervised tasks are healthy? CON-SUP-106 gives only the 100 ms timeout, and the refresh instant is given only for the window watchdog."
+    },
+    {
+      "blocks": true,
+      "id": "OP-SYS-003",
+      "raised_by": "author",
+      "text": "What is the syntax of a service request on the diagnostic line (terminator character, case sensitivity, handling of trailing characters) and what is the terminator of each answer line?"
+    }
+  ],
+  "provenance": {
+    "created_utc": "2026-12-01T22:31:41Z",
+    "harness": "claude-code",
+    "input_hashes": {
+      "needs/constraints.md": "5e5f1b304bf001ff76ce780eefc996a109861c4425d7519af3427926846eb585",
+      "needs/product-decisions.md": "d825ac5ac41d54d203217b589435e8109a82bc076254815220d05da6dc06acce",
+      "needs/stakeholder-needs.md": "0a2790f4a8862a206e86c3d1f51360b29195e9db67474ea104f784617a83d3bd"
+    },
+    "model": "sonnet",
+    "model_family": "claude",
+    "role": "author",
+    "run_id": "baseline",
+    "skill": "none (plain prompt)",
+    "skill_version": "-"
+  },
+  "schema": "forge-c-hi/requirement-set@1",
+  "stage": "sys-req",
+  "status": "draft"
+}
