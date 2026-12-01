@@ -27,7 +27,7 @@ python3 scripts/demo_no_model.py /tmp/forge-c-hi-demo
 
 It takes the project the package produced in run 6 (15 needs, 93 system and 104 software requirements, accepted),
 breaks it five ways, shows the gates catching each one, then seals it READY again, exports ReqIF and writes a review
-report ([screenshot](../../specs/023-high-integrity-vmodel-skills/evidence/demo/report.png)).
+report ([screenshot](https://github.com/jnsagai/forge-c/blob/forge-c-hi-v0.1.4/specs/023-high-integrity-vmodel-skills/evidence/demo/report.png)).
 
 ![The no-model demo](docs/images/demo-no-model.svg)
 
@@ -47,17 +47,17 @@ Same inputs, same inspector, judged fresh ([docs/impact.md](docs/impact.md)):
 
 | | One call, carefully written prompt | forge-c-hi |
 |---|---|---|
-| Requirements still holding a blocking defect | **20 of 97** (20.6 per 100) | **1 of 93** (1.1 per 100) |
-| Major findings | 6 | 8 |
+| Requirements with a blocking or major defect, judged by a model from another family (Claude Opus) | **27 of 97** (27.8 per 100) | **17 of 93** (18.3 per 100) |
+| The same, judged by the inspector the package was reworked against (GPT-6.1 Terra) | 23 of 97 (23.7) | 4 of 93 (4.3) |
 | Rule violations per 100 requirements | 6.2 | 0.0, enforced by a gate |
 | Evidence for the reviewer | a JSON file | hashed package, verifiable, ReqIF export |
 | Model time per requirement | under 1 s | about 18 s |
 
-A good prompt fixes the wording; it does not remove the contradictions with the constraints and the wrong values that
-an independent inspection finds. The package's inspect-and-rework loop does, at about 25 times the model time. Also
-measured: seeded defects found 91.3 % against 84.8 % for a plain review, but the pre-registered class-match target of
-80 % was **missed**; no arm invented numeric values. Person time is **not measured yet**: Claude played the product
-owner in every run.
+A good prompt fixes the wording. Against an independent judge the package leaves about a third fewer defective
+requirements for the reviewer; against its own inspector it looks far better, which is why the README leads with the
+independent judge. It costs about 25 times the model time. Also measured: seeded defects found 91.3 % against 84.8 %
+for a plain review, but the pre-registered class-match target of 80 % was **missed**; no arm invented numeric values.
+Person time is **not measured yet**: Claude played the product owner in every run.
 
 ## Install and run
 
@@ -111,4 +111,4 @@ publish check ([docs/evaluation.md](docs/evaluation.md)).
 
 Built by the Forge-C project (GitHub `jnsagai`) for the Capgemini Global Agentic Engineering Hackathon 2026, with
 Claude Code and Codex as coding agents. Apache-2.0, see [LICENSE](LICENSE). It is the portable form of
-[Forge-C](../../README.md), an open-source software factory for embedded safety software.
+[Forge-C](https://github.com/jnsagai/forge-c/blob/forge-c-hi-v0.1.4/README.md), an open-source software factory for embedded safety software.

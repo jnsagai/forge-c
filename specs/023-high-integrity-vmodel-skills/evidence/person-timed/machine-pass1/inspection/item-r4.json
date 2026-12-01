@@ -1,0 +1,218 @@
+{
+  "dropped": 0,
+  "findings": [
+    {
+      "checklist_item": "IQ-03",
+      "description": "The text 'shall classify that sensor as faulty, observable, while the charge enable output is not deactivated ... and the main power switch output is not open ..., as the sensor-fault code sent ... under SYS-BAT-004' can be read two ways. Either the 'while' clause limits only when the classification can be observed, or it limits the classification itself. On the second reading the sensor need not be classified as faulty during a charge stop or a motor cut. A software author could then skip detection in those states. 'Classify' is also an internal state, not boundary behaviour.",
+      "id": "F-sys-req-item-r4-001",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:13:23Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Make the classification obligation unconditional. Move the condition under which it can be observed (the SYS-BAT-004 code, only when no charge stop or motor cut is active) out of the obligation, either into the rationale or verification criterion or into a separate clearly worded sentence, so the classification no longer depends on the output state.",
+      "round": 4,
+      "severity": "major",
+      "status": "open",
+      "target_id": "SYS-BAT-003"
+    },
+    {
+      "blocked_by": "OP-SYS-011",
+      "checklist_item": "IQ-06",
+      "description": "The requirement can be observed only while no charge stop or motor cut is active. According to the rationale and OP-SYS-011, a short circuit may read as an extreme hot value that counts toward the highest temperature. In that case the short-circuit case always triggers the charge stop or motor cut, the observation condition never holds, and a test passes without showing anything. STK-BAT-003 (the fault must not go unnoticed) is then not shown for short circuits.",
+      "id": "F-sys-req-item-r4-002",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:13:23Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "After OP-SYS-011 is decided, restate the requirement so that the short-circuit case and the open-circuit case each have an observable that a test can check.",
+      "round": 4,
+      "severity": "blocking",
+      "status": "open",
+      "target_id": "SYS-BAT-003"
+    },
+    {
+      "blocked_by": "OP-SYS-005",
+      "checklist_item": "IQ-06",
+      "description": "No maximum time is given from a sensor disconnection or short circuit to the sensor-fault classification, or to the code that shows it. A test therefore has no limit for how long to wait before it declares a fail. OP-SYS-005 already lists this time as missing.",
+      "id": "F-sys-req-item-r4-003",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:13:23Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "State the maximum detection time in ms once OP-SYS-005 is decided.",
+      "round": 4,
+      "severity": "blocking",
+      "status": "open",
+      "target_id": "SYS-BAT-003"
+    },
+    {
+      "blocked_by": "OP-SYS-003",
+      "checklist_item": "IQ-06",
+      "description": "The trigger 'the charge resume condition has been met' is not defined. The inputs give no temperature, hold time or rider action for it; STK-BAT-005 only says 'cooled down'. A tester cannot set up the trigger or decide pass or fail. This is open point OP-SYS-003.",
+      "id": "F-sys-req-item-r4-004",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:13:23Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Once OP-SYS-003 is decided, state the charge resume condition (temperature in °C, any hold time and any rider action) in the requirement or in a referenced controlled definition.",
+      "round": 4,
+      "severity": "blocking",
+      "status": "open",
+      "target_id": "SYS-BAT-007"
+    },
+    {
+      "blocked_by": "OP-SYS-005",
+      "checklist_item": "IQ-06",
+      "description": "No maximum time is given from the resume condition being met to the charge enable output being activated, so the response has no pass limit. OP-SYS-005 lists this time.",
+      "id": "F-sys-req-item-r4-005",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:13:23Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "State the maximum activation time in ms once OP-SYS-005 is decided.",
+      "round": 4,
+      "severity": "blocking",
+      "status": "open",
+      "target_id": "SYS-BAT-007"
+    },
+    {
+      "checklist_item": "IQ-04",
+      "description": "The precondition does not cover a sensor classified as faulty. Two cases are open. (1) OP-SYS-004 may decide that a sensor fault deactivates the charge enable output; SYS-BAT-007 would then re-activate it once the resume condition is met. (2) The resume condition uses the highest of the four temperatures; if the hot cell's sensor opens during a charge stop, charging could resume on the other three readings. Neither OP-SYS-004 nor OP-SYS-011 names SYS-BAT-007, so the person deciding may miss this interaction.",
+      "id": "F-sys-req-item-r4-006",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:13:23Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Name SYS-BAT-007 as affected in OP-SYS-004 and OP-SYS-011, or in OP-SYS-003. Ask explicitly whether charging may resume while a sensor is classified faulty. Do not add a precondition before that is decided.",
+      "round": 4,
+      "severity": "major",
+      "status": "open",
+      "target_id": "SYS-BAT-007"
+    },
+    {
+      "blocked_by": "OP-SYS-003",
+      "checklist_item": "IQ-06",
+      "description": "The trigger 'the motor-power resume condition has been met' is not defined. The inputs give no temperature, hold time or rider action for it, and do not say whether it is the same as the charge resume condition. A tester cannot set up the trigger or decide pass or fail. This is open point OP-SYS-003.",
+      "id": "F-sys-req-item-r4-007",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:13:23Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Once OP-SYS-003 is decided, state the motor-power resume condition (temperature in °C, any hold time and any rider action) in the requirement or in a referenced controlled definition.",
+      "round": 4,
+      "severity": "blocking",
+      "status": "open",
+      "target_id": "SYS-BAT-008"
+    },
+    {
+      "blocked_by": "OP-SYS-005",
+      "checklist_item": "IQ-06",
+      "description": "No maximum time is given from the motor-power resume condition being met to the main power switch output being closed, so the response has no pass limit. OP-SYS-005 lists this time.",
+      "id": "F-sys-req-item-r4-008",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:13:23Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "State the maximum closing time in ms once OP-SYS-005 is decided.",
+      "round": 4,
+      "severity": "blocking",
+      "status": "open",
+      "target_id": "SYS-BAT-008"
+    },
+    {
+      "checklist_item": "IQ-04",
+      "description": "The precondition does not cover a sensor classified as faulty. Two cases are open. (1) OP-SYS-004 may decide that a sensor fault opens the main power switch; SYS-BAT-008 would then close it once the resume condition is met. (2) If the hot cell's sensor opens during a motor cut, motor power could return on the other three readings. Neither OP-SYS-004 nor OP-SYS-011 names SYS-BAT-008, so the person deciding may miss this interaction.",
+      "id": "F-sys-req-item-r4-009",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:13:23Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Name SYS-BAT-008 as affected in OP-SYS-004 and OP-SYS-011, or in OP-SYS-003. Ask explicitly whether motor power may be restored while a sensor is classified faulty. Do not add a precondition before that is decided.",
+      "round": 4,
+      "severity": "major",
+      "status": "open",
+      "target_id": "SYS-BAT-008"
+    }
+  ],
+  "judged": [
+    "SYS-BAT-003",
+    "SYS-BAT-007",
+    "SYS-BAT-008"
+  ],
+  "phase": "item",
+  "round": 4,
+  "schema": "forge-c-hi/findings@1",
+  "stage": "sys-req"
+}

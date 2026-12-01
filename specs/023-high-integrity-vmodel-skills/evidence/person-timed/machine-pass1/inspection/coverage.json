@@ -1,0 +1,208 @@
+{
+  "adjusted": [],
+  "provided": true,
+  "round": 3,
+  "rows": [
+    {
+      "reason": "Behaviour is stated. Limit value (OP-SYS-001), reaction time (OP-SYS-005) and faulty-sensor reading (OP-SYS-011) are open.",
+      "requirements": [
+        "SYS-BAT-001"
+      ],
+      "source": "STK-BAT-001",
+      "status": "partial",
+      "tracked_by": "OP-SYS-001"
+    },
+    {
+      "reason": "The 'while riding' widening is justified in the rationale. Limit value (OP-SYS-002), reaction time (OP-SYS-005) and faulty-sensor reading (OP-SYS-011) are open.",
+      "requirements": [
+        "SYS-BAT-002"
+      ],
+      "source": "STK-BAT-002",
+      "status": "partial",
+      "tracked_by": "OP-SYS-002"
+    },
+    {
+      "reason": "Open and short circuit are covered. Observability during a stop/cut (OP-SYS-011, OP-SYS-009), other failure modes (OP-SYS-010), timing (OP-SYS-005), fault end (OP-SYS-008) and reaction (OP-SYS-004) are open.",
+      "requirements": [
+        "SYS-BAT-003",
+        "SYS-BAT-004"
+      ],
+      "source": "STK-BAT-003",
+      "status": "partial",
+      "tracked_by": "OP-SYS-011"
+    },
+    {
+      "reason": "The charge-stop reason is covered. The motor-cut reason is never shown under the likely limit ordering (OP-SYS-009). Display timing (OP-SYS-005) and display after recovery (OP-SYS-014) are open.",
+      "requirements": [
+        "SYS-BAT-004",
+        "SYS-BAT-005",
+        "SYS-BAT-006"
+      ],
+      "source": "STK-BAT-004",
+      "status": "partial",
+      "tracked_by": "OP-SYS-009"
+    },
+    {
+      "reason": "Resume conditions are undefined (OP-SYS-003). Faulty-sensor resume (OP-SYS-004), timing (OP-SYS-005), sensor-fault end (OP-SYS-008) and power-cycle persistence (OP-SYS-013) are open.",
+      "requirements": [
+        "SYS-BAT-007",
+        "SYS-BAT-008"
+      ],
+      "source": "STK-BAT-005",
+      "status": "partial",
+      "tracked_by": "OP-SYS-003"
+    },
+    {
+      "reason": "As STK-BAT-001: OP-SYS-001, OP-SYS-005, OP-SYS-011.",
+      "requirements": [
+        "SYS-BAT-001"
+      ],
+      "source": "UC-BAT-001",
+      "status": "partial",
+      "tracked_by": "OP-SYS-001"
+    },
+    {
+      "reason": "As STK-BAT-002: OP-SYS-002, OP-SYS-005, OP-SYS-011.",
+      "requirements": [
+        "SYS-BAT-002"
+      ],
+      "source": "UC-BAT-002",
+      "status": "partial",
+      "tracked_by": "OP-SYS-002"
+    },
+    {
+      "reason": "As STK-BAT-003: OP-SYS-004, 005, 008, 009, 010, 011.",
+      "requirements": [
+        "SYS-BAT-003",
+        "SYS-BAT-004"
+      ],
+      "source": "UC-BAT-003",
+      "status": "partial",
+      "tracked_by": "OP-SYS-004"
+    },
+    {
+      "reason": "As STK-BAT-004: OP-SYS-009, OP-SYS-005, OP-SYS-014; the SYS-BAT-006 findings track it.",
+      "requirements": [
+        "SYS-BAT-004",
+        "SYS-BAT-005",
+        "SYS-BAT-006"
+      ],
+      "source": "UC-BAT-004",
+      "status": "partial",
+      "tracked_by": "OP-SYS-009"
+    },
+    {
+      "reason": "As STK-BAT-005: OP-SYS-003, 004, 005, 008, 013.",
+      "requirements": [
+        "SYS-BAT-007",
+        "SYS-BAT-008"
+      ],
+      "source": "UC-BAT-005",
+      "status": "partial",
+      "tracked_by": "OP-SYS-003"
+    },
+    {
+      "reason": "Four NTC sensors are used. ADC thresholds are correctly deferred to sw-req (OP-SYS-007).",
+      "requirements": [
+        "SYS-BAT-001",
+        "SYS-BAT-002",
+        "SYS-BAT-003"
+      ],
+      "source": "CON-BAT-001",
+      "status": "covered"
+    },
+    {
+      "reason": "The two outputs are used separately.",
+      "requirements": [
+        "SYS-BAT-001",
+        "SYS-BAT-002",
+        "SYS-BAT-007",
+        "SYS-BAT-008"
+      ],
+      "source": "CON-BAT-002",
+      "status": "covered"
+    },
+    {
+      "reason": "The single code and symbol interface is respected. Encoding is deferred to sw-req (OP-SYS-006). Arbitration between codes is tracked under STK-BAT-004 (OP-SYS-009).",
+      "requirements": [
+        "SYS-BAT-004",
+        "SYS-BAT-005",
+        "SYS-BAT-006"
+      ],
+      "source": "CON-BAT-003",
+      "status": "covered"
+    },
+    {
+      "reason": "Not cited and not dispositioned. Tracked by the SQ-01 minor finding.",
+      "requirements": [],
+      "source": "CON-BAT-004",
+      "status": "gap",
+      "tracked_by": "F-sys-req-set-r3-021"
+    },
+    {
+      "reason": "Power-on output and display state, and the start-up sensor check, are open (OP-SYS-012).",
+      "requirements": [],
+      "source": "start-up",
+      "status": "gap",
+      "tracked_by": "OP-SYS-012"
+    },
+    {
+      "reason": "Monitoring of the highest temperature is stated. The output state on entry (OP-SYS-012) and the display with no active condition (OP-SYS-014) are open.",
+      "requirements": [
+        "SYS-BAT-001",
+        "SYS-BAT-002"
+      ],
+      "source": "normal operation",
+      "status": "partial",
+      "tracked_by": "OP-SYS-012"
+    },
+    {
+      "reason": "Out-of-range readings (open/short) are covered. In-range wrong readings (OP-SYS-010) and the use of a faulty reading (OP-SYS-011) are open.",
+      "requirements": [
+        "SYS-BAT-003"
+      ],
+      "source": "invalid input",
+      "status": "partial",
+      "tracked_by": "OP-SYS-010"
+    },
+    {
+      "reason": "The output reaction to a sensor fault (OP-SYS-004), detection time (OP-SYS-005) and the code shown with competing conditions (OP-SYS-009) are open.",
+      "requirements": [
+        "SYS-BAT-003",
+        "SYS-BAT-004"
+      ],
+      "source": "fault detection and reaction",
+      "status": "partial",
+      "tracked_by": "OP-SYS-004"
+    },
+    {
+      "reason": "Resume conditions (OP-SYS-003), sensor-fault end (OP-SYS-008) and display withdrawal (OP-SYS-014) are open.",
+      "requirements": [
+        "SYS-BAT-007",
+        "SYS-BAT-008"
+      ],
+      "source": "recovery",
+      "status": "partial",
+      "tracked_by": "OP-SYS-003"
+    },
+    {
+      "reason": "Monitoring while switched off and state persistence across power off/on are open (OP-SYS-013).",
+      "requirements": [],
+      "source": "shutdown",
+      "status": "gap",
+      "tracked_by": "OP-SYS-013"
+    },
+    {
+      "reason": "No temperature value (OP-SYS-001, OP-SYS-002) and no reaction-time value (OP-SYS-005) is stated.",
+      "requirements": [
+        "SYS-BAT-001",
+        "SYS-BAT-002"
+      ],
+      "source": "limits",
+      "status": "partial",
+      "tracked_by": "OP-SYS-001"
+    }
+  ],
+  "schema": "forge-c-hi/coverage-matrix@1",
+  "stage": "sys-req"
+}

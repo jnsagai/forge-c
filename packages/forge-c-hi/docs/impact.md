@@ -9,24 +9,26 @@ Claude Sonnet as author, GPT-6.1 Terra as inspector, through their CLIs with the
 
 ## 1. What a reviewer still has to find (the main result)
 
-The same independent inspector (GPT-6.1 Terra, the package's inspector skill, one item round and one set round, no
-rework) judged two finished requirement sets **fresh**, written from the same inputs:
+Two finished requirement sets, written from the same inputs, were judged **fresh** with the package's inspector skill
+(one item round over all items and one set round, no rework) by two different judges:
 
-| Requirement set | Items | Requirements still holding a blocking defect | Blocking findings | Major findings |
-|---|---|---|---|---|
-| One call with a carefully written prompt (the package's rules, "ask, do not guess") | 97 | **20 (20.6 per 100)** | 24 | 6 |
-| The package's accepted output (run 6) | 93 | **1 (1.1 per 100)** | 2 | 8 |
+| Judge | Requirement set | Items | With a blocking or major defect | With a blocking defect | Blocking / major findings |
+|---|---|---|---|---|---|
+| **Claude Opus 5.5** (another family; judged neither set before) | one call, carefully written prompt | 97 | **27 (27.8 per 100)** | 1 | 2 / 31 |
+| **Claude Opus 5.5** | package, run 6 (accepted) | 93 | **17 (18.3 per 100)** | 1 | 2 / 18 |
+| GPT-6.1 Terra (the inspector run 6 was reworked against) | one call | 97 | 23 (23.7 per 100) | 20 | 24 / 6 |
+| GPT-6.1 Terra | package, run 6 | 93 | 4 (4.3 per 100) | 1 | 2 / 8 |
 
-Counting rule, applied to both arms alike: findings that only say the governance file is absent are left out (the
-test set-up gave neither arm one, and both got that complaint); coverage-matrix rows are left out; a requirement
-counts once however many blocking findings name it. Unadjusted counts are in the records.
+**How to read it.** With the independent judge, the package's set holds about a third fewer defective requirements
+(18.3 against 27.8 per 100). With the judge it was reworked against, the difference looks far larger (4.3 against
+23.7): part of that is the package fitting its own inspector, so the independent number is the one to quote. The two
+judges also grade severity differently (Terra calls most of these defects blocking, Opus major). The defects in the
+one-call set are mostly contradictions with the given constraints and wrong values; those left in the package's set
+include cases where a watchdog reset can interrupt a required reaction. One sample per arm.
 
-The blocking findings on the one-call set are mostly contradictions with the given constraints (detection "at the
-instant" a limit expires where the constraints allow 100 µs; an unconditional watchdog refresh where servicing must
-stop at a fault) and wrong values. They are the kind of defect a human review exists to find; the package's inspection
-and rework removed nearly all of them before review. The package's set has slightly more major findings, and the one
-blocking defect it still holds (SYS-SUP-025, a safe-state timing that a watchdog reset can interrupt) passed its own
-inspections. Records: `eval/residual-engineered.json`, `eval/residual-package.json` and their `.found.json`.
+Counting rule, the same for every arm (`evaluation/residual_summary.py`): findings that only say the governance file is
+absent are left out (the set-up gave no arm one), coverage-matrix rows are left out, and a requirement counts once.
+Records: `eval/residual-*.json` and `.found.json`.
 
 ## 2. Three ways to write the same requirements
 
@@ -40,9 +42,9 @@ inspections. Records: `eval/residual-engineered.json`, `eval/residual-package.js
 | Model time per requirement | under 1 s | under 1 s | about 18 s (run 6, both stages) |
 
 **How to read it:** a good prompt closes most of the wording gap and asks about as many questions with the same model,
-so neither is the package's value. Its value is that a set comes out with far fewer defects left for the reviewer
-(section 1), with the checks enforced instead of requested, and with evidence a reviewer can verify. It costs about 25
-times the model time.
+so neither is the package's value. Its value is fewer defects left for the reviewer (about a third fewer by an
+independent judge, section 1), checks that are enforced instead of requested, and evidence a reviewer can verify. It
+costs about 25 times the model time.
 
 ## 3. Seeded defects
 

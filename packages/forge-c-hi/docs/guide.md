@@ -173,7 +173,7 @@ python3 $HI status
 python3 $HI seal                                                # READY_FOR_OFFLINE_REVIEW or BLOCKED with gaps
 ```
 
-A [terminal capture of the gates and the seal](../../../specs/023-high-integrity-vmodel-skills/evidence/demo/README.md) on the
+A [terminal capture of the gates and the seal](https://github.com/jnsagai/forge-c/blob/forge-c-hi-v0.1.4/specs/023-high-integrity-vmodel-skills/evidence/demo/README.md) on the
 accepted demo project shows what the last two commands print.
 
 Or work **assisted**: ask your agent to use the `hi-intake` skill, then `hi-sys-req-author`, run `hi gate sys-req`,
@@ -205,12 +205,12 @@ The five-minute story, inputs, expected outputs, reset and the fallback if a liv
 
 | Example | Input class | What it shows | Recorded result |
 |---|---|---|---|
-| `examples/safety-supervisor` | natural-language needs | Governance (actors, use cases), then system requirements, then software requirements, with two-phase inspection | Run 6: both stages ACCEPTED in 5 passes, 93 system and 104 software requirements, sealed READY ([evidence](../../../specs/023-high-integrity-vmodel-skills/evidence/us1-p1-demo/README.md)) |
-| `examples/iwdg-driver` | reference manual (bring your own copy) | Driver interface requirements cited by section and page, checked against a local index of the manual | 51 requirements, 73 citations all resolving in the index, ACCEPTED in 7 passes, sealed READY ([evidence](../../../specs/023-high-integrity-vmodel-skills/evidence/us2-driver/README.md)) |
+| `examples/safety-supervisor` | natural-language needs | Governance (actors, use cases), then system requirements, then software requirements, with two-phase inspection | Run 6: both stages ACCEPTED in 5 passes, 93 system and 104 software requirements, sealed READY ([evidence](https://github.com/jnsagai/forge-c/blob/forge-c-hi-v0.1.4/specs/023-high-integrity-vmodel-skills/evidence/us1-p1-demo/README.md)) |
+| `examples/iwdg-driver` | reference manual (bring your own copy) | Driver interface requirements cited by section and page, checked against a local index of the manual | 51 requirements, 73 citations all resolving in the index, ACCEPTED in 7 passes, sealed READY ([evidence](https://github.com/jnsagai/forge-c/blob/forge-c-hi-v0.1.4/specs/023-high-integrity-vmodel-skills/evidence/us2-driver/README.md)) |
 | `examples/safety-supervisor/accepted` | the accepted run 6 project | The input for the no-model demo and the review report: needs, 93 + 104 requirements, every gate and inspection round | gates PASS, seal READY in about a second ([README](../examples/safety-supervisor/accepted/README.md)) |
-| `examples/battery-monitor` | 5 loose needs | A small example for a person to answer the questions, timed | not yet run ([protocol](../../../specs/023-high-integrity-vmodel-skills/evidence/person-timed/PROTOCOL.md)) |
+| `examples/battery-monitor` | 5 loose needs | A small example for a person to answer the questions, timed | not yet run ([protocol](https://github.com/jnsagai/forge-c/blob/forge-c-hi-v0.1.4/specs/023-high-integrity-vmodel-skills/evidence/person-timed/PROTOCOL.md)) |
 | both, linked | `hi init --link <driver-project>:driver_interface` | Middleware software requirements cite the driver's requirements, and the trace gate checks them across projects | 11 `interfaces` links, all valid, sealed READY |
-| `examples/safety-supervisor`, full V (experimental) | natural-language needs | The conductor over all ten stages, with C code, unit tests, coverage and Renode simulation | **Not completed.** System requirements to software design ACCEPTED. Unit verification: the tests fail on the current code, and the author sent the failures back to design as code defects; rework is in progress. Integration and qualification results exist only for an earlier design; system qualification never ran ([evidence](../../../specs/023-high-integrity-vmodel-skills/evidence/us4-full-v/README.md)) |
+| `examples/safety-supervisor`, full V (experimental) | natural-language needs | The conductor over all ten stages, with C code, unit tests, coverage and Renode simulation | **Not completed.** System requirements to software design ACCEPTED. Unit verification: the tests fail on the current code, and the author sent the failures back to design as code defects; rework is in progress. Integration and qualification results exist only for an earlier design; system qualification never ran ([evidence](https://github.com/jnsagai/forge-c/blob/forge-c-hi-v0.1.4/specs/023-high-integrity-vmodel-skills/evidence/us4-full-v/README.md)) |
 
 For the driver example, put your own copy of the vendor reference manual at `docs/rm0486.pdf` and run
 `hi doc-index docs/rm0486.pdf --doc-id RM0486` before the conductor (`--stage sw-req`). The manual and its index stay in

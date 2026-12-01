@@ -31,7 +31,8 @@ Draft prepared by Claude for the owner, who submits personally (deadline 2026-12
 
 On the fictional Safety Supervisor example, the same independent inspector judged, fresh, a requirement set written
 by one carefully prompted call (the package's rules, "ask, do not guess") and the package's accepted set, from the
-same inputs: the one-call set still held a blocking defect in 20 of 97 requirements, the package's in 1 of 93.
+same inputs: judged by a model from another family (Claude Opus), the one-call set held a blocking or major defect in 27 of 97
+requirements and the package's in 17 of 93, about a third fewer (by the package's own inspector, 23 against 4).
 A good prompt fixes the wording (6.2 against 0.0 rule violations per 100) and asks about as many questions with the
 same model (10 against 12), so the package's value is what it leaves for the reviewer, the checks it enforces, and the
 sealed, verifiable evidence with a ReqIF export. It costs about 25 times the model time. Seeded-defect detection was
@@ -72,6 +73,19 @@ what stops it from winning. What changed:
 | No person answered the questions | Five-need example and a timing protocol (owner) |
 | Catalogue publication open | Owner |
 | Inconsistencies (guard scope, waivers, versions, profile tables, stale rows, "agent evaluation") | Fixed in README and docs |
+
+### Second review (2026-12-01, cold reviewer scored 63 of 100) and what was done
+
+| Point | Done |
+|---|---|
+| No business-relevant impact number | Residual-defect measure: the same independent inspector judged fresh a one-call set (carefully written prompt) and the package's accepted set, same inputs; a second judge from another family (Claude Opus) checks the first (`docs/impact.md`) |
+| Overclaims (47 against 10 questions, 154 findings, "a reviewer can trust", industry coverage, demo step 3) | Corrected: 12 against 10 with the same model; 98 findings plus 56 coverage rows; tagline, industry line and demo wording fixed |
+| No export to requirements tools | `hi export --format reqif|csv` (ReqIF 1.2 for DOORS, Polarion, Jama), in the demo, tested |
+| README too long, links break outside the repository | README cut to one page, details in `docs/guide.md`, impact summary in `docs/impact.md`, outside links point at the release tag |
+| Guard allowed everything without a role; hook passed when the guard was missing | No agent tool call may write gate evidence, state or sealed packages in any mode; the hook fails closed in a forge-c-hi project whose guard is missing; tests |
+| Kiro inspector agent missing | `hi-inspector-kiro` with Kiro's read-only `read` tools, deployed by APM to `.kiro/agents/` |
+| 1,400-line conductor, 185-line `run_stage` | Split into a 650-line stage loop and three modules; `run_stage` into four phase methods; regression test for a behaviour the split could have changed |
+| The demo shows no AI | Five-need example run with real models to its first block on questions; the person's answers are the owner's part |
 
 ## 6. Delivery guideline check
 

@@ -1,0 +1,197 @@
+{
+  "dropped": 0,
+  "findings": [
+    {
+      "blocked_by": "OP-SYS-005",
+      "checklist_item": "IQ-06",
+      "description": "SYS-BAT-003 says 'When one of the four NTC temperature sensors is disconnected (open circuit) or short-circuited, the system shall classify that sensor as faulty' but sets no maximum time from the disconnection or short circuit to the classification. A test therefore has no limit for a late detection. OP-SYS-005 (blocking) already asks for this time.",
+      "id": "F-sys-req-item-r3-001",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:11:21Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Once OP-SYS-005 is decided, state the maximum time in ms from the sensor disconnection or short circuit to the sensor being classified as faulty, observable as the sensor-fault code.",
+      "round": 3,
+      "severity": "blocking",
+      "status": "open",
+      "target_id": "SYS-BAT-003"
+    },
+    {
+      "checklist_item": "IQ-09",
+      "description": "SYS-BAT-003 makes the fault observable only through the sensor-fault code of SYS-BAT-004. SYS-BAT-004 sends no code while SYS-BAT-001 or SYS-BAT-002 is active. SYS-BAT-001 and SYS-BAT-002 use the 'highest of the four battery temperatures' and do not exclude a faulty sensor. If a short or open circuit reads as an extreme hot value, the fault itself triggers the charge stop or motor cut and hides the observable this requirement names. No open point asks whether a faulty sensor's reading counts toward the highest temperature. OP-SYS-004 covers the output reaction only.",
+      "id": "F-sys-req-item-r3-002",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:11:21Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Record whether a faulty sensor's reading is excluded from the highest temperature of SYS-BAT-001/SYS-BAT-002 (extend OP-SYS-004 or add a blocking open point). Make sure SYS-BAT-003 names an observable that is reachable for both fault modes.",
+      "round": 3,
+      "severity": "major",
+      "status": "open",
+      "target_id": "SYS-BAT-003"
+    },
+    {
+      "blocked_by": "OP-SYS-005",
+      "checklist_item": "IQ-06",
+      "description": "SYS-BAT-004 requires the sensor-fault code and warning symbol to be sent 'While at least one temperature sensor is classified as faulty ...' but sets no maximum time from the classification (or from the sensor fault) to the code reaching the display unit. A test has no pass limit for a delayed or missing message. OP-SYS-005 (blocking) lists the display requirements.",
+      "id": "F-sys-req-item-r3-003",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:11:21Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Once OP-SYS-005 is decided, state the maximum time in ms from the sensor-fault classification to the sensor-fault code and warning symbol being sent to the display unit.",
+      "round": 3,
+      "severity": "blocking",
+      "status": "open",
+      "target_id": "SYS-BAT-004"
+    },
+    {
+      "blocked_by": "OP-SYS-009",
+      "checklist_item": "IQ-06",
+      "description": "SYS-BAT-006 applies only while the main power switch is open because of the motor-cut limit AND the charge enable is NOT deactivated because of the charge-stop limit. Its own rationale says that when the motor-cut limit is above the charge-stop limit, the charge enable is already deactivated whenever the switch opens. That is the likely case ('dangerously hot' vs 'too hot', STK-BAT-001/002). The precondition can then occur only if charging resumes before motor power (OP-SYS-003). Otherwise it never occurs, and the rider is not told why the bike stopped (STK-BAT-004). No reaction-time limit is ",
+      "id": "F-sys-req-item-r3-004",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:11:21Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Once OP-SYS-009 decides the code priority, remove or restate the exclusion so that the motor-cut code is shown when the main power switch opens on the motor-cut limit. Add the time limit from OP-SYS-005.",
+      "round": 3,
+      "severity": "major",
+      "status": "open",
+      "target_id": "SYS-BAT-006"
+    },
+    {
+      "blocked_by": "OP-SYS-003",
+      "checklist_item": "IQ-06",
+      "description": "SYS-BAT-007 triggers on 'the charge resume condition', which no requirement, glossary or input defines (rationale: content is OP-SYS-003). A verifier cannot set up the trigger, and cannot tell a correct activation from an early or late one. No time limit from the condition being met to activation is stated either (OP-SYS-005).",
+      "id": "F-sys-req-item-r3-005",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:11:21Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Once OP-SYS-003 is decided, state the charge resume condition (temperature in degrees Celsius, any hold time or rider action) in the requirement or in a referenced definition. Add the maximum activation time from OP-SYS-005.",
+      "round": 3,
+      "severity": "blocking",
+      "status": "open",
+      "target_id": "SYS-BAT-007"
+    },
+    {
+      "checklist_item": "IQ-03",
+      "description": "SYS-BAT-007 says 'after a charge stop' without tying it to SYS-BAT-001. SYS-BAT-004 and SYS-BAT-005 use the defined phrase 'deactivated because of the charge-stop temperature limit'. OP-SYS-004 may decide that a sensor fault also deactivates the charge enable. Read loosely, SYS-BAT-007 would then reactivate the charge enable once the resume condition is met, even while a sensor is still faulty.",
+      "id": "F-sys-req-item-r3-006",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:11:21Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Name the trigger as the charge enable output having been deactivated because of the charge-stop temperature limit (SYS-BAT-001), using the same wording as SYS-BAT-004/005.",
+      "round": 3,
+      "severity": "major",
+      "status": "open",
+      "target_id": "SYS-BAT-007"
+    },
+    {
+      "blocked_by": "OP-SYS-003",
+      "checklist_item": "IQ-06",
+      "description": "SYS-BAT-008 triggers on 'the resume condition', which is not defined anywhere (rationale: OP-SYS-003). A verifier cannot set up the trigger or judge when the main power switch must close. No time limit from the condition being met to the switch closing is stated (OP-SYS-005).",
+      "id": "F-sys-req-item-r3-007",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:11:21Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Once OP-SYS-003 is decided, state the motor-power resume condition (temperature in degrees Celsius, any hold time or rider action) or reference its definition. Add the maximum closing time from OP-SYS-005.",
+      "round": 3,
+      "severity": "blocking",
+      "status": "open",
+      "target_id": "SYS-BAT-008"
+    },
+    {
+      "checklist_item": "IQ-03",
+      "description": "SYS-BAT-008 says 'the resume condition'. OP-SYS-003 and the SYS-BAT-007 rationale call it the 'motor-power resume condition', separate from the 'charge resume condition' of SYS-BAT-007. An implementer can read the bare term as the charge resume condition. 'after a motor cut' is also not tied to SYS-BAT-002 ('open because of the motor-cut temperature limit'), so the requirement could close the switch after an opening for another reason (OP-SYS-004).",
+      "id": "F-sys-req-item-r3-008",
+      "phase": "item",
+      "raised_by": {
+        "created_utc": "2026-12-01T22:11:21Z",
+        "harness": "claude-code",
+        "input_hashes": {},
+        "model": "opus",
+        "model_family": "claude",
+        "role": "inspector",
+        "run_id": "r20261201T220149Z-0c7d35",
+        "skill": "hi-sys-req-inspector",
+        "skill_version": "0.1.3"
+      },
+      "requested_change": "Use the term 'motor-power resume condition' as in OP-SYS-003. State the trigger as the main power switch output having been opened because of the motor-cut temperature limit (SYS-BAT-002).",
+      "round": 3,
+      "severity": "major",
+      "status": "open",
+      "target_id": "SYS-BAT-008"
+    }
+  ],
+  "judged": [
+    "SYS-BAT-003",
+    "SYS-BAT-004",
+    "SYS-BAT-006",
+    "SYS-BAT-007",
+    "SYS-BAT-008"
+  ],
+  "phase": "item",
+  "round": 3,
+  "schema": "forge-c-hi/findings@1",
+  "stage": "sys-req"
+}

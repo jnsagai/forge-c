@@ -1,0 +1,24 @@
+{
+  "basis": {
+    "checklists/requirements-item.json": "d03998b0a068342407c45ad9f1ecbd82a01000831ae97fbe3b6e9db541c0a25a",
+    "checklists/requirements-set.json": "36a71b105f9cb0f75161ba80803249fb8ce3deabc3cba072e21d2947de9d561f",
+    "hi-sys-req-inspector": "f4f771c86ce12451a4da74884fae2e6c795a384632b147e49a012c93027654ec"
+  },
+  "inputs": {
+    "needs/constraints.md": "b3b058d66262a8338ef4ffb9135c43854fa277884ae6dda71cc66c3b9fc44e43",
+    "needs/product-decisions.md": "d5cdc08a37a2d941db82e2ee6d8a7c579720851c30a8f5f833f355e1dc544761",
+    "needs/stakeholder-needs.md": "5b385b63cb7d9d25510add06c94525aebe63874c158416eb253da6472731dcc0"
+  },
+  "items": {
+    "SYS-BAT-001": "8fa09e3261da489a8374bf2f4dc812bc8a94d40d12a4a37152159731b1e67dea",
+    "SYS-BAT-002": "f0843f57c99ea134caac9b6474df597ff5a5426730fa3b7ce8d9504ac7a4c136",
+    "SYS-BAT-003": "48f6e88d7212e9b4c463067e938fb39c0352f3cd3821954626f980399ebc6363",
+    "SYS-BAT-004": "f77fedd6d8c3964d5e5bb4d6b4ea4346dfca7b2605dc034b7fb60ae0ab187a1c",
+    "SYS-BAT-005": "858a5bbbbe68a567f5a01d0113323ad4ad98c3402ee7e339e507989c11120c4a",
+    "SYS-BAT-006": "6e61c35a2b19bcabe6ca27ffe552d7ba88854131a7d8a0f60865db17839f8a72",
+    "SYS-BAT-007": "e784d9623f1c752ce2a0dc114e7f06ae39182c6c2e25567c6d213cb3057297d5",
+    "SYS-BAT-008": "635d7e3d8989aa8fe6abb7b663433fd0b661bd97cfd32093fc5506e4b54dd2e1",
+    "SYS-BAT-009": "c2bd85bc5d73acc64188b27d55c9642758eb620f62b20bdd7a38e5f841da4eec"
+  },
+  "schema": "forge-c-hi/judged@1"
+}

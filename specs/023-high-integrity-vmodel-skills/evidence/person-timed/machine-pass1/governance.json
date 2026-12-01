@@ -1,0 +1,25 @@
+{
+  "schema": "forge-c-hi/governance@1",
+  "stage": "sys-req",
+  "actors": [
+    {"id": "ACT-BAT-001", "name": "Rider", "description": "Person riding and charging the electric bicycle; sees the display unit and uses the bike after a stop."},
+    {"id": "ACT-BAT-002", "name": "Battery pack", "description": "Cell groups with four NTC temperature sensors (CON-BAT-001); the physical source of the temperature the monitor reads."},
+    {"id": "ACT-BAT-003", "name": "Power outputs", "description": "Main power switch (motor supply) and charge enable, two separate controller outputs (CON-BAT-002), driven by the monitor."},
+    {"id": "ACT-BAT-004", "name": "Display unit", "description": "Shows a two-digit fault code and a warning symbol sent by the controller (CON-BAT-003)."}
+  ],
+  "use_cases": [
+    {"id": "UC-BAT-001", "title": "Stop charging when too hot", "actor": "ACT-BAT-002", "goal": "Protect the pack from overheating during charging by disabling the charge enable when the battery temperature is too hot.", "needs": ["STK-BAT-001"], "origin": "generated"},
+    {"id": "UC-BAT-002", "title": "Cut motor power when dangerously hot", "actor": "ACT-BAT-002", "goal": "Protect the pack and rider while riding by opening the main power switch when the battery becomes dangerously hot.", "needs": ["STK-BAT-002"], "origin": "generated"},
+    {"id": "UC-BAT-003", "title": "Detect and report sensor faults", "actor": "ACT-BAT-002", "goal": "Detect a broken or disconnected temperature sensor so that the fault does not go unnoticed and is reported to the rider.", "needs": ["STK-BAT-003"], "origin": "generated"},
+    {"id": "UC-BAT-004", "title": "Inform rider of overheating and stop reason", "actor": "ACT-BAT-001", "goal": "Tell the rider through the display unit that the battery is too hot and why the bike stopped, using a fault code and warning symbol.", "needs": ["STK-BAT-004"], "origin": "generated"},
+    {"id": "UC-BAT-005", "title": "Resume use after cool-down", "actor": "ACT-BAT-001", "goal": "Let the rider use the bike again after the battery has cooled down, without a workshop visit.", "needs": ["STK-BAT-005"], "origin": "generated"}
+  ],
+  "out_of_scope": [],
+  "assumptions": [
+    {"id": "ASM-BAT-001", "text": "The monitor is the only system-level function in scope; the motor controller, charger and display rendering behind the two outputs and the display interface are outside the product and behave as constraints CON-BAT-002 and CON-BAT-003 describe."},
+    {"id": "ASM-BAT-002", "text": "'Too hot' (STK-BAT-001) and 'dangerously hot' (STK-BAT-002) are two temperature levels whose values are not stated in the inputs; the requirement stage records them as open points rather than choosing numbers."},
+    {"id": "ASM-BAT-003", "text": "The 'why the bike stopped' in STK-BAT-004 is conveyed only through the two-digit fault code and warning symbol of CON-BAT-003; no other display or audio channel is assumed."},
+    {"id": "ASM-BAT-004", "text": "The rider is the only actor who acts on the bike after a stop; workshop tools or service interfaces are not part of the product (STK-BAT-005 asks to avoid them)."}
+  ],
+  "open_points": []
+}

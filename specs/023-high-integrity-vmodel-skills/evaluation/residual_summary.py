@@ -19,9 +19,13 @@ def summary(record: Path) -> dict:
             and not f.get("description", "").lower().startswith("coverage")]
     blocking = [f for f in kept if f.get("severity") == "blocking"]
     reqs = {f.get("target_id") for f in blocking if f.get("target_id") not in (None, "SET")}
+    serious = {f.get("target_id") for f in kept if f.get("severity") in ("blocking", "major")
+               and f.get("target_id") not in (None, "SET")}
     n = rec["metrics"]["items"]
     return {"judge": rec.get("inspector_model"), "items": n, "requirements_with_blocking": len(reqs),
-            "per_100": round(100.0 * len(reqs) / max(1, n), 1), "blocking_findings": len(blocking),
+            "per_100": round(100.0 * len(reqs) / max(1, n), 1),
+            "requirements_with_blocking_or_major": len(serious),
+            "serious_per_100": round(100.0 * len(serious) / max(1, n), 1), "blocking_findings": len(blocking),
             "set_level_blocking": sum(1 for f in blocking if f.get("target_id") == "SET"),
             "major_findings": sum(1 for f in kept if f.get("severity") == "major")}
 

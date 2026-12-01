@@ -214,3 +214,31 @@ not the requirement demo, whose runs predate the recording.
 - The only measured money is $98.15 for 67 inspector calls on the API, about $1.46 per call. Nothing else is estimated.
 - The large prompt totals come from the code stages, where each call reads the design, the code and the tests; the
   requirement stages read far less, but their token counts were not recorded.
+
+### 7.4 What a fresh inspection still finds (added after the second review, 2026-12-01)
+
+The fairest measure of what the package is for: how many defects a requirement set still holds when it reaches the
+reviewer. The package's inspector skill (one item round over all items and one set round, no rework) judged two
+finished sets **fresh**, written from the same inputs (`accepted/needs`, decisions `a7c519`): the engineered-prompt set
+of baseline 4 and the package's accepted set of run 6. Runner: `run_eval.py residual`; counting:
+`residual_summary.py` (findings that only say the governance file is absent are left out, since the set-up gave
+neither arm one and both got that complaint; coverage rows are left out; a requirement counts once).
+
+| Judge | Set | Items | Requirements with a blocking defect | Blocking findings | Major findings |
+|---|---|---|---|---|---|
+| GPT-6.1 Terra (the inspector that accepted run 6) | engineered prompt, one call | 97 | 20 (20.6 per 100) | 24 | 6 |
+| GPT-6.1 Terra | package, run 6 | 93 | 1 (1.1 per 100) | 2 | 8 |
+| Claude Opus 5.5 (another family, judged neither set before) | engineered prompt, one call | 97 | 1 (1.0 per 100) | 2 | 31 |
+| Claude Opus 5.5 | package, run 6 | 93 | 1 (1.1 per 100) | 2 | 18 |
+
+Requirements with a blocking **or major** defect: Terra 23 of 97 against 4 of 93; **Opus 27 of 97 against 17 of 93**.
+The two judges grade severity differently, so the blocking-or-major count is the comparable one. With the judge from
+another family, the package's set holds about a third fewer defective requirements; with the judge it was reworked
+against, about five times fewer. **The independent figure is the one to quote.**
+
+- The one-call set's blocking findings are mostly contradictions with the given constraints and wrong values; the
+  package's inspection and rework removed nearly all of them before review.
+- Bias to keep in mind: Terra is the model whose findings the package's set was reworked against. The Claude Opus 5.5
+  rows (a judge from another family that judged neither set before) check that.
+- The package's set has slightly more major findings; its one remaining blocking defect (SYS-SUP-025) passed its own
+  inspections. One sample per arm.
