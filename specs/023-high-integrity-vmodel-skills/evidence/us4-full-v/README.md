@@ -91,6 +91,7 @@ returned integration result as well. Every pass up to 42 ended BLOCKED, except p
 | 76 | system requirements, system architecture, software requirements (kept) and software architecture ACCEPTED; software design returned OP-SWU-058 to the software architecture; then every author call through the OpenAI API ended "Quota exceeded. Check your plan and billing details." | the OpenAI API credit is used up; the conductor took it for a usage limit and now names it; Claude switched the author to account access (the default) after a test call through the account answered |
 | 77 | author and inspector both on account access: requirements and architecture kept; software architecture BLOCKED on OP-SWC-066 with one blocking finding (OP-SWU-058 returned by the software design) | the fault entries and the checked load of CON-SUP-218 cannot be written in C11; Claude answered with round 63 (CON-SUP-224): short target-only assembly veneers |
 | 78 | requirements and architecture ACCEPTED, software architecture for the first time in attempt 3; software design BLOCKED on five open points (core facts) and two blocking findings that follow from them (empty idle preparation, checked load that never refuses on the target) | Claude answered with round 64: CON-SUP-225 (Armv8-M core facts: system control, interrupt target state, IPSR, exception return value, frame, fault status, accepted refusal frame) and CON-SUP-226 (slowest watchdog clock for bounding waits, 28 kHz) |
+| 79 | system requirements, system architecture, software requirements, software architecture and software design ACCEPTED (first time in attempt 3 for the design since pass 62); unit verification stopped by the author's ChatGPT account usage limit, which resets on 2026-12-05 | the OpenAI API credit was already used up (pass 76) and the Anthropic API credit too (pass 67); no second model family is available until the owner adds credit or the account resets |
 
 Before pass 39 the Lexar drive with the disk image was remounted (2026-11-26 08:19) and the image gave input/output
 errors; it was attached again with the owner's approval, and `git fsck` of the run repository was clean.
@@ -124,6 +125,8 @@ System integration and system qualification had no result up to pass 42; softwar
 - **CON-SUP-218 is a sixth item the integrator confirms on the target:** where the checked memory lies, that it stays
   readable, and that a refused check read ends in a precise bus fault the supervisor recovers from. The simulator
   cannot refuse a permitted read, so here only the software reaction to an injected refusal is tested.
+- **CON-SUP-189 and CON-SUP-225 are core facts from Claude's knowledge of the Armv8-M architecture,** given as
+  product input. They were not checked against an Arm document in the controlled inputs.
 - **CON-SUP-200 is an observation**, made by Claude on the simulator. It is not a product decision.
 - **Coverage is measured on the test build** (`HI_TEST_BUILD`), not on the product build.
 - **Simulation is not hardware.** Renode is not cycle accurate (50 MIPS assumed). Timing results say nothing about
