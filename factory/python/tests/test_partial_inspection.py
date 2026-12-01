@@ -324,3 +324,32 @@ def test_terminal_disposition_does_not_mark_a_native_pass(campaign, monkeypatch)
     assert classify_order(rec, None, {}) is None
     assert rec["passed"] == set()
     assert partial.snapshot(c.ws)["status"] == "PASS_WITH_OPEN_FINDINGS"
+
+
+@pytest.mark.parametrize("campaign", [True], indirect=True)
+def test_recovery_scope_reconciles_renumbering_and_keeps_unproved_obligations_open(campaign, monkeypatch):
+    from forge_factory.inspection import recovery_context, recovery_lineage
+
+    c = campaign
+    manifest = {**c.manifest, "purpose": "ASPICE_ONLY", "vendor_code_recovery": True,
+                "target": {"safety_allocation": "NOT_ASSESSED: engineering only"}, "aspice_development": {"scope": "test"},
+                recovery_context.POLICY: recovery_context.VERSION}
+    write(c.ws / ".forge-run/manifest.json", manifest)
+    original, *_ = partial._indexes(c.st, c.wo)
+    keys = list(original["requirements"].values())
+    ledger = {"first": "previous", "baseline": c.last["baseline_hash"],
+              "sources": {"previous": {k: [k] for k in keys}}}
+    monkeypatch.setattr(recovery_lineage, "read", lambda *_: ledger)
+    # Display numbers rotate in the original scope. The current independently judged requirement identities do not.
+    ids = list(original["requirements"])
+    original["requirements"] = dict(zip(ids, keys[1:] + keys[:1]))
+    with partial.database(create=True) as db:
+        db.execute("UPDATE scopes SET checks=? WHERE wo=?", (json.dumps(original), c.wo))
+    result, _ = partial._basis(c.st)
+    assert result["counts"]["requirements"] == {"total": 8, "passed": 7}
+    assert result["passed"] == 18 and result["total"] == 19 and not result["holds"]
+    ledger["sources"]["previous"][keys[-1]] = []
+    result, _ = partial._basis(c.st)
+    assert result["counts"]["requirements"] == {"total": 8, "passed": 6}
+    assert result["reconciliation"]["unproven"] == [keys[-1]]
+    assert "FROZEN_INSPECTION_SCOPE_CHANGED" in result["holds"]
