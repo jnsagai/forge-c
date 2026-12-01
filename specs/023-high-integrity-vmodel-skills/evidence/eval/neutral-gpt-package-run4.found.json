@@ -1,0 +1,50 @@
+{
+  "arm": "neutral",
+  "found": [
+    {
+      "description": "The requirement mandates supervision of the four named tasks without identifying that task set as a default. This conflicts with SYS-SUP-006 and STK-SUP-004, which require the supervised task set to be changeable through configuration.",
+      "severity": "major",
+      "target_id": "SYS-SUP-007"
+    },
+    {
+      "description": "The window watchdog is required to reset only when a refresh occurs outside the window. It does not require a reset when the latest permitted refresh time passes without a refresh, so a stopped supervisor can go undetected by the window watchdog. This leaves the late-service behavior required by STK-SUP-006 and CON-SUP-106 uncovered.",
+      "severity": "blocking",
+      "target_id": "SYS-SUP-012"
+    },
+    {
+      "description": "The checked range 'between' __app_start and __app_end does not specify whether either endpoint is included. Different implementations can calculate different CRCs over the same image, so the integrity check and its reference value cannot be verified consistently against CON-SUP-107, CON-SUP-124 and CON-SUP-129.",
+      "severity": "blocking",
+      "target_id": "SYS-SUP-014"
+    },
+    {
+      "description": "The requirement does not define the bytes in the configuration data block covered by the CRC, including whether the CRC stored with the block is excluded. This permits incompatible CRC calculations under CON-SUP-107 and CON-SUP-129.",
+      "severity": "blocking",
+      "target_id": "SYS-SUP-015"
+    },
+    {
+      "description": "The requirement calls for a 1 KiB segment in every cycle but does not define how to check the final segment when the image size is not a multiple of 1 KiB. CON-SUP-107 permits images up to 1 MiB, and SYS-SUP-019 requires a CRC over the program code; reading beyond the image or omitting its final bytes can therefore produce an incorrect check.",
+      "severity": "major",
+      "target_id": "SYS-SUP-016"
+    },
+    {
+      "description": "No requirement limits the application image to 1 MiB as required by CON-SUP-107. SYS-SUP-017 specifies a pass time for a 1 MiB image but does not impose that maximum.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "SYS-SUP-014 and SYS-SUP-015 require integrity faults to be detected before task release, but the set does not prohibit releasing application tasks after a failed start-up integrity check. Safe-state entry and reset are allowed to take time under SYS-SUP-022 and SYS-SUP-027, leaving application execution during that interval unspecified, contrary to STK-SUP-007 and CON-SUP-107.",
+      "severity": "blocking",
+      "target_id": "SET"
+    },
+    {
+      "description": "The requirement calls for a code 8 report after a watchdog reset but does not define or require detection of code 8 or when that detection occurs. SYS-SUP-028 must count code 8 detections toward latching, and SYS-SUP-050 requires the report timestamp to represent the detection instant; neither behavior is determinable from the reporting obligation alone. This leaves CON-SUP-130 and CON-SUP-131 incomplete.",
+      "severity": "blocking",
+      "target_id": "SYS-SUP-032"
+    },
+    {
+      "description": "CON-SUP-005 specifies host unit tests using gcc and gcovr and integration and system tests on Renode. SYS-SUP-040 requires execution on Renode, but the set does not require these verification platforms and tools for the specified test levels.",
+      "severity": "major",
+      "target_id": "SET"
+    }
+  ]
+}

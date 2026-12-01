@@ -9,35 +9,34 @@ Claude Sonnet as author, GPT-6.1 Terra as inspector, through their CLIs with the
 
 ## 1. What a reviewer still has to find (the main result)
 
-Finished requirement sets were judged **fresh** with the package's inspector skill (one item round over all items and
-one set round, no rework). The judge for the headline is **Claude Opus 5.5**, a model from another family that judged
-none of these sets before. Each pair shares its inputs: the package's accepted set of a run, and one call with a
-carefully written prompt (the package's rules, "ask, do not guess") on that run's inputs.
+Three pairs of finished requirement sets: in each pair, one call with a carefully written prompt (the package's rules,
+"ask, do not guess") and the package's accepted set, written from the same inputs by the same author model (Claude
+Sonnet). Every set was judged **fresh** by four judge set-ups. Requirements with a blocking or major defect:
 
-| Inputs (decisions) | One call: with a blocking or major defect | Package: with a blocking or major defect |
-|---|---|---|
-| run 6 (`a7c519`) | 27 of 97 (27.8 per 100) | 17 of 93 (18.3) |
-| run 5 (`6e0085`) | 33 of 99 (33.3) | 11 of 85 (12.9) |
-| run 4 (`d825ac`) | 21 of 78 (26.9) | 10 of 58 (17.2) |
-| **all three** | **81 of 274 (29.6)** | **38 of 236 (16.1)** |
+| Judge and rubric | One call (3 sets, 274 requirements) | Package (3 sets, 236 requirements) | Pairs with fewer in the package |
+|---|---|---|---|
+| GPT-6.1 Terra, the package's inspector skill and checklist (run 6 pair only) | 23 of 97 (23.7 per 100) | 4 of 93 (4.3) | 1 of 1 |
+| Claude Opus, the package's inspector skill and checklist | 81 (29.6) | 38 (16.1) | 3 of 3 |
+| GPT-6.1 Terra, a neutral reviewer prompt | 53 (19.3) | 15 (6.4) | 3 of 3 |
+| **Claude Opus, a neutral reviewer prompt** | **59 (21.5)** | **46 (19.5)** | 2 of 3 (run 4: 27.6 against 26.9) |
 
-- The package's set had fewer defective requirements in all three pairs; pooled, about 45 % fewer. Fisher's exact
-  test on the pooled requirements gives p ≈ 0.0003, but requirements in one set are not independent, so the safer
-  reading is 3 pairs out of 3.
-- **Equal compute.** One call, then one plain review and one fix by the same model (three calls, run 6 inputs): 23 of
-  101 (22.8 per 100). Better than one call, worse than the package (18.3), not significant on one pair (p ≈ 0.48); its
-  fix round also raised the rule violations to 14.9 per 100.
-- **The package's own inspector** (GPT-6.1 Terra, run 6 pair): 23 of 97 against 4 of 93. Part of that larger gap is the
-  package fitting the inspector it was reworked against, so the independent figure is the one to quote.
-- Severity grading differs between judges (Terra calls most of these blocking, Opus major), so the comparable count is
-  blocking **or** major. Set-level findings are counted separately (Opus: 1 for the one-call set and 1 for the
-  package's run 6 set, an unspecified latched mode that can lead to a reset loop).
-- The one-call sets' defects are mostly contradictions with the given constraints and wrong values; those left in the
-  package's sets include cases where a watchdog reset can interrupt a required reaction.
+**What this shows.** The package's sets were reworked against two things: the package's checklist and the judgement
+of GPT-6.1 Terra, its inspector in these runs. Every judge that shares one of them finds clearly fewer defects in the
+package's sets. The one that shares neither finds about the same. The honest reading: the package reliably delivers what
+it optimises for, and an independent reviewer has not yet confirmed fewer defects. Requirements in a set are not
+independent, so the per-requirement test statistics (pooled Fisher p from about 0.00001 to 0.6 depending on the judge)
+overstate the certainty; there are three pairs.
+
+**Equal compute.** One call, then one plain review and one fix by the same model (run 6 inputs, 101 requirements):
+Opus with the checklist 22.8 per 100, Terra neutral 9.9, Opus neutral 16.8, between one call and the package or level
+with it. Its fix round also raised the rule violations to 14.9 per 100.
+
+**Next.** `specs/023-high-integrity-vmodel-skills/evidence/blind-review/`: 40 requirements, 20 from each arm of the run
+6 pair, in random order with the arms hidden, for a person to score.
 
 Counting rule, the same for every arm (`evaluation/residual_summary.py`): findings that only say the governance file is
 absent are left out (the set-up gave no arm one), coverage-matrix rows are left out, a requirement counts once.
-Records: `eval/residual-*.json` with their `.found.json`, `eval/baseline-[4-7]*.json`.
+Records: `eval/residual-*.json`, `eval/neutral-*.json` (each with its `.found.json`), `eval/baseline-[4-7]*.json`.
 
 ## 2. Three ways to write the same requirements
 
@@ -51,8 +50,8 @@ Records: `eval/residual-*.json` with their `.found.json`, `eval/baseline-[4-7]*.
 | Model time per requirement | under 1 s | under 1 s | about 18 s (run 6, both stages) |
 
 **How to read it:** a good prompt closes most of the wording gap and asks about as many questions with the same model,
-so neither is the package's value. Its value is fewer defects left for the reviewer (about 45 % fewer by an
-independent judge over three pairs, section 1), checks that are enforced instead of requested, and evidence a reviewer can verify. It
+so neither is the package's value. Fewer defects left for the reviewer is shown by three judge set-ups but not by
+the most independent one (section 1), checks that are enforced instead of requested, and evidence a reviewer can verify. It
 costs about 25 times the model time.
 
 ## 3. Seeded defects

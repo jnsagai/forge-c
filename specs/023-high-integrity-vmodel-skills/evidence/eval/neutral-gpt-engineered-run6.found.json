@@ -1,0 +1,135 @@
+{
+  "arm": "neutral",
+  "found": [
+    {
+      "description": "Requiring a late-start fault at the instant the limit expires conflicts with SYS-TIM-004 and CON-SUP-127: a task starting exactly at the limit is within the limit. CON-SUP-127 permits detection up to 100 µs later.",
+      "severity": "blocking",
+      "target_id": "SYS-TIM-002"
+    },
+    {
+      "description": "Requiring an overrun fault at the instant the limit expires conflicts with SYS-TIM-004 and CON-SUP-127: an execution time equal to the limit is within the limit. CON-SUP-127 permits detection up to 100 µs later.",
+      "severity": "blocking",
+      "target_id": "SYS-TIM-003"
+    },
+    {
+      "description": "The requirement refers to values outside their allowed ranges but does not define those ranges; the three examples do not establish which other values must be rejected. This leaves configuration validation unverifiable against CON-SUP-115.",
+      "severity": "blocking",
+      "target_id": "SYS-CFG-007"
+    },
+    {
+      "description": "The requirement unconditionally calls for one flow fault report per control cycle, including fault-free cycles. CON-SUP-122 and CON-SUP-123 specify one report for a flow fault.",
+      "severity": "major",
+      "target_id": "SYS-FLW-005"
+    },
+    {
+      "description": "The requirements do not define what task event produces a checkpoint or how many checkpoints each task must produce. SYS-FLW-002 and SYS-FLW-004 therefore do not define a verifiable way to detect skipped tasks and check their order as required by STK-SUP-003 and CON-SUP-104.",
+      "severity": "blocking",
+      "target_id": "SET"
+    },
+    {
+      "description": "The requirement does not specify that the four-byte code CRC reference at __app_crc is outside the checked range, as required by CON-SUP-124.",
+      "severity": "major",
+      "target_id": "SYS-MEM-001"
+    },
+    {
+      "description": "The requirement does not specify that the four-byte configuration CRC reference at __cfg_crc is outside the checked range, as required by CON-SUP-142.",
+      "severity": "major",
+      "target_id": "SYS-MEM-002"
+    },
+    {
+      "description": "Processing exactly one 1 KiB segment per cycle leaves the final segment undefined when the application image length is not a multiple of 1 KiB. SYS-MEM-001 and CON-SUP-107 allow images up to 1 MiB without requiring such alignment.",
+      "severity": "major",
+      "target_id": "SYS-MEM-008"
+    },
+    {
+      "description": "The requirement assigns the supervisor responsibility for keeping the signals low from reset, although CON-SUP-132 specifies that the pins are inputs and external pull-downs hold them low until software configures them. The requirement omits that necessary board behavior.",
+      "severity": "blocking",
+      "target_id": "SYS-SAF-005"
+    },
+    {
+      "description": "The unconditional reset at the first and second detection conflicts with the immediate latch for configuration fault code 9 in SYS-CFG-008 and CON-SUP-115. It also conflicts with the code 8 start-up exception in SYS-RCV-010, SYS-WDG-008 and CON-SUP-130 and CON-SUP-137.",
+      "severity": "blocking",
+      "target_id": "SYS-RCV-001"
+    },
+    {
+      "description": "The unconditional safe-state entry at the third detection conflicts with SYS-RCV-010 and CON-SUP-130 for a code 8 start-up report, which counts toward the latch rule but does not by itself enter the safe state. The requirements do not resolve the behavior when that report is the third code 8 occurrence.",
+      "severity": "blocking",
+      "target_id": "SYS-RCV-002"
+    },
+    {
+      "description": "Saying that a count returns to zero 'only after' 60 seconds permits it never to be cleared. CON-SUP-140 requires the count to return to zero after 60 seconds of fault-free operation.",
+      "severity": "major",
+      "target_id": "SYS-RCV-005"
+    },
+    {
+      "description": "The requirement specifies survival across software and watchdog resets but omits that the latch and fault history do not survive power loss, as specified by CON-SUP-110.",
+      "severity": "major",
+      "target_id": "SYS-RCV-008"
+    },
+    {
+      "description": "The requirement assigns the supervisor responsibility for putting the outputs low when a watchdog reset occurs, but CON-SUP-121 and CON-SUP-132 rely on the reset state and external pull-downs before software configures the pins. It does not specify the necessary board behavior.",
+      "severity": "blocking",
+      "target_id": "SYS-RCV-011"
+    },
+    {
+      "description": "The unconditional report for every detected fault conflicts with CON-SUP-121, which waives the original fault report if a watchdog reset occurs before the report and safe-state entry have completed. SYS-RST-004 instead requires a code 8 report at the next start-up.",
+      "severity": "blocking",
+      "target_id": "SYS-DIA-002"
+    },
+    {
+      "description": "The unconditional 10 ms reporting obligation omits the watchdog-reset exception in CON-SUP-121, under which no report of the fault being handled is required.",
+      "severity": "blocking",
+      "target_id": "SYS-DIA-003"
+    },
+    {
+      "description": "The unconditional 50 ms answer deadline conflicts with SYS-DIA-016 and CON-SUP-139, which extend the deadline by the transmission time of intervening fault reports.",
+      "severity": "major",
+      "target_id": "SYS-DIA-008"
+    },
+    {
+      "description": "The unconditional 50 ms answer deadline conflicts with SYS-DIA-016 and CON-SUP-139, which extend the deadline by the transmission time of intervening fault reports.",
+      "severity": "major",
+      "target_id": "SYS-DIA-009"
+    },
+    {
+      "description": "The unconditional 50 ms answer deadline conflicts with SYS-DIA-016 and CON-SUP-139, which extend the deadline by the transmission time of intervening fault reports.",
+      "severity": "major",
+      "target_id": "SYS-DIA-011"
+    },
+    {
+      "description": "The requirement to answer any other request conflicts with SYS-DIA-015 and CON-SUP-139, which require a request received during answer transmission to be ignored.",
+      "severity": "major",
+      "target_id": "SYS-DIA-012"
+    },
+    {
+      "description": "The unconditional ERR response conflicts with SYS-DIA-015 and CON-SUP-139 when the overlength request is received during answer transmission.",
+      "severity": "major",
+      "target_id": "SYS-DIA-013"
+    },
+    {
+      "description": "The requirements do not define a service request as a line of at most 32 ASCII characters terminated by a line feed, as specified by CON-SUP-138. SYS-DIA-013 and SYS-DIA-014 cover overlength lines and receipt timing but not the complete request format.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "The unconditional STARTUP state until checks pass conflicts with SYS-DIA-023 when a fault is detected during start-up. CON-SUP-130 requires SAFE from the fault detection, with LATCHED overriding the other states.",
+      "severity": "major",
+      "target_id": "SYS-DIA-021"
+    },
+    {
+      "description": "The unconditional SAFE state after a fault detection does not state the code 8 start-up exception in CON-SUP-130 and CON-SUP-137. SYS-RCV-009 counts that report for the latch rule, while SYS-RCV-010 says it does not by itself enter the safe state.",
+      "severity": "major",
+      "target_id": "SYS-DIA-023"
+    },
+    {
+      "description": "The requirement does not define normal operation as having no fault and no service request, leaving its measurement conditions ambiguous against CON-SUP-114.",
+      "severity": "major",
+      "target_id": "SYS-PRF-001"
+    },
+    {
+      "description": "The requirements do not state that integration and system tests run on the Renode simulator, as required by CON-SUP-116. SYS-TST-001 establishes only that the supervisor is verifiable on Renode.",
+      "severity": "major",
+      "target_id": "SET"
+    }
+  ]
+}

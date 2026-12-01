@@ -1,0 +1,135 @@
+{
+  "arm": "neutral",
+  "found": [
+    {
+      "description": "Stopping both watchdogs at detection (SYS-WDG-005, CON-SUP-121) together with the 6-12 ms window of SYS-WDG-002 (CON-SUP-106) means the WWDG resets the device at most 12 ms after the last refresh. For a flow fault detected at the end of a cycle (SYS-SUP-008) that is only about 2 ms later. SYS-SAFE-006 allows the software reset up to 70 ms after detection (50 ms safe state + 20 ms), so the normal recovery is in practice a WWDG reset, and the fault report of SYS-DIAG-003 (about 2.1 ms per line at 115200 baud) is often cut off. Each of these resets is then reported at start-up as code 8 and counted toward the latch (SYS-RST-003, SYS-SAFE-011). So any three faults of different codes latch through code 8. This contradicts the per-code rule of CON-SUP-140 and SYS-SAFE-017 (its example: codes 1, 2, 1, 1 latch only at the third code 1). The conflict between CON-SUP-110/120/121 and CON-SUP-130/140 is not raised (open_points is empty).",
+      "severity": "blocking",
+      "target_id": "SYS-WDG-005"
+    },
+    {
+      "description": "The set does not say whether supervision goes on detecting faults after the first detection, while the system is in SAFE and waiting for the reset (up to about 70 ms), or how faults detected at the same instant are counted. Flow faults are detected once per 10 ms cycle (CON-SUP-122, SYS-SUP-009), and a stopped task can keep producing alive, flow and timing detections. If each one advances the per-code count (SYS-SAFE-017, SYS-SAFE-007), the count can reach three during a single fault episode and latch on the first occurrence. That contradicts CON-SUP-117: the first and second detections each lead to a reset. Simultaneous detections, for example several tasks failing alive in the same cycle, have the same two readings.",
+      "severity": "blocking",
+      "target_id": "SYS-SAFE-017"
+    },
+    {
+      "description": "No requirement defines when a task emits its checkpoint (at release, start or completion). SYS-SUP-008 checks at the end of each 10 ms cycle that the checkpoints of the tasks released in that cycle have arrived. T_DIAG is released after T_OUT and may legally start up to 2 ms after release and run up to 20 ms (SYS-SUP-005, SYS-SUP-006, CON-SUP-103). Its checkpoint therefore cannot reliably arrive before the end of the cycle it was released in, so a configuration within its limits produces a false flow fault (code 4) in every tenth cycle. CON-SUP-103 and CON-SUP-104 are inconsistent here and the set does not resolve or raise it.",
+      "severity": "blocking",
+      "target_id": "SYS-SUP-008"
+    },
+    {
+      "description": "The set is stale against its locked inputs. provenance.input_hashes gives needs/product-decisions.md as d825ac5a…, but .hi/inputs.lock.json locks 54aab10c…. The requirements were not derived from, or re-checked against, the current product-decision baseline, and every CON-SUP-1xx trace must be re-verified.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "The set uses 'fault detected' inconsistently for the start-up code 8 report. CON-SUP-137 says this report is not a fault detection. SYS-SAFE-001, SYS-WDG-005, SYS-WDG-009 and SYS-WDG-010 nevertheless treat it as a detection that needs an explicit exception, and SYS-SAFE-011 calls it a 'detection of fault code 8'. SYS-SAFE-002, SYS-SAFE-005, SYS-WDG-003, SYS-WDG-004, SYS-SAFE-019, SYS-DIAG-002 and SYS-DIAG-003 apply to 'a fault detected' with no exception. Under one reading, after any watchdog reset the status signal is never driven high (SYS-SAFE-005), the watchdogs are never serviced in operation (SYS-WDG-003/004, which leads to a reset loop), and the 60 s accumulation restarts (SYS-SAFE-019). This contradicts CON-SUP-130 (start-up continues, then OPERATIONAL).",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "Contradicts CON-SUP-137. That decision says a start-up code 8 report is not a fault detection in the sense of CON-SUP-121, that watchdog servicing during start-up continues as for any start-up, and that the report counts only toward the latch rule. It makes no exception for the third detection. SYS-WDG-007, and the rationale of SYS-WDG-005, nevertheless stop servicing at the third code 8 without any input basis. This forces a further watchdog reset and another code 8 report, after which SYS-WDG-008 applies. The conflict between CON-SUP-117/121 and CON-SUP-137 should have been raised as an open point.",
+      "severity": "major",
+      "target_id": "SYS-WDG-007"
+    },
+    {
+      "description": "The latched state does not stay latched without a reset. After the third detection (SYS-SAFE-012) or a code 9 fault (SYS-SAFE-014, SYS-SAFE-010), SYS-WDG-005 stops servicing the watchdogs, so the WWDG resets the device anyway. With code 9 the configuration fault is detected again at every start-up, so the device resets forever. Each cycle adds code 8 and code 9 reports, which overwrite the 8-entry history (SYS-DIAG-012), keep raising the fault count, and make STS show STARTUP/SAFE between resets. This defeats 'stay in the safe state until power-cycled' (STK-SUP-010, CON-SUP-117) and reading the last faults (STK-SUP-013).",
+      "severity": "major",
+      "target_id": "SYS-SAFE-012"
+    },
+    {
+      "description": "Start-up behaviour when the latch is retained (SYS-SAFE-009) is not specified. SYS-SAFE-029 keeps only the status signal low. Nothing says that the control outputs stay low after the start-up checks pass, that tasks are not released, or that supervision does not resume (SYS-SUP-003 has no latch condition). It is also undefined whether the watchdogs are serviced: SYS-WDG-009, SYS-WDG-010, SYS-WDG-003 and SYS-WDG-004 depend on 'no fault detected' in the current boot. As written, a latched controller can pass start-up and run the application, which conflicts with SYS-SAFE-007 and STK-SUP-010.",
+      "severity": "major",
+      "target_id": "SYS-SAFE-029"
+    },
+    {
+      "description": "The latch is retained only across software and watchdog resets. Resets classified OTHER (SYS-RST-001, CON-SUP-111), such as a pin or brown-out reset, are not covered. CON-SUP-117 and STK-SUP-010 require the latch to hold until a power-on reset, so an external reset could clear it. The same gap applies to the fault count in SYS-SAFE-021 (CON-SUP-125: since the last power-on reset), the history in SYS-SAFE-020 and the per-code counts in SYS-SAFE-022.",
+      "severity": "major",
+      "target_id": "SYS-SAFE-009"
+    },
+    {
+      "description": "No precedence is defined for several reset flags being set together (for example power-on with pin, or IWDG with WWDG), and the reset flags are not required to be cleared after they are read. If the flags are not cleared, a later software reset is seen together with an earlier watchdog flag. The resulting misclassification gives wrong code 8 reports and entities (SYS-RST-003, CON-SUP-119), wrong latch counting (SYS-SAFE-011) and wrong GET RESET answers (SYS-DIAG-010).",
+      "severity": "major",
+      "target_id": "SYS-RST-001"
+    },
+    {
+      "description": "The start-up message has no defined format, content encoding or timing, and its order relative to the code 8 report (SYS-DIAG-018) is not stated. The requirement has no test oracle and cannot be verified as written (STK-SUP-011, CON-SUP-111).",
+      "severity": "major",
+      "target_id": "SYS-RST-002"
+    },
+    {
+      "description": "The 10 ms report limit conflicts with an answer already being transmitted. SYS-DIAG-017 gives a fault report priority only when both are waiting. A GET FAULTS answer of up to 8 reports plus END is about 200 characters, or about 17 ms at 115200 baud (SYS-DIAG-001). If transmission of that answer has started, a report waiting for it to finish misses 10 ms. The set does not say whether a report may interrupt an answer, or where. Several simultaneous reports (about 2.1 ms each) can also exceed 10 ms.",
+      "severity": "major",
+      "target_id": "SYS-DIAG-003"
+    },
+    {
+      "description": "It is ambiguous whether a fault that has no report under the watchdog-reset exception (SYS-DIAG-002, SYS-DIAG-003, CON-SUP-121) is held in the history (SYS-DIAG-009, SYS-DIAG-012) and included in <fault count>. Likewise, it is not stated whether its per-code count (SYS-SAFE-017) must be persisted before that reset. Both readings give different GET STATUS and GET FAULTS results and different latch behaviour.",
+      "severity": "major",
+      "target_id": "SYS-DIAG-008"
+    },
+    {
+      "description": "The release instant of each task within the control cycle is not defined: all at the start of the cycle, or each at completion of its predecessor. Nor is the reference cycle for 'every tenth period' of T_DIAG. The start delay of SYS-SUP-005 depends on the release instant. If all three tasks are released at the start of the cycle, T_CTRL legally waits up to 5 ms for T_IN (2 ms start + 3 ms run), which is more than the 2 ms start limit and gives a false late start (CON-SUP-101, CON-SUP-103).",
+      "severity": "major",
+      "target_id": "SYS-SUP-001"
+    },
+    {
+      "description": "Execution time is defined as elapsed time 'counted from the start of its execution', but CON-SUP-103 ('executes for at most') does not decide between elapsed time and net CPU time excluding pre-emption. For T_DIAG, whose 20 ms limit spans two control cycles in which the 10 ms tasks pre-empt it, the two readings give different overrun detection. The choice has no input basis and was not raised.",
+      "severity": "major",
+      "target_id": "SYS-SUP-006"
+    },
+    {
+      "description": "Extra or duplicated checkpoints are not covered: a checkpoint after the expected sequence, a task's checkpoint arriving twice, or a T_DIAG checkpoint in a cycle where T_DIAG was not released. Under the position-by-position comparison of SYS-SUP-009 (CON-SUP-123), a trailing extra checkpoint shows no differing position, so whether it is a flow fault has two readings.",
+      "severity": "major",
+      "target_id": "SYS-SUP-008"
+    },
+    {
+      "description": "The set uses 'start-up integrity checks' (SYS-SUP-003, SYS-SAFE-003, SYS-SAFE-005, SYS-WDG-009, SYS-WDG-010) and 'start-up checks' (SYS-DIAG-007, CON-SUP-109, CON-SUP-130) without defining either. It is unclear whether the configuration range check (code 9, SYS-SUP-010) is part of them. If it is not, the status signal may go high and STS may show OPERATIONAL before the range check has run.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "The hand-over from start-up servicing (SYS-WDG-009, SYS-WDG-010) to cycle servicing (SYS-WDG-003, SYS-WDG-004) is not constrained. The first end-of-cycle WWDG refresh can fall less than 6 ms or more than 12 ms after the last start-up refresh and cause an unintended reset (SYS-WDG-002, CON-SUP-106). No requirement states when the IWDG and WWDG are started after reset either, so a hang in the start-up CRC before they are enabled would not end in a reset (STK-SUP-005, STK-SUP-006).",
+      "severity": "major",
+      "target_id": "SYS-WDG-010"
+    },
+    {
+      "description": "This board-level timing requirement is assigned verification by 'test', but CON-SUP-005 states that real hardware is not required and verification is on host and Renode only. The requirement cannot be verified by the stated method on the stated platform. It needs analysis or inspection of the board design, or a stated hardware test.",
+      "severity": "major",
+      "target_id": "SYS-SAFE-028"
+    },
+    {
+      "description": "'A line of at most 32 ASCII characters ended by a line feed' (also CON-SUP-138) does not say whether the line feed is counted in the 32. A 32-character request plus line feed is accepted under one reading and answered ERR under the other (SYS-DIAG-014). The boundary test is therefore undefined.",
+      "severity": "major",
+      "target_id": "SYS-DIAG-013"
+    },
+    {
+      "description": "Unlike the other detection requirements, the instant at which a configuration fault (code 9) is detected is not stated, and CON-SUP-105 does not list one. The time stamp of SYS-DIAG-005 (CON-SUP-131), the 10 ms of SYS-DIAG-003 and the 50 ms of SYS-SAFE-001 therefore have no defined reference for code 9.",
+      "severity": "minor",
+      "target_id": "SYS-SUP-010"
+    },
+    {
+      "description": "'Control cycle' is used in SYS-SUP-008, SYS-WDG-003, SYS-MEM-005 and SYS-MEM-007 but is never defined in the set. CON-SUP-101 defines it as the 10 ms period, and SYS-SUP-001 does not carry that definition.",
+      "severity": "minor",
+      "target_id": "SET"
+    },
+    {
+      "description": "The rationale says the 60 s must be one uninterrupted interval and that separate intervals must not be summed. The text accumulates OPERATIONAL time 'including across resets', which, per CON-SUP-135, sums intervals separated by non-fault resets and start-up. The two give different readings.",
+      "severity": "minor",
+      "target_id": "SYS-SAFE-019"
+    },
+    {
+      "description": "The rationale says 'After the start-up checks pass, SYS-WDG-004 applies', but the WWDG refresh after start-up is SYS-WDG-003. SYS-WDG-004 is the IWDG.",
+      "severity": "minor",
+      "target_id": "SYS-WDG-010"
+    },
+    {
+      "description": "The rationale points to SYS-SAFE-009 for retention of the fault history across resets. After the split, SYS-SAFE-009 covers only the latch, and history retention is in SYS-SAFE-020.",
+      "severity": "minor",
+      "target_id": "SYS-DIAG-012"
+    },
+    {
+      "description": "This is marked safety_relevant false, but the safety-relevant fault reports of SYS-DIAG-002, SYS-DIAG-003, SYS-DIAG-018 and SYS-DIAG-017 depend on this line configuration. The attribute is inconsistent.",
+      "severity": "minor",
+      "target_id": "SYS-DIAG-001"
+    }
+  ]
+}

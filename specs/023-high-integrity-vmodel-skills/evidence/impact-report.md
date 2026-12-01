@@ -265,3 +265,28 @@ the accepted sets of runs 5 and 4 and an engineered-prompt call on each run's ow
   independent; per pair: p ≈ 0.13, 0.002 and 0.22).
 - Equal compute narrows the gap on its one pair (22.8 against 18.3, p ≈ 0.48) and raises the rule violations.
 - Runs 4 and 5 were accepted with earlier package versions; the comparison is of what reached the reviewer.
+
+### 7.6 A neutral reviewer prompt (after the fourth review, 2026-12-01)
+
+The fourth review pointed out that every judge so far used the package's own inspector skill and checklist, which the
+package's sets had been reworked against. `run_eval.py neutral` gives the judge a plain senior-reviewer prompt instead
+(contradictions, wrong or missing values, ambiguity, unverifiable wording, uncovered needs; blocking, major or minor),
+with GPT-6.1 Terra and with Claude Opus. Same seven sets as 7.5. Requirements with a blocking or major defect:
+
+| Inputs | Arm | Items | Terra, neutral | Opus, neutral |
+|---|---|---|---|---|
+| run 6 | one call | 97 | 23 (23.7) | 15 (15.5) |
+| run 6 | one call + review + fix | 101 | 10 (9.9) | 17 (16.8) |
+| run 6 | package | 93 | 2 (2.2) | 14 (15.1) |
+| run 5 | one call | 99 | 15 (15.2) | 23 (23.2) |
+| run 5 | package | 85 | 7 (8.2) | 16 (18.8) |
+| run 4 | one call | 78 | 15 (19.2) | 21 (26.9) |
+| run 4 | package | 58 | 6 (10.3) | 16 (27.6) |
+| **pooled** | one call / package | 274 / 236 | **19.3 / 6.4** (p ≈ 0.00001) | **21.5 / 19.5** (p ≈ 0.6) |
+
+**Reading.** Both arms were written by the same author model, so what can tilt the comparison is what the package's sets
+were reworked against: the package's checklist and Terra's judgement. Each judge that shares one of them (Terra with
+any rubric, Opus with the checklist) finds clearly fewer defects in the package's sets; Opus with a neutral prompt,
+which shares neither, finds about the same, and on the run 4 pair slightly more. **A defect reduction that an
+independent reviewer confirms is therefore not shown.** What the package does show reliably is what it enforces. A
+blind review by a person is prepared (`blind-review/`).

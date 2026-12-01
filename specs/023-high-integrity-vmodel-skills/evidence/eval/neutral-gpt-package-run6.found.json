@@ -1,0 +1,25 @@
+{
+  "arm": "neutral",
+  "found": [
+    {
+      "description": "The requirement unconditionally demands that software change the pins to low after every listed fault. For start-up faults 5, 6 and 9, SYS-SUP-026 and SYS-SUP-027 already require those pins to be low. A fault can therefore occur with no change to low available to make. This also fails to account for a watchdog reset interrupting fault handling: under CON-SUP-121 and SYS-SUP-073, reset makes the pins inputs and the board holds the signals low.",
+      "severity": "blocking",
+      "target_id": "SYS-SUP-025"
+    },
+    {
+      "description": "SYS-SUP-009 starts alive supervision when the start-up integrity checks pass, including when the safe-state latch is set, while SYS-SUP-071 forbids release of every supervised task in that state. SYS-SUP-001 consequently requires alive faults after two task periods even when no task has failed; SYS-SUP-010 then stops watchdog servicing. The set does not define how to maintain the latched safe state without generating these faults and repeated watchdog resets. This conflicts with the intended latched behavior in CON-SUP-117.",
+      "severity": "blocking",
+      "target_id": "SET"
+    },
+    {
+      "description": "The window-watchdog requirement specifies a reset for a late refresh but does not require a reset when refreshes cease altogether. An implementation that waits indefinitely for another refresh would satisfy this wording, yet would not provide the late-service detection required by STK-SUP-006 and the failure recovery intended by STK-SUP-005.",
+      "severity": "major",
+      "target_id": "SYS-SUP-012"
+    },
+    {
+      "description": "The requirements specify task periods and release order but do not require the timer-driven scheduler specified by CON-SUP-006. SYS-SUP-006, SYS-SUP-076 and SYS-SUP-077 can be satisfied by a scheduler driven by another mechanism.",
+      "severity": "major",
+      "target_id": "SET"
+    }
+  ]
+}

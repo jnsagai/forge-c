@@ -44,23 +44,24 @@ ISO 26262, IEC 61508, Automotive SPICE or a similar standard.
 
 ## Measured impact
 
-Finished requirement sets judged fresh by Claude Opus, a model from another family that judged none of them before
-([docs/impact.md](docs/impact.md)); three pairs, each from the same inputs:
+Three pairs of requirement sets, each written from the same inputs by the same author model: one call with a carefully
+written prompt, and the package's accepted output. Four judges looked at all six sets fresh
+([docs/impact.md](docs/impact.md)). Requirements with a blocking or major defect, per 100:
 
-| | One call, carefully written prompt | One call + one review + one fix | forge-c-hi |
-|---|---|---|---|
-| Requirements with a blocking or major defect | **81 of 274** (29.6 per 100) | 23 of 101 (22.8, one pair) | **38 of 236** (16.1 per 100) |
-| Pairs where the package's set had fewer | | | 3 of 3 |
-| Rule violations per 100 requirements | 5.1 to 6.2 | 14.9 | 0.0, enforced by a gate |
-| Evidence for the reviewer | a JSON file | a JSON file | hashed package, verifiable, ReqIF export |
-| Model time per requirement | under 1 s | a few s | about 18 s |
+| Judge | One call, carefully written prompt | forge-c-hi |
+|---|---|---|
+| GPT-6.1 Terra with a neutral reviewer prompt | 19.3 | **6.4** |
+| Claude Opus with the package's checklist | 29.6 | **16.1** |
+| **Claude Opus with a neutral reviewer prompt** | **21.5** | **19.5** |
 
-A good prompt fixes the wording; it does not remove the contradictions with the constraints and the wrong values. The
-package leaves about 45 % fewer defective requirements for the reviewer (Fisher p ≈ 0.0003 counting requirements; three
-sets per arm, so read it as 3 of 3 pairs). Its own inspector rates it far better still, which is why the independent
-judge is quoted. It costs about 25 times the model time. Also measured: seeded defects found 91.3 % against 84.8 %
-for a plain review, but the pre-registered class-match target of 80 % was **missed**; no arm invented numeric values.
-Person time is **not measured yet**: Claude played the product owner in every run.
+**How to read it, honestly.** Three of the four judge set-ups find clearly fewer defects in the package's sets. The
+cleanest judge, the only one that shares neither the package's checklist nor the model the package was reworked
+against, finds about the same. So the package reliably delivers what it enforces: every requirement checked by gates
+for wording, sources and coverage (0.0 against 5.1 to 6.2 rule violations per 100), every gap a question, an
+independent inspection whose findings must be resolved, and a sealed, verifiable record. A defect reduction that an
+independent reviewer would confirm is **not shown yet**; a blind review by a person is prepared for that. The package
+costs about 25 times the model time of one call. Other results: seeded defects found 91.3 % against 84.8 %, but the
+pre-registered class-match target (80 %) was missed; no arm invented numeric values; person time is not measured yet.
 
 ## Install and run
 

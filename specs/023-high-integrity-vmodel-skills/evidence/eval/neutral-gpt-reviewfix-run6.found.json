@@ -1,0 +1,65 @@
+{
+  "arm": "neutral",
+  "found": [
+    {
+      "description": "The requirement unconditionally demands a flow fault report every control cycle, including cycles with no flow fault. CON-SUP-122 requires one report for a flow fault per control cycle, and SYS-DIA-002 associates reports with detected faults.",
+      "severity": "major",
+      "target_id": "SYS-FLW-005"
+    },
+    {
+      "description": "The unconditional refresh at the end of every control cycle conflicts with SYS-WDG-007 and CON-SUP-121, which require watchdog servicing to stop at fault detection.",
+      "severity": "blocking",
+      "target_id": "SYS-WDG-004"
+    },
+    {
+      "description": "The unconditional independent-watchdog service at the end of every control cycle conflicts with SYS-WDG-007 and CON-SUP-121, which require watchdog servicing to stop at fault detection.",
+      "severity": "blocking",
+      "target_id": "SYS-WDG-010"
+    },
+    {
+      "description": "The requirement to report every detected fault has no exception for a watchdog reset interrupting fault handling. CON-SUP-121 explicitly permits the original fault report to be omitted when the watchdog resets before the report and safe-state entry are complete.",
+      "severity": "blocking",
+      "target_id": "SYS-DIA-002"
+    },
+    {
+      "description": "The unconditional 10 ms transmission requirement does not include the CON-SUP-121 exception: a watchdog reset may interrupt fault handling, in which case no report of the original fault is required.",
+      "severity": "blocking",
+      "target_id": "SYS-DIA-003"
+    },
+    {
+      "description": "The third detection requires entry to the safe state but does not require setting the latch, so SYS-RCV-003 can hold a latch that was never set. It also applies safe-state entry to code 8, although CON-SUP-130 and SYS-RCV-010 say a code 8 report alone does not enter the safe state. CON-SUP-117 and CON-SUP-130 require the code 8 report to count toward the latch rule, leaving the third code 8 outcome inconsistent.",
+      "severity": "blocking",
+      "target_id": "SYS-RCV-002"
+    },
+    {
+      "description": "The unconditional SAFE state from fault detection until reset conflicts with the LATCHED override in SYS-DIA-024 and CON-SUP-130. It also fails to exclude a code 8 report, which CON-SUP-130 and SYS-RCV-010 say does not by itself cause safe-state entry.",
+      "severity": "blocking",
+      "target_id": "SYS-DIA-023"
+    },
+    {
+      "description": "The unconditional 50 ms deadline for an unrecognised request omits the extension for intervening fault reports required by CON-SUP-139 and SYS-DIA-016. It also conflicts with the instruction in SYS-DIA-015 to ignore requests received while an answer is being transmitted.",
+      "severity": "major",
+      "target_id": "SYS-DIA-012"
+    },
+    {
+      "description": "The unconditional 50 ms deadline for an overlength request omits the extension for intervening fault reports required by CON-SUP-139 and SYS-DIA-016. It also conflicts with the instruction in SYS-DIA-015 to ignore requests received while an answer is being transmitted.",
+      "severity": "major",
+      "target_id": "SYS-DIA-013"
+    },
+    {
+      "description": "The supervisor-reset record is required to be set but is never required to be consumed or cleared. A stale record can cause a later unrelated software reset to be classified as SW instead of OTHER, contrary to CON-SUP-111 and SYS-RST-007.",
+      "severity": "major",
+      "target_id": "SYS-RST-007"
+    },
+    {
+      "description": "No requirement establishes that the program and configuration CRC reference words are outside their respective checked ranges, or that the application image is at most 1 MiB, as specified by CON-SUP-107, CON-SUP-124 and CON-SUP-142. SYS-MEM-001 and SYS-MEM-002 identify the symbols but do not constrain their placement.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "The requirements do not specify that the cyclic application tasks are released by a timer-driven scheduler, as required by CON-SUP-006. SYS-CFG-002 and SYS-CFG-003 specify release periods and order but not the timer-driven basis.",
+      "severity": "major",
+      "target_id": "SET"
+    }
+  ]
+}

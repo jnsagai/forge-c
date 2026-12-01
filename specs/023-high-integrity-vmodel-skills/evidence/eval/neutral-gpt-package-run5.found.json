@@ -1,0 +1,45 @@
+{
+  "arm": "neutral",
+  "found": [
+    {
+      "description": "The requirement treats an actual start delay longer than the limit as a late start, while SYS-SUP-007 accepts a measured value equal to the limit at 100 µs resolution. It does not specify how a start just beyond the limit is classified when its measured delay equals the limit. CON-SUP-127 requires the measured value at the limit to be accepted.",
+      "severity": "blocking",
+      "target_id": "SYS-SUP-005"
+    },
+    {
+      "description": "The requirement treats an actual execution time longer than the limit as an overrun, while SYS-SUP-007 accepts a measured value equal to the limit at 100 µs resolution. It does not specify how a completion just beyond the limit is classified when its measured execution time equals the limit. CON-SUP-127 requires the measured value at the limit to be accepted.",
+      "severity": "blocking",
+      "target_id": "SYS-SUP-006"
+    },
+    {
+      "description": "The window watchdog is required to reset when a refresh occurs too late, but no requirement states that it resets when no refresh occurs. A stopped supervisor could therefore leave it unserviced indefinitely without the window watchdog resetting, contrary to STK-SUP-005 and CON-SUP-106.",
+      "severity": "blocking",
+      "target_id": "SYS-WDG-002"
+    },
+    {
+      "description": "The checked range from __app_start to __app_end does not say whether the byte at __app_end is included. This permits different CRC values and different protected image ranges under CON-SUP-107 and CON-SUP-124.",
+      "severity": "major",
+      "target_id": "SYS-MEM-001"
+    },
+    {
+      "description": "The configuration CRC is stored 'with' the data block, but the requirement does not define the boundaries of the bytes to be checked or whether the stored reference word is excluded. The comparison cannot be implemented and verified consistently against CON-SUP-107 and CON-SUP-129.",
+      "severity": "blocking",
+      "target_id": "SYS-MEM-002"
+    },
+    {
+      "description": "The run-time 'code check' is not defined to calculate a CRC over the complete program image and compare it with the stored code reference. SYS-MEM-008 specifies a reaction if a mismatch is found, but does not require the comparison to be performed. Thus STK-SUP-008 and CON-SUP-108 are not fully covered.",
+      "severity": "blocking",
+      "target_id": "SYS-MEM-005"
+    },
+    {
+      "description": "Fault-report priority applies only when both the report and service answer are waiting. It does not establish priority when a fault occurs during transmission of a multi-line GET FAULTS answer, so that answer can delay the report beyond the 10 ms deadline in SYS-DIAG-003. CON-SUP-139 gives fault reports priority over answers.",
+      "severity": "blocking",
+      "target_id": "SYS-DIAG-017"
+    },
+    {
+      "description": "No requirement identifies the target microcontroller as the STM32N657X0 with Arm Cortex-M55. SYS-TEST-001 specifies STM32N6 simulator descriptions, which do not establish the target device required by CON-SUP-001.",
+      "severity": "major",
+      "target_id": "SET"
+    }
+  ]
+}

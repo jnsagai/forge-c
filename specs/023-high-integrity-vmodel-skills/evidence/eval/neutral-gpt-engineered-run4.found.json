@@ -1,0 +1,100 @@
+{
+  "arm": "neutral",
+  "found": [
+    {
+      "description": "Detecting a late start at the instant the limit expires can classify a task starting exactly at the limit as late, although SYS-TIM-004 and CON-SUP-127 treat equality as within the limit. The simultaneous boundary case is not resolved.",
+      "severity": "blocking",
+      "target_id": "SYS-TIM-001"
+    },
+    {
+      "description": "An execution cannot be known to exceed its limit at the instant the limit expires while equality remains valid under SYS-TIM-004 and CON-SUP-127. The requirement also conflicts with the detection allowance in SYS-TIM-005.",
+      "severity": "blocking",
+      "target_id": "SYS-TIM-002"
+    },
+    {
+      "description": "The timing requirements omit CON-SUP-127's instruction to verify timing limits using margins of at least 200 µs on either side.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "The allowed configuration ranges are not defined beyond examples, so a complete determination of which values must cause fault code 9 cannot be verified against CON-SUP-115.",
+      "severity": "blocking",
+      "target_id": "SYS-CFG-002"
+    },
+    {
+      "description": "No requirement specifies when or how often to refresh the independent watchdog during healthy operation. SYS-WDG-002 requires its 100 ms timeout, but without servicing it healthy operation will repeatedly reset, contrary to STK-SUP-005 and STK-SUP-006.",
+      "severity": "blocking",
+      "target_id": "SET"
+    },
+    {
+      "description": "Completion of the start-up checks does not require them to pass before tasks are released. A failed integrity check could therefore be followed by application execution, contrary to STK-SUP-007 and the safe-state behavior in CON-SUP-109.",
+      "severity": "blocking",
+      "target_id": "SYS-INT-001"
+    },
+    {
+      "description": "The requirement does not specify that the four-byte reference at __app_crc is outside the checked image range, as required by CON-SUP-124. It also leaves the inclusion or exclusion of the endpoint symbols in the checked byte range ambiguous.",
+      "severity": "major",
+      "target_id": "SYS-INT-002"
+    },
+    {
+      "description": "The stored CRC is inside the configuration block, but the requirement does not define whether its bytes are excluded or otherwise treated when calculating the block CRC. The calculation and its expected result are consequently ambiguous under CON-SUP-107 and CON-SUP-129.",
+      "severity": "blocking",
+      "target_id": "SYS-INT-003"
+    },
+    {
+      "description": "This unconditional reset requirement conflicts with SYS-RCT-010 and CON-SUP-117, which prohibit a supervisor reset on the third detection. It also does not account for the latched configuration fault required by SYS-CFG-003 and CON-SUP-115.",
+      "severity": "blocking",
+      "target_id": "SYS-RCT-007"
+    },
+    {
+      "description": "The unconditional report and reset obligations omit the watchdog-interruption exception in CON-SUP-121: a watchdog may reset before the original report and safe-state entry complete, in which case no original fault report is required.",
+      "severity": "blocking",
+      "target_id": "SYS-RCT-008"
+    },
+    {
+      "description": "Requiring a report for every detected fault conflicts with CON-SUP-121, which waives the original fault report if a watchdog resets the controller before handling completes.",
+      "severity": "blocking",
+      "target_id": "SYS-DIA-001"
+    },
+    {
+      "description": "The unconditional 10 ms reporting obligation omits the watchdog-reset exception in CON-SUP-121, where the original fault need not be reported after an intervening watchdog reset.",
+      "severity": "blocking",
+      "target_id": "SYS-DIA-002"
+    },
+    {
+      "description": "Stopping watchdog refresh from every fault detection includes the code 8 detection at start-up in SYS-RCT-017. This prevents normal watchdog servicing even though CON-SUP-130 says that the code 8 report alone does not enter the safe state and start-up continues.",
+      "severity": "blocking",
+      "target_id": "SYS-WDG-001"
+    },
+    {
+      "description": "Reporting SAFE from every fault detection conflicts with SYS-RCT-017 and CON-SUP-130: a code 8 detection reported at start-up does not by itself enter the safe state.",
+      "severity": "blocking",
+      "target_id": "SYS-DIA-012"
+    },
+    {
+      "description": "STARTUP is required until the checks pass even if a fault is detected during start-up, while SYS-DIA-012 requires SAFE from detection. CON-SUP-130 requires SAFE in that case, subject to the LATCHED override.",
+      "severity": "major",
+      "target_id": "SYS-DIA-010"
+    },
+    {
+      "description": "The safe-state requirements specify changing the output and status pins low but do not require them to remain low throughout the safe state and any latched interval. This leaves STK-SUP-009, STK-SUP-010 and CON-SUP-117 incompletely covered.",
+      "severity": "blocking",
+      "target_id": "SET"
+    },
+    {
+      "description": "Retention across software and watchdog resets is specified, but clearing the latch on power-on reset is not. CON-SUP-110 and CON-SUP-117 require the latch to hold only until power-on reset.",
+      "severity": "major",
+      "target_id": "SYS-RCT-014"
+    },
+    {
+      "description": "The requirements do not specify storing each fault report and retaining the most recent eight, including discarding the oldest when full. SYS-DIA-015 merely returns whatever reports happen to be held, so CON-SUP-113, CON-SUP-134 and STK-SUP-013 are not fully covered.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "Fault history retention across software and watchdog resets is specified, but its clearing at power-on reset is not. CON-SUP-110 says the history does not survive power loss.",
+      "severity": "major",
+      "target_id": "SYS-RCT-015"
+    }
+  ]
+}

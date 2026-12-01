@@ -1,0 +1,100 @@
+{
+  "arm": "neutral",
+  "found": [
+    {
+      "description": "Detection at the instant the execution limit expires conflicts with SYS-SUP-005 and CON-SUP-127: equality is within the limit, and a violation may be detected up to 100 µs after expiry.",
+      "severity": "blocking",
+      "target_id": "SYS-SUP-004"
+    },
+    {
+      "description": "The default task release order and frequency are missing: CON-SUP-101 specifies T_IN, T_CTRL and T_OUT in that order every 10 ms, followed by T_DIAG every tenth cycle. SYS-CFG-001 requires a configured order but does not specify these defaults.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "The unconditional refresh once per control cycle conflicts with SYS-WDG-007, which stops servicing at fault detection, and with the healthy-task condition in SYS-WDG-006.",
+      "severity": "blocking",
+      "target_id": "SYS-WDG-002"
+    },
+    {
+      "description": "Continuing watchdog servicing throughout start-up conflicts with SYS-WDG-007 when a code 5, 6 or 9 fault is detected during start-up. CON-SUP-137 preserves servicing for a code 8 report, not for those fault detections.",
+      "severity": "blocking",
+      "target_id": "SYS-WDG-008"
+    },
+    {
+      "description": "The checked range is ambiguous about whether the byte at __app_end is included. This affects the computed CRC and also affects SYS-MEM-009 and SYS-MEM-012; CON-SUP-107 and CON-SUP-124 identify the boundary symbols but do not resolve the endpoint.",
+      "severity": "blocking",
+      "target_id": "SYS-MEM-001"
+    },
+    {
+      "description": "The requirement does not define which bytes of the configuration block are included in the CRC, including how the stored CRC within that block is treated. Different implementations can calculate different results for the same configuration, undermining CON-SUP-107 and STK-SUP-007.",
+      "severity": "blocking",
+      "target_id": "SYS-MEM-003"
+    },
+    {
+      "description": "Entering the safe state at detection conflicts with the permitted reaction time in SYS-REA-001 through SYS-REA-003 and CON-SUP-105: those requirements allow the outputs to reach the safe state after detection.",
+      "severity": "blocking",
+      "target_id": "SYS-REA-004"
+    },
+    {
+      "description": "Requiring a software reset after the first or second detection of any fault code conflicts with SYS-CFG-006 and CON-SUP-115, which latch the safe state on a code 9 configuration fault.",
+      "severity": "blocking",
+      "target_id": "SYS-REA-008"
+    },
+    {
+      "description": "The unconditional prohibition on reset at a third detection conflicts with CON-SUP-137 for code 8, which is a start-up report that counts toward the latch rule but does not stop watchdog servicing. The behavior after a third code 8 report needs to be reconciled with SYS-REA-010 and SYS-REA-018.",
+      "severity": "blocking",
+      "target_id": "SYS-REA-009"
+    },
+    {
+      "description": "The requirement permits a detection count never to be cleared: 'only after' imposes a condition but does not require clearing. CON-SUP-140 requires the count to return to zero after 60 s of fault-free operation.",
+      "severity": "major",
+      "target_id": "SYS-REA-012"
+    },
+    {
+      "description": "The separate per-code detection counts and accumulated fault-free operating time are not required to survive software and watchdog resets. Without that persistence, SYS-REA-010 through SYS-REA-015 cannot reliably implement the across-reset latch rule in CON-SUP-117 and CON-SUP-135 through CON-SUP-140.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "Requiring both the fault report and safe-state entry to start at detection adds an instantaneous-action constraint absent from CON-SUP-120 and conflicts with SYS-REA-018 for a code 8 start-up report, which must not itself cause safe-state entry.",
+      "severity": "blocking",
+      "target_id": "SYS-REA-019"
+    },
+    {
+      "description": "The requirement prohibits reporting the original fault when a watchdog reset interrupts handling. CON-SUP-121 says no such report is required; it does not prohibit a report already completed before the reset.",
+      "severity": "major",
+      "target_id": "SYS-RST-005"
+    },
+    {
+      "description": "Unconditionally reporting STARTUP until the checks pass conflicts with SYS-DIA-012 when a fault is detected during start-up and with SYS-DIA-013 when the latch is set. CON-SUP-130 requires SAFE for a detected fault and gives LATCHED priority.",
+      "severity": "blocking",
+      "target_id": "SYS-DIA-011"
+    },
+    {
+      "description": "Unconditionally reporting SAFE until reset conflicts with SYS-DIA-013, which makes LATCHED override other states. It also fails to exclude a code 8 start-up report, which CON-SUP-130 and CON-SUP-137 say does not itself enter the safe state.",
+      "severity": "blocking",
+      "target_id": "SYS-DIA-012"
+    },
+    {
+      "description": "No requirement defines when GET STATUS reports OPERATIONAL. CON-SUP-130 requires OPERATIONAL while supervising with no fault; listing the permitted value in SYS-DIA-010 does not establish that behavior.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "The unconditional ERR response to other requests conflicts with SYS-DIA-021, which requires a request received during answer transmission to be ignored without an answer, as specified by CON-SUP-139.",
+      "severity": "blocking",
+      "target_id": "SYS-DIA-017"
+    },
+    {
+      "description": "Extending the answer deadline for fault-report transmission conflicts with the unconditional 50 ms deadlines in SYS-DIA-009, SYS-DIA-015 and SYS-RST-003. CON-SUP-139 explicitly permits the extension.",
+      "severity": "blocking",
+      "target_id": "SYS-DIA-022"
+    },
+    {
+      "description": "The requirements do not specify that integration and system tests run on Renode. SYS-TST-002 requires only that the supervisor be verifiable on Renode, while CON-SUP-116 requires those tests to run there.",
+      "severity": "major",
+      "target_id": "SET"
+    }
+  ]
+}

@@ -1,0 +1,180 @@
+{
+  "arm": "neutral",
+  "found": [
+    {
+      "description": "Conflicts with SYS-REA-010 + SYS-REA-017. A code 8 report at start-up counts as a detection for the latch (SYS-REA-017, CON-SUP-130). At the third detection the safe state latches (SYS-REA-010, CON-SUP-117). But SYS-REA-018 says a code 8 report never enters the safe state. For a third code 8 within 60 s, the requirements give two opposite reactions. The inputs (CON-SUP-117/130/137) do not settle this, yet open_points is empty. It must be raised as an open point.",
+      "severity": "blocking",
+      "target_id": "SYS-REA-018"
+    },
+    {
+      "description": "SYS-REA-008 requires a software reset at the first and second detection of every fault code. That contradicts SYS-CFG-006 / CON-SUP-115: code 9 latches at the first detection, so no reset is requested. It also cannot apply to code 8: there is no safe-state entry (SYS-REA-018, CON-SUP-130), so 'the later of report completion and safe-state entry' is undefined. The requirement must exclude codes 8 and 9.",
+      "severity": "blocking",
+      "target_id": "SYS-REA-008"
+    },
+    {
+      "description": "No requirement covers start-up when the latch is already set. Once servicing stops at detection (SYS-WDG-007, CON-SUP-121), the WWDG (≤12 ms, SYS-WDG-004) resets the controller even in the latched case where SYS-REA-009 requests no reset. Nothing then says that start-up with the latch set must keep the outputs low and release no task. Nothing says how the watchdogs are handled in that state, or whether code 8 reports repeat on every reset. This is needed to meet STK-SUP-010 ('stay in the safe state until power-cycled') and SYS-REA-010.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "The control outputs only have to be switched off within 49 ms. No requirement keeps them off, or keeps the status signal low, for the rest of SAFE and LATCHED. Nothing stops the application (e.g. T_OUT) from driving them again, and nothing stops tasks being released after safe-state entry. Not enough to meet STK-SUP-009/STK-SUP-010 or CON-SUP-109.",
+      "severity": "major",
+      "target_id": "SYS-REA-001"
+    },
+    {
+      "description": "'At the instant the start limit expires' cannot be met or verified with 100 µs time resolution. CON-SUP-127 allows detection up to 100 µs after the limit and sets verification margins of ≥200 µs. Neither appears in any requirement. The same defect applies to SYS-SUP-004 (overrun).",
+      "severity": "major",
+      "target_id": "SYS-SUP-003"
+    },
+    {
+      "description": "The 'alive window' is not defined anywhere: where it starts (release, period boundary or start of supervision) and where it ends. It sets the detectable instant from which the 49/50 ms reaction (SYS-REA-001..003, CON-SUP-105) and the report time stamp (SYS-DIA-005) are measured, so the detection time can be read more than one way.",
+      "severity": "major",
+      "target_id": "SYS-SUP-002"
+    },
+    {
+      "description": "'Execution time' and 'start delay' are undefined. Execution time could be elapsed time from start to completion, including preemption, or the task's own CPU time. For T_DIAG, which is preempted by the 10 ms tasks (CON-SUP-101), the two readings give very different overrun detection against the 20 ms limit (SYS-SUP-009, CON-SUP-103).",
+      "severity": "major",
+      "target_id": "SYS-SUP-004"
+    },
+    {
+      "description": "SYS-SUP-010 says the checkpoints of tasks released in a cycle must arrive by the end of that 10 ms cycle (CON-SUP-104). But T_DIAG, released after T_OUT, may legally run for up to 20 ms (SYS-SUP-009, CON-SUP-103). The requirements do not say when a task emits its checkpoint (at start or at completion) or how many checkpoints each task has. Under the completion reading, a healthy T_DIAG causes a spurious flow fault (code 4).",
+      "severity": "major",
+      "target_id": "SYS-SUP-010"
+    },
+    {
+      "description": "The configuration decided in CON-SUP-101 is not captured. Nothing states the supervised set T_IN, T_CTRL, T_OUT, T_DIAG, the release order T_IN→T_CTRL→T_OUT, or T_DIAG after T_OUT in every tenth cycle, including which cycle. SYS-SUP-010..012 compare against a 'configured order' that no requirement defines. SYS-SUP-007..009 give only the timing defaults.",
+      "severity": "major",
+      "target_id": "SYS-CFG-001"
+    },
+    {
+      "description": "'Supervise a changed set of tasks' gives no limits: maximum number of tasks, checkpoints per cycle, or the allowed period values. With no dynamic allocation (SYS-PLT-004, CON-SUP-004), capacity must be fixed. As written, the requirement cannot be verified by test (STK-SUP-004).",
+      "severity": "major",
+      "target_id": "SYS-CFG-002"
+    },
+    {
+      "description": "'Every supervised task is healthy' is undefined, and the same wording appears in SYS-WDG-006. Faults 4, 5, 6, 7 and 9 are not task faults. Before supervision starts no task is running, yet SYS-WDG-008 requires servicing during start-up. Read literally, SYS-WDG-005/006 forbid start-up servicing. Health should be defined as 'no fault detected' (SYS-WDG-007, CON-SUP-121), with start-up stated as the exception.",
+      "severity": "major",
+      "target_id": "SYS-WDG-005"
+    },
+    {
+      "description": "The WWDG is refreshed 'once per control cycle at its end', but control cycles only exist after start-up. Nothing says when each watchdog is enabled, or how the WWDG 6–12 ms window (SYS-WDG-003/004, CON-SUP-106) is respected during start-up. Start-up includes a CRC of up to 1 MiB (SYS-MEM-001). It also includes the switch to cyclic operation. SYS-WDG-008 therefore cannot be implemented unambiguously.",
+      "severity": "major",
+      "target_id": "SYS-WDG-002"
+    },
+    {
+      "description": "The 10 ms report deadline is unconditional. That contradicts SYS-RST-005 and CON-SUP-121: a watchdog reset (WWDG ≤12 ms after the last refresh) may come before the report, and then no report is required. The requirement also does not say whether 'transmit within 10 ms' means started or completed (CON-SUP-112 says 'sent'). SYS-REA-008 times the reset from 'fault report completion', so this matters.",
+      "severity": "major",
+      "target_id": "SYS-DIA-002"
+    },
+    {
+      "description": "SYS-RST-005 misreads CON-SUP-121. 'No report is required' was turned into 'shall report no fault'. If the report was already sent before the watchdog reset (report done, safe state not yet complete), SYS-RST-005 cannot be met and conflicts with SYS-DIA-002 and STK-SUP-012. It should say the report is not required, not forbid it.",
+      "severity": "major",
+      "target_id": "SYS-RST-005"
+    },
+    {
+      "description": "Only the latch and the fault history must survive software and watchdog resets. The latch rule also needs the per-code detection counts (SYS-REA-011) and the accumulated fault-free OPERATIONAL time (SYS-REA-013..015, CON-SUP-136 'per reset') to survive. Every detection is followed by a reset, so without retention SYS-REA-010 can never trigger. The requirement also omits 'but not power loss' (CON-SUP-110): nothing requires the latch, counts and history to be cleared at power-on reset. SYS-REA-012 even says counts return to zero 'only' after 60 s.",
+      "severity": "major",
+      "target_id": "SYS-REA-016"
+    },
+    {
+      "description": "'60 s of fault-free operation' allows two readings. It may be continuous or cumulative OPERATIONAL time (CON-SUP-135); it must span resets, since every detection resets the controller. It is also unclear whether detecting a different code restarts the 60 s. CON-SUP-140 says a different code does not change the count, but says nothing about the timer. The readings give different latch outcomes, e.g. code 1, 40 s, code 2, 30 s, code 1. The same defect applies to SYS-REA-009/010 ('since the first').",
+      "severity": "major",
+      "target_id": "SYS-REA-012"
+    },
+    {
+      "description": "Nothing defines how detections are handled while already in SAFE or LATCHED. This covers a second fault of the same or another code (e.g. a skipped task causes late start, then flow, then alive) and the case where several faults fire at the same instant. It is unspecified whether each is reported (SYS-DIA-001/002), counted in <fault count> (SYS-DIA-014) and counted for the latch (SYS-REA-011). The latch outcome therefore depends on the implementation.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "No rule covers several reset flags being set at once. Examples: a power-on reset that also sets the pin-reset flag, or IWDG and WWDG together. There is no requirement to clear the flags after reading them; RCC reset flags are sticky until cleared, so later resets would be misclassified. This affects SYS-RST-003/004 and the code 8 entity (CON-SUP-119).",
+      "severity": "major",
+      "target_id": "SYS-RST-001"
+    },
+    {
+      "description": "The content and format of the 'start-up message' are not defined anywhere, so whether the classified cause is sent correctly cannot be tested. It should align with the RST,<cause> encoding of SYS-RST-003 / CON-SUP-118, or be raised as an open point.",
+      "severity": "major",
+      "target_id": "SYS-RST-002"
+    },
+    {
+      "description": "The state OPERATIONAL is not covered. SYS-DIA-011..013 define STARTUP, SAFE and LATCHED, but no requirement defines when OPERATIONAL is entered and reported (CON-SUP-130: 'while supervising with no fault'). SYS-REA-005 and SYS-REA-013 depend on it.",
+      "severity": "major",
+      "target_id": "SYS-DIA-011"
+    },
+    {
+      "description": "SYS-REA-005 only says the status signal may be high only while OPERATIONAL. No requirement says it must be driven high in OPERATIONAL. Leaving it low forever satisfies the whole set, yet STK-SUP-009 and CON-SUP-109 need the signal to show the operational status.",
+      "severity": "major",
+      "target_id": "SYS-REA-005"
+    },
+    {
+      "description": "Allocated to the wrong element. From reset until software configures the pins, the pins are inputs and external pull-downs hold the signals low (CON-SUP-132). Software cannot 'keep' them low in that interval. The requirement should be allocated to the board plus SYS-REA-006, or reworded.",
+      "severity": "major",
+      "target_id": "SYS-REA-007"
+    },
+    {
+      "description": "No order is set between the configuration CRC check (code 6) and the range checks (SYS-CFG-003..005, code 9). A corrupted configuration block can be reported as code 9, which latches at once (SYS-CFG-006), or as code 6, which resets (SYS-REA-008). The two readings give different safety reactions.",
+      "severity": "major",
+      "target_id": "SYS-MEM-007"
+    },
+    {
+      "description": "'Priority over answers' allows two readings: a fault report may interrupt an answer line mid-transmission, which corrupts the line framing, or it waits for the current line to finish. If it waits for a whole multi-line GET FAULTS answer (~17 ms at 115200 baud), the 10 ms report deadline (SYS-DIA-002, CON-SUP-112) can be missed.",
+      "severity": "major",
+      "target_id": "SYS-DIA-022"
+    },
+    {
+      "description": "The 10 % budget is measured 'at the configured core clock', but no requirement or input gives that clock value. The test result depends on it, so the requirement cannot be verified (CON-SUP-114).",
+      "severity": "major",
+      "target_id": "SYS-PRF-001"
+    },
+    {
+      "description": "'Unknown task' is not defined: no requirement says which list of known tasks the configuration is checked against (CON-SUP-115).",
+      "severity": "minor",
+      "target_id": "SYS-CFG-005"
+    },
+    {
+      "description": "Inconsistent terms. SYS-SUP-001 and SYS-MEM-008 use 'start-up integrity checks'; SYS-REA-007 and SYS-DIA-011 use 'start-up checks'. It is unclear whether the configuration range check (SYS-CFG-003..005) is part of the gate before supervision and task release.",
+      "severity": "minor",
+      "target_id": "SYS-SUP-001"
+    },
+    {
+      "description": "Inconsistent terms: 'configured order' (SYS-SUP-010/011), 'checkpoint order' (SYS-CFG-001) and 'configured release order' (SYS-SUP-012, CON-SUP-123). This allows reading them as separate configuration items.",
+      "severity": "minor",
+      "target_id": "SYS-SUP-010"
+    },
+    {
+      "description": "'Treat … as independent' cannot be verified as written. It also adds 'each started at detection', which CON-SUP-120 does not say. The testable content is already in SYS-DIA-002, SYS-REA-001/002 and SYS-REA-008.",
+      "severity": "minor",
+      "target_id": "SYS-REA-019"
+    },
+    {
+      "description": "SYS-DIA-009 states a flat 50 ms limit with no reference to the extension for interleaved fault reports in SYS-DIA-022 (CON-SUP-139). As written, the two requirements conflict. The same applies to SYS-DIA-015 and SYS-RST-003.",
+      "severity": "minor",
+      "target_id": "SYS-DIA-009"
+    },
+    {
+      "description": "'From the instant a fault is detected' does not exclude a code 8 report at start-up. CON-SUP-137 says that is not a fault detection, but SYS-DIA-012 alone allows the reading that it sets SAFE (see SYS-REA-018).",
+      "severity": "minor",
+      "target_id": "SYS-DIA-012"
+    },
+    {
+      "description": "Single-line answers (RST, STS, ERR) have no stated line ending. SYS-DIA-020 measures to 'the end of the last character on the line', and CON-SUP-134 implies answers are lines. The same applies to SYS-DIA-009 and SYS-DIA-017.",
+      "severity": "minor",
+      "target_id": "SYS-RST-003"
+    },
+    {
+      "description": "It is unclear whether the line feed counts toward the 32-character limit (CON-SUP-138). A 32-character request plus its line feed can be read either way.",
+      "severity": "minor",
+      "target_id": "SYS-DIA-019"
+    },
+    {
+      "description": "'Use only the peripherals …' can be read as forbidding the core SCB/NVIC. The software reset (SYS-REA-008) and timer and USART interrupts need them. CON-SUP-003 lists what is available, not an exclusive list of everything the supervisor may touch.",
+      "severity": "minor",
+      "target_id": "SYS-PLT-002"
+    },
+    {
+      "description": "A 100 ms IWDG timeout with no tolerance cannot be verified exactly: the IWDG runs on the LSI oscillator, whose frequency varies, and the prescaler gives discrete steps. An acceptable range is needed. The same applies to the 6/12 ms limits of SYS-WDG-003/004.",
+      "severity": "minor",
+      "target_id": "SYS-WDG-001"
+    }
+  ]
+}

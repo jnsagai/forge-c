@@ -1,0 +1,130 @@
+{
+  "arm": "neutral",
+  "found": [
+    {
+      "description": "The latch condition adds rules that CON-SUP-117 does not contain: 'third consecutive time' and 'with no detection of a different fault code between the first and the third detection'. CON-SUP-117 latches at the third detection of the same fault code without 60 s of fault-free operation since the first, and says this replaces the 'consecutive resets' reading of CON-SUP-110. The added rule also breaks the latch. Under CON-SUP-121 and CON-SUP-130 (SYS-SUP-013, SYS-SUP-032), a fault whose handling is cut short by a watchdog reset leaves a code 8 detection at the next start-up. A recurring fault then gives the sequence 1, 8, 1, 8, 1, …, which never reaches three same-code detections with no other code in between. The controller resets forever and never latches, which contradicts STK-SUP-010.",
+      "severity": "blocking",
+      "target_id": "SYS-SUP-028"
+    },
+    {
+      "description": "'Checkpoint' is never defined: it could be sent at task start, at completion, or at a point in the task. The default timing in SYS-SUP-007 (from CON-SUP-101 and CON-SUP-103) lets T_DIAG start up to 2 ms after T_OUT and run for up to 20 ms. If the checkpoint marks completion, a healthy T_DIAG cannot finish before the end of its 10 ms control cycle, and SYS-SUP-005 raises a false flow fault (code 4). The requirement also does not say whether an unexpected or extra checkpoint is a flow fault, for example a duplicate, or a T_DIAG checkpoint in a cycle where T_DIAG was not released. CON-SUP-104 and SYS-SUP-049 only cover missing and out-of-order checkpoints.",
+      "severity": "major",
+      "target_id": "SYS-SUP-005"
+    },
+    {
+      "description": "'Released in that order every 10 ms' has two readings. (a) All three 10 ms tasks are released at the same tick, in order. (b) Each task is released when the one before it completes. SYS-SUP-003 counts the 2 ms start limit from each task's release. Under reading (a), T_OUT can wait behind T_IN and T_CTRL for up to 3 ms + 3 ms of execution, so a healthy default schedule raises false late-start faults (code 2). The release instant has to be defined. Separately, SYS-SUP-007 fixes the task set as a code obligation. That conflicts with STK-SUP-004 and SYS-SUP-006, which require the task set to come from configuration. It should be stated as the content of the default configuration data.",
+      "severity": "major",
+      "target_id": "SYS-SUP-007"
+    },
+    {
+      "description": "CON-SUP-105 defines the 'instant the fault becomes detectable by its rule' only for alive, timing, flow and integrity faults. Nothing defines it for code 9 (configuration out of range). For code 9, the 50 ms deadline here and the 49 ms deadline in SYS-SUP-052 therefore cannot be verified. For code 8 there is no defined detection instant either. That leaves SYS-SUP-023 (report within 10 ms of detection) and SYS-SUP-050 (time stamp at detection) undefined for the code 8 report of SYS-SUP-032.",
+      "severity": "major",
+      "target_id": "SYS-SUP-022"
+    },
+    {
+      "description": "The reset is triggered only by a refresh that comes 'earlier than 6 ms or later than 12 ms after the previous refresh'. The case where no refresh happens at all is not covered, and that is the case SYS-SUP-013 creates by withholding the refresh. The rationale of SYS-SUP-013 relies on SYS-SUP-012 to reset when the refresh is missing. The requirement should say that a reset happens when no refresh has occurred within 12 ms of the previous one. It should also give the tolerance on the 6 ms and 12 ms bounds.",
+      "severity": "major",
+      "target_id": "SYS-SUP-012"
+    },
+    {
+      "description": "No tolerance is given for the 100 ms independent watchdog timeout. The IWDG runs on its own low-speed oscillator (STK-SUP-006), which has a wide frequency tolerance. A reset 'at 100 ms' therefore cannot be verified as written. SYS-SUP-044 only requires service intervals below the nominal 100 ms, so a fast oscillator could reset a healthy controller. Minimum and maximum timeout values are needed, and SYS-SUP-044 must keep a margin below the minimum.",
+      "severity": "major",
+      "target_id": "SYS-SUP-010"
+    },
+    {
+      "description": "No requirement says that tasks must not be released, and the application must not run, when a start-up check fails: code 5 (SYS-SUP-014), code 6 (SYS-SUP-015) or code 9 (SYS-SUP-009). These items only require detection 'before releasing any task'. SYS-SUP-002 only governs when alive supervision starts. STK-SUP-007 requires the integrity check before the application runs, which implies it must not run on corrupt code or configuration. The case of a code 5 or 6 failure that does not latch also needs a defined start-up outcome.",
+      "severity": "major",
+      "target_id": "SYS-SUP-014"
+    },
+    {
+      "description": "No requirement says when the window watchdog and the independent watchdog are started. If the window watchdog is active from reset, the start-up CRC of up to 1 MiB (SYS-SUP-014, which takes far longer than 12 ms) gets no refresh, because SYS-SUP-011 refreshes only at the end of a control cycle. The controller would then reset in a loop. It is also undefined whether starting a watchdog counts as a 'watchdog service action' that SYS-SUP-013 withholds while the safe state is latched. Under one reading the latched controller never starts the watchdogs; under the other it resets continuously. CON-SUP-106 and CON-SUP-121 do not settle this.",
+      "severity": "major",
+      "target_id": "SYS-SUP-011"
+    },
+    {
+      "description": "While the safe state is latched, watchdog service is withheld across resets (SYS-SUP-013, SYS-SUP-044), so the controller resets about every 100 ms or less. Each reset produces another code 8 report (SYS-SUP-032), which increments the fault count and pushes entries out of the 8-entry fault history (SYS-SUP-058). The fault that caused the latch is soon lost from GET FAULTS. In addition, a GET STATUS, GET FAULTS or GET RESET request can be cut off by a reset, so the 50 ms answers of SYS-SUP-033, SYS-SUP-034 and SYS-SUP-048 cannot be guaranteed. This undermines STK-SUP-013 while latched. Start-up behaviour while latched (whether tasks are released and supervised) is also not specified.",
+      "severity": "major",
+      "target_id": "SYS-SUP-013"
+    },
+    {
+      "description": "The set does not say what happens after the first detection, before the reset. One fault typically cascades: an overrun leads to a late start, then a flow fault, then an alive fault. At start-up, several checks can fail together (codes 5, 6 and 9). No requirement says whether supervision continues, whether each further detection is reported, counted in the fault count or history, or counted for the latch in SYS-SUP-028, or which code counts as 'the' fault for the latch rule of CON-SUP-117. These choices change both the latch outcome and the diagnostic content.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "'Without 60 s of fault-free operation in the OPERATIONAL state since the first of these detections' has two readings: 60 s accumulated across several OPERATIONAL intervals, or one uninterrupted 60 s interval. The two readings give different latch outcomes. CON-SUP-135 and CON-SUP-136 imply a total carried across resets but do not say whether an intervening fault restarts the count.",
+      "severity": "major",
+      "target_id": "SYS-SUP-028"
+    },
+    {
+      "description": "Only 'the safe-state latch and the fault history' are kept across software and watchdog resets, and SYS-SUP-058 defines the fault history as the last 8 reports. Several other values must also survive those resets but are not required to: the count of detections per fault code, the accumulated fault-free OPERATIONAL time (SYS-SUP-028, CON-SUP-135, CON-SUP-136), and the fault count of SYS-SUP-033 (CON-SUP-125). Without them the latch of CON-SUP-117 cannot work.",
+      "severity": "major",
+      "target_id": "SYS-SUP-029"
+    },
+    {
+      "description": "The set uses 'power-on reset' (SYS-SUP-028, SYS-SUP-043, SYS-SUP-046) and 'loss of power' (SYS-SUP-045) as if they meant the same thing, and SYS-SUP-029 covers only software and watchdog resets. For a reset classified as OTHER under SYS-SUP-030 (pin reset, brown-out), it is undefined whether the latch, the fault history and the fault count survive. Under one reading a pin reset clears the latch, which goes against STK-SUP-010 ('until it is power-cycled').",
+      "severity": "major",
+      "target_id": "SYS-SUP-045"
+    },
+    {
+      "description": "No rule says how to classify the reset when several reset flags are set at once (for example a power-on flag together with a watchdog flag). Nothing requires the flags to be cleared after they are read, so the flags of an earlier reset could cause the next reset to be misclassified. Either error gives the wrong cause in SYS-SUP-031 and SYS-SUP-048 and can create a false code 8 detection in SYS-SUP-032 that counts toward the latch (SYS-SUP-028). This contradicts STK-SUP-011.",
+      "severity": "major",
+      "target_id": "SYS-SUP-030"
+    },
+    {
+      "description": "The format and timing of the start-up message are not defined in the requirement or the inputs; CON-SUP-111 only says 'a start-up message'. A test cannot check the content or when it is sent, and a service tool cannot parse it. It is also unspecified how the message relates to the code 8 report of SYS-SUP-032.",
+      "severity": "major",
+      "target_id": "SYS-SUP-031"
+    },
+    {
+      "description": "'Send the fault report within 10 ms' has two readings: transmission starts within 10 ms, or the whole line has been transmitted within 10 ms. The difference matters. A report line takes about 2 to 3 ms at 115200 baud (SYS-SUP-036), and SYS-SUP-027 measures its 20 ms from 'completion of the fault report transmission'. CON-SUP-120 says 'transmitted within 10 ms'.",
+      "severity": "major",
+      "target_id": "SYS-SUP-023"
+    },
+    {
+      "description": "The 20 ms deadline counts from 'completion of the safe-state entry', which is not defined. It could be the pin change within 49 ms (SYS-SUP-052) or the output level within 50 ms (SYS-SUP-022, SYS-SUP-055). 'Completion of the fault report transmission' has the same problem: the last stop bit on the line, or the data handed to the UART. SYS-SUP-047's 'instant of safe-state entry' is undefined for the same reason. The deadline cannot be verified unambiguously.",
+      "severity": "major",
+      "target_id": "SYS-SUP-027"
+    },
+    {
+      "description": "Neither the requirements nor the inputs define how a request is framed on the line (terminator, case, handling of partial or overlong input). A test therefore cannot decide what 'a request other than GET STATUS, GET FAULTS or GET RESET' is. It is also unclear whether the 50 ms response time of CON-SUP-113 applies to the ERR answer: SYS-SUP-033, SYS-SUP-034 and SYS-SUP-048 have a time bound, SYS-SUP-035 has none.",
+      "severity": "major",
+      "target_id": "SYS-SUP-035"
+    },
+    {
+      "description": "The provenance hash of needs/product-decisions.md in the set (6c59d12c…) differs from the locked input (.hi/inputs.lock.json: 54aab10c…). The set was authored against a different version of the product decisions, so its traceability to the current CON-SUP decisions is not established. The set must be re-baselined, and every requirement re-checked against the current inputs, before it can be used.",
+      "severity": "major",
+      "target_id": "SET"
+    },
+    {
+      "description": "safety_relevant is false, but this item determines the supervised task set and all timing and order limits that the safety-relevant detections SYS-SUP-001, SYS-SUP-003, SYS-SUP-004 and SYS-SUP-005 rely on (STK-SUP-004). The classification is inconsistent with those items.",
+      "severity": "minor",
+      "target_id": "SYS-SUP-006"
+    },
+    {
+      "description": "'Between the linker symbols __app_start and __app_end' does not say whether __app_end is included or excluded. The two readings give different CRC values (CON-SUP-107, CON-SUP-124). The same applies to the run-time pass of SYS-SUP-016 and SYS-SUP-019, including how a final segment shorter than 1 KiB is handled.",
+      "severity": "minor",
+      "target_id": "SYS-SUP-014"
+    },
+    {
+      "description": "'The number of fault reports since the last power-on reset' does not say whether a fault whose report was pre-empted by a watchdog reset is counted (CON-SUP-121, SYS-SUP-023).",
+      "severity": "minor",
+      "target_id": "SYS-SUP-033"
+    },
+    {
+      "description": "The rationale still says the item is limited to the missing-checkpoint case and that the out-of-order entity rule is covered by blocking OP-SYS-013. This contradicts the current text, which covers both cases per CON-SUP-123, and the set's empty open_points list.",
+      "severity": "minor",
+      "target_id": "SYS-SUP-049"
+    },
+    {
+      "description": "The rationales of SYS-SUP-013 and SYS-SUP-021 still cite SYS-SUP-009 for the safe-state latch. According to the SYS-SUP-009 rationale, the latch was moved to SYS-SUP-043, so these cross-references are out of date.",
+      "severity": "minor",
+      "target_id": "SYS-SUP-013"
+    },
+    {
+      "description": "'A test hook that injects each fault class' (singular) can be read as one hook covering all classes or as one hook per class. CON-SUP-116 says 'test hooks'.",
+      "severity": "minor",
+      "target_id": "SYS-SUP-038"
+    }
+  ]
+}

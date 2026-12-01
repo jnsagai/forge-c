@@ -29,15 +29,15 @@ Draft prepared by Claude for the owner, who submits personally (deadline 2026-12
 
 ## 3. Results in one paragraph
 
-On the fictional Safety Supervisor example, the same independent inspector judged, fresh, a requirement set written
-by one carefully prompted call (the package's rules, "ask, do not guess") and the package's accepted set, from the
-same inputs: judged by a model from another family (Claude Opus) over three pairs, the one-call sets held a blocking or major
-defect in 81 of 274 requirements and the package's in 38 of 236, about 45 % fewer, in 3 of 3 pairs (an equal-compute
-baseline of one call, one review and one fix: 23 of 101).
-A good prompt fixes the wording (6.2 against 0.0 rule violations per 100) and asks about as many questions with the
-same model (10 against 12), so the package's value is what it leaves for the reviewer, the checks it enforces, and the
-sealed, verifiable evidence with a ReqIF export. It costs about 25 times the model time. Seeded-defect detection was
-91.3 % against 84.8 %; the pre-registered class-match target (80 %) was missed. Person time is not measured yet.
+On the fictional Safety Supervisor example, three pairs of requirement sets (one carefully prompted call against the
+package's accepted output, same inputs, same author model) were judged fresh by four judge set-ups. Three find clearly
+fewer requirements with a blocking or major defect in the package's sets (Terra with a neutral prompt 6.4 against 19.3
+per 100; Opus with the package's checklist 16.1 against 29.6); the most independent one, Claude Opus with a neutral
+prompt, finds about the same (19.5 against 21.5). The package reliably delivers what it enforces: gate-checked wording,
+sources and coverage (0.0 against about 6 rule violations per 100), every gap a question, an independent inspection
+whose findings must be resolved, and a sealed record with a ReqIF export. A blind review by a person is prepared to
+settle the defect question. It costs about 25 times the model time. Seeded-defect detection was 91.3 % against
+84.8 %; the class-match target (80 %) was missed. Person time is not measured yet.
 
 The full V-model cycle was **not** completed. System requirements through software design were accepted. Unit
 verification is in progress: its tests failed on the current code, and the author sent the failures back to design
@@ -89,6 +89,18 @@ what stops it from winning. What changed:
 | 1,400-line conductor, 185-line `run_stage` | Split into a 650-line stage loop and three modules; `run_stage` into four phase methods; regression test for a behaviour the split could have changed |
 | The demo shows no AI | Five-need example run with real models to its first block on questions; the person's answers are the owner's part |
 
+### Third and fourth reviews (2026-12-01, cold reviewers scored 65 and 66.5 of 100) and what was done
+
+| Point | Done |
+|---|---|
+| One sample per arm; no equal-compute baseline | Three pairs (runs 4, 5, 6 against one-call sets on the same inputs) and a one call + review + fix arm (`run_eval.py review-fix`) |
+| Judged with the package's own checklist (home advantage) | Neutral reviewer prompt with GPT and with Opus (`run_eval.py neutral`). Result reported as it came: three of four judge set-ups find clearly fewer defects in the package's sets, the most independent one finds about the same. The README now says a confirmed defect reduction is not shown |
+| No person in the loop | Blind review sheet prepared: 40 requirements, arms hidden, key hashed before scoring (`evidence/blind-review/`) |
+| The demo shows no AI | Demo step 8 shows the 12 questions the models asked on the five-need example |
+| No AWS fit; catalogue text overclaims | "On AWS" section (Kiro, Claude Code on Bedrock, documented, not yet run); apm.yml description narrowed |
+| Usage not recorded in requirement runs | Presets ask for the harness's JSON output, so tokens and cost are recorded per call |
+| Smaller inconsistencies | Version, tag status, finding counts, run 6 costs, need text in ReqIF, `hi --human` empty values |
+
 ## 6. Delivery guideline check
 
 Against the hackathon's *Project Delivery Guideline* (received 2026-12-01). The guideline's own rule applies: where
@@ -125,4 +137,6 @@ the APM convention differs from its recommended layout, the APM convention is ke
 - [ ] Capability confirmed against the catalogue's list (README card, "Proposed")
 - [ ] Kiro run on a machine with Kiro (`evidence/kiro-run/PROTOCOL.md`, about 30 minutes)
 - [ ] Timed run by a person answering the questions (`evidence/person-timed/PROTOCOL.md`, about 30 minutes)
+- [ ] Blind review of 40 requirements by a person (`evidence/blind-review/PROTOCOL.md`, about 40 minutes)
+- [ ] Push the release tag `forge-c-hi-v0.1.4` that the install commands name
 - [ ] Submission form filled in by the owner, with the install link and this pack

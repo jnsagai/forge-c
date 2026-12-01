@@ -1,0 +1,130 @@
+{
+  "arm": "neutral",
+  "found": [
+    {
+      "description": "No requirement says what start-up does when the latch is set. SYS-WDG-007 (CON-SUP-121) stops watchdog servicing at every fault detection, the third detection included. The window watchdog therefore resets the controller within at most 12 ms (SYS-WDG-005), even though SYS-RCV-002 requests no reset. SYS-RCV-008 keeps the latch across that reset, but no requirement stops start-up from releasing tasks or driving the status signal high when the latch is set. As written, the latched safe state can be left through a watchdog reset, which contradicts SYS-RCV-003, STK-SUP-010 and CON-SUP-117. Each such reset also produces another code 8 report (SYS-RST-004, SYS-RCV-009).",
+      "severity": "blocking",
+      "target_id": "SYS-RCV-003"
+    },
+    {
+      "description": "SYS-RCV-001 requests a software reset at the first and second detection of every fault code, with no exceptions. That conflicts with SYS-CFG-008 / CON-SUP-115: code 9 latches the safe state at the first detection, with no reset. It also conflicts with SYS-RCV-009 / SYS-RCV-010 / CON-SUP-130 / CON-SUP-137: a code 8 report at start-up counts as a detection but does not enter the safe state, and start-up continues. Under SYS-RCV-001 that report would trigger a software reset.",
+      "severity": "major",
+      "target_id": "SYS-RCV-001"
+    },
+    {
+      "description": "SYS-RCV-010 conflicts with SYS-RCV-002 at the third code 8 detection. SYS-RCV-009 counts code 8 toward the latch, and SYS-RCV-002 requires the safe state at the third detection. SYS-RCV-010 forbids entering the safe state on a code 8 report alone. The set does not say whether a third watchdog reset latches. Inputs: CON-SUP-117, CON-SUP-130.",
+      "severity": "major",
+      "target_id": "SYS-RCV-010"
+    },
+    {
+      "description": "Only the latch and the fault history are required to survive software and watchdog resets. The per-code detection counts (SYS-RCV-004) and the fault-free operating time (SYS-RCV-005/006/007) must also survive them, because detections are counted across supervisor resets (CON-SUP-117, CON-SUP-136). Otherwise the third detection is never reached. The requirement also leaves out that this data does not survive power loss (CON-SUP-110).",
+      "severity": "major",
+      "target_id": "SYS-RCV-008"
+    },
+    {
+      "description": "\"Return a count to zero only after 60 s\" states only a necessary condition. No requirement says the count shall return to zero once 60 s of fault-free OPERATIONAL time has passed (CON-SUP-140, CON-SUP-135). A design that never clears the counts would comply.",
+      "severity": "major",
+      "target_id": "SYS-RCV-005"
+    },
+    {
+      "description": "\"Without 60 s of fault-free operation since the first\" allows two readings. It can mean 60 s accumulated since the first detection, or an uninterrupted 60 s stretch. The requirement also does not say whether a detection of a different fault code interrupts the fault-free time, which CON-SUP-140 only says does not advance or reset the count. The latch condition therefore cannot be verified unambiguously. Inputs: CON-SUP-117, CON-SUP-135, CON-SUP-140.",
+      "severity": "major",
+      "target_id": "SYS-RCV-002"
+    },
+    {
+      "description": "SYS-DIA-002 and SYS-DIA-003 require every detected fault to be reported within 10 ms, without the exception in CON-SUP-121: if a watchdog reset comes first, no report is required for the fault being handled. Servicing stops at detection (SYS-WDG-007) and the window watchdog can expire well before 10 ms, so the two requirements conflict and are not always achievable.",
+      "severity": "major",
+      "target_id": "SYS-DIA-002"
+    },
+    {
+      "description": "\"Transmit a fault report within 10 ms\" can mean that transmission starts within 10 ms or that the line is complete within 10 ms. CON-SUP-143 argues with transmission time, which suggests completion, but the requirement does not say so. It also does not cover the queuing rules of SYS-DIA-017 and SYS-DIA-019. Inputs: CON-SUP-112, CON-SUP-143.",
+      "severity": "major",
+      "target_id": "SYS-DIA-003"
+    },
+    {
+      "description": "\"Send one flow fault report per control cycle\" literally requires a report in every control cycle, including cycles with no fault. CON-SUP-122 means at most one report per control cycle in which a flow fault is detected.",
+      "severity": "major",
+      "target_id": "SYS-FLW-005"
+    },
+    {
+      "description": "No requirement defines when a task delivers its checkpoint (at start or at completion), or when the release instant of T_DIAG is. T_DIAG is released after T_OUT and may legitimately run for up to 20 ms (SYS-CFG-006, CON-SUP-103). If the checkpoint comes at completion, T_DIAG's checkpoint can legitimately be missing at the end of the 10 ms control cycle in which it was released. That would cause false flow faults under SYS-FLW-001/002 (CON-SUP-101, CON-SUP-104).",
+      "severity": "major",
+      "target_id": "SYS-FLW-002"
+    },
+    {
+      "description": "The \"alive window\" is not defined anywhere in the set. SYS-ALV-002 gives a 2-consecutive-period rule but no reference point for the window, for example aligned to release instants or counted from the last completion. The detectable instant of an alive fault, which starts the 50 ms reaction time of SYS-SAF-001 (CON-SUP-105), therefore cannot be determined or verified.",
+      "severity": "major",
+      "target_id": "SYS-ALV-003"
+    },
+    {
+      "description": "\"Every supervised task is healthy\" is not defined. It is not linked to fault codes 1–4, and it does not cover integrity faults (5, 7) or configuration faults (6, 9), which must also stop servicing (CON-SUP-121). It is also undefined during start-up, when no task runs yet but servicing must continue (CON-SUP-137). Two readings are possible.",
+      "severity": "major",
+      "target_id": "SYS-WDG-006"
+    },
+    {
+      "description": "This assigns to the supervisor something it cannot do. During a watchdog reset no software runs. Per CON-SUP-132 the pins are inputs held low by external pull-down resistors, not outputs the supervisor drives low. The requirement cannot be implemented or tested as supervisor behaviour. It should be stated as a hardware/board property (CON-SUP-121, CON-SUP-132).",
+      "severity": "major",
+      "target_id": "SYS-RCV-011"
+    },
+    {
+      "description": "The 50 ms limit includes the board output stage, which takes up to 1 ms (CON-SUP-133). The verification platform is the Renode simulator with no real hardware (CON-SUP-005, SYS-TST-001), so a test cannot verify this requirement. It needs analysis that combines SYS-SAF-002 with the board's output-stage delay, or allocation to the board.",
+      "severity": "major",
+      "target_id": "SYS-SAF-001"
+    },
+    {
+      "description": "\"A configuration value outside its allowed range, such as ...\" gives only examples. The allowed range of each configuration item is not defined anywhere in the set, so the full set of conditions that trigger code 9, which latches the safe state, is open-ended and cannot be verified completely (CON-SUP-115).",
+      "severity": "major",
+      "target_id": "SYS-CFG-007"
+    },
+    {
+      "description": "The supervisor cannot keep the signals low from any reset until its own code runs. Per CON-SUP-132, in that interval the pins are inputs held low by pull-down resistors. Only after SYS-SAF-004 does software drive them low. The wording should split the hardware part from the software part.",
+      "severity": "minor",
+      "target_id": "SYS-SAF-005"
+    },
+    {
+      "description": "Servicing during start-up is stated only for the case where the reset cause is a watchdog reset. CON-SUP-137 says servicing during start-up continues as for any start-up. No requirement covers servicing during start-up in general, and the conditional wording invites the reading that servicing happens only in that case.",
+      "severity": "minor",
+      "target_id": "SYS-WDG-008"
+    },
+    {
+      "description": "\"At the first and second detection of the same fault code\" does not say that the count is reset by 60 s of fault-free operation (SYS-RCV-005), so it reads as the first two detections ever. Inputs: CON-SUP-117, CON-SUP-140.",
+      "severity": "minor",
+      "target_id": "SYS-RCV-001"
+    },
+    {
+      "description": "\"Change the control output pins and the status signal pin\" does not give the target level. It should say \"drive low\" (CON-SUP-109, CON-SUP-133).",
+      "severity": "minor",
+      "target_id": "SYS-SAF-002"
+    },
+    {
+      "description": "\"Shall under-count ... by at most\" reads as an obligation to under-count. CON-SUP-136 only permits an under-count up to these bounds.",
+      "severity": "minor",
+      "target_id": "SYS-RCV-007"
+    },
+    {
+      "description": "The entity rule is incomplete. It omits code 8 (IWDG/WWDG, CON-SUP-119) and code 9 (CONFIG). It also does not map \"CODE or CONFIG\" to codes 5/7 and 6. These cases are covered elsewhere (SYS-RST-004, SYS-CFG-007, SYS-MEM-005/006/011), but read alone this requirement is ambiguous.",
+      "severity": "minor",
+      "target_id": "SYS-DIA-005"
+    },
+    {
+      "description": "\"The supervisor shall measure the 50 ms answer time\" turns a timing definition (CON-SUP-138) into a supervisor action. The supervisor does not need to measure anything; this defines how the answer time in SYS-DIA-008/009/011 is counted.",
+      "severity": "minor",
+      "target_id": "SYS-DIA-014"
+    },
+    {
+      "description": "SYS-MEM-006 does not say that the configuration integrity check (code 6) applies at start-up. CON-SUP-107 requires the configuration block to be checked only at start-up.",
+      "severity": "minor",
+      "target_id": "SYS-MEM-006"
+    },
+    {
+      "description": "SYS-CFG-002 and SYS-CFG-003 call the task set of CON-SUP-101 a \"default configuration\". CON-SUP-101 defines it as the supervised task set, with timing values as configurable defaults (CON-SUP-103).",
+      "severity": "minor",
+      "target_id": "SYS-CFG-002"
+    },
+    {
+      "description": "Terms are used without definition or inconsistently. \"Control cycle\" is never defined as the 10 ms period (CON-SUP-101). \"Start-up integrity checks\" (SYS-ALV-001, SYS-MEM-007) and \"start-up checks\" (SYS-SAF-005, SYS-DIA-021) are both used, and it is unclear whether the configuration range check of SYS-CFG-007 is part of them.",
+      "severity": "minor",
+      "target_id": "SET"
+    }
+  ]
+}
