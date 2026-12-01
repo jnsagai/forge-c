@@ -123,3 +123,17 @@ def test_split_review_uses_independent_inspector_and_keeps_a_replayable_ledger(t
     lost = baseline("C", [{**item, "operations": ["set"], "statement": "Set status."}])
     monkeypatch.setattr(Store, "baselines", lambda *_: [old, lost])
     assert lineage.review(ws, lost, "local-test", {})["sources"]["A"]["ll|toggle"] == []
+
+
+def test_unresolved_prior_closure_requires_an_action_on_the_same_obligation():
+    prior = {"P": {"successors": {"old": ["SWR-003", "SWR-004"]}, "group": "ll"}}
+    answer = {"evidence_checked": ["requirements"], "repairs": [{"targets": ["SWR-004"], "group": "ll"}],
+              "closure_checks": [{"id": "P", "result": "OPEN", "repair_index": 0, "source": "requirements",
+                                  "evidence": "The missing state remains on SWR-004."}]}
+    assert repairs.validate_closure(answer, prior) == []
+    answer["repairs"][0]["targets"] = ["SWR-099"]
+    assert repairs.validate_closure(answer, prior)
+    answer["closure_checks"][0].update(result="CLOSED", repair_index=-1)
+    assert repairs.validate_closure(answer, prior) == []
+    assert repairs.validate_closure({**answer, "closure_checks": []}, prior)
+    assert repairs.validate_closure({**answer, "evidence_checked": []}, prior)

@@ -37,7 +37,10 @@ def snapshot(ws, baseline, *, current=False):
 def candidates(prior, current):
     ops = set(prior["operations"])
     if not ops:
-        return {}
+        anchors = {(link["input_id"], link["locator"]) for link in prior["links"]}
+        return {key: row for key, row in current.items() if row["task"] == prior["task"]
+                and (row["key"] == prior["key"] or any((link["input_id"], link["locator"]) in anchors
+                                                        for link in row["links"]))}
     matches = {k: r for k, r in current.items()
                if r["task"] == prior["task"] and ops.intersection(r["operations"])}
     covered = {op for r in matches.values() for op in r["operations"]}
@@ -110,12 +113,12 @@ def review(ws, baseline, model, budget):
         by_source[sha] = proofs
     ledger = {"baseline": baseline["baseline_hash"], "first": history[0]["baseline_hash"], "sources": by_source}
     from ..afo.durable import immutable_bytes
-    immutable_bytes(ws / DIR / (baseline["baseline_hash"] + ".review.json"), canonical_json(ledger))
+    immutable_bytes(ws / DIR / (baseline.get("baseline_id", baseline["baseline_hash"]) + ".review.json"), canonical_json(ledger))
     return ledger
 
 
 def read(ws, baseline):
-    ledger = json.loads((ws / DIR / (baseline["baseline_hash"] + ".review.json")).read_bytes())
+    ledger = json.loads((ws / DIR / (baseline.get("baseline_id", baseline["baseline_hash"]) + ".review.json")).read_bytes())
     if ledger["baseline"] != baseline["baseline_hash"]:
         raise ValueError("SWE1_LINEAGE_STALE")
     return ledger

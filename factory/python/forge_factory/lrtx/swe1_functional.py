@@ -1033,10 +1033,14 @@ def visit(ws: Path, model: str, max_calls: int | None = None, resume: bool = Fal
         from ..inspection.recovery_findings import decode, encode
         if selected(_manifest(ws)):
             # One independent freeze/reinspection closes a phase finding before the next row is released.
-            active = next((pair for f in findings if (pair := decode(f)) and pair[0]["targets"]), None)
-            if active:
-                fix, detail = active
-                first = fix["targets"][0]
+            pending = [pair for f in findings if (pair := decode(f)) and pair[0]["targets"]]
+            previous = ws / ".forge-run/lrtx/SWE.1/rework-routing.json"
+            last = json.loads(previous.read_bytes()) if previous.is_file() else {}
+            last_keys = {k for r in last.get("findings", []) for k in r.get("target_keys", [])}
+            same = {swr for swr, r in amap["swr"].items() if r["task"] + "|" + r["key"] in last_keys}
+            if pending:
+                first = next((t for fix, _ in pending for t in fix["targets"] if t in same),
+                             pending[0][0]["targets"][0])
                 findings = [encode({**r, "targets": [first]}, msg) for f in findings if (pair := decode(f))
                             for r, msg in [pair] if first in r["targets"]]
     if findings:  # findings name their SWR ids (assembly map) or task ids; the rest go to the state-behaviour task

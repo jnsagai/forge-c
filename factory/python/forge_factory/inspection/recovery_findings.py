@@ -55,3 +55,69 @@ def target_keys(findings):
             value, _ = json.JSONDecoder().raw_decode(f[len("TARGET_KEYS "):])
             keys.update(value)
     return keys
+
+
+def previous_checks(store, baseline, ledger):
+    """Bind the preceding inspector's requested closure tests to current obligation identities."""
+    from ..afo.durable import digest
+    from . import recovery_lineage
+
+    records = [r for r in store.inspections("SWE.1") if r["baseline_hash"] != baseline["baseline_hash"]]
+    if not records:
+        return {}
+    prior = records[-1]
+    old = next(b for b in store.baselines("SWE.1") if b["baseline_hash"] == prior["baseline_hash"])
+    # The sealed predecessor snapshot contains its own display mapping, even after a reorder.
+    recovery_lineage.snapshot(store.workspace, old)
+    raw = store.workspace / recovery_lineage.DIR / (old["files"][recovery_lineage.ATTR] + ".json")
+    keys = {r["id"]: r["task"] + "|" + r["key"] for r in json.loads(raw.read_bytes())["requirements"]}
+    links = ledger["sources"][prior["baseline_hash"]]
+    current = json.loads((store.workspace / recovery_lineage.ATTR).read_bytes())["requirements"]
+    by_key = {r["task"] + "|" + r["key"]: r["id"] for r in current}
+    checks = {}
+    for item, verdict in prior["items"].items():
+        for finding in verdict.get("findings", []):
+            parsed = decode(finding)
+            if not parsed:
+                continue
+            repair, detail = parsed
+            aims = [keys[t] for t in repair["targets"]]
+            successors = {k: [by_key[s] for s in links[k]] for k in aims}
+            identity = digest([prior["inspection_id"], item, finding])[:16]
+            checks.setdefault(item, {})[identity] = {
+                "finding": detail, "successors": successors, "group": repair["group"],
+                "category": repair["category"], "action": repair["action"], "closure": repair["closure"]}
+    return checks
+
+
+def closure_schema(schema, checks, paths):
+    fields = {"id": {"enum": list(checks)}, "result": {"enum": ["CLOSED", "OPEN"]},
+              "evidence": {"type": "string", "minLength": 12, "maxLength": 400},
+              "source": {"enum": sorted(paths)}, "repair_index": {"type": "integer", "minimum": -1}}
+    values = {"type": "array", "minItems": len(checks), "maxItems": len(checks), "items": {
+        "type": "object", "additionalProperties": False, "required": list(fields), "properties": fields}}
+    return {**schema, "required": [*schema["required"], "closure_checks"],
+            "properties": {**schema["properties"], "closure_checks": values}}
+
+
+def validate_closure(doc, checks):
+    replies = doc.get("closure_checks", [])
+    if set(checks) != {r["id"] for r in replies} or len(checks) != len(replies):
+        return ["Independently resolve every prior closure test exactly once."]
+    for reply in replies:
+        index = reply["repair_index"]
+        if reply["source"] not in doc["evidence_checked"]:
+            return ["Include the checked source for every closure verdict."]
+        if reply["result"] == "CLOSED":
+            if index != -1:
+                return ["Use repair_index -1 for a closed finding."]
+            continue
+        if not 0 <= index < len(doc["repairs"]):
+            return ["An open finding must identify its current repair and targets."]
+        fix = doc["repairs"][index]
+        old = checks[reply["id"]]
+        candidates = {s for ids in old["successors"].values() for s in ids}
+        if (candidates and not candidates.intersection(fix["targets"])) or (
+                not candidates and old["group"] != fix["group"] and not fix["targets"]):
+            return ["An open finding must map to the affected current obligation or the original task."]
+    return []

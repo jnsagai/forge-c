@@ -629,6 +629,7 @@ def attribute_findings(findings: list[str], amap: dict | None, default: str,
             for t in groups:
                 out.setdefault(t, []).append(instruction)
             report.append({"finding": finding[:300], "targets": fix["targets"], "examples": fix["examples"],
+                           "target_keys": [r["task"] + "|" + r["key"] for r in targets if r],
                            "tasks": sorted(groups), "category": fix["category"], "action": fix["action"],
                            "closure": fix["closure"], "unattributed": not groups})
             continue

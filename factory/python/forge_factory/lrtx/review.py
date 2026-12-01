@@ -454,7 +454,8 @@ def inspector_sampling(ws: Path, model: str) -> dict | None:
 
 
 def item_packet(ws: Path, phase: str, item: dict, bl: dict, srcs: list[dict], model: str, findings=None,
-                previous=None, lessons: list[dict] | None = None, quality: list[str] | None = None) -> dict:
+                previous=None, lessons: list[dict] | None = None, quality: list[str] | None = None,
+                prior_checks: dict | None = None) -> dict:
     instr = (f"Inspect checklist item {item['id']} of {phase} on the frozen baseline {bl['baseline_id']} (hash "
              f"{bl['baseline_hash'][:16]}). Criterion (full text): {' '.join(str(item['criterion']).split())} "
              "Judge ONLY this criterion, ONLY from the SOURCES below (the frozen work products and the work-order "
@@ -479,10 +480,17 @@ def item_packet(ws: Path, phase: str, item: dict, bl: dict, srcs: list[dict], mo
         instr += (" Give a repair for each finding in order. Separate faulty target SWRs from good examples. "
                   "Use the affected task for a missing requirement or SET for a whole-baseline issue. "
                   "State the required change and how independent reinspection can prove closure.")
+    if prior_checks:
+        schema = recovery_findings.closure_schema(schema, prior_checks, {s["path"] for s in srcs})
+        instr += (" Independently check each previous finding against its closure test and every named successor. "
+                  "Cite a current source and explain what establishes closure, or keep the unresolved target(s) "
+                  "in a current repair and identify its zero-based index. Use -1 for a closed finding. "
+                  "Predecessor review: " + json.dumps(prior_checks, separators=(",", ":"), ensure_ascii=False))
     return S.packet(phase=phase, task=f"inspect:{item['id']}", role=f"swe{phase[-1]}-inspector", instructions=instr,
                     sources=srcs, criteria=[f"{item['id']}: {' '.join(str(item['criterion']).split())}"],
                     output_schema=schema, model=model, findings=findings, previous=previous,
-                    output_reserve=2048, assessment_workspace=Path(ws), sampling=inspector_sampling(ws, model))
+                    output_reserve=4096 if prior_checks else 2048, assessment_workspace=Path(ws),
+                    sampling=inspector_sampling(ws, model))
 
 
 PENDING_RX = re.compile(r"pending|not (?:yet )?allocated|allocation review|no software safety requirement", re.I)
@@ -740,11 +748,14 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
     paths = {s["path"] for s in srcs}
     verdicts, issues, contested, withdrawn, lessons = {}, [], {}, {}, {}
     quality, set_found, unjudged = {}, {}, []
+    previous_checks = {}
+    closure_results = {}
     if phase == "SWE.1" and recovery_context.selected(manifest_of(ws)):
         from ..inspection import recovery_lineage
         try:
             ledger = recovery_lineage.review(ws, bl, model, budget)
-        except (OSError, ValueError, S.PacketRefused) as exc:
+            previous_checks = recovery_findings.previous_checks(st, bl, ledger)
+        except (OSError, KeyError, ValueError, S.PacketRefused) as exc:
             return _reply(ws, phase, "FAILED", [f"SWE1_LINEAGE_REVIEW:{exc}"], budget)
     else:
         ledger = {}
@@ -771,8 +782,9 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
         lessons[it["id"]] = [{k: x[k] for k in ("id", "version", "sha256", "purpose")} for x in les]
         rec = V.run_task(ws, phase, task,
                          lambda fi, pr, it=it, les=les: item_packet(ws, phase, it, bl, srcs, model, fi, pr, les,
-                                                                    quality.get(it["id"])),
-                         lambda d, it=it, ipaths=ipaths: validate_verdict(d, ipaths, ws, phase, it["id"]), budget)
+                                                                    quality.get(it["id"]), previous_checks.get(it["id"])),
+                         lambda d, it=it, ipaths=ipaths: validate_verdict(d, ipaths, ws, phase, it["id"])
+                         + recovery_findings.validate_closure(d, previous_checks.get(it["id"], {})), budget)
         d = rec["doc"]
         if rec["status"] != "VALID":
             exhausted = _retry_exhaustion(ws, phase, bl, it["id"], rec, budget)
@@ -788,6 +800,8 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
                 issues += [f"{it['id']}: {e}" for e in rec["errors"][:3]]
                 continue
             contested[it["id"]] = conf
+        if d.get("closure_checks"):
+            closure_results[it["id"]] = d["closure_checks"]
         defects = list(d["findings"])
         if "repairs" in d:
             defects = [recovery_findings.encode(r, f) for r, f in zip(d["repairs"], defects, strict=True)]
@@ -819,6 +833,8 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
                       budget)
     S.record(ws, f"{phase}/inspection-record.json", {"at": utc_now(), "baseline_id": bl["baseline_id"],
                                                      "result": res, "items": sorted(verdicts),
+                                                     **({"prior_finding_closures": closure_results}
+                                                        if closure_results else {}),
                                                      "contested_findings": contested,
                                                      "withdrawn_in_repair": withdrawn,
                                                      **({"inspection_lessons": lessons}
