@@ -62,3 +62,14 @@ Same set-up, `--target claude,codex,kiro`; the tag points to commit 4ba44fe8.
 | `apm audit` | 93 files scanned, no issues | under 1 s |
 | `hi --version` | `forge-c-hi 0.1.3` | under 1 s |
 | `python3 <installed package>/scripts/demo_no_model.py DIR --fast` | every break caught, READY again, exit 0 | about 6 s |
+
+## Repeated for tag `forge-c-hi-v0.1.4` (2026-12-02)
+
+Same set-up, `--target claude,codex,kiro`; the tag points to commit 7d38eadd.
+
+| Step | Result | Machine time |
+|---|---|---|
+| `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.4 --target claude,codex,kiro` | 1 APM dependency, 1 MCP server; Claude Code commands for the 4 prompts; `hi-inspector-kiro` in `.kiro/agents` | 10 s |
+| `apm audit` | 96 files scanned, no issues | under 1 s |
+| `hi --version` | `forge-c-hi 0.1.4` | under 1 s |
+| no-model demo from the installed copy, and from `git clone --branch forge-c-hi-v0.1.4` | every break caught, READY again, exit 0 | about 2 s each |

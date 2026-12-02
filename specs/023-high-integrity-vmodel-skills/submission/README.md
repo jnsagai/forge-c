@@ -12,7 +12,7 @@ Draft prepared by Claude for the owner, who submits personally (deadline 2026-12
 | Capability (catalogue mapping) | **Owner to confirm against the catalogue's list.** Proposed: embedded and safety-critical software engineering; sub-capability: requirements engineering and V-model verification and validation |
 | Industry | Transversal (automotive, industrial automation, rail, medical devices, aerospace, through standard profiles) |
 | Install | `apm install jnsagai/forge-c/packages/forge-c-hi#forge-c-hi-v0.1.4 --target claude,codex` |
-| Install link status | Tag `forge-c-hi-v0.1.3` on commit 4ba44fe8, pushed on 2026-12-01. Installed from the link in a clean consumer with an empty home folder for Claude Code, Codex and Kiro: 10 s, `hi --version` 0.1.3, `apm audit` 93 files, no issues; the no-model demo ran from the installed copy and caught every break. Earlier releases v0.1.2 (9e807e4e), v0.1.1 (fb171db6) and v0.1.0 (24d87fff) stay (`evidence/us7-clean-install.md`) |
+| Install link status | Tag `forge-c-hi-v0.1.4` on commit 7d38eadd, pushed on 2026-12-02. Installed from the link in a clean consumer with an empty home folder for Claude Code, Codex and Kiro: 10 s, `hi --version` 0.1.4, `apm audit` 96 files, no issues, `hi-inspector-kiro` in `.kiro/agents`; the no-model demo ran both from the installed copy and from a fresh `git clone --branch forge-c-hi-v0.1.4`. Earlier releases v0.1.0 to v0.1.3 stay (`evidence/us7-clean-install.md`) |
 | Source | `packages/forge-c-hi/` on branch `feat/023-high-integrity-vmodel-skills` of the public repository |
 | Capgemini Artifacts Catalogue | **OPEN (T078): publish there and map to at least one capability.** With no internal route, the fallback agreed in the plan is the public GitHub tag link above |
 
@@ -122,7 +122,7 @@ the APM convention differs from its recommended layout, the APM convention is ke
 | Primary use case end to end | requirement stages: yes (run 6), and the accepted project ships with the package. Later V-model stages are labelled experimental; full cycle: **no** | done for the scoped claim |
 | Five-minute demo rehearsed | | **owner** |
 | Fallback video | `packages/forge-c-hi/docs/images/demo-no-model.svg` (animated recording of the no-model demo, plays on GitHub and in a browser), `evidence/demo/report.png` | done (no voice-over video) |
-| Final commit pushed and tagged; commit id recorded | `forge-c-hi-v0.1.3` (4ba44fe8) is pushed; `forge-c-hi-v0.1.4`, which the README's install commands name, is waiting for the owner's approval to push | **owner** |
+| Final commit pushed and tagged; commit id recorded | tag `forge-c-hi-v0.1.4`, commit 7d38eadd | done |
 | Asset Engine / required repository | T078 | **open** |
 | Points the guideline asks to confirm (APM folder convention, archive, form fields, Kiro CLI) | | **owner** |
 
@@ -139,5 +139,5 @@ the APM convention differs from its recommended layout, the APM convention is ke
 - [ ] Timed run by a person answering the questions (`evidence/person-timed/PROTOCOL.md`, about 30 minutes)
 - [ ] Blind review by a person, ideally from outside the team: 60 single requirements and two 25-requirement lists
       (`evidence/blind-review/PROTOCOL.md`, about 65 minutes)
-- [ ] Push the release tag `forge-c-hi-v0.1.4` that the install commands name
+- [x] Release tag `forge-c-hi-v0.1.4` (7d38eadd) pushed and installed from the link
 - [ ] Submission form filled in by the owner, with the install link and this pack
