@@ -49,6 +49,7 @@ def candidates(prior, current):
 
 def review(ws, baseline, model, budget):
     from ..lrtx import structured as S, visit as V
+    from ..lrtx.review import inspector_sampling
     from ..brownfield import manifest_of
 
     history = Store(ws).baselines("SWE.1")
@@ -58,6 +59,7 @@ def review(ws, baseline, model, budget):
     by_source = {}
     judgments = {}
     evidence = vendor_recovery.load(ws, manifest_of(ws))
+    sampling = inspector_sampling(ws, model)
     for old in history[:-1]:
         sha = old["baseline_hash"]
         if sha == baseline["baseline_hash"] or sha in by_source:
@@ -104,7 +106,7 @@ def review(ws, baseline, model, budget):
                                 sources=sources, artifacts=[{"path": "lrtx:frozen-obligations", "text": encoded,
                                 "sha256": sha256_bytes(encoded.encode())}], output_schema=schema,
                                 criteria=["Evidence for every prior obligation"], findings=findings, previous=previous,
-                                with_lessons=False, assessment_workspace=ws)
+                                with_lessons=False, assessment_workspace=ws, sampling=sampling)
             judged = V.run_task(ws, "SWE.1", record_id, packet, check, budget)
             if judged["status"] != "VALID":
                 raise ValueError("SWE1_LINEAGE_INSPECTION_INCOMPLETE:" + str(judged.get("errors", []))[:150])
