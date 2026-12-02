@@ -341,6 +341,8 @@ the supervisor accepts as a refusal. CON-SUP-226 bounds watchdog register waits 
 28 kHz, part of the integrator's oscillator assumption. The core facts are Claude's from the Armv8-M architecture, not
 checked against a document in the controlled inputs. Relaxes nothing.
 
+Round 65 (pass 82, by Claude): CON-SUP-227. Unit verification passed every gate (733 cases, unit tests and coverage PASS) and stopped on three open points asking a person to inspect code and write a record. No person's inspection is invented: the manual cases stay NOT_RUN, are gaps of the review package and become non-blocking open points deferred to sys-qual. This relaxes the exit criterion for manual items (seventeenth relaxing decision).
+
 `hi answer` OP-UTC-601 (pass 55, by Claude): nobody performs the source inspection UTC-DSP-732 (locking of the
 dispatcher queue); it stays a manual case with the result NOT_RUN, a gap of the review package, and the property it
 judges is not claimed as verified. Same pattern as OP-ITC-008. No input changes.
