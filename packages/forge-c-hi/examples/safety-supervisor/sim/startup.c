@@ -5,6 +5,8 @@ extern int main(void);
 void sim_reset_handler(void);
 void sim_default_handler(void);
 #define WEAK __attribute__((weak, alias("sim_default_handler")))
+WEAK void HardFault_Handler(void);
+WEAK void BusFault_Handler(void);
 WEAK void SVC_Handler(void);
 WEAK void PendSV_Handler(void);
 WEAK void SysTick_Handler(void);
@@ -14,7 +16,9 @@ WEAK void SPARE0_IRQHandler(void);
 WEAK void SPARE1_IRQHandler(void);
 /* 16 exceptions and 195 interrupts; interrupt numbers: RM0486 section 24.1.2. Handlers not listed stop the program. */
 __attribute__((section(".isr_vector"), used, aligned(1024))) static const void *const vectors[16 + 195] = {
-    [0] = &_estack, [1] = (const void *)sim_reset_handler, [2 ... 10] = (const void *)sim_default_handler,
+    [0] = &_estack, [1] = (const void *)sim_reset_handler, [2] = (const void *)sim_default_handler,
+    [3] = (const void *)HardFault_Handler, [4] = (const void *)sim_default_handler,
+    [5] = (const void *)BusFault_Handler, [6 ... 10] = (const void *)sim_default_handler,
     [11] = (const void *)SVC_Handler, [12 ... 13] = (const void *)sim_default_handler,
     [14] = (const void *)PendSV_Handler, [15] = (const void *)SysTick_Handler,
     [16 ... 16 + 115] = (const void *)sim_default_handler, [16 + 116] = (const void *)TIM2_IRQHandler,
