@@ -13,7 +13,7 @@
 | Area | State |
 |---|---|
 | Requirement stages (`sys-req`, `sw-req`) with models | Done: Safety Supervisor ACCEPTED and sealed READY (run 6); IWDG driver from a reference manual ACCEPTED and sealed READY |
-| Full V-model cycle on one design | **Not completed.** System requirements to software design ACCEPTED; unit verification not yet accepted; integration and software qualification have results only on an earlier design; system integration failed once; system qualification never ran |
+| Full V-model cycle on one design | **Not completed.** System requirements to software design ACCEPTED; unit verification passes every gate but is not yet accepted; integration and software qualification have results only on an earlier design; system integration failed once; system qualification never ran |
 | Local model (`codex-oss-ollama`) | Not run |
 | Harnesses | Claude Code and Codex CLI with models; Copilot and Kiro installed only (no model call); Cursor not tried |
 | MC/DC coverage | Not measured: levels that require it report NOT_RUN |

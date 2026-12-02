@@ -40,8 +40,8 @@ settle the defect question. It costs about 25 times the model time. Seeded-defec
 84.8 %; the class-match target (80 %) was missed. Person time is not measured yet.
 
 The full V-model cycle was **not** completed. System requirements through software design were accepted. Unit
-verification is in progress: its tests failed on the current code, and the author sent the failures back to design
-as code defects. Integration and qualification have results only on an
+verification passes every gate (733 cases, unit tests and coverage, pass 82); three manual inspections are left to
+the offline review as gaps. Integration and qualification have results only on an
 earlier design. System integration failed once. System qualification never ran.
 
 ## 4. Legal and IP acknowledgement
