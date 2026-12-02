@@ -953,6 +953,69 @@ def reply(ws: Path, status: str, issues: list[str], budget: dict | None = None,
     return V.reply(ws, PHASE, status, issues, budget, artifacts)
 
 
+def _repair_verification(ws, task, model, budget, ctx, findings, key) -> dict:
+    """Apply a verification finding through the single-requirement repair contract."""
+    from ..inspection import recovery_lineage
+    from ..inspection.engine import Store
+    from . import swe1_carry as C, swe1_quality as Q
+
+    ck = V._ckpt(ws, PHASE, task["id"])
+    before = ck.read_bytes()
+    accepted = json.loads(before)
+    if accepted["status"] != "VALID":
+        return {"status": "INVALID", "errors": ["SCOPED_REWORK_NEEDS_ACCEPTED_TASK"]}
+    baseline = Store(ws).latest_baseline(PHASE)
+    frozen = recovery_lineage.snapshot(ws, baseline)
+    attrs = ctx["template"]["attributes"]
+    group = {r["key"]: {field: r[field] for field in attrs} for r in frozen.values() if r["task"] == task["id"]}
+    current = {r["key"]: r for r in accepted["doc"]["requirements"]}
+
+    def normalized(row):
+        return REF.sub(r"[\1]", json.dumps(row, sort_keys=True))
+
+    if (key not in group or set(current) != set(group)
+            or any(normalized(row) != normalized(current[k]) for k, row in group.items() if k != key)):
+        return {"status": "INVALID", "errors": ["SCOPED_REWORK_FROZEN_SIBLINGS_CHANGED"]}
+    ref = {"key": key, "task": task["id"], "obj": group[key],
+           "siblings": [row for k, row in group.items() if k != key]}
+    sources = task_sources(ws, task)
+
+    def check(answer):
+        replacement = answer["requirement"]
+        if normalized(replacement) == normalized(ref["obj"]):
+            return ["SCOPED_REWORK_TARGET_UNCHANGED"]
+        verification_fields = {"verification_criterion", "verification_method", "test_level"}
+        protected = {k: v for k, v in ref["obj"].items() if k not in verification_fields}
+        if normalized(protected) != normalized({k: v for k, v in replacement.items() if k not in verification_fields}):
+            return ["SCOPED_REWORK_NON_VERIFICATION_FIELDS_CHANGED"]
+        errors, _ = splice(ws, task["id"], key, replacement)
+        return errors
+
+    repair_task = f"phasefix:{baseline['baseline_hash'][:16]}:{task['id']}:{key}"
+    repair_ck = V._ckpt(ws, PHASE, repair_task)
+    remaining = 2
+    if repair_ck.is_file():
+        prior = json.loads(repair_ck.read_bytes())
+        if prior["status"] == "INVALID":
+            remaining -= len(prior.get("attempts") or []) + len(prior.get("history") or [])
+            if remaining <= 0:
+                return prior
+    fix = V.run_task(ws, PHASE, repair_task,
+                     lambda errors, previous: Q.rework_packet(ws, ref, model, sources, findings, errors, previous),
+                     check, budget, findings, max_repairs=remaining - 1)
+    if fix["status"] != "VALID":
+        return fix
+    errors, merged = splice(ws, task["id"], key, fix["doc"]["requirement"])
+    if errors or ck.read_bytes() != before:
+        return {"status": "INVALID", "errors": errors or ["SCOPED_REWORK_CHECKPOINT_CHANGED"]}
+    _, records = merged
+    result = records[task["id"]]
+    if C.wanted(ws):
+        C.release(ws, task["id"], findings)
+    S.record(ws, str(ck.relative_to(ws / ".forge-run/lrtx")), result)
+    return result
+
+
 def _run(ws, task, model, budget, ctx, findings=None) -> dict:
     from . import swe1_carry as C
     from .carry_store import CarryRefused
@@ -1028,6 +1091,7 @@ def visit(ws: Path, model: str, max_calls: int | None = None, resume: bool = Fal
     budget, findings = V.open_visit(ws, PHASE, resume, lambda: V.rework_findings(ws, PHASE, since) if since else [],
                                     V.author_call_limit(ws, PHASE, role.max_turns, max_calls), time_budget_s)
     routed = {}
+    scoped_verification = False
     if findings and amap:
         from ..inspection.recovery_context import selected
         from ..inspection.recovery_findings import decode, encode
@@ -1043,6 +1107,7 @@ def visit(ws: Path, model: str, max_calls: int | None = None, resume: bool = Fal
                              pending[0][0]["targets"][0])
                 findings = [encode({**r, "targets": [first]}, msg) for f in findings if (pair := decode(f))
                             for r, msg in [pair] if first in r["targets"]]
+                scoped_verification = all(decode(f)[0]["category"] == "verification" for f in findings)
     if findings:  # findings name their SWR ids (assembly map) or task ids; the rest go to the state-behaviour task
         routed, report = V.attribute_findings(findings, amap, TASK_STATE)
         S.record(ws, "SWE.1/rework-routing.json", {"schema": "forge-c/lrtx-rework-routing/1", "at": utc_now(),
@@ -1052,20 +1117,36 @@ def visit(ws: Path, model: str, max_calls: int | None = None, resume: bool = Fal
     if routed.get("governance"):
         return reply(ws, "FAILED", ["SWE1_GOVERNANCE_DECISION_REQUIRED: " + r for r in routed["governance"]], budget)
     try:
-        return _visit(ws, model, budget, routed, plan_)
+        return _visit(ws, model, budget, routed, plan_, scoped_verification=scoped_verification)
     except V.Continue as c:
         return reply(ws, "CONTINUE", [f"time box used; the next node execution resumes at {c}"], budget)
 
 
-def _visit(ws: Path, model: str, budget: dict, routed: dict[str, list[str]], plan_: list[dict]) -> dict:
+def _visit(ws: Path, model: str, budget: dict, routed: dict[str, list[str]], plan_: list[dict],
+           *, scoped_verification=False) -> dict:
     ctx = context(ws)
     by = {t["id"]: t for t in plan_}
-    recs = {t["id"]: _run(ws, t, model, budget, ctx, routed.get(t["id"])) for t in plan_}
+    if scoped_verification:
+        from ..inspection.recovery_findings import target_keys
+
+        if len(routed) != 1:
+            return reply(ws, "FAILED", ["SCOPED_REWORK_REQUIRES_ONE_TASK"], budget)
+        task, findings = next(iter(routed.items()))
+        keys = target_keys(findings)
+        if task not in by or len(keys) != 1:
+            return reply(ws, "FAILED", ["SCOPED_REWORK_REQUIRES_ONE_TARGET"], budget)
+        try:
+            _, recs = checkpoint_set(ws)
+            recs[task] = _repair_verification(ws, by[task], model, budget, ctx, findings, next(iter(keys)))
+        except (OSError, ValueError, KeyError) as exc:
+            return reply(ws, "FAILED", [f"SCOPED_REWORK_CHECKPOINT: {exc}"], budget)
+    else:
+        recs = {t["id"]: _run(ws, t, model, budget, ctx, routed.get(t["id"])) for t in plan_}
     issues = [f"{tid}: {e}" for tid, rec in recs.items() if rec["status"] != "VALID" for e in rec["errors"][:5]]
     if issues:  # missing content stays missing: nothing partial is assembled or frozen
         return reply(ws, "FAILED", issues, budget)
     found = consistency(plan_, recs)
-    if found and budget["calls"] < budget["max_calls"]:
+    if found and not scoped_verification and budget["calls"] < budget["max_calls"]:
         per: dict[str, list[str]] = {}
         for tid, f in found:
             per.setdefault(tid, []).append(f)
@@ -1079,7 +1160,7 @@ def _visit(ws: Path, model: str, budget: dict, routed: dict[str, list[str]], pla
         return reply(ws, "FAILED", [f"{t}: {f}" for t, f in found], budget)
     amap = assemble(ws, plan_, recs)
     checks = self_check(ws)
-    if checks and budget["calls"] < budget["max_calls"]:  # one localized repair round on the gate's own findings
+    if checks and not scoped_verification and budget["calls"] < budget["max_calls"]:
         for tid, fs in V.route_findings(checks, amap, TASK_STATE).items():
             if tid in by:
                 recs[tid] = _run(ws, by[tid], model, budget, ctx, fs)
