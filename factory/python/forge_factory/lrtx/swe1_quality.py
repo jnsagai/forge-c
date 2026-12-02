@@ -28,6 +28,7 @@ import yaml
 
 from ..common import REPO_ROOT, canonical_json, sha256_bytes, sha256_file, utc_now
 from . import structured as S
+from . import swe1_rework_progress as RP
 from . import visit as V
 
 CHECKLIST = "config/factory/swe1-requirements-quality.yaml"  # not under the protected factory/checklists/** (CRE)
@@ -215,17 +216,23 @@ CROSSCUT_CONVENTION = ("this is a cross-cutting requirement (reset/startup behav
                        "task covers - never ask it to name one.")
 
 
-def iq_packet(ws: Path, ref: dict, model: str, sources: list[dict], findings=None, previous=None) -> dict:
+def iq_packet(ws: Path, ref: dict, model: str, sources: list[dict], findings=None, previous=None, *,
+              comparison: dict | None = None) -> dict:
     from ..workflow import prompts
     from . import review as R
     from . import swe1
 
     cl = quality_checklist()
     if (F := _functional(ws)) is not None:  # feature 020: functional wording, same criteria and verdict schema
+        instr, artifacts, schema = F.iq_instructions(ws, ref), _iq_artifacts(ref), verdict_schema(ref["swr"])
+        if comparison is not None:
+            instr += " " + RP.INSTRUCTIONS
+            artifacts.append(RP.artifact(comparison))
+            schema = RP.schema(schema, comparison)
         return S.packet(phase="SWE.1", task=f"iq:{ref['task']}:{ref['key']}", role="swe1-inspector",
-                        instructions=F.iq_instructions(ws, ref), sources=sources, artifacts=_iq_artifacts(ref),
+                        instructions=instr, sources=sources, artifacts=artifacts,
                         criteria=[f"{i['id']} {i['property']}: {i['criterion']}" for i in cl["individual"]],
-                        output_schema=verdict_schema(ref["swr"]), model=model, findings=findings, previous=previous,
+                        output_schema=schema, model=model, findings=findings, previous=previous,
                         output_reserve=4096, assessment_workspace=Path(ws), sampling=R.inspector_sampling(ws, model))
     sysname = swe1.system_name(ws)
     instr = (f"Judge ONE software requirement of the {sysname} on its own against the individual quality criteria "
@@ -402,9 +409,14 @@ def iq_inspect(ws: Path, model: str, resume: bool = False, time_budget_s: float 
 
         carry = C.verdict_carrier(ws) if C.wanted(ws) else None
     try:
+        comparison = RP.context(target)
         for ref in refs:
             k = st["keys"].setdefault(_tk(ref), {"reworks": 0, "stopped": None})
-            if k["stopped"] or (_tk(ref), ref["sha"]) in done:
+            compare = comparison if target and (_tk(ref), ref["sha"]) == (target["key"], target["after"]) else None
+            context_sha = sha256_bytes(canonical_json(compare)) if compare is not None else None
+            accepted = done.get((_tk(ref), ref["sha"]))
+            if k["stopped"] or (accepted and (compare is None
+                    or (accepted.get(RP.FIELD) or {}).get("context_sha256") == context_sha)):
                 continue
             sources = srcs.get(ref["task"], [])
             inherited = None
@@ -420,9 +432,15 @@ def iq_inspect(ws: Path, model: str, resume: bool = False, time_budget_s: float 
                 _append(ws, VERDICTS, inherited)
                 done[(inherited["tk"], inherited["sha"])] = inherited
                 continue
+            packet_options = {"comparison": compare} if compare is not None else {}
+
+            def validate(doc):
+                errors = validate_iq(doc, ref)
+                return errors + (RP.validate(doc, ref["obj"], compare) if compare is not None else [])
+
             rec = V.run_task(ws, INSPECT, f"iq:{ref['task']}:{ref['key']}:{ref['sha'][:12]}",
-                             lambda fi, pr, ref=ref, sources=sources: iq_packet(ws, ref, model, sources, fi, pr),
-                             lambda d, ref=ref: validate_iq(d, ref), budget)
+                             lambda fi, pr: iq_packet(ws, ref, model, sources, fi, pr, **packet_options),
+                             validate, budget)
             if rec["status"] == "VALID":
                 fs = rec["doc"]["findings"]
                 v = {"tk": _tk(ref), "swr": ref["swr"], "task": ref["task"], "key": ref["key"], "sha": ref["sha"],
@@ -430,6 +448,11 @@ def iq_inspect(ws: Path, model: str, resume: bool = False, time_budget_s: float 
                          needs_rework(f) or ("verification_criterion" in (ref.get("obj") or {}) and f.get("input_uncertainty"))
                          for f in fs),
                      "at": utc_now()}
+                if compare is not None:
+                    proof = rec["doc"][RP.FIELD]
+                    v[RP.FIELD] = {**proof, "compared_to": target["compared_to"], "context_sha256": context_sha}
+                    v["passed"] = (v["passed"] and RP.safe(proof, fs)
+                                   and len(RP.closed(proof, compare)) == len(compare["requested"]))
                 _append(ws, VERDICTS, v)
                 done[(v["tk"], v["sha"])] = v
             elif budget.get("outage"):
@@ -499,6 +522,9 @@ def _settle_rework_target(ws: Path, state: dict, refs: list[dict], verdicts: dic
     target = state["rework_target"]
     ref = next((ref for ref in refs if _tk(ref) == target["key"] and ref["sha"] == target["after"]), None)
     verdict = _latest(ws, ref, verdicts) if ref else None
+    if "previous_requirement" in target:
+        _settle_comparative_rework(ws, state, target, ref, verdict)
+        return
     remaining = [f for f in (verdict or {}).get("findings", [])
                  if f["quality_id"] in target["criteria"] and f["severity"] != "N/A"]
     if verdict and verdict["passed"] and not remaining:
@@ -521,6 +547,31 @@ def _settle_rework_target(ws: Path, state: dict, refs: list[dict], verdicts: dic
             status["stopped"] = "NO_VERIFIED_PROGRESS"
         elif status["reworks"] < limit:
             return
+    state["rework_blocked"] = target["swr"]
+    status["stopped"] = status["stopped"] or "REINSPECTION_NOT_PASSED"
+
+
+def _settle_comparative_rework(ws, state, target, ref, verdict):
+    """Keep the same target only after verified closure without an introduced or unproven defect."""
+    from ..inspection.partial import settings
+
+    status = state["keys"][target["key"]]
+    proof = (verdict or {}).get(RP.FIELD) or {}
+    comparison = RP.context(target)
+    if proof.get("context_sha256") == sha256_bytes(canonical_json(comparison)) and not status["stopped"]:
+        if RP.safe(proof, verdict["findings"]):
+            closed = RP.closed(proof, comparison)
+            pending = _repairable_findings(ref, verdict, settings(ws)["enabled"])[0]
+            if closed and not pending and verdict["passed"] and len(closed) == len(comparison["requested"]):
+                del state["rework_target"]
+                return
+            if closed and pending:
+                history = target.setdefault("closed_findings", [])
+                history.extend(f for f in closed if f not in history)
+                return
+            status["stopped"] = "NO_VERIFIED_PROGRESS"
+        else:
+            status["stopped"] = "REWORK_REGRESSION_OR_UNPROVEN"
     state["rework_blocked"] = target["swr"]
     status["stopped"] = status["stopped"] or "REINSPECTION_NOT_PASSED"
 
@@ -566,6 +617,7 @@ def iq_rework(ws: Path, model: str, resume: bool = False, time_budget_s: float |
     todo = pending_rework(ws)
     srcs = _contexts(ws)
     budget = _budget(ws, REWORK, resume, time_budget_s)
+    compare_repairs = functional and _round_limit(ws, quality_checklist()) is None
     changed = 0
     try:
         for ref in todo:
@@ -575,6 +627,10 @@ def iq_rework(ws: Path, model: str, resume: bool = False, time_budget_s: float |
 
             def check(d, ref=ref):
                 replacement = (d or {}).get("requirement")
+                if compare_repairs:
+                    history = (st.get("rework_target") or {}).get("repair_hashes") or []
+                    if sha256_bytes(canonical_json(replacement)) in history:
+                        return ["SWE1_REWORK_RETURNS_TO_PREVIOUS_VERSION"]
                 if ref.get("editorial"):
                     original = ref["obj"]
                     expected = {**original, "statement": re.sub(r" {2,}", " ", original["statement"])}
@@ -611,6 +667,12 @@ def iq_rework(ws: Path, model: str, resume: bool = False, time_budget_s: float |
                 st["rework_target"] = {"key": _tk(ref), "swr": ref["swr"], "after": after,
                                        "before": active.get("before", ref["sha"]), "compared_to": ref["sha"],
                                        "criteria": sorted(criteria)}
+                if compare_repairs:
+                    st["rework_target"].update(
+                        previous_requirement=ref["obj"], repair_hashes=[*active.get("repair_hashes", []), ref["sha"]],
+                        requested_findings={f"F{i}": f for i, f in enumerate(ref["fixes"], 1)},
+                        previously_closed=active.get("closed_findings", []),
+                        closed_findings=active.get("closed_findings", []))
                 _save_state(ws, st)  # persist the required reinspection before publishing the replacement
             try:
                 author.replace_requirement(ws, ref["task"], ref["key"], new)
