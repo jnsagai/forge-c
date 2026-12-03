@@ -127,13 +127,16 @@ def test_split_review_uses_independent_inspector_and_keeps_a_replayable_ledger(t
 
 def test_unresolved_prior_closure_requires_an_action_on_the_same_obligation():
     prior = {"P": {"successors": {"old": ["SWR-003", "SWR-004"]}, "group": "ll"}}
-    answer = {"evidence_checked": ["requirements"], "repairs": [{"targets": ["SWR-004"], "group": "ll"}],
-              "closure_checks": [{"id": "P", "result": "OPEN", "repair_index": 0, "source": "requirements",
+    answer = {"evidence_checked": ["requirements"],
+              "repairs": [{"targets": ["SWR-004"], "group": "ll", "closure_ids": ["P"]}],
+              "closure_checks": [{"id": "P", "result": "OPEN", "source": "requirements",
                                   "evidence": "The missing state remains on SWR-004."}]}
     assert repairs.validate_closure(answer, prior) == []
     answer["repairs"][0]["targets"] = ["SWR-099"]
+    assert repairs.validate_closure(answer, prior) == ["Closure P: its repair must address one of SWR-003, SWR-004."]
+    answer["closure_checks"][0]["result"] = "CLOSED"
     assert repairs.validate_closure(answer, prior)
-    answer["closure_checks"][0].update(result="CLOSED", repair_index=-1)
+    answer["repairs"][0]["closure_ids"] = []
     assert repairs.validate_closure(answer, prior) == []
     assert repairs.validate_closure({**answer, "closure_checks": []}, prior)
     assert repairs.validate_closure({**answer, "evidence_checked": []}, prior)

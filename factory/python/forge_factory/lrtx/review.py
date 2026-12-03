@@ -545,8 +545,11 @@ def item_packet(ws: Path, phase: str, item: dict, bl: dict, srcs: list[dict], mo
     if prior_checks:
         schema = recovery_findings.closure_schema(schema, prior_checks, {s["path"] for s in srcs})
         instr += (" Independently check each previous finding against its closure test and every named successor. "
-                  "Cite a current source and explain what establishes closure, or keep the unresolved target(s) "
-                  "in a current repair and identify its zero-based index. Use -1 for a closed finding. "
+                  "Cite a current source and explain what establishes closure. For every OPEN closure check, "
+                  "include its ID in closure_ids of exactly one repair addressing its listed successors. "
+                  "If there is no verified successor, use the original group. Add the repair if it is missing. "
+                  "Use empty closure_ids for new findings. Several OPEN IDs may share one repair only if it "
+                  "addresses each ID's obligation. CLOSED IDs must occur only in closure_checks. "
                   "Predecessor review: " + json.dumps(prior_checks, separators=(",", ":"), ensure_ascii=False))
     return S.packet(phase=phase, task=f"inspect:{item['id']}", role=f"swe{phase[-1]}-inspector", instructions=instr,
                     sources=srcs, criteria=[f"{item['id']}: {' '.join(str(item['criterion']).split())}"],
@@ -858,15 +861,17 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
             conf = fact_conflicts(ws, phase, it["id"], d["findings"]) if isinstance(d, dict) and \
                 isinstance(d.get("findings"), list) else []
             if not (conf and set(rec["errors"]) <= set(conf) and not S.validate(d, VERDICT_SCHEMA)
-                    and not validate_verdict(d, ipaths)):
+                    and not validate_verdict(d, ipaths)
+                    and not recovery_findings.validate_closure(d, previous_checks.get(it["id"], {}))):
                 issues += [f"{it['id']}: {e}" for e in rec["errors"][:3]]
                 continue
             contested[it["id"]] = conf
         if d.get("closure_checks"):
-            closure_results[it["id"]] = d["closure_checks"]
+            closure_results[it["id"]] = recovery_findings.audit_closures(d)
         defects = list(d["findings"])
         if "repairs" in d:
-            defects = [recovery_findings.encode(r, f) for r, f in zip(d["repairs"], defects, strict=True)]
+            defects = [recovery_findings.encode({k: v for k, v in r.items() if k != "closure_ids"}, f)
+                       for r, f in zip(d["repairs"], defects, strict=True)]
         if it["id"] == "SWE1-05":
             # The sealed ledger retains every gap. Release one actionable predecessor at a time
             # while preserving all independent phase findings within the evidence MCP's ten slots.

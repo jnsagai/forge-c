@@ -93,31 +93,60 @@ def previous_checks(store, baseline, ledger):
 def closure_schema(schema, checks, paths):
     fields = {"id": {"enum": list(checks)}, "result": {"enum": ["CLOSED", "OPEN"]},
               "evidence": {"type": "string", "minLength": 12, "maxLength": 400},
-              "source": {"enum": sorted(paths)}, "repair_index": {"type": "integer", "minimum": -1}}
+              "source": {"enum": sorted(paths)}}
     values = {"type": "array", "minItems": len(checks), "maxItems": len(checks), "items": {
         "type": "object", "additionalProperties": False, "required": list(fields), "properties": fields}}
+    repairs = schema["properties"]["repairs"]
+    repair = repairs["items"]
+    ids = {"type": "array", "maxItems": len(checks), "items": {"enum": list(checks)}}
     return {**schema, "required": [*schema["required"], "closure_checks"],
-            "properties": {**schema["properties"], "closure_checks": values}}
+            "properties": {**schema["properties"], "closure_checks": values, "repairs": {
+                **repairs, "items": {**repair, "required": ["closure_ids", *repair["required"]],
+                                    "properties": {"closure_ids": ids, **repair["properties"]}}}}}
+
+
+def _closure_links(doc):
+    links = {}
+    for index, repair in enumerate(doc.get("repairs", ())):
+        for finding in repair.get("closure_ids", ()):
+            links.setdefault(finding, []).append(index)
+    return links
 
 
 def validate_closure(doc, checks):
     replies = doc.get("closure_checks", [])
     if set(checks) != {r["id"] for r in replies} or len(checks) != len(replies):
         return ["Independently resolve every prior closure test exactly once."]
+    links = _closure_links(doc)
+    errors = [f"Remove unknown closure ID {finding} from repairs." for finding in sorted(links.keys() - checks.keys())]
     for reply in replies:
-        index = reply["repair_index"]
+        finding = reply["id"]
+        indices = links.get(finding, [])
         if reply["source"] not in doc["evidence_checked"]:
-            return ["Include the checked source for every closure verdict."]
+            errors.append(f"Closure {finding}: include its source in evidence_checked.")
         if reply["result"] == "CLOSED":
-            if index != -1:
-                return ["Use repair_index -1 for a closed finding."]
+            if indices:
+                errors.append(f"Closure {finding}: remove this CLOSED closure ID from repairs.")
             continue
-        if not 0 <= index < len(doc["repairs"]):
-            return ["An open finding must identify its current repair and targets."]
-        fix = doc["repairs"][index]
-        old = checks[reply["id"]]
-        candidates = {s for ids in old["successors"].values() for s in ids}
-        if (candidates and not candidates.intersection(fix["targets"])) or (
-                not candidates and old["group"] != fix["group"] and not fix["targets"]):
-            return ["An open finding must map to the affected current obligation or the original task."]
-    return []
+        old = checks[finding]
+        targets = {swr for ids in old["successors"].values() for swr in ids}
+        if not indices:
+            scope = ", ".join(sorted(targets)) if targets else f"group {old['group']}"
+            errors.append(f"Closure {finding}: link it to a repair for {scope} or add the missing repair.")
+            continue
+        if len(indices) != 1:
+            errors.append(f"Closure {finding}: include this OPEN closure ID exactly once in the repairs.")
+        for index in dict.fromkeys(indices):
+            fix = doc["repairs"][index]
+            if targets and not targets.intersection(fix["targets"]):
+                errors.append(f"Closure {finding}: its repair must address one of {', '.join(sorted(targets))}.")
+            elif not targets and old["group"] != fix["group"]:
+                errors.append(f"Closure {finding}: its repair must use original group {old['group']}.")
+    return errors
+
+
+def audit_closures(doc):
+    """Keep the original audit fields, deriving positions only after validation."""
+    links = _closure_links(doc)
+    return [{**reply, "repair_index": links[reply["id"]][0] if reply["result"] == "OPEN" else -1}
+            for reply in doc.get("closure_checks", ())]
