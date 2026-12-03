@@ -14,7 +14,9 @@ import re
 from pathlib import Path
 
 from ..common import sha256_bytes, utc_now
+from ..brownfield import manifest_of
 from ..inspection.ears import STARTUP_NO_CALL
+from ..inspection import recovery_context, recovery_findings
 from . import structured as S
 from . import visit as V
 
@@ -56,7 +58,7 @@ SAFE_STATE_NOTE = ("This work order is ASPICE-only: the allocated safety safe st
 
 def _assessment_view(ws: Path) -> dict:
     """The order's bound inspection assessment view ({} for an order without one or with a changed binding)."""
-    from ..inspection.assessment_context import view
+    from ..inspection.recovery_context import view
 
     p = Path(ws) / ".forge-run/manifest.json"
     if not p.is_file():
@@ -93,6 +95,11 @@ def _notes(ws: Path, phase: str, item: str) -> list[str]:
     from ..workflow import prompts
 
     out = []
+    if phase == "SWE.1":  # feature 020 (T023b): a functional-level order has its own SWE.1 inspector notes
+        from .swe1_quality import _functional
+
+        if (F := _functional(ws)) is not None:
+            return F.inspector_notes(ws, item)
     if phase == "SWE.1":  # the agent inspector reads it once for all items (prompts.inspector_prompt); lrtx9: the
         out.append(prompts.OWNER_SCOPE_NOTE)  # SWE1-05 packets lacked it and failed the recorded gaps
         if item in ("SWE1-01", "SWE1-05") and out_of_context(ws):  # owner 2026-11-09
@@ -123,6 +130,116 @@ def _notes(ws: Path, phase: str, item: str) -> list[str]:
 ENGINE_FILES = ("workproducts/SWE.1/register_obligations.json", "workproducts/SWE.1/register_oracle.json")
 ENGINE_NOTE = ("SafeC engine output (register obligations / register oracle), checked by the deterministic oracle gate; "
                "listed by hash only, not inspected text: judge the requirements, effects and traceability")
+
+# CAPA-248 (cloud control run WO-F014-CMP-SWE1-UARTM-20261113-C03, 273 requirements): a functional SWE.1 baseline
+# carries the requirement set twice - software_requirements.md (421 kB) and its machine view requirement_attributes.json
+# (352 kB) - so the set inspection packet (315,657 estimated tokens) was refused PACKET_TOO_LARGE before any judgement.
+# The attributes reach the inspector as a residue index instead: every attribute value of a requirement that the
+# markdown block of that SWR states verbatim is checked here and left out; every value it does not state (task, key,
+# a trace-link rationale, any new attribute) stays in the index. Lossless by construction: nothing is dropped unchecked.
+FUNCTIONAL_ATTRS = "workproducts/SWE.1/requirement_attributes.json"
+FUNCTIONAL_REQS = "workproducts/SWE.1/software_requirements.md"
+ATTR_NOTE = ("Machine view of software_requirements.md. Every attribute value the markdown block of an SWR states "
+             "verbatim was checked against this file and is inspected there; 'requirements' lists per SWR only the "
+             "values the markdown does not state (always task and key, the identifiers open points and other "
+             "requirements cite).")
+
+
+# the markdown label of each attribute (lrtx/swe1_functional.assemble); an attribute without a label stays in the index
+ATTR_LABELS = {"title": "Title", "type": "Type", "status": "Status", "asil": "ASIL", "cal": "CAL",
+               "precondition": "Precondition", "origin_group": "Origin group", "use_cases": "Use cases",
+               "operations": "Operations", "links": "Links", "verification_method": "Verification method",
+               "test_level": "Test level", "allocated_interface": "Allocated interface",
+               "allocated_operation": "Allocated operation"}
+
+
+def _md_blocks(md: str) -> dict[str, dict[str, str]]:
+    """SWR id -> {"statement": text, <label>: value} from the requirement bullets of software_requirements.md."""
+    out, cur = {}, None
+    for line in md.splitlines():
+        m = re.match(r"^- \*\*(SWR-\d{3,})\*\* (.*)$", line)
+        if m:
+            cur = out.setdefault(m.group(1), {"statement": m.group(2).strip()})
+            continue
+        a = re.match(r"^  - ([A-Za-z][A-Za-z ]*): (.*)$", line) if cur is not None else None
+        if a and a.group(1) not in cur:
+            cur[a.group(1)] = a.group(2).strip()
+        elif not line.startswith("  "):
+            cur = None
+    return out
+
+
+def _link_text(ln: dict) -> str | None:
+    if not isinstance(ln, dict) or set(ln) - {"kind", "input_id", "locator", "rationale"}:
+        return None
+    t = f"{ln.get('kind')} {ln.get('input_id')} {ln.get('locator')}"
+    if ln.get("kind") == "derive" and ln.get("rationale"):
+        t += f" (rationale: {str(ln['rationale']).strip()})"
+    elif ln.get("rationale"):
+        return None  # a trace-link rationale is not rendered
+    return t
+
+
+def _rendered(k: str, v, fields: dict[str, str]) -> bool:
+    if k == "statement":
+        return isinstance(v, str) and fields.get("statement") == v.strip()
+    label = ATTR_LABELS.get(k)
+    if label is None or label not in fields:
+        return False
+    if k == "links":
+        if not isinstance(v, list):
+            return False
+        parts = [_link_text(ln) for ln in v]
+        return None not in parts and fields[label] == ("; ".join(parts) if parts else "none")
+    if k in ("use_cases", "operations"):
+        return isinstance(v, list) and all(isinstance(x, str) for x in v) and \
+            fields[label] == (", ".join(v) or "none")
+    return isinstance(v, (str, int)) and not isinstance(v, bool) and fields[label] == str(v).strip()
+
+
+def attribute_index(ws: Path) -> dict | None:
+    """CAPA-248: the residue source of requirement_attributes.json, or None when the files are not both there."""
+    ws = Path(ws)
+    pa, pm = ws / FUNCTIONAL_ATTRS, ws / FUNCTIONAL_REQS
+    if not (pa.is_file() and pm.is_file()):
+        return None
+    data = pa.read_bytes()
+    try:
+        doc = json.loads(data)
+    except ValueError:
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get("requirements"), list) or \
+            not all(isinstance(r, dict) for r in doc["requirements"]):
+        return None
+    blocks = _md_blocks(pm.read_text())
+    rows = []
+    qualified = recovery_context.selected(manifest_of(ws))
+    for r in doc["requirements"]:
+        fields = blocks.get(str(r.get("id")), {})
+        row = {"id": r.get("id"), **{k: v for k, v in r.items() if k != "id" and (
+            k in ("task", "key") or not _rendered(k, v, fields))}}
+        if qualified:
+            links = row.get("links")
+            if isinstance(links, list) and all(isinstance(link, dict) for link in links):
+                plain = [{k: v for k, v in link.items() if k != "rationale" or link.get("kind") != "trace"}
+                         for link in links]
+                if _rendered("links", plain, fields):
+                    del row["links"]
+                    row["trace_rationales"] = {str(i + 1): link["rationale"] for i, link in enumerate(links)
+                                               if link.get("kind") == "trace" and "rationale" in link}
+            criterion = row.get("verification_criterion")
+            if isinstance(criterion, str) and fields.get("Verification") == (
+                    f"{r.get('verification_method')} ({r.get('test_level')}); passes when {criterion}"):
+                del row["verification_criterion"]
+        rows.append(row)
+    head = {k: v for k, v in doc.items() if k != "requirements"}
+    if qualified:
+        head["residue_binding"] = ("trace_rationales adds the exact unrendered rationale to the specified one-based "
+                                   "link of that SWR's Links line. The Verification line supplies the "
+                                   "verification_criterion after 'passes when'. Unmatched values are included in full.")
+    note = json.dumps({"path": FUNCTIONAL_ATTRS, "sha256": sha256_bytes(data), "bytes": len(data), "content": ATTR_NOTE,
+                       **head, "requirements": rows}, indent=None)
+    return {"path": f"{FUNCTIONAL_ATTRS}#residue", "text": note, "sha256": sha256_bytes(note.encode())}
 
 
 # CAPA-116 (run WO-F014-CMP-SWE3-OBL-20261102-08): the frozen work products of the previous phase each checklist judges
@@ -159,6 +276,118 @@ def upstream_sources(ws: Path, phase: str, bl: dict) -> list[str]:
     return out
 
 
+def _compact_code_catalog(source: dict) -> list[dict]:
+    """Keep each sealed file's identity once and bind every locator to it."""
+    file_numbers = {}
+    locators = []
+    for entry in json.loads(source["text"]):
+        origin = (entry["input_id"], entry["path"], entry["sha256"])
+        number = file_numbers.setdefault(origin, len(file_numbers) + 1)
+        locators.append({"file": number, "locator": entry["locator"], "operation": entry["operation"]})
+    files = [{"file": number, "input_id": input_id, "path": path, "sha256": digest}
+             for (input_id, path, digest), number in file_numbers.items()]
+    index = {"binding": "Each code locator row's file number identifies its input ID, source path and SHA-256 here.",
+             "files": files}
+    index_path = source["path"].removesuffix("#code-locators") + "#code-files"
+    results = []
+    for path, data in ((index_path, index), (source["path"], locators)):
+        text = json.dumps(data, separators=(",", ":"))
+        results.append({"path": path, "text": text, "sha256": sha256_bytes(text.encode())})
+    return results
+
+
+def _compact_requirement_provenance(source: dict, inputs: list[dict]) -> list[dict]:
+    """Keep the original document identity and encode repeated source attestations once per packet."""
+    attestations = {f" ({row['revision']}, SHA-256 {row['sha256']})" for row in inputs
+                    if row.get("revision") and row.get("sha256")}
+    text = source["text"]
+    if not attestations or " (@source:" in text:
+        return [source]
+    pattern = re.compile("|".join(re.escape(suffix) for suffix in sorted(attestations, key=lambda x: (-len(x), x))))
+    markers = {}
+
+    def replace(match: re.Match[str]) -> str:
+        suffix = match[0]
+        return markers.setdefault(suffix, f" (@source:{len(markers) + 1})")
+
+    compact = "".join(pattern.sub(replace, line) if line.startswith("  - Source: ") else line
+                      for line in text.splitlines(keepends=True))
+    if not markers:
+        return [source]
+    index = json.dumps({
+        "document": source["path"], "document_sha256": source["sha256"],
+        "binding": "Each marker in a Source line stands for the exact revision and SHA-256 text here. "
+                   "The Source lines retain their input IDs and locators.",
+        "source_attestations": {marker: suffix for suffix, marker in markers.items()},
+    }, ensure_ascii=False, separators=(",", ":"))
+    if len((compact + index).encode()) >= len(text.encode()):
+        return [source]
+    return [{**source, "text": compact, "sha256": sha256_bytes(compact.encode())},
+            {"path": source["path"] + "#source-provenance", "text": index, "sha256": sha256_bytes(index.encode())}]
+
+
+def _source_lines_from_links(source, inputs, rows):
+    """Reuse each row's visible Links field for its Source line only when reconstruction is byte exact."""
+    from .swe1_functional import _links_line, _source_line
+
+    marker = "  - Source: see Links and the input register\n"
+    if marker in source["text"]:
+        return [source]
+    fields = _md_blocks(source["text"])
+    ids = {r["id"]: r for r in rows}
+    register = {r["input_id"]: {k: r[k] for k in ("name", "revision", "sha256")} for r in inputs}
+    lines = source["text"].splitlines(keepends=True)
+    row = None
+    changed = False
+    for i, line in enumerate(lines):
+        match = re.match(r"^- \*\*(SWR-\d{3,})\*\* ", line)
+        if match:
+            row = ids.get(match[1])
+        elif row and line.startswith("  - Source: ") and row["links"]:
+            matched = (fields[row["id"]].get("Links") == _links_line(row)
+                       and all(link["input_id"] in register for link in row["links"]))
+            if matched and line == "  - Source: " + _source_line(row, register, recovery=True) + "\n":
+                lines[i] = marker
+                changed = True
+        elif not line.startswith("  "):
+            row = None
+    if not changed:
+        return [source]
+    text = "".join(lines)
+    table = json.dumps({"document": source["path"], "document_sha256": source["sha256"],
+                        "binding": "Each marked Source line is the same row's ordered Links. For each link, render "
+                                   "'<input_id> <name> <locator> (<revision>, SHA-256 <sha256>)' and join with '; '.",
+                        "inputs": register}, ensure_ascii=False, separators=(",", ":"))
+    if len((text + table).encode()) >= len(source["text"].encode()):
+        return [source]
+    return [{**source, "text": text, "sha256": sha256_bytes(text.encode())},
+            {"path": source["path"] + "#source-from-links", "text": table, "sha256": sha256_bytes(table.encode())}]
+
+
+def _compact_requirement_attributes(source: dict) -> list[dict]:
+    """Dictionary-code repeated Markdown attributes. Preserve every line and its position for round-trip review."""
+    from collections import Counter
+
+    lines = source["text"].splitlines(keepends=True)
+    tag = "  @attr:"
+    if any(line.startswith(tag) for line in lines):
+        return [source]
+    counts = Counter(line for line in lines if line.startswith("  - ") and line.endswith("\n"))
+    repeated = sorted(line for line, count in counts.items() if count >= 3 and len(line) > 18)
+    if not repeated:
+        return [source]
+    bindings = {line: f"{tag}{i}\n" for i, line in enumerate(repeated, 1)}
+    replaced = "".join(bindings.get(line, line) for line in lines)
+    index = json.dumps({"document": source["path"], "input_sha256": source["sha256"],
+                        "binding": "Each @attr line expands to its full requirement attribute below.",
+                        "lines": {key.strip(): line for line, key in bindings.items()}},
+                       ensure_ascii=False, separators=(",", ":"))
+    if len((replaced + index).encode()) >= len(source["text"].encode()):
+        return [source]
+    return [{**source, "text": replaced, "sha256": sha256_bytes(replaced.encode())},
+            {"path": source["path"] + "#repeated-attributes", "text": index, "sha256": sha256_bytes(index.encode())}]
+
+
 def evidence(ws: Path, phase: str) -> tuple[dict, list[dict]]:
     """The newest frozen baseline of the phase and its files (plus the upstream SWE.1 requirements for SWE.2+)."""
     from ..inspection.engine import Store
@@ -181,23 +410,59 @@ def evidence(ws: Path, phase: str) -> tuple[dict, list[dict]]:
 
         files += [f for f in source_paths(ws) if f not in files]
         from .swe1 import delivered_interface  # CAPA-112: the FROZEN API's argument constants the author was given
+        from .swe1_quality import _functional
 
-        if (api := delivered_interface(ws)) and api not in files:
+        if (F := _functional(ws)) is not None:  # feature 020 (T023b): the governance package the functional links
+            files += [f for f in F.set_sources(ws) if f not in files]  # and use cases refer to; the code-derived
+        elif (api := delivered_interface(ws)) and api not in files:  # interface is no source (FR-003)
             files.append(api)
     limit = source_char_limit(ws)
-    srcs = [S.source(ws, f, max_chars=limit) for f in files if (Path(ws) / f).is_file() and f not in ENGINE_FILES]
+    residue = None
+    if phase == "SWE.1" and FUNCTIONAL_ATTRS in files and FUNCTIONAL_REQS in files:
+        from .swe1_quality import _functional
+
+        residue = attribute_index(ws) if _functional(ws) is not None else None  # CAPA-248
+    srcs = [S.source(ws, f, max_chars=limit) for f in files if (Path(ws) / f).is_file() and f not in ENGINE_FILES
+            and not (residue is not None and f == FUNCTIONAL_ATTRS)]
+    if residue is not None:
+        srcs.append(residue)
     for f in [f for f in files if f in ENGINE_FILES and (Path(ws) / f).is_file()]:
         data = (Path(ws) / f).read_bytes()
         note = json.dumps({"path": f, "sha256": sha256_bytes(data), "bytes": len(data), "content": ENGINE_NOTE}, indent=1)
         srcs.append({"path": f"{f}#sha256", "text": note, "sha256": sha256_bytes(note.encode())})
     m = json.loads((Path(ws) / ".forge-run/manifest.json").read_text())
+    recovery = phase == "SWE.1" and m.get("vendor_code_recovery") is True
+    if recovery:
+        from ..governance import inventory
+        from .swe1_functional import recovered_set_sources
+
+        for i, source in enumerate(srcs):
+            if source["path"] == FUNCTIONAL_REQS and source["sha256"] == bl["files"].get(FUNCTIONAL_REQS):
+                inputs = inventory.load(ws)["inputs"]
+                if recovery_context.selected(m):
+                    rows = json.loads((Path(ws) / FUNCTIONAL_ATTRS).read_text())["requirements"]
+                    pieces = _source_lines_from_links(source, inputs, rows)
+                    pieces[:1] = _compact_requirement_provenance(pieces[0], inputs)
+                    pieces[:1] = _compact_requirement_attributes(pieces[0])
+                else:
+                    pieces = _compact_requirement_provenance(source, inputs)
+                srcs[i:i + 1] = pieces
+                break
+        for source in recovered_set_sources(Path(ws), m):
+            if source["path"].endswith("#code-locators"):
+                srcs.extend(_compact_code_catalog(source))
+            else:
+                srcs.append(source)
     ctx = json.dumps({"work_order": m["work_order"], "layer": m.get("layer"), "scope": m["scope"], "target": m["target"],
-                      "budgets": m["budgets"], "upstream": m.get("upstream")}, indent=1)
-    srcs.append({"path": ".forge-run/manifest.json#scope-target-budgets", "text": ctx,
+                      **({} if recovery else {"budgets": m["budgets"]}), "upstream": m.get("upstream")}, indent=1)
+    srcs.append({"path": ".forge-run/manifest.json#" + ("scope-target" if recovery else "scope-target-budgets"), "text": ctx,
                  "sha256": sha256_bytes(ctx.encode())})
-    from ..inspection.assessment_context import view
+    from ..inspection.recovery_context import view
 
     context = view(m)
+    if recovery and recovery_context.selected(m):
+        record = f"configuration/baselines/{phase}/{bl['baseline_id']}.json"
+        srcs.append(S.source(ws, record, max_chars=limit))
     if context is not None:
         text = json.dumps(context, sort_keys=True)
         srcs.append({"path": ".forge-run/manifest.json#inspection-assessment-context", "text": text,
@@ -215,6 +480,11 @@ INSPECTOR: dict = {"sampling": None}  # a paired trial's recorded sampling (seed
 
 
 def item_lessons(ws: Path, phase: str, item_id: str, srcs: list[dict]) -> list[dict]:
+    if phase == "SWE.1":
+        from ..brownfield import manifest_of
+
+        if manifest_of(ws).get("vendor_code_recovery"):
+            return []
     from ..knowledge import inspection as IL
     from ..layer import layer_of
 
@@ -246,7 +516,8 @@ def inspector_sampling(ws: Path, model: str) -> dict | None:
 
 
 def item_packet(ws: Path, phase: str, item: dict, bl: dict, srcs: list[dict], model: str, findings=None,
-                previous=None, lessons: list[dict] | None = None, quality: list[str] | None = None) -> dict:
+                previous=None, lessons: list[dict] | None = None, quality: list[str] | None = None,
+                prior_checks: dict | None = None) -> dict:
     instr = (f"Inspect checklist item {item['id']} of {phase} on the frozen baseline {bl['baseline_id']} (hash "
              f"{bl['baseline_hash'][:16]}). Criterion (full text): {' '.join(str(item['criterion']).split())} "
              "Judge ONLY this criterion, ONLY from the SOURCES below (the frozen work products and the work-order "
@@ -262,15 +533,38 @@ def item_packet(ws: Path, phase: str, item: dict, bl: dict, srcs: list[dict], mo
     ref = lesson_source(lessons or [])
     if ref:  # reference data with provenance, after the frozen work products; without lessons the packet is unchanged
         srcs = [*srcs, ref]
+    schema = VERDICT_SCHEMA
+    if phase == "SWE.1" and recovery_context.selected(manifest_of(ws)):
+        rows = json.loads((Path(ws) / ".forge-run/lrtx/SWE.1/assembly.json").read_text())["swr"]
+        schema = recovery_findings.schema(schema, {s["path"] for s in srcs}, rows)
+        if item["id"] == "SWE1-05" and any(q.startswith("Frozen obligation ") for q in (quality or [])):
+            schema["properties"]["findings"] = {**schema["properties"]["findings"], "maxItems": 9}
+        instr += (" Give a repair for each finding in order. Separate faulty target SWRs from good examples. "
+                  "Use the affected task for a missing requirement or SET for a whole-baseline issue. "
+                  "State the required change and how independent reinspection can prove closure.")
+    if prior_checks:
+        schema = recovery_findings.closure_schema(schema, prior_checks, {s["path"] for s in srcs})
+        instr += (" Independently check each previous finding against its closure test and every named successor. "
+                  "Cite a current source and explain what establishes closure. For every OPEN closure check, "
+                  "include its ID in closure_ids of exactly one repair addressing its listed successors. "
+                  "If there is no verified successor, use the original group. Add the repair if it is missing. "
+                  "Use empty closure_ids for new findings. Several OPEN IDs may share one repair only if it "
+                  "addresses each ID's obligation. CLOSED IDs must occur only in closure_checks. "
+                  "Predecessor review: " + json.dumps(prior_checks, separators=(",", ":"), ensure_ascii=False))
     return S.packet(phase=phase, task=f"inspect:{item['id']}", role=f"swe{phase[-1]}-inspector", instructions=instr,
                     sources=srcs, criteria=[f"{item['id']}: {' '.join(str(item['criterion']).split())}"],
-                    output_schema=VERDICT_SCHEMA, model=model, findings=findings, previous=previous,
-                    output_reserve=2048, assessment_workspace=Path(ws), sampling=inspector_sampling(ws, model))
+                    output_schema=schema, model=model, findings=findings, previous=previous,
+                    output_reserve=4096 if prior_checks else 2048, assessment_workspace=Path(ws),
+                    sampling=inspector_sampling(ws, model))
 
 
 PENDING_RX = re.compile(r"pending|not (?:yet )?allocated|allocation review|no software safety requirement", re.I)
 NO_VERIF_RX = re.compile(r"(?:no|without|missing|lacks?|not)\s+(?:explicit\s+)?(?:objective\s+)?verif|not "
                          r"(?:explicitly )?(?:verified|verifiable|measurable)", re.I)
+SHARED_VERIFICATION_RX = re.compile(
+    r"\bnot\s+(?:explicitly\s+)?verifiable\s+(?:by|using|with)\s+(?:one|a single|the same)\s+"
+    r"(?:equivalent\s+)?(?:verification\s+)?(?:procedure|method|approach)\s+across\b", re.I
+)
 
 GAP_RX = re.compile(r"NOT_PROVIDED|not (?:been |yet )?provided|upstream (?:coverage )?gap", re.I)
 # ... and only about an upstream input (lrtx9: "depends on an upstream budget that has not been provided"); a missing
@@ -333,10 +627,12 @@ def fact_conflicts(ws: Path, phase: str, item: str, findings: list[str]) -> list
             out.append(f"finding '{f[:80]}...' judges the owner's recorded PENDING allocation decision as a failure: "
                        "per the note it is a gap recorded in traceability/upstream_gaps.md - re-judge the item on the "
                        "other evidence")
+        # A claim about using one method across the set can coexist with a conformance method on each requirement.
+        missing_verification = NO_VERIF_RX.search(SHARED_VERIFICATION_RX.sub(" ", f))
         for s in re.findall(r"SWR-\d{3}", f):
             if s not in known and known:
                 out.append(f"finding names {s}, which is not a requirement of the document")
-            elif s in verif and NO_VERIF_RX.search(f) and "pass" in verif[s].lower():
+            elif s in verif and missing_verification and "pass" in verif[s].lower():
                 out.append(f"finding says {s} lacks verification, but the document gives: '{verif[s][:100]}' - re-judge")
     return list(dict.fromkeys(out))
 
@@ -349,7 +645,7 @@ def _norm_path(p: str) -> str:
 
 
 def validate_verdict(doc: dict, paths: set[str], ws: Path | None = None, phase: str = "", item: str = "") -> list[str]:
-    out = []
+    out = recovery_findings.validate(doc) if "repairs" in doc else []
     if ws is not None and doc["verdict"] == "FAIL":
         out += fact_conflicts(ws, phase, item, doc["findings"])
     if doc["verdict"] == "FAIL" and not doc["findings"]:
@@ -388,9 +684,10 @@ def two_phase(ws: Path) -> bool:
     if not pid:
         return False
     from .profile import load
-    from .swe1_quality import enabled
+    from .swe1_quality import _functional, enabled
 
-    return enabled(load(pid))
+    # feature 020 (T023b, D21): a functional-level SWE.1 runs the two-phase inspection under every local profile
+    return enabled(load(pid)) or _functional(ws) is not None
 
 
 def set_packet(ws: Path, sq: dict, bl: dict, srcs: list[dict], model: str, findings=None, previous=None) -> dict:
@@ -405,9 +702,17 @@ def set_packet(ws: Path, sq: dict, bl: dict, srcs: list[dict], model: str, findi
              "contradictory input rather than an author defect. An empty findings list means the criterion is met. "
              "Never ask for invented budgets, behaviours or upstream needs to fill a category. evidence_checked lists "
              "the source paths you used. " + " ".join(_notes(ws, "SWE.1", "SWE1-05")))
+    schema = SET_SCHEMA
+    if recovery_context.selected(manifest_of(ws)):
+        from copy import deepcopy
+        schema = deepcopy(SET_SCHEMA)
+        rows = [r["id"] for r in json.loads((Path(ws) / FUNCTIONAL_ATTRS).read_text())["requirements"]]
+        fields = schema["properties"]
+        fields["findings"]["items"]["properties"]["requirement_id"] = {"enum": ["SET", *sorted(rows)]}
+        fields["evidence_checked"]["items"] = {"enum": sorted(s["path"] for s in srcs)}
     return S.packet(phase="SWE.1", task=f"inspect:{sq['id']}", role="swe1-inspector", instructions=instr,
                     sources=srcs, criteria=[f"{sq['id']} {sq['property']}: {sq['criterion']}"],
-                    output_schema=SET_SCHEMA, model=model, findings=findings, previous=previous, output_reserve=4096,
+                    output_schema=schema, model=model, findings=findings, previous=previous, output_reserve=4096,
                     assessment_workspace=Path(ws), sampling=inspector_sampling(ws, model))
 
 
@@ -417,6 +722,24 @@ def validate_set(doc: dict, paths: set[str]) -> list[str]:
     out += [f"evidence_checked names {p}, which is not a provided source" for p in doc["evidence_checked"]
             if _norm_path(p) not in {_norm_path(x) for x in paths}]
     return out
+
+
+def set_criteria(ws: Path, baseline: dict, checklist: dict) -> list[dict]:
+    """Recheck previously failed set criteria first, with full coverage of the new baseline."""
+    from .swe1_quality import needs_rework
+
+    criteria = checklist["set"]
+    path = ws / ".forge-run/lrtx/SWE.1/phase2/set-quality.json"
+    try:
+        previous = json.loads(path.read_text())
+        if (previous["baseline_id"] == baseline["baseline_id"]
+                or previous["guideline_sha256"] != checklist["guideline"]["sha256"]):
+            return criteria
+        affected = {criterion for criterion, rows in previous["findings"].items()
+                    if any(needs_rework(row, checklist) for row in rows)}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return criteria
+    return sorted(criteria, key=lambda criterion: criterion["id"] not in affected)
 
 
 def set_quality(ws: Path, bl: dict, srcs: list[dict], model: str, budget: dict) -> tuple[dict, dict, list[str]]:
@@ -431,7 +754,7 @@ def set_quality(ws: Path, bl: dict, srcs: list[dict], model: str, budget: dict) 
     srcs = [*srcs, {"path": PHASE1_SOURCE, "text": text, "sha256": sha256_bytes(text.encode())}]
     paths = {s["path"] for s in srcs}
     found, per_item, unjudged = {}, {}, []
-    for sq in cl["set"]:
+    for sq in set_criteria(ws, bl, cl):
         rec = V.run_task(ws, "SWE.1", f"inspect:{bl['baseline_hash'][:16]}:{sq['id']}",
                          lambda fi, pr, sq=sq: set_packet(ws, sq, bl, srcs, model, fi, pr),
                          lambda d: validate_set(d, paths), budget)
@@ -440,7 +763,8 @@ def set_quality(ws: Path, bl: dict, srcs: list[dict], model: str, budget: dict) 
             continue
         found[sq["id"]] = rec["doc"]["findings"]
         for f in rec["doc"]["findings"]:
-            if Q.needs_rework(f, cl):
+            if Q.needs_rework(f, cl) or (recovery_context.selected(manifest_of(ws))
+                                       and (f.get("input_uncertainty") or f["severity"] == "EDITORIAL")):
                 per_item.setdefault(SQ_ITEMS[sq["id"]], []).append(
                     f"{sq['id']} {f['severity']} {f['requirement_id']}: {f['evidence']} -> {f['required_action']}")
     for f in carried:
@@ -480,13 +804,41 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
         bl, srcs = evidence(ws, phase)
     except (ValueError, S.PacketRefused) as exc:
         return _reply(ws, phase, "FAILED", [str(exc)])
+    if phase == "SWE.1":
+        from ..inspection import partial
+
+        partial.pin_scope(st)
     items = [c for c in st.applicable(st.checklist(phase))["checks"]
              if c.get("required") and not c.get("deterministic_check")]
     paths = {s["path"] for s in srcs}
     verdicts, issues, contested, withdrawn, lessons = {}, [], {}, {}, {}
     quality, set_found, unjudged = {}, {}, []
+    previous_checks = {}
+    closure_results = {}
+    if phase == "SWE.1" and recovery_context.selected(manifest_of(ws)):
+        from ..inspection import recovery_lineage
+        try:
+            ledger = recovery_lineage.review(ws, bl, model, budget)
+            previous_checks = recovery_findings.previous_checks(st, bl, ledger)
+        except (OSError, KeyError, ValueError, S.PacketRefused) as exc:
+            return _reply(ws, phase, "FAILED", [f"SWE1_LINEAGE_REVIEW:{exc}"], budget)
+    else:
+        ledger = {}
     if phase == "SWE.1" and two_phase(ws):  # feature 018: the set's quality criteria before the gate items
         set_found, quality, unjudged = set_quality(ws, bl, srcs, model, budget)
+    if ledger and unjudged:
+        return _reply(ws, phase, "FAILED", unjudged, budget)
+    coverage_gaps = []
+    for old, successors in ledger.get("sources", {}).items():
+        for key, matches in successors.items():
+            if not matches:
+                task, identity = key.split("|", 1)
+                detail = f"Frozen obligation {key} from {old[:12]} has no independently verified successor."
+                quality.setdefault("SWE1-05", []).append(detail)
+                coverage_gaps.append(recovery_findings.encode({
+                    "targets": [], "examples": [], "group": task, "category": "source_trace",
+                    "action": f"Restore the supported obligation of {identity} or supply its source-backed successor.",
+                    "closure": "Independent lineage inspection verifies preservation on the new baseline."}, detail))
     for it in items:
         # the checkpoint key binds the verdict to the baseline it judged: a new baseline is a new task
         task = f"inspect:{bl['baseline_hash'][:16]}:{it['id']}"
@@ -495,21 +847,36 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
         lessons[it["id"]] = [{k: x[k] for k in ("id", "version", "sha256", "purpose")} for x in les]
         rec = V.run_task(ws, phase, task,
                          lambda fi, pr, it=it, les=les: item_packet(ws, phase, it, bl, srcs, model, fi, pr, les,
-                                                                    quality.get(it["id"])),
-                         lambda d, it=it, ipaths=ipaths: validate_verdict(d, ipaths, ws, phase, it["id"]), budget)
+                                                                    quality.get(it["id"]), previous_checks.get(it["id"])),
+                         lambda d, it=it, ipaths=ipaths: validate_verdict(d, ipaths, ws, phase, it["id"])
+                         + recovery_findings.validate_closure(d, previous_checks.get(it["id"], {})), budget)
         d = rec["doc"]
         if rec["status"] != "VALID":
+            exhausted = _retry_exhaustion(ws, phase, bl, it["id"], rec, budget)
+            if exhausted is not None:
+                return exhausted
             # lrtx8 (2026-10-21): an inspector that keeps a finding the evidence refutes after its repairs. The verdict
             # is recorded as given with ALL its findings (LRTX-FR-015: never waived); the refutations are recorded
             # beside it as contested, measured false-rejection candidates. Any other defect leaves the item missing.
             conf = fact_conflicts(ws, phase, it["id"], d["findings"]) if isinstance(d, dict) and \
                 isinstance(d.get("findings"), list) else []
             if not (conf and set(rec["errors"]) <= set(conf) and not S.validate(d, VERDICT_SCHEMA)
-                    and not validate_verdict(d, ipaths)):
+                    and not validate_verdict(d, ipaths)
+                    and not recovery_findings.validate_closure(d, previous_checks.get(it["id"], {}))):
                 issues += [f"{it['id']}: {e}" for e in rec["errors"][:3]]
                 continue
             contested[it["id"]] = conf
-        verdicts[it["id"]] = {"verdict": d["verdict"], "findings": list(d["findings"]),
+        if d.get("closure_checks"):
+            closure_results[it["id"]] = recovery_findings.audit_closures(d)
+        defects = list(d["findings"])
+        if "repairs" in d:
+            defects = [recovery_findings.encode({k: v for k, v in r.items() if k != "closure_ids"}, f)
+                       for r, f in zip(d["repairs"], defects, strict=True)]
+        if it["id"] == "SWE1-05":
+            # The sealed ledger retains every gap. Release one actionable predecessor at a time
+            # while preserving all independent phase findings within the evidence MCP's ten slots.
+            defects.extend(coverage_gaps[:1])
+        verdicts[it["id"]] = {"verdict": "FAIL" if defects else d["verdict"], "findings": defects,
                               "evidence_refs": [f"configuration/baselines/{phase}/{bl['baseline_id']}.json",
                                                 *[e for e in d["evidence_checked"]  # lessons are no work product
                                                   if _norm_path(e) != LESSON_SOURCE][:8]]}
@@ -533,6 +900,8 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
                       budget)
     S.record(ws, f"{phase}/inspection-record.json", {"at": utc_now(), "baseline_id": bl["baseline_id"],
                                                      "result": res, "items": sorted(verdicts),
+                                                     **({"prior_finding_closures": closure_results}
+                                                        if closure_results else {}),
                                                      "contested_findings": contested,
                                                      "withdrawn_in_repair": withdrawn,
                                                      **({"inspection_lessons": lessons}
@@ -545,6 +914,8 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
         # instead of a REINSPECT/REWORK loop (30 cycles on L44E)
         return _reply(ws, phase, "FAILED", [f"LRTX_INSPECTION_RECORD_DENIED:{i}" for i in res.get("issues") or []]
                       or ["LRTX_INSPECTION_RECORD_DENIED"], budget)
+    if phase == "SWE.1" and res["status"] == "PASS":
+        partial.propose(st, model, budget)
     status = "PASS" if res["status"] == "PASS" else "REWORK"
     notes = [f"LRTX_INSPECTOR_FINDING_CONTESTED:{i}: {c}" for i, cs in contested.items() for c in cs]
     notes += [f"LRTX_INSPECTOR_FINDING_WITHDRAWN_IN_REPAIR:{i}: {f}" for i, fs in withdrawn.items() for f in fs]
@@ -553,8 +924,20 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
                   list(res.get("artifact_refs") or []))
 
 
+def _retry_exhaustion(ws: Path, phase: str, bl: dict, item: str, rec: dict, budget: dict) -> dict | None:
+    from ..inspection.completeness import RETRY_EXHAUSTED
+
+    reason = (rec.get("inspector_retry") or {}).get("exhaustion")
+    if reason is None:
+        return None
+    issues = [f"{RETRY_EXHAUSTED}:{item}:{reason}", *[f"{item}: {e}" for e in rec["errors"][:3]]]
+    return _reply(ws, phase, "FAILED", issues, budget,
+                  retry_exhaustion={"baseline_hash": bl["baseline_hash"], "item": item, "reason": reason,
+                                    "attempts": len(rec["attempts"])})
+
+
 def _reply(ws: Path, phase: str, status: str, issues: list[str], budget: dict | None = None,
-           artifacts: list[str] | None = None) -> dict:
+           artifacts: list[str] | None = None, *, retry_exhaustion: dict | None = None) -> dict:
     doc = {"status": status, "artifacts": artifacts or [], "issues": [i[:V.ISSUE_MAX] for i in issues[:20]],
            "next_action": "next" if status == "PASS" else "rework"}  # CAPA-098: the agent-output contract bound
     S.record(ws, f"{phase}/inspect-reply.json", doc)
@@ -563,7 +946,9 @@ def _reply(ws: Path, phase: str, status: str, issues: list[str], budget: dict | 
         V.close_visit(budget)
     p = Path(ws) / ".forge-run/lrtx" / phase / "inspections.jsonl"
     p.parent.mkdir(parents=True, exist_ok=True)
+    row = {"at": utc_now(), "status": status, "calls": (budget or {}).get("calls", 0), "issues": doc["issues"][:10]}
+    if retry_exhaustion is not None:
+        row["retry_exhaustion"] = retry_exhaustion
     with p.open("a") as f:
-        f.write(json.dumps({"at": utc_now(), "status": status, "calls": (budget or {}).get("calls", 0),
-                            "issues": doc["issues"][:10]}, sort_keys=True) + "\n")
+        f.write(json.dumps(row, sort_keys=True) + "\n")
     return doc

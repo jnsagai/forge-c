@@ -355,6 +355,7 @@ def reconcile(reg: CapaRegistry, workspaces: list[Path], *, lessons, limit: int 
             if json.loads(package.read_text()).get("package_status") in ("BLOCKED", "READY_FOR_OFFLINE_REVIEW"):
                 complete.append(ws)
     exposures = [x for x in observe.attempt_exposures(complete) if x["revision_basis"] == "recorded_at_launch"]
+    by_attempt = {ctx["attempt_id"]: ws.resolve() for ws in complete if (ctx := observe.attempt_context(ws))}
     observations = [o for ws in complete for o in observe.from_workspace(ws)]
     for observation in observations:
         if reg.s.insert_observation(observation):
@@ -386,8 +387,10 @@ def reconcile(reg: CapaRegistry, workspaces: list[Path], *, lessons, limit: int 
                     reg.link(cid, "REVIEW_EXPOSURE", canonical_json(exposure).decode())
                     saved[exposure["attempt_id"]] = exposure
         all_exposures = {**saved, **{x["attempt_id"]: x for x in exposures}}
-        result = reg.evaluate_effectiveness(cid, list(all_exposures.values()), observations,
-                                            entry["error_codes"], entry["operations"])
+        result = reg.evaluate_effectiveness(cid, list(all_exposures.values()),
+                                            reg.s.observations(attempt_ids=list(all_exposures)),
+                                            entry["error_codes"], entry["operations"], replay_manifests=manifests,
+                                            replay_workspaces=by_attempt)
         out.append({"capa_id": cid, "state": result["state"]})
     if cursor_store is not None:
         from ..common import utc_now

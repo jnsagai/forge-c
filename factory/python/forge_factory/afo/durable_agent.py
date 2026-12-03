@@ -16,6 +16,7 @@ from .diagnosis_packet import evidence, load, measure_request
 from .durable import Refused, canonical, digest, immutable_json
 from .execution_lifecycle import Executions
 from .mission_ledger import MissionLedger
+from .mission_lifetime import end as mission_end
 
 
 def freeze(store, bundle, workspace, budget):
@@ -51,7 +52,7 @@ def poll(store, order, job, eff, client, launch_fn):
             job["state"] = "REVOKED"
         else:
             # A job reserved before its mission deadline never dispatches after it.
-            deadline = MissionLedger(store).snapshot(job["mission_id"])["limits"]["deadline"]
+            deadline = mission_end(MissionLedger(store).snapshot(job["mission_id"])["limits"])
             if time.time() >= min(deadline, fault.get("effective_mission_deadline", deadline)):
                 job.update(state="FAILED", error="MISSION_DEADLINE_EXHAUSTED")
                 ex.revoke(job["job_id"], "EXPIRED")
@@ -118,6 +119,9 @@ def poll(store, order, job, eff, client, launch_fn):
             try:
                 ctx = Context.from_job(store, job["job_id"])
                 case = json.loads(Path(job["case"]).read_text())
+                submission = maintainer.reconcile_submission(case, producer_quiet=True)
+                if submission["disposition"] != "VERIFIED_RECEIPT":
+                    raise maintainer.MaintainerDenied(submission["disposition"])
                 sub, receipt = maintainer.submission(case, require_receipt=True)
                 receipt_ref = "maintainer-receipt:" + digest(receipt)
                 ex._save_evidence(
@@ -141,7 +145,7 @@ def poll(store, order, job, eff, client, launch_fn):
                 )
                 ex.outcome(job["job_id"], "BLOCKED", "CANDIDATE_REQUIRES_INDEPENDENT_REVIEW", receipt_ref)
             except (OSError, ValueError, KeyError, maintainer.MaintainerDenied) as exc:
-                job.update(state="FAILED", error="NO_VALID_MAINTENANCE_RECEIPT:" + type(exc).__name__)
+                job.update(state="FAILED", error="NO_VALID_MAINTENANCE_RECEIPT:" + getattr(exc, "code", type(exc).__name__))
                 ex.outcome(job["job_id"], "FAILED_PROTOCOL", job["error"])
             L.save(store, job)
             return job

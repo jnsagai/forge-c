@@ -1,0 +1,93 @@
+{
+  "gate_events": [
+    {
+      "at": "2026-11-28T05:19:04.837033Z",
+      "factory_revision": {
+        "basis": "recorded_at_launch",
+        "commit": "4f3d55ca4aa1778a25dbf9a0b186bf8e0e19673a",
+        "dirty": false
+      },
+      "gate": {
+        "decision": "BLOCKED",
+        "failed_inspections": 1,
+        "max_rework_cycles": 3,
+        "progress_extension": {},
+        "reason_code": "INSPECTOR_CHECK_RETRY_EXHAUSTED",
+        "reason_refs": [
+          "SWE1-02"
+        ],
+        "reason_sha256": "133957a44b9ed9842334d552c5e39c48f92ef198d65f179879142e30871e06e0"
+      },
+      "phase": "SWE.1",
+      "step": "route",
+      "swe1_loop": {},
+      "time_basis": "source",
+      "work_order": "WO-F014-SWE1-TIMM-20261114-L52S"
+    },
+    {
+      "at": "2026-11-28T14:44:26.333227Z",
+      "factory_revision": {
+        "basis": "recorded_at_launch",
+        "commit": "5ee782fcabbf614776f38740f2c1ea2e6c9768ea",
+        "dirty": false
+      },
+      "gate": {
+        "decision": "BLOCKED",
+        "failed_inspections": 3,
+        "max_rework_cycles": 3,
+        "progress_extension": {
+          "cycle": 1,
+          "of": 2,
+          "progress": false
+        },
+        "reason_code": "REWORK_BUDGET_EXHAUSTED",
+        "reason_sha256": "b4e52ab0df84fe26d49050243b3ad54c247f92b25fa05204c0391179540232a5"
+      },
+      "phase": "SWE.1",
+      "step": "route",
+      "swe1_loop": {},
+      "time_basis": "source",
+      "work_order": "WO-F014-SWE1-TIMM-20261114-L52T"
+    }
+  ],
+  "owner_cre_failure_observations": [
+    {
+      "at": "2026-11-28T05:19:04.837033Z",
+      "attempt_id": "WO-F014-SWE1-TIMM-20261114-L52S",
+      "category": "PRODUCT_ENGINEERING",
+      "component": "gate",
+      "disposition": "ACTIVE",
+      "error_code": "REWORK_BUDGET_EXHAUSTED",
+      "evidence_sha256": "8d6d19b22c61e8c1478fcbb5a351d3e2b72fd8db06951f5433f0b0df982ffd1a",
+      "factory_version": "4f3d55ca4aa1",
+      "failure_class": "PRODUCT_QUALITY",
+      "fingerprint": "cfp1-e5f444e1047ee5bdd74ca33144b5c5cfe423b41b",
+      "obs_id": "cre-9e86af836b949df4ab6f055ecef2562b02e13a7c",
+      "order_id": "WO-F014-SWE1-TIMM-20261114-L52S",
+      "outcome": "BLOCKED",
+      "phase": "SWE.1",
+      "run_id": "01M8FYB3WQGRWJJPYNG3E51JMZ",
+      "source_ref_sha256": "d8faf85fec06b5ef284ba202b7376873d08b59ffb6e5831b6d7a6fd3c10a04e0",
+      "time_basis": "source"
+    },
+    {
+      "at": "2026-11-28T14:44:26.333227Z",
+      "attempt_id": "WO-F014-SWE1-TIMM-20261114-L52T",
+      "category": "PRODUCT_ENGINEERING",
+      "component": "gate",
+      "disposition": "ACTIVE",
+      "error_code": "REWORK_BUDGET_EXHAUSTED",
+      "evidence_sha256": "bf14190158141c7396d3251b3799900339295d8dc5a7da29aaea567596d2dfc3",
+      "factory_version": "5ee782fcabbf",
+      "failure_class": "PRODUCT_QUALITY",
+      "fingerprint": "cfp1-e5f444e1047ee5bdd74ca33144b5c5cfe423b41b",
+      "obs_id": "cre-995716a8876672eb1b34da7cdd3434e8a7060bce",
+      "order_id": "WO-F014-SWE1-TIMM-20261114-L52T",
+      "outcome": "BLOCKED",
+      "phase": "SWE.1",
+      "run_id": "01M8GVW4X2NK5MYJD0CX5XT5DV",
+      "source_ref_sha256": "6fd6c16e54f1c7ba113121b1a8013a43eb1c84097310a614951dac5ff31a360a",
+      "time_basis": "source"
+    }
+  ]
+}

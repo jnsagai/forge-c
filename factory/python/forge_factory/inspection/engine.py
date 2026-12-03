@@ -90,6 +90,29 @@ def _admission_refused(reply: dict) -> bool:
     errors = [i.split(": ", 1)[1] if ": " in i else i for i in issues]
     return bool(errors) and all(e.startswith("CALL_REFUSED:") and call_outage([e]) is None for e in errors)
 
+# Feature 021 T014 (FR-007): the verification tools whose identity binds a recorded tool result (compilers, coverage,
+# static analysis, simulator, robot). A cheap identity, not a content hash: resolved path, size and mtime of each.
+TOOL_IMAGE_TOOLS = ("clang", "clang++", "gcc", "arm-none-eabi-gcc", "llvm-profdata", "llvm-cov", "gcovr", "cppcheck",
+                    "renode", "robot")
+
+
+def tool_image() -> str:
+    """The identity of the verification tool image on PATH (a missing tool counts as missing)."""
+    import os
+    import shutil
+
+    parts = []
+    for t in TOOL_IMAGE_TOOLS:
+        p = shutil.which(t)
+        if p is None:
+            parts.append(f"{t}:-")
+            continue
+        r = os.path.realpath(p)
+        st = os.stat(r)
+        parts.append(f"{t}:{r}:{st.st_size}:{int(st.st_mtime)}")
+    return sha256_bytes("\n".join(parts).encode())
+
+
 @dataclass
 class Store:
     workspace: Path
@@ -160,6 +183,11 @@ class Store:
             ob = None
         if ob:
             rec["onboarding_sha256"] = ob["sha256"]
+        if phase == "SWE.1":
+            from ..brownfield import manifest_of
+            from . import recovery_context, recovery_lineage
+            if recovery_context.selected(manifest_of(self.workspace)):
+                recovery_lineage.freeze(self.workspace, rec)
         (self.base / phase).mkdir(parents=True, exist_ok=True)
         with open(self.base / phase / f"{rec['baseline_id']}.json", "x", encoding="utf-8") as f:
             f.write(pretty_json(rec))
@@ -193,8 +221,11 @@ class Store:
                 r = latest(res, server, op)
                 if r is None or r["result"]["status"] != "PASS":
                     out.append(f"REQUIRED_TOOL_NOT_PASS:{op}:{r['result']['status'] if r else 'NOT_RUN'}")
-                elif code_bl and r.get("ts_utc", "") < code_bl["frozen_at"]:
-                    # ADR-0008: a PASS recorded before the current code baseline (e.g. before an upstream fix) is stale
+                elif (code_bl and r.get("ts_utc", "") < code_bl["frozen_at"]
+                      and not (r.get("code_sha") == code_bl["baseline_hash"]
+                               and r.get("tool_image") in (None, tool_image()))):
+                    # ADR-0008: a PASS recorded before the current code baseline (e.g. before an upstream fix) is stale;
+                    # feature 021 T014 (FR-007): unless it ran on exactly the frozen code (its recorded code hash)
                     out.append(f"REQUIRED_TOOL_STALE:{op}:before {code_bl['baseline_id']}")
         return out
 
@@ -371,7 +402,7 @@ class Store:
     def checklist(self, phase: str) -> dict:
         """The checklist of this work order: v0.4-brownfield for a delivery (OD-2026-10-20-02), else v0.4."""
         from ..brownfield import is_brownfield, manifest_of
-        from .assessment_context import checklist
+        from .recovery_context import checklist
 
         manifest = manifest_of(self.workspace)
         return checklist(manifest, load_checklist(phase, brownfield=is_brownfield(manifest)))
@@ -426,11 +457,14 @@ class Store:
             stale = self.stale_reason(phase, bl)
             last = ins[-1] if ins else None
             from . import item_binding
-            from .completeness import gate_outcome
+            from .completeness import gate_outcome, retry_exhaustion
 
             incomplete = None if stale else gate_outcome(self.workspace, phase, bl, last, started)  # CAPA-123
+            exhausted = None if stale else retry_exhaustion(self.workspace, phase, bl, last, started)
             if stale:
                 decision, reason = ("REWORK" if failed < max_cycles else "BLOCKED"), stale
+            elif exhausted:
+                decision, reason = "BLOCKED", exhausted
             elif incomplete:
                 decision, reason = incomplete
             elif last is None or last["baseline_hash"] != bl["baseline_hash"]:

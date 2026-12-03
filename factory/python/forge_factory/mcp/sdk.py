@@ -291,6 +291,7 @@ class Operation:
     model: type[ToolInput]
     handler: Callable[[ToolContext, Any], dict]
     description: str
+    on_invalid: Callable[[ToolContext, ValidationError], str] | None = None
 
 
 def _authorize(server: str, op: str, args: dict) -> tuple[str, str | None, Path, str]:
@@ -335,7 +336,8 @@ def invoke(server: str, operation: Operation, args: dict) -> dict:
             parsed = operation.model.model_validate(args)
         except ValidationError as exc:
             loc = ",".join(map(str, exc.errors()[0].get("loc", ())))
-            raise ToolDenied("INPUT_INVALID", loc) from exc
+            detail = operation.on_invalid(ctx, exc) if operation.on_invalid else loc
+            raise ToolDenied("INPUT_INVALID", detail) from exc
         from ..development_execution import verification
 
         verify = operation.name.startswith(("run_", "check_", "compile", "build", "measure"))
@@ -353,6 +355,12 @@ def invoke(server: str, operation: Operation, args: dict) -> dict:
         try:  # durable, append-only record of every tool result for deterministic gates/finalizer
             rec = {"ts_utc": utc_now(), "server": server, "op": operation.name, "role": role, "phase": phase,
                    "run_id": run, "result": out}
+            if verify:  # feature 021 T014 (FR-007): the code the tool ran on, so an unchanged PASS stays current
+                from ..inspection.engine import Store as _Store
+                from ..inspection.engine import tool_image as _tool_image
+
+                rec["code_sha"] = _Store(ws).current_hash("SWE.3")
+                rec["tool_image"] = _tool_image()
             (ws / "evidence").mkdir(parents=True, exist_ok=True)
             with open(ws / "evidence" / "tool-results.jsonl", "a", encoding="utf-8") as f:
                 f.write(json.dumps(rec, sort_keys=True) + "\n")
@@ -377,7 +385,8 @@ def build_server(server_id: str, operations: list[Operation]):
     for op in operations:
         def make(op: Operation) -> Callable[..., str]:
             def tool(**kwargs: Any) -> str:
-                return json.dumps(invoke(server_id, op, kwargs), separators=(",", ":"))
+                args = {key: value for key, value in kwargs.items() if value is not None} if op.on_invalid else kwargs
+                return json.dumps(invoke(server_id, op, args), separators=(",", ":"))
             tool.__name__ = op.name
             tool.__doc__ = op.description
             return tool
@@ -386,12 +395,19 @@ def build_server(server_id: str, operations: list[Operation]):
         # Preserve FieldInfo: bare annotations lose bounds/descriptions when MCP
         # rebuilds its argument model from this callable signature.
         annotations = {k: Annotated[f.annotation, f] for k, f in op.model.model_fields.items()}
+        if op.on_invalid:
+            # Let the authorized handler validate and record refused requests before MCP formats a generic error.
+            from pydantic import Field
+
+            annotations = {k: Annotated[Any, Field(description=f.description)] for k, f in op.model.model_fields.items()}
         fn.__annotations__ = {**annotations, "return": str}
         import inspect
 
+        defaults = {k: inspect.Parameter.empty if field.is_required() else field.default
+                    for k, field in op.model.model_fields.items()}
         params = [inspect.Parameter(k, inspect.Parameter.KEYWORD_ONLY, annotation=annotations[k],
-                                    default=(inspect.Parameter.empty if f.is_required() else f.default))
-                  for k, f in op.model.model_fields.items()]
+                                    default=None if op.on_invalid else default)
+                  for k, default in defaults.items()]
         fn.__signature__ = inspect.Signature(params, return_annotation=str)  # type: ignore[attr-defined]
         app.add_tool(fn, name=op.name, description=op.description)
     return app

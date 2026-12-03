@@ -1,0 +1,25 @@
+--- a/cre_observer.py
++++ b/cre_observer.py
+@@ -560,7 +560,9 @@
+     wss = complete_workspaces()
+     stats = observe.ingest(store, pol.sha256, workspaces=wss, incidents=False, mirror=mirror)
+     modes = observe.reduce(store, pol.sha256, mirror=mirror)
+-    exposures = [x for x in observe.attempt_exposures([w for w in wss if clean_revision(w)])
++    workspaces = {ctx["attempt_id"]: w.resolve() for w in wss if clean_revision(w)
++                  and (ctx := observe.attempt_context(w))}
++    exposures = [x for x in observe.attempt_exposures(list(workspaces.values()))
+                  if x["revision_basis"] == "recorded_at_launch"]
+     observations = [o for o in store.observations() if o["disposition"] == "ACTIVE"]
+     manifests, issues = RR.load_manifest()
+@@ -583,8 +585,9 @@
+         for o in rework[:5]:
+             reg.link(cid, "RECURRENCE_DISMISSED_REWORK", o["obs_id"])
+         terminal = [o for o in observations if o.get("outcome") == "BLOCKED"]
+-        after = reg.evaluate_effectiveness(cid, exposures, terminal, entry["error_codes"],
+-                                           entry["operations"])["state"] if apply_effectiveness else before
++        after = reg.evaluate_effectiveness(cid, exposures, terminal, entry["error_codes"], entry["operations"],
++                                           replay_manifests=manifests, replay_workspaces=workspaces,
++                                           replay_repo=REPO)["state"] if apply_effectiveness else before
+         results.append({"capa_id": cid, "before": before, "after": after, "rework_dismissed": len(rework),
+                         "blocked_recurrences": len(recur) - len(rework)})
+     st_path = Path(os.environ["FORGE_STATE_DIR"]) / "observer-state.json"

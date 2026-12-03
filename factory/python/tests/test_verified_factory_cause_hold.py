@@ -7,8 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace as S
 
 import pytest
-from forge_factory.afo import line_campaign as C, line_orders as O
-from forge_factory.afo.line_verified_causes import Guard
+from forge_factory.afo import line_campaign as C
+from forge_factory.afo import line_orders as O
+from forge_factory.afo.line_verified_causes import FactoryRetryGate, Guard
 
 BAD, FIX, BASE, GOOD, OTHER = (x * 40 for x in "abcde")
 SOURCE = "WO-F014-CMP-SWE4-WWDGHAL-20261104-T1F"
@@ -69,7 +70,7 @@ class Records:
         return self.previous if wo == PREVIOUS else next(a for a in self.attempts if a.wo == wo)
 
 
-def plan(records, revision=BAD):
+def plan(records, revision=BAD, *, retry_gate=None, now=100):
     lineage = C.Lineage("CMP-TEST-1", "wwdg-hal", "ACTIVE", "wwdg", "WWDGHAL", "20261104-T1",
                         "STM32N6_WWDG_HAL", revision, "test-profile", "test-model", "ASPICE_ONLY", ("SWE.4",), 50,
                         start={"at": "SWE.4", "resume_from": PREVIOUS}, wo_prefix="WO-F014-CMP", sha256="f" * 64)
@@ -77,7 +78,7 @@ def plan(records, revision=BAD):
                           lineages=[lineage])
     line = S(resolve=lambda r: r, quality_supported=lambda r: True, spec_quality=lambda *a: (True, None))
     policy = S(get=lambda key, default=None: default)
-    return O.Planner([campaign], records, line, policy, 100).run()[0]
+    return O.Planner([campaign], records, line, policy, now, factory_retry_gate=retry_gate).run()[0]
 
 
 @pytest.fixture
@@ -224,3 +225,116 @@ def test_signed_fixture_dry_placer_passes_configured_registry_without_placing(ca
     assert result["mode"] == "DRY_RUN" and result["authorization"]["code"] == "AUTH_OK"
     assert result["lineages"][0]["reason"] == "WAITING_EXTERNAL_CHANGE:CAPA-160"
     assert result["lineages"][0]["strikes"]["count"] == 2 and not env["line"].launched
+
+
+@pytest.fixture
+def open_capa(case):
+    db, records = case
+    db.execute("DELETE FROM cre_capa_links")
+    db.execute("DELETE FROM cre_capa")
+    db.execute("CREATE TABLE cre_prevention_tests "
+               "(test_id TEXT,capa_id TEXT,reproducer_id TEXT,registered_revision TEXT)")
+    db.execute("INSERT INTO cre_capa VALUES(?,?,?,?)",
+               ("CAPA-273", "{}", "TRIAGED", "HYPOTHESIS"))
+    db.executemany("INSERT INTO cre_capa_links VALUES(?,?,?)", [
+        ("CAPA-273", "WORK_ORDER", SOURCE),
+        ("CAPA-273", "FAILURE_KEY", "WORK|WWDGHAL|SWE.4|FACTORY_DEFECT|INSPECTION_FAIL"),
+    ])
+    db.commit()
+    gate = FactoryRetryGate(records.cre_db, lambda fix, target: fix == target or (fix, target) == (FIX, GOOD))
+    return db, records, gate
+
+
+def held(p):
+    return (p.state, p.reason, p.action, p.order) == (
+        "WAITING", "WAITING_CAPA_VERIFICATION:CAPA-273", None, None)
+
+
+def test_open_capa_blocks_a_new_sha_and_the_expired_suspect_timer(open_capa):
+    _, records, gate = open_capa
+    records.source.core.update({"class": "FACTORY_DEFECT", "suspected": True})
+    assert held(plan(records, OTHER, retry_gate=gate))
+    assert held(plan(records, BAD, retry_gate=gate, now=O.SUSPECTED_WAIT_S + 50))
+
+
+def test_open_capa_blocks_a_prequeued_retry_but_preserves_running_work(open_capa):
+    _, records, gate = open_capa
+    new = O.Att(SOURCE[:-1] + "G", "SWE.4", 7, created=30, status="QUEUED", spec={"revision": OTHER})
+    records.attempts.append(new)
+    assert held(plan(records, OTHER, retry_gate=gate))
+    new.status = "RUNNING"
+    assert plan(records, OTHER, retry_gate=gate).state == "RUNNING"
+
+
+def verified(db):
+    rpr = "AFO-tim-case"
+    record = {"state": "EFFECTIVENESS_OBSERVING", "root_cause_status": "VERIFIED",
+              "reproducer_id": rpr, "prevention_test_id": "prevention:" + rpr,
+              "root_cause_evidence_refs": ["reproducer-run:rr-base", "reproducer-run:rr-fix"]}
+    db.execute("UPDATE cre_capa SET record=?,state=?,root_cause_status=?",
+               (json.dumps(record), record["state"], record["root_cause_status"]))
+    db.execute("INSERT INTO cre_capa_links VALUES(?,?,?)", ("CAPA-273", "FIX_REVISION", FIX))
+    db.execute("UPDATE cre_reproducer_runs SET reproducer_id=?", (rpr,))
+    db.execute("INSERT INTO cre_prevention_tests VALUES(?,?,?,?)",
+               (record["prevention_test_id"], "CAPA-273", rpr, FIX))
+    db.commit()
+
+
+def test_verified_fix_requires_independent_evidence_on_the_exact_retry_revision(open_capa):
+    db, records, gate = open_capa
+    verified(db)
+    assert plan(records, FIX, retry_gate=gate).action == "PLACE"
+    assert plan(records, GOOD, retry_gate=gate).action == "PLACE"
+    assert held(plan(records, OTHER, retry_gate=gate))
+    db.execute("DELETE FROM cre_reproducer_runs WHERE run_id='rr-good'")
+    db.commit()
+    assert held(plan(records, GOOD, retry_gate=gate))
+
+
+@pytest.mark.parametrize("mutation", [
+    "DELETE FROM cre_reproducer_runs WHERE run_id='rr-actual-bad'",
+    "UPDATE cre_reproducer_runs SET role='REGRESSION' WHERE run_id='rr-actual-bad'",
+    "UPDATE cre_reproducer_runs SET exit_code=2 WHERE run_id='rr-fix'",
+    "UPDATE cre_prevention_tests SET test_id='some-other-test'",
+    "UPDATE cre_capa SET state='REOPENED'",
+])
+def test_incomplete_or_reopened_corrective_action_cannot_release(open_capa, mutation):
+    db, records, gate = open_capa
+    verified(db)
+    db.execute(mutation)
+    db.commit()
+    assert held(plan(records, FIX, retry_gate=gate))
+
+
+def test_staged_prevention_can_be_verified_by_the_owner_observer(open_capa):
+    db, records, gate = open_capa
+    verified(db)
+    db.execute("UPDATE cre_promotion_decisions SET record=? WHERE decision_id='pd-fix'",
+               (json.dumps({"decision": "ELIGIBLE_FOR_OFFLINE_REVIEW",
+                            "evaluator_kind": "INDEPENDENT_DETERMINISTIC_RUNNER", "hard_gates": []}),))
+    db.commit()
+    assert held(plan(records, FIX, retry_gate=gate))
+    db.execute("INSERT INTO cre_reproducer_runs VALUES(?,?,?,?,?,?)",
+               ("rr-staged", "AFO-tim-case", FIX, "REGRESSION", 0, "SYMPTOM_ABSENT"))
+    db.commit()
+    assert plan(records, FIX, retry_gate=gate).action == "PLACE"
+
+
+def test_unavailable_registry_blocks_factory_failures_and_leaves_unrelated_retries(open_capa, tmp_path):
+    _, records, _ = open_capa
+    missing = tmp_path / "no-registry"
+    gate = FactoryRetryGate(missing, lambda fix, target: fix == target)
+    source = records.source
+    source.core["class"] = "FACTORY_DEFECT"
+    assert plan(records, OTHER, retry_gate=gate).reason == "WAITING_CAPA_VERIFICATION:EVIDENCE_UNAVAILABLE"
+    assert not missing.exists()
+    source.core["class"] = "PRODUCT"
+    assert plan(records, OTHER, retry_gate=gate).action == "PLACE"
+
+
+def test_unclassified_failure_requires_diagnosis_before_retry(open_capa):
+    db, records, gate = open_capa
+    db.execute("DELETE FROM cre_capa_links WHERE kind='WORK_ORDER'")
+    db.commit()
+    assert records.source.core["class"] == "UNKNOWN"
+    assert plan(records, OTHER, retry_gate=gate).reason == "WAITING_CAPA_VERIFICATION:CAPA_REQUIRED"

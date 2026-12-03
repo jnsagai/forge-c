@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Vendor-code recovery requirement source",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "revision", "sha256", "locator", "applicability"],
+  "properties": {
+    "kind": {"enum": ["vendor_code", "datasheet", "reference_manual"]},
+    "revision": {"type": "string", "minLength": 1},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "locator": {"type": "string", "minLength": 1},
+    "applicability": {"type": "string", "minLength": 1}
+  }
+}

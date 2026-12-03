@@ -82,13 +82,20 @@ def findings(ws: Path) -> list[dict]:
         return out
     v = verify(ws, "package")
     out += [{"id": f"DELIVERY:{i}", "severity": "major", "detail": "delivered code fingerprint"} for i in v["issues"]]
-    from .conformance import check
+    if m.get("vendor_code_recovery"):
+        from .recovery_conformance import verify as check_recovery
 
-    cf = check(ws, "package")
-    out += [{"id": f"CONFORMANCE:{f['id']}:{f['kind']}:{f['function'] or '-'}:{f['requirement'] or '-'}",
-             "severity": "major", "detail": f["evidence"][:200]} for f in cf["findings"] if f["status"] == "OPEN"]
-    if cf["status"] == "NOT_RUN":
-        out.append({"id": "CONFORMANCE:NOT_RUN", "severity": "major", "detail": "; ".join(cf["issues"])[:200]})
+        cf = check_recovery(ws, v["status"])
+        if cf["status"] != "PASS":
+            out.append({"id": "VENDOR_CONFORMANCE:BLOCKED", "severity": "major", "detail": cf["issue"]})
+    else:
+        from .conformance import check
+
+        cf = check(ws, "package")
+        out += [{"id": f"CONFORMANCE:{f['id']}:{f['kind']}:{f['function'] or '-'}:{f['requirement'] or '-'}",
+                 "severity": "major", "detail": f["evidence"][:200]} for f in cf["findings"] if f["status"] == "OPEN"]
+        if cf["status"] == "NOT_RUN":
+            out.append({"id": "CONFORMANCE:NOT_RUN", "severity": "major", "detail": "; ".join(cf["issues"])[:200]})
     style = (m.get("delivery") or {}).get("build", {}).get("style", "forge")
     if code_mode(m) == "FROZEN" or style != "forge":  # OD-2026-10-20-02: vendor findings are owner gaps in any mode
         cc = _vendor_findings(ws)
@@ -149,8 +156,9 @@ def stage(ws: Path, stage_dir: Path) -> list[str]:
         source = ws / ".forge-run/resume/source-manifest.json"
         if source.is_file():
             (out / "resume-source-manifest.json").write_bytes(source.read_bytes())
+    recovery = m.get("vendor_code_recovery") is True
     for name in ("intake.json", "scope.json", "injection.json", "conformance.json", "code_findings.json",
-                 "change_report.json", "verification-package.json"):
+                 "change_report.json", "verification-package.json", *(("vendor_conformance.json",) if recovery else ())):
         src = ws / DELIVERY_DIR / name
         if src.is_file():
             (stage_dir / "delivery").mkdir(parents=True, exist_ok=True)
@@ -160,11 +168,18 @@ def stage(ws: Path, stage_dir: Path) -> list[str]:
     lines = [f"- Delivered code (brownfield, {m.get('code_mode')}): origin {d.get('origin')}; licence {d.get('licence')}; "
              f"{len(m.get('delivered') or [])} delivered files fingerprinted (configuration/delivery.json); "
              f"{len(d['scope']['functions'])} scope functions, {scope.get('excluded_count', 0)} excluded.",
-             f"- The requirements were frozen before the delivered code entered the work order (SWE.1 baseline "
-             f"{rec['injection'].get('swe1_baseline_id')}).",
-             f"- Delivered code at packaging: {rec['verification'] or 'NOT_CHECKED'}.",
-             f"- Conformance findings (delivered code vs requirements): {len(op)} "
-             f"({', '.join(sorted({f['kind'] for f in op})) or 'none'})."]
+             (f"- SWE.1 uses sealed vendor excerpts and applicable documents. Workspace injection followed freeze "
+              f"{rec['injection'].get('swe1_baseline_id')}." if recovery else
+              f"- The requirements were frozen before the delivered code entered the work order (SWE.1 baseline "
+              f"{rec['injection'].get('swe1_baseline_id')})."),
+             f"- Delivered code at packaging: {rec['verification'] or 'NOT_CHECKED'}."]
+    if recovery:
+        proof = _load(ws, "vendor_conformance.json")
+        lines.append(f"- Vendor conformance: {proof.get('status', 'NOT_RUN')}. "
+                     f"{proof.get('scope', '')} {proof.get('issue', '')}".strip())
+    else:
+        lines.append(f"- Conformance findings (delivered code vs requirements): {len(op)} "
+                     f"({', '.join(sorted({f['kind'] for f in op})) or 'none'}).")
     dfr = [f for f in cf if f.get("status") == "DEFERRED"]
     if dfr:  # feature 015: a value the delivered code computes is not decided statically
         lines.append(f"- Conformance checks not decidable statically, left to the requirement-based tests: {len(dfr)} ("

@@ -97,26 +97,44 @@ def _env(wt: Path, scratch: Path) -> dict:
 
 
 def run(store: CREStore, policy: Policy, rid: str, revision: str, role: str, pool: WorktreePool,
-        manifest: dict[str, dict] | None = None, timeout: int = 600) -> dict:
+        manifest: dict[str, dict] | None = None, timeout: int = 600, *,
+        replay_inputs: dict[str, bytes] | None = None) -> dict:
     reps = manifest if manifest is not None else load_manifest()[0]
     rep = reps.get(rid)
     if rep is None:
         raise KeyError(f"REPRODUCER_NOT_IN_FROZEN_MANIFEST:{rid}")
+    if sha256_file(Path(rep["path"])) != rep["sha256"]:
+        raise ValueError("REPRODUCER_HASH_MISMATCH")
     wt = pool.get(revision)
     rev = _git("rev-parse", "HEAD", cwd=wt)
     scratch = isolation.new_dir("cre-repro")
-    isolation.hand_over("verifier", scratch)  # CRE-T049: the reproducer runs as the verifier OS identity
+    input_root = None
     try:
         env = _env(wt, scratch)
+        readable = [Path(rep["path"]).parent]
+        if replay_inputs is not None:
+            input_root = isolation.new_dir("cre-replay-inputs")
+            for name, content in replay_inputs.items():
+                path = input_root / name
+                if Path(name).is_absolute() or ".." in Path(name).parts:
+                    raise ValueError("REPLAY_INPUT_PATH_INVALID")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+                path.chmod(0o444)
+            input_root.chmod(0o500)
+            isolation.hand_over("verifier", input_root)
+            readable.append(input_root)
+            env["FORGE_REPLAY_INPUT_ROOT"] = str(input_root)
+        isolation.hand_over("verifier", scratch)  # CRE-T049: the reproducer runs as the verifier OS identity
         pre = isolation.execute("verifier", [sys.executable, "-c", "import forge_factory; print(forge_factory.__file__)"],
-                                cwd=scratch, env=env, writable=[scratch], readable=[Path(rep["path"]).parent],
+                                cwd=scratch, env=env, writable=[scratch], readable=readable,
                                 timeout=120)
         imported = pre.stdout.decode(errors="replace").strip()
         if not imported.startswith(str(wt)):
             verdict, code, out = "ERROR", 2, f"IMPORT_PREFLIGHT_FAILED:{imported or pre.stderr[-200:]}".encode()
         else:
             p = isolation.execute("verifier", [sys.executable, rep["path"]], cwd=scratch, env=env,
-                                  writable=[scratch], readable=[Path(rep["path"]).parent], timeout=timeout)
+                                  writable=[scratch], readable=readable, timeout=timeout)
             code, out = p.returncode, p.stdout + b"\n--- stderr ---\n" + p.stderr
             lines = [x for x in p.stdout.decode(errors="replace").splitlines() if x.strip()]
             last = lines[-1] if lines else ""
@@ -128,6 +146,10 @@ def run(store: CREStore, policy: Policy, rid: str, revision: str, role: str, poo
                 verdict = "ERROR"
     finally:
         isolation.discard(scratch)
+        if input_root is not None:
+            if isolation.backend() != "podman":
+                input_root.chmod(0o700)
+            isolation.discard(input_root)
     lines = out.decode(errors="replace").strip().splitlines()
     signature = lines[0][:200] if verdict != "SYMPTOM_ABSENT" and lines else None
     if verdict == "SYMPTOM_PRESENT":

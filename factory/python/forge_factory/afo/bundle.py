@@ -27,6 +27,7 @@ import re
 from pathlib import Path
 
 from ..common import sha256_file
+from ..inspection.completeness import RETRY_EXHAUSTED
 from . import contracts
 
 PHASES = ("SWE.1", "SWE.2", "SWE.3", "SWE.4", "SWE.5", "SWE.6")
@@ -174,9 +175,20 @@ def run_evidence(ws, phase: str, dom: dict | None = None) -> dict:
     findings = []
     for f in sorted((ws / "inspection" / phase).glob("INS-*.json"))[-1:]:
         try:
-            for x in json.loads(f.read_text()).get("findings", [])[:12]:
-                findings.append({"id": str(x.get("id"))[:40], "severity": str(x.get("severity"))[:20],
-                                 "detail": redact(str(x.get("detail", "")))[:800], "source": f"workspace:{f.relative_to(ws)}"})
+            inspection = json.loads(f.read_text())
+            items = inspection.get("items") or {}
+            for finding in inspection.get("findings", [])[:12]:
+                item_id = str(finding.get("id"))
+                detail = str(finding.get("detail", ""))
+                item = items.get(item_id) if isinstance(items, dict) else None
+                if isinstance(item, dict) and item.get("verdict") == "FAIL" and isinstance(item.get("findings"), list):
+                    # The report's summary only keeps the first 200 characters.
+                    # Match its prefix before taking the full text of that same finding.
+                    full = "; ".join(text for text in item["findings"] if isinstance(text, str))
+                    if detail and full.startswith(detail):
+                        detail = full
+                findings.append({"id": item_id[:40], "severity": str(finding.get("severity"))[:20],
+                                 "detail": redact(detail)[:800], "source": f"workspace:{f.relative_to(ws)}"})
         except (OSError, ValueError, AttributeError):
             continue
     gates = []
@@ -192,9 +204,28 @@ def run_evidence(ws, phase: str, dom: dict | None = None) -> dict:
                           "reason": redact(str(g.get("reason", "")))[:240]})
     products = [{"path": str(p.relative_to(ws)), "bytes": p.stat().st_size}
                 for p in sorted((ws / "workproducts" / phase).glob("*")) if p.is_file() and not p.is_symlink()][:30]
+    # CAPA-260 (run WO-F014-SWE1-SPIM-20261113-L51): the blocking cause was an AUTHOR rejection (LRTX_REPAIR_STUCK on
+    # DESIGN_CONSTRAINT_OPERATIONS); gate decisions alone never showed it to the maintainer
+    rejections = []
+    for line in log.read_text().splitlines() if log.is_file() else []:
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if r.get("phase") == phase and r.get("step") == "author" and r.get("result") in ("REJECTED", "FREEZE_FAILED"):
+            rejections.append({"at": str(r.get("ts"))[:32], "issues": [redact(str(i))[:300] for i in (r.get("issues") or [])[:8]]})
+    full = []
+    rp = ws / ".forge-run/lrtx" / phase / "reply-issues.json"
+    try:
+        full = [redact(str(i))[:600] for i in (json.loads(rp.read_text()).get("issues") or [])[:8]] if rp.is_file() else []
+    except (OSError, ValueError, AttributeError):
+        full = []
     ev = {"schema": "forge-c/maintainer-run-evidence/1", "phase": phase, "set_inspection_findings": findings,
-          "gate_tail": gates[-40:], "workproducts": products,
+          "gate_tail": gates[-40:], "workproducts": products, "author_rejections": rejections[-3:],
+          "last_author_reply_issues": full,
           "routed_capa": routed_capa(ws, phase, dom) if dom else None, "trust": "UNTRUSTED_RUN_DATA"}
+    while len(json.dumps(ev).encode()) > 24576 and len(ev["author_rejections"]) > 1:
+        ev["author_rejections"].pop(0)
     while len(json.dumps(ev).encode()) > 24576 and (ev["set_inspection_findings"] or ev["gate_tail"]):
         (ev["gate_tail"] if len(ev["gate_tail"]) > 10 or not ev["set_inspection_findings"] else ev["set_inspection_findings"]).pop(0)
     return ev
@@ -242,7 +273,8 @@ def build(ws: Path, order_id: str, attempt_id: str, *, open_capa: set[str] | Non
             return None
         ph = last_phase(ws)
         return _unavailable_bundle(ws, order_id, attempt_id, ph, agent_unavailable(ws, ph), "")
-    err = agent_unavailable(ws, phase)
+    inspection_exhausted = reason.startswith(RETRY_EXHAUSTED + ":")
+    err = None if inspection_exhausted else agent_unavailable(ws, phase)
     if err:  # the phase stopped on files its errored agent turn never changed: not a product finding
         return _unavailable_bundle(ws, order_id, attempt_id, phase, err, reason)
     obs = sorted((o for o in from_workspace(ws) if o.get("phase") == phase and o.get("disposition") == "ACTIVE"),
@@ -250,7 +282,8 @@ def build(ws: Path, order_id: str, attempt_id: str, *, open_capa: set[str] | Non
     route = [o for o in obs if o["operation"].endswith("/route")]
     work = [o for o in obs if not o["operation"].endswith("/route")]
     refused = [o for o in work + route if factory_refusal(o)]  # CAPA-190/191: the refusal caused the outputs beside it
-    dom = (refused or work or route or [None])[-1]
+    exhaustion = [o for o in route if o["error_code"].startswith(RETRY_EXHAUSTED + ":")] if inspection_exhausted else []
+    dom = (exhaustion or refused or work or route or [None])[-1]
     if dom is None:
         return None
     open_capa = _capa_fingerprints() if open_capa is None else open_capa
@@ -275,9 +308,14 @@ def build(ws: Path, order_id: str, attempt_id: str, *, open_capa: set[str] | Non
             tools[r.get("op", "?")] = str((r.get("result") or {}).get("tool_version") or "")[:60]
         except ValueError:
             continue
+    from . import planner_refusal as PR
+
+    # autonomy item 3: a gateway refusal of this attempt's recovery planner packet makes it the factory defect it is
+    cls, fp, code, summary = PR.apply(ws, attempt_id, cls, dom["fingerprint"],
+                                      (factory_refusal(dom) or dom["error_code"])[:200], summary)
     rec = {"schema_version": "1.0", "order_id": order_id, "attempt_id": attempt_id, "phase": phase,
-           "failure_class": cls, "fingerprint": dom["fingerprint"], "gate_result": "BLOCKED",
-           "error_code": (factory_refusal(dom) or dom["error_code"])[:200],
+           "failure_class": cls, "fingerprint": fp, "gate_result": "BLOCKED",
+           "error_code": code,
            "artifact_refs": [f"workspace:{p.relative_to(ws)}" for p in ins[-1:]],
            "evidence_refs": [f"cre-observation:{o['obs_id']}" for o in (work + route)[-5:]], "input_digests": digests,
            "tool_versions": {k: v for k, v in list(tools.items())[:20] if v}, "requirements_refs": sorted(reqs)[:20],

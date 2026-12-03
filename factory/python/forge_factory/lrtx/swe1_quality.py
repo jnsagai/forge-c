@@ -13,16 +13,22 @@ swe1_iq_rework -> swe1_iq_inspect ...):
 A requirement that still has findings when its rounds are used, whose rework makes no change or is invalid, or that
 the factory generates (budgets) is carried to the set phase (owner decision 2026-11-09). Phase 1 never blocks SWE.1
 and records no inspection: the route gate's rework cycles are untouched. No prompt or reasoning is stored.
+
+Feature 020 (T023, research R6): for a functional-level order the packet wording, the sources, the rework schema and
+validators and the splice come from `swe1_functional.py`; the criteria file is the same. Functional rework
+requires a short author response for each finding and independent reinspection before the next repair.
 """
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import yaml
 
 from ..common import REPO_ROOT, canonical_json, sha256_bytes, sha256_file, utc_now
 from . import structured as S
+from . import swe1_rework_progress as RP
 from . import visit as V
 
 CHECKLIST = "config/factory/swe1-requirements-quality.yaml"  # not under the protected factory/checklists/** (CRE)
@@ -81,6 +87,17 @@ def needs_rework(finding: dict, cl: dict | None = None) -> bool:
 
 def finding_text(f: dict) -> str:
     return f"{f['quality_id']} ({f['severity']}): {f['evidence']} -> {f.get('required_action') or 'resolve'}"
+
+
+def _functional(ws: Path):
+    """Feature 020: the functional author module for a functional-level order, None for every other order."""
+    from ..governance.level import FUNCTIONAL, of_workspace
+
+    if of_workspace(ws) != FUNCTIONAL:
+        return None
+    from . import swe1_functional
+
+    return swe1_functional
 
 
 # ---- the set under inspection ---------------------------------------------------------------------------------------
@@ -165,6 +182,8 @@ def _contexts(ws: Path) -> dict[str, list[dict]]:
     from . import swe1
 
     ws = Path(ws)
+    if (F := _functional(ws)) is not None:  # feature 020: the bounded sources of the functional tasks
+        return F.contexts(ws)
     out: dict[str, list[dict]] = {}
     try:
         for g in swe1.groups(swe1.inventory(ws)):
@@ -197,12 +216,24 @@ CROSSCUT_CONVENTION = ("this is a cross-cutting requirement (reset/startup behav
                        "task covers - never ask it to name one.")
 
 
-def iq_packet(ws: Path, ref: dict, model: str, sources: list[dict], findings=None, previous=None) -> dict:
+def iq_packet(ws: Path, ref: dict, model: str, sources: list[dict], findings=None, previous=None, *,
+              comparison: dict | None = None) -> dict:
     from ..workflow import prompts
     from . import review as R
     from . import swe1
 
     cl = quality_checklist()
+    if (F := _functional(ws)) is not None:  # feature 020: functional wording, same criteria and verdict schema
+        instr, artifacts, schema = F.iq_instructions(ws, ref), _iq_artifacts(ref), verdict_schema(ref["swr"])
+        if comparison is not None:
+            instr += " " + RP.INSTRUCTIONS
+            artifacts.append(RP.artifact(comparison))
+            schema = RP.schema(schema, comparison)
+        return S.packet(phase="SWE.1", task=f"iq:{ref['task']}:{ref['key']}", role="swe1-inspector",
+                        instructions=instr, sources=sources, artifacts=artifacts,
+                        criteria=[f"{i['id']} {i['property']}: {i['criterion']}" for i in cl["individual"]],
+                        output_schema=schema, model=model, findings=findings, previous=previous,
+                        output_reserve=4096, assessment_workspace=Path(ws), sampling=R.inspector_sampling(ws, model))
     sysname = swe1.system_name(ws)
     instr = (f"Judge ONE software requirement of the {sysname} on its own against the individual quality criteria "
              "IQ-01..IQ-12 (Forge-C SWE.1 requirements quality guideline). The requirement is the CURRENT ARTIFACT "
@@ -234,6 +265,15 @@ def iq_packet(ws: Path, ref: dict, model: str, sources: list[dict], findings=Non
                     assessment_workspace=Path(ws), sampling=R.inspector_sampling(ws, model))
 
 
+def _iq_artifacts(ref: dict) -> list[dict]:
+    art = [{"path": "lrtx:requirement", "text": json.dumps(ref["obj"], indent=1, sort_keys=True)},
+           {"path": "lrtx:task_requirements",
+            "text": "\n".join(f"- [{r['key']}] {r['statement']}" for r in ref["siblings"]) or "(none)"}]
+    for a in art:
+        a["sha256"] = sha256_bytes(a["text"].encode())
+    return art
+
+
 def validate_iq(doc: dict, ref: dict) -> list[str]:
     out = []
     if doc.get("requirement_id") != ref["swr"]:
@@ -246,10 +286,33 @@ def validate_iq(doc: dict, ref: dict) -> list[str]:
     return out
 
 
+def _rework_schema(schema: dict, labels: list[str]) -> dict:
+    notes = dict.fromkeys(labels, {"type": "string", "minLength": 1, "maxLength": 120, "pattern": r"\S"})
+    checks = {"type": "object", "additionalProperties": False, "required": labels, "properties": notes}
+    return {**schema, "required": [*schema["required"], "finding_checks"],
+            "properties": {**schema["properties"], "finding_checks": checks}}
+
+
 def rework_packet(ws: Path, ref: dict, model: str, sources: list[dict], fixes: list[str], findings=None,
                   previous=None) -> dict:
     from . import swe1
 
+    if (F := _functional(ws)) is not None:  # feature 020: the functional requirement schema and rules
+        labels = [f"F{i}" for i in range(1, len(fixes) + 1)]
+        numbered = [f"{label}: {fix}" for label, fix in zip(labels, fixes, strict=True)]
+        checklist = (
+            " Apply the finding repair checklist to each numbered finding. "
+            "In finding_checks, give one short description per label of the concrete change in requirement "
+            "and its source or verification evidence. Complete every entry before submitting this repair."
+        )
+        return S.packet(phase="SWE.1", task=f"iqfix:{ref['task']}:{ref['key']}", role="swe1-author",
+                        instructions=F.rework_instructions(ws, ref, numbered) + checklist,
+                        sources=[*sources, S.source(REPO_ROOT, F.FINDING_REPAIR_REFERENCE)],
+                        artifacts=_iq_artifacts(ref),
+                        criteria=["only this requirement, same key", "every finding resolved", "EARS, one 'shall'",
+                                  "functional level: no register-level vocabulary"],
+                        output_schema=_rework_schema(F.rework_schema(ws), labels), model=model,
+                        findings=findings, previous=previous, with_lessons=False)
     sysname = swe1.system_name(ws)
     req = swe1._req_schema(ws)
     obl = swe1.owner_obligations(ws)
@@ -327,36 +390,69 @@ def _inherited_verdict(ws: Path, ref: dict, task: str, build, check) -> dict | N
 
 def iq_inspect(ws: Path, model: str, resume: bool = False, time_budget_s: float | None = None) -> dict:
     """Judge every requirement whose current content has no verdict yet (one structured call each)."""
+    from .carry_store import CarryRefused
+
     ws = Path(ws)
     if not _author_passed(ws):
         return reply(ws, "iq-inspect", "PASS", ["PHASE1_SKIPPED: the SWE.1 author reply is not PASS"])
+    from ..inspection.partial import Store, pin_scope
+
+    pin_scope(Store(ws))
     st, refs, done = _state(ws), requirements(ws), verdicts(ws)
     srcs = _contexts(ws)
+    target = st.get("rework_target")
     budget = _budget(ws, INSPECT, resume, time_budget_s)
     issues = []
+    carry = None
+    if _functional(ws):  # D36 owner rule: a requirement unchanged since the predecessor run keeps its PASS verdict
+        from . import swe1_carry as C
+
+        carry = C.verdict_carrier(ws) if C.wanted(ws) else None
     try:
+        comparison = RP.context(target)
         for ref in refs:
             k = st["keys"].setdefault(_tk(ref), {"reworks": 0, "stopped": None})
-            if k["stopped"] or (_tk(ref), ref["sha"]) in done:
+            compare = comparison if target and (_tk(ref), ref["sha"]) == (target["key"], target["after"]) else None
+            context_sha = sha256_bytes(canonical_json(compare)) if compare is not None else None
+            accepted = done.get((_tk(ref), ref["sha"]))
+            if k["stopped"] or (accepted and (compare is None
+                    or (accepted.get(RP.FIELD) or {}).get("context_sha256") == context_sha)):
                 continue
             sources = srcs.get(ref["task"], [])
-            inherited = _inherited_verdict(
-                ws, ref, f"iq:{ref['task']}:{ref['key']}:{ref['sha'][:12]}",
-                lambda fi, pr, ref=ref, sources=sources: iq_packet(ws, ref, model, sources, fi, pr),
-                lambda d, ref=ref: validate_iq(d, ref))
+            inherited = None
+            if not target or _tk(ref) != target["key"]:
+                inherited = _inherited_verdict(
+                    ws, ref, f"iq:{ref['task']}:{ref['key']}:{ref['sha'][:12]}",
+                    lambda fi, pr, ref=ref, sources=sources: iq_packet(ws, ref, model, sources, fi, pr),
+                    lambda d, ref=ref: validate_iq(d, ref))
+                if inherited is None and carry is not None and not ref["generated"]:
+                    inherited = carry(ref)
             if inherited is not None:  # CAPA-209
                 inherited["round"] = k["reworks"] + 1
                 _append(ws, VERDICTS, inherited)
                 done[(inherited["tk"], inherited["sha"])] = inherited
                 continue
+            packet_options = {"comparison": compare} if compare is not None else {}
+
+            def validate(doc):
+                errors = validate_iq(doc, ref)
+                return errors + (RP.validate(doc, ref["obj"], compare) if compare is not None else [])
+
             rec = V.run_task(ws, INSPECT, f"iq:{ref['task']}:{ref['key']}:{ref['sha'][:12]}",
-                             lambda fi, pr, ref=ref, sources=sources: iq_packet(ws, ref, model, sources, fi, pr),
-                             lambda d, ref=ref: validate_iq(d, ref), budget)
+                             lambda fi, pr: iq_packet(ws, ref, model, sources, fi, pr, **packet_options),
+                             validate, budget)
             if rec["status"] == "VALID":
                 fs = rec["doc"]["findings"]
                 v = {"tk": _tk(ref), "swr": ref["swr"], "task": ref["task"], "key": ref["key"], "sha": ref["sha"],
-                     "round": k["reworks"] + 1, "findings": fs, "passed": not any(needs_rework(f) for f in fs),
+                     "round": k["reworks"] + 1, "findings": fs, "passed": not any(
+                         needs_rework(f) or ("verification_criterion" in (ref.get("obj") or {}) and f.get("input_uncertainty"))
+                         for f in fs),
                      "at": utc_now()}
+                if compare is not None:
+                    proof = rec["doc"][RP.FIELD]
+                    v[RP.FIELD] = {**proof, "compared_to": target["compared_to"], "context_sha256": context_sha}
+                    v["passed"] = (v["passed"] and RP.safe(proof, fs)
+                                   and len(RP.closed(proof, compare)) == len(compare["requested"]))
                 _append(ws, VERDICTS, v)
                 done[(v["tk"], v["sha"])] = v
             elif budget.get("outage"):
@@ -367,11 +463,25 @@ def iq_inspect(ws: Path, model: str, resume: bool = False, time_budget_s: float 
     except V.Continue as c:
         _save_state(ws, st)
         return reply(ws, "iq-inspect", "CONTINUE", [f"time box used; the next node execution resumes at {c}"])
+    except CarryRefused as exc:
+        _save_state(ws, st)
+        return reply(ws, "iq-inspect", "FAILED", [str(exc)])
+    if target and not budget.get("outage"):
+        _settle_rework_target(ws, st, refs, done)
+        if blocked := st.get("rework_blocked"):
+            issues.append(f"PHASE1_REINSPECTION_BLOCKED:{blocked}")
     _save_state(ws, st)
     V.close_visit(budget)
     summary(ws)
     if budget.get("outage"):
         return reply(ws, "iq-inspect", "FAILED", [f"PHASE1_OUTAGE: {str(budget['outage'])[:200]}"])
+    if _functional(ws):  # feature 021 FR-001: the validated requirements become findable by later runs
+        from . import swe1_carry as C
+
+        try:
+            C.publish(ws)
+        except Exception as exc:  # noqa: BLE001 - the store is an index; the inspection result stands without it
+            issues.append(f"VALIDATED_ITEM_STORE_UNAVAILABLE: {type(exc).__name__}: {str(exc)[:120]}")
     return reply(ws, "iq-inspect", "PASS", issues)
 
 
@@ -379,19 +489,118 @@ def _latest(ws: Path, ref: dict, done: dict) -> dict | None:
     return done.get((_tk(ref), ref["sha"]))
 
 
+def _repairable_findings(ref: dict, verdict: dict, partial_enabled: bool) -> tuple[list[dict], bool]:
+    if "verification_criterion" in (ref.get("obj") or {}):
+        rows = [f for f in verdict["findings"] if f["severity"] != "N/A" or f.get("input_uncertainty")]
+        from ..inspection.partial import spacing_finding
+        return rows, bool(rows) and all(spacing_finding(f, ref["obj"]["statement"]) for f in rows)
+    if not verdict["passed"]:
+        return [f for f in verdict["findings"] if needs_rework(f)], False
+    from ..inspection.partial import spacing_finding
+
+    if partial_enabled:
+        editorial = [f for f in verdict["findings"] if spacing_finding(f, ref["obj"]["statement"])]
+        return editorial, bool(editorial)
+    return [], False
+
+
+def _round_limit(ws: Path, checklist: dict) -> int | None:
+    from ..inspection.swe1_progress import workspace_enabled
+
+    return None if _functional(ws) and workspace_enabled(ws) else int(checklist["phase1"]["rounds"])
+
+
+def _findings_by_criterion(verdict: dict, criteria: list[str], checklist: dict):
+    from collections import Counter
+
+    return Counter(f["quality_id"] for f in verdict["findings"]
+                   if needs_rework(f, checklist) or (f["quality_id"] in criteria and f["severity"] != "N/A"))
+
+
+def _settle_rework_target(ws: Path, state: dict, refs: list[dict], verdicts: dict) -> None:
+    """Only an independent verdict for the saved replacement can release the next requirement."""
+    target = state["rework_target"]
+    ref = next((ref for ref in refs if _tk(ref) == target["key"] and ref["sha"] == target["after"]), None)
+    verdict = _latest(ws, ref, verdicts) if ref else None
+    if "previous_requirement" in target:
+        _settle_comparative_rework(ws, state, target, ref, verdict)
+        return
+    remaining = [f for f in (verdict or {}).get("findings", [])
+                 if f["quality_id"] in target["criteria"] and f["severity"] != "N/A"]
+    if verdict and verdict["passed"] and not remaining:
+        del state["rework_target"]
+        return
+    from ..inspection.partial import settings
+
+    status = state["keys"][target["key"]]
+    checklist = quality_checklist()
+    limit = _round_limit(ws, checklist)
+    if verdict and not status["stopped"] and _repairable_findings(ref, verdict, settings(ws)["enabled"])[0]:
+        if limit is None:
+            previous = verdicts.get((target["key"], target.get("compared_to", target["before"])))
+            if previous:
+                old = _findings_by_criterion(previous, target["criteria"], checklist)
+                latest = _findings_by_criterion(verdict, target["criteria"], checklist)
+                if latest < old:
+                    target["resolved"] = sorted((old - latest).elements())
+                    return
+            status["stopped"] = "NO_VERIFIED_PROGRESS"
+        elif status["reworks"] < limit:
+            return
+    state["rework_blocked"] = target["swr"]
+    status["stopped"] = status["stopped"] or "REINSPECTION_NOT_PASSED"
+
+
+def _settle_comparative_rework(ws, state, target, ref, verdict):
+    """Keep the same target only after verified closure without an introduced or unproven defect."""
+    from ..inspection.partial import settings
+
+    status = state["keys"][target["key"]]
+    proof = (verdict or {}).get(RP.FIELD) or {}
+    comparison = RP.context(target)
+    if proof.get("context_sha256") == sha256_bytes(canonical_json(comparison)) and not status["stopped"]:
+        if RP.safe(proof, verdict["findings"]):
+            closed = RP.closed(proof, comparison)
+            pending = _repairable_findings(ref, verdict, settings(ws)["enabled"])[0]
+            if closed and not pending and verdict["passed"] and len(closed) == len(comparison["requested"]):
+                del state["rework_target"]
+                return
+            if closed and pending:
+                history = target.setdefault("closed_findings", [])
+                history.extend(f for f in closed if f not in history)
+                return
+            status["stopped"] = "NO_VERIFIED_PROGRESS"
+        else:
+            status["stopped"] = "REWORK_REGRESSION_OR_UNPROVEN"
+    state["rework_blocked"] = target["swr"]
+    status["stopped"] = status["stopped"] or "REINSPECTION_NOT_PASSED"
+
+
 def pending_rework(ws: Path) -> list[dict]:
-    """Requirements whose current content failed its verdict, that the author made and that have rounds left."""
+    """Return repairable requirements, restricted to the active functional repair until it is verified."""
     ws = Path(ws)
     if not _author_passed(ws) or not (ws / ".forge-run/lrtx/SWE.1/assembly.json").is_file():
         return []
     st, done = _state(ws), verdicts(ws)
-    rounds = int(quality_checklist()["phase1"]["rounds"])
+    if st.get("rework_blocked"):
+        return []
+    from ..inspection.partial import settings
+
+    target = st.get("rework_target")
+    partial_enabled = settings(ws)["enabled"]
+    rounds = _round_limit(ws, quality_checklist())
     out = []
     for ref in requirements(ws):
-        k = st["keys"].get(_tk(ref)) or {"reworks": 0, "stopped": None}
+        key = _tk(ref)
+        if target and (key != target["key"] or ref["sha"] != target["after"]):
+            continue
+        k = st["keys"].get(key) or {"reworks": 0, "stopped": None}
         v = _latest(ws, ref, done)
-        if v and not v["passed"] and not k["stopped"] and not ref["generated"] and k["reworks"] < rounds:
-            out.append({**ref, "verdict": v})
+        if not v or k["stopped"] or ref["generated"] or (rounds is not None and k["reworks"] >= rounds):
+            continue
+        fixes, editorial = _repairable_findings(ref, v, partial_enabled)
+        if fixes:
+            out.append({**ref, "verdict": v, "fixes": fixes, "editorial": editorial})
     return out
 
 
@@ -402,19 +611,32 @@ def iq_rework(ws: Path, model: str, resume: bool = False, time_budget_s: float |
     ws = Path(ws)
     if not _author_passed(ws):
         return reply(ws, "iq-rework", "PASS", ["PHASE1_SKIPPED: the SWE.1 author reply is not PASS"])
+    functional = _functional(ws)
+    author = functional or swe1
     st = _state(ws)
     todo = pending_rework(ws)
     srcs = _contexts(ws)
     budget = _budget(ws, REWORK, resume, time_budget_s)
-    changed, issues = 0, []
+    compare_repairs = functional and _round_limit(ws, quality_checklist()) is None
+    changed = 0
     try:
         for ref in todo:
             k = st["keys"].setdefault(_tk(ref), {"reworks": 0, "stopped": None})
-            fixes = [finding_text(f) for f in ref["verdict"]["findings"] if needs_rework(f)]
+            fixes = [finding_text(f) for f in ref["fixes"]]
             sources = srcs.get(ref["task"], [])
 
             def check(d, ref=ref):
-                errs, _state_ = swe1.splice(ws, ref["task"], ref["key"], (d or {}).get("requirement"))
+                replacement = (d or {}).get("requirement")
+                if compare_repairs:
+                    history = (st.get("rework_target") or {}).get("repair_hashes") or []
+                    if sha256_bytes(canonical_json(replacement)) in history:
+                        return ["SWE1_REWORK_RETURNS_TO_PREVIOUS_VERSION"]
+                if ref.get("editorial"):
+                    original = ref["obj"]
+                    expected = {**original, "statement": re.sub(r" {2,}", " ", original["statement"])}
+                    if replacement != expected:
+                        return ["EDITORIAL_REWORK_REQUIRES_EXACT_SPACING_ONLY_CHANGE"]
+                errs, _state_ = author.splice(ws, ref["task"], ref["key"], replacement)
                 return errs
             rec = V.run_task(ws, REWORK, f"iqfix:{ref['task']}:{ref['key']}:{ref['sha'][:12]}",
                              lambda fi, pr, ref=ref, fixes=fixes, sources=sources:
@@ -426,22 +648,46 @@ def iq_rework(ws: Path, model: str, resume: bool = False, time_budget_s: float |
             if rec["status"] != "VALID":
                 k["stopped"] = "REWORK_INVALID"
                 _append(ws, REWORKS, {**entry, "status": "INVALID", "errors": (rec.get("errors") or [])[:5]})
+                if functional:
+                    st["rework_blocked"] = ref["swr"]
+                    break
                 continue
             new = rec["doc"]["requirement"]
             after = sha256_bytes(canonical_json(new))
             if after == ref["sha"]:
                 k["stopped"] = "NO_CHANGE"
                 _append(ws, REWORKS, {**entry, "status": "UNCHANGED", "after": after})
+                if functional:
+                    st["rework_blocked"] = ref["swr"]
+                    break
                 continue
+            if functional:
+                active = st.get("rework_target") or {}
+                criteria = set(active.get("criteria", [])) | {f["quality_id"] for f in ref["fixes"]}
+                st["rework_target"] = {"key": _tk(ref), "swr": ref["swr"], "after": after,
+                                       "before": active.get("before", ref["sha"]), "compared_to": ref["sha"],
+                                       "criteria": sorted(criteria)}
+                if compare_repairs:
+                    st["rework_target"].update(
+                        previous_requirement=ref["obj"], repair_hashes=[*active.get("repair_hashes", []), ref["sha"]],
+                        requested_findings={f"F{i}": f for i, f in enumerate(ref["fixes"], 1)},
+                        previously_closed=active.get("closed_findings", []),
+                        closed_findings=active.get("closed_findings", []))
+                _save_state(ws, st)  # persist the required reinspection before publishing the replacement
             try:
-                swe1.replace_requirement(ws, ref["task"], ref["key"], new)
+                author.replace_requirement(ws, ref["task"], ref["key"], new)
             except ValueError as exc:
                 k["stopped"] = str(exc).split(":", 1)[0]
                 _append(ws, REWORKS, {**entry, "status": "REFUSED", "after": after, "errors": [str(exc)[:300]]})
+                if functional:
+                    st["rework_blocked"] = ref["swr"]
+                    break
                 continue
             changed += 1
             _append(ws, REWORKS, {**entry, "status": "CHANGED", "after": after})
             _save_state(ws, st)
+            if functional:
+                break  # inspect the saved replacement before the author receives another requirement
     except V.Continue as c:
         _save_state(ws, st)
         return reply(ws, "iq-rework", "CONTINUE", [f"time box used; the next node execution resumes at {c}"])
@@ -450,7 +696,10 @@ def iq_rework(ws: Path, model: str, resume: bool = False, time_budget_s: float |
     summary(ws)
     if budget.get("outage"):
         return reply(ws, "iq-rework", "FAILED", [f"PHASE1_OUTAGE: {str(budget['outage'])[:200]}"])
-    return reply(ws, "iq-rework", "PASS", issues + [f"PHASE1_REWORKED:{changed}"])
+    issues = [f"PHASE1_REWORKED:{changed}"]
+    if blocked := st.get("rework_blocked"):
+        return reply(ws, "iq-rework", "BLOCKED", [*issues, f"PHASE1_REWORK_BLOCKED:{blocked}"])
+    return reply(ws, "iq-rework", "PASS", issues)
 
 
 def iq_check(ws: Path) -> int:
@@ -473,19 +722,28 @@ def summary(ws: Path) -> dict:
     st, done = _state(ws), verdicts(ws)
     refs = requirements(ws)
     rows, carried = [], []
+    target = st.get("rework_target")
+    rounds = _round_limit(ws, cl)
     for ref in refs:
         k = st["keys"].get(_tk(ref)) or {"reworks": 0, "stopped": None}
         v = _latest(ws, ref, done)
-        open_fs = [f for f in (v or {}).get("findings", []) if needs_rework(f, cl)]
+        open_fs = [f for f in (v or {}).get("findings", []) if needs_rework(f, cl)
+                   or ("verification_criterion" in (ref.get("obj") or {}) and (f["severity"] != "N/A" or f["input_uncertainty"]))]
         state = "PENDING" if v is None else ("PASSED" if v["passed"] else (
-            "REWORK" if not k["stopped"] and not ref["generated"] and k["reworks"] < cl["phase1"]["rounds"]
+            "REWORK" if (not st.get("rework_blocked") and not k["stopped"] and not ref["generated"]
+                         and (rounds is None or k["reworks"] < rounds))
             else "CARRIED"))
+        if target and target["key"] == _tk(ref) and st.get("rework_blocked"):
+            state = "CARRIED"
+            evidence = v or done.get((target["key"], target["before"])) or {}
+            open_fs = [f for f in evidence.get("findings", []) if needs_rework(f, cl)
+                       or (f["quality_id"] in target["criteria"] and f["severity"] != "N/A")]
         rows.append({"swr": ref["swr"], "task": ref["task"], "key": ref["key"], "state": state,
                      "reworks": k["reworks"], "stopped": k["stopped"], "open": len(open_fs)})
         if state == "CARRIED":
             carried += [{"requirement_id": ref["swr"], **f} for f in open_fs]
     out = {"schema": "forge-c/swe1-phase1-summary/1", "at": utc_now(), "epoch": st["epoch"],
-           "guideline_sha256": cl["guideline"]["sha256"], "rounds": cl["phase1"]["rounds"],
+           "guideline_sha256": cl["guideline"]["sha256"], "rounds": rounds,
            "requirements": len(refs), "passed": sum(r["state"] == "PASSED" for r in rows),
            "carried": sum(r["state"] == "CARRIED" for r in rows), "pending": sum(r["state"] == "PENDING" for r in rows),
            "rework": sum(r["state"] == "REWORK" for r in rows), "rows": rows, "carried_findings": carried}
@@ -507,9 +765,11 @@ def report(ws: Path) -> str:
     p2 = json.loads(p2p.read_text()) if p2p.is_file() else None
     lines = ["# SWE.1 quality inspection (two phases)", ""]
     if p1 and "rows" in p1:
+        rounds = ("rework continues while findings are closed" if p1["rounds"] is None
+                  else f"rounds per requirement: {p1['rounds']}")
         lines += ["## Phase 1 - each requirement on its own (IQ-01..IQ-12)", "",
                   f"Requirements {p1['requirements']}: passed {p1['passed']}, carried {p1['carried']}, "
-                  f"rework pending {p1['rework']}, not judged {p1['pending']} (rounds per requirement: {p1['rounds']}).",
+                  f"rework pending {p1['rework']}, not judged {p1['pending']} ({rounds}).",
                   "", "| SWR | Task | State | Reworks | Open findings | Stop |", "| --- | --- | --- | --- | --- | --- |"]
         lines += [f"| {r['swr']} | {r['task']} | {r['state']} | {r['reworks']} | {r['open']} | {r['stopped'] or ''} |"
                   for r in p1["rows"]]

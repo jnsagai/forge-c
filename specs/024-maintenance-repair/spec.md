@@ -1,0 +1,31 @@
+# Feature 024 · Recover stalled maintenance repairs
+
+**Branch** `feat/024-maintenance-repair`
+**Primary milestone** A failed repair resumes from the last independently evidenced step. An operator can tell whether the agent produced a change, whether the broker accepted it, which gate decided it, and whether the original symptom cleared on replay.
+
+## Why this feature exists
+
+The 30-day Omniverse export contains 14 defect-maintenance attempts. Nine ended `NO_SUBMISSION` after a combined 18,158 agent-seconds. All nine returned agent exit code zero. Two other attempts reached line-side review eligibility. The owner explicitly refused CAPA-265 with `GUARDED_TOO_LARGE`; CAPA-275 has no confirmed successful owner import. The operator-authored CAPA-278 is a positive control for the path from submission through deployment. No locally authored proposal in this export can be joined to both a successful owner import and a live deployment. November's records do not establish the cause of each missing receipt. [Evidence export](https://github.com/jnsagai/forge-c/tree/5ec60cbd1dde6aaf225ecea447efaf5bb5832462/evidence/omniverse-history/20261029-20261128)
+
+Two different conditions can look the same to the observer. TIM L52S stopped at the inspector's retry limit for SWE1-02 after one failed inspection. L52T reached the product rework limit after three. The owner failure records assigned the same coarse fingerprint to both. A changed package verdict or a matching budget error is insufficient on its own to decide whether the original defect recurred. [Gate events](https://github.com/jnsagai/forge-c/blob/5ec60cbd1dde6aaf225ecea447efaf5bb5832462/evidence/omniverse-history/20261029-20261128/data/gate_events.jsonl#L2706-L2719)
+
+## Required behavior
+
+| ID | Requirement |
+| --- | --- |
+| FR-01 | At the actual maintenance and broker entry points, durably record the last evidenced action and its disposition. Distinguish no observed submit, a rejected request with the field error, a pending commit or receipt, a valid receipt, and an integrity failure. A gap in legacy telemetry yields unknown. Agent process, model service, GPU window and restoration results remain separately reportable. |
+| FR-02 | Preserve the last candidate and the provenance needed to resume it before normal quarantine or cleanup, using the existing case store and retention policy. An invalid metadata field returns a minimal, actionable correction on that same candidate. Validate lengths, required fields and path semantics at the existing boundary. |
+| FR-03 | After producer quiescence, the existing broker may reconcile a matching authorized submission under its existing lock and idempotency contract. Bind request, case, parent, tree, resulting commit and receipt. Exact replay or concurrent recovery produces one effect. Contradictory evidence requires investigation. Retain compatibility for old receipts and supported legacy normalization. |
+| FR-04 | Propagate the originating gate, phase, reason, checklist item or target when known, order, baseline and revision to diagnosis and routing. Correlate successors by scoped failure and registered reproducer. Preserve the coarse code for legacy consumers and old records as captured. New replay conclusions are separate, dated evidence. |
+| FR-05 | For suspected cross-run recurrence, replay the original registered symptom independently on the relevant successor revision and input. Proven presence can reopen the original case under current policy. Proven absence allows a distinct successor failure to take its own route. Missing inputs, tool errors or inconclusive evidence leave effectiveness pending, without lesson retraction or clean-exposure credit from that ambiguous event. |
+| FR-06 | Track proposed, line-eligible, owner-refused, owner disposition unknown, imported, deployed and product-replayed outcomes independently. Join by proposal ID and original candidate, then the owner's candidate-to-imported commit mapping and actual deploy record. Local checks may preview an available owner guard. Existing owner decisions remain authoritative. |
+| FR-07 | Continue using Qwen for local factory maintenance. After an independently checked engineering failure persists within the existing budget, optionally request one alternative diagnosis from Ornith on the same frozen evidence. It must name a distinct hypothesis, a source or observation and a discriminating check. The controller routes the result via the existing author and verifier. Administrative recovery requires zero model calls. |
+| FR-08 | Detect a repeat or an A→B→A cycle using scoped finding identity and baseline history where available. Resume from preserved validated work. A changed requirement set, genuinely new finding or changed inputs has to be evaluated on its own scope. A second model, a restart or a new window cannot refill an exhausted allowance on the same sealed case. |
+| FR-09 | Report work-order, attempt and candidate outcomes with explicit denominators. Summarize no-submission reasons, independent repair outcomes, time since last evidenced progress, and verified fixes per measured GPU-hour for comparable trials. Unknown time or outcome remains unknown. |
+| FR-10 | Keep the existing roles, protected paths, independent CRE checks, owner import controls, window leases, offline release authority and product gates. Apply the normal safety and trace settings to new evidence. Production runtime uses the existing local models. |
+
+## Delivery boundary
+
+Ship deterministic recovery and recurrence discrimination first. Keep the second-model path opt-in until a paired trial shows benefit at equal GPU budgets. Native TIM qualification requires the sealed L52T inputs and authorized Omniverse checkout. Reinforcement learning, changes to the 90% threshold, and a general rewrite of SWE.1 are outside this feature.
+
+The engineering milestone is a passing implementation replay through normal controller entry points. The live-autonomy milestone additionally requires a locally authored candidate, independent acceptance, owner import, recorded deployment and a successor replay that clears the original symptom. Report the successor's full product status separately.
