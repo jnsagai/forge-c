@@ -39,7 +39,7 @@ export OLLAMA_API_KEY=ollama
 fabro run workflows/oss-bootstrap.fabro --model qwen3:8b --provider ollama
 ```
 
-**Source project:** [`FORGE-C-PROJETO.md`](FORGE-C-PROJETO.md) (original project charter and architecture, now modified for OSS v0.1). It is superseded by `docs/OSS-V0.1.md` for all tool choices.
+**Source project:** [`FORGE-C-PROJETO.md`](history/v0.5/FORGE-C-PROJETO.md) (original project charter and architecture, now modified for OSS v0.1). It is superseded by `docs/OSS-V0.1.md` for all tool choices.
 
 **Critical boundaries:** MISRA C and ISO 26262 standard publications are proprietary, and the open-source Cppcheck MISRA checker has incomplete rule coverage. Real ISO 26262 evidence requires risk-based tool-confidence assessment, allocated upstream safety requirements, approved HSI, target-level verification, independent review and authorized safety release. **No auto-merge or auto-release.**
 

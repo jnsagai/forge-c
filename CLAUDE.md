@@ -45,4 +45,4 @@ Only if not already initialized with Claude integration: commit/backup project, 
 
 ## KPI manufacturing extension (v0.5)
 
-Follow `KPI_CLAUDE_START.md`; use Spec Kit feature `003-manufacturing-kpis` and do not fake baselines, safety approval or KPI implementation status.
+Use Spec Kit feature `003-manufacturing-kpis`. The [original KPI handoff](docs/history/v0.5/KPI_CLAUDE_START.md) explains the v0.5 plan. Do not fake baselines, safety approval or KPI implementation status.

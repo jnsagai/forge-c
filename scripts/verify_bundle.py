@@ -7,15 +7,17 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 HASHES = ROOT / "SHA256SUMS.txt"
+ARCHIVED_HASHES = ROOT / "docs" / "history" / "v0.5" / "SHA256SUMS.txt"
 
 def main() -> int:
-    if not HASHES.is_file():
+    checksums = HASHES if HASHES.is_file() else ARCHIVED_HASHES
+    if not checksums.is_file():
         print("ERROR: SHA256SUMS.txt missing", file=sys.stderr)
         return 2
     failures = []
     verified = 0
     listed = set()
-    for lineno, line in enumerate(HASHES.read_text(encoding="utf-8").splitlines(), start=1):
+    for lineno, line in enumerate(checksums.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
             continue
         try:
@@ -35,7 +37,7 @@ def main() -> int:
         if digest != sha:
             failures.append(f"hash mismatch: {path}")
         verified += 1
-    excluded={'SHA256SUMS.txt'}
+    excluded={checksums.relative_to(ROOT).as_posix()}
     actual={p.relative_to(ROOT).as_posix() for p in ROOT.rglob('*') if p.is_file() and not any(x in p.parts for x in ('__pycache__','.pytest_cache','build','.venv'))} - excluded
     if actual != listed:
         for path in sorted(actual - listed): failures.append(f"unlisted file: {path}")

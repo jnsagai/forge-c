@@ -4,7 +4,7 @@
 
 ## Repository and entrypoints
 
-- Forge-C working branch: `feat/011-safec-semantic-first`. Read top-level `CLAUDE_FEATURE011_START.md`, this directory`s `spec.md`, `plan.md`, `research.md`, `data-model.md`, `acceptance-tests.md`, `tasks.md`, `contracts/*.schema.json`, then `.specify/memory/constitution.md`, `docs/adr/ADR-0013*`, `ADR-0014*`, `ADR-0015*` and Feature 010 frozen evidence.
+- Forge-C working branch: `feat/011-safec-semantic-first`. Read the [implementation handoff](CLAUDE_FEATURE011_START.md), then this directory's `spec.md`, `plan.md`, `research.md`, `data-model.md`, `acceptance-tests.md`, and `contracts/*.schema.json`. Follow with `.specify/memory/constitution.md`, `docs/adr/ADR-0013*`, `ADR-0014*`, `ADR-0015*` and Feature 010 frozen evidence.
 - SafeC Forge is a separate **private** project: obtain explicit authorized read/write access and create **its own branch**. Verify reference SHA `556dca8df4d2fccd9cb59fd8fb0432aafdd05835` against actual remote main before editing. Do not publicly copy its source or raw logs.
 - If access to either workspace, host or tool is missing, record BLOCKED and continue with independently testable work; never invent capabilities, tests or completed tasks.
 

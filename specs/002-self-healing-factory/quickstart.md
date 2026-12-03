@@ -20,7 +20,7 @@ specify init --here --force --integration claude --non-interactive
 
 ## 2. Start Claude Code
 
-Open the project root in Claude Code and paste `CLAUDE_START.md`. Claude reads constitution, specs, contracts and draw.io; implements T001 through T051 milestone by milestone; and writes only concise task status in dialogue. Detailed technical evidence remains in versioned artifacts.
+The [original Claude Code handoff](../../docs/history/v0.5/CLAUDE_START.md) describes the T001–T051 implementation plan. Detailed technical evidence remains in versioned artifacts. See the [contributor guide](../../docs/CONTRIBUTING.md) for current repository setup and verification.
 
 Suggested first implementation request:
 

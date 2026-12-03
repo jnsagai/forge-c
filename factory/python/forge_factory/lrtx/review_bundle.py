@@ -25,8 +25,9 @@ from pathlib import Path
 from ..common import REPO_ROOT, utc_now
 
 FEATURE = "specs/010-local-rtx-optimization"
+START_GUIDE = f"{FEATURE}/LOCAL_RTX_START.md"
 INCLUDE = (FEATURE, "docs/adr/ADR-0013-preserve-codex-claude-local-rtx-line.md",
-           "docs/adr/ADR-0014-structured-local-author-tasks.md", "LOCAL_RTX_START.md",
+           "docs/adr/ADR-0014-structured-local-author-tasks.md",
            "config/factory/profiles/local-rtx-v1.yaml")
 FIXED_TIME = (2026, 1, 1, 0, 0, 0)
 README = """# Feature 010 local RTX profile: offline review bundle
@@ -78,7 +79,9 @@ def build(out_dir: Path, repo: Path = REPO_ROOT) -> dict:
         raise SystemExit(f"UNCOMMITTED_FEATURE_FILES (commit first so the bundle names a revision):\n{dirty[:600]}")
     head = _git("rev-parse", "HEAD", repo=repo)
     fl = files(repo)
-    sums = {f: hashlib.sha256((repo / f).read_bytes()).hexdigest() for f in fl}
+    # Preserve the entry name used by previously distributed bundles.
+    archive_paths = {Path(f).name if f == START_GUIDE else f: f for f in fl}
+    sums = {name: hashlib.sha256((repo / archive_paths[name]).read_bytes()).hexdigest() for name in sorted(archive_paths)}
     manifest = {"schema": "forge-c/lrtx-review-bundle/1", "feature": "010-local-rtx-optimization", "git_head": head,
                 "built_at": utc_now(), "status": "OFFLINE_REVIEW_CANDIDATE (not a release; no automatic promotion)",
                 "tasks": tasks(repo), "files": len(fl)}
@@ -96,8 +99,8 @@ def build(out_dir: Path, repo: Path = REPO_ROOT) -> dict:
         add(zf, "MANIFEST.json", json.dumps({k: v for k, v in manifest.items() if k != "built_at"}, indent=1,
                                             sort_keys=True).encode())
         add(zf, "SHA256SUMS.txt", "".join(f"{h}  {f}\n" for f, h in sums.items()).encode())
-        for f in fl:
-            add(zf, f"files/{f}", (repo / f).read_bytes())
+        for name in sums:
+            add(zf, f"files/{name}", (repo / archive_paths[name]).read_bytes())
     digest = hashlib.sha256(z.read_bytes()).hexdigest()
     z.with_name(z.name + ".sha256").write_text(f"{digest}  {z.name}\n")
     return {**manifest, "zip": str(z), "sha256": digest}
