@@ -6,12 +6,14 @@ import json
 from ..common import canonical_json, sha256_bytes
 
 FIELD = "repair_comparison"
+PRESERVATION_EVIDENCE_MAX_CHARS = 2000
 INSTRUCTIONS = (
     "Compare this requirement with the supplied previous version. For every requested repair, report whether "
     "the exact defect is CLOSED or OPEN. For OPEN, give its current finding index, and for CLOSED use -1. "
     "Verify that every supported behavior, source obligation and verification "
     "intent survives, and that previously closed findings remain closed. Correcting a claim refuted by the source "
-    "is allowed. Cite the source or concrete before-and-after evidence in preservation_evidence. "
+    "is allowed. Cite the source or concrete before-and-after evidence in preservation_evidence "
+    f"within {PRESERVATION_EVIDENCE_MAX_CHARS} characters. "
     "For every applicable finding in your current verdict (use its zero-based index), classify it as EXISTING "
     "only if the defect is present in both versions, INTRODUCED if the edit caused it, or UNPROVEN if you cannot "
     "determine its origin. For EXISTING give the exact relevant excerpt visible in the same requirement field "
@@ -53,7 +55,8 @@ def schema(base: dict, comparison: dict) -> dict:
     })
     proof = _object({
         "preservation": _enum("PRESERVED", "REGRESSION", "UNPROVEN"),
-        "preservation_evidence": {"type": "string", "minLength": 12, "maxLength": 500, "pattern": r"\S"},
+        "preservation_evidence": {"type": "string", "minLength": 12,
+                                  "maxLength": PRESERVATION_EVIDENCE_MAX_CHARS, "pattern": r"\S"},
         "repairs": _object({label: _object({"status": _enum("CLOSED", "OPEN"),
                                           "finding_index": {"type": "integer", "minimum": -1, "maximum": 23}})
                             for label in comparison["requested"]}),
