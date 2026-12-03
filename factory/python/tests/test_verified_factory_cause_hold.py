@@ -338,3 +338,64 @@ def test_unclassified_failure_requires_diagnosis_before_retry(open_capa):
     db.commit()
     assert records.source.core["class"] == "UNKNOWN"
     assert plan(records, OTHER, retry_gate=gate).reason == "WAITING_CAPA_VERIFICATION:CAPA_REQUIRED"
+
+
+@pytest.fixture
+def refuted_capa(open_capa):
+    db, records, gate = open_capa
+    verified(db)
+    record = {"state": "REOPENED", "root_cause_status": "HYPOTHESIS", "reproducer_id": "AFO-older-fault",
+              "root_cause_evidence_refs": ["reproducer-run:rr-older-fix"]}
+    db.execute("INSERT INTO cre_capa VALUES(?,?,?,?)",
+               ("CAPA-272", json.dumps(record), record["state"], record["root_cause_status"]))
+    old_fix = "f" * 40
+    scope = {"order_id": SOURCE, "failed_revision": BAD, "diagnostic_receipt": "reproducer-run:rr-ruled-out"}
+    db.executemany("INSERT INTO cre_capa_links VALUES(?,?,?)", [
+        ("CAPA-272", "WORK_ORDER", SOURCE),
+        ("CAPA-272", "FAILURE_KEY", "WORK|WWDGHAL|SWE.4|FACTORY_DEFECT|INSPECTION_FAIL"),
+        ("CAPA-272", "FIX_REVISION", old_fix),
+        ("CAPA-272", "WORK_ORDER_CAUSE_REFUTATION", json.dumps(scope)),
+    ])
+    db.executemany("INSERT INTO cre_reproducer_runs VALUES(?,?,?,?,?,?)", [
+        ("rr-older-fix", "AFO-older-fault", old_fix, "CANDIDATE", 0, "SYMPTOM_ABSENT"),
+        ("rr-ruled-out", "AFO-older-fault", BAD, "DIAGNOSTIC", 0, "SYMPTOM_ABSENT"),
+        ("rr-still-absent", "AFO-older-fault", GOOD, "DIAGNOSTIC", 0, "SYMPTOM_ABSENT"),
+    ])
+    db.commit()
+    includes = gate.includes
+    gate.includes = lambda fix, target: (fix, target) == (old_fix, BAD) or includes(fix, target)
+    return db, records, gate
+
+
+def test_scoped_diagnosis_preserves_history_and_allows_qualified_retry(refuted_capa):
+    _, records, gate = refuted_capa
+    before = records.cre_db.read_bytes()
+    assert plan(records, GOOD, retry_gate=gate).action == "PLACE"
+    assert records.cre_db.read_bytes() == before
+    assert gate.blocked(records.source, FIX) == "WAITING_CAPA_VERIFICATION:CAPA-272"
+
+
+@pytest.mark.parametrize("mutation", [
+    "UPDATE cre_capa_links SET ref='{}' WHERE kind='WORK_ORDER_CAUSE_REFUTATION'",
+    "UPDATE cre_capa_links SET ref=replace(ref,'T1F','T1E') WHERE kind='WORK_ORDER_CAUSE_REFUTATION'",
+    "UPDATE cre_reproducer_runs SET role='CANDIDATE' WHERE run_id='rr-ruled-out'",
+    "UPDATE cre_reproducer_runs SET reproducer_id='AFO-elsewhere' WHERE run_id='rr-ruled-out'",
+    "UPDATE cre_reproducer_runs SET revision='elsewhere' WHERE run_id='rr-ruled-out'",
+    "UPDATE cre_reproducer_runs SET verdict='SYMPTOM_PRESENT',exit_code=1 WHERE run_id='rr-still-absent'",
+    "DELETE FROM cre_reproducer_runs WHERE run_id='rr-older-fix'",
+])
+def test_refutation_needs_exact_noncontradictory_proof(refuted_capa, mutation):
+    db, records, gate = refuted_capa
+    db.execute(mutation)
+    db.commit()
+    assert gate.blocked(records.source, GOOD) == "WAITING_CAPA_VERIFICATION:CAPA-272"
+
+
+def test_refutation_alone_cannot_release_a_failed_order(refuted_capa):
+    db, records, gate = refuted_capa
+    db.execute("UPDATE cre_capa SET state='REOPENED' WHERE capa_id='CAPA-273'")
+    db.commit()
+    assert gate.blocked(records.source, GOOD) == "WAITING_CAPA_VERIFICATION:CAPA-273"
+    db.execute("DELETE FROM cre_capa_links WHERE capa_id='CAPA-273'")
+    db.commit()
+    assert gate.blocked(records.source, GOOD) == "WAITING_CAPA_VERIFICATION:CAPA_REQUIRED"

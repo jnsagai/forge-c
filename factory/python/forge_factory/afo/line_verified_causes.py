@@ -18,6 +18,7 @@ WO = re.compile(r"(?:^|:)(WO-[A-Za-z0-9_-]{1,180})(?=:|$)")
 CAPA = re.compile(r"(?:L)?CAPA-\d{3,}")
 REPRODUCER = re.compile(r"RPR-\d+|AFO-[A-Za-z0-9-]{3,80}")
 RETRY_HOLD = "WAITING_CAPA_VERIFICATION:"
+REFUTATION_LINK = "WORK_ORDER_CAUSE_REFUTATION"
 
 
 def latest_failure(attempts):
@@ -183,12 +184,52 @@ class FactoryRetryGate:
                 ids = self._linked_capas(db, attempt)
                 if not ids:
                     return RETRY_HOLD + "CAPA_REQUIRED" if needs_proof else None
-                return next((RETRY_HOLD + cid for cid in ids
-                             if not self._qualified(db, cid, attempt.revision, revision)), None)
+                qualified = False
+                for cid in ids:
+                    if self._qualified(db, cid, attempt.revision, revision):
+                        qualified = True
+                    elif not self._refuted(db, cid, attempt, revision):
+                        return RETRY_HOLD + cid
+                return None if qualified else RETRY_HOLD + "CAPA_REQUIRED"
         except (OSError, sqlite3.Error, ValueError, KeyError, AttributeError, TypeError):
             if needs_proof:
                 return RETRY_HOLD + (named if CAPA.fullmatch(named) else "EVIDENCE_UNAVAILABLE")
             return None
+
+    def _refuted(self, db, cid, attempt, target):
+        """Use a diagnosis for this failed order without changing the historical CAPA."""
+        failed = attempt.revision
+        if not REV.fullmatch(failed or "") or not REV.fullmatch(target or "") or failed == target:
+            return False
+        rows = db.execute("SELECT ref FROM cre_capa_links WHERE capa_id=? AND kind=?", (cid, REFUTATION_LINK))
+        receipts = set()
+        for (raw,) in rows:
+            try:
+                link = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if (isinstance(link, dict) and link.get("order_id") == attempt.wo
+                    and link.get("failed_revision") == failed and isinstance(link.get("diagnostic_receipt"), str)):
+                receipts.add(link["diagnostic_receipt"])
+        if not receipts:
+            return False
+
+        row = db.execute("SELECT record,state,root_cause_status FROM cre_capa WHERE capa_id=?", (cid,)).fetchone()
+        if not row:
+            return False
+        record = json.loads(row[0])
+        rpr = record.get("reproducer_id") or ""
+        if (record.get("state") != row[1] or record.get("root_cause_status") != row[2]
+                or not REPRODUCER.fullmatch(rpr)):
+            return False
+        refs = record.get("root_cause_evidence_refs") or []
+        fixes = db.execute("SELECT ref FROM cre_capa_links WHERE capa_id=? AND kind='FIX_REVISION'", (cid,))
+        if not any(REV.fullmatch(fix) and self.includes(fix, failed)
+                   and Guard._receipt(db, rpr, fix, "SYMPTOM_ABSENT", 0, refs, "CANDIDATE") for (fix,) in fixes):
+            return False
+        return (Guard._receipt(db, rpr, failed, "SYMPTOM_ABSENT", 0, receipts, "DIAGNOSTIC")
+                and Guard._receipt(db, rpr, target, "SYMPTOM_ABSENT", 0, role="DIAGNOSTIC")
+                and not any(Guard._receipt(db, rpr, rev, "SYMPTOM_PRESENT", 1) for rev in (failed, target)))
 
     def _qualified(self, db, cid, failed, target):
         if not REV.fullmatch(failed or "") or not REV.fullmatch(target or "") or failed == target:
