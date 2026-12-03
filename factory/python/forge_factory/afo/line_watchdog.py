@@ -9,6 +9,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import sqlite3
 import subprocess
 import time
 from pathlib import Path
@@ -16,6 +18,9 @@ from pathlib import Path
 from .operations import Intent
 
 UNIT = "forge-line-conductor-local.service"
+PROGRESS_SUPERVISOR_UNIT = "forge-line-progress-supervisor-local.service"
+OWNER_RESTORE_UNIT = "forge-owner-autodeploy.service"
+PROVIDER_RESTORE_UNIT = "forge-line-provider-restore-local.service"
 
 
 def unit_state():
@@ -77,11 +82,55 @@ def boot_allowed(intent_path):
     return Intent(intent_path).read()["mode"] in ("RUNNING", "PAUSED", "DRAINING")
 
 
+def _request_unit(unit):
+    try:
+        started = subprocess.run(
+            ["systemctl", "--user", "start", "--no-block", unit],
+            capture_output=True, timeout=10,
+        )
+        return "SUBMITTED" if started.returncode == 0 else "FAILED"
+    except (OSError, subprocess.SubprocessError):
+        return "FAILED"
+
+
+def check_progress(intent_path, *, idle_seconds=600, active_seconds=1800, request=False):
+    from .host import preflight
+    from .line_progress import observe
+
+    if not preflight()["ok"]:
+        return {"code": "LINE_PROGRESS_UNAVAILABLE", "reason": "AUTHORITATIVE_VOLUME_UNAVAILABLE", "stalls": []}
+    try:
+        result = observe(Intent(intent_path), idle_seconds=idle_seconds, active_seconds=active_seconds)
+    except (OSError, sqlite3.Error, ValueError, KeyError, subprocess.SubprocessError) as exc:
+        return {"code": "LINE_PROGRESS_UNAVAILABLE", "reason": type(exc).__name__, "stalls": []}
+    handoffs = result.get("handoffs", ())
+    if request and any(row["action"] == "CHECK_WINDOW_RESTORE" for row in handoffs):
+        result["owner_restore_request"] = _request_unit(OWNER_RESTORE_UNIT)
+    elif request and (result["stalls"] or handoffs):
+        result["supervisor_request"] = _request_unit(PROGRESS_SUPERVISOR_UNIT)
+    if result.get("intent_epoch") and os.environ.get("FORGE_LINE_PROGRESS_OWNER_RESTORE") == "1":
+        from ..common import state_dir
+        from .owner_progress_restore import retired_provider
+
+        try:
+            instance = retired_provider(state_dir().parent)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            result["provider_restore"] = {"code": "PROVIDER_OBSERVATION_UNAVAILABLE", "reason": type(exc).__name__}
+        else:
+            if instance:
+                result["provider_restore"] = {"code": "PROVIDER_RESTORE_PENDING", "instance_sha256": instance}
+                if request:
+                    result["provider_restore"]["supervisor_request"] = _request_unit(PROVIDER_RESTORE_UNIT)
+    return result
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("command", choices=["check", "recover", "boot-check", "status"])
     ap.add_argument("--intent", required=True, type=Path)
     ap.add_argument("--max-age", type=float, default=180)
+    ap.add_argument("--idle-progress-age", type=float, default=600)
+    ap.add_argument("--active-progress-age", type=float, default=1800)
     args = ap.parse_args(argv)
     if not args.intent.is_absolute():
         raise SystemExit("LINE_OPERATIONS_INTENT_MUST_BE_ABSOLUTE")
@@ -94,8 +143,16 @@ def main(argv=None):
     if args.command == "recover":
         # A fresh heartbeat cannot hide a failed/replaced unit; recovery probes the current enabled/failed state.
         status["recovery"] = recover(args.intent)
+    status["progress"] = check_progress(
+        args.intent, idle_seconds=args.idle_progress_age, active_seconds=args.active_progress_age,
+        request=args.command == "recover",
+    )
+    progress = status["progress"]
+    status["factory_ok"] = (status["ok"] and not progress["stalls"] and not progress.get("handoffs")
+                            and not progress.get("provider_restore")
+                            and progress["code"] != "LINE_PROGRESS_UNAVAILABLE")
     print(json.dumps(status))
-    return 0 if status["ok"] else 1
+    return int(not status["factory_ok"])
 
 
 if __name__ == "__main__":

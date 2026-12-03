@@ -344,6 +344,30 @@ class Executions:
         status = run_status(client.get_run(rid))
         return {"ok": status != "UNKNOWN", "status": status}
 
+    def observed_terminal(self, job_id):
+        """Return the existing authoritative receipt only for the same confirmed native runs."""
+        rec = self.get(job_id)
+        proof = self._evidence(job_id, "NATIVE_TERMINAL")
+        if not rec or not proof or rec["identity_state"] != "CONFIRMED":
+            return None
+        ids = rec["native_run_ids"]
+        statuses = proof.get("observations", {})
+        if (
+            proof.get("kind") != "AUTHORITATIVE_NATIVE_TERMINAL" or not ids
+            or proof.get("native_run_ids") != ids or set(statuses) != set(ids)
+            or not all(status in TERMINAL_NATIVE for status in statuses.values())
+            or proof.get("evidence_ref") != "native-terminals:" + digest(statuses)
+        ):
+            return None
+        return rec, proof
+
+    def settle_observed_terminal(self, job_id):
+        observed = self.observed_terminal(job_id)
+        if not observed:
+            raise Refused("NATIVE_TERMINAL_UNPROVEN")
+        rec, proof = observed
+        return rec if rec["resource_lease"] == "RELEASED" else self._quiescent(rec, proof)
+
     def _evidence(self, job_id, kind):
         with self.store.tx() as c:
             row = c.execute(

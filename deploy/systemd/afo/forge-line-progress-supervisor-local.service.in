@@ -1,0 +1,19 @@
+# Activated on demand by the external watchdog after it observes stalled work.
+# Use a separately reviewed operational policy for any live provider retirement.
+[Unit]
+Description=Forge-C supervisor for stalled local line work
+
+[Service]
+Type=oneshot
+Environment=FORGE_REPO_ROOT=@REPO@
+Environment=PYTHONPATH=@WATCHDOG_CODE@
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=FORGE_DATA_ROOT=@DATA@
+Environment=FORGE_STATE_DIR=@STATE@
+Environment=FORGE_LRTX_ROOT=@STACK_ROOT@
+Environment=FORGE_OPERATIONS_PROFILE=@PROFILE@
+Environment=FORGE_CRE_POLICY=@CRE_POLICY@
+ExecStart=@VENV@/bin/python -m forge_factory.afo.line_progress_supervisor --intent @INTENT@
+TimeoutStartSec=90
+NoNewPrivileges=yes
+UMask=0077
