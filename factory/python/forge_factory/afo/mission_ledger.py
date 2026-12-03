@@ -82,6 +82,11 @@ class MissionLedger:
         from .mission_lifetime import effective as lifetime_effective
 
         m = lifetime_effective(c, m, capacity_effective(c, m, effective(c, m)))
+        return {**m, **MissionLedger._usage(c, mission_id)}
+
+    @staticmethod
+    def _usage(c, mission_id: str) -> dict:
+        """Read mission accounting from the ledger."""
         ex = [json.loads(r[0]) for r in c.execute("SELECT record FROM afo_mission_executions WHERE mission_id=?", (mission_id,))]
         req = [json.loads(r[0]) for r in c.execute("SELECT record FROM afo_request_ledger WHERE mission_id=?", (mission_id,))]
         # An imported native job and its observed requests must not both charge the same tokens.
@@ -109,7 +114,6 @@ class MissionLedger:
         tools = count("tools", {job: n for job, kind, n in counters if kind == "TOOL"})
         corrections = count("corrections", {job: n for job, kind, n in counters if kind == "CORRECTION"})
         return {
-            **m,
             "attempts": sum(r["kind"] == "PRODUCT" for r in ex),
             "jobs": sum(r["kind"] in ("DIAGNOSIS", "MAINTENANCE", "LEARNING") for r in ex),
             "requests": requests,

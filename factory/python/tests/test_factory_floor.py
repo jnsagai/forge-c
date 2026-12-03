@@ -19,6 +19,56 @@ def _iso(t):
     return time.strftime("%Y-%m-%dT%H:%M:%S.000000Z", time.gmtime(t))
 
 
+def test_swe1_author_cell_tracks_current_requirements_package(tmp_path):
+    ws = tmp_path / "workspace"
+    phase = ws / ".forge-run/lrtx/SWE.1"
+    products = ws / "workproducts/SWE.1"
+    for path in (phase, products):
+        path.mkdir(parents=True)
+    start = int(NOW) - 100
+
+    def write(path, value, seconds):
+        path.write_text(value)
+        os.utime(path, (start + seconds, start + seconds))
+
+    write(phase / "visit-state.json", json.dumps({"open": True, "started_at": _iso(start)}), 0)
+    write(phase / "assembly.json", json.dumps({"at": _iso(start - 5)}), -5)
+    write(phase / "reply.json", '{"status":"PASS"}', -4)
+    write(products / "software_requirements.reqif", "<old/>", -3)
+    gates = [{"phase": "SWE.1", "step": "author", "result": "FROZEN", "ts": _iso(start - 2)}]
+    active = {"phase": "SWE.1", "step": "author", "checking": True}
+
+    def bar(cell):
+        summary = P.swe1_requirement_set(ws, active, gates)
+        b = F._bar("author", {"requirement_set": summary}, active, None, cell, "SWE.1", NOW)
+        assert b["kind"] == "requirements"
+        return [step["status"] for step in b["steps"]]
+
+    assert bar("author") == ["running", "pending", "pending", "pending"]
+    write(products / "software_requirements.md", "SWR-001", 5)
+    write(phase / "assembly.json", json.dumps({"at": _iso(start + 6)}), 6)
+    assert bar("author") == ["passed", "running", "pending", "pending"]
+    write(phase / "reply.json", '{"status":"PASS"}', 10)
+    write(phase / "visit-state.json", json.dumps({"open": False, "started_at": _iso(start)}), 11)
+    rework = {"phase": "SWE.1", "step": "author", "stage": "per-requirement", "checking": False,
+              "done": 2, "total": 5, "unit": "requirements handled in rework", "eta_utc": "10:00"}
+    run = {"requirement_set": P.swe1_requirement_set(ws, rework, gates)}
+    rework_bar = F._bar("author", run, rework, None, "author", "SWE.1", NOW)
+    assert (rework_bar["kind"], rework_bar["done"], rework_bar["total"], rework_bar["eta"]) == ("measured", 2, 5, "10:00")
+    assert F._bar("author", run, {**rework, "total": None}, None, "author", "SWE.1", NOW)["kind"] == "estimate"
+    active = None
+    assert bar("inspector") == ["passed", "passed", "pending", "pending"]
+    assert bar("freeze") == ["passed", "passed", "running", "pending"]
+    write(products / "software_requirements.reqif", "<current/>", 12)
+    assert bar("freeze") == ["passed", "passed", "passed", "running"]
+    gates.append({"phase": "SWE.1", "step": "author", "result": "REJECTED", "ts": _iso(start + 13)})
+    assert bar("router") == ["passed", "passed", "passed", "failed"]
+    gates.append({"phase": "SWE.1", "step": "author", "result": "FROZEN", "ts": _iso(start + 14)})
+    assert bar("inspector") == ["passed"] * 4
+    write(phase / "visit-state.json", json.dumps({"open": True, "started_at": _iso(start + 20)}), 20)
+    assert P.swe1_requirement_set(ws, None, gates) is None
+
+
 def _order(root, wo, gates, *, package=True, stop_after="SWE.1", visit=None, created=None, packets=(), age=0):
     ws = root / "workorders" / wo / "workspace"
     (ws / ".forge-run/gates").mkdir(parents=True)
@@ -77,6 +127,20 @@ def test_orders_get_a_state_and_a_plain_note(plant):
     assert by["WO-RUN"]["route"] == {"SWE.1": "ok", "SWE.2": "run"}
 
 
+def test_runtime_monitor_requires_fabro_evidence_beyond_an_open_visit(plant, monkeypatch):
+    ws = plant / "workorders/WO-RUN/workspace"
+    (ws / ".forge-run/fabro_run_id").write_text("RUN1")
+    monkeypatch.setattr(F, "fabro_lifecycle", lambda rid: None)
+    monitor = F.floor(now=NOW, since=NOW - 86400)["monitor"]["work"]
+    assert monitor["driver_activity"] == "UNKNOWN"
+    assert monitor["drivers"] == [] and monitor["unconfirmed_orders"] == 1
+
+    monkeypatch.setattr(F, "fabro_lifecycle", lambda rid: "running" if rid == "RUN1" else None)
+    monitor = F.floor(now=NOW, since=NOW - 86400)["monitor"]["work"]
+    assert monitor["driver_activity"] == "OBSERVED" and monitor["unconfirmed_orders"] == 0
+    assert [driver["work_order"] for driver in monitor["drivers"]] == ["WO-RUN"]
+
+
 def test_halls_and_kpis_count_recorded_decisions_only(plant):
     d = F.floor(now=NOW, since=NOW - 86400)
     h = {x["id"]: x for x in d["halls"]}
@@ -86,6 +150,86 @@ def test_halls_and_kpis_count_recorded_decisions_only(plant):
     k = d["kpis"]
     assert (k["on_floor"], k["completed"], k["orders"], k["stopped"], k["fpy_swe1"]) == (1, 1, 3, 1, [1, 2])
     assert k["line_tok_s"] == 140  # 3 x 1400 output tokens in 3 x 10 s
+
+
+def test_hall_counts_only_files_on_the_current_passed_baseline(plant):
+    from forge_factory.inspection.engine import Store
+
+    phase = "SWE.1"
+    ws = plant / "workorders/WO-DONE/workspace"
+    product = ws / f"workproducts/{phase}/requirements.md"
+    product.parent.mkdir(parents=True)
+    product.write_text("original")
+    pending = plant / f"workorders/WO-STOP/workspace/workproducts/{phase}/requirements.md"
+    pending.parent.mkdir(parents=True)
+    pending.write_text("pending")
+    store = Store(ws)
+
+    def tally(focus=None):
+        return F.floor(now=NOW, since=NOW - 86400, focus=focus)["halls"][0]["artifacts"]
+
+    assert tally() == {"approved": 0, "created": 2}
+    baseline = store.freeze(phase, "swe1-author")
+    inspection_id = "INS-SWE.1-001"
+    directory = store.insp / phase
+    directory.mkdir(parents=True)
+    (directory / f"{inspection_id}.json").write_text(json.dumps({
+        "verdict": "PASS", "inspection_id": inspection_id,
+        "baseline_id": baseline["baseline_id"], "baseline_hash": baseline["baseline_hash"],
+    }))
+    gates = ws / ".forge-run/gates/gate-log.jsonl"
+    with gates.open("a") as log:
+        log.write(json.dumps({"phase": phase, "step": I, "gate": {"decision": "PASS", "reason": inspection_id}}) + "\n")
+    assert tally() == {"approved": 1, "created": 2}
+    assert tally("WO-DONE") == {"approved": 1, "created": 1}
+    product.write_text("edited after inspection")
+    assert tally("WO-DONE") == {"approved": 0, "created": 1}
+
+
+def test_hall_counts_latest_individual_passes_for_current_requirement_versions(plant, monkeypatch):
+    ws = plant / "workorders/WO-STOP/workspace"
+    phase = ws / ".forge-run/lrtx/SWE.1"
+    (phase / "phase1").mkdir(parents=True)
+    (phase / "assembly.json").write_text(json.dumps({"swr": {f"SWR-{n:03d}": {} for n in range(1, 5)}}))
+    monkeypatch.setattr(P, "_read_run_json", lambda *_: [
+        ["a", "retained", "SWR-001"], ["b", "changed", "SWR-002"],
+        ["c", "rejected", "SWR-003"], ["d", "pending", "SWR-004"],
+    ])
+    records = [
+        {"tk": "a", "sha": "retained", "passed": True, "carried_from": {"source_work_order": "WO-OLD"}},
+        {"tk": "b", "sha": "old-version", "passed": True},
+        {"tk": "c", "sha": "rejected", "passed": True},
+        {"tk": "c", "sha": "rejected", "passed": False},
+    ]
+    (phase / "phase1/verdicts.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
+    hall = F.floor(now=NOW, since=NOW - 86400, focus="WO-STOP")["halls"][0]
+    assert hall["passed"] == 0
+    assert hall["requirements"] == {"approved": 1, "created": 4}
+
+
+def test_shift_requirement_tally_uses_the_current_attempt_of_each_retry_chain(plant, monkeypatch):
+    for wo, previous in (("WO-RETRY", "WO-STOP"), ("WO-CURRENT", "WO-RETRY")):
+        ws = _order(plant, wo, [{"phase": "SWE.1", "step": A, "result": "FROZEN"}], package=False)
+        path = ws / ".forge-run/manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest["fresh_recovery_from"] = {"kind": "LINE_RETRY", "work_order": previous}
+        path.write_text(json.dumps(manifest))
+
+    tallies = {"WO-STOP": {"approved": 177, "created": 177}, "WO-RETRY": {"approved": 177, "created": 177},
+               "WO-CURRENT": {"approved": 176, "created": 177}, "WO-DONE": {"approved": 3, "created": 3}}
+    monkeypatch.setattr(F, "_requirement_tally", lambda ws: tallies.get(ws.parent.name))
+
+    def snapshot(focus=None):
+        return F.floor(now=NOW, since=NOW - 86400, focus=focus)
+
+    shift = snapshot()
+    assert shift["halls"][0]["requirements"] == {"approved": 179, "created": 180}
+    assert {"WO-STOP", "WO-RETRY", "WO-CURRENT"} <= {o["wo"] for o in shift["orders"]}
+    assert snapshot("WO-STOP")["halls"][0]["requirements"] == tallies["WO-STOP"]
+    assert snapshot("WO-CURRENT")["halls"][0]["requirements"] == tallies["WO-CURRENT"]
+
+    del tallies["WO-CURRENT"]
+    assert snapshot()["halls"][0]["requirements"] == tallies["WO-DONE"]
 
 
 def test_the_working_cell_shows_job_progress_and_speed(plant):
@@ -164,8 +308,9 @@ def test_without_a_fabro_url_nothing_is_requested(monkeypatch):
 def test_every_cell_has_a_bar_that_says_whether_it_is_measured_or_an_estimate(plant):
     cells = {c["id"]: c for c in next(h for h in F.floor(now=NOW, since=NOW - 86400)["halls"] if h["id"] == "SWE.2")["cells"]}
     assert cells["author"]["bar"] == {"kind": "measured", "done": 1, "total": 2, "unit": "tasks", "eta": cells["author"]["bar"]["eta"],
-                                      "sub": None}
-    assert cells["inspector"]["bar"] == {"kind": "waiting", "for": "the freeze gate"}
+                                      "eta_at": cells["author"]["bar"]["eta_at"], "sub": None}
+    assert cells["inspector"]["bar"] == {"kind": "waiting", "for": "the freeze gate",  # 2026-11-15: its forecast
+                                         "next_at": cells["author"]["bar"]["eta_at"], "next_after": "Author cell", "by_at": None}
     idle = {c["id"]: c for c in next(h for h in F.floor(now=NOW, since=NOW - 86400)["halls"] if h["id"] == "SWE.1")["cells"]}
     assert all(c["bar"] == {"kind": "idle"} for c in idle.values())  # no order in SWE.1 now
 
@@ -198,7 +343,7 @@ def test_typical_durations_are_medians_of_finished_runs(tmp_path, monkeypatch):
             for i, s in enumerate((300, 600, 900))}
     monkeypatch.setattr(F, "fabro_stages", lambda rid, finished: runs.get(rid))
     monkeypatch.setitem(F._HISTORY, "at", 0.0)
-    assert F.history(NOW)["typical"]["swe3_author"] == {"s": 600, "n": 3}
+    assert {k: x for k, x in F.history(NOW)["typical"]["swe3_author"].items() if k != "max"} == {"s": 600, "n": 3}
 
 
 def test_a_cancelled_run_is_stopped_even_when_its_last_stage_still_reads_running(tmp_path, monkeypatch):

@@ -1,5 +1,6 @@
 (() => {
   const panel = document.getElementById("partial-inspection");
+  const settings = panel.closest("details");
   const form = panel.querySelector("form");
   const score = panel.querySelector("[data-score]");
   const findings = panel.querySelector("ul");
@@ -9,27 +10,62 @@
   const threshold = form.elements.threshold;
   const enabled = form.elements.enabled;
   const automatic = form.elements.automatic;
-  let selectedOrder, url, report, dirty, pending, requestId = 0;
+  let selectedOrder, selectedLine, url, report, dirty, pending, readPending, requestId = 0;
 
   const labels = {
     DISABLED: "Continue with gaps is off.",
     WAITING_FOR_EVIDENCE: "Waiting for the frozen SWE.1 inspection evidence.",
     PASS: "All scoped checks passed.",
-    HOLD: "Held for rework or review.",
+    HOLD: "Held for repair or review.",
+    WAITING_FOR_LOOP_LIMIT: "The threshold decision waits for the in-run inspection-and-fix limit.",
+    PASS_WITH_OPEN_FINDINGS: "SWE.1 passed with documented open findings.",
     ELIGIBLE: "Eligible after bounded rework.",
     REVIEW_REQUIRED: "Human review required.",
   };
+  function observed(data) {
+    document.dispatchEvent(new CustomEvent("floor-inspection-observed", {
+      detail: {order: selectedOrder, line: selectedLine, data},
+    }));
+  }
+
   function draw(data) {
     report = data;
+    panel.hidden = !data.supported;
+    if (settings) settings.hidden = panel.hidden;
+    observed(data.supported === undefined && !data.status ? null : data);
     form.hidden = !data.supported || Boolean(data.continued);
     approve.hidden = !(data.review_window && data.status === "REVIEW_REQUIRED");
+    const scoreOnly = data.mode === "SWE1_SCORE";
+    const terminal = data.mode === "SWE1_TERMINAL";
+    const optionLabel = enabled.closest("label");
+    optionLabel.hidden = scoreOnly;
+    optionLabel.lastChild.textContent = terminal ?
+      " Allow a SWE.1 pass with documented open findings" : " Continue with gaps to SWE.2";
+    automatic.closest("label").hidden = scoreOnly;
+    approve.textContent = terminal ? "Approve these SWE.1 findings" : "Approve these findings for SWE.2";
     const checked = data.evidence;
     score.textContent = checked ?
       `${checked.passed}/${checked.total} checks passed · ${data.percentage}% · threshold ${data.settings.threshold}%` : "";
-    status.textContent = data.continued ? "Continued with gaps to SWE.2." : labels[data.status] ||
-      "This order has no partial-inspection route to SWE.2.";
+    status.textContent = labels[data.status] || (data.continued ? "Continued with gaps to SWE.2." :
+      "This order has no partial-inspection route.");
+    if (data.reason === "SCORE_MUST_EXCEED_THRESHOLD") {
+      status.textContent = "The final score must exceed the threshold. Factory repair is required.";
+    }
+    if (scoreOnly) {
+      status.textContent = "Inspection score. The threshold decision waits for the in-run inspection-and-fix limit.";
+      if (checked?.scope_changed) {
+        status.textContent = "The inspection inventory changed. Threshold comparison is paused.";
+        score.textContent = `Threshold ${data.settings.threshold}% · score unavailable for comparison`;
+      } else if (checked) {
+        if (data.provisional) status.textContent += " Inspection in progress.";
+        status.textContent += checked.native_verdict === "PENDING" ?
+          " Current engineering verdict pending." : ` Engineering verdict ${checked.native_verdict}.`;
+        score.textContent += ` · ${checked.judged}/${checked.total} judged`;
+      }
+    }
     if (data.review_window && checked) {
-      status.textContent += " Review closes at " + new Date(data.review_window.expires_at).toLocaleTimeString() + ".";
+      const expires = new Date(data.review_window.expires_at);
+      status.textContent += " Review closes " + expires.toISOString().slice(0, 16).replace("T", " ") + " UTC.";
     }
     const rows = (checked?.findings || []).map(finding => {
       const item = document.createElement("li");
@@ -54,40 +90,43 @@
   }
   window.updatePartialInspection = async (order, line) => {
     const orderKey = order && (!line || line === "local") ? order : "";
-    panel.hidden = !orderKey;
-    if (!orderKey) {
-      selectedOrder = undefined;
-      requestId++;
-      return;
-    }
-    if (selectedOrder !== orderKey) {
+    if (selectedOrder !== orderKey || selectedLine !== line) {
       selectedOrder = orderKey;
+      selectedLine = line;
       url = "/partial-inspection.json?" + new URLSearchParams({line: "local", order});
       dirty = false;
-      report = undefined;
+      readPending = false;
+      requestId++;
       message.textContent = "";
       draw({});
     }
-    if (pending) return;
+    if (!orderKey || pending || readPending) return;
     const id = ++requestId;
+    readPending = true;
     try {
-      const response = await fetch(url, {cache: "no-store"});
+      const response = await fetch(url, {cache: "no-store", signal: AbortSignal.timeout(10000)});
       if (id !== requestId) return;
       if (!response.ok) {
-        panel.hidden = response.status === 404;
-        if (!panel.hidden) status.textContent = "Omniverse inspection settings are unavailable.";
+        observed(null);
+        status.textContent = "Omniverse inspection settings are unavailable.";
         return;
       }
       const data = await response.json();
       if (id === requestId) draw(data);
     } catch {
-      if (id === requestId) status.textContent = "Omniverse inspection settings are unavailable.";
+      if (id === requestId) {
+        observed(null);
+        status.textContent = "Omniverse inspection settings are unavailable.";
+      }
+    } finally {
+      if (id === requestId) readPending = false;
     }
   };
   async function send(body) {
     if (pending || !report?.supported) return;
     pending = true;
     requestId++;
+    readPending = false;
     const order = selectedOrder;
     message.textContent = "Saving…";
     try {
@@ -120,7 +159,8 @@
   form.addEventListener("submit", event => {
     event.preventDefault();
     if (form.reportValidity()) send({action: "configure", revision: report?.settings.revision,
-      threshold: threshold.valueAsNumber, enabled: enabled.checked, automatic: automatic.checked});
+      threshold: threshold.valueAsNumber, enabled: enabled.checked,
+      automatic: report?.mode === "SWE1_SCORE" ? false : automatic.checked});
   });
   approve.addEventListener("click", () => send({action: "approve", evidence_sha256: report?.evidence_sha256}));
 })();

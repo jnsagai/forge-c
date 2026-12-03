@@ -72,18 +72,25 @@ def serve(handler, q, lines):
         ws = state_dir() / "workorders" / wo / "workspace"
         if not ws.is_dir() or ws.resolve() != ws.absolute():
             return _send(handler, 404, {"error": "Work order unavailable."})
+        from . import swe1_threshold
+
+        score_only = swe1_threshold.supported(ws)
         if raw is not None:
             request = json.loads(raw)
             if not isinstance(request, dict):
                 raise ValueError("A JSON object is required.")
             operator = f"plant-floor/{handler.client_address[0]}"
             if request.get("action") == "configure":
-                partial.configure(ws, request, operator)
+                configure = swe1_threshold.configure if score_only else partial.configure
+                configure(ws, request, operator)
             elif request.get("action") == "approve":
+                if score_only:
+                    raise ValueError("This SWE.1-only order supports inspection scoring.")
                 partial.approve(ws, request.get("evidence_sha256"), operator)
             else:
                 raise ValueError("Unknown action.")
-        return _send(handler, 200, partial.snapshot(ws))
+        snapshot = swe1_threshold.snapshot if score_only else partial.snapshot
+        return _send(handler, 200, snapshot(ws))
     except partial.Conflict as exc:
         return _send(handler, 409, {"error": str(exc)})
     except (ValueError, TypeError, UnicodeError) as exc:
