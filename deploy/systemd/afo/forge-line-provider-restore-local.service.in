@@ -1,0 +1,15 @@
+# Optional owner-lane restart through the installed, private owner deployer.
+[Unit]
+Description=Forge-C supervisor restore of the retired local provider
+
+[Service]
+Type=oneshot
+Environment=FORGE_REPO_ROOT=@REPO@
+Environment=PYTHONPATH=@WATCHDOG_CODE@
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=FORGE_DATA_ROOT=@DATA@
+Environment=FORGE_STATE_DIR=@STATE@
+Environment=FORGE_CRE_POLICY=@CRE_POLICY@
+ExecStart=@VENV@/bin/python -m forge_factory.afo.owner_progress_restore --intent @INTENT@ --deployer @OWNER_DEPLOYER@
+TimeoutStartSec=3600
+UMask=0077

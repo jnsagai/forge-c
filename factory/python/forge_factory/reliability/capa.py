@@ -60,10 +60,10 @@ def _git(*a: str) -> str:
     return subprocess.run(["git", *a], cwd=REPO_ROOT, capture_output=True, text=True, timeout=60).stdout.strip()
 
 
-def is_ancestor(fix: str, rev: str) -> bool | None:
+def is_ancestor(fix: str, rev: str, repo=REPO_ROOT) -> bool | None:
     if not fix or not rev or rev == "UNKNOWN":
         return None
-    r = subprocess.run(["git", "merge-base", "--is-ancestor", fix, rev], cwd=REPO_ROOT, capture_output=True, timeout=60)
+    r = subprocess.run(["git", "merge-base", "--is-ancestor", fix, rev], cwd=repo, capture_output=True, timeout=60)
     return {0: True, 1: False}.get(r.returncode)  # 128 = unknown revision => None (not counted)
 
 
@@ -237,26 +237,44 @@ class CapaRegistry:
         return self.transition(capa_id, "EFFECTIVENESS_OBSERVING", "observation window opened")
 
     def evaluate_effectiveness(self, capa_id: str, exposures: list[dict], observations: list[dict],
-                               error_codes: list[str], operations: list[str]) -> dict:
-        """CRE-T021: recurrence (same error code + operation) in an attempt that contains the fix -> REOPENED;
-        `effectiveness_window_runs` clean exposures -> EFFECTIVE; otherwise keep observing (no claim)."""
+                               error_codes: list[str], operations: list[str], *,
+                               replay_manifests=None, replay_workspaces=None, replay_repo=REPO_ROOT) -> dict:
+        """Evaluate exposure and independently resolve ambiguous route-gate recurrence."""
+        from . import recurrence, reproduce
         rec = self.must(capa_id)
         if rec["state"] not in ("EFFECTIVENESS_OBSERVING", "EFFECTIVE"):
             return rec
         fix = self.links(capa_id, "FIX_REVISION")[-1]
         window = int(self.p.get("capa.effectiveness_window_runs"))
-        after = [x for x in exposures if is_ancestor(fix, x["revision"]) and set(x["operations"]) & set(operations)]
-        seen = {x["attempt_id"] for x in after}
-        recur = [o for o in observations if o["attempt_id"] in seen and o["error_code"] in error_codes
-                 and o["operation"] in operations and o["disposition"] == "ACTIVE"]
-        if recur:
-            first = sorted(recur, key=lambda o: o["ts_utc"])[0]
-            self.link(capa_id, "RECURRENCE", first["obs_id"])
-            rec = self.transition(capa_id, "REOPENED", f"recurrence {first['error_code']} {first['operation']} in "
-                                  f"{first['attempt_id']} (contains fix {fix[:12]})",
-                                  [f"cre-observation:{first['obs_id']}"])
-            self.retract_lessons(capa_id, f"CAPA {capa_id} reopened by recurrence {first['obs_id']}")
+        after = {x["attempt_id"]: x for x in exposures
+                 if not x.get("dirty_revision") and is_ancestor(fix, x["revision"], replay_repo)
+                 and set(x["operations"]) & set(operations)}
+        suspects = [o for o in observations if o["attempt_id"] in after and o["error_code"] in error_codes
+                    and o["operation"] in operations and o["disposition"] == "ACTIVE"]
+        inconclusive = set()
+        scoped = [o for o in suspects if o.get("gate_cause") or o["operation"].endswith("/route")]
+        manifests = replay_manifests
+        if scoped and manifests is None:
+            try:
+                manifests, _ = reproduce.load_manifest()
+            except (OSError, KeyError, ValueError):
+                manifests = {}
+        for obs in sorted(suspects, key=lambda o: o["ts_utc"]):
+            evidence = [f"cre-observation:{obs['obs_id']}"]
+            if obs in scoped:
+                result = recurrence.assess(self, rec, obs, after[obs["attempt_id"]], manifests=manifests,
+                                           workspaces=replay_workspaces or {}, repo=replay_repo, fix=fix)
+                if result["verdict"] == "INCONCLUSIVE":
+                    inconclusive.add(obs["attempt_id"])
+                if result["verdict"] != "SYMPTOM_PRESENT":
+                    continue
+                evidence.append(f"reproducer-run:{result['run_id']}")
+            self.link(capa_id, "RECURRENCE", obs["obs_id"])
+            rec = self.transition(capa_id, "REOPENED", f"recurrence {obs['error_code']} {obs['operation']} in "
+                                  f"{obs['attempt_id']} (contains fix {fix[:12]})", evidence)
+            self.retract_lessons(capa_id, f"CAPA {capa_id} reopened by recurrence {obs['obs_id']}")
             return rec
+        after = [exposure for aid, exposure in after.items() if aid not in inconclusive]
         if len(after) >= window and rec["state"] == "EFFECTIVENESS_OBSERVING":
             return self.transition(capa_id, "EFFECTIVE", f"{len(after)} clean exposures >= window {window}",
                                    [f"attempt:{a['attempt_id']}" for a in after[:10]], _guard="evaluate_effectiveness")

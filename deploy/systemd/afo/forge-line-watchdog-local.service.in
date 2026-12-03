@@ -1,9 +1,9 @@
-# External model-free Line Conductor watchdog. Template only; does not activate CRE policy or initialize intent.
+# External model-free Line Conductor heartbeat and factory progress watchdog.
 # Recovery is fail-closed until the existing restart_conductor recipe is preauthorized by the owner.
 # @WATCHDOG_CODE@, @WATCHDOG_DEPENDENCIES@ and @WATCHDOG_PYTHON@ are pinned, operator-owned host paths outside @DATA@.
 # No RequiresMountsFor here: a missing application volume must still produce a host-side refusal.
 [Unit]
-Description=Forge-C local line external heartbeat and fenced recovery check
+Description=Forge-C local line external heartbeat and work progress check
 
 [Service]
 Type=oneshot

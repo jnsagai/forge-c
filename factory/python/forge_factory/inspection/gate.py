@@ -20,12 +20,14 @@ import json
 import os
 import re
 import sys
+import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from ..common import pretty_json, utc_now
 from ..contracts.agent_output import parse
 from ..events.emit import emit
-from . import completeness, outage
+from . import completeness, outage, partial, swe1_progress
 from .engine import InspectionError, Store
 
 
@@ -40,6 +42,17 @@ def fail_code(ws: Path, phase: str, step: str) -> int:
 
 
 def _state(ws: Path, phase: str, payload: dict) -> None:
+    gate = payload.get("gate") or {}
+    if payload.get("step") == "route" and gate.get("decision") == "BLOCKED":
+        reason = str(gate.get("reason") or "")
+        code, _, detail = reason.partition(":")
+        if code == completeness.RETRY_EXHAUSTED:
+            gate = {**gate, "reason_code": code, "reason_refs": [detail.split(":", 1)[0].strip()]}
+        elif reason.lower().startswith(("rework budget exhausted", "development repair exhausted")):
+            gate = {**gate, "reason_code": "REWORK_BUDGET_EXHAUSTED"}
+        elif reason.startswith("STUCK:"):
+            gate = {**gate, "reason_code": "STUCK"}
+        payload = {**payload, "gate": gate}
     d = ws / ".forge-run" / "gates"
     d.mkdir(parents=True, exist_ok=True)
     with (d / "gate-log.jsonl").open("a", encoding="utf-8") as f:
@@ -129,16 +142,28 @@ def step_author(store: Store, phase: str, text: str) -> int:
         from ..assurance.owner_obligations import coverage_findings  # owner 2026-10-31: any author path, opt-in input
 
         generated += coverage_findings(store.workspace)
+        from ..governance.level import FUNCTIONAL, of_workspace
+
+        if of_workspace(store.workspace) == FUNCTIONAL:  # feature 020 (FR-020/FR-021): functional-level SWE.1 checks;
+            from ..assurance.swe1_functional_checks import findings as functional_findings  # no register contract
+
+            generated += functional_findings(store.workspace)
     if phase == "SWE.2" and (store.workspace / "workproducts/SWE.2/architecture_static.puml").is_file():
         from .views import check_views  # PlantUML views: syntax/content checked and SVGs rendered before freeze
 
         generated += check_views(store.workspace, render=True)["major_findings"]
+    if phase == "SWE.2":
+        from ..brownfield import manifest_of
+
+        if manifest_of(store.workspace).get("vendor_code_recovery"):
+            from ..brownfield.recovery_conformance import check_plan
+
+            generated += check_plan(store.workspace)
     from ..layer import swtrace_enabled
 
     if phase != "SWE.1" and swtrace_enabled(store.workspace):  # owner addendum 2026-10-17: trace relations of this phase
-        from .swtrace import check_phase
-
         from ..quality import accept_requirement_findings
+        from .swtrace import check_phase
 
         kept, accepted = accept_requirement_findings(store.workspace, phase, check_phase(store.workspace, phase)[
             "major_findings"])  # owner rule 2026-11-03: requirement coverage at or above the order's minimum
@@ -207,8 +232,11 @@ def step_author(store: Store, phase: str, text: str) -> int:
                                                                         if outage.is_outage_issue(i)][:5]}))
         return fail_code(store.workspace, phase, "author")
     if missing:  # deterministic presence gate: nothing is frozen while required outputs/tool passes are missing
+        evidence = (swe1_progress.author_evidence(i for i in missing if i not in task_issues)
+                    if swe1_progress.selected(store, phase) else [])
         _state(store.workspace, phase, {"step": "author", "result": "REJECTED", "status": "INCOMPLETE",
-                                        "issues": missing[:20]})
+                                        "issues": missing[:20]}
+               | ({"swe1_author_evidence": evidence} if evidence else {}))
         print(json.dumps({"rejected": "MISSING_REQUIRED_OUTPUTS", "issues": missing[:10]}))
         return fail_code(store.workspace, phase, "author")
     if res.ok and res.status != "PASS":  # the author itself reports it could not complete: honour it (rework)
@@ -258,6 +286,12 @@ def step_author(store: Store, phase: str, text: str) -> int:
 
 def step_inspect(store: Store, phase: str, text: str) -> int:
     res = parse(text)
+    if res.ok and res.status == "FAILED" and phase == "SWE.1" and any(
+            "CALL_REFUSED:CAPABILITY_LIMIT" in issue or "PACKET_TOO_LARGE:" in issue for issue in res.issues):
+        _state(store.workspace, phase, {"step": "inspect", "result": outage.INFRA, "status": "INSPECTION_CAPACITY",
+                                      "issues": list(res.issues)[:10]})
+        print(json.dumps({"infra_unavailable": "INSPECTION_CAPACITY", "phase": phase}))
+        return fail_code(store.workspace, phase, "inspect")
     if res.ok and res.status == "FAILED" and outage.any_outage(res.issues):
         # CAPA-122: the structured inspector's model calls were refused (bounded wait used up): nothing was judged or
         # recorded; an infrastructure outcome for the route, never a re-use of an earlier verdict
@@ -267,8 +301,17 @@ def step_inspect(store: Store, phase: str, text: str) -> int:
         return fail_code(store.workspace, phase, "inspect")
     # CAPA-123: a visit that recorded no inspection never re-uses the baseline's earlier verdict as a failed cycle
     g = completeness.not_performed(store, phase, store.gate(phase))
-    _state(store.workspace, phase, {"step": "inspect", "agent_status": res.status, "agent_ok": res.ok,
-                                    "gate": g})
+    if partial.enabled(store, phase):
+        report = partial.assess(store)
+        if g["decision"] == "PASS" and report["status"] not in ("PASS", "DISABLED"):
+            g = {**g, "decision": "REWORK", "reason": "PARTIAL_INSPECTION_GAPS",
+                 "partial_status": report["status"]}
+    evidence = None
+    if res.ok and swe1_progress.selected(store, phase) and (
+            g["reason"].startswith("INS-SWE.1-") or g["reason"] == "PARTIAL_INSPECTION_GAPS"):
+        evidence = swe1_progress.inspection_evidence(store)
+    _state(store.workspace, phase, {"step": "inspect", "agent_status": res.status, "agent_ok": res.ok, "gate": g}
+           | ({"swe1_loop_evidence": evidence} if evidence else {}))
     print(json.dumps(g))
     from ..assurance import observe  # EASA-T022: observe-only assurance gate; never changes this decision
 
@@ -403,10 +446,11 @@ def recovery_state(ws: Path, phase: str) -> dict:
     return {"state": "EXHAUSTED", **done} if done else {"state": "PENDING"}
 
 
-def advisory_record(store: Store, phase: str, since: str, g: dict, cycles: int, budget: int, extension, stuck) -> Path:
+def advisory_record(store: Store, phase: str, since: str, g: dict, cycles: int, budget: int, extension, stuck,
+                    partial_report: dict | None = None) -> Path:
     """The gap register entry: what stayed unresolved and every attempt the ladder made (a gap without its attempt
     record is not a gap). Appended per continuation to .forge-run/advisory/<phase>.jsonl."""
-    last = next((i for i in reversed(store.inspections(phase)) if i.get("verdict") != "PASS"
+    last = next((i for i in reversed(store.inspections(phase)) if (partial_report or i.get("verdict") != "PASS")
                  and i.get("recorded_at", "") >= since), None)
     rejected = [json.loads(x) for x in _epoch_lines(store.workspace, phase, since)
                 if '"step": "author"' in x and '"REJECTED"' in x]
@@ -433,6 +477,9 @@ def advisory_record(store: Store, phase: str, since: str, g: dict, cycles: int, 
         },
     }
     rec["attempts"]["ladder"] = _ladder(store, phase, cycles, budget, extension, stuck)
+    if partial_report:
+        rec["partial_inspection"] = partial_report
+        rec["unresolved_findings"] = partial_report["evidence"]["findings"]
     out = store.workspace / ".forge-run" / "advisory" / f"{phase}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("a", encoding="utf-8") as f:
@@ -579,20 +626,33 @@ def step_route(store: Store, phase: str) -> int:
         # rule, no auto-filed defect and no advisory gap record.
         g = outage.route_decision(g, infra)
         _state(store.workspace, phase, {"step": "route", "gate": g})
-        emit("workflow", "WARN", f"{phase} {outage.INFRA}: {outage.CODE} -> BLOCKED (retryable)", phase=phase)
+        emit("workflow", "WARN", f"{phase} {outage.INFRA}: {g['infra_outcome']['code']} -> BLOCKED (retryable)", phase=phase)
         print(json.dumps(g))
         return 1
-    over = completeness.route_outcome(store.workspace, phase)
+    if phase == "SWE.1":
+        from .recovery_context import selected
+        from ..brownfield import manifest_of
+        if selected(manifest_of(store.workspace)):
+            prior = [json.loads(x) for x in _epoch_lines(store.workspace, phase, store.budget_start())]
+            last = next((v for v in reversed(prior) if v.get("step") in {"author", "inspect"}), {})
+            governance = next((i for i in last.get("issues", []) if "SWE1_GOVERNANCE_DECISION_REQUIRED" in i), None)
+            if governance:
+                g = {**g, "decision": "BLOCKED", "reason": governance, "responsible_role": "input-governance"}
+                _state(store.workspace, phase, {"step": "route", "gate": g})
+                return 1
+    exhausted = g["decision"] == "BLOCKED" and g["reason"].startswith(completeness.RETRY_EXHAUSTED + ":")
+    over = g if exhausted else completeness.route_outcome(store.workspace, phase)
     if over is not None:
-        # CAPA-123: the inspection was INCOMPLETE (evidence not examined) or NOT PERFORMED (the visit recorded nothing):
-        # re-inspect the same baseline (bounded by the inspect gate) - no rework cycle, no development reservation,
-        # no author finding; BLOCKED once the bound is reached
+        # Inspection outcomes never spend an author rework cycle or development reservation.
         _state(store.workspace, phase, {"step": "route", "gate": over, "inspection_outcome": over["reason"][:120]})
         emit("workflow", "WARN", f"{phase} {over['reason'][:120]} -> {over['decision']}", phase=phase)
         print(json.dumps(over))
         return 0 if over["decision"] == "REINSPECT" else 1
     from .. import development_execution as development
 
+    partial_mode = partial.enabled(store, phase)
+    if partial_mode and g["decision"] == "PASS" and partial.assess(store)["status"] not in ("PASS", "DISABLED"):
+        g = {**g, "decision": "REWORK", "reason": "PARTIAL_INSPECTION_GAPS"}
     if development.selected(store.workspace):
         if g["decision"] == "PASS":
             _state(store.workspace, phase, {"step": "route", "gate": g})
@@ -621,6 +681,9 @@ def step_route(store: Store, phase: str) -> int:
                   f"STUCK: {stuck[0]}; external diagnosis required" if stuck and str(stuck[0]).startswith(ITEM_STUCK)
                   else "STUCK: repeated rejection without changed evidence; external diagnosis required" if stuck else
                   "development repair exhausted; dependent continuation requires independently valid inputs"}
+        if partial_mode and not allowed:
+            result = partial_route(store, result, limit=development.selected(store.workspace)["max_phase_repair_passes"] + 1,
+                                   stuck=stuck, refused=refused)
         _state(store.workspace, phase, {"step": "route", "gate": result})
         print(json.dumps(result))
         return 0 if allowed else 1
@@ -634,12 +697,35 @@ def step_route(store: Store, phase: str) -> int:
     # execution prints a distinct cycle marker (ADR-0005 #5, verified with a model-free loop probe).
     budget = int(g["max_rework_cycles"])
     stuck = stuck_signature(store.workspace, phase, since) if g["decision"] != "PASS" else None
-    exhausted = cycles >= budget or stuck is not None
+    evidence_policy = swe1_progress.selected(store, phase)
     extension = None
-    if exhausted and stuck is None and g["decision"] != "PASS" and cycles < budget + extra_cycles():
-        # owner decision 2026-10-18: one more cycle at a time, only while the phase measurably progresses
-        extension = {"cycle": cycles - budget + 1, "of": extra_cycles(), **progressing(store, phase, since)}
-        exhausted = not extension["progress"]
+    exhausted = cycles >= budget or stuck is not None
+    if evidence_policy and g["decision"] in {"REWORK", "BLOCKED"}:
+        visits = [json.loads(x) for x in _epoch_lines(store.workspace, phase, since)]
+        progress, repeated = swe1_progress.route_progress(visits)
+        last_inspection = next((v.get("swe1_loop_evidence") for v in reversed(visits)
+                                if v.get("step") == "inspect"), None)
+        inspection_budget = (last_inspection and g["failed_inspections"] >= budget
+                             and g["reason"] == last_inspection["inspection"])
+        if g["decision"] == "REWORK" or inspection_budget:
+            if progress["progress"]:
+                stuck = None  # the compact rejection log may omit a verified change in the full evidence
+            if not stuck and repeated:
+                stuck = (swe1_progress.RECURRING, *repeated[:6])
+            if not stuck and cycles > 1:
+                extension = {"cycle": cycles - 1, **progress}
+                if not progress["progress"]:
+                    stuck = (swe1_progress.NO_PROGRESS, progress["why"])
+            exhausted = stuck is not None
+            g = {**g, "rework_policy": "VERIFIED_PROGRESS", "max_rework_cycles": None}
+        else:
+            exhausted = False  # preserve non-budget blocks and still allow the upstream path below
+    elif not evidence_policy and exhausted and stuck is None and g["decision"] != "PASS":
+        extra = extra_cycles()
+        if cycles < budget + extra:
+            # Owner decision 2026-10-18: one more cycle at a time, only while the phase measurably progresses.
+            extension = {"cycle": cycles - budget + 1, "of": extra, **progressing(store, phase, since)}
+            exhausted = not extension["progress"]
     from . import defects
 
     up = defects.open_from(store.workspace, phase)
@@ -665,32 +751,126 @@ def step_route(store: Store, phase: str) -> int:
         print(json.dumps(g))
         return 1
     if g["decision"] != "PASS" and exhausted:
-        g = {**g, "decision": "BLOCKED", "reason": f"rework budget exhausted ({cycles} failed cycles)" if stuck is None
-             else f"STUCK: identical deterministic rejection twice ({', '.join(stuck)[:120]}); stopped early"}
-        if advisory_enabled(store.workspace) and store.latest_baseline(phase) and \
+        if stuck is None:
+            reason = f"rework budget exhausted ({cycles} failed cycles)"
+        elif stuck[0] in {swe1_progress.RECURRING, swe1_progress.NO_PROGRESS}:
+            reason = f"STUCK: {stuck[0]}: {', '.join(stuck[1:])[:120]}; targeted diagnosis required"
+        else:
+            reason = f"STUCK: identical deterministic rejection twice ({', '.join(stuck)[:120]}); stopped early"
+        g = {**g, "decision": "BLOCKED", "reason": reason}
+        if partial_mode:
+            g = partial_route(store, g, limit=cycles, stuck=stuck)
+        elif not (stuck and stuck[0] in {swe1_progress.RECURRING, swe1_progress.NO_PROGRESS}) \
+                and advisory_enabled(store.workspace) and store.latest_baseline(phase) and \
                 recovery_state(store.workspace, phase)["state"] != "PENDING":
             # the ladder is exhausted (budget, progress extensions, stall detection) and nothing is upstream: register
             # the gap with its attempt record and continue; a phase without a frozen baseline cannot feed the next one
             ref = advisory_record(store, phase, since, g, cycles, budget, extension, stuck)
             g = {**g, "decision": "ADVISORY_CONTINUE", "reason": f"{g['reason']}; registered for human review",
                  "advisory_ref": str(ref.relative_to(store.workspace))}
-    elif g["decision"] == "BLOCKED" and extension is not None and extension["progress"]:
-        # CAPA-068 (RPR-072): Store.gate blocks at the checklist maximum of failed INSPECTIONS; a granted progress
-        # extension (same bounded rule: cycles < budget + extra) is one more rework cycle, as for author rejections
-        g = {**g, "decision": "REWORK", "reason": f"{g['reason']} (progress extension {extension['cycle']}/"
-                                                  f"{extension['of']})"}
     if extension is not None:
         g = {**g, "progress_extension": extension}
+        if extension["progress"]:
+            label = ("verified progress" if evidence_policy
+                     else f"progress extension {extension['cycle']}/{extension['of']}")
+            if g["decision"] == "BLOCKED":
+                g = {**g, "decision": "REWORK", "reason": f"{g['reason']} ({label})"}
+            emit("workflow", "INFO", f"{phase} {label}: {extension['why']}", phase=phase)
     _state(store.workspace, phase, {"step": "route", "gate": g})
-    if extension is not None and extension["progress"]:
-        emit("workflow", "INFO", f"{phase} progress extension {extension['cycle']}/{extension['of']}: "
-             f"{extension['why']}", phase=phase)
     if g["decision"] == "BLOCKED":
         emit("workflow", "WARN", f"{phase} rework budget exhausted -> BLOCKED", phase=phase)
         return 1
-    if g["decision"] == "ADVISORY_CONTINUE":
-        emit("workflow", "WARN", f"{phase} ladder exhausted -> ADVISORY_CONTINUE (gap registered)", phase=phase)
-        return 1  # the failure path's advisory node continues the run
+    if g["decision"] in {"ADVISORY_CONTINUE", "PARTIAL_INSPECTION_REVIEW"}:
+        emit("workflow", "WARN", f"{phase} ladder exhausted -> {g['decision']}", phase=phase)
+        return 1  # the failure path's advisory node reviews the deviation
+    return 0
+
+
+def completed_inspection_loops(visits):
+    """Count author/fix visits that actually produced a completed independent inspection."""
+    frozen, completed = False, 0
+    for visit in visits:
+        step = visit.get("step")
+        if step == "author":
+            frozen = str(visit.get("result", "")).startswith("FROZEN")
+        elif step == "inspect":
+            reason = str((visit.get("gate") or {}).get("reason", ""))
+            settled = reason.startswith("INS-SWE.1-") or reason == "PARTIAL_INSPECTION_GAPS"
+            if frozen and visit.get("agent_ok") and settled:
+                completed += 1
+                frozen = False
+    return completed
+
+
+def partial_route(store, gate, *, limit, stuck=None, refused=False):
+    from . import defects
+
+    ws = store.workspace
+    visits = [json.loads(line) for line in _epoch_lines(ws, partial.PHASE, store.budget_start())]
+    latest = next((visit for visit in reversed(visits) if visit.get("step") in ("author", "inspect")), {})
+    completed = completed_inspection_loops(visits)
+    terminal = partial.terminal_scope(partial.manifest_for(ws))
+    from .recovery_context import selected
+    editorial_stop = (selected(partial.manifest_for(ws)) and stuck and stuck[0] == swe1_progress.NO_PROGRESS
+                      and latest.get("gate", {}).get("reason") == "PARTIAL_INSPECTION_GAPS")
+    if (latest.get("step") != "inspect" or not latest.get("agent_ok") or latest.get("agent_status") != "PASS"
+            or latest.get("gate", {}).get("reason") != "PARTIAL_INSPECTION_GAPS"
+            or (stuck and not editorial_stop) or refused or completed < limit or defects.open_from(ws, partial.PHASE)
+            or (not terminal and recovery_state(ws, partial.PHASE)["state"] == "PENDING")
+            or store.gate(partial.PHASE)["decision"] != "PASS"):
+        if selected(partial.manifest_for(ws)) and latest.get("step") == "inspect" and completed:
+            last = store.inspections(partial.PHASE)
+            if last:
+                limit_receipt = {"completed": completed, "limit": completed,
+                                 "inspection_sha256": partial.digest(last[-1]), "terminal_hold": gate["reason"]}
+                report = partial.assess(store, loop_limit=limit_receipt)
+                partial.report_hold(store, {**report, "route_reason": gate["reason"],
+                                            "inspection_loops_completed": completed})
+                return {**gate, "partial_loop_limit": limit_receipt, "partial_status": report["status"]}
+        partial.report_hold(store, {**partial.assess(store, loop_limit={}), "route_reason": gate["reason"],
+                                    "inspection_loops_completed": completed})
+        return gate
+    inspections = store.inspections(partial.PHASE)
+    loop_limit = {"completed": completed, "limit": limit, "inspection_sha256": partial.digest(inspections[-1])}
+    report = partial.assess(store, loop_limit=loop_limit)
+    if report["status"] not in ("ELIGIBLE", "REVIEW_REQUIRED"):
+        partial.report_hold(store, {**report, "route_reason": gate["reason"]})
+        return {**gate, "partial_loop_limit": loop_limit, "partial_status": report["status"]}
+    return {**gate, "decision": "PARTIAL_INSPECTION_REVIEW", "partial_status": report["status"],
+            "partial_loop_limit": loop_limit}
+
+
+def _step_partial_advisory(store, phase, gate):
+    from ..lrtx.structured import record
+    from . import defects
+
+    # Publish the request before opening a bounded operator review window. No model runs here.
+    report = partial.assess(store)
+    window_path = None
+    if report["status"] == "REVIEW_REQUIRED":
+        window_path = record(store.workspace, "SWE.1/partial-review-window.json",
+                             {"expires_at": (datetime.now(UTC) + timedelta(seconds=300)).strftime("%Y-%m-%dT%H:%M:%SZ")})
+    deadline = time.monotonic() + 300
+    try:
+        while report["status"] == "REVIEW_REQUIRED" and time.monotonic() < deadline:
+            time.sleep(2)
+            report = partial.assess(store)
+    finally:
+        if window_path:
+            window_path.unlink(missing_ok=True)
+    if (report["status"] != "ELIGIBLE" or defects.open_from(store.workspace, phase)
+            or (report.get("mode") != "SWE1_TERMINAL" and recovery_state(store.workspace, phase)["state"] == "PENDING")):
+        partial.report_hold(store, report)
+        return 1
+    since = store.budget_start()
+    cycles = _count(store.workspace, phase, "route", since)
+    with partial.database(create=True) as con:
+        if partial.config(con, partial.manifest_for(store.workspace)) != report["settings"]:
+            partial.report_hold(store, {**report, "status": "HOLD", "reason": "SETTINGS_CHANGED_DURING_DISPATCH"})
+            return 1
+        advisory_record(store, phase, since, gate, cycles, gate["max_rework_cycles"], None, None, report)
+        outcome = "PASS_WITH_OPEN_FINDINGS" if report.get("mode") == "SWE1_TERMINAL" else "CONTINUED_WITH_GAPS"
+        _state(store.workspace, phase, {"step": "partial", "decision": outcome, "evidence_sha256": report["evidence_sha256"]})
     return 0
 
 
@@ -698,7 +878,10 @@ def step_advisory(store: Store, phase: str) -> int:
     """Advisory node on the route's failure path: exit 0 (continue to the next phase) only right after this phase's
     route recorded ADVISORY_CONTINUE; otherwise 1, the existing upstream/finalize chain."""
     routes = [json.loads(x) for x in _epoch_lines(store.workspace, phase, store.budget_start()) if '"step": "route"' in x]
-    return 0 if routes and routes[-1].get("gate", {}).get("decision") == "ADVISORY_CONTINUE" else 1
+    gate = routes[-1].get("gate", {}) if routes else {}
+    if phase == partial.PHASE and gate.get("decision") == "PARTIAL_INSPECTION_REVIEW":
+        return _step_partial_advisory(store, phase, gate)
+    return 0 if gate.get("decision") == "ADVISORY_CONTINUE" else 1
 
 
 def step_upstream(store: Store, target: str) -> int:
@@ -807,8 +990,9 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--workspace", type=Path, default=Path("."))
     ap.add_argument("--phase", required=True, choices=[f"SWE.{i}" for i in range(1, 7)])
-    ap.add_argument("--step", required=True, choices=["author", "inspect", "route", "verify", "upstream", "triage",
-                                                      "return", "advisory", "demo-snapshot", "demo-repair"])
+    ap.add_argument("--step", required=True,
+                    choices=["author", "inspect", "route", "verify", "upstream", "triage", "return", "advisory",
+                             "partial-pilot-boundary", "demo-snapshot", "demo-repair"])
     ap.add_argument("--check", default="")
     a = ap.parse_args(argv)
     store = Store(a.workspace.resolve())
@@ -844,6 +1028,8 @@ def _run_step(store: Store, a: argparse.Namespace) -> int:
             rc = step_upstream(store, a.phase)
         elif a.step == "advisory":
             rc = step_advisory(store, a.phase)
+        elif a.step == "partial-pilot-boundary":
+            rc = int(partial.has_continuation(store.workspace))
         elif a.step == "triage":
             rc = step_triage(store, a.phase)
         elif a.step == "return":

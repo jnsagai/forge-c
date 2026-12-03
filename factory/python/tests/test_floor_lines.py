@@ -102,3 +102,30 @@ def test_a_display_rate_prices_an_unpriced_model_and_is_labelled(tmp_path, monke
         "usage": {"prompt_tokens": 1_000_000, "cached_prompt_tokens": 500_000, "completion_tokens": 100_000}}) + "\n")
     m = F.station(_t.time())["models"][0]
     assert m["priced"] and m["price_source"] == "public pricing pages" and m["today"]["cost_usd"] == 2.05
+
+
+def test_a_relayed_line_keeps_its_own_cre_view(tmp_path, monkeypatch):
+    """Owner 2026-11-08: Omniverse2's CRE store is the store of record; the relaying floor fills in only when it has none."""
+    calls = []
+
+    class Fake:
+        def __init__(self, body):
+            self.body = json.dumps(body).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self, n):
+            return self.body
+
+    monkeypatch.setenv("FORGE_FLOOR_CRE_DB", str(tmp_path / "relay-incidents.sqlite3"))
+    import forge_factory.lrtx.owner_lane_panel as OLP
+    monkeypatch.setattr(OLP, "cre", lambda: calls.append(1) or {"available": True, "capas": [{"capa": "RELAY"}]})
+    own = {"available": True, "capas": [{"capa": "CAPA-194"}]}
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout: Fake({"cre": own}))
+    assert json.loads(P._line_floor({"url": "http://x"}, {}))["cre"] == own and not calls
+    monkeypatch.setattr(urllib.request, "urlopen", lambda url, timeout: Fake({"cre": {"available": False}}))
+    assert json.loads(P._line_floor({"url": "http://x"}, {}))["cre"]["capas"] == [{"capa": "RELAY"}] and calls

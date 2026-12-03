@@ -43,6 +43,7 @@ def reviewed_fixture(ws, man):
     """Synthetic external review input for plumbing only; never an owner/live review."""
     path = ws / man["provided_requirements"]["path"]
     d = json.loads(path.read_text())
+    d["scope_sha256"] = P.scope_identity(man)  # Bind this synthetic review to the current test order.
     d["review"] = {"status": "REVIEWED", "reviewed_by": "Synthetic fixture reviewer",
                    "reviewed_at": "2026-10-28", "record_ref": "fixture:NOT_A_LIVE_HUMAN_REVIEW",
                    "payload_sha256": digest(P.payload(d))}

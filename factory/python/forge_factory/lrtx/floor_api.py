@@ -15,11 +15,13 @@ from __future__ import annotations
 
 import glob
 import json
+import math
 import os
+import re
 import time
 from pathlib import Path
 
-from .progress_api import STALE_S, _load, _ts, progress, state_root
+from .progress_api import STALE_S, _current_phase1_refs, _jsonl, _load, _ts, progress, state_root
 
 PHASES = ("SWE.1", "SWE.2", "SWE.3", "SWE.4", "SWE.5", "SWE.6")
 HALL_NAMES = {"SWE.1": "Requirements", "SWE.2": "Architecture", "SWE.3": "Detailed design", "SWE.4": "Unit verification",
@@ -130,6 +132,16 @@ def node_cell(node: str) -> str:
     n = node.split("@")[0]
     if n.endswith("_serve"):
         return "tool"
+    if "_governance" in n:  # feature 020: the governance step (model), its time-box check and its coverage check
+        return "governance"
+    if n.endswith("_triage_gate"):  # owner SWE.2 review 2026-11-11: the triage gate checks the triage result
+        return "freeze"
+    if n.endswith("_triage"):  # the author model accepts or rejects defects routed to its phase (no edits)
+        return "author"
+    if "_iq_rework" in n:  # feature 018: SWE.1 phase 1 - the author reworks one flagged requirement alone
+        return "author"
+    if "_iq_inspect" in n or "_iq_check" in n:  # feature 018: SWE.1 phase 1 - each requirement inspected alone
+        return "inspector"
     if "inspect_gate" in n:
         return "gate"
     if "author_gate" in n or "delivery_check" in n or "freeze" in n:
@@ -139,6 +151,33 @@ def node_cell(node: str) -> str:
     if "author" in n:
         return "author"
     return "router"
+
+
+# Owner SWE.2 review 2026-11-11: SWE.2 runs as native agent nodes (no measured task progress), so each step says in a
+# plain sentence what it does.
+STEP_SENTENCES = {"SWE.1": {  # feature 020: the governance step of a functional-level SWE.1
+    "governance": "the model writes the governance package: input register, actors, use cases, open points",
+    "governance_more": "the model continues the governance package: input register, actors, use cases, open points",
+    "governance_cont": "checking the governance step's time box",
+    "governance_check": "checking coverage: every in-scope function and RM feature in a use case or an open point",
+}, "SWE.2": {
+    "author": "the author is drafting the architecture: document, static and dynamic diagrams, API call map",
+    "triage": "the author is triaging the defects sent back to the architecture (accept or reject, no edits)",
+    "author_gate": "tool checks: the diagrams render, every requirement is allocated, then the baseline is frozen",
+    "triage_gate": "checking the triage result before the fix",
+    "inspector": "the inspector is judging the SWE.2 checklist items against the frozen architecture",
+    "inspect_gate": "recording the inspection: PASS, or the findings go back to the author",
+    "route": "deciding: another repair cycle, or stop the order",
+    "reinspect": "checking whether the frozen architecture can go straight back to the inspector",
+}}
+
+
+def step_sentence(node: str) -> str | None:
+    """The plain sentence of a workflow node of a phase that has them (None otherwise)."""
+    n = node.split("@")[0]
+    if not (n.startswith("swe") and n[3:4].isdigit() and n[4:5] == "_") or n.endswith("_serve"):
+        return None
+    return STEP_SENTENCES.get(f"SWE.{n[3]}", {}).get(n[5:])
 
 
 def recent_speed(now: float, window_s: float = 600, calls: int = 5) -> dict | None:
@@ -157,21 +196,31 @@ def recent_speed(now: float, window_s: float = 600, calls: int = 5) -> dict | No
                 lines = f.read().decode(errors="replace").splitlines()
         except OSError:
             continue
+        cloud = name.startswith("cloud-bridge")
         for line in lines:
             try:
-                r = json.loads(line)
-            except ValueError:
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    continue
+                usage = record.get("usage") if cloud else record
+                model = record.get("model")
+                if not isinstance(usage, dict) or not isinstance(model, str) or not model:
+                    continue
+                latency = record.get("wall_ms" if cloud else "latency_ms")
+                tokens = usage.get("completion_tokens" if cloud else "tokens_output")
+                if (type(latency) not in (int, float) or not math.isfinite(latency) or latency <= 0
+                        or type(tokens) not in (int, float) or not math.isfinite(tokens) or tokens < 0):
+                    continue
+                at = _ts(record.get("ts" if cloud else "ts_utc"))
+            except (ValueError, OverflowError, OSError):
                 continue
-            cloud = name.startswith("cloud-bridge")
-            latency = r.get("wall_ms") if cloud else r.get("latency_ms")
-            tokens = (r.get("usage") or {}).get("completion_tokens") if cloud else r.get("tokens_output")
-            at = _ts(r.get("ts") if cloud else r.get("ts_utc")) or 0
-            # Bridge timestamps mark request start; the measurement is available when the call finishes.
-            if cloud and isinstance(latency, (int, float)):
+            if at is None:
+                continue
+            # Bridge timestamps mark request start. The measurement arrives after the call.
+            if cloud:
                 at += latency / 1000
-            if (r.get("model") and isinstance(latency, (int, float)) and latency > 0
-                    and isinstance(tokens, (int, float)) and tokens >= 0 and 0 <= now - at <= window_s):
-                rows.append({"model": r["model"], "latency_ms": latency, "tokens_output": tokens, "at": at})
+            if 0 <= now - at <= window_s:
+                rows.append({"model": model, "latency_ms": latency, "tokens_output": tokens, "at": at})
         if rows:  # avoid counting the same call in both gateway and bridge meters
             basis = "cloud bridge output tokens / wall time" if name.startswith("cloud-bridge") else basis
             break
@@ -181,17 +230,25 @@ def recent_speed(now: float, window_s: float = 600, calls: int = 5) -> dict | No
     model = rows[-1]["model"]
     mine = [r for r in rows if r["model"] == model][-calls:]
     lat = sum(float(r["latency_ms"]) for r in mine) / 1000
-    return {"model": model, "tok_s": round(sum(int(r["tokens_output"]) for r in mine) / lat) if lat else None,
+    try:
+        rate = sum(int(r["tokens_output"]) for r in mine) / lat if 0 < lat < math.inf else None
+    except OverflowError:
+        rate = None
+    return {"model": model, "tok_s": round(rate) if rate is not None and math.isfinite(rate) else None,
             "calls": len(mine), "basis": basis, "age_s": round(now - mine[-1]["at"])}
 
 
 def native(stages: dict | None, now: float) -> dict:
     """Per phase: model work of the Fabro nodes (output tokens, inference seconds, model-node visits); the node at work."""
-    out: dict = {"phases": {}, "node": None}
+    out: dict = {"phases": {}, "node": None, "last_progress_at": None}
     for sid, st in (stages or {}).items():
         node = sid.split("@")[0]
         ph = f"SWE.{node[3]}" if node.startswith("swe") and node[3:4].isdigit() else None
         tokens = ((st.get("usage") or {}).get("tokens") or {}).get("output") or 0
+        timestamps = [_ts(st.get(field)) for field in ("started_at", "finished_at", "completed_at")]
+        observed = [at for at in timestamps if at is not None and 0 < at <= now]
+        if observed:
+            out["last_progress_at"] = max(*observed, out["last_progress_at"] or 0)
         inf_ms = (st.get("timing") or {}).get("inference_time_ms") or st.get("live_inference_ms") or 0
         if ph:
             p = out["phases"].setdefault(ph, {"calls": 0, "out_tokens": 0, "model_s": 0})
@@ -420,6 +477,142 @@ def _supervisor_log(journal: Path, limit: int = 40) -> list[dict]:
     return out[-limit:][::-1]
 
 
+RECOVERY_LIVE_S = 6 * 3600  # same rule as line_conductor.RECOVERY_LIVE_S (a6f0cd5a)
+
+
+def _live_recovery(issue: dict, now: float) -> dict:
+    """Owner 2026-11-09 ("why Supervisor Station is still showing L42D"): the running Line Conductor (pinned code,
+    never touched by the owner-lane deployer) reports an issue RECOVERING whenever a later order of the part exists
+    without a package, even one that was never launched (USART L42D -> L42I, lineage ON_HOLD in the ladder). The floor
+    shows RECOVERING only while that later order has a native run and activity within RECOVERY_LIVE_S; otherwise the
+    issue is shown PARKED with a floor_note. The feed itself is never changed."""
+    if issue.get("status") != "RECOVERING":
+        return issue
+    ref = next((e.get("ref") for e in issue.get("evidence") or []
+                if e.get("kind") == "superseded_by" and str(e.get("ref") or "").startswith("workorders/")), None)
+    if not ref:
+        return issue
+    from ..afo.line_conductor import order_rec
+
+    later = ref.split("/", 1)[1]
+    ws = state_root() / "workorders" / later / "workspace"
+    try:
+        rec = order_rec(ws, now=now) if ws.is_dir() else None
+    except (OSError, ValueError):
+        return issue
+    if rec is not None and rec.get("rid") and rec.get("package") is None:
+        idle = now - float(rec.get("activity") or 0)
+        if idle < RECOVERY_LIVE_S:
+            return {**issue, "floor_retry": later}  # owner 2026-11-09: name the try that is repairing it
+        reason, since = "LATER_ORDER_IDLE", round(idle)
+    elif rec is not None and rec.get("package") is not None:
+        return issue  # the later order finished: the conductor decides RESOLVED or a new issue
+    else:
+        reason, since = "LATER_ORDER_NOT_LAUNCHED", None
+    note = {"feed_status": "RECOVERING", "reason": reason, "later_wo": later}
+    if since is not None:
+        note["idle_s"] = since
+    return {**issue, "status": "PARKED", "floor_note": note}
+
+
+SET_ASIDE_RX = re.compile(r"^WO-[A-Z0-9]+-SWE\d-([A-Z0-9]+)-")
+
+
+def _set_aside(issues: list[dict], ladder: dict) -> tuple[list[dict], list[dict]]:
+    """Owner 2026-11-09 ("Why the supervisory station is still showing USART ???"): the production Line Conductor keeps
+    an issue until a later order of the part passes, which never happens for a driver off the ladder. Open issues are
+    set aside when their driver is ON_HOLD (OFF_LADDER), still waiting for the ladder to reach it (LADDER_NOT_REACHED)
+    or not in the campaign at all (NOT_IN_CAMPAIGN). Resolved issues and issues of the active steps stay."""
+    if not ladder.get("available"):
+        return issues, []
+    by_tag = {s.get("tag"): s for s in ladder.get("steps") or [] if s.get("tag")}
+    keep, aside = [], []
+    for i in issues:
+        if i.get("status") == "RESOLVED":
+            keep.append(i)
+            continue
+        m = SET_ASIDE_RX.match(i.get("wo") or "")
+        s = by_tag.get(m.group(1)) if m else None
+        if s is None:
+            why = "NOT_IN_CAMPAIGN"
+        elif s.get("state") == "ON_HOLD":
+            why = "OFF_LADDER"
+        elif s.get("state") == "WAITING" and str(s.get("reason") or "").startswith(("AFTER:", "DEPENDS_ON:", "INPUT_GAP:")):
+            why = "LADDER_NOT_REACHED"
+        else:
+            keep.append(i)
+            continue
+        aside.append({**i, "set_aside": why, "ladder_lineage": s.get("lineage") if s else None})
+    return keep, aside
+
+
+# Owner 2026-11-11 ("if it is blocked why the supervisor all good?"): the Line Conductor (pinned, OBSERVE-only code) opens
+# an issue only for a run that started. Two stalls it never reports are watched here, read-only and model-free:
+# orders of one part refused again and again before they start, and a CRE-gated fix whose deploy keeps being deferred.
+WATCH_WINDOW_S = 12 * 3600
+WATCH_MIN_REFUSALS = 2
+WATCH_PRE_RUN = ("PRODUCT_LAUNCH_NOT_STARTED",)
+WATCH_DEFER_S = 15 * 60
+_WATCH_PART = re.compile(r"^(WO-[A-Z0-9]+-SWE\d-[A-Z0-9]+)-")
+
+
+def floor_watch(now: float, queue: Path | None = None, events: list | None = None) -> list[dict]:
+    """Codes and identifiers only: PRE_RUN_REFUSED when the newest orders of a part (last 12 h) ended refused before they
+    started at least twice in a row; DEPLOY_DEFERRED when a fix's deploy has been deferred for over 15 min and no deploy
+    happened since. A later order that ran, or any deploy, ends the stall."""
+    import sqlite3
+
+    out: list[dict] = []
+    q = queue or state_root() / "supervisor/line-queue.sqlite3"
+    try:
+        c = sqlite3.connect(f"file:{q}?mode=ro", uri=True, timeout=2)
+        try:
+            rows = c.execute("SELECT request_id, state, terminal_reason, created_epoch FROM afo_work_orders "
+                             "WHERE created_epoch > ? ORDER BY created_epoch DESC", (now - WATCH_WINDOW_S,)).fetchall()
+        finally:
+            c.close()
+    except (sqlite3.Error, OSError):
+        rows = []
+    parts: dict[str, dict] = {}
+    for rid, state, reason, at in rows:  # newest first; the run of refusals ends at the first order that was not
+        m = _WATCH_PART.match(rid or "")
+        if not m:
+            continue
+        s = parts.setdefault(m.group(1), {"n": 0, "open": True})
+        if not s["open"]:
+            continue
+        if state == "BLOCKED" and reason in WATCH_PRE_RUN:
+            s["n"] += 1
+            s.setdefault("last_wo", rid)
+            s["code"], s["first_at"] = reason, float(at or now)
+        else:
+            s["open"] = False
+    for part, s in parts.items():
+        if s["n"] >= WATCH_MIN_REFUSALS:
+            out.append({"kind": "PRE_RUN_REFUSED", "part": part, "count": s["n"], "last_wo": s["last_wo"],
+                        "code": s["code"], "since_s": round(now - s["first_at"])})
+    if events is None:
+        from .owner_lane_panel import deployer
+
+        try:
+            events = deployer().get("events") or []
+        except (OSError, ValueError):
+            events = []
+    deferred: dict[str, dict] = {}
+    for e in events:  # oldest first
+        if e.get("event") == "deployed":
+            deferred.clear()
+        elif e.get("event") == "deferred" and e.get("commit") and e.get("code") != "SUPERSEDED_BY_TIP":
+            d = deferred.setdefault(e["commit"], {"n": 0, "first": e.get("at")})
+            d["n"], d["code"] = d["n"] + 1, e.get("code")
+    for commit, d in deferred.items():
+        t = _ts(d["first"])
+        if t and WATCH_DEFER_S < now - t < WATCH_WINDOW_S:
+            out.append({"kind": "DEPLOY_DEFERRED", "commit": commit, "count": d["n"], "code": d["code"],
+                        "since_s": round(now - t)})
+    return out
+
+
 def supervisor_station(now: float | None = None) -> dict:
     """Autonomous line M1: the supervisor station from the Line Conductor's issues feed (FORGE_FLOOR_SUPERVISOR_FEED,
     contract forge-c/supervisor-issues/1). Read-only and model-free. A line without the variable has no supervisor
@@ -450,13 +643,28 @@ def supervisor_station(now: float | None = None) -> dict:
         stale_s = SUPERVISOR_STALE_S
     if age > stale_s:
         return {"available": False, "reason": "FEED_STALE", "age_s": age, "generated_at": feed["generated_at"]}
-    issues = [i for i in feed["issues"]
+    issues = [_live_recovery(i, now) for i in feed["issues"]
               if not (i["status"] == "RESOLVED" and now - (_ts(i.get("resolved_at")) or now) > RESOLVED_KEEP_S)]
+    from .owner_lane_panel import _ladder, _owner_folder
+
+    try:
+        issues, aside = _set_aside(issues, _ladder(_owner_folder()))
+    except (OSError, ValueError, TypeError, AttributeError):
+        aside = []
+    log = _supervisor_log(Path(p).with_name("issues.jsonl"))
+    try:  # owner 2026-11-11 ("most of the problems ... are unexpected or unexplained"): cause and outcome per issue
+        from .floor_why import annotate
+
+        annotate(feed["issues"], list(issues) + list(aside), log, state_root(),
+                 state_root() / "supervisor/line-queue.sqlite3", os.environ.get("FORGE_FLOOR_DEPLOYER_REPO"), now)
+    except Exception:  # noqa: BLE001 - an explanation never hides the station
+        pass
     return {"available": True, "schema": feed["schema"], "generated_at": feed["generated_at"], "age_s": age,
-            "supervisor": feed["supervisor"], "budgets": feed["budgets"], "issues": issues,
+            "supervisor": feed["supervisor"], "budgets": feed["budgets"], "issues": issues, "set_aside": aside,
             "progress": feed.get("progress", []),  # the last good part per lineage (owner rule 2026-11-03)
             "placement": feed.get("placement"),  # autonomous line M3: acting / observing and each lineage's orders
-            "log": _supervisor_log(Path(p).with_name("issues.jsonl"))}
+            "log": log,
+            "floor_watch": floor_watch(now)}
 
 
 HISTORY_S = 7 * 86400
@@ -498,7 +706,8 @@ def history(now: float) -> dict:
                 t = os.path.getmtime(bls[-1])
                 if t > refs.get((driver, ph), (0, 0))[0]:
                     refs[(driver, ph)] = (t, len(bl["files"]))
-    _HISTORY.update(at=now, typical={n: {"s": round(_median(v)), "n": len(v)} for n, v in durs.items()},
+    _HISTORY.update(at=now, typical={n: {"s": round(_median(v)), "n": len(v), "max": round(max(v))}
+                                     for n, v in durs.items()},
                     refs={k: v[1] for k, v in refs.items()})
     return _HISTORY
 
@@ -589,19 +798,77 @@ def tool_rounds(ws: Path, phase: str) -> list[list[dict]]:
     return rounds
 
 
-def _work_products(ws: Path, phase: str) -> int:
-    try:
-        from ..inspection.engine import Store
+def _artifact_tally(ws: Path, phase: str, log: list[dict]) -> dict:
+    """Count current work-product files. Approval requires a PASS on their current baseline."""
+    from ..inspection.engine import Store
 
-        return len(Store(ws).files_of(phase))
-    except Exception:  # noqa: BLE001
-        return 0
+    store = Store(ws)
+    try:
+        created = len(store.files_of(phase))
+    except OSError:
+        return {"approved": None, "created": None}
+    gate = next((e.get("gate") or {} for e in reversed(log)
+                 if e.get("phase") == phase and e.get("step") == "inspect"), {})
+    approved = 0
+    if created and gate.get("decision") == "PASS":
+        try:
+            baseline = store.latest_baseline(phase)
+            inspections = store.inspections(phase)
+            inspection = inspections[-1] if inspections else {}
+            if (baseline and inspection.get("verdict") == "PASS"
+                    and inspection.get("inspection_id") == gate.get("reason")
+                    and inspection.get("baseline_id") == baseline["baseline_id"]
+                    and inspection.get("baseline_hash") == baseline["baseline_hash"]
+                    and not store.stale_reason(phase, baseline)):
+                approved = created
+        except (OSError, ValueError, KeyError, TypeError):
+            pass  # Unreadable evidence cannot establish a PASS.
+    return {"approved": approved, "created": created}
+
+
+def _requirement_tally(ws: Path) -> dict | None:
+    """Use the latest individual verdict for each current requirement version."""
+    base = ws / ".forge-run/lrtx/SWE.1"
+    assembly = _load(base / "assembly.json")
+    ids = assembly.get("swr") if isinstance(assembly, dict) else None
+    if not isinstance(ids, dict) or not ids:
+        return None
+    refs = _current_phase1_refs(ws)
+    if refs is None:
+        return {"approved": None, "created": len(ids)}
+    verdicts = {(row.get("tk"), row.get("sha")): row.get("passed") is True
+                for row in _jsonl(base / "phase1/verdicts.jsonl") if isinstance(row, dict)}
+    return {"approved": sum(verdicts.get(ref, False) for ref in refs), "created": len(refs)}
+
+
+def _total_tallies(tallies: list[dict]) -> dict:
+    totals = {}
+    for key in ("approved", "created"):
+        values = [tally[key] for tally in tallies]
+        totals[key] = None if None in values else sum(values)
+    return totals
+
+
+def governance(ws: Path) -> dict | None:
+    """Feature 020: the governance package of a functional-level SWE.1 (state, uncovered count, use cases, open
+    points); None for an order without one."""
+    man = _load(ws / ".forge-run/manifest.json") or {}
+    st = _load(ws / ".forge-run/lrtx/SWE.1/governance/status.json")
+    if man.get("swe1_level") != "functional" and not isinstance(st, dict):
+        return None
+    st = st if isinstance(st, dict) else {}
+    pkg = _load(ws / "workproducts/SWE.1/governance/governance-package.json")
+    pkg = pkg if isinstance(pkg, dict) else {}
+    return {"state": st.get("state"), "uncovered": len(st.get("uncovered") or []),
+            "use_cases": len(pkg.get("use_cases") or []), "open_points": len(pkg.get("open_points") or [])}
 
 
 def order(ws: Path, now: float | None = None) -> dict:
     """One work order as the floor sees it."""
     now = now or time.time()
     man = _load(ws / ".forge-run/manifest.json") or {}
+    recovery = man.get("fresh_recovery_from")
+    retry_of = recovery.get("work_order") if isinstance(recovery, dict) and recovery.get("kind") == "LINE_RETRY" else None
     target = (man.get("phase_scope") or {}).get("stop_after") or "SWE.6"
     log = _gate_log(ws)
     pkg = _load(ws / ".forge-run/package.json")
@@ -684,21 +951,39 @@ def order(ws: Path, now: float | None = None) -> dict:
         rw = sum(p["reworks"] for p in phases.values())
         note = "every phase at first inspection" if all(p["first_pass"] for p in phases.values() if p["inspections"]) \
             else f"{rw} rework cycle{'s' if rw != 1 else ''}"
-    wp = {"have": _work_products(ws, at), "phase": at} if state == "RUNNING" else None
+    artifact_phases = set(phases)
+    if state == "RUNNING" and at in PHASES:
+        artifact_phases.add(at)
+    artifacts = {ph: _artifact_tally(ws, ph, log) for ph in artifact_phases}
+    wp = {"have": artifacts[at]["created"] or 0, "phase": at} if state == "RUNNING" and at in artifacts else None
+    eta = None
+    if state == "RUNNING":  # owner 2026-11-14 "add the whole-order eta too"
+        from .order_eta import order_eta
+        try:
+            eta = order_eta(ws, active, now)
+        except Exception:  # noqa: BLE001 - an estimate never hides the order
+            eta = None
     tools = {ph: tool_rounds(ws, ph) for ph in TOOLS if ph in phases}
     tool_prog = {ph: tool_progress(ws, ph) for ph in TOOLS if ph in phases}
     detail = {ph: tool_detail(ws, ph) for ph in TOOLS if ph in phases}
     newest_task = max([_ts((_load(Path(f)) or {}).get("at")) or 0
                        for f in glob.glob(str(ws / ".forge-run/lrtx" / at / "packets/*.json"))] + [0])
+    last_progress = max([p["last"] or 0 for p in phases.values()]
+                        + [newest_task, nat.get("last_progress_at") or 0])
     return {"wo": man.get("work_order") or ws.parent.name, "part": man.get("driver"), "target": target, "at": at,
             "state": state, "note": note, "created": created, "phases": phases, "active": active, "node": node, "wp": wp,
+            "requirement_set": prog.get("requirement_set"), "artifacts": artifacts, "requirements": _requirement_tally(ws),
+            "eta": eta, "native_running_observed": life == "running",
             "tools": tools, "progress": tool_prog, "tool_detail": detail, "newest_task": newest_task,
-            "resumed_from": resumed, "newest": max([p["last"] or 0 for p in phases.values()] + [created or 0])}
+            "last_progress_at": last_progress or None,
+            "resumed_from": resumed, "retry_of": retry_of if isinstance(retry_of, str) else None,
+            "newest": max([p["last"] or 0 for p in phases.values()] + [created or 0]),
+            "governance": governance(ws), "swe1_level": man.get("swe1_level")}
 
 
 STEP = {"FROZEN": "passed", "PASS": "passed", "INJECTED": "passed", "UNCHANGED": "passed", "REJECTED": "rejected",
         "REWORK": "rejected", "BLOCKED": "stopped"}
-WAIT_FOR = {"tool": None, "author": "the tool changer", "freeze": "the author cell", "inspector": "the freeze gate",
+WAIT_FOR = {"tool": None, "governance": "the tool changer", "author": "the tool changer", "freeze": "the author cell", "inspector": "the freeze gate",
             "gate": "the inspection cell", "router": "the inspection gate"}
 
 
@@ -756,9 +1041,24 @@ def _bar(cell: str, run: dict | None, a: dict, nd: dict | None, at_cell: str | N
     deterministic check, or waiting/idle. Every bar says which kind it is."""
     if run is None:
         return {"kind": "idle"}
+    if (cell == "author" and phase == "SWE.1" and (requirement_set := run.get("requirement_set"))
+            and (at_cell != "author" or requirement_set["assembling"])):
+        steps = [step.copy() for step in requirement_set["steps"]]
+        if requirement_set["assembling"]:
+            current = next((step for step in steps[:2] if step["status"] == "pending"), None)
+        elif at_cell == "freeze":
+            current = next((step for step in steps[2:] if step["status"] == "pending"), None)
+        else:
+            current = None
+        if current is not None:
+            current["status"] = "running"
+        return {"kind": "requirements", "steps": steps}
     if a and cell == at_cell and a.get("total"):
         return {"kind": "measured", "done": a.get("done"), "total": a.get("total"), "unit": a.get("unit"),
-                "eta": a.get("eta_utc"), "sub": "running the tool checks (build, static analysis)" if a.get("checking") else None}
+                "eta": a.get("eta_utc"), "eta_at": a.get("eta_at"),
+                "sub": (a.get("check_text") or "running the tool checks (build, static analysis)") if a.get("checking") else None}
+    if a and cell == at_cell:  # the structured author/inspector at work, its total not known yet: time, never "waiting"
+        return {"kind": "estimate", "elapsed_s": a.get("elapsed_s") or 0, "node": f"{phase} {a.get('step')}"}
     if nd and cell == at_cell:
         if cell in ("freeze", "gate", "router"):
             return {"kind": "step", "step": "checking", "node": nd["node"]}
@@ -767,6 +1067,7 @@ def _bar(cell: str, run: dict | None, a: dict, nd: dict | None, at_cell: str | N
         bar = {"kind": "estimate", "elapsed_s": el, "node": nd["node"]}
         if typ and typ["s"]:
             bar.update(pct=min(95, round(el / typ["s"] * 100)), typical_s=typ["s"], n=typ["n"], over=el > typ["s"])
+            bar.update(node_eta(el, typ, now))
         if cell == "author" and run.get("wp"):
             ref = history(now)["refs"].get((run.get("part"), phase))
             bar["work_products"] = {"have": run["wp"]["have"], "expect": ref}
@@ -776,6 +1077,20 @@ def _bar(cell: str, run: dict | None, a: dict, nd: dict | None, at_cell: str | N
     if last in STEP:  # the router's REWORK is a repair it granted, not a rejection
         return {"kind": "step", "step": "rework" if cell == "router" and last == "REWORK" else STEP[last], "decision": last}
     return {"kind": "waiting", "for": "the tool station" if cell == "freeze" and phase in TOOLS else WAIT_FOR.get(cell)}
+
+
+def node_eta(elapsed: float, typ: dict, now: float) -> dict:
+    """Owner 2026-11-14 "review the eta for all the cells": the ETA of a node timed against its earlier runs - its
+    start plus the typical (median) duration while it is within it, then its start plus the longest earlier run
+    (basis "longest"); past every earlier run there is no honest end time and the bar says so (basis "past_longest")."""
+    start = now - elapsed
+    if elapsed < typ["s"]:
+        at, basis = start + typ["s"], "typical"
+    elif typ.get("max") and elapsed < typ["max"]:
+        at, basis = start + typ["max"], "longest"
+    else:
+        return {"eta": None, "eta_at": None, "eta_basis": "past_longest"}
+    return {"eta": time.strftime("%H:%M", time.gmtime(at)), "eta_at": round(at), "eta_basis": basis}
 
 
 def _cells(phase: str, orders: list[dict], now: float | None = None) -> list[dict]:
@@ -803,12 +1118,14 @@ def _cells(phase: str, orders: list[dict], now: float | None = None) -> list[dic
         if a.get("current"):
             job = f"{wo} · now {a['current']}"
         elif a.get("checking"):
-            job = f"{wo} · all {a.get('total')} tasks valid, tool checks"
+            job = f"{wo} · all {a.get('total')} tasks valid, " + ("assembly and checks" if phase == "SWE.1" else "tool checks")
+        elif nd and step_sentence(nd["node"]):
+            job = f"{wo} · {step_sentence(nd['node'])}" + (f" ({nd['elapsed_s'] // 60} min)" if nd.get("elapsed_s") else "")
         elif nd:
             job = f"{wo} · node {nd['node']}" + (f", {nd['elapsed_s'] // 60} min" if nd.get("elapsed_s") else "")
         else:
             job = wo
-    prog = {"done": a.get("done"), "total": a.get("total"), "unit": a.get("unit"), "eta": a.get("eta_utc")} if a else None
+    prog = {"done": a.get("done"), "total": a.get("total"), "unit": a.get("unit"), "eta": a.get("eta_utc"), "eta_at": a.get("eta_at")} if a else None
     speed = None
     rs = recent_speed(now or time.time()) if run is not None and run.get("state") == "RUNNING" else None
     if rs and rs.get("tok_s"):
@@ -839,6 +1156,7 @@ def _cells(phase: str, orders: list[dict], now: float | None = None) -> list[dic
          "what": "Writes the work products, one task at a time.",
          "counters": [["calls", agg("calls")], ["output tokens", agg("out_tokens")], ["model hours", round(agg("model_s") / 3600, 1)]]},
         {"id": "freeze", "bar": bar("freeze"), "name": "Freeze gate", "tag": "deterministic check", "state": state("freeze"),
+         "job": job if at_cell == "freeze" and nd else None,
          "what": "Checks format, coverage and obligations, then freezes the baseline.",
          "counters": [["frozen", agg("frozen")], ["rejected", agg("rejected")]]},
         {"id": "inspector", "bar": bar("inspector"), "name": "Inspection cell", "tag": insp_tag, "state": state("inspector"),
@@ -848,10 +1166,12 @@ def _cells(phase: str, orders: list[dict], now: float | None = None) -> list[dic
          "what": "Independent review of every checklist item against the frozen baseline.",
          "counters": [["orders inspected", len(insp)]]},
         {"id": "gate", "bar": bar("gate"), "name": "Inspection gate", "tag": "deterministic check", "state": state("gate"),
+         "job": job if at_cell == "gate" and nd else None,
          "what": "Records PASS or sends the findings back for rework.",
          "counters": [["first pass", f"{sum(1 for o in insp if o['phases'][phase]['first_pass'])}/{len(insp)}"],
                       ["reworks", agg("reworks")]]},
         {"id": "router", "bar": bar("router"), "name": "Rework router", "tag": "deterministic", "state": state("router"),
+         "job": job if at_cell == "router" and nd else None,
          "why": stopped_recent["note"] if stopped_recent is not None else None,
          "what": "Grants another repair cycle, or stops an order that is stuck.",
          "counters": [["repairs granted", agg("reworks")], ["stopped", sum(1 for o in here if o["state"] == "STOPPED"
@@ -860,7 +1180,81 @@ def _cells(phase: str, orders: list[dict], now: float | None = None) -> list[dic
     tc = _tool_cell(phase, run, here, a)
     if tc is not None:
         cells.insert(2, tc)  # between the author cell and the freeze gate
+    gc = _governance_cell(phase, run, here, nd, at_cell, job, now)
+    if gc is not None:
+        cells.insert([c["id"] for c in cells].index("author"), gc)  # feature 020: before the author cell
+    return cell_forecast(cells, at_cell if run is not None else None, (run or {}).get("eta"))
+
+
+FLOW = ("author", "tools", "freeze", "inspector", "gate", "router")  # the loop an order walks in a hall
+MODEL_CELLS = ("author", "inspector")
+
+
+def cell_forecast(cells: list[dict], at_cell: str | None, order_eta: dict | None) -> list[dict]:
+    """Owner 2026-11-15 ("ETA is still not being calculated in runtime in all the cells"): a forecast on every waiting
+    cell of the hall with the running order, from the cell at work (recomputed on every load). Walking the loop from
+    the cell at work, the cells up to and including the next model cell - and the tool changer that loads its model -
+    are reached when the cell at work ends: next_at = its ETA (deterministic checks take seconds). Cells after that
+    model cell wait on a step whose length is not known yet: by_at = the whole-order ETA, the latest they are needed."""
+    if at_cell is None:
+        return cells
+    by = {c["id"]: c for c in cells}
+    work = by.get(at_cell)
+    t = (work or {}).get("bar", {}).get("eta_at") if work else None
+    order_at = (order_eta or {}).get("at")
+    present = [i for i in FLOW if i in by]
+    if at_cell not in present:
+        return cells
+    k = present.index(at_cell)
+    loop = present[k + 1:] + present[:k]
+    soon, after = [], []
+    for i in loop:  # everything after the first model cell reached waits on that model step
+        (after if after or (soon and soon[-1] in MODEL_CELLS) else soon).append(i)
+    if "tool" in by and any(i in MODEL_CELLS for i in soon):
+        soon.append("tool")
+    for i in soon + after:
+        bar = by[i].setdefault("bar", {})
+        if i in soon and t:
+            bar.update(next_at=t, next_after=work.get("name"), by_at=None)
+        elif order_at:
+            bar.update(next_at=None, next_after=None, by_at=order_at)
     return cells
+
+
+def _governance_cell(phase: str, run: dict | None, here: list[dict], nd: dict | None, at_cell: str | None,
+                     job: str | None, now: float) -> dict | None:
+    """Feature 020 (owner 2026-11-12): the governance step of a functional-level SWE.1 as a cell of its own - the
+    model writes the package, a deterministic check proves its coverage; shown only in the SWE.1 hall and only when
+    the running order or an order of the hall is functional."""
+    if phase != "SWE.1":
+        return None
+    mine = [o for o in ([run] if run is not None else []) + here if o.get("swe1_level") == "functional"
+            or o.get("governance")]
+    if not mine:
+        return None
+    subject = run if run is not None and (run.get("swe1_level") == "functional" or run.get("governance")) else None
+    g = (subject or {}).get("governance") or {}
+    working = subject is not None and at_cell == "governance"
+    why = None
+    if working:
+        bar, state = _bar("governance", subject, {}, nd, at_cell, phase, now), "working"
+    elif g.get("state") == "COVERAGE_PASS":
+        bar, state = {"kind": "step", "step": "passed", "decision": "COVERAGE_PASS"}, "done"
+    elif g.get("state") == "COVERAGE_FAIL":
+        n = g.get("uncovered") or 0
+        bar, state = {"kind": "step", "step": "rejected", "decision": "COVERAGE_FAIL"}, "stopped"
+        why = f"{n} in-scope item{'s' if n != 1 else ''} uncovered: the SWE.1 author did not start"
+    elif subject is not None:
+        bar, state = {"kind": "waiting", "for": WAIT_FOR["governance"]}, "waiting"
+    else:
+        bar, state = {"kind": "idle"}, "idle"
+    passed = sum(1 for o in here if (o.get("governance") or {}).get("state") == "COVERAGE_PASS")
+    return {"id": "governance", "bar": bar, "name": "Governance cell", "tag": "model step + coverage check",
+            "state": state, "job": job if working else None, "why": why,
+            "what": "Writes the module's governance package (input register, actors, use cases, open points), then "
+                    "checks that every in-scope function and RM feature is in a use case or an open point.",
+            "counters": [["packages passed", passed], ["use cases", g.get("use_cases") or 0],
+                         ["open points", g.get("open_points") or 0]]}
 
 
 def _focus_state(o: dict, ph: str) -> str:
@@ -923,12 +1317,22 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
             state = _focus_state(sel, ph)
         else:
             state = "working" if running else "history" if passed or stopped else "idle"
+        counted = [o for o in scope if sel or not o["phases"].get(ph, {}).get("carried")]
+        artifacts = [o["artifacts"][ph] for o in counted if ph in o.get("artifacts", {})]
+        requirements = []
+        if ph == "SWE.1":
+            # A fresh line retry replaces its predecessor's tally as soon as the retry enters the view.
+            replaced = {o["retry_of"] for o in counted if o.get("retry_of") and o["retry_of"] != o["wo"]}
+            requirements = [o["requirements"] for o in counted if o["wo"] not in replaced and o.get("requirements")]
         halls.append({"id": ph, "name": HALL_NAMES[ph], "state": state, "entered": len(here), "passed": len(passed),
+                      "artifacts": _total_tallies(artifacts),
+                      "requirements": _total_tallies(requirements) if requirements else None,
                       "inspected": len(insp), "first_pass": sum(1 for o in insp if o["phases"][ph]["first_pass"]),
                       "reworks": sum(o["phases"][ph]["reworks"] for o in here), "stopped": len(stopped),
                       "cycle_min": round(sum(cyc) / len(cyc)) if cyc else None,
                       "running": [o["wo"].replace("WO-F014-", "") for o in running],
-                      "cells": _cells(ph, scope, now) if here and state != "out" else []})
+                      # owner 2026-11-09 ("I dont see the cells"): a just-launched order has no gate entry yet
+                      "cells": _cells(ph, scope, now) if (here or running) and state != "out" else []})
     done = [o for o in orders if o["state"] == "DONE"]
     model_s = sum(p["model_s"] for o in orders for p in o["phases"].values())
     out_tokens = sum(p["out_tokens"] for o in orders for p in o["phases"].values())
@@ -957,26 +1361,47 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
         monitor = snapshot(sup, orders, resource_station, recent_speed(now), now=now)
     except (OSError, ValueError, TypeError, KeyError):
         monitor = {"available": False, "reason": "RUNTIME_OBSERVATION_UNKNOWN"}
+    from .owner_lane_panel import cre, deployer, owner_lane
+
+    def _safe_deployer(fn):  # owner 2026-11-08: the self-healing story never hides the floor
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001
+            return {"available": False, "reason": f"DEPLOYER_ERROR:{type(exc).__name__}"}
+
+    try:  # owner 2026-11-07: the owner lane and self-healing panel never hides the floor either
+        lane = owner_lane(now)
+    except Exception as exc:  # noqa: BLE001
+        lane = {"available": False, "reason": f"OWNER_LANE_ERROR:{type(exc).__name__}"}
+    from .maintenance_status import observe
+
+    recovery = observe(os.environ.get("FORGE_FLOOR_MAINTENANCE_RECEIPT"))
     return {"schema": "forge-c/factory-floor/1", "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
             "supervisor": sup,
             "monitor": monitor,
+            "maintenance_recovery": recovery,
+            "owner_lane": lane,
+            "cre": cre(),
+            "deployer": _safe_deployer(deployer),
             "shift_start": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(start)),
             "kpis": {"on_floor": sum(1 for o in orders if o["state"] == "RUNNING"), "completed": len(done),
                      "orders": len(orders), "fpy_swe1": [h1["first_pass"], h1["inspected"]],
+                     # owner SWE.2 review 2026-11-11: the first-pass yield of every hall, not only SWE.1
+                     "fpy_by_hall": {h["id"]: [h["first_pass"], h["inspected"]] for h in halls if h["id"] in PHASES},
                      "reworks": sum(h["reworks"] for h in halls), "stopped": sum(1 for o in orders if o["state"] == "STOPPED"),
                      "model_hours": round(model_s / 3600, 1), "out_tokens": out_tokens, "line_tok_s": line,
                      "station": resource_station},
             "halls": halls,
             "focus": None if sel is None else {
                 "wo": sel["wo"], "part": sel.get("part"), "target": sel.get("target"), "state": sel["state"],
-                "at": sel["at"], "note": sel.get("note"), "resumed_from": sel.get("resumed_from"),
+                "at": sel["at"], "note": sel.get("note"), "resumed_from": sel.get("resumed_from"), "eta": sel.get("eta"),
                 "phases_passed": sum(1 for p in sel["phases"].values() if p["passed"]),
                 "phases_in_route": len(PHASES[:PHASES.index(sel["target"]) + 1]) if sel.get("target") in PHASES else 6,
                 "reworks": sum(p["reworks"] for p in sel["phases"].values()),
                 "model_hours": round(sum(p["model_s"] for p in sel["phases"].values()) / 3600, 1),
                 "out_tokens": sum(p["out_tokens"] for p in sel["phases"].values()),
                 "elapsed_min": round((now - sel["created"]) / 60) if sel.get("created") and sel["state"] == "RUNNING" else None},
-            "orders": [{k: o.get(k) for k in ("wo", "part", "target", "at", "state", "note", "resumed_from")} |
+            "orders": [{k: o.get(k) for k in ("wo", "part", "target", "at", "state", "note", "resumed_from", "eta")} |
                        {"route": {ph: ("carried" if v["carried"] else "ok" if v["passed"]
                                        else "run" if o["state"] == "RUNNING" and o["at"] == ph
                                        else "no" if o["state"] == "STOPPED" and o["at"] == ph else "—")

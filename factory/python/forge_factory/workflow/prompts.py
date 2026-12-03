@@ -825,6 +825,8 @@ CONTRACT_SWE3 = ("Implement the interface exactly as workproducts/SWE.2/api_call
 
 
 def contract_step(phase: str) -> list[str]:
+    if (ASSESSMENT["manifest"] or {}).get("vendor_code_recovery"):
+        return []
     hal = _layer() != "LL"
     if phase == "SWE.1":
         ex = ('{\"case\":\"HSE_ENABLE\",\"swr\":\"SWR-002\",\"register\":\"RCC_CR\",\"field\":\"HSEON\",'
@@ -886,6 +888,37 @@ BROWNFIELD_SWE2 = (
     "requirement case, set that case's api_calls function to \"NONE\" (args []) and write 'NONE (no delivered code)' in "
     "its allocation row: the gate reports it as a NO_CODE finding for the owner. Add a section '## Delivered functions "
     "without requirement' listing every delivered scope function that no requirement needs (or 'none').")
+VENDOR_SWE2_CASES = (
+    "Read the recovered requirement attributes and their cited document excerpts using read_file offsets. Allocate "
+    "the functional requirements to their actual vendor operations. Write workproducts/SWE.2/vendor_conformance_cases.json "
+    "with schema forge-c/vendor-conformance-cases/1 and a cases array. Each case contains id, requirement (SWR id), "
+    "operation (exact API), source (input_id, locator, verbatim quote), configuration (applicable device and mode), "
+    "args (instance and scalar as C literals), register (RM register), mask and expected (integers). The observer "
+    "qualifies LL_TIM_SetCounter on TIM2 under RM0486 Rev 4 section 54.5.12 in configuration 'TIM2 UIFREMAP=0 DITHEN=0' "
+    "with register TIM_CNT and mask 4294967295. Select a high-bit test input and derive the expected full counter "
+    "value from the applicable passage. This is one verified case, with other operations outside this observer's "
+    "qualified coverage. Carry unresolved conflicts as DOCUMENT_CONFLICT and uncertain evidence as SOURCE_UNCERTAIN "
+    "in the architecture with the cited sources and affected operations.")
+VENDOR_SWE2_REVIEW = (
+    "Independently check workproducts/SWE.2/vendor_conformance_cases.json against the frozen SWE.1 requirement and "
+    "the cited applicable datasheet or reference manual. Use the document section files from inputs/index.md. Confirm the "
+    "case configuration, mask and expected value using the document and the case inputs. Cite the case and the "
+    "document passage. Mark contradictory or inconclusive source evidence as an input gap. The vendor implementation "
+    "and the test bench do not define the expected value.")
+# CAPA-242 (SPI LL L41E-G: every SWE.2 author request refused CAPABILITY_LIMIT at ~115k input tokens): the manifest
+# without its resume identity, and the delivered code by line ranges from the factory's API index.
+BROWNFIELD_SWE2_BRIEF = (
+    "read_file .forge-run/delivery/swe2-brief.json: it is .forge-run/manifest.json without the resume identity (the "
+    "same scope, delivery and delivered entries); read it instead of the manifest. The delivered files are large: "
+    "read_file .forge-run/delivery/api-index.md, which lists every in-scope delivered function with its signature and "
+    "the line range of its comment and body, and read delivered code only with read_file offset/limit on those ranges "
+    "(each range once); never read a whole delivered file.")
+# CAPA-243 (SPI HAL L46: 2 of 3 SWE.2 author cycles refused CAPABILITY_LIMIT at ~115k input tokens after reading the
+# whole provided ST LL header): the provided LL through the factory's index (brownfield/api_index.write_provided).
+PROVIDED_LL_INDEX = (
+    "the PROVIDED LL software/ll/stm32n6xx_ll_rcc.h (frozen) through its index: read_file .forge-run/provided-ll-api.md "
+    "(its constant groups and every LL function with signature and line range), then read the header only with "
+    "read_file offset/limit on the ranges you need (each range once; never the whole header)")
 BROWNFIELD_SWE3 = [
     "read_file workproducts/SWE.3/delivered_code_facts.json (deterministic facts of the delivered scope functions: "
     "file, line, kind, register effects) and workproducts/SWE.3/code_trace_map.seed.json.",
@@ -977,6 +1010,10 @@ def assessment_scope_note() -> str:
             "example requirement counts do not narrow it. Account for every requested source section and field; "
             "record justified exclusions against the actual out-of-scope text, never an omitted catalog entry. "
             "Missing coverage is a finding, not a completed reduced product. ")
+    if manifest.get("vendor_code_recovery"):
+        return note + ("Use the applicable datasheet and reference manual for documented behavior and the vendor code "
+                       "for observed API behavior outside their coverage. Treat the work-order targets and all benches "
+                       "as verification context. Record the estimated static RAM footprint in SWE.2.")
     if "semantic_required_operations" in manifest:
         note += ("semantic_required_operations lists source-bound engine capability preflight forms. Preserve "
                  "that frozen catalog; it does not allocate additional driver APIs or query requirements. "
@@ -1085,7 +1122,22 @@ def author_prompt(phase: str) -> str:
     if BROWNFIELD["mode"] and phase == "SWE.3":  # feature 008: describe the delivered code, never write it
         body = brownfield_swe3_steps()
     elif BROWNFIELD["mode"] and phase == "SWE.2":
-        body = body[:1] + [BROWNFIELD_SWE2] + body[1:]
+        if (ASSESSMENT.get("manifest") or {}).get("vendor_code_recovery"):
+            body = [
+                "Read the frozen SWE.1 requirements and requirement_attributes.json. Use inputs/index.md to find the "
+                "manual sections cited by the relevant requirements. Describe the actual delivered components, "
+                "their interfaces, dependencies and register access. Capture timing, failures, concurrency, and an "
+                "estimated memory and stack footprint. Map each SWR to its actual delivered APIs. Document unresolved "
+                "engineering decisions and delivered functions without requirements.",
+                "Write workproducts/SWE.2/software_architecture.md and the corresponding component and sequence views "
+                "in architecture_static.puml and architecture_dynamic.puml under workproducts/SWE.2. Use the applicable "
+                "hardware register names and names of delivered operations. Validate the work products using "
+                "mcp__forge_docs_mcp__validate_artifact.",
+                VENDOR_SWE2_CASES,
+                "Reply PASS when the work products are ready for the deterministic gate.",
+            ]
+        else:
+            body = body[:1] + [BROWNFIELD_SWE2] + body[1:]
     if BROWNFIELD["mode"] and phase != "SWE.1":
         body = [delivered_note()] + body
     if _layer() == "HAL" and phase == "SWE.2" and STANDALONE["on"]:  # F015: ST's HAL on the registers, no LL
@@ -1094,9 +1146,10 @@ def author_prompt(phase: str) -> str:
                           "framework headers stm32n6xx_hal.h, stm32n6xx_hal_def.h, stm32n6xx_hal_conf.h and the CMSIS "
                           "device header are delivered dependencies)") for x in body]
     elif _layer() == "HAL" and phase == "SWE.2":  # ADR-0009: the HAL is designed on the PROVIDED, frozen LL
+        ll = (PROVIDED_LL_INDEX if PROVIDED_API["api"] else  # CAPA-243: a provided ST LL header is large
+              "software/ll/stm32n6xx_ll_rcc.h (PROVIDED LL, frozen)")
         body = [x.replace("Read workproducts/SWE.1/software_requirements.md and",
-                          "Read workproducts/SWE.1/software_requirements.md, software/ll/stm32n6xx_ll_rcc.h (PROVIDED "
-                          "LL, frozen) and")
+                          f"Read workproducts/SWE.1/software_requirements.md, {ll} and")
                  .replace("Components (LL header-only stm32n6xx_ll_rcc.h, HAL stm32n6xx_hal_rcc.c/.h)",
                           "Components (PROVIDED LL header-only stm32n6xx_ll_rcc.h from the verified LL work order - the "
                           "HAL calls only the LL_RCC_ functions it declares; HAL stm32n6xx_hal_rcc.c/.h)")
@@ -1105,6 +1158,8 @@ def author_prompt(phase: str) -> str:
                           "it calls:")
                  for x in body]
     manifest = [] if phase in ("SWE.3", "SWE.4") else ["read_file .forge-run/manifest.json."]  # saves turn budget
+    if BROWNFIELD["mode"] and phase == "SWE.2":  # CAPA-242: the native author's context stays under its bound
+        manifest = [BROWNFIELD_SWE2_BRIEF]
     extra = [FIX_DEFECTS.format(p=phase)] if phase in ("SWE.1", "SWE.2") else \
         [DEFECT_RULE] if phase in ("SWE.4", "SWE.5", "SWE.6") else []
     tr = {"SWE.2": "swe2", "SWE.3": "swe3", "SWE.4": "ut", "SWE.5": "it", "SWE.6": "vt"}.get(phase)
@@ -1150,6 +1205,8 @@ def inspector_prompt(phase: str, checklist: dict | None = None) -> str:
              *([INSPECT_DEFECT] if phase != "SWE.1" else [OWNER_SCOPE_NOTE]),
              *([provided_code_ownership_note(phase)] if provided_code_ownership_note(phase) else []),
              *([INSPECT_DELIVERED] if BROWNFIELD["mode"] and phase != "SWE.1" else []),
+             *([VENDOR_SWE2_REVIEW]
+               if phase == "SWE.2" and (ASSESSMENT.get("manifest") or {}).get("vendor_code_recovery") else []),
              *([REGISTER_BLOCK_NOTE] if phase in ("SWE.2", "SWE.3") else []),
              *([GATE_DECLARED_CHECK.format(p=phase)] if phase in ("SWE.4", "SWE.5", "SWE.6") else []),
              *([WORK_ORDER_SCOPE_NOTE] if phase in ("SWE.4", "SWE.5", "SWE.6") else []),

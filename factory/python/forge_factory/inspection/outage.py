@@ -110,6 +110,10 @@ def pending(ws: Path, phase: str, since: str = "") -> dict | None:
 
 def route_decision(g: dict, row: dict) -> dict:
     step = row.get("step")
+    if row.get("status") == "INSPECTION_CAPACITY":
+        return {**g, "decision": "BLOCKED", "reason": "INSPECTION_CAPACITY: repartition and resume the inspector",
+                "infra_outcome": {"code": "INSPECTION_CAPACITY", "step": step, "retryable": True,
+                                  "issues": list(row.get("issues", []))}}
     return {**g, "decision": "BLOCKED",
             "reason": f"{INFRA}: {CODE} during the {step} visit (model calls refused or unreachable after the bounded "
                       "wait-and-retry); retryable infrastructure outcome, not a product rejection - resume the phase "

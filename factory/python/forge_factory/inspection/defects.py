@@ -137,7 +137,7 @@ def claim_delivered_fixes(ws: Path) -> list[str]:
 
 def report(ws: Path, *, detected_phase: str, reported_by: str, kind: str, summary: str,
            requirement_ids: list[str], test_files: list[str], evidence_refs: list[str],
-           requirement_quote: str = "") -> dict:
+           requirement_quote: str = "", recovery_case: dict | None = None) -> dict:
     """Validate deterministically and record a defect. Raises DefectError with a stable code on refusal."""
     if kind not in KINDS:
         raise DefectError(f"UNKNOWN_KIND:{kind}")
@@ -147,7 +147,7 @@ def report(ws: Path, *, detected_phase: str, reported_by: str, kind: str, summar
     frozen = kind == "CODE" and _frozen_delivery(ws)
     from .provided_changes import enabled as change_control
 
-    if frozen and change_control(ws):  # owner 2026-11-03 (revised): changed in SWE.3 with a diff report
+    if frozen and recovery_case is None and change_control(ws):  # owner 2026-11-03 (revised)
         frozen = False
     if frozen:  # feature 008 (FROZEN): nobody may change the delivered code; the defect goes to the owner
         target = None
@@ -230,6 +230,10 @@ def report(ws: Path, *, detected_phase: str, reported_by: str, kind: str, summar
         rec["code_sha"] = code_hash(ws)  # the product code the correction was declared against (ADR-0008 L14)
     if frozen or early_fix:
         rec["target_kind"] = "DELIVERED_CODE"
+    if recovery_case is not None:
+        from ..brownfield.recovery_conformance import DEFECT_FIELD
+
+        rec[DEFECT_FIELD] = recovery_case
     if provided_early is not None:
         rec["target_kind"], rec[early.FIELD] = early.KIND, provided_early
     od = settled_by(ws, requirement_ids, requirement_quote) if kind == "INPUT" or frozen else None
@@ -313,7 +317,14 @@ def mark_fixed(ws: Path, phase: str, baseline_id: str) -> list[str]:
     out = []
     for d in all_defects(ws):
         if d["status"] == "IN_FIX" and d["target_phase"] == phase:
+            from ..brownfield.recovery_conformance import DEFECT_FIELD, repair_receipt
+
+            receipt = repair_receipt(ws, d) if d.get(DEFECT_FIELD) else None
+            if d.get(DEFECT_FIELD) and receipt is None:
+                continue
             _event(d, "FIXED", baseline_id=baseline_id)
+            if receipt is not None:
+                _event(d, "VERIFIED", tools=["vendor-conformance"], receipt_sha256=receipt)
             _save(ws, d)
             out.append(d["id"])
     return out

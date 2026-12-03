@@ -133,6 +133,8 @@ def supervised(tmp_path, monkeypatch):
     monkeypatch.setattr(D, "ROLE_ENVELOPES_E", dict(D.LEGACY_ROLE_ENVELOPES))
     store = Store(tmp_path / "state/supervisor/line-queue.sqlite3")
     limits = dict(D.CAPS, deadline=time.time() + 300)
+    # Synthetic finite authority must remain testable after the real historical window closed.
+    monkeypatch.setattr(D, "DEADLINE", limits["deadline"])
     seed_spent_original(store)
     MissionLedger(store).register(D.MISSION, D.LINEAGE, limits, D.ALLOWANCE_REF, authorize=lambda *_: True)
     from forge_factory.common import load_yaml
@@ -248,6 +250,60 @@ def test_explicit_owner_context_is_unaccepted_not_auth_ok(supervised):
     assert MissionLedger(supervised["store"]).snapshot(D.PRIOR_MISSION)["charged_tokens"] == 4194304
 
 
+def test_standing_owner_guardian_survives_old_cutoff_and_still_obeys_stop(supervised, monkeypatch):
+    from forge_factory.afo import mission_lifetime as lifetime
+    from forge_factory.afo import owner_launch_guard
+    from forge_factory.afo.line_orders import load_policy
+
+    store = supervised["store"]
+    monkeypatch.delenv(D.FILE)
+    monkeypatch.delenv(D.SHA)
+    before = MissionLedger(store).snapshot(D.MISSION)
+    receipt = lifetime.enable(store, directive=lifetime.DIRECTIVE, snapshot_sha256=digest(before))
+    D.close_guardian(supervised["ref"])
+    ref = D.create(store, control_ref=supervised["control_ref"], runtime_policy=supervised["runtime"],
+                   line_policy=supervised["line"], directive=D.DIRECTIVE)
+    monkeypatch.setenv(D.FILE, ref["path"])
+    monkeypatch.setenv(D.SHA, ref["sha256"])
+    try:
+        # A century later: no renewal, expired UTC ticket or changed time source is needed.
+        monkeypatch.setattr(D.time, "time", lambda: before["limits"]["deadline"] + 100*366*86400)
+        record = D.current(store=store)
+        assert record["authorization_lifetime"] == lifetime.LIFETIME
+        assert record["expiry_ticket"] is None and record["expiry_boottime_deadline"] is None
+        assert record["standing_authority_ref"] == receipt["owner_record_ref"]
+        owner_launch_guard.final_authority(record)
+        assert D.DevelopmentGrant(load_policy(supervised["line"])).expires_utc is None
+        from forge_factory.afo import product_role_trial as trials
+
+        trial_ref = record["trial_refs"][D.RUN_MODEL]
+        trial = trials.resolve(trial_ref)
+        identity = next(iter(trial["roles"].values()))[0]
+        job = dict(order_id=D.trial_order_ids()[0], mission_id=D.MISSION,
+                   factory_revision=dict(commit="a"*40, dirty=False), profile=D.PROFILE,
+                   model=D.RUN_MODEL, model_digest=identity["model_digest"], precision=identity["precision"])
+        monkeypatch.setattr(store, "order", lambda _: dict(envelope=json.dumps(
+            dict(request_id=D.ORDERS[0], driver_class=DRIVER, model_profile=D.PROFILE))))
+        assert trials.authorized(trial_ref, job, policy.load(supervised["runtime"]), store=store) == trial
+        foreign = copy.deepcopy(job)
+        foreign["factory_revision"]["commit"] = "b"*40
+        with pytest.raises(Refused):
+            trials.authorized(trial_ref, foreign, policy.load(supervised["runtime"]), store=store)
+        operations.Intent().set("STOPPED", actor="PRIVATE-TEST-OWNER", reason="Owner stops standing authority")
+        with pytest.raises(Refused, match="INTENT_FENCED"):
+            D.current(store=store)
+        with pytest.raises(Refused):
+            owner_launch_guard.final_authority(record)
+    finally:
+        D.close_guardian(ref)
+
+
+def test_omitting_expiry_ticket_does_not_create_standing_permission(supervised):
+    with pytest.raises(Refused, match="EXPIRY_TICKET_INVALID"):
+        D.create(supervised["store"], control_ref=supervised["control_ref"], runtime_policy=supervised["runtime"],
+                 line_policy=supervised["line"], directive=D.DIRECTIVE)
+
+
 @pytest.mark.parametrize(
     "scope_request",
     [
@@ -326,14 +382,28 @@ def test_agent_context_cannot_issue_record(supervised, monkeypatch):
         )
 
 
-@pytest.fixture
-def native_job(supervised, tmp_path, monkeypatch):
+@pytest.fixture(params=[False, True], ids=["finite", "standing"])
+def native_job(supervised, tmp_path, monkeypatch, request):
     from forge_factory import workorder
     from forge_factory.afo import line_product_context, product_job
     from forge_factory.afo.execution_lifecycle import Executions
     from forge_factory.lrtx.profile import load
     from test_afo_m2_queue import _env
 
+    if request.param:
+        from forge_factory.afo import mission_lifetime as lifetime
+
+        monkeypatch.delenv(D.FILE)
+        monkeypatch.delenv(D.SHA)
+        lifetime.enable(supervised["store"], directive=lifetime.DIRECTIVE,
+                        snapshot_sha256=digest(MissionLedger(supervised["store"]).snapshot(D.MISSION)))
+        D.close_guardian(supervised["ref"])
+        ref = D.create(supervised["store"], control_ref=supervised["control_ref"],
+                       runtime_policy=supervised["runtime"], line_policy=supervised["line"], directive=D.DIRECTIVE)
+        monkeypatch.setenv(D.FILE, ref["path"])
+        monkeypatch.setenv(D.SHA, ref["sha256"])
+        request.addfinalizer(lambda: D.close_guardian(ref))
+        supervised = {**supervised, "ref": ref, "ticket": None}
     store = supervised["store"]
     control = supervised["control"]
     eff = policy.load(supervised["runtime"])
@@ -353,7 +423,10 @@ def native_job(supervised, tmp_path, monkeypatch):
         authorization_id="OWNER_SUPERVISED_DEVELOPMENT",
         max_concurrent=1,
     )
-    MissionLedger(store).link(D.MISSION, oid)
+    from forge_factory.afo.line_recovery_product import link_mission
+
+    # Exercise the real line admission boundary, not only the lower-level job ledger.
+    link_mission(store, store.order(oid), control, {})
     attempt = store.attempts(oid)[-1]
     assert attempt["attempt_id"] == aid
     attempt["record"]["workspace_ref"] = "workorder:" + D.ORDERS[0]
@@ -398,6 +471,19 @@ def native_job(supervised, tmp_path, monkeypatch):
             temperature=None,
         ),
     )
+
+
+def test_line_mission_link_rejects_changed_caps_without_reserving_more_work(native_job):
+    from forge_factory.afo.line_recovery_product import link_mission
+
+    p = native_job
+    before = MissionLedger(p["store"]).snapshot(D.MISSION)
+    for key in D.CAPS:
+        changed = copy.deepcopy(p["control"])
+        changed["mission"]["limits"][key] += 1
+        with pytest.raises(Refused, match="LINE_ROLE_SIGNED_MISSION_LIMITS_MISMATCH"):
+            link_mission(p["store"], p["store"].order(p["job"]["order_id"]), changed, {})
+    assert MissionLedger(p["store"]).snapshot(D.MISSION) == before
 
 
 def test_existing_role_request_ledger_and_nonce_integration(native_job):
@@ -846,8 +932,9 @@ def test_permit_admits_every_lineage_with_its_own_driver(supervised):
     eff = policy.load(supervised["runtime"])
     record = D.current(store=supervised["store"])
     assert record["order_ids"] == list(D.ORDERS) and record["order_drivers"] == D.ORDER_DRIVERS
-    assert record["driver_class"] == ["STM32N6_GPIO_LL_ST", "STM32N6_SPI_HAL", "STM32N6_SPI_LL_ST", "STM32N6_TIM_HAL",
-                                      "STM32N6_TIM_LL_ST", "STM32N6_USART_LL_ST", "STM32N6_WWDG_HAL",
+    assert record["driver_class"] == ["STM32N6_GPIO_LL_ST", "STM32N6_SPI_HAL", "STM32N6_SPI_LL_ST", "STM32N6_SPI_MODULE_ST", "STM32N6_TIM_HAL",
+                                      "STM32N6_TIM_LL_ST", "STM32N6_TIM_MODULE_ST", "STM32N6_UART_MODULE_ST", "STM32N6_USART_LL_ST",
+                                      "STM32N6_WWDG_HAL",
                                       "STM32N6_WWDG_LL_ST"]
     for L in D.LINEAGES:
         for order_id in (_wo(L["id"], "SWE.1"), _wo(L["id"], "SWE.6", 64)):
@@ -990,9 +1077,10 @@ def test_trial_order_ids_name_every_campaign_order():
 @pytest.mark.parametrize("name", ["ornith-trial-e.json", "qwen-trial-e.json"])
 def test_mission_e_trial_assets_hash_to_the_pinned_envelopes(name):
     trial = json.loads((Path(__file__).parent / "fixtures/owner-supervised-development" / name).read_text())
+    roles = D.maintenance_trial_roles(trial["model"], trial["roles"])
     normalized = {role: [{k: v for k, v in i.items() if k != "adapter_revision"} for i in ids]
-                  for role, ids in trial["roles"].items()}
+                  for role, ids in roles.items()}
     assert digest(normalized) == D.ROLE_ENVELOPES_E[trial["model"]]
-    roles = set(trial["roles"])
-    assert roles == ({f"swe{n}-author" for n in range(1, 7)} | {"release-manager", "afo-recovery-planner",
-                     "afo-factory-maintainer"} if "ornith" in trial["model"] else {f"swe{n}-inspector" for n in range(1, 7)})
+    assert set(roles) == ({f"swe{n}-author" for n in range(1, 7)} | {"release-manager", "afo-recovery-planner"}
+                          if trial["model"] == D.RUN_MODEL
+                          else {f"swe{n}-inspector" for n in range(1, 7)} | {"afo-factory-maintainer"})

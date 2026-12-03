@@ -7,10 +7,10 @@ on the real failure registry and attempt exposures. A recurrence reopens the CAP
 """
 from __future__ import annotations
 
-from ..common import REPO_ROOT
+from ..common import REPO_ROOT, state_dir
 from . import reproduce as RR
 from .capa import CapaError, CapaRegistry
-from .observe import attempt_exposures
+from .observe import attempt_context, attempt_exposures
 from .policy import Policy
 from .store import CREStore
 
@@ -38,7 +38,9 @@ def run_historical(store: CREStore, policy: Policy, lessons=None, head: str = "H
     reg = CapaRegistry(store, policy)
     reg.lessons = lessons or LessonStore(incidents=reg.lesson_source())
     lessons = reg.lessons
-    exposures = attempt_exposures()
+    workspaces = {ctx["attempt_id"]: ws.resolve() for ws in sorted((state_dir() / "workorders").glob("*/workspace"))
+                  if (ctx := attempt_context(ws))}
+    exposures = attempt_exposures(list(workspaces.values()))
     out = []
     with RR.WorktreePool(REPO_ROOT) as pool:
         for capa_id, iterations in HISTORICAL_CAPAS.items():
@@ -71,7 +73,7 @@ def run_historical(store: CREStore, policy: Policy, lessons=None, head: str = "H
                     log(f"  {capa_id} {rid}: lesson {les['lesson_id']} {les['state']}")
                 reg.link(capa_id, "REPRODUCER_DONE", rid)
                 rec = reg.evaluate_effectiveness(capa_id, exposures, store.observations(), rep["error_codes"],
-                                                 rep["operations"])
+                                                 rep["operations"], replay_manifests=reps, replay_workspaces=workspaces)
                 log(f"  {capa_id} {rid}: effectiveness -> {rec['state']}")
                 if rec["state"] != "REOPENED":
                     break
@@ -79,7 +81,7 @@ def run_historical(store: CREStore, policy: Policy, lessons=None, head: str = "H
             if rec["state"] in ("EFFECTIVENESS_OBSERVING", "EFFECTIVE"):  # periodic re-evaluation of the latest fix
                 last = reps[[r for r in iterations if r in reg.links(capa_id, "REPRODUCER_DONE")][-1]]
                 rec = reg.evaluate_effectiveness(capa_id, exposures, store.observations(), last["error_codes"],
-                                                 last["operations"])
+                                                 last["operations"], replay_manifests=reps, replay_workspaces=workspaces)
             out.append(rec)
     return out
 

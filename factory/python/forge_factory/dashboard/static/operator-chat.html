@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Omniverse · Factory chat</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#101a24;color:#e7eef4}*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0}main{max-width:960px;margin:auto;padding:24px}header{display:flex;justify-content:space-between;gap:16px;align-items:center}h1{font-size:26px;margin-bottom:8px}a{color:#83d9dd}p{color:#b7c7d3;line-height:1.6}button,select,input,textarea{font:inherit;border:1px solid #486071;background:#192b39;color:inherit;border-radius:8px;padding:10px}button{cursor:pointer;background:#165e66}button:disabled{opacity:.55;cursor:wait}textarea{width:100%;min-height:90px;resize:vertical}input{max-width:100%}.controls{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:12px 0}.panel{border:1px solid #334c5c;border-radius:12px;padding:18px;margin:18px 0;background:#14222e}.messages{display:flex;flex-direction:column;gap:16px}.message{padding:16px;border-radius:12px;background:#1a2d3c;border-left:3px solid #53b9ba;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.55}.owner{font-weight:600;color:#bde7e4}.status{display:inline-block;font-size:12px;padding:3px 8px;border:1px solid #52798b;border-radius:20px;margin-bottom:10px}.BLOCKED,.UNKNOWN{color:#f3c489;border-color:#b48349}.COMPLETED{color:#95dcba}.meta{font-size:12px;color:#a9bac7}#notice{min-height:24px;color:#eac58e}label{font-size:14px}details summary{cursor:pointer}#key{flex:1;min-width:180px}small{color:#b7c7d3}@media(max-width:600px){main{padding:14px}header{align-items:start}h1{font-size:22px}}
+</style>
+<main>
+<header><div><h1>Omniverse · Factory chat</h1><p>Ask about the factory. Give an order. Follow its recorded outcome.</p></div><a id="floor" href="/?line=local">Plant Floor ↗</a></header>
+<div id="notice" role="status" aria-live="polite"></div>
+<section id="messages" class="messages" aria-label="Conversation"></section>
+<form id="compose" class="panel">
+<div class="controls"><label for="kind">Send as</label><select id="kind"><option value="question">Question</option><option value="run">Driver run</option><option value="fix">Factory fix</option><option value="improve">Factory improvement</option><option value="pause">Pause new admissions</option><option value="drain">Drain queue</option><option value="resume">Resume admissions</option></select><label id="ai-label"><input type="checkbox" id="use-ai"> Ask local AI</label></div>
+<textarea id="message" maxlength="2000" placeholder="How is TIM L52B progressing? What is blocking the factory?" aria-label="Message" required></textarea>
+<div class="controls" id="reference-row" hidden><label for="argument">Approved template / maintainer case ID</label><input id="argument" maxlength="120" placeholder="Optional reference"><small id="scope-note">Requests without an approved execution scope are retained and marked blocked with the reason.</small></div>
+<div class="controls"><button id="send">Send question</button><small id="action-note">Questions use current factory observations. Local AI uses the existing gateway and waits or refuses when the factory is busy.</small></div>
+</form>
+<p class="meta">Conversation and request receipts stay on Omniverse. Only an explicit order can change factory state. Engineering candidates still pass independent validation. No cloud AI is required.</p>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const line = new URLSearchParams(location.search).get('line') || '';
+$('#floor').href = line ? '/?line=' + encodeURIComponent(line) : '/';
+const endpoint = '/operator-chat/requests' + (line ? '?line=' + encodeURIComponent(line) : '');
+// Discard credentials left by the previous UI; chat now opens directly from Plant Floor.
+sessionStorage.removeItem('forge-owner-chat-key');
+let signature = '', sending = false;
+const fragment = new URLSearchParams(location.hash.slice(1));
+if (fragment.has('key')) history.replaceState(null,'',location.pathname+location.search);
+function headers() { return {'Content-Type':'application/json','X-Forge-Control':'operator-chat'}; }
+function element(tag, text, cls) { const el=document.createElement(tag);el.textContent=text;if(cls)el.className=cls;return el; }
+async function load() {
+  try {
+    const response=await fetch(endpoint,{headers:headers(),cache:'no-store'});
+    if (!response.ok) throw Error('Omniverse connection unavailable; displayed history may be stale.');
+    const data=await response.json(); const next=JSON.stringify(data.requests);
+    if (signature===next) return; signature=next;
+    const nearBottom=window.scrollY+window.innerHeight>=document.body.scrollHeight-160;
+    const nodes=data.requests.map(r=>{
+      const card=element('article','','message');
+      card.append(element('span',r.state.replaceAll('_',' '),'status '+r.state));
+      card.append(element('div',r.message,'owner'));
+      card.append(element('p',r.answer || (r.state==='QUEUED'?'Queued on Omniverse.':'Processing on Omniverse…')));
+      card.append(element('div',r.kind+' · '+r.id+' · '+Object.values(r.references || {}).join(' · '),'meta')); return card;
+    });
+    $('#messages').replaceChildren(...nodes);$('#notice').textContent='';
+    if(nearBottom)$('#compose').scrollIntoView({block:'end',behavior:'smooth'});
+  } catch(e) { $('#notice').textContent=e.message; }
+}
+$('#kind').addEventListener('change',()=>{const k=$('#kind').value;$('#ai-label').hidden=k!=='question';$('#reference-row').hidden=!['run','fix','improve'].includes(k);$('#send').textContent=k==='question'?'Send question':'Send order';});
+let pending = null;
+$('#compose').addEventListener('submit',async e=>{
+  e.preventDefault();if(sending)return;
+  const fields={kind:$('#kind').value,message:$('#message').value.trim(),argument:$('#argument').value.trim(),use_ai:$('#kind').value==='question'&&$('#use-ai').checked};
+  if(!fields.message)return;
+  // Keep the same ID after a lost acknowledgement. Editing the message creates a distinct request.
+  const digest=JSON.stringify(fields);if(!pending || pending.digest!==digest)pending={digest,id:typeof crypto.randomUUID==='function'?crypto.randomUUID():Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join('')};
+  sending=true;$('#send').disabled=true;
+  try {
+    const response=await fetch(endpoint,{method:'POST',headers:headers(),body:JSON.stringify({id:pending.id,...fields})});
+    if(!response.ok)throw Error('Request not accepted ('+response.status+'). Your text is retained.');
+    pending=null;$('#message').value='';$('#argument').value='';signature='';await load();
+  }catch(e){$('#notice').textContent=e.message;}finally{sending=false;$('#send').disabled=false;}
+});
+load();setInterval(load,2000);
+</script>
+</html>

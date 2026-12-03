@@ -59,6 +59,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from ..common import REPO_ROOT, state_dir
+from ..inspection.completeness import RETRY_EXHAUSTED
 
 SCHEMA_ID = "forge-c/supervisor-issues/1"
 SCHEMA_PATH = REPO_ROOT / "specs/014-durable-local-autonomy/contracts/supervisor-issues.schema.json"
@@ -605,8 +606,15 @@ def _codes(rec: dict, phase: str) -> tuple[list[str], int | None, str]:
         return [], None, ""
     b = blocked[-1]
     reason = str((b.get("gate") or {}).get("reason") or "")
-    route = "STUCK" if reason.upper().startswith("STUCK") else \
-        "REWORK_BUDGET_EXHAUSTED" if "budget exhausted" in reason.lower() else "BLOCKED"
+    typed_reason = (b.get("gate") or {}).get("reason_code")
+    if typed_reason == RETRY_EXHAUSTED or reason.startswith(RETRY_EXHAUSTED + ":"):
+        return [], b["_line"], RETRY_EXHAUSTED
+    if reason.upper().startswith("STUCK") or typed_reason == "STUCK":
+        route = "STUCK"
+    elif typed_reason == "REWORK_BUDGET_EXHAUSTED" or "budget exhausted" in reason.lower():
+        route = "REWORK_BUDGET_EXHAUSTED"
+    else:
+        route = "BLOCKED"
     rej = [e for e in rec["log"] if e.get("phase") == phase and e.get("step") == "author" and e["_line"] < b["_line"]
            and _result(e) in ("REJECTED", "FREEZE_FAILED")]
     codes: list[str] = []
@@ -615,6 +623,26 @@ def _codes(rec: dict, phase: str) -> tuple[list[str], int | None, str]:
         if c not in codes:
             codes.append(c)
     return codes[:5], b["_line"], route
+
+
+_STUCK_CHECK = re.compile(r"\]\s+([A-Z][A-Z0-9_]{2,}):")
+
+
+def stuck_checks(rec: dict, phase: str) -> list[str]:
+    """CAPA-260 (run WO-F014-SWE1-SPIM-20261113-L51, 2026-11-14): the deterministic checks the author's repair stayed
+    stuck on in the rejection that blocked the phase (the factory's own LRTX_REPAIR_STUCK detector fired there); []
+    when it did not. The gate code of such a rejection ('LRTX_TASK_INVALID:requirements') hides both facts."""
+    blocked = [e for e in rec["log"] if e.get("phase") == phase and e.get("step") == "route" and _result(e) == "BLOCKED"]
+    if not blocked:
+        return []
+    b = blocked[-1]
+    rej = [e for e in rec["log"] if e.get("phase") == phase and e.get("step") == "author" and e["_line"] < b["_line"]
+           and _result(e) in ("REJECTED", "FREEZE_FAILED")]
+    issues = [str(i) for i in (rej[-1].get("issues") or [])] if rej else []
+    if not any("LRTX_REPAIR_STUCK" in i for i in issues):
+        return []
+    found = sorted({m.group(1) for i in issues for m in [_STUCK_CHECK.search(i)] if m and m.group(1) != "LRTX_REPAIR_STUCK"})
+    return found or ["UNNAMED_CHECK"]
 
 
 def _current_upstream_review(rec: dict) -> tuple[str, list[dict], str] | None:
@@ -689,6 +717,12 @@ def classify_order(rec: dict, life: str | None, capa_of: dict, *, completed_run=
 
     if rec["phase"] in rec["passed"]:
         return None
+    scoped = (rec["package"] or {}).get("inspection_outcome") or {}
+    if rec["phase"] == "SWE.1" and scoped.get("decision") == "PASS_WITH_OPEN_FINDINGS":
+        from ..inspection.partial import terminal_outcome
+
+        if terminal_outcome(rec["ws"]) == scoped:
+            return None  # Settled scoped order; downstream dependencies still require a native PASS.
     if (rec["package"] or {}).get("package_status") == READY:
         return None  # packaged for offline review: a packaging-only (PKG) order's carried phases all passed
     kind = (life or "").split(":")[0]
@@ -764,6 +798,13 @@ def classify_order(rec: dict, life: str | None, capa_of: dict, *, completed_run=
             cls = "PRODUCT" if up else "MODEL_CONVERGENCE"
         if cls != b["failure_class"]:
             error_code = codes[0]
+    stuck = stuck_checks(rec, ph) if not up and not completed_upstream and route != RETRY_EXHAUSTED else []
+    if stuck and cls != "FACTORY_DEFECT":
+        # CAPA-260: the factory's own check could not guide the author to a valid answer - the factory is the suspect
+        # (its check, finding text or packet), so the line waits for a fix (bounded: line_orders SUSPECTED_WAIT_S) and
+        # the CRE observer opens a CAPA for the maintainer instead of a blind retry
+        cls, suspected, error_code = "FACTORY_DEFECT", True, "LRTX_REPAIR_STUCK"
+        codes = [f"LRTX_REPAIR_STUCK:{c}" for c in stuck][:5]
     if capa:
         ev.append({"kind": "capa", "ref": f"capa:{capa}"})
     # the issue's identity across runs: the deterministic code set of the blocking rejection (the CRE bundle's dominant
@@ -773,7 +814,14 @@ def classify_order(rec: dict, life: str | None, capa_of: dict, *, completed_run=
         fp = "sup1-" + _h("COMPLETED_UPSTREAM", ph, *causes)[:40]
     else:
         fp = "sup1-" + _h("CODES", ph, route, *sorted(codes))[:40] if codes else b["fingerprint"]
+    from ..reliability.observe import from_workspace
+
+    cause = next((o["gate_cause"] for o in from_workspace(ws) if o.get("gate_cause")
+                  and o["source_ref"].endswith(f"gate-log.jsonl#{line}")), None) if line else None
+    if cause and cause["reason_code"] and not completed_upstream:
+        fp = "sup1-" + _h("SCOPED_GATE", cause["scoped_id"], *sorted(codes))[:40]
     return {"class": cls, "phase": ph, "error_code": error_code, "route": route or "ENDED", "codes": codes,
+            **({"gate_cause": cause} if cause else {}),
             "suspected": suspected,
             "fingerprint": fp, "cre_fingerprint": b["fingerprint"], "evidence": ev,
             "upstream": sorted({d["target_phase"] for d in up}),

@@ -169,7 +169,8 @@ class Authorizer:
                                                                    "software/include/")) else None
         from ..inspection.provided_changes import allowed as provided_change_allowed
 
-        if code_mode(m) == "FROZEN" and role_id == "swe3-author" and provided_change_allowed(self.workspace, rel):
+        if (code_mode(m) == "FROZEN" and not m.get("vendor_code_recovery") and role_id == "swe3-author"
+                and provided_change_allowed(self.workspace, rel)):
             return None  # owner 2026-11-03 (revised): a linked CODE defect in fix; reported in the diff report
         if code_mode(m) != "FIX_ALLOWED":
             return "DELIVERED_CODE_FROZEN"
@@ -177,6 +178,11 @@ class Authorizer:
             return "DELIVERED_CODE_FIX_ROLE_ONLY"
         from ..brownfield.verify import _code_defects, _defect_files
 
+        if m.get("vendor_code_recovery"):
+            from ..brownfield.recovery_conformance import DEFECT_FIELD
+
+            return (None if any(d.get("status") == "IN_FIX" and (d.get(DEFECT_FIELD) or {}).get("path") == rel
+                                for d in _code_defects(self.workspace)) else "DELIVERED_CODE_NO_RECOVERY_DEFECT")
         if not any(d.get("status") == "IN_FIX" and rel in _defect_files(d, code) for d in _code_defects(self.workspace)):
             return "DELIVERED_CODE_NO_DEFECT"
         return None

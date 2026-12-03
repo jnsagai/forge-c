@@ -19,10 +19,10 @@ def deployment(tmp_path, monkeypatch):
                 watchdog_python=Path("/usr/bin/python3"))
 
 
-def test_line_renderer_selects_only_its_existing_three_units(deployment):
+def test_line_renderer_includes_the_on_demand_progress_supervisor(deployment):
     units = services.render_line(**deployment)
     assert set(units) == {"forge-line-conductor-local.service", "forge-line-watchdog-local.service",
-                          "forge-line-watchdog-local.timer"}
+                          "forge-line-watchdog-local.timer", "forge-line-progress-supervisor-local.service"}
     conductor = units["forge-line-conductor-local.service"]
     assert "--mode OBSERVE" in conductor and "--line local" in conductor
     assert "Restart=always" in conductor and "RestartPreventExitStatus=77" in conductor
@@ -36,6 +36,9 @@ def test_line_renderer_selects_only_its_existing_three_units(deployment):
     watchdog = units["forge-line-watchdog-local.service"]
     assert "--intent " + str(deployment["intent"]) in watchdog
     assert "RequiresMountsFor=" not in watchdog and "OnBootSec=5min" in units["forge-line-watchdog-local.timer"]
+    supervisor = units["forge-line-progress-supervisor-local.service"]
+    assert "forge_factory.afo.line_progress_supervisor --intent " + str(deployment["intent"]) in supervisor
+    assert "Environment=FORGE_OPERATIONS_PROFILE=\n" in supervisor
     assert not any("@" in line for text in units.values() for line in text.splitlines() if not line.startswith("#"))
 
 

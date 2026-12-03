@@ -35,7 +35,7 @@ body { margin: 0; }
 * { box-sizing: border-box; }
 body { background: var(--floor); color: var(--ink); font-family: var(--body); font-size: 14px; line-height: 1.45;
   padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 18px 40px; }
-.wrap { max-width: 1240px; margin: 0 auto; display: grid; gap: 22px; }
+.wrap { max-width: 1240px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 h1, h2, h3 { font-family: var(--display); font-weight: 700; letter-spacing: .02em; margin: 0; text-wrap: balance; }
 h1 { font-size: 30px; text-transform: uppercase; }
 h2 { font-size: 21px; text-transform: uppercase; }
@@ -56,6 +56,15 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .kpi .v { font-family: var(--display); font-size: 34px; font-weight: 700; line-height: 1.05; }
 .kpi .v small { font-size: 17px; color: var(--muted); font-weight: 600; }
 .kpi .n { font-size: 12px; color: var(--muted); }
+/* Feature 019 (owner 2026-11-09): the driver ladder the line walks by itself */
+.ladder { list-style: none; margin: 4px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
+.ladder .step { border: 1px solid var(--line); border-left: 4px solid var(--idle); border-radius: 6px; padding: 8px 10px; display: grid; gap: 2px; background: var(--panel); min-width: 0; }
+.ladder .step.ok { border-left-color: var(--go); }
+.ladder .step.work { border-left-color: var(--warn); }
+.ladder .step.stop, .ladder .step.gap { border-left-color: var(--stop); }
+.ladder .step.gap { border-style: dashed; }
+.ladder .st { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.ladder .why { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .kpi.gauge-kpi { grid-template-columns: auto 1fr; align-items: center; gap: 10px; }
 .kpi.station-kpi .gauges { gap: 2px; }
 
@@ -219,20 +228,83 @@ tr:last-child td { border-bottom: 0; }
 .note { font-size: 12px; color: var(--muted); max-width: 80ch; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 @media (max-width: 560px) { .machine { grid-template-columns: 90px 1fr; } .machine svg { width: 90px; height: 70px; } h1 { font-size: 25px; } }
+.maintenance-log { margin: 0 0 12px; }
+.maintenance-log[hidden], .maintenance-log [hidden] { display: none; }
+.maintenance-log summary { cursor: pointer; font-weight: 650; }
+.maintenance-log summary:focus-visible { outline: 2px solid currentColor; outline-offset: 4px; }
+.maintenance-log ol { max-height: 18rem; overflow-y: auto; padding: 0; margin: .5rem 0 0; list-style: none; }
+.maintenance-log li { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: .75rem;
+  padding: .4rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.maintenance-log time { font-variant-numeric: tabular-nums; color: var(--muted); }
+
+/* The first screen is for shift decisions. Diagnostic panels keep their original detail. */
+.floor-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px 18px; flex-wrap: wrap; }
+.floor-toolbar .picker select { min-height: 38px; }
+.floor-chat, .manager-link { color: var(--ink); font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
+.manager-link { font: inherit; font-weight: 600; border: 0; padding: 0; background: none; cursor: pointer; text-align: left; }
+.manager-link:focus-visible, .floor-chat:focus-visible { outline: 2px solid var(--safety); outline-offset: 3px; }
+.manager { display: grid; grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr); gap: 12px; align-items: start; }
+.manager-card { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 9px; min-width: 0; }
+.manager-card p { margin: 0; }
+.manager-card-body, .manager-card article { display: grid; gap: 5px; }
+.manager-head { display: flex; gap: 6px 12px; align-items: baseline; flex-wrap: wrap; }
+.manager-head h2 { margin-right: auto; }
+.manager-state { display: inline-block; font-weight: 600; padding: 3px 8px; border-radius: 4px; background: var(--panel-2); }
+.manager-state[data-tone="work"] { background: color-mix(in srgb, var(--go) 19%, var(--panel)); }
+.manager-state[data-tone="warn"] { background: color-mix(in srgb, var(--warn) 22%, var(--panel)); }
+.manager-state[data-tone="stop"] { background: color-mix(in srgb, var(--stop) 23%, var(--panel)); }
+.manager-stats { display: flex; flex-wrap: wrap; gap: 7px 16px; margin: 0; }
+.manager-stats div { min-width: 0; }
+.manager-stats dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.manager-stats dt { color: var(--muted); font-size: 12px; }
+.manager-evidence { color: var(--muted); font-size: 12px; }
+.manager-items { display: grid; gap: 6px; padding: 0; margin: 0; list-style: none; }
+.manager-items li { padding-top: 8px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.manager-items li .manager-link { display: block; }
+.manager-disclosures { display: grid; gap: 8px; min-width: 0; }
+.manager-disclosures > details > .body { min-width: 0; }
+.halls { grid-template-columns: repeat(var(--visible-halls, 7), minmax(144px, 1fr)); min-width: 0; gap: 0; }
+.hall-slot { min-width: 0; }
+.hall-face { min-width: 0; display: grid; grid-template-rows: 1fr auto; align-self: stretch; gap: 4px; }
+.hall { width: 100%; min-height: 105px; align-content: start; }
+.hall-slot .crates { padding-inline: 4px; }
+.crate { border: 0; }
+.hall .name { display: block; margin-bottom: 2px; }
+.halls.one-hall { max-width: 380px; }
+.hall .facts b { font-family: inherit; font-size: 13px; }
+.hall-slot .hall .stack.big i { width: 10px; height: 8px; }
+.telemetry-stale .hall .stack i, .telemetry-stale .cell .stack i { background: var(--lamp-off); box-shadow: none; }
+.telemetry-stale .mgr-estimate, .telemetry-stale [data-eta-at], .telemetry-stale .prog .row > span:has([data-eta-at]) { display: none; }
+#manager-action[data-attention="true"] { border-left: 4px solid var(--stop); }
+#shift-panels { display: grid; gap: 8px; }
+[hidden] { display: none !important; }
+@media (max-width: 640px) {
+  .manager { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .manager-card { padding: 10px 12px; gap: 7px; }
+  .wrap { gap: 10px; }
+  .manager-stats { column-gap: 12px; }
+  .halls { grid-template-columns: repeat(var(--visible-halls, 7), minmax(132px, 1fr)); }
+  .hall { min-height: 84px; }
+}
+@media (prefers-reduced-motion: reduce) { details.more > summary::before { transition: none; } }
 </style>
 <style>
 .line-tabs { display: flex; gap: 6px; margin: 8px 0 4px; flex-wrap: wrap; }
 .line-tab { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line, #888); background: transparent; color: inherit; cursor: pointer; }
 .line-tab.on { background: var(--go, #2a7); color: #fff; border-color: transparent; }
+@media (max-width: 640px) {
+  .line-tabs { gap: 4px; margin: 0; }
+  .line-tabs .line-tab { min-height: 36px; padding: 4px 8px; }
+}
 </style>
 <style>
-/* Supervisor station (autonomous line M1, owner-approved mockup 2026-11-03): the humanoid Line Conductor at its desk,
+/* Supervisor station (autonomous line M1, owner-approved mockup 2026-11-03; robotic eye since 2026-11-08): the Line Conductor,
    its board (KPIs, budget lanes), the issue board and the supervisor log. Read-only; scoped under .sup. */
 .sup { display: grid; gap: 14px; }
 .sup .station { display: grid; grid-template-columns: minmax(250px, 330px) 1fr; gap: 16px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; }
 @media (max-width: 760px) { .sup .station { grid-template-columns: 1fr; } }
 .sup .bay { background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px; display: grid; justify-items: center; padding: 10px 10px 12px; gap: 6px; overflow: hidden; }
-.sup .bay svg.sup-bot { width: 100%; max-width: 280px; height: auto; display: block; }
+.sup .bay svg.sup-eye { width: 100%; max-width: 230px; height: auto; display: block; margin: 6px 0; }
 .sup .bay .caption { font-family: var(--display); font-size: 19px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
 .sup .bay .doing { font-size: 12px; color: var(--muted); text-align: center; max-width: 34ch; min-height: 3em; }
 .sup .board { display: grid; gap: 12px; align-content: start; min-width: 0; }
@@ -273,6 +345,7 @@ tr:last-child td { border-bottom: 0; }
 .sup .detail { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 12px; min-width: 0; }
 .sup .detail .d-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: baseline; justify-content: space-between; }
 .sup .detail h3 { overflow-wrap: anywhere; }
+.sup .detail > * { min-width: 0; }  /* the evidence block scrolls inside; it never widens the page */
 .sup .dfacts { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px 14px; font-size: 13px; }
 .sup .dfacts b { display: block; font-family: var(--mono); font-weight: 500; font-size: 13px; overflow-wrap: anywhere; }
 .sup .evidence { font-family: var(--mono); font-size: 12px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 4px; padding: 8px 10px; overflow-x: auto; white-space: pre; }
@@ -292,45 +365,122 @@ tr:last-child td { border-bottom: 0; }
 .sup .log { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; overflow-x: auto; }
 .sup .log table { min-width: 640px; }
 .sup .off { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
-/* the humanoid supervisor */
-.sup-bot .visor { fill: var(--visor); }
-.sup-bot .eye { fill: var(--visor-glow); }
-.sup-bot .shell { fill: var(--steel); } .sup-bot .joint { fill: var(--steel-dark); } .sup-bot .plate-c { fill: var(--panel); stroke: var(--steel-dark); stroke-width: 1.5; }
-.sup-bot .chest { fill: var(--lamp-off); }
-.sup-bot .eyes { transform-origin: 140px 62px; }
-.sup-bot .b-head { transform-origin: 140px 92px; transition: transform .8s ease; }
-.sup-bot .arm-l { transform-origin: 104px 112px; transition: transform .8s ease; }
-.sup-bot .arm-r { transform-origin: 176px 112px; transition: transform .8s ease; }
-.sup-bot .fore-r { transform-origin: 188px 158px; transition: transform .8s ease; }
-.sup-bot .tool { opacity: 0; transition: opacity .4s; }
-.sup-bot .b-spark { opacity: 0; }
-.sup-bot.m-patrol .eyes { animation: sup-scan 4s ease-in-out infinite; }
-.sup-bot.m-patrol .chest { fill: var(--go); animation: pulse 2s ease-in-out infinite; }
-.sup-bot.m-patrol .arm-l { transform: rotate(4deg); } .sup-bot.m-patrol .arm-r { transform: rotate(-4deg); }
-.sup-bot.m-patrol .torso { animation: sup-breathe 3.2s ease-in-out infinite; transform-origin: 140px 190px; }
-.sup-bot.m-diagnose .b-head { transform: rotate(10deg) translateY(2px); }
-.sup-bot.m-diagnose .chest { fill: var(--visor-glow); animation: pulse 1.1s ease-in-out infinite; }
-.sup-bot.m-diagnose .arm-r { transform: rotate(-58deg); } .sup-bot.m-diagnose .fore-r { transform: rotate(-40deg); }
-.sup-bot.m-diagnose .t-glass { opacity: 1; }
-.sup-bot.m-diagnose .eyes { animation: sup-blinkeye 3s steps(1) infinite; }
-.sup-bot.m-repair .b-head { transform: rotate(6deg); }
-.sup-bot.m-repair .chest { fill: var(--warn); animation: pulse .8s ease-in-out infinite; }
-.sup-bot.m-repair .arm-r { animation: sup-wrench 1.1s ease-in-out infinite alternate; } .sup-bot.m-repair .fore-r { transform: rotate(-70deg); }
-.sup-bot.m-repair .arm-l { transform: rotate(-30deg); }
-.sup-bot.m-repair .t-wrench { opacity: 1; }
-.sup-bot.m-repair .b-spark { animation: spark .55s ease-in-out infinite alternate; }
-.sup-bot.m-owner .b-head { transform: rotate(-6deg); }
-.sup-bot.m-owner .chest { fill: var(--stop); animation: blink 1s steps(2, start) infinite; }
-.sup-bot.m-owner .arm-r { transform: rotate(-150deg); } .sup-bot.m-owner .fore-r { animation: sup-wave .7s ease-in-out infinite alternate; }
-.sup-bot.m-owner .t-flag { opacity: 1; }
-.sup-bot.m-off { opacity: .55; } .sup-bot.m-off .visor { fill: var(--steel-dark); } .sup-bot.m-off .eye { fill: var(--lamp-off); }
-.sup-bot.m-off .arm-l { transform: rotate(6deg); } .sup-bot.m-off .arm-r { transform: rotate(-6deg); } .sup-bot.m-off .b-head { transform: rotate(4deg) translateY(3px); }
-@keyframes sup-scan { 0%, 100% { transform: translateX(-7px); } 50% { transform: translateX(7px); } }
-@keyframes sup-blinkeye { 0%, 92% { transform: scaleY(1); } 94% { transform: scaleY(.1); } }
-@keyframes sup-breathe { 50% { transform: translateY(-1.5px); } }
-@keyframes sup-wrench { from { transform: rotate(-50deg); } to { transform: rotate(-78deg); } }
-@keyframes sup-wave { from { transform: rotate(-20deg); } to { transform: rotate(18deg); } }
-@media (prefers-reduced-motion: reduce) { .sup-bot *, .sup-bot { animation: none !important; transition: none !important; } }
+/* the supervisor eye (owner 2026-11-08: "robotic eye, something modern"; replaces the humanoid). Same five modes. */
+.sup-eye { --eye-c: var(--visor-glow); overflow: visible; }
+.sup-eye .housing { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+.sup-eye .bezel { fill: var(--steel-dark); }
+.sup-eye .lens { fill: #070b10; }
+.sup-eye .ticks { fill: none; stroke: var(--steel); stroke-width: 3; stroke-dasharray: 1.5 7.7; transform-origin: 120px 100px; }
+.sup-eye .arc { fill: none; stroke: var(--eye-c); stroke-width: 3; stroke-linecap: round; stroke-dasharray: 70 395; transform-origin: 120px 100px; }
+.sup-eye .glow { fill: var(--eye-c); opacity: .13; }
+.sup-eye .iris { transform-origin: 120px 100px; transition: transform .6s ease; }
+.sup-eye .iris-fill { fill: var(--eye-c); opacity: .2; }
+.sup-eye .iris-seg { fill: none; stroke: var(--eye-c); stroke-width: 8; stroke-dasharray: 2.5 5.35; opacity: .6; }
+.sup-eye .iris-ring { fill: none; stroke: var(--eye-c); stroke-width: 2.5; }
+.sup-eye .pupil { fill: #020406; stroke: var(--eye-c); stroke-width: 1.5; transform-origin: 120px 100px; transition: transform .6s ease; }
+.sup-eye .spec { fill: #fff; opacity: .85; }
+.sup-eye .scan { fill: var(--eye-c); opacity: 0; }
+.sup-eye .lid { fill: var(--steel-dark); transform: scaleY(0); }
+.sup-eye .lid-t { transform-origin: 120px 34px; } .sup-eye .lid-b { transform-origin: 120px 166px; }
+.sup-eye .tool { opacity: 0; transition: opacity .4s; }
+.sup-eye .t-reticle { transform-origin: 120px 100px; }
+.sup-eye .t-reticle path, .sup-eye .t-reticle line { stroke: var(--eye-c); stroke-width: 2; fill: none; }
+.sup-eye .t-gear { fill: none; stroke: var(--eye-c); stroke-width: 4; stroke-dasharray: 5 6; }
+.sup-eye .t-alert { fill: none; stroke: var(--stop); stroke-width: 3; transform-origin: 120px 100px; }
+.sup-eye.m-patrol .ticks { animation: eye-spin 40s linear infinite; }
+.sup-eye.m-patrol .arc { animation: eye-spin 6s linear infinite reverse; }
+.sup-eye.m-patrol .iris { animation: eye-look 9s ease-in-out infinite; }
+.sup-eye.m-patrol .lid { animation: eye-blink 7s ease-in-out infinite; }
+.sup-eye.m-patrol .scan { animation: eye-sweep 4.5s ease-in-out infinite; }
+.sup-eye.m-diagnose .iris { transform: scale(.84); } .sup-eye.m-diagnose .pupil { transform: scale(.7); }
+.sup-eye.m-diagnose .t-reticle { opacity: 1; animation: eye-focus 2.4s ease-in-out infinite; }
+.sup-eye.m-diagnose .scan { animation: eye-sweep 1.8s linear infinite; }
+.sup-eye.m-diagnose .arc { animation: eye-spin 2.5s linear infinite; }
+.sup-eye.m-diagnose .lid { animation: eye-blink 9s ease-in-out infinite; }
+.sup-eye.m-repair { --eye-c: var(--warn); }
+.sup-eye.m-repair .t-gear { opacity: .5; }
+.sup-eye.m-owner { --eye-c: var(--stop); }
+.sup-eye.m-owner .t-alert { opacity: 1; animation: eye-ping 1.4s ease-out infinite; }
+.sup-eye.m-owner .iris { transform: scale(1.08); }
+.sup-eye.m-owner .pupil { animation: eye-pupil 1.4s ease-in-out infinite; }
+.sup-eye.m-owner .arc { stroke-dasharray: 465 0; animation: blink 1s steps(2, start) infinite; }
+.sup-eye.m-off { --eye-c: var(--idle); opacity: .6; }
+.sup-eye.m-off .lid { transform: scaleY(.55); } .sup-eye.m-off .spec { opacity: .25; }
+/* owner 2026-11-08: the ring around the eye shows the situation - green all good, blue looking into it,
+   amber recovery watch, red needs you, grey offline or no live data */
+.sup-eye { --ring-c: var(--idle); }
+.sup-eye.m-patrol { --ring-c: var(--go); } .sup-eye.m-diagnose { --ring-c: var(--visor); } .sup-eye.m-repair { --ring-c: var(--warn); }
+.sup-eye.m-owner { --ring-c: var(--stop); } .sup-eye.m-off, .telemetry-stale .sup-eye { --ring-c: var(--idle); }
+.sup-eye .halo { fill: none; stroke: var(--ring-c); stroke-width: 6; filter: drop-shadow(0 0 5px var(--ring-c)); transition: stroke .6s; }
+.sup-eye .ticks { stroke: var(--ring-c); opacity: .8; transition: stroke .6s; }
+.sup-eye.m-patrol .halo { animation: eye-breathe 4s ease-in-out infinite; }
+.sup-eye.m-diagnose .halo { animation: eye-breathe 2.2s ease-in-out infinite; }
+.sup-eye.m-repair .halo { animation: eye-breathe 1.2s ease-in-out infinite; }
+.sup-eye.m-owner .halo { animation: eye-breathe .7s ease-in-out infinite; }
+@keyframes eye-breathe { 50% { opacity: .4; } }
+.eye-key { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 10px; font-size: 11px; color: var(--muted); }
+.eye-key span { display: inline-flex; align-items: center; gap: 5px; padding: 1px 6px; border-radius: 10px; border: 1px solid transparent; }
+.eye-key span::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--k); }
+.eye-key span.on { color: var(--ink); font-weight: 600; border-color: var(--k); }
+.eye-key [data-k="patrol"] { --k: var(--go); } .eye-key [data-k="diagnose"] { --k: var(--visor); } .eye-key [data-k="repair"] { --k: var(--warn); }
+.eye-key [data-k="owner"] { --k: var(--stop); } .eye-key [data-k="off"] { --k: var(--idle); }
+.issue .why { margin: 4px 0 0; font-size: 12px; line-height: 1.35; color: var(--muted); text-align: left; }
+.issue .why b { color: inherit; font-weight: 600; }
+.detail .why-d { margin: 0; font-size: 14px; line-height: 1.45; }
+.story { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; display: grid; gap: 10px; }
+.story-head { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; justify-content: space-between; }
+.story-list { list-style: none; margin: 0; padding: 0; display: grid; }
+.story-list li { display: grid; grid-template-columns: 14px 1fr auto; gap: 2px 10px; align-items: start; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.story-list li:last-child { border-bottom: 0; }
+.story-list .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; background: var(--idle); }
+.story-list .t-good .dot { background: var(--go); } .story-list .t-bad .dot { background: var(--stop); } .story-list .t-work .dot { background: var(--warn); }
+.story-list .t-wait .dot { background: var(--safety); } .story-list .t-owner .dot { background: var(--stop); box-shadow: 0 0 0 3px color-mix(in srgb, var(--stop) 30%, transparent); }
+.story-list .t-info .dot { background: var(--visor); }
+.story-list .txt { font-size: 14px; line-height: 1.4; min-width: 0; }
+.story-list .when { font-size: 12px; color: var(--muted); white-space: nowrap; text-align: right; }
+.story-list .who { display: block; font-size: 11px; color: var(--muted); margin-top: 1px; }
+.story-list button.trace { appearance: none; border: 0; background: none; padding: 0; font: inherit; font-size: 11px; color: var(--visor); cursor: pointer; text-decoration: underline; }
+@media (max-width: 640px) { .story { padding: 12px; } .story-list li { grid-template-columns: 12px 1fr; } .story-list .when { grid-column: 2; text-align: left; } }
+@keyframes eye-spin { to { transform: rotate(360deg); } }
+@keyframes eye-look { 0%, 12% { transform: translate(0, 0); } 18%, 34% { transform: translate(-20px, 2px); } 40%, 56% { transform: translate(16px, -4px); }
+  62%, 78% { transform: translate(4px, 8px); } 84%, 100% { transform: translate(0, 0); } }
+@keyframes eye-blink { 0%, 94%, 100% { transform: scaleY(0); } 97% { transform: scaleY(1); } }
+@keyframes eye-sweep { 0% { opacity: 0; transform: translateY(-58px); } 15%, 85% { opacity: .35; } 100% { opacity: 0; transform: translateY(58px); } }
+@keyframes eye-focus { 50% { transform: scale(.9); } }
+@keyframes eye-ping { from { transform: scale(.94); opacity: 1; } to { transform: scale(1.08); opacity: 0; } }
+@keyframes eye-pupil { 50% { transform: scale(.6); } }
+@media (prefers-reduced-motion: reduce) { .sup-eye *, .sup-eye { animation: none !important; transition: none !important; } }
+/* owner 2026-11-08 ("the logging is strange", "good for mobile and desktop"): history folds away, tables stack on phones */
+details.more { border: 1px solid var(--line); border-radius: 8px; background: var(--panel); }
+details.more > summary { cursor: pointer; padding: 9px 12px; font-size: 13px; font-weight: 600; list-style: none; display: flex; gap: 8px; align-items: center; }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary::before { content: "▸"; color: var(--muted); transition: transform .2s; }
+details.more[open] > summary::before { transform: rotate(90deg); }
+details.more > summary .n { color: var(--muted); font-weight: 400; }
+details.more > .body { padding: 0 12px 12px; display: grid; gap: 8px; }
+details.more .log, details.more .issue-list { border: 0; }
+.sup .issue-col { display: grid; gap: 8px; align-content: start; min-width: 0; }
+.sup .rules { margin-top: 2px; }
+@media (max-width: 640px) {
+  table.rt { min-width: 0 !important; }
+  table.rt thead { display: none; }
+  table.rt tr { display: grid; grid-template-columns: 1fr 1fr; gap: 2px 12px; padding: 8px 10px; border-bottom: 1px solid var(--line); }
+  table.rt tr:last-child { border-bottom: 0; }
+  table.rt td { border: 0; padding: 1px 0; min-width: 0; overflow-wrap: anywhere; }
+  table.rt td[data-l]::before { content: attr(data-l); display: block; font-size: 10px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); }
+  table.rt td.wide { grid-column: 1 / -1; }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .kpi { padding: 9px 10px; }
+  .kpi.gauge-kpi { grid-template-columns: 1fr; }
+  .runtime .kpi { padding: 9px 10px; }
+  .runtime .v { font-size: 16px; }
+  .sup .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .sup .kpi .v { font-size: 24px; }
+  .sup .station { padding: 12px; }
+  .sup .dfacts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .sup .bay svg.sup-eye { max-width: 180px; }
+  .floor { padding: 12px; }
+}
 </style>
 </head>
 <body>
@@ -343,18 +493,79 @@ tr:last-child td { border-bottom: 0; }
     <div class="plant-status" id="plant-status"></div>
   </header>
   <nav class="line-tabs" id="line-tabs" role="tablist" aria-label="Production line" hidden></nav>
-  <div class="stale" id="stale" hidden></div>
-  <section class="floor runtime" id="runtime-monitor" aria-label="Factory runtime monitoring" aria-live="polite"></section>
-  <section class="kpis" id="kpis" aria-label="Shift KPIs"></section>
+  <div class="floor-toolbar">
+    <label class="picker"><span class="label">View</span> <select id="focus" aria-label="Show the whole shift or follow an order"><option value="">Whole shift</option></select></label>
+    <a class="floor-chat" id="omniverse-chat-link" href="/chat?line=local">Chat with Omniverse ↗</a>
+  </div>
+  <div class="stale" id="stale" role="status" hidden></div>
+  <div class="manager">
+    <section class="manager-card" aria-labelledby="manager-work-title">
+      <div class="manager-head"><h2 id="manager-work-title">Current work</h2><span id="manager-state" class="manager-state" role="status">Loading</span></div>
+      <div id="manager-work" class="manager-card-body"></div>
+      <ul id="manager-recovery" class="manager-items" hidden></ul>
+    </section>
+    <section class="manager-card" id="manager-action" aria-labelledby="manager-action-title">
+      <div class="manager-head"><h2 id="manager-action-title">Action needed</h2></div>
+      <div id="manager-actions" role="status">Checking for decisions…</div>
+    </section>
+  </div>
   <section class="floor" aria-labelledby="floor-title">
     <div class="floor-head">
       <h2 id="floor-title">Shop floor</h2>
-      <label class="picker"><span class="label">Show</span> <select id="focus" aria-label="Show the whole shift or one order"><option value="">Whole shift</option></select></label>
-      <span class="note" id="floor-note">Halls light up only while an order is in them; the numbers are today's. Click a crate to follow that order.</span>
+      <span class="note" id="floor-note"></span>
     </div>
     <div class="lineup"><div class="halls" id="halls"></div></div>
   </section>
   <section class="hall-detail" id="hall-detail" aria-live="polite"></section>
+  <details class="more" id="operator-settings" hidden>
+    <summary>Operator settings · inspection threshold</summary>
+    <div class="body">
+  <section class="hall-detail" id="partial-inspection" aria-labelledby="partial-inspection-title" hidden>
+    <h2 id="partial-inspection-title">SWE.1 inspection threshold</h2>
+    <p data-status></p>
+    <p data-score></p>
+    <form hidden>
+      <label>Minimum pass percentage <input name="threshold" type="number" min="85" max="100" step="1" required></label>
+      <label><input name="enabled" type="checkbox"> Continue with gaps to SWE.2</label>
+      <label><input name="automatic" type="checkbox"> Allow automatic editorial deferral after pilot review</label>
+      <button type="submit">Save settings</button>
+    </form>
+    <ul aria-label="Open inspection findings"></ul>
+    <button type="button" data-approve hidden>Approve these findings for SWE.2</button>
+    <p role="status" data-message></p>
+  </section>
+    </div>
+  </details>
+  <div id="shift-panels">
+    <details class="more" id="shift-kpis">
+      <summary>Shift performance</summary>
+      <div class="body"><section class="kpis" id="kpis" aria-label="Shift KPIs"></section></div>
+    </details>
+    <details class="more" id="shift-orders">
+      <summary>Orders this shift</summary>
+      <div class="body orders"><table class="rt"><thead><tr><th>Order</th><th>Part</th><th>Route</th><th>State</th><th>Note</th></tr></thead><tbody id="orders"></tbody></table></div>
+    </details>
+  </div>
+  <div class="manager-disclosures" aria-label="Floor evidence and diagnostics">
+  <details class="more" id="runtime-evidence">
+    <summary>Runtime and station evidence</summary>
+    <div class="body">
+      <section class="floor runtime" id="runtime-monitor" aria-label="Factory runtime monitoring"></section>
+      <div class="kpis" id="station-evidence"></div>
+      <p class="note" id="skew" hidden></p>
+    </div>
+  </details>
+  <details class="more maintenance-log" id="maintenance-log" hidden>
+    <summary>Omniverse maintenance log</summary>
+    <div class="body">
+      <p id="maintenance-log-hold" class="note" hidden></p>
+      <p id="maintenance-log-status" class="note" role="status"></p>
+      <ol id="maintenance-log-events" aria-label="Maintenance activity, newest first"></ol>
+    </div>
+  </details>
+  <details class="more" id="incident-evidence">
+    <summary>Supervisor and incident history</summary>
+    <div class="body">
   <section class="sup" id="sup" aria-labelledby="sup-title">
     <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px">
       <h2 id="sup-title">Supervisor station</h2>
@@ -362,71 +573,116 @@ tr:last-child td { border-bottom: 0; }
     </div>
     <div class="station">
       <div class="bay">
-        <svg class="sup-bot m-off" id="sup-bot" viewBox="0 0 280 300" role="img" aria-labelledby="sup-bot-title">
-          <title id="sup-bot-title">Supervisor robot</title>
-          <rect x="20" y="276" width="240" height="10" rx="3" fill="var(--belt)"/>
-          <rect x="196" y="214" width="70" height="62" rx="4" fill="var(--steel-dark)"/>
-          <rect x="204" y="222" width="54" height="30" rx="2" fill="var(--panel)"/>
-          <rect x="208" y="227" width="26" height="4" rx="1" fill="var(--go)"/><rect x="208" y="235" width="40" height="4" rx="1" fill="var(--lamp-off)"/><rect x="208" y="243" width="18" height="4" rx="1" fill="var(--warn)"/>
-          <rect class="shell" x="118" y="214" width="17" height="56" rx="7"/><rect class="shell" x="145" y="214" width="17" height="56" rx="7"/>
-          <rect class="joint" x="112" y="264" width="28" height="12" rx="5"/><rect class="joint" x="140" y="264" width="28" height="12" rx="5"/>
-          <g class="torso">
-            <g class="arm-l">
-              <rect class="shell" x="92" y="108" width="16" height="50" rx="8"/>
-              <circle class="joint" cx="100" cy="112" r="9"/>
-              <rect class="shell" x="90" y="150" width="15" height="40" rx="7"/>
-              <rect x="74" y="168" width="26" height="34" rx="2" fill="var(--panel)" stroke="var(--steel-dark)" stroke-width="2"/>
-              <rect x="79" y="175" width="16" height="2.5" fill="var(--muted)"/><rect x="79" y="181" width="12" height="2.5" fill="var(--muted)"/><rect x="79" y="187" width="15" height="2.5" fill="var(--muted)"/>
+        <svg class="sup-eye m-off" id="sup-bot" viewBox="0 0 240 200" role="img" aria-labelledby="sup-bot-title">
+          <title id="sup-bot-title">Supervisor eye</title>
+          <defs><clipPath id="eye-clip"><circle cx="120" cy="100" r="66"/></clipPath></defs>
+          <circle class="housing" cx="120" cy="100" r="96"/>
+          <circle class="halo" cx="120" cy="100" r="93"/>
+          <circle class="ticks" cx="120" cy="100" r="88"/>
+          <circle class="bezel" cx="120" cy="100" r="79"/>
+          <circle class="arc" cx="120" cy="100" r="74"/>
+          <circle class="lens" cx="120" cy="100" r="66"/>
+          <g clip-path="url(#eye-clip)">
+            <circle class="glow" cx="120" cy="100" r="62"/>
+            <g class="iris">
+              <circle class="iris-fill" cx="120" cy="100" r="33"/>
+              <circle class="iris-seg" cx="120" cy="100" r="25"/>
+              <circle class="iris-ring" cx="120" cy="100" r="34"/>
+              <circle class="pupil" cx="120" cy="100" r="13"/>
+              <circle class="spec" cx="109" cy="89" r="4.5"/><circle class="spec" cx="130" cy="111" r="1.8"/>
             </g>
-            <rect class="shell" x="106" y="100" width="68" height="94" rx="16"/>
-            <rect class="plate-c" x="118" y="114" width="44" height="40" rx="6"/>
-            <circle class="chest" cx="140" cy="134" r="9"/>
-            <rect class="joint" x="114" y="186" width="52" height="30" rx="10"/>
-            <g class="arm-r">
-              <circle class="joint" cx="180" cy="112" r="9"/>
-              <rect class="shell" x="172" y="108" width="16" height="52" rx="8"/>
-              <g class="fore-r">
-                <rect class="shell" x="174" y="152" width="15" height="40" rx="7"/>
-                <circle class="joint" cx="181.5" cy="194" r="7"/>
-                <g class="tool t-glass"><circle cx="181" cy="214" r="11" fill="none" stroke="var(--visor)" stroke-width="4"/><circle cx="181" cy="214" r="7" fill="var(--visor-glow)" opacity=".35"/><rect x="179" y="198" width="4" height="7" fill="var(--steel-dark)"/></g>
-                <g class="tool t-wrench"><rect x="178.5" y="196" width="6" height="26" rx="2" fill="var(--steel-dark)"/><path d="M174 222 h16 v6 h-5 v-3 h-6 v3 h-5 z" fill="var(--steel-dark)"/>
-                  <g class="b-spark"><circle cx="190" cy="232" r="2.6" fill="var(--safety)"/><circle cx="196" cy="226" r="1.6" fill="var(--safety)"/><circle cx="185" cy="236" r="1.4" fill="var(--safety)"/></g></g>
-                <g class="tool t-flag"><rect x="180" y="190" width="3" height="34" fill="var(--steel-dark)"/><path d="M183 192 h20 l-5 6 l5 6 h-20 z" fill="var(--stop)"/></g>
-              </g>
-            </g>
-            <g class="b-head">
-              <rect class="joint" x="132" y="86" width="16" height="16" rx="4"/>
-              <rect class="shell" x="108" y="34" width="64" height="56" rx="20"/>
-              <rect x="130" y="22" width="20" height="14" rx="5" fill="var(--steel-dark)"/>
-              <circle cx="140" cy="18" r="5" fill="var(--safety)"/>
-              <rect class="visor" x="116" y="50" width="48" height="24" rx="11"/>
-              <g class="eyes"><rect class="eye" x="126" y="57" width="9" height="10" rx="4"/><rect class="eye" x="145" y="57" width="9" height="10" rx="4"/></g>
-            </g>
+            <rect class="scan" x="54" y="99" width="132" height="2" rx="1"/>
+            <g class="tool t-reticle"><path d="M84 76 v-10 h10 M146 66 h10 v10 M156 124 v10 h-10 M94 134 h-10 v-10"/>
+              <line x1="120" y1="56" x2="120" y2="68"/><line x1="120" y1="132" x2="120" y2="144"/><line x1="76" y1="100" x2="88" y2="100"/><line x1="152" y1="100" x2="164" y2="100"/></g>
+            <rect class="lid lid-t" x="54" y="34" width="132" height="66"/>
+            <rect class="lid lid-b" x="54" y="100" width="132" height="66"/>
           </g>
+          <circle class="tool t-gear" cx="120" cy="100" r="48"/>
+          <circle class="tool t-alert" cx="120" cy="100" r="90"/>
         </svg>
         <div class="caption" id="sup-caption">—</div>
+        <div class="eye-key" id="eye-key" aria-label="Ring colours"><span data-k="patrol">All good</span><span data-k="diagnose">Open issue</span><span data-k="repair">Recovery watch</span><span data-k="owner">Needs you</span><span data-k="off">Offline</span></div>
         <div class="doing" id="sup-doing"></div>
       </div>
       <div class="board" id="sup-board"></div>
     </div>
+    <div class="story" aria-labelledby="story-title">
+      <div class="story-head"><h3 id="story-title">What's happening</h3><span class="note" id="story-sub">Plain-language account of what the line's monitor and self-healing did, newest first.</span></div>
+      <ol class="story-list" id="story"></ol>
+      <details class="more" data-more="story-earlier" id="story-more" hidden><summary>Earlier <span class="n" id="story-more-n"></span></summary><div class="body"><ol class="story-list" id="story-earlier"></ol></div></details>
+    </div>
     <div class="issues-wrap" id="sup-issues"></div>
-    <div style="display:grid;gap:8px">
-      <h3>Supervisor log</h3>
-      <div class="log"><table><thead><tr><th>Time (UTC)</th><th>Issue</th><th>Event</th><th>Result</th></tr></thead><tbody id="sup-log"></tbody></table></div>
+    <details class="more" data-more="sup-log"><summary>Supervisor log <span class="n" id="sup-log-n"></span></summary>
+      <div class="body"><div class="log"><table class="rt"><thead><tr><th>Time (UTC)</th><th>Issue</th><th>Event</th><th>Result</th></tr></thead><tbody id="sup-log"></tbody></table></div></div>
+    </details>
+  </section>
+    </div>
+  </details>
+  <details class="more" id="owner-evidence">
+    <summary>Recovery plan and corrective actions</summary>
+    <div class="body">
+  <section class="sup" id="ol" aria-labelledby="ol-title">
+    <div class="sec-head" style="display:flex;gap:10px;align-items:baseline;flex-wrap:wrap">
+      <h2 id="ol-title">Owner lane &amp; self-healing</h2>
+      <span class="note" id="ol-sub">—</span>
+    </div>
+    <div class="kpis" id="ol-kpis"></div>
+    <div id="ol-ladder"></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,460px),1fr));gap:14px;align-items:start">
+      <div style="display:grid;gap:8px;min-width:0"><h3>Recovery planner</h3>
+        <div class="log"><table class="rt"><thead><tr><th>Time (UTC)</th><th>Order</th><th>Decision</th><th>Order result</th></tr></thead><tbody id="ol-planner"></tbody></table></div></div>
+      <div style="display:grid;gap:8px;min-width:0"><h3>CRE · corrective actions</h3>
+        <div class="log"><table class="rt"><thead><tr><th>CAPA</th><th>State</th><th>Cause</th><th>Updated (UTC)</th></tr></thead><tbody id="ol-capa"></tbody></table></div>
+        <div class="note" id="ol-gates"></div></div>
     </div>
   </section>
-  <section aria-labelledby="legend-title" style="display:grid;gap:8px">
-    <h3 id="legend-title">Cell states</h3>
-    <div class="legend" id="legend"></div>
-  </section>
-  <section aria-labelledby="orders-title" style="display:grid;gap:8px">
-    <h2 id="orders-title">Orders this shift</h2>
-    <div class="orders"><table><thead><tr><th>Order</th><th>Part</th><th>Route</th><th>State</th><th>Note</th></tr></thead><tbody id="orders"></tbody></table></div>
-  </section>
-  <p class="note">Read-only view of the recorded runs: gate decisions, task packets and visit states, refreshed every 5 s. No model is called; model reasoning is never shown. Offline review candidates only, never a release.</p>
+    </div>
+  </details>
+  <details class="more">
+    <summary>Cell state legend</summary>
+    <div class="body legend" id="legend"></div>
+  </details>
+  </div>
 </div>
+<script src="/partial-inspection.js"></script>
 <script>
+// owner 2026-11-14 "eta should be dynamically updated": the server re-measures the pace on every load (5 s); the page
+// counts down every second between telemetry polls
+// Owner 2026-11-14 ("why the eta is still not updating in real time?"): Omniverse2's clock ran ~8 min slow (not NTP
+// synchronized), so its ETAs were in its own time while the countdown used this browser's clock. SKEW_MS = this
+// browser's time minus the server's time when the data was made (updated_at); every ETA is shown on this browser's clock.
+let SKEW_MS = 0;
+const clk = (at) => (at ? new Date(at * 1000 + SKEW_MS).toISOString().slice(11, 16) : "");
+function orderEta(e) {
+  if (!e) return "";
+  return `<span title="${esc(e.basis)}">done ~<b>${esc(clk(e.at))}</b>${etaIn(e.at)} <span class="muted">${clk(e.low)}–${clk(e.high)} UTC</span></span>`;
+}
+// owner 2026-11-15 "ETA is still not being calculated in runtime in all the cells": a waiting cell shows when the
+// running order reaches it (next ~, after the cell at work) or the latest it is needed (by ~, the whole-order ETA)
+function nextEta(b) {
+  if (b.next_at) return `<span title="when ${esc(b.next_after || "the cell at work")} ends">next ~<b>${esc(clk(b.next_at))}</b>${etaIn(b.next_at)}</span>`;
+  if (b.by_at) return `<span class="muted" title="after a model step whose length is not known yet: the whole-order ETA">by ~${esc(clk(b.by_at))}</span>`;
+  return "";
+}
+function etaIn(at) {
+  if (!at) return "";
+  return ` <span class="muted" data-eta-at="${Number(at)}">${etaRemaining(at)}</span>`;
+}
+function etaRemaining(at) {
+  const seconds = Math.ceil((at * 1000 + SKEW_MS - Date.now()) / 1000);
+  if (seconds <= 0) return "(overdue)";
+  const h = Math.floor(seconds / 3600), m = Math.floor(seconds / 60) % 60, s = seconds % 60;
+  return `(${h ? h + " h " : ""}${h || m ? m + " min " : ""}${s} s)`;
+}
+function tickEtas() {
+  if (document.body.classList.contains("telemetry-stale")) return;
+  document.querySelectorAll("[data-eta-at]").forEach((el) => {
+    el.textContent = etaRemaining(Number(el.dataset.etaAt));
+  });
+}
 const $ = (s) => document.querySelector(s);
+globalThis.FLOOR_OPEN = {};  // which folded sections the viewer opened; kept across the 5 s re-render
+document.addEventListener("toggle", (e) => { const k = e.target.dataset && e.target.dataset.more; if (k) FLOOR_OPEN[k] = e.target.open; }, true);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"})[c]);
 const fmt = (n) => n == null ? "—" : n >= 1e6 ? (n / 1e6).toFixed(2) + " M" : n >= 1e3 ? (n / 1e3).toFixed(0) + " k" : String(n);
 const pct = (a, b) => b ? Math.round(a / b * 100) + "%" : "—";
@@ -436,7 +692,7 @@ let DATA = null, lastOk = 0, selected = null;
 let focus = new URLSearchParams(location.search).get("order") || "";
 // owner 2026-11-02 ("when i change between lines i want that the right active run and floor be selected"): after a line
 // switch (and on a first load that names no order or hall) follow that line's running order and open its hall
-let pickActive = !focus && !location.hash;
+let pickActive = !focus && !location.hash && new URLSearchParams(location.search).get("view") !== "shift";
 let LINES = [], line = new URLSearchParams(location.search).get("line") || "";
 
 function arm() {
@@ -488,26 +744,34 @@ function testsBar(t) {  // owner 2026-11-01: tests to run and tests already run,
 function barHtml(b, c) {
   if (!b) return "";
   const tag = (k) => `<span class="bar-kind ${k}">${k}</span>`;
+  if (b.kind === "requirements") {
+    const styles = {passed: "passed", failed: "rejected", running: "now"};
+    const done = b.steps.filter((s) => s.status === "passed").length;
+    const steps = b.steps.map((s) => `<span class="step ${styles[s.status] || ""}" title="${esc(s.status)}"
+      aria-label="${esc(s.label)}, ${esc(s.status)}">${esc(s.label)}</span>`).join("");
+    return `<div class="prog">${segs(done, b.steps.length)}<div class="row"><span>Requirements package</span>
+      <span><b>${done}</b> / ${b.steps.length} complete</span></div><div class="steps">${steps}</div></div>`;
+  }
   if (b.kind === "measured") {
-    return `<div class="prog">${segs(b.done, b.total)}<div class="row"><span>${tag("measured")} <b>${b.done}</b> / ${b.total} ${esc(b.unit)}</span><span>${b.eta ? `ETA <b>${esc(b.eta)}</b>` : ""}</span></div>${b.sub ? `<div class="row"><span class="steps"><span class="step now">${esc(b.sub)}</span></span></div>` : ""}</div>`;
+    return `<div class="prog">${segs(b.done, b.total)}<div class="row"><span>${tag("measured")} <b>${b.done}</b> / ${b.total} ${esc(b.unit)}</span><span>${b.eta ? `ETA <b>${esc(clk(b.eta_at) || b.eta)}</b>${etaIn(b.eta_at)}` : ""}</span></div>${b.sub ? `<div class="row"><span class="steps"><span class="step now">${esc(b.sub)}</span></span></div>` : ""}</div>`;
   }
   if (b.kind === "estimate") {
     const known = b.pct != null;
     const wp = b.work_products ? `<div class="row"><span>work products <b>${b.work_products.have}</b>${b.work_products.expect ? ` of ~${b.work_products.expect}` : ""}</span><span class="muted">${b.work_products.expect ? "from an earlier run" : "no earlier run to compare"}</span></div>` : "";
     return `<div class="prog"><div class="est-track${b.over ? " over" : ""}"><span style="width:${known ? b.pct : 0}%"></span></div>
-      <div class="row"><span>${tag("estimate")} ${known ? `<b>${mins(b.elapsed_s)}</b> of ~${mins(b.typical_s)} typical (${b.n} run${b.n === 1 ? "" : "s"})` : `<b>${mins(b.elapsed_s)}</b> in this node · no earlier run of it`}</span><span>${b.over ? '<span class="late">longer than usual</span>' : known ? `${b.pct}%` : ""}</span></div>${wp}</div>`;
+      <div class="row"><span>${tag("estimate")} ${known ? `<b>${mins(b.elapsed_s)}</b> of ~${mins(b.typical_s)} typical (${b.n} run${b.n === 1 ? "" : "s"})` : `<b>${mins(b.elapsed_s)}</b> in this node · no earlier run of it`}</span><span>${b.eta ? `ETA <b>${esc(clk(b.eta_at) || b.eta)}</b>${etaIn(b.eta_at)}${b.eta_basis === "longest" ? ' <span class="late">longest earlier run</span>' : ""}` : b.eta_basis === "past_longest" ? '<span class="late">longer than every earlier run</span>' : b.over ? '<span class="late">longer than usual</span>' : known ? `${b.pct}%` : ""}</span></div>${wp}</div>`;
   }
   if (b.kind === "step") {
     const steps = [["checking", "checking"], [b.step === "rejected" || b.step === "rework" ? "rejected" : b.step === "stopped" ? "stopped" : "passed", b.step === "checking" ? "result" : b.step]];
     return `<div class="prog"><div class="steps">${steps.map(([cls, label], i) => `<span class="step ${i === 0 ? (b.step === "checking" ? "now" : "done") : (b.step === "checking" ? "" : cls)}">${esc(label)}</span>`).join('<span class="step-sep">▸</span>')}</div>
-      <div class="row"><span>${tag("measured")} ${b.step === "checking" ? "check running" : `last decision <b>${esc(b.decision || b.step)}</b>`}</span></div></div>`;
+      <div class="row"><span>${tag("measured")} ${b.step === "checking" ? "check running" : `last decision <b>${esc(b.decision || b.step)}</b>`}</span>${b.step === "checking" ? "" : nextEta(b)}</div></div>`;
   }
   if (b.kind === "tools") {
     const cls = {passed: "passed", failed: "rejected", pending: ""};
     return `<div class="prog"><div class="steps">${b.steps.map((t) => `<span class="step ${cls[t.status] || ""}${t.status === "pending" && c.state === "working" ? " now" : ""}" title="${esc(t.status)}">${esc(t.label)}</span>`).join("")}</div>
       <div class="row"><span>${tag("measured")} ${b.round ? `round <b>${b.round}</b>` : "no tool run yet"}</span><span>${b.steps.filter((t) => t.status === "passed").length}/${b.steps.length} passed</span></div>${testsBar(b.tests)}</div>`;
   }
-  if (b.kind === "waiting") return `<div class="prog"><div class="est-track"><span style="width:0"></span></div><div class="row"><span class="muted">${b.for ? `waiting for ${esc(b.for)}` : "ready"}</span></div></div>`;
+  if (b.kind === "waiting") return `<div class="prog"><div class="est-track"><span style="width:0"></span></div><div class="row"><span class="muted">${b.for ? `waiting for ${esc(b.for)}` : "ready"}</span>${nextEta(b)}</div></div>`;
   return `<div class="prog"><div class="est-track"><span style="width:0"></span></div><div class="row"><span class="muted">idle</span></div></div>`;
 }
 // owner 2026-11-02: every tool this phase ran for the order - runs, last result and its own one-line summary
@@ -518,7 +782,7 @@ function toolDetail(d) {
 }
 function cellCard(c) {
   const st = c.state === "ready" ? "idle" : c.state, p = c.progress, s = c.speed;
-  return `<article class="cell s-${st}" tabindex="0" aria-label="${esc(c.name)}: ${STATE_TEXT[c.state] || c.state}">
+  return `<article class="cell s-${st}" data-cell="${esc(c.id)}" tabindex="0" aria-label="${esc(c.name)}: ${STATE_TEXT[c.state] || c.state}">
     <div class="cell-head">${stack()}<div class="t"><h3>${esc(c.name)}</h3><span>${esc(c.tag)}</span></div><span class="state-tag">${STATE_TEXT[c.state] || esc(c.state)}</span></div>
     <div class="machine">${arm()}<div class="readout">
       ${c.job ? `<div class="job">${esc(c.job)}</div>` : `<div class="job muted">No job</div>`}
@@ -534,36 +798,24 @@ function cellCard(c) {
 }
 function renderKpis(d) {
   const k = d.kpis;
-  if (d.focus) {
-    const f = d.focus;
-    $("#kpis").innerHTML = [
-      `<div class="kpi"><span class="label">Order</span><span class="v" style="font-size:22px">${esc(f.wo.replace("WO-F014-", ""))}</span><span class="n">${esc((f.part || "").replace("STM32N6 ", ""))}</span></div>`,
-      `<div class="kpi"><span class="label">State</span><span class="v" style="font-size:26px">${esc(f.state.toLowerCase())}</span><span class="n">${esc(f.state === "RUNNING" ? "now in " + f.at : "target " + f.target)}${f.elapsed_min != null ? ` · ${f.elapsed_min} min since release` : ""}</span></div>`,
-      `<div class="kpi"><span class="label">Phases passed</span><span class="v">${f.phases_passed}<small> / ${f.phases_in_route}</small></span><span class="n">route SWE.1 → ${esc(f.target)}${f.resumed_from ? " · resumed" : ""}</span></div>`,
-      `<div class="kpi"><span class="label">Rework cycles</span><span class="v">${f.reworks}</span><span class="n">failed inspections sent back</span></div>`,
-      `<div class="kpi gauge-kpi">${gauge(k.line_tok_s, 200, "line speed", "tok/s")}<div><span class="label">Model work, this order</span><div class="v" style="font-size:24px">${f.model_hours}<small> h</small></div><span class="n">${fmt(f.out_tokens)} output tokens</span></div></div>`,
-      stationTile(k.station),
-    ].join("");
-    const st = f.state === "RUNNING" ? "working" : f.state === "STOPPED" ? "stopped" : "done";
-    $("#plant-status").className = "plant-status s-" + st;
-    $("#plant-status").innerHTML = `${stack(true)}<span>Following ${esc(f.wo.replace("WO-F014-", ""))}</span>`;
-    $("#sub").textContent = `ASPICE QM · one order · updated ${d.updated_at.slice(11, 19)} UTC`;
-    return;
-  }
+  $("#shift-panels").hidden = Boolean(d.focus);
+  const f = d.focus;
+  renderChanged($("#station-evidence"), [
+    `<div class="kpi gauge-kpi">${gauge(k.line_tok_s, 200, "line speed", "tok/s")}<div><span class="label">Model work ${f ? "this order" : "this shift"}</span><div class="v">${f?.model_hours ?? k.model_hours}<small> h</small></div><span class="n">${fmt(f?.out_tokens ?? k.out_tokens)} output tokens</span></div></div>`,
+    stationTile(k.station),
+  ].join(""));
+  if (f) return;
   $("#kpis").innerHTML = [
-    `<div class="kpi"><span class="label">On the floor now</span><span class="v">${k.on_floor}</span><span class="n">${esc(d.orders.filter((o) => o.state === "RUNNING").map((o) => o.wo.replace("WO-F014-", "") + " in " + o.at).join(", ") || "no order running")}</span></div>`,
+    `<div class="kpi"><span class="label">On the floor now</span><span class="v">${k.on_floor}</span><span class="n">${d.orders.filter((o) => o.state === "RUNNING").map((o) => esc(o.wo.replace("WO-F014-", "") + " in " + o.at) + (o.eta ? " · " + orderEta(o.eta) : "")).join(", ") || "no order running"}</span></div>`,
     `<div class="kpi"><span class="label">Orders completed</span><span class="v">${k.completed}<small> / ${k.orders}</small></span><span class="n">reached their target phase</span></div>`,
-    `<div class="kpi"><span class="label">First-pass yield SWE.1</span><span class="v">${pct(k.fpy_swe1[0], k.fpy_swe1[1]).replace("%", "")}<small>${k.fpy_swe1[1] ? "%" : ""}</small></span><span class="n">${k.fpy_swe1[0]} of ${k.fpy_swe1[1]} inspected orders</span></div>`,
+    (() => {  // owner SWE.2 review 2026-11-11: the yield of the hall at work (else the last hall with inspections)
+      const by = k.fpy_by_hall || {"SWE.1": k.fpy_swe1 || [0, 0]}, run = d.orders.find((o) => o.state === "RUNNING");
+      const at = run && by[run.at] ? run.at : Object.keys(by).filter((h) => (by[h] || [])[1]).pop() || "SWE.1", y = by[at] || [0, 0];
+      return `<div class="kpi"><span class="label">First-pass yield ${esc(at)}</span><span class="v">${pct(y[0], y[1]).replace("%", "")}<small>${y[1] ? "%" : ""}</small></span><span class="n">${y[0]} of ${y[1]} inspected orders</span></div>`;
+    })(),
     `<div class="kpi"><span class="label">Rework cycles</span><span class="v">${k.reworks}</span><span class="n">failed inspections sent back</span></div>`,
     `<div class="kpi"><span class="label">Stopped orders</span><span class="v" style="color:${k.stopped ? "var(--stop)" : "inherit"}">${k.stopped}</span><span class="n">see the notes below</span></div>`,
-    `<div class="kpi gauge-kpi">${gauge(k.line_tok_s, 200, "line speed", "tok/s")}<div><span class="label">Model work this shift</span><div class="v" style="font-size:24px">${k.model_hours}<small> h</small></div><span class="n">${fmt(k.out_tokens)} output tokens</span></div></div>`,
-    stationTile(k.station),
   ].join("");
-  const status = k.on_floor ? "working" : "idle";
-  $("#plant-status").className = "plant-status s-" + status;
-  $("#plant-status").innerHTML = `${stack(true)}<span>${k.on_floor ? "Line running" : "Line idle"}</span>`;
-  const where = k.station && k.station.kind === "cloud_api" ? `${Object.keys(k.station.account_models || {}).length ? "cloud models · ChatGPT account" : "cloud APIs (Anthropic, OpenAI)"} · API cost today $${(k.station.cost_today_usd || 0).toFixed(2)}` : "one GPU station (RTX 6000 Ada)";
-  $("#sub").textContent = `ASPICE QM · shift since ${d.shift_start.slice(0, 16).replace("T", " ")} UTC · ${where} · updated ${d.updated_at.slice(11, 19)} UTC`;
 }
 // owner 2026-11-02: the cloud line shows a tokens and API cost monitor per model instead of the GPU station
 const API_NAME = {anthropic: "Anthropic API", openai: "OpenAI API", codex: "Codex CLI"};
@@ -624,34 +876,48 @@ function stationTile(st) {
   if (!st.available) return `<div class="kpi"><span class="label">GPU station</span><span class="v" style="font-size:22px">no reading</span><span class="n">last reported: ${esc(model)}${st.age_s != null ? ` · last sample ${Math.round(st.age_s / 60)} min ago` : ""}</span></div>`;
   return `<div class="kpi station-kpi"><span class="label">GPU station · RTX 6000 Ada</span><div class="gauges">${gauge(Math.round(st.util_pct), 100, "load", "%")}${gauge(Math.round(st.power_w), 300, "power", "W")}</div><span class="n">${st.temp_c} °C · ${(st.mem_used_mib / 1024).toFixed(1)} of ${(st.mem_total_mib / 1024).toFixed(0)} GB · last reported: ${esc(model)}</span></div>`;
 }
+function hallTally(tally, label, description) {
+  return tally ? `<div title="${description}"><span class="label">${label}</span><b>${tally.approved ?? "—"}/${tally.created ?? "—"}</b></div>` : "";
+}
 function renderHalls(d) {
   const HALL_STATE = {working: "working", history: "history", idle: "idle", out: "out", pending: "waiting", carried: "done",
     done: "done", stopped: "stopped"};
   const FOCUS_TEXT = {working: "in work now", done: "passed", stopped: "stopped here", pending: "not reached yet",
     carried: "carried over (resumed)", out: "not in this order"};
-  $("#halls").innerHTML = d.halls.map((h, i) => {
-    const facts = d.focus ? `<div style="grid-column:1/-1"><span class="label">this order</span><b>${esc(FOCUS_TEXT[h.state] || h.state)}</b></div>` +
-        (h.state !== "out" && h.id !== "SHIP" ? `<div><span class="label">reworks</span><b>${h.reworks}</b></div><div><span class="label">time</span><b>${h.cycle_min != null ? h.cycle_min + " min" : "—"}</b></div>` : "")
-      : h.id === "SHIP" ? `<div><span class="label">released</span><b>0</b></div><div><span class="label">mode</span><b>review</b></div>`
-      : `<div><span class="label">done</span><b>${h.passed}/${h.entered}</b></div><div><span class="label">first pass</span><b>${pct(h.first_pass, h.inspected)}</b></div><div><span class="label">avg time</span><b>${h.cycle_min != null ? h.cycle_min + " min" : "—"}</b></div><div><span class="label">reworks</span><b>${h.reworks}</b></div>`;
-    const crates = h.running.map((w) => `<span class="crate" role="button" tabindex="0" data-wo="${esc(w)}" title="Follow ${esc(w)}">${esc(w.split("-")[1] || w)}</span>`).join("") || '<span class="crate idle">empty</span>';
-    const next = d.halls[i + 1];
-    const belt = next ? `<div class="conveyor${h.running.length ? " moving" : ""}" aria-hidden="true"></div>` : "";
-    return `<div class="hall-slot"><button class="hall s-${HALL_STATE[h.state] || h.state} h-${h.state}" data-hall="${h.id}" aria-pressed="${h.id === selected}">
-      <div class="top"><div><div class="code">${h.id}</div><div class="name">${esc(h.name)}</div></div>${stack(true)}</div>
-      <div class="facts">${facts}</div><div class="crates">${crates}</div></button>${belt}</div>`;
-  }).join("");
+  const halls = visibleHalls(d), map = $("#halls");
+  map.style.setProperty("--visible-halls", Math.max(1, halls.length));
+  map.classList.toggle("one-hall", halls.length === 1);
+  renderChanged(map, halls.map((h, i) => {
+    const facts = d.focus ? `<span style="grid-column:1/-1"><b>${esc(FOCUS_TEXT[h.state] || h.state)}</b></span>`
+      : h.id === "SHIP" ? `<span><span class="label">Mode</span><b>Offline review</b></span>`
+      : `<span><span class="label">State</span><b>${esc(h.state === "working" ? "Working" : h.state === "history" ? "Visited" : h.state)}</b></span><span><span class="label">Passed</span><b>${h.passed}/${h.entered}</b></span>`;
+    const crates = h.running.map((w) => `<button type="button" class="crate" data-wo="${esc(w)}" aria-label="Follow ${esc(stOrder(w))}">${esc(shortRun(w))}</button>`).join("");
+    const belt = halls[i + 1] ? `<div class="conveyor${h.running.length ? " moving" : ""}" aria-hidden="true"></div>` : "";
+    return `<div class="hall-slot"><div class="hall-face"><button type="button" class="hall s-${HALL_STATE[h.state] || h.state} h-${h.state}" data-hall="${h.id}" aria-pressed="${h.id === selected}" aria-controls="hall-detail">
+      <span class="top"><span><span class="code">${h.id}</span> <span class="name">${esc(h.name)}</span></span>${stack(true)}</span>
+      <span class="facts">${facts}</span>
+      </button><div class="crates">${crates}</div></div>${belt}</div>`;
+  }).join(""));
+}
+function visibleHalls(d) {
+  return d.focus ? d.halls.filter((h) => h.state !== "out") : d.halls;
 }
 function renderHall(d) {
-  const h = d.halls.find((x) => x.id === selected) || d.halls[0];
-  const kpis = h.id === "SHIP" ? "" : `<div class="hall-kpis"><div><span class="label">entered</span><b>${h.entered}</b></div><div><span class="label">passed</span><b>${h.passed}</b></div><div><span class="label">first-pass yield</span><b>${pct(h.first_pass, h.inspected)}</b></div><div><span class="label">avg time to pass</span><b>${h.cycle_min != null ? h.cycle_min + " min" : "—"}</b></div><div><span class="label">stopped</span><b>${h.stopped}</b></div></div>`;
-  $("#hall-detail").innerHTML = `<div class="hall-detail-head"><div><span class="label">Hall</span><h2>${h.id} · ${esc(h.name)}</h2></div>${kpis}</div>` +
-    (h.cells.length ? `<div class="cells">${h.cells.map(cellCard).join("")}</div>` : `<p class="note">${esc(h.state === "out" ? "This hall is not in the route of the order you are following." : h.note || "No orders have reached this hall in this shift. Its cells appear here when the first order arrives.")}</p>`);
+  const h = visibleHalls(d).find((x) => x.id === selected);
+  if (!h) return;
+  const artifacts = hallTally(h.artifacts, "Artifacts approved", "Current files in a passed inspection baseline / created files");
+  const requirements = hallTally(h.requirements, "Requirements passed individually", "Individual passes / assembled requirements. The shift counts only the latest attempt in each retry chain.");
+  const kpis = h.id === "SHIP" ? "" : `<div class="hall-kpis">${artifacts}${requirements}<div><span class="label">Entered</span><b>${h.entered}</b></div><div><span class="label">Passed</span><b>${h.passed}</b></div><div><span class="label">Rework cycles</span><b>${h.reworks}</b></div><div><span class="label">Stopped</span><b>${h.stopped}</b></div></div>`;
+  const active = (c) => Number(c.state === "working" || c.state === "rework");
+  const cells = [...h.cells].sort((a, b) => active(b) - active(a));
+  renderChanged($("#hall-detail"), `<div class="hall-detail-head"><div><h2>${h.id} · ${esc(h.name)}</h2></div>${kpis}</div>` +
+    (cells.length ? `<div class="cells">${cells.map(cellCard).join("")}</div>` :
+      `<p class="note">${esc(h.note || "No orders have reached this hall in this shift.")}</p>`));
 }
 function renderOrders(d) {
-  $("#orders").innerHTML = d.orders.slice().reverse().map((o) => `<tr><td class="mono">${esc(o.wo.replace("WO-F014-", ""))}</td><td>${esc((o.part || "").replace("STM32N6 ", ""))}</td>
-    <td><div class="route">${Object.entries(o.route).map(([ph, r]) => `<span class="${r === "carried" ? "ok" : r}" title="${r === "carried" ? "carried over from " + esc(o.resumed_from) : ""}">${ph}${r === "carried" ? " ↺" : ""}</span>`).join("")}</div></td>
-    <td><span class="pill ${esc(o.state)}">${esc(o.state.toLowerCase())}</span></td><td>${esc(o.note || "")}</td></tr>`).join("");
+  $("#orders").innerHTML = d.orders.slice().reverse().map((o) => `<tr><td class="mono" data-l="Order">${esc(o.wo.replace("WO-F014-", ""))}</td><td data-l="Part">${esc((o.part || "").replace("STM32N6 ", ""))}</td>
+    <td class="wide" data-l="Route"><div class="route">${Object.entries(o.route).map(([ph, r]) => `<span class="${r === "carried" ? "ok" : r}" title="${r === "carried" ? "carried over from " + esc(o.resumed_from) : ""}">${ph}${r === "carried" ? " ↺" : ""}</span>`).join("")}</div></td>
+    <td data-l="State"><span class="pill ${esc(o.state)}">${esc(o.state.toLowerCase())}</span>${o.eta ? `<div class="note">${orderEta(o.eta)}</div>` : ""}</td><td data-l="Note">${esc(o.note || "")}</td></tr>`).join("");
 }
 function renderLegend() {
   const items = [["working", "Working", "arm moves, green light pulses"], ["rework", "Rework", "slow reverse motion, amber blinks"],
@@ -661,9 +927,9 @@ function renderLegend() {
 // Supervisor station (autonomous line M1): read-only view of the Line Conductor's feed forge-c/supervisor-issues/1.
 // Acknowledgement is CLI-only on the host (owner decision 10); this page has no control for it.
 const SUP_MODES = {
-  patrol: ["Patrolling", "No open issue. Observing the line's records every cycle; healthy patrol makes no model calls."],
-  diagnose: ["Diagnosing", "Open issues classified from the recorded evidence; rule proposals are listed, none is executed (OBSERVE)."],
-  repair: ["Recovery under way", "A later order is working on an open issue's phase."],
+  patrol: ["All good", "No open issue. Observing the line's records every cycle; healthy patrol makes no model calls."],
+  diagnose: ["Open issue", "The supervisor is tracking an unresolved issue."],
+  repair: ["Recovery watch", "The floor reports a line recovery or stall."],
   owner: ["Needs you", "An issue needs an owner decision. Acknowledge it on the host with the factory CLI."],
   off: ["Offline", ""],
 };
@@ -677,21 +943,22 @@ const SUP_OFF = {
 };
 const SUP_CLS = {INFRA: ["infra", "Infra"], FACTORY_DEFECT: ["factory", "Factory defect"], PRODUCT: ["product", "Product"],
   MODEL_CONVERGENCE: ["model", "Model convergence"], UNKNOWN: ["unknown", "Unknown"]};
-const SUP_ST = {OPEN: ["open", "Open"], RECOVERING: ["recovering", "Recovering"], WAITING_EXTERNAL_CHANGE: ["waiting", "Waiting for a fix"],
+const SUP_ST = {OPEN: ["open", "Open"], RECOVERING: ["recovering", "Recovery open"], WAITING_EXTERNAL_CHANGE: ["waiting", "Waiting for a fix"],
   PARKED: ["parked", "Parked"], ESCALATED: ["owner", "Needs you"], RESOLVED: ["resolved", "Resolved"]};
 const SUP_SEV = {OPEN: "warn", RECOVERING: "warn", WAITING_EXTERNAL_CHANGE: "warn", PARKED: "idle", ESCALATED: "stop", RESOLVED: "ok"};
 let supSel = null;
 const supNeedsYou = (i) => i.status !== "RESOLVED" && i.escalation && i.escalation.level !== "FLOOR" && !i.escalation.acknowledged;
-function supMode(S) {  // feed status -> robot pose, as the mockup's modeFor()
+function supMode(S) {  // feed status -> eye mode, as the mockup's modeFor()
   const live = S.issues.filter((i) => i.status !== "RESOLVED");
   if (live.some(supNeedsYou)) return "owner";
-  if (live.some((i) => i.status === "RECOVERING")) return "repair";
-  if (live.some((i) => ["OPEN", "WAITING_EXTERNAL_CHANGE", "ESCALATED"].includes(i.status))) return "diagnose";
+  if (live.some((i) => i.status === "RECOVERING" && i.floor_retry)) return "repair";
+  if (live.some((i) => ["OPEN", "RECOVERING", "WAITING_EXTERNAL_CHANGE", "ESCALATED"].includes(i.status))) return "diagnose";
   return "patrol";
 }
 function supPose(m, doing) {
-  $("#sup-bot").setAttribute("class", "sup-bot m-" + m);
+  $("#sup-bot").setAttribute("class", "sup-eye m-" + m);
   $("#sup-caption").textContent = SUP_MODES[m][0];
+  document.querySelectorAll("#eye-key [data-k]").forEach((k) => k.classList.toggle("on", k.dataset.k === m));
   $("#sup-doing").textContent = doing != null ? doing : SUP_MODES[m][1];
 }
 const supTime = (s) => s ? String(s).slice(11, 16) : "—";
@@ -718,6 +985,334 @@ function supPlacement(PL) {  // autonomous line M3: the placement block of the f
   const gaps = (PL.quality_gaps || []).map((g) => `${esc(g.metric)} ${Number(g.achieved)}% (target ${Number(g.target)}%, min ${Number(g.minimum)}%) ${esc((g.wo || "").replace("WO-F014-", ""))}`).join(" · ");
   return `<div><div class="label" style="margin-bottom:6px">Orders (placement · ${PL.mode === "ACTING" ? "acting" : PL.mode === "DRY_RUN" ? "dry run" : "observing"} · GPU ${PL.gpu && PL.gpu.busy ? "busy" : "free"} · disk ${Number((PL.disk || {}).free_gb)} GB free, min ${Number((PL.disk || {}).min_gb)})</div><div class="lanes">${rows || `<div class="lane"><span>no approved campaign</span></div>`}</div>${gaps ? `<div class="note" style="margin-top:6px">Quality below target, at or above the order minimum (accepted, reported): ${gaps}</div>` : ""}</div>`;
 }
+// Owner lane & self-healing (owner 2026-11-07): allowance spend, guardian, recovery planner, CRE. Read-only.
+const OL_OFF = {NO_OWNER_LANE_ON_THIS_LINE: "No owner-supervised lane on this line.", NO_LINE_QUEUE: "This line has no queue yet.",
+  NO_GUARDIAN_HEARTBEAT: "No guardian heartbeat found.", HEARTBEAT_UNREADABLE: "The guardian heartbeat is unreadable."};
+const olTime = (t) => t ? new Date(typeof t === "number" ? t * 1000 : t).toISOString().slice(5, 16).replace("T", " ") : "—";
+const olBar = (used, lim) => {
+  const p = lim ? Math.min(100, Math.round(100 * Number(used) / Number(lim))) : 0;
+  return `<div class="bar" style="height:6px;border-radius:3px;background:var(--lamp-off);overflow:hidden"><i style="display:block;height:100%;width:${p}%;background:${p >= 90 ? "var(--stop)" : p >= 70 ? "var(--warn)" : "var(--go)"}"></i></div>`;
+};
+// Feature 019 (owner 2026-11-09): the driver ladder from the guardian's last cycle; the line starts each step itself.
+const LAD = {DONE: ["ok", "done"], RUNNING: ["work", "running"], LAUNCHING: ["work", "starting"], QUEUED: ["work", "next"],
+  CHAINED: ["work", "next"], WAITING: ["idle", "waiting"], ESCALATED: ["stop", "needs you"], PARKED: ["stop", "parked"]};
+function capaWait(step) {
+  if (step.state !== "WAITING") return "";
+  const prefix = "WAITING_CAPA_VERIFICATION:";
+  const reason = String(step.reason || "");
+  if (!reason.startsWith(prefix)) return "";
+  const capa = reason.slice(prefix.length);
+  if (capa === "CAPA_REQUIRED") return "Waiting for a corrective action case";
+  return /^CAPA-\d+$/.test(capa) ? `Waiting for an independently verified fix for ${capa}` :
+    "Waiting for independent repair verification";
+}
+function ladderWhy(s) {
+  const r = String(s.reason || ""), p = r.split(":");
+  const wait = capaWait(s);
+  if (wait) return wait;
+  if (p[0] === "INPUT_GAP") return `missing ${p.slice(2).join(":")} - the onboarding stage must produce it`;
+  if (p[0] === "AFTER" || p[0] === "DEPENDS_ON") return `after ${p[1]} passes ${p[2]}`;
+  if (s.state === "DONE") return "all phases passed";
+  return s.phase ? `${s.phase}${s.wo ? " · " + s.wo.replace("WO-F014-", "") : ""}` : "";
+}
+function renderLadder(L) {
+  const D = L.ladder || {}, steps = (D.steps || []).filter((s) => s.state !== "ON_HOLD");
+  $("#ol-ladder").innerHTML = D.available && steps.length ? `<div class="label">Driver ladder · the line starts each step by itself</div><ol class="ladder">${steps.map((s) => {
+    const gap = String(s.reason || "").startsWith("INPUT_GAP"), [c, t] = gap ? ["gap", "input gap"] : (LAD[s.state] || ["idle", String(s.state || "?").toLowerCase()]);
+    return `<li class="step ${c}" tabindex="-1" data-proof-lineage="${esc(s.lineage)}"><b>${esc(s.lineage)}</b><span class="st">${esc(t)}</span><span class="why">${esc(ladderWhy(s))}${capaWait(s) ? `<br><code>${esc(s.reason)}</code>` : ""}</span></li>`;
+  }).join("")}</ol>` : "";
+}
+function renderOwnerLane(d) {
+  const L = d.owner_lane || {available: false, reason: "NOT_REPORTED"}, C = d.cre || {available: false};
+  const G = L.guardian || {available: false, reason: "NOT_REPORTED"};
+  if (!L.available && !C.available) {
+    $("#ol").hidden = true;
+    return;
+  }
+  $("#ol").hidden = false;
+  const gtxt = G.available ? `guardian ${G.fresh ? "alive" : "NOT FRESH"} · heartbeat ${G.age_s != null ? G.age_s + " s" : "?"} ago · cycle ${G.cycle ?? "?"}`
+    : (OL_OFF[G.reason] || "guardian not reported");
+  $("#ol-sub").textContent = L.available ? `${gtxt}${L.paused ? " · ADMISSION PAUSED" : ""}` : (OL_OFF[L.reason] || "owner lane not reported");
+  const M = L.mission, k = [];
+  if (M) {
+    const lifetime = M.authorization_lifetime === "UNTIL_OWNER_STOP" ? "Authorized until owner stop"
+      : Number.isFinite(M.deadline) ? `Deadline ${new Date(M.deadline * 1000).toISOString().slice(0, 10)}`
+      : "Authorization lifetime unknown";
+    k.push(`<div class="kpi"><span class="label">Allowance</span><span class="v" style="font-size:18px">${esc(M.mission_id.replace("line-local-", ""))}</span><span class="n">${esc(lifetime)}${M.usage_unknown ? " · some usage unknown" : ""}</span></div>`);
+    for (const [key, label] of [["attempts", "Attempts"], ["jobs", "Recovery jobs"], ["requests", "Model requests"], ["charged_tokens", "Tokens charged"]]) {
+      const u = M.used[key], l = M.limits[key];
+      k.push(`<div class="kpi"><span class="label">${label}</span><span class="v" style="font-size:24px">${fmt(u)}<small> / ${fmt(l)}</small></span>${olBar(u, l)}</div>`);
+    }
+  }
+  if (L.available) {
+    const act = (L.active_orders || []).map((o) => `${o.wo.replace("WO-F014-", "")} ${o.state.toLowerCase()}`).join(", ");
+    const prop = Object.entries(L.maintainer_proposals || {}).map(([s, n]) => `${n} ${s.toLowerCase()}`).join(", ");
+    k.push(`<div class="kpi"><span class="label">Active orders</span><span class="v" style="font-size:24px">${(L.active_orders || []).length}</span><span class="n">${esc(act || "line idle")}</span></div>`);
+    k.push(`<div class="kpi"><span class="label">Self-repair proposals</span><span class="v" style="font-size:24px">${Object.values(L.maintainer_proposals || {}).reduce((a, b) => a + b, 0)}</span><span class="n">${esc(prop || "none yet")}</span></div>`);
+  }
+  $("#ol-kpis").innerHTML = k.join("");
+  renderLadder(L);
+  const rows = (L.planner || []).map((p) => `<tr><td class="mono" data-l="Time (UTC)" style="white-space:nowrap">${esc(olTime(p.created))}</td><td class="mono" data-l="Order" style="white-space:nowrap">${esc((p.order || "").replace("WO-F014-", "").replace(/-\d{8}-/, " "))}</td>` +
+    `<td data-l="Decision">${esc(p.decision || (p.job_state || "").toLowerCase())}</td><td data-l="Order result">${esc((p.order_state || "").toLowerCase())}${p.order_reason ? " · " + esc(p.order_reason.split(":").slice(0, 2).join(":").replace("LOCAL_DIAGNOSIS_FAILED", "diagnosis failed").toLowerCase().replaceAll("_", " ")) : ""}</td></tr>`);
+  $("#ol-planner").innerHTML = rows.join("") || `<tr><td colspan="4" class="muted">No recovery planner job yet.</td></tr>`;
+  if (C.available) {
+    $("#ol-capa").innerHTML = (C.capas || []).map((c) => `<tr><td class="mono" data-l="CAPA">${esc(c.capa)}</td><td data-l="State">${esc((c.state || "").toLowerCase().replaceAll("_", " "))}</td><td class="wide" data-l="Cause">${esc((c.cause || "").toLowerCase())}</td><td class="mono" data-l="Updated (UTC)">${esc(olTime(c.at))}</td></tr>`).join("")
+      || `<tr><td colspan="4" class="muted">No CAPA yet.</td></tr>`;
+    const dec = (C.decisions || []).slice(0, 4).map((x) => `${x.decision === "ELIGIBLE_FOR_OFFLINE_REVIEW" ? "eligible" : x.decision.toLowerCase()} ${x.candidate.slice(0, 8)}`);
+    $("#ol-gates").textContent = dec.length ? "Latest promotion gates: " + dec.join(" · ") + ". No gate deploys anything by itself." : "";
+  } else {
+    $("#ol-capa").innerHTML = `<tr><td colspan="4" class="muted">CRE store not available on this floor.</td></tr>`;
+    $("#ol-gates").textContent = "";
+  }
+}
+// Owner 2026-11-08: "a log and trace about what is going on ... human readable logs, really synthesize it, not so
+// much technical". Built only from the recorded feeds (supervisor log, recovery planner, self-healing deployer).
+const ST_PHASE = {"SWE.1": "requirements", "SWE.2": "architecture", "SWE.3": "detailed design", "SWE.4": "unit test",
+  "SWE.5": "integration", "SWE.6": "qualification"};
+const ST_PART = {GPIOL: "GPIO driver", SPIL: "SPI driver", SPIM: "SPI", USARTL: "USART driver", TIML: "timer driver", TIMM: "TIM", CRCHAL: "CRC driver",
+  WWDGHAL: "window watchdog driver", IWDGHAL: "watchdog driver", RCC: "clock driver", AFOQUAL: "qualification"};
+const ST_DOC = {"software_requirements.md": "the software requirements", "software_verification_report.md": "the verification report",
+  "integration_verification_report.md": "the integration test report", "software_architecture.md": "the architecture",
+  "detailed_design.md": "the detailed design"};
+function stOrder(wo) {
+  const p = String(wo || "").replace("WO-F014-", "").split("-");
+  if (p.length < 2) return wo ? "order " + wo : "an order";
+  return `${ST_PART[p[1]] || p[1]} order${p[3] ? " " + p[3] : ""}`;
+}
+function stCause(code, cls) {
+  const out = [];
+  for (const c of String(code || "").split(/,\s*/)) {
+    if (c.startsWith("MISSING_REQUIRED_OUTPUT:")) { const f = c.split(":")[1] || ""; out.push(`the AI did not deliver ${ST_DOC[f] || "the " + f.replace(/\.\w+$/, "").replaceAll("_", " ")}`); }
+    else if (c.startsWith("REQUIRED_TOOL_NOT_PASS:")) out.push(`the ${(c.split(":")[1] || "tool").replaceAll("_", " ")} check did not pass`);
+    else if (/^(VT|IT|UT):/.test(c)) out.push("the reviewer found points that were not verified");
+    else if (c === "RUN_NOT_COMPLETED") out.push("the run stopped before it finished (a machine problem, not a work problem)");
+    else if (/cancel/i.test(c)) out.push("the run was cancelled");
+    else if (c === "UNCLASSIFIED") out.push("something unexpected happened");
+  }
+  const uniq = [...new Set(out)];
+  if (!uniq.length) uniq.push({INFRA: "a machine problem", MODEL_CONVERGENCE: "the AI could not produce an acceptable result",
+    FACTORY_DEFECT: "a defect in the factory itself", PRODUCT: "a defect in the product"}[cls] || "an unexplained problem");
+  return uniq.slice(0, 2).join(", and ");
+}
+// Owner 2026-11-11 ("most of the problems ... are unexpected or unexplained"): the recorded cause and outcome
+// (lrtx/floor_why.py, from the gate log, refused requests, later tries and installed fixes); codes stay in the detail.
+const supCap = (t) => t ? t.charAt(0).toUpperCase() + t.slice(1) : "";
+function supWhy(i, cls, showAfter) {
+  if (!i.why && !i.after) return "";
+  const a = i.why ? `<b>Why it stopped:</b> ${esc(supCap(i.why))}.` : "";
+  const b = showAfter && i.after ? `<b>Since then:</b> ${esc(supCap(i.after))}.` : "";
+  return `<p class="${cls}">${[a, b].filter(Boolean).join(" ")}</p>`;
+}
+// Owner 2026-11-09: the floor shows RECOVERING only while the later order runs (supervisor_station floor_note).
+function supNote(i) {
+  const n = i.floor_note;
+  if (!n && i.floor_retry) return `<p class="note">${esc(stSup(i)[1])}</p>`;
+  if (!n) return "";
+  const who = stOrder(n.later_wo);
+  const why = n.reason === "LATER_ORDER_IDLE" ? `has shown no activity for ${Math.round((n.idle_s || 0) / 3600)} h`
+    : "was prepared but never launched";
+  return `<p class="note">The supervisor reports this issue as recovering, but the next attempt, the ${esc(who)} (${esc(n.later_wo.replace("WO-F014-", ""))}), ${why}. The floor shows it as parked until that order runs.</p>`;
+}
+function stSup(r) {
+  const who = stOrder(r.wo), step = ST_PHASE[r.phase] || "current", why = r.why || stCause(r.error_code, r.class);
+  const then = r.after ? ` Since then, ${r.after}.` : "";
+  if (r.event === "OPENED") return ["bad", `Problem spotted in the ${step} step of the ${who}: ${why}.${then}`];
+  if (r.event === "RESOLVED" || r.status === "RESOLVED") return ["good", `Solved: the ${step} problem of the ${who} is behind us${r.after ? ": " + r.after : ""}.`];
+  return {RECOVERING: ["work", r.floor_retry ? `The ${who} stopped: ${why}. Linked retry: ${stOrder(r.floor_retry)}. The issue is still open.`
+      : `Recovery was recorded for the ${who} after the ${step} step failed: ${why}.`],
+    OPEN: ["bad", `Not fixed yet on the ${who}: ${why}. Looking for the next option.`],
+    WAITING_EXTERNAL_CHANGE: ["wait", `Waiting for a factory fix before trying the ${who} again.`],
+    PARKED: ["wait", `Set the ${who} aside until it is released.`],
+    ESCALATED: ["owner", `Stopped and asked for your decision on the ${who}: ${why}.`]}[r.status] || ["info", `Update on the ${who}.`];
+}
+function stPlanner(p) {
+  const who = stOrder(p.order), dec = String(p.decision || "");
+  if (dec === "NEEDS_EVIDENCE") return ["wait", `The repair planner studied the ${who} but did not have enough evidence to pick a fix, so the order waits.`];
+  if (!dec) return ["RUNNING", "QUEUED", "ADMITTED"].includes(p.job_state) ? ["work", `The repair planner is studying the ${who}.`]
+    : ["bad", `The repair planner could not finish its study of the ${who}.`];
+  const plan = {CLOSE_BLOCKED: "stop this order and wait for a factory fix", RETRY: "try the same step again",
+    REPLAN: "try again with a new plan", ESCALATED: "ask you to decide"}[dec];
+  return ["info", `The repair planner studied the ${who} and chose to ${plan || dec.toLowerCase().replaceAll("_", " ")}.`];
+}
+function stFix(e) {
+  const s = String(e.subject || ""), capa = (s.match(/CAPA-\d+/) || [])[0];
+  const plain = s.replace(/^\w+(\([^)]*\))?!?:\s*/, "").replace(/^CAPA-\d+(\s+r\d+)?[:\s]+/, "").replace(/\s*\(CAPA-[\d, CAPA-]+\)\s*$/, "").trim();
+  return plain ? `“${plain}”${capa ? " (" + capa + ")" : ""}` : e.commit ? `factory fix ${e.commit}` : "a factory fix";
+}
+// Owner 2026-11-10: why an install was called off, in plain words (the code stays in the hover detail).
+const ST_DEPLOY_WHY = {STOP_RESULT_MISSING: "the line could not be stopped safely", STOP_INTENT_BUSY: "the line stayed busy and could not be stopped",
+  CLEAR_HOLD_FAILED: "the pause on new work could not be lifted cleanly", CAPTURE_NOT_CLEAN: "the line was not in a clean state",
+  LINE_KEEPS_QUEUEING: "the line kept taking new work", LIVE_GUARDIAN_CRASHED_DURING_QUIESCE: "the line guardian stopped while waiting"};
+const stWhy = (code) => ST_DEPLOY_WHY[code] || "an unexpected check refused it";
+const stLow = (e) => (e.low || []).map((v) => `${v.path}: ${v.free_gb} GB free`).join(", ");
+function stDeploy(e) {
+  const fix = stFix(e), busy = e.code === "STOP_INTENT_BUSY";
+  if (e.event === "host_resource") return e.status === "CRIT" ? ["owner", `The disk is almost full (${stLow(e)}). Automatic fixes pause until space is freed.`]
+    : e.status === "WARN" ? ["bad", `Disk space is getting low (${stLow(e)}).`] : e.status === "OK" ? ["good", "Disk space check: plenty of room."] : null;
+  return {
+    prepared: ["info", `Got ${fix} ready to install.`],
+    close_unlaunched: ["work", "The line is quiet. Making sure no new job starts while the fix goes in."],
+    captured: ["work", "Took a snapshot of the line, so it can be put back exactly as it was if anything goes wrong."],
+    stop: (e.attempt || 1) > 1 ? ["work", `Stopping the line again (try ${e.attempt}).`] : ["work", "Stopping the line safely to put the fix in."],
+    window_stop: ["work", "Stopping the line safely for the maintenance pause."],
+    stop_busy_retry: ["wait", "Another part of the line was busy for a moment; trying the stop again in 20 seconds."],
+    start: ["work", "Starting the line again."],
+    failed_candidate_cleared: ["info", `${fix} may be tried again.`],
+    stack_wedge_observed: ["bad", "The AI machinery stopped answering. Checking again in a minute before doing anything."],
+    stack_wedge_cleared: ["good", "False alarm: the AI machinery is answering again."],
+    stack_wedge_lease_held: ["wait", "The AI machinery looks stuck, but a job still holds it, so it is left alone for now."],
+    stack_repair_start: ["work", "Restarting the AI machinery so the line can work again."],
+    stack_repair_done: ["good", "The AI machinery was restarted; the line can work again."],
+    stack_repair_refused: ["bad", "Could not restart the AI machinery automatically; it tries again later."],
+    stack_repair_limit: ["owner", "The AI machinery was already restarted 3 times in a day; no more automatic restarts for now."],
+    window_prepared: ["work", "Getting ready for a short maintenance pause of the line."],
+    window_released: ["wait", "The line is paused for maintenance."],
+    window_restored: ["info", "Production services restored after maintenance."],
+    window_release_failed: ["bad", "The maintenance pause could not start; the line keeps working as it was."],
+    window_restore_failed: ["bad", "The line did not come back after the maintenance pause yet; trying again."],
+    window_abandoned: ["info", "Dropped a maintenance pause that was no longer needed."],
+    crash_settlement: ["work", "Tidying up the work the stopped line guardian left half-done."],
+    crash_retirement: ["work", "Retiring the stopped line guardian safely."],
+    recovery_started: ["work", "Starting a fresh line guardian."],
+    host_critical_skip: ["owner", "The disk is almost full: automatic fixes are paused until space is freed."],
+    gate: e.result === "ELIGIBLE_FOR_OFFLINE_REVIEW" ? ["good", `Safety check passed for the factory fix ${fix}. It goes in when the line is quiet.`]
+      : e.result === "REJECTED" || e.result === "QUARANTINED" ? ["bad", `Safety check rejected ${fix}; it will not be installed.`]
+      : ["info", `Ran the safety check for ${fix}.`],
+    hold: ["wait", `Waiting for the current job to finish before installing ${fix}.`],
+    deferred: ["wait", e.code === "LIVE_GUARDIAN_CRASHED_DURING_QUIESCE" ? `Postponed ${fix}: the line guardian stopped while waiting, so it gets restarted first.`
+      : busy ? `Postponed ${fix}: the line stayed busy. It tries again in about 10 minutes.`
+      : `Postponed ${fix}: the line did not get quiet in time. It will try again.`],
+    deployed: ["good", `Installed ${fix}. The line runs on it without problems.`],
+    failed: ["bad", `Installing ${fix} did not work: ${stWhy(e.code)}. The previous version stays in place.`],
+    rollback_begin: ["work", `${fix} misbehaved after it went in; going back to the previous version.`],
+    rolled_back: ["good", `Back on the previous working version; ${fix} was taken out.`],
+    rollback_failed: ["owner", `Could not go back to the previous version after ${fix}. This needs attention.`],
+    crash_recovery_begin: ["bad", "The line guardian stopped unexpectedly. Restarting it automatically."],
+    recovered: ["good", "The line guardian is back and working again."],
+    crash_recovery_failed: ["bad", "The automatic restart of the line guardian did not work this time; it tries again later."],
+    recovered_guardian_died: ["bad", "The restarted line guardian stopped again shortly after; it tries again later."],
+    aborted_line_restored: ["info", busy ? `Called off installing ${fix} for now; the line was put back as it was and it tries again in about 10 minutes.`
+      : `Called off installing ${fix}; the line was put back as it was.`],
+    imported: ["good", `Took in a fix that the factory's own maintainer wrote and checked: ${fix}.`],
+    import_rejected: ["info", "Turned down a fix proposed by the factory's maintainer: it did not meet the rules."],
+    latch_retry: ["info", "Trying the automatic fixes again after an earlier stop."],
+    operator_latch_cleared: ["info", "An operator switched the automatic fixes back on."],
+  }[e.event] || null;
+}
+// Owner 2026-11-11: the CRE observer's own actions in plain words (grouped per minute on the server).
+function stCre(g) {
+  const ids = (g.capas || []).slice(0, 6).join(", ") + ((g.capas || []).length > 6 ? ` and ${(g.capas.length - 6)} more` : "");
+  const many = (g.capas || []).length > 1;
+  return {
+    OPEN: g.rule ? ["bad", `The factory opened a problem report on its own (${ids}): a run failed in a new way.`]
+      : ["info", `A problem report was opened (${ids}).`],
+    EFFECTIVENESS_OBSERVING: ["work", `The fix for ${ids} is in place; the next runs will show whether it works.`],
+    EFFECTIVE: ["good", many ? `Confirmed: the fixes for ${ids} work - clean runs since they went in.`
+      : `Confirmed: the fix for ${ids} works - clean runs since it went in.`],
+    REOPENED: ["bad", `The problem in ${ids} came back after its fix; it is open again.`],
+  }[g.to] || null;
+}
+const stEpoch = (at) => typeof at === "number" ? at * 1000 : Date.parse(at);
+function stAgo(ms) {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  return s < 90 ? "just now" : s < 5400 ? Math.round(s / 60) + " min ago" : s < 129600 ? Math.round(s / 3600) + " h ago" : Math.round(s / 86400) + " days ago";
+}
+function storyItems(d) {
+  const S = d.supervisor || {}, L = d.owner_lane || {}, D = d.deployer || {}, items = [];
+  for (const r of S.available ? S.log || [] : []) { const [tone, text] = stSup(r); items.push({ms: stEpoch(r.at), tone, text, issue: r.issue_id, tech: `${r.issue_id} · ${r.phase || ""} · ${r.error_code || r.class || ""}`}); }
+  for (const p of L.available ? L.planner || [] : []) { const [tone, text] = stPlanner(p); items.push({ms: stEpoch(p.created), tone, text, tech: `recovery planner · ${p.decision || p.job_state || ""} · ${p.order_reason || ""}`}); }
+  const CR = d.cre || {};
+  for (const g of CR.available ? CR.history || [] : []) { const s = stCre(g); if (s) items.push({ms: stEpoch(g.at), tone: s[0], text: s[1], tech: `CRE · ${g.to} · ${(g.capas || []).join(" ")}`}); }
+  for (const e of D.available ? D.events || [] : []) { const s = stDeploy(e); if (s) items.push({ms: stEpoch(e.at), tone: s[0], text: s[1], tech: `deployer · ${e.event}${e.commit ? " · " + e.commit : ""}${e.result ? " · " + e.result : ""}${e.code ? " · " + e.code : ""}`}); }
+  items.sort((a, b) => b.ms - a.ms);
+  const out = [];
+  for (const it of items) {  // the same sentence in a row (e.g. repeated retries) is told once, with a count
+    if (!Number.isFinite(it.ms)) continue;
+    const prev = out[out.length - 1];
+    if (prev && prev.text === it.text) { prev.n = (prev.n || 1) + 1; continue; }
+    out.push(it);
+  }
+  return out;
+}
+function observedRetry(d, wo) {
+  const work = d.monitor?.work;
+  return (work?.drivers || []).some((driver) => driver.work_order === wo) ||
+    (work?.jobs?.items || []).some((job) => job.work_order === wo && job.execution_fresh &&
+      job.execution_liveness === "LIVE" && job.task_outcome === "ACTIVE");
+}
+function storyNow(d, mode) {
+  const S = d.supervisor || {}, live = (S.issues || []).filter((i) => i.status !== "RESOLVED");
+  const newest = (issues) => issues.slice().sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))[0];
+  if (mode === "off") return "";
+  if (mode === "owner") {
+    const i = newest(live.filter(supNeedsYou));
+    return `Waiting for your decision${i ? " on the " + stOrder(i.wo) : ""}.`;
+  }
+  if (mode === "repair") {
+    const i = newest(live.filter((issue) => issue.status === "RECOVERING" && issue.floor_retry));
+    if (i) {
+      const retry = stOrder(i.floor_retry), previous = stOrder(i.wo);
+      return observedRetry(d, i.floor_retry) ?
+        `The supervisor is monitoring ${retry}, which is running as the retry for ${previous}.` :
+        `The ${retry} is linked as the retry for ${previous}. Current execution is unconfirmed.`;
+    }
+  }
+  const ev = stLastAct(d);
+  const latest = ev && Date.now() - stEpoch(ev.at) < (ev.event === "hold" ? 3600e3 : 1800e3)
+    && ["hold", "rollback_begin", "crash_recovery_begin", "crash_recovery_failed", ...ST_ACTING].includes(ev.event) ? stDeploy(ev) : null;
+  if (latest && (mode === "patrol" || (mode === "repair" && ev.event !== "hold"))) return `Line deployer · ${latest[1]}`;
+  if (mode === "repair") return watchSentence((S.floor_watch || [])[0]) || SUP_MODES.repair[1];
+  if (mode === "diagnose") {
+    const i = newest(live.filter((issue) => issue.status !== "PARKED"));
+    if (i?.status === "RECOVERING") return `Recovery is open for the ${stOrder(i.wo)}. A running retry has yet to be confirmed.`;
+    return i ? `Tracking the ${stOrder(i.wo)}. ${supCap(i.why || stCause(i.error_code, i.class))}.` : SUP_MODES.diagnose[1];
+  }
+  return "Observing the line. No open issue reported.";
+}
+// Owner 2026-11-11 ("if it is blocked why the supervisor all good?"): stalls the conductor does not report (floor_watch).
+function watchSentence(w) {
+  if (!w) return "";
+  const m = Math.round(Number(w.since_s || 0) / 60);
+  if (w.kind === "PRE_RUN_REFUSED") return `Stalled: the ${stOrder(w.last_wo)} was refused ${Number(w.count)} times before it started (${w.code}).`;
+  if (w.kind === "DEPLOY_DEFERRED") return `Stalled: fix ${w.commit} has waited ${m} min to deploy (${w.code || "deferred"} ${Number(w.count)} times); the line stayed busy.`;
+  return "";
+}
+const watchMode = (S, mode) => mode === "patrol" && (S.floor_watch || []).length ? "repair" : mode;
+function watchList(S) {
+  const w = S.floor_watch || [];
+  return w.length ? `<div class="owner-box"><span class="label">Stalls the conductor does not report (watched by the floor)</span>${w.map((x) => `<div class="q">${esc(watchSentence(x))}</div>`).join("")}</div>` : "";
+}
+// Owner 2026-11-10: while the supervisor is in the middle of an action, the sentence under the eye tells that step.
+const ST_ACTING = ["close_unlaunched", "captured", "stop", "window_stop", "stop_busy_retry", "start", "stack_wedge_observed",
+  "stack_repair_start", "window_prepared", "window_released", "crash_settlement", "crash_retirement", "recovery_started"];
+const stLastAct = (d) => ((d.deployer || {}).events || []).filter((e) => !String(e.event).startsWith("host_")).slice(-1)[0];
+function stModeOverride(d, mode) {  // the self-healing deployer's own trouble shows on the ring too
+  const ev = stLastAct(d);
+  if (!ev || Date.now() - stEpoch(ev.at) > 3600e3) return mode;
+  if (mode === "patrol" && ST_ACTING.includes(ev.event) && Date.now() - stEpoch(ev.at) < 1800e3) return "repair";
+  if (ev.event === "rollback_failed" || ev.event === "crash_recovery_failed") return mode === "owner" ? mode : ev.event === "rollback_failed" ? "owner" : "repair";
+  if (["crash_recovery_begin", "rollback_begin"].includes(ev.event) && mode !== "owner") return "repair";
+  return mode;
+}
+function renderStory(d) {
+  const li = (it) => `<li class="t-${it.tone}" title="${esc(new Date(it.ms).toISOString().slice(0, 16).replace("T", " ") + " UTC · " + it.tech)}"><span class="dot"></span>` +
+    `<span class="txt">${esc(it.text)}${it.n ? ` <span class="muted">(${it.n} times)</span>` : ""}${it.issue ? ` <button type="button" class="trace" data-sup-issue="${esc(it.issue)}">details</button>` : ""}</span>` +
+    `<span class="when">${esc(stAgo(it.ms))}</span></li>`;
+  const items = storyItems(d), head = items.slice(0, 8), rest = items.slice(8, 80);
+  $("#story").innerHTML = head.map(li).join("") || `<li class="t-info"><span class="dot"></span><span class="txt">Nothing recorded yet.</span><span class="when"></span></li>`;
+  $("#story-more").hidden = !rest.length;
+  $("#story-more-n").textContent = rest.length ? String(rest.length) : "";
+  $("#story-earlier").innerHTML = rest.map(li).join("");
+}
+// Owner 2026-11-09 ("Why the supervisory station is still showing USART ???"): issues of drivers off the ladder,
+// not reached by it yet or from an earlier campaign are set aside (supervisor_station set_aside), collapsed.
+const SA_WHY = {OFF_LADDER: "off the driver ladder (on hold)", LADDER_NOT_REACHED: "the ladder has not reached this driver yet",
+  NOT_IN_CAMPAIGN: "from an earlier campaign"};
+function supAside(S) {
+  const a = S.set_aside || [];
+  return a.length ? `<details class="more" data-more="sup-aside"${FLOOR_OPEN["sup-aside"] ? " open" : ""}><summary>Set aside <span class="n">${a.length} · off the driver ladder or not reached yet</span></summary><div class="body"><table class="rt"><tbody>${a.map((i) =>
+    `<tr><td class="mono" data-l="Issue">${esc(i.issue_id)}</td><td class="mono" data-l="Order">${esc((i.wo || "").replace("WO-F014-", ""))}</td><td data-l="Status">${esc(String(i.status || "").toLowerCase())}</td><td data-l="Why">${esc(SA_WHY[i.set_aside] || i.set_aside)}</td></tr>`).join("")}</tbody></table></div></details>` : "";
+}
 function renderSupervisor(d) {
   const S = d.supervisor || {available: false, reason: "NOT_REPORTED"};
   if (!S.available) {
@@ -730,10 +1325,10 @@ function renderSupervisor(d) {
     return;
   }
   const sv = S.supervisor, issues = S.issues || [], live = issues.filter((i) => i.status !== "RESOLVED");
-  const mode = supMode(S);
+  const mode = watchMode(S, stModeOverride(d, supMode(S)));
   const PL = S.placement || null, acting = !!(PL && PL.mode === "ACTING");
   const doingWord = acting ? "Acting" : (PL && PL.mode === "DRY_RUN" ? "Planning (dry run)" : "Observing");
-  supPose(mode, mode === "patrol" ? (acting ? `No open issue. Cycle ${Number(sv.cycle)}, ${Number(sv.model_calls_healthy)} model calls; it places the campaign's orders under the owner's PILOT grant.` : `No open issue. Cycle ${Number(sv.cycle)}, ${Number(sv.model_calls_healthy)} model calls; it places no order while observing.`) : null);
+  supPose(mode, storyNow(d, mode) || (mode === "patrol" ? (acting ? `No open issue. Cycle ${Number(sv.cycle)}, ${Number(sv.model_calls_healthy)} model calls; it places the campaign's orders under the owner's PILOT grant.` : `No open issue. Cycle ${Number(sv.cycle)}, ${Number(sv.model_calls_healthy)} model calls; it places no order while observing.`) : null));
   $("#sup-sub").textContent = `Line Conductor · ${doingWord} (${sv.mode}) · cycle ${Number(sv.cycle)} · feed ${supTime(S.generated_at)} UTC (${Number(S.age_s)} s ago)`;
   const owner = live.filter(supNeedsYou).length, stopping = live.filter((i) => i.status === "ESCALATED").length;
   const B = S.budgets || {};
@@ -748,24 +1343,29 @@ function renderSupervisor(d) {
     </div></div>
     <div><div class="label" style="margin-bottom:6px">Last good part (quality-checked; every retry resumes here)</div><div class="lanes">
       ${(S.progress || []).length ? S.progress.map((g) => `<div class="lane"><b>${esc(g.lineage)}</b><span class="mono">${esc(g.phase)} · ${esc((g.wo || "").replace("WO-F014-", ""))}</span><span>passed ${esc(supDay(g.at))} UTC</span></div>`).join("") : `<div class="lane"><span>${S.progress ? "no phase passed yet" : "not reported by this feed"}</span></div>`}
-    </div><div class="note" style="margin-top:6px">Guards (pacing and cost, never a stop reason): planner ${esc((B.guard_planner_calls_per_order || {}).used ?? 0)} of ${esc((B.guard_planner_calls_per_order || {}).limit ?? 4)} calls and ${fmt((B.guard_planner_tokens_per_order || {}).used ?? 0)} of ${fmt((B.guard_planner_tokens_per_order || {}).limit ?? 200000)} tokens per order · infra recoveries ${esc((B.guard_infra_recoveries_per_hour_host || {}).used ?? 0)} of ${esc((B.guard_infra_recoveries_per_hour_host || {}).limit ?? 6)} per hour, ${Math.round(((B.guard_infra_cooldown_s || {}).limit || 600) / 60)} min cooldown · longest running phase order ${Math.round(((B.guard_phase_order_wall_s || {}).used || 0) / 60)} min (check at ${Math.round(((B.guard_phase_order_wall_s || {}).limit || 21600) / 3600)} h)</div></div>
+    </div></div>
     ${supPlacement(PL)}
-    <div class="rules">
+    <details class="more" data-more="sup-rules"${FLOOR_OPEN["sup-rules"] ? " open" : ""}><summary>How the conductor works</summary><div class="body rules">
+      <div>Guards (pacing and cost, never a stop reason): planner ${esc((B.guard_planner_calls_per_order || {}).used ?? 0)} of ${esc((B.guard_planner_calls_per_order || {}).limit ?? 4)} calls and ${fmt((B.guard_planner_tokens_per_order || {}).used ?? 0)} of ${fmt((B.guard_planner_tokens_per_order || {}).limit ?? 200000)} tokens per order · infra recoveries ${esc((B.guard_infra_recoveries_per_hour_host || {}).used ?? 0)} of ${esc((B.guard_infra_recoveries_per_hour_host || {}).limit ?? 6)} per hour, ${Math.round(((B.guard_infra_cooldown_s || {}).limit || 600) / 60)} min cooldown · longest running phase order ${Math.round(((B.guard_phase_order_wall_s || {}).used || 0) / 60)} min (check at ${Math.round(((B.guard_phase_order_wall_s || {}).limit || 21600) / 3600)} h)</div>
       <div><b>Healthy patrol makes no model calls.</b> It reads gate logs, launch records, CRE incidents and CAPAs, the AFO queue and Fabro's run status.</div>
       ${acting ? `<div><b>Acting under the owner's PILOT grant.</b> It places the approved campaign's phase orders one GPU run at a time and chains each passed phase; it never merges, promotes or weakens a gate.</div>` : `<div><b>Observing: proposals only.</b> ${PL ? "ACT is refused (" + esc(PL.authorization.code) + "): " : ""}no order is placed or changed.</div>`}
       <div><b>Retries until the line progresses.</b> Each retry resumes from the last good, quality-checked part; the same issue more than 3 times stops the line.</div>
       <div><b>Never weakens a gate, a requirement or a baseline.</b> Anything that would needs you.</div>
-    </div>`;
+    </div></details>`;
   if (!issues.length) {
-    $("#sup-issues").innerHTML = `<p class="note">No issue in the feed. The line's recorded orders reached their target phases or are still running.</p>`;
+    $("#sup-issues").innerHTML = `<p class="note">No issue in the feed. The line's recorded orders reached their target phases or are still running.</p>${supAside(S)}`;
   } else {
     if (!supSel || !issues.some((i) => i.issue_id === supSel)) supSel = (live[0] || issues[0]).issue_id;
-    const list = issues.map((i) => {
+    const card = (i) => {
       const [cc, ct] = SUP_CLS[i.class] || SUP_CLS.UNKNOWN, [sc, st] = supStatus(i);
       return `<button type="button" class="issue sev-${SUP_SEV[i.status] || "idle"}" data-sup-issue="${esc(i.issue_id)}" aria-pressed="${i.issue_id === supSel}">
-        <div class="top"><span class="id">${esc(i.issue_id)}</span><span class="t">${esc(i.summary)}</span></div>
-        <div class="meta"><span class="chip c-${cc}">${esc(ct)}</span><span class="st st-${sc}">${esc(st)}</span><span>${esc(i.phase)}</span><span class="mono">${esc((i.wo || i.lineage || "").replace("WO-F014-", ""))}</span><span>since ${esc(supDay(i.opened_at))}</span></div></button>`;
-    }).join("");
+        <div class="top"><span class="id">${esc(i.issue_id)}</span><span class="t">${esc(i.summary)}</span></div>${supWhy(i, "why", !i.floor_retry || observedRetry(d, i.floor_retry))}
+        <div class="meta"><span class="chip c-${cc}">${esc(ct)}</span><span class="st st-${sc}">${esc(st)}</span><span>${esc(i.phase)}</span><span class="mono">${esc((i.wo || i.lineage || "").replace("WO-F014-", ""))}</span><span>since ${esc(supDay(i.opened_at))}</span>${i.floor_retry ? `<span class="mono">retry ${esc(i.floor_retry.replace("WO-F014-", "").split("-")[3] || i.floor_retry)}</span>` : ""}</div></button>`;
+    };
+    const done = issues.filter((x) => x.status === "RESOLVED");
+    const doneOpen = FLOOR_OPEN["sup-resolved"] || (supSel && done.some((x) => x.issue_id === supSel) && !live.length);
+    const list = `<div class="issue-col">${live.length ? `<div class="issue-list">${live.map(card).join("")}</div>` : `<p class="note">No open issue.</p>`}
+      ${done.length ? `<details class="more" data-more="sup-resolved"${doneOpen ? " open" : ""}><summary>Resolved issues <span class="n">${done.length}</span></summary><div class="body"><div class="issue-list">${done.map(card).join("")}</div></div></details>` : ""}${supAside(S)}</div>`;
     const i = issues.find((x) => x.issue_id === supSel);
     const [cc, ct] = SUP_CLS[i.class] || SUP_CLS.UNKNOWN, [sc, st] = supStatus(i);
     const ev = (i.evidence || []).map((e) => `${e.kind.padEnd(17)} ${e.ref}`).join("\n");
@@ -777,22 +1377,256 @@ function renderSupervisor(d) {
     const box = i.status !== "RESOLVED" && e.level && e.level !== "FLOOR" ? (e.acknowledged ?
       `<div class="owner-box acked"><span class="label">Needs you · acknowledged</span><div class="q">Acknowledged by ${esc(e.acknowledged_by)} at ${esc(supDay(e.acknowledged_at))} UTC</div><div class="note">audit ${esc(e.ack_ref || "")}</div></div>` :
       `<div class="owner-box"><span class="label">Needs you · ${esc(e.level.replace("_", " ").toLowerCase())} since ${esc(supDay(e.at))} UTC</span><div class="q">The supervisor stops here and waits for you${e.reason ? " (" + esc(e.reason) + ")" : ""}.</div><div class="note">Acknowledge on the host (the floor is read-only):</div><code>python -m forge_factory.afo.cli supervisor ack ${esc(i.issue_id)} --by owner --note "..."</code></div>`) : "";
-    $("#sup-issues").innerHTML = `<div class="issue-list">${list}</div><article class="detail" aria-live="polite">
+    $("#sup-issues").innerHTML = `${list}<article class="detail" id="incident-detail" tabindex="-1">
       <div class="d-head"><div><span class="label">${esc(i.issue_id)} · ${esc(ct)}</span><h3>${esc(i.summary)}</h3></div><span class="st st-${sc}">${esc(st)}</span></div>
       <div class="dfacts"><div><span class="label">Order</span><b>${esc(i.wo || "—")}</b></div><div><span class="label">Phase</span><b>${esc(i.phase)}</b></div>
         <div><span class="label">Lineage</span><b>${esc(i.lineage)}</b></div><div><span class="label">Fabro run</span><b>${esc(i.fabro_run_id || "—")}</b></div>
         <div><span class="label">Error code</span><b>${esc(i.error_code)}</b></div><div><span class="label">Attempts</span><b>${Number(i.attempts.used)} of ${Number(i.attempts.limit)}</b></div>
         <div><span class="label">Opened</span><b>${esc(supDay(i.opened_at))} UTC</b></div><div><span class="label">${i.resolved_at ? "Resolved" : "Updated"}</span><b>${esc(supDay(i.resolved_at || i.updated_at))} UTC</b></div></div>
-      <div><div class="label" style="margin-bottom:4px">Evidence (recorded)</div><div class="evidence">${esc(ev) || "—"}</div></div>
+      ${supWhy(i, "why-d", !i.floor_retry || observedRetry(d, i.floor_retry))}${supNote(i)}<div><div class="label" style="margin-bottom:4px">Evidence (recorded)</div><div class="evidence">${esc(ev) || "—"}</div></div>
       <div><div class="label" style="margin-bottom:6px">Proposed fixes (ranked)</div><div class="sols">${sols}</div></div>${box}</article>`;
   }
-  $("#sup-log").innerHTML = (S.log || []).map((r) => `<tr><td class="mono">${esc(supDay(r.at))}</td><td class="mono">${esc(r.issue_id)}</td><td>${esc((r.event || "").toLowerCase())}${r.wo ? " · " + esc(r.wo.replace("WO-F014-", "")) : ""}</td><td>${esc([r.class, r.status, r.error_code].filter(Boolean).join(" · "))}</td></tr>`).join("") ||
+  if ((S.floor_watch || []).length) $("#sup-issues").insertAdjacentHTML("afterbegin", watchList(S));
+  const slog = (S.log || []).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  $("#sup-log-n").textContent = slog.length ? `${slog.length} events · latest ${supDay(slog[0].at)} UTC` : "no event yet";
+  $("#sup-log").innerHTML = slog.map((r) => `<tr><td class="mono" data-l="Time (UTC)">${esc(supDay(r.at))}</td><td class="mono" data-l="Issue">${esc(r.issue_id)}</td><td class="wide" data-l="Event">${esc((r.event || "").toLowerCase())}${r.wo ? " · " + esc(r.wo.replace("WO-F014-", "")) : ""}</td><td class="wide" data-l="Result">${esc([r.class, r.status, r.error_code].filter(Boolean).join(" · "))}</td></tr>`).join("") ||
     `<tr><td colspan="4" class="muted">No supervisor event yet.</td></tr>`;
 }
 document.addEventListener("click", (e) => {
   const s = e.target.closest("[data-sup-issue]");
-  if (s) { supSel = s.dataset.supIssue; if (DATA) renderSupervisor(DATA); }
+  if (s) {
+    supSel = s.dataset.supIssue; if (DATA) keepFocus(() => renderSupervisor(DATA));
+    if (s.classList.contains("trace")) { const det = document.querySelector("#sup-issues .detail"); if (det) det.scrollIntoView({behavior: "smooth", block: "start"}); }
+  }
 });
+const shortOrder = (wo) => String(wo || "").replace(/^WO-F014-/, "");
+const shortRun = (wo) => shortOrder(wo).match(/^SWE\d-[^-]+-\d{8}-(.+)$/)?.[1] || shortOrder(wo);
+const sameOrder = (a, b) => Boolean(a && b && shortOrder(a) === shortOrder(b));
+const utcDate = (at) => {
+  const ms = stEpoch(at);
+  return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 16).replace("T", " ") + " UTC" : "";
+};
+let floorConnected = false, partialObservation = null, maintenanceObservation = null;
+const MAINTENANCE_STAGES = {PREPARING: "Preparing maintenance", STARTING: "Starting maintainer", ANALYZING: "Analyzing",
+  REPAIRING: "Repairing", TESTING: "Testing candidate", SUBMITTED: "Patch submitted"};
+
+function renderChanged(target, markup) {
+  if (target._floorMarkup !== markup) {
+    target.innerHTML = markup;
+    target._floorMarkup = markup;
+  }
+}
+
+function keepFocus(update) {
+  const el = document.activeElement;
+  if (!el || el === document.body) return update();
+  const attributes = ["id", "data-hall", "data-wo", "data-cell", "data-mode-target", "data-mode",
+    "data-sup-issue", "data-evidence", "data-key", "data-line", "data-proof-lineage"];
+  const key = el.matches("summary") ? Array.from(el.parentElement.attributes).filter((a) =>
+    ["id", "data-more"].includes(a.name)) : Array.from(el.attributes).filter((a) => attributes.includes(a.name));
+  const selector = key.map(({name, value}) => `[${name}="${CSS.escape(value)}"]`).join("");
+  const within = el.closest("[id]:not(:focus)")?.id;
+  update();
+  if (el.isConnected || !selector) return;
+  const candidates = within ? document.getElementById(within)?.querySelectorAll(selector) : null;
+  const replacement = candidates?.[0] || document.querySelector(selector);
+  const control = el.matches("summary") ? replacement?.querySelector(":scope > summary") : replacement;
+  (control?.getClientRects().length ? control : document.querySelector("#focus"))?.focus({preventScroll: true});
+}
+
+function managerWork(d) {
+  const monitor = d.monitor || {}, work = monitor.work || {}, jobs = work.jobs || {};
+  const source = monitor.connection?.source_state;
+  const live = floorConnected && source !== "STALE";
+  const drivers = work.drivers || [];
+  const freshJobs = live ? (jobs.items || []).filter((j) => j.execution_fresh) : [];
+  const held = freshJobs.filter((j) => j.resource_lease === "HELD");
+  const activeJobs = freshJobs.filter((j) => j.execution_liveness === "LIVE" && j.task_outcome === "ACTIVE");
+  const maintenance = live && maintenanceObservation?.line === line &&
+    Date.now() - maintenanceObservation.at < 30000 ? maintenanceObservation.data : null;
+  const stage = MAINTENANCE_STAGES[maintenance?.stage];
+  const maintenanceJob = [...held, ...activeJobs].find((j) => /maintain|repair/i.test(j.role || ""));
+  const productJob = [...held, ...activeJobs].find((j) => !j.role && j.work_order);
+  const driver = drivers.find((j) => sameOrder(j.work_order, productJob?.work_order)) || drivers.at(-1);
+  const running = d.orders.filter((o) => o.state === "RUNNING");
+  const wo = driver?.work_order || productJob?.work_order || running.at(-1)?.wo;
+  const order = d.orders.find((o) => sameOrder(o.wo, wo));
+  const phase = driver?.phase || order?.at || productJob?.phase;
+  const hall = d.halls.find((h) => h.id === phase);
+  const sameScope = d.focus ? sameOrder(d.focus.wo, wo) :
+    hall?.running.length === 1 && sameOrder(hall.running[0], wo);
+  const cell = sameScope && (hall?.cells.find((c) => c.id === driver?.agent) ||
+    hall?.cells.find((c) => c.state === "working" || c.state === "rework"));
+  const progress = driver?.progress || {};
+
+  let state = "Work state unavailable", tone = "warn";
+  if (!live) {
+    if (wo) state = "Last seen running";
+    else state = "Floor feed out of date";
+  } else if (stage || maintenanceJob) {
+    state = stage || "Maintenance in progress";
+  } else if (progress.state === "STALL_REPORTED") {
+    state = "Stall reported";
+    tone = "stop";
+  } else if (progress.state === "RECENT_EVIDENCE") {
+    state = "Progress recorded";
+    tone = "work";
+  } else if (productJob || driver) {
+    state = progress.state === "NO_RECENT_EVIDENCE" ? "No recent progress evidence" : "Run observed · progress unknown";
+  } else if (wo) {
+    state = "Open order · run unconfirmed";
+  } else if (work.driver_activity === "NO_CURRENT_DRIVER_OBSERVED") {
+    state = "No active order observed";
+    tone = "idle";
+  }
+  const station = d.kpis.station?.kind === "cloud_api" ? "" : held.length ?
+    held.map((j) => `${j.role ? (/maintain|repair/i.test(j.role) ? "Maintenance" : j.role === "afo-recovery-planner" ? "Recovery planner" : j.role) : "Product run"}${j.work_order ? " · " + shortRun(j.work_order) : ""}`).join(", ") :
+    !live ? "Current holder unavailable" :
+    jobs.available && jobs.inventory_complete && jobs.held_observed === 0 ? "No lease reported" : "Holder unconfirmed";
+  return {monitor, source, live, drivers, maintenance, stage, maintenanceJob, wo, order, phase, hall, cell,
+    progress, station, state, tone, sameScope};
+}
+
+function renderManager(d) {
+  const m = managerWork(d);
+  const mode = {RUNNING: "Orders enabled", STOPPED: "Orders stopped", PAUSED: "Orders paused", DRAINING: "Draining"}[m.monitor.operations?.desired];
+  const top = $("#manager-state");
+  if (top.textContent !== m.state) top.textContent = m.state;
+  top.dataset.tone = m.tone;
+  $("#plant-status").className = "plant-status";
+  $("#plant-status").textContent = !m.live ? "Feed out of date" : mode || "Operating intent unavailable";
+  const updated = utcDate(d.updated_at);
+  $("#sub").textContent = updated ? `Floor snapshot · ${updated}` : "";
+
+  const metric = (label, value) => value === "" || value == null ? "" :
+    `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`;
+  const number = (a, b) => Number.isInteger(a) && Number.isInteger(b) && b > 0 ? `${a} / ${b}` : "";
+  const evidenceAt = utcDate(m.progress.last_evidence_at);
+  const age = m.live && Number.isFinite(m.progress.age_s) ?
+    " · " + (m.progress.age_s < 60 ? `${m.progress.age_s} s ago` : `${Math.floor(m.progress.age_s / 60)} min ago`) : "";
+  const evidence = m.wo ? `<p class="manager-evidence">${evidenceAt ? `Last progress ${esc(evidenceAt + age)}` : "Last progress evidence unavailable"}</p>` : "";
+  const roleName = {tool: "Tool changer", author: "Authoring", inspector: "Inspection", freeze: "Freeze gate",
+    gate: "Inspection gate", governance: "Governance", router: "Rework router", unit: "Unit verification"};
+  const driver = m.drivers.find((j) => sameOrder(j.work_order, m.wo));
+  const step = m.cell?.name || roleName[driver?.agent] || (driver?.node ? "Step name unreported" : "");
+  const route = m.order?.route;
+  const phases = sameOrder(d.focus?.wo, m.wo) ? number(d.focus.phases_passed, d.focus.phases_in_route) :
+    route ? number(Object.values(route).filter((value) => value === "ok" || value === "carried").length, Object.keys(route).length) : "";
+  const reqs = m.sameScope && (d.focus || d.orders.length === 1) ? m.hall?.requirements : null;
+  const measured = m.cell?.bar?.kind === "measured" ? m.cell.bar : null;
+  const ordinaryInspection = measured?.unit === "requirements judged one by one";
+  const requirementsInspection = measured?.unit?.includes("requirements") && m.cell?.id === "inspector";
+  const needRework = requirementsInspection ? m.order?.note?.match(/\b(\d+) need rework\b/)?.[1] : null;
+  const judged = number(measured?.done, measured?.total);
+  const item = requirementsInspection && m.cell.job?.match(/\bnow (SWR-[\w-]+)/)?.[1];
+  const stats = [
+    metric(ordinaryInspection ? "Requirements judged" : measured?.unit || "Step progress", judged),
+    metric("Requirements passed", number(reqs?.approved, reqs?.created)),
+    metric("Need rework", needRework),
+    metric("Phases passed", phases),
+    m.station ? `<div><dt>${evidenceButton("runtime-evidence", "GPU lease")}</dt><dd>${esc(m.station)}</dd></div>` : "",
+
+  ].join("");
+  const badge = m.stage || m.maintenanceJob ?
+    `<p>${esc([m.maintenance?.capa, (m.maintenance?.order || m.maintenanceJob?.work_order) &&
+      stOrder(m.maintenance?.order || m.maintenanceJob.work_order)].filter(Boolean).join(" · ") || "Maintenance job observed")} · return time unknown</p>` : "";
+  const checkpoint = m.cell?.id === "inspector" ? m.hall?.cells.find((c) => c.id === "gate")?.name :
+    m.cell?.bar?.next_after;
+  const eta = m.live && m.progress.state === "RECENT_EVIDENCE" && !m.stage && !m.maintenanceJob;
+  const stepAt = eta ? utcDate(m.cell?.bar?.eta_at) : "";
+  const orderAt = eta ? utcDate(m.order?.eta?.at) : "";
+  const low = orderAt ? utcDate(m.order.eta.low) : "", high = orderAt ? utcDate(m.order.eta.high) : "";
+  const estimates = [
+    stepAt ? `<span class="mgr-estimate">Current step estimate <strong>${esc(stepAt)}</strong>${etaIn(m.cell.bar.eta_at)}</span>` : "",
+    orderAt ? `<span class="mgr-estimate" title="${esc(m.order.eta.basis || "")}">Order completion estimate <strong>${esc(orderAt)}</strong>${low && high ? ` · ${esc(low)} to ${esc(high)}` : ""}</span>` : "",
+  ].filter(Boolean).join("<br>");
+  const orderLink = m.live && m.wo && !sameOrder(d.focus?.wo, m.wo) ?
+    ` · <button class="manager-link" type="button" data-wo="${esc(shortOrder(m.wo))}">Follow order</button>` : "";
+  renderChanged($("#manager-work"), `${badge}${m.wo ? `<p><strong>${esc(stOrder(m.wo))}</strong>${orderLink}</p>
+    <p>${esc([m.phase, step, item].filter(Boolean).join(" · "))}</p>` : ""}
+    ${stats ? `<dl class="manager-stats">${stats}</dl>` : ""}
+    ${evidence}
+    ${m.live && checkpoint ? `<p>Next checkpoint · <strong>${esc(checkpoint)}</strong></p>` : ""}
+    ${estimates ? `<p class="manager-evidence">${estimates}</p>` : ""}`);
+  renderManagerActions(d, m);
+}
+
+function evidenceButton(section, label, key = "") {
+  return `<button class="manager-link" type="button" data-evidence="${section}" data-key="${esc(key)}">${label}</button>`;
+}
+
+function inspectionOrder(d) {
+  return d.focus?.wo || d.orders.findLast((o) => o.state === "RUNNING")?.wo || "";
+}
+
+function renderManagerActions(d, m) {
+  const S = d.supervisor || {}, lane = d.owner_lane || {};
+  const sourceFresh = m.live && m.source === "CURRENT" && S.available === true;
+  const issues = sourceFresh ? (S.issues || []).filter((i) => !["PARKED", "RESOLVED"].includes(i.status)) : [];
+  const retryActive = (i) => i.floor_retry && m.drivers.some((j) => sameOrder(j.work_order, i.floor_retry));
+  const seen = new Set();
+  const decisions = [];
+  for (const i of issues) {
+    if (!supNeedsYou(i) || !i.escalation.level || retryActive(i) || seen.has(i.issue_id)) continue;
+    seen.add(i.issue_id);
+    const owner = i.escalation.assigned_to || i.owner;
+    decisions.push(`<li><strong>${esc(stOrder(i.wo))} · Supervisor decision</strong>
+      <p>${esc(i.why || "The supervisor is waiting for a decision before proceeding.")}</p>
+      <p class="manager-evidence">${owner ? "Owner · " + esc(owner) : "Owner unassigned"}</p>
+      ${evidenceButton("incident-evidence", "View incident and next action", i.issue_id)}</li>`);
+  }
+  const inspected = inspectionOrder(d);
+  const partial = m.live && partialObservation?.line === line &&
+    sameOrder(partialObservation.order, inspected) ? partialObservation.data : null;
+  const windowEnd = Date.parse(partial?.review_window?.expires_at || "");
+  if (partial?.supported && partial.status === "REVIEW_REQUIRED" && windowEnd > Date.now()) {
+    decisions.push(`<li><strong>${esc(stOrder(inspected))} · Inspection decision</strong>
+      <p>Review the open findings before the order can proceed. Closes ${esc(utcDate(partial.review_window.expires_at))}.</p>
+      <p class="manager-evidence">Owner unassigned</p>
+      ${evidenceButton("operator-settings", "Open inspection review")}</li>`);
+  }
+  const holds = m.live && lane.guardian?.fresh ? (lane.ladder?.steps || []).filter(capaWait) : [];
+  const recovery = issues.filter(retryActive);
+  const items = [
+    ...recovery.map((i) => `<li>${esc(stOrder(i.floor_retry))} is the automatic retry of ${esc(shortRun(i.wo))}.
+      ${evidenceButton("incident-evidence", "View retry evidence", i.issue_id)}</li>`),
+    ...holds.map((step) => `<li><strong>${esc(step.wo ? stOrder(step.wo) : step.lineage)}</strong> · ${esc(capaWait(step))}.
+      The line will retry after it receives proof. ${evidenceButton("owner-evidence", "View corrective action and proof", step.lineage)}</li>`),
+    ...(m.stage || m.maintenanceJob ? [`<li>${evidenceButton("maintenance-log", "View maintenance activity")}</li>`] : []),
+  ];
+  $("#manager-recovery").hidden = !items.length;
+  renderChanged($("#manager-recovery"), items.join(""));
+  $("#manager-action").dataset.attention = Boolean(decisions.length);
+  const partialKnown = !inspected || partial;
+  const actionText = !sourceFresh ? "Supervisor decisions unavailable. Check the latest feed." :
+    !partialKnown && (!line || line === "local") ? "No supervisor decision reported. Inspection review status is unavailable." :
+    "No action required.";
+  renderChanged($("#manager-actions"), decisions.length ? `<ul class="manager-items">${decisions.join("")}</ul>` : esc(actionText));
+}
+
+document.addEventListener("floor-inspection-observed", (e) => {
+  partialObservation = e.detail;
+  if (DATA) keepFocus(() => renderManagerActions(DATA, managerWork(DATA)));
+});
+document.addEventListener("click", (e) => {
+  const button = e.target.closest("[data-evidence]");
+  if (!button) return;
+  const panel = document.getElementById(button.dataset.evidence);
+  if (!panel || panel.hidden) return;
+  let target = panel.querySelector("summary");
+  panel.open = true;
+  if (panel.id === "incident-evidence") {
+    supSel = button.dataset.key;
+    if (DATA) renderSupervisor(DATA);
+    target = $("#incident-detail") || target;
+  } else if (panel.id === "owner-evidence") {
+    target = [...panel.querySelectorAll("[data-proof-lineage]")].find((el) =>
+      el.dataset.proofLineage === button.dataset.key) || target;
+  }
+  target.focus({preventScroll: true});
+  target.scrollIntoView({block: "start"});
+});
+
 function renderRuntime(d) {
   const target = $("#runtime-monitor"), m = d.monitor || {};
   const c = m.connection || {}, conductor = m.conductor || {}, ops = m.operations || {};
@@ -801,6 +1635,9 @@ function renderRuntime(d) {
   const age = (v) => Number.isFinite(v) && v >= 0 ? `${Math.round(v)} s ago` : "age unknown";
   const tile = (name, value, note, id = "") => `<div class="kpi"><span class="label">${esc(name)}</span><span class="v"${id ? ` id="${id}"` : ""}>${esc(known(value))}</span><span class="n">${esc(note)}</span></div>`;
   const current = work.drivers || [];
+  const unconfirmed = Number.isInteger(work.unconfirmed_orders) ? work.unconfirmed_orders : 0;
+  const driverNote = unconfirmed ? `${unconfirmed} open ${unconfirmed === 1 ? "order lacks" : "orders lack"} current Fabro run evidence.` :
+    "Operations RUNNING does not imply a running job.";
   const source = c.source_state || "UNKNOWN";
   const connection = c.reachable ? `Connected · source ${source}` : `Reading source · ${source}`;
   const readiness = conductor.readiness || "UNKNOWN";
@@ -808,6 +1645,27 @@ function renderRuntime(d) {
     readiness === "ACTING" ? "Conductor manages admission; product acceptance stays independent." : "No current admission-readiness claim.";
   const measurement = speed.tok_s == null ? "UNKNOWN" : `${speed.tok_s} tok/s`;
   const codes = (m.recovery || {}).issues || [];
+  const lane = d.owner_lane || {};
+  const holds = lane.guardian?.fresh ? (lane.ladder?.steps || []).map((step) => ({step, wait: capaWait(step)})).filter((item) => item.wait) : [];
+  const holdNote = holds.length ? `<div class="note" id="runtime-retry-holds">${holds.map(({step, wait}) =>
+    `<div><b>${esc(step.wo ? stOrder(step.wo) : step.lineage)}</b> · ${esc(wait)}</div>`).join("")}</div>` : "";
+  const maintenanceHold = $("#maintenance-log-hold");
+  maintenanceHold.hidden = !holds.length;
+  maintenanceHold.textContent = holds.map(({step, wait}) =>
+    `${step.wo ? stOrder(step.wo) : step.lineage} · ${wait}`).join(" | ");
+  const repair = d.maintenance_recovery;
+  const recoveryNote = repair ? `<div class="note" id="maintenance-recovery"><b>Maintenance dispatch receipt</b> · ${esc(repair.order)} · ${esc(repair.capa)} · ${esc(repair.model)} · ${esc(repair.state)}${repair.reason ? ` · ${esc(repair.reason)}` : ""}${repair.maintenance_outcome ? ` · ${esc(repair.maintenance_outcome)}` : ""}${repair.window_outcome ? ` · ${esc(repair.window_outcome)}` : ""}<br>${esc(repair.next_action)}</div>` : "";
+
+  const progressLabel = {
+    "RECENT_EVIDENCE": "Recent progress evidence",
+    "NO_RECENT_EVIDENCE": "No recent progress evidence",
+    "STALL_REPORTED": "Stall reported"
+  };
+  const short = (x) => String(x || "UNKNOWN").replace(/^hf\.co\/[^/]+\//, "").replace(/-GGUF:.*$/, "");
+  const items = jobs.items || [], current_ = (j) => j.execution_fresh || j.resource_lease === "HELD" || j.execution_liveness === "LIVE";
+  const now = items.filter(current_), earlier = items.filter((j) => !current_(j));
+  const jobTable = (rows, label, empty) => (label ? `<div class="label">${esc(label)}</div>` : "") + (rows.length ? `<table class="rt"><thead><tr><th>Job / phase</th><th>Role / requested model</th><th>Task outcome</th><th>Native liveness / lease</th></tr></thead><tbody>${rows.map((j) =>
+    `<tr><td class="wide" data-l="Job · ${esc(j.phase || "phase UNKNOWN")}"><span class="mono">${esc((j.work_order || j.job_id || "UNKNOWN").replace("WO-F014-", ""))}</span></td><td data-l="Role">${esc(j.role || "PRODUCT")}<br><span class="muted">${esc(short(j.requested_model))}</span></td><td data-l="Outcome">${esc(j.task_outcome || "UNKNOWN")}</td><td class="wide" data-l="Liveness / lease">${esc(j.execution_liveness || "UNKNOWN")} / ${esc(j.resource_lease || "UNKNOWN")} · <span class="muted">${j.execution_fresh ? "fresh observation" : "last record; current liveness UNKNOWN"}</span></td></tr>`).join("")}</tbody></table>` : (label && !empty && items.length ? `<div class="note">No current job; earlier records below.</div>` : empty));
   target.innerHTML = `<div class="floor-head"><h2>Factory runtime</h2><span class="note">Observed service and execution state · read only</span></div>
     <div class="kpis">${tile("Connection", connection, `Conductor feed ${age(c.feed_age_s)}`, "runtime-connection")}
       ${tile("Operations intent", ops.desired, ops.epoch == null ? "Intent is not observed." : `Desired state · epoch ${ops.epoch}`)}
@@ -815,16 +1673,22 @@ function renderRuntime(d) {
       ${tile("Admission", readiness, readinessNote)}
       ${tile("Last reported model", model.last_reported_loaded, `${model.fresh ? "Recent successful swap" : "Current loaded model not verified"} · ${age(model.age_s)}`)}
       ${tile("Recent throughput", measurement, speed.model ? `${speed.model} · completed-call measurement · ${age(speed.age_s)}` : "No recent completed-call measurement; not zero.")}
-      ${tile("Driver activity", work.driver_activity === "OBSERVED" ? `${current.length} observed` : work.driver_activity === "NO_CURRENT_DRIVER_OBSERVED" ? "No current driver observed" : "UNKNOWN", "Operations RUNNING does not imply a running job.")}
+      ${tile("Driver activity", work.driver_activity === "OBSERVED" ? `${current.length} observed` : work.driver_activity === "NO_CURRENT_DRIVER_OBSERVED" ? "No current driver observed" : "UNKNOWN", driverNote)}
       ${tile("Healthy model calls", conductor.model_calls_healthy, "Conductor monitoring; no model calls are made for health.")}</div>
-    <div>${current.map((j) => `<div><b>${esc(j.work_order || "UNKNOWN")}</b> · ${esc(j.phase || "UNKNOWN")} · ${esc(j.agent || "agent UNKNOWN")} · ${esc(j.observed_model || "actual model UNKNOWN")} · ${Number(j.reworks || 0)} recorded reworks</div>`).join("")}</div>
-    <div class="runtime-jobs"><div class="label">Durable product / repair jobs · ${jobs.available ? "observed records" : "UNKNOWN: queue not observed"}</div>
-      ${(jobs.items || []).length ? `<table><thead><tr><th>Job / phase</th><th>Role / requested model</th><th>Task outcome</th><th>Native liveness / lease</th></tr></thead><tbody>${jobs.items.map((j) =>
-        `<tr><td>${esc(j.work_order || j.job_id || "UNKNOWN")}<br>${esc(j.phase || "phase UNKNOWN")}</td><td>${esc(j.role || "PRODUCT")}<br>${esc(j.requested_model || "UNKNOWN")}</td><td>${esc(j.task_outcome || "UNKNOWN")}</td><td>${esc(j.execution_liveness || "UNKNOWN")} / ${esc(j.resource_lease || "UNKNOWN")}<br>${j.execution_fresh ? "fresh observation" : "last record; current liveness UNKNOWN"}</td></tr>`).join("")}</tbody></table>` : `<div class="note">${jobs.available ? "No durable job record in this observation." : "Missing observations never mean zero active executions."}</div>`}
-      ${jobs.inventory_complete === false ? `<div class="note">Bounded recent inventory; additional historical records are omitted.</div>` : ""}</div>
+    <div>${current.map((j) => {
+      const progress = j.progress || {};
+      const detail = progress.last_evidence_at ? ` · last evidence ${age(progress.age_s)}` : "";
+      return `<div><b>${esc(j.work_order || "UNKNOWN")}</b> · ${esc(j.phase || "UNKNOWN")} · ${esc(j.agent || "agent UNKNOWN")} · ${esc(j.observed_model || "actual model UNKNOWN")} · ${Number(j.reworks || 0)} recorded reworks · ${esc((progressLabel[progress.state] || "Progress UNKNOWN") + detail)}</div>`;
+    }).join("")}</div>
+    <div class="runtime-jobs">${jobTable(now, jobs.available ? "Current product / repair jobs · observed records" : "Durable product / repair jobs · UNKNOWN: queue not observed",
+        (jobs.items || []).length ? "" : `<div class="note">${jobs.available ? "No durable job record in this observation." : "Missing observations never mean zero active executions."}</div>`)}
+      ${earlier.length ? `<details class="more" data-more="rt-jobs"${(globalThis.FLOOR_OPEN || {})["rt-jobs"] ? " open" : ""}><summary>Earlier jobs <span class="n">${earlier.length} · last records, current liveness UNKNOWN</span></summary><div class="body">${jobTable(earlier, "", "")}
+      ${jobs.inventory_complete === false ? `<div class="note">Bounded recent inventory; additional historical records are omitted.</div>` : ""}</div></details>` : ""}</div>
+    ${holdNote}${recoveryNote}
     <div class="note">Recovery: ${codes.length ? codes.map((i) => `${esc(i.phase || "")} ${esc(i.status || "UNKNOWN")} · ${esc(i.error_code || i.class || "UNKNOWN")}`).join("; ") : source === "CURRENT" ? "No open issue in the current supervisor feed." : "UNKNOWN; supervisor feed is not current."}</div>`;
 }
 function disconnectedRuntime() {
+  $("#maintenance-log-hold").hidden = true;
   document.body.classList.add("telemetry-stale");
   if (!$("#runtime-connection")) renderRuntime({});
   const connection = $("#runtime-connection");
@@ -833,94 +1697,210 @@ function disconnectedRuntime() {
 
 function render() {
   if (!DATA) return;
-  if (!selected) {
-    const h = (location.hash || "").slice(1).toUpperCase().replace("-", ".");
-    selected = DATA.halls.some((x) => x.id === h) ? h : (DATA.halls.find((x) => x.running.length) || DATA.halls[0]).id;
-  }
-  renderRuntime(DATA);
-  renderPicker(DATA); renderKpis(DATA); renderHalls(DATA); renderHall(DATA); renderOrders(DATA);
-  try { renderSupervisor(DATA); } catch (err) { $("#sup-board").textContent = "The supervisor station could not be drawn (" + err.message + ")."; }
+  keepFocus(() => {
+    const halls = visibleHalls(DATA);
+    if (!halls.some((x) => x.id === selected)) {
+      const h = (location.hash || "").slice(1).toUpperCase().replace("-", ".");
+      selected = halls.some((x) => x.id === h) ? h : (halls.find((x) => x.running.length) ||
+        halls.find((x) => x.id === DATA.focus?.at) || halls[0])?.id;
+    }
+    renderManager(DATA);
+    renderRuntime(DATA);
+    renderPicker(DATA); renderKpis(DATA); renderHalls(DATA); renderHall(DATA); renderOrders(DATA);
+    try { renderSupervisor(DATA); } catch (err) { $("#sup-board").textContent = "The supervisor station could not be drawn (" + err.message + ")."; }
+    try { renderOwnerLane(DATA); } catch (err) { $("#ol-sub").textContent = "The owner lane panel could not be drawn (" + err.message + ")."; }
+    try { renderStory(DATA); } catch (err) { $("#story").textContent = "The story could not be drawn (" + err.message + ")."; }
+  });
 }
 function renderPicker(d) {
-  const sel = $("#focus"), short = (w) => w.replace("WO-F014-", "");
+  const sel = $("#focus");
   const opts = [["", "Whole shift"], ...d.orders.slice().reverse().sort((a, b) => (b.state === "RUNNING") - (a.state === "RUNNING"))
-    .map((o) => [short(o.wo), `${short(o.wo)} · ${o.state.toLowerCase()}`])];
-  const html = opts.map(([v, t]) => `<option value="${esc(v)}"${v === focus ? " selected" : ""}>${esc(t)}</option>`).join("");
-  if (sel.innerHTML !== html) sel.innerHTML = html;
-  $("#floor-note").textContent = d.focus ? "Following one order: only the halls of its route are lit." :
-    "Halls light up only while an order is in them; the numbers are today's. Click a crate to follow that order.";
+    .map((o) => [shortOrder(o.wo), `Follow ${stOrder(o.wo)}`])];
+  if (focus && !opts.some(([v]) => sameOrder(v, focus))) opts.push([shortOrder(focus), `Follow ${stOrder(focus)}`]);
+  renderChanged(sel, opts.map(([v, name]) => `<option value="${esc(v)}">${esc(name)}</option>`).join(""));
+  sel.value = shortOrder(focus);
+  $("#floor-note").textContent = d.focus ? "Order route · select a hall to see its cells" : "Whole shift · select a hall to see its cells";
 }
 function setFocus(v) {
-  focus = v || "";
+  focus = shortOrder(v);
+  pickActive = false;
   const u = new URL(location.href);
-  if (focus) u.searchParams.set("order", focus); else u.searchParams.delete("order");
+  u.hash = "";
+  if (focus) { u.searchParams.set("order", focus); u.searchParams.delete("view"); }
+  else { u.searchParams.delete("order"); u.searchParams.set("view", "shift"); }
   history.replaceState(null, "", u);
   selected = null;
   load();
 }
+
+let floorRequest, floorRequestKey;
 async function load() {
+  const q = new URLSearchParams();
+  if (line) q.set("line", line);
+  if (focus) q.set("order", focus);
+  const key = q.toString();
+  if (floorRequest && floorRequestKey === key) return;
+  floorRequest?.abort();
+  const request = new AbortController();
+  floorRequest = request;
+  floorRequestKey = key;
   try {
-    const q = new URLSearchParams();
-    if (line) q.set("line", line);
-    if (focus) q.set("order", focus);
-    const r = await fetch("floor.json" + (q.toString() ? "?" + q : ""), {cache: "no-store"});
+    const r = await fetch("floor.json" + (key ? "?" + key : ""), {
+      cache: "no-store", signal: AbortSignal.any([request.signal, AbortSignal.timeout(12000)])
+    });
     if (!r.ok) throw new Error("HTTP " + r.status);
-    DATA = await r.json(); lastOk = Date.now();
+    const data = await r.json();
+    if (request.signal.aborted) return;
+    DATA = data;
+    lastOk = Date.now();
+    floorConnected = true;
+    const made = Date.parse(DATA.updated_at || "");
+    SKEW_MS = Number.isFinite(made) && Math.abs(lastOk - made) > 60000 ? lastOk - made : 0;
+    const sk = $("#skew");
+    sk.hidden = !SKEW_MS;
+    sk.textContent = SKEW_MS ? `The line's clock is ${Math.round(Math.abs(SKEW_MS) / 60000)} min ${SKEW_MS > 0 ? "behind" : "ahead of"} yours. Countdown timers account for the difference.` : "";
     if (pickActive) {
       pickActive = false;
-      const running = (DATA.orders || []).filter((o) => o.state === "RUNNING");
-      if (running.length && !focus) {
-        const o = running[running.length - 1];  // the latest running order of this line
-        focus = o.wo.replace("WO-F014-", "");
-        const u = new URL(location.href);
-        u.searchParams.set("order", focus); u.hash = "";
-        history.replaceState(null, "", u);
-        selected = null;
-        return load();
-      }
+      const running = DATA.orders.findLast((o) => o.state === "RUNNING");
+      if (running && !focus) { setFocus(running.wo); return; }
     }
-    $("#stale").hidden = true;
-    document.body.classList.remove("telemetry-stale");
+    const stale = DATA.monitor?.connection?.source_state === "STALE";
+    $("#stale").hidden = !stale;
+    if (stale) $("#stale").textContent = "The supervisor feed is out of date. Work is shown as last recorded.";
+    document.body.classList.toggle("telemetry-stale", stale);
     render();
+    window.updatePartialInspection?.(inspectionOrder(DATA), line);
   } catch (e) {
+    if (request.signal.aborted) return;
+    floorConnected = false;
     disconnectedRuntime();
-    if (DATA) {
-      $("#stale").hidden = false;
-      $("#stale").textContent = `The floor data is not updating (${e.message}); last update ${Math.round((Date.now() - lastOk) / 1000)} s ago. The values below are not live.`;
-    } else {
-      $("#hall-detail").innerHTML = `<p class="note">The floor data could not be loaded (${esc(e.message)}). It retries every 5 s.</p>`;
+    supPose("off", DATA ? "Showing the last recorded issues and history." : "");
+    $("#sup-sub").textContent = "Supervisor feed unavailable";
+    $("#stale").hidden = false;
+    $("#stale").textContent = DATA ?
+      `Floor connection lost. Showing the last snapshot received ${Math.round((Date.now() - lastOk) / 1000)} s ago.` :
+      "The floor feed is unavailable. Retrying automatically.";
+    if (DATA) keepFocus(() => renderManager(DATA));
+    else {
+      $("#plant-status").textContent = "Feed unavailable";
+      $("#manager-state").textContent = "Work state unavailable";
+      $("#manager-state").dataset.tone = "warn";
+      $("#manager-actions").textContent = "Pending decisions unavailable.";
+      $("#hall-detail").innerHTML = '<p class="note">Waiting for a floor snapshot.</p>';
     }
+  } finally {
+    if (floorRequest === request) floorRequest = null;
   }
 }
 document.addEventListener("change", (e) => { if (e.target.id === "focus") setFocus(e.target.value); });
-document.addEventListener("keydown", (e) => {
-  const c = e.target.closest && e.target.closest("[data-wo]");
-  if (c && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); setFocus(c.dataset.wo); }
-});
 document.addEventListener("click", (e) => {
   const c = e.target.closest("[data-wo]");
   if (c) { e.stopPropagation(); setFocus(c.dataset.wo); return; }
   const b = e.target.closest("[data-hall]");
-  if (b) { selected = b.dataset.hall; location.hash = selected.replace(".", "-").toLowerCase(); render(); }
+  if (b) {
+    selected = b.dataset.hall;
+    const url = new URL(location.href);
+    url.hash = selected.replace(".", "-").toLowerCase();
+    history.replaceState(null, "", url);
+    render();
+  }
 });
-window.addEventListener("hashchange", () => { const h = location.hash.slice(1).toUpperCase().replace("-", "."); if (DATA && DATA.halls.some((x) => x.id === h)) { selected = h; render(); } });
+window.addEventListener("hashchange", () => { const h = location.hash.slice(1).toUpperCase().replace("-", "."); if (DATA && visibleHalls(DATA).some((x) => x.id === h)) { selected = h; render(); } });
 // owner 2026-11-02 ("why not in the very same port?"): one page, one tab per production line
+const LINE_NAMES = {hi: "Hackathon", local: "Omniverse2", cloud: "Cloud", demo: "Presentation"};
 function renderLines() {
+  const maintenance = $("#maintenance-log");
+  maintenance.hidden = Boolean(line && line !== "local");
+  $("#omniverse-chat-link").href = "/chat?line=" + encodeURIComponent(line || "local");
+  updateMaintenanceLog();
   const nav = $("#line-tabs");
   if (LINES.length < 2) { nav.hidden = true; return; }
   nav.hidden = false;
-  nav.innerHTML = LINES.map((l) => `<button role="tab" class="line-tab${l.id === line ? " on" : ""}" aria-selected="${l.id === line}" data-line="${esc(l.id)}">${esc(l.label)}</button>`).join("");
+  nav.innerHTML = LINES.map((l) => `<button role="tab" class="line-tab${l.id === line ? " on" : ""}" aria-selected="${l.id === line}" data-line="${esc(l.id)}" title="${esc(l.label)}">${esc(LINE_NAMES[l.id] || l.label)}</button>`).join("");
   const cur = LINES.find((l) => l.id === line);
-  if (cur) { document.querySelector("header.plate h1").textContent = "Forge-C Plant · " + cur.label; if (cur.sub) $("#sub").textContent = cur.sub; }
+  if (cur) {
+    document.querySelector("header.plate h1").textContent = "Forge-C Plant · " + (LINE_NAMES[cur.id] || cur.label);
+    if (cur.sub) $("#sub").textContent = cur.sub;
+  }
 }
 function setLine(v) {
   line = v; focus = ""; selected = null; DATA = null; pickActive = true;
+  partialObservation = null; maintenanceObservation = null; floorConnected = false;
+  window.updatePartialInspection?.("", line);
+  renderChanged($("#manager-work"), ""); renderChanged($("#manager-recovery"), "");
+  renderChanged($("#manager-actions"), "Checking for decisions…");
+  $("#manager-action").dataset.attention = false;
+  $("#manager-state").textContent = "Loading";
+  $("#manager-state").dataset.tone = "idle";
+  $("#plant-status").textContent = "";
+  $("#stale").hidden = true;
+  document.body.classList.add("telemetry-stale");
+  $("#maintenance-log-hold").hidden = true;
   const u = new URL(location.href);
-  u.searchParams.set("line", line); u.searchParams.delete("order"); u.hash = "";
+  u.searchParams.set("line", line); u.searchParams.delete("order"); u.searchParams.delete("view"); u.hash = "";
   history.replaceState(null, "", u);
   renderLines(); load();
 }
 document.addEventListener("click", (e) => { const t = e.target.closest("[data-line]"); if (t) { e.stopPropagation(); setLine(t.dataset.line); } }, true);
+let maintenanceRequest, maintenanceLine, maintenanceEvents = "";
+async function updateMaintenanceLog() {
+  const panel = $("#maintenance-log"), status = $("#maintenance-log-status"), list = $("#maintenance-log-events");
+  if (panel.hidden || maintenanceLine !== line) {
+    maintenanceRequest?.abort();
+    maintenanceRequest = null;
+    list.replaceChildren();
+    maintenanceEvents = "";
+    status.textContent = "";
+    maintenanceLine = line;
+    maintenanceObservation = null;
+  }
+  if (panel.hidden || document.hidden || maintenanceRequest) return;
+  if (!panel.open && maintenanceObservation && Date.now() - maintenanceObservation.at < 12000) return;
+  const request = new AbortController();
+  maintenanceRequest = request;
+  try {
+    const query = line ? "?" + new URLSearchParams({line}) : "";
+    const response = await fetch("maintenance-log.json" + query, {cache: "no-store", signal: AbortSignal.any([request.signal, AbortSignal.timeout(10000)])});
+    if (!response.ok) throw new Error("Maintenance feed unavailable");
+    const data = await response.json();
+    if (request.signal.aborted) return;
+    maintenanceObservation = {data, line, at: Date.now()};
+    if (DATA) keepFocus(() => renderManager(DATA));
+    const stages = {...MAINTENANCE_STAGES, FINISHED: "Attempt ended", UNKNOWN: "Current status unknown"};
+    const activity = data.gpu ? `GPU ${data.gpu.utilization}% at ${data.gpu.at.slice(11, 19)} UTC` : null;
+    const identity = [data.capa, data.order, data.model, stages[data.stage], activity].filter(Boolean);
+    const message = !data.available ? "Omniverse maintenance data is unavailable." :
+      !data.case ? "No maintenance attempt recorded." :
+      (data.stage === "FINISHED" ? "No active repair reported. Last recorded attempt · " : "") + identity.join(" · ");
+    if (status.textContent !== message) status.textContent = message;
+    const events = data.events || [];
+    const signature = JSON.stringify(events);
+    if (signature === maintenanceEvents) return;
+    maintenanceEvents = signature;
+    const scroll = list.scrollTop;
+    list.replaceChildren(...events.map((event) => {
+      const item = document.createElement("li"), time = document.createElement("time"), label = document.createElement("span");
+      time.dateTime = event.at;
+      time.textContent = event.at.slice(11, event.precision === "minute" ? 16 : 19) + " UTC";
+      time.title = event.at;
+      label.textContent = event.label + (event.status ? " · " + event.status : "");
+      item.append(time, label);
+      return item;
+    }));
+    list.scrollTop = scroll;
+  } catch (err) {
+    if (!request.signal.aborted) {
+      maintenanceObservation = null;
+      if (DATA) keepFocus(() => renderManager(DATA));
+      status.textContent = list.childElementCount ?
+        "Connection interrupted. Showing the last reported maintenance events." : "Omniverse maintenance data is unavailable.";
+    }
+  } finally {
+    if (maintenanceRequest === request) maintenanceRequest = null;
+  }
+}
+$("#maintenance-log").addEventListener("toggle", updateMaintenanceLog);
+document.addEventListener("visibilitychange", updateMaintenanceLog);
 async function start() {
   try {
     const r = await fetch("lines.json", {cache: "no-store"});
@@ -929,7 +1909,8 @@ async function start() {
   if (LINES.length >= 2 && !LINES.some((l) => l.id === line)) line = LINES[0].id;
   if (LINES.length < 2) line = "";
   renderLines();
-  renderLegend(); load(); setInterval(load, 5000);
+  renderLegend(); load(); setInterval(load, 5000); setInterval(tickEtas, 1000);
+  setInterval(updateMaintenanceLog, 4000);
 }
 start();
 </script>

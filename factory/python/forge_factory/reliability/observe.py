@@ -20,8 +20,9 @@ import subprocess
 from collections import defaultdict
 from pathlib import Path
 
-from ..common import REPO_ROOT, sha256_bytes, state_dir
+from ..common import REPO_ROOT, canonical_json, sha256_bytes, state_dir
 from ..events.redact import redact_text
+from ..inspection.completeness import RETRY_EXHAUSTED
 from ..kpi.sources import order_of
 from . import events as E
 from .store import CREStore
@@ -43,6 +44,17 @@ def estimated_factory_revision(created_at: str) -> dict:
     except (OSError, subprocess.SubprocessError):
         c = ""
     return {"commit": c or "UNKNOWN", "basis": "ESTIMATED_LAST_COMMIT_BEFORE_LAUNCH"}
+
+
+def input_identity(entries: list | None) -> str | None:
+    """Hash the sealed inventory of original inputs, independent of the workspace path."""
+    if not isinstance(entries, list) or not entries or len(entries) > 512:
+        return None
+    if any(not isinstance(r, dict) or not isinstance(r.get("path"), str)
+           or not re.fullmatch(r"[0-9a-f]{64}", str(r.get("sha256"))) for r in entries):
+        return None
+    files = {r["path"]: r["sha256"] for r in entries}
+    return sha256_bytes(canonical_json(files)) if len(files) == len(entries) else None
 
 
 def attempt_context(ws: Path) -> dict | None:
@@ -71,10 +83,35 @@ def attempt_context(ws: Path) -> dict | None:
     except OSError:
         pass
     return {"attempt_id": attempt, "order_id": order_of(attempt, m), "created_at": m.get("created_at", ""),
-            "factory_revision": rev, "cohort": cohort, "cohort_key": "|".join(f"{k}={v}" for k, v in cohort.items()),
+            "factory_revision": rev, "baseline": m.get("input_baseline_commit"),
+            "input_sha256": input_identity(m.get("inputs")), "inputs": m.get("inputs"),
+            "cohort": cohort, "cohort_key": "|".join(f"{k}={v}" for k, v in cohort.items()),
             "run_id": fabro_run or None,
             "deferred_safety": str(target.get("safety_allocation", "")).startswith("OUT_OF_SCOPE")
                                or "PENDING owner allocation review" in str(target.get("safety_allocation", ""))}
+
+
+def read_bound_inputs(workspace: Path | None, exposure: dict) -> dict[str, bytes] | None:
+    ctx = attempt_context(workspace) if workspace is not None else None
+    if (not ctx or ctx["attempt_id"] != exposure["attempt_id"]
+            or ctx["factory_revision"].get("commit") != exposure["revision"]
+            or ctx["input_sha256"] is None or ctx["input_sha256"] != exposure.get("input_sha256")):
+        return None
+    data = {}
+    total = 0
+    for entry in ctx["inputs"]:
+        name = entry["path"]
+        path = workspace / name
+        if Path(name).is_absolute() or path.resolve() != path or workspace not in path.parents or not path.is_file():
+            return None
+        total += path.stat().st_size
+        if total > 32 * 1024 * 1024:
+            return None
+        content = path.read_bytes()
+        if sha256_bytes(content) != entry["sha256"]:
+            return None
+        data[name] = content
+    return data
 
 
 def _obs(ctx: dict, *, raw: str, component: str, phase: str | None, step: str, ts: str, outcome: str,
@@ -93,6 +130,35 @@ def _obs(ctx: dict, *, raw: str, component: str, phase: str | None, step: str, t
             "source_ref": source_ref, "evidence_sha256": sha256_bytes(line),
             "excerpt": redact_text(str(raw))[0][:200], "route": c.route, "rule": c.rule, "source_kind": source_kind,
             "factory_revision_basis": ctx["factory_revision"].get("basis", "UNKNOWN")}
+
+
+def gate_cause(ctx: dict, row: dict, source_ref: str, evidence_sha256: str) -> dict:
+    """Project typed route evidence separately from the coarse observation."""
+    gate = row.get("gate") or {}
+    reason = str(gate.get("reason") or "")
+    code = gate.get("reason_code")
+    refs = gate.get("reason_refs") or []
+    if reason.startswith(RETRY_EXHAUSTED + ":"):
+        code = RETRY_EXHAUSTED
+        refs = [reason.split(":", 2)[1].strip()]
+    elif not code and "budget exhausted" in reason.lower():
+        code = "REWORK_BUDGET_EXHAUSTED"
+    code = code if isinstance(code, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{1,80}", code) else None
+    refs = sorted({ref for ref in refs[:32] if isinstance(ref, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", ref)}) \
+        if isinstance(refs, list) else []
+    revision = ctx["factory_revision"]
+    source_revision = revision.get("commit")
+    if revision.get("basis") != "recorded_at_launch" or revision.get("dirty") is True:
+        source_revision = None
+    baseline = gate.get("baseline_hash")
+    scope = {"phase": row.get("phase"), "gate": row["step"], "reason_code": code, "reason_refs": refs,
+             "target": ctx["cohort"]["driver_class"], "target_core": ctx["cohort"]["target"]}
+    occurrence = {**scope, "order_id": ctx["order_id"], "attempt_id": ctx["attempt_id"],
+                  "revision": source_revision, "baseline": ctx.get("baseline"), "gate_baseline_sha256": baseline,
+                  "input_sha256": ctx.get("input_sha256"), "source_ref": source_ref, "evidence_sha256": evidence_sha256}
+    return {**occurrence, "scoped_id": "scope-" + sha256_bytes(canonical_json(scope))[:32],
+            "occurrence_id": "gate-" + sha256_bytes(canonical_json(occurrence))[:32],
+            "failed_inspections": gate.get("failed_inspections"), "max_rework_cycles": gate.get("max_rework_cycles")}
 
 
 def from_workspace(ws: Path) -> list[dict]:
@@ -125,8 +191,12 @@ def from_workspace(ws: Path) -> list[dict]:
                 out.append(_obs(ctx, raw=str(raw), component="gate", phase=phase, step="author", ts=ts,
                                 outcome="REWORK", source_ref=src, line=raw_line, source_kind=kind))
         elif step == "route" and res == "BLOCKED":
-            out.append(_obs(ctx, raw=f"REWORK_BUDGET_EXHAUSTED {g.get('reason', '')}", component="gate", phase=phase,
-                            step="route", ts=ts, outcome="BLOCKED", source_ref=src, line=raw_line, source_kind="GATE"))
+            reason = str(g.get("reason") or "")
+            raw = reason if reason.startswith(RETRY_EXHAUSTED + ":") else f"REWORK_BUDGET_EXHAUSTED {reason}"
+            obs = _obs(ctx, raw=raw, component="gate", phase=phase,
+                       step="route", ts=ts, outcome="BLOCKED", source_ref=src, line=raw_line, source_kind="GATE")
+            obs["gate_cause"] = gate_cause(ctx, r, src, obs["evidence_sha256"])
+            out.append(obs)
         elif step == "governor" and res:
             out.append(_obs(ctx, raw=str(res), component="governor", phase=phase, step="governor", ts=ts,
                             outcome="BLOCKED", source_ref=src, line=raw_line, source_kind="GATE"))
@@ -202,6 +272,8 @@ def attempt_exposures(workspaces: list[Path] | None = None) -> list[dict]:
         out.append({"attempt_id": ctx["attempt_id"], "started": ctx["created_at"],
                     "revision": ctx["factory_revision"].get("commit", "UNKNOWN"),
                     "revision_basis": ctx["factory_revision"].get("basis", "UNKNOWN"), "operations": sorted(ops),
+                    "dirty_revision": ctx["factory_revision"].get("dirty") is True,
+                    "input_sha256": ctx["input_sha256"],
                     "cohort": ctx["cohort_key"]})
     return sorted(out, key=lambda x: x["started"])
 
@@ -247,6 +319,8 @@ def ingest(store: CREStore, policy_sha256: str, workspaces: list[Path] | None = 
         payload = {k: o[k] for k in ("failure_class", "category", "error_code", "operation", "component", "outcome",
                                      "disposition", "cohort", "route", "excerpt", "source_kind", "factory_version",
                                      "factory_revision_basis")}
+        if "gate_cause" in o:
+            payload["gate_cause"] = o["gate_cause"]
         ev = E.build("cre.failure_observed", o["obs_key"], payload,
                      policy_sha256=policy_sha256, correlation_id=o["attempt_id"] or "cre", ts_utc=o["ts_utc"],
                      evidence_refs=[o["source_ref"]], evidence_sha256=o["evidence_sha256"],

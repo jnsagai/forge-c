@@ -155,6 +155,12 @@ def derive_gates(ws: Path, budgets: dict) -> tuple[dict, list[dict], dict]:
     checks["target_verification"] = any(ok(r) for r in tgt)
     checks["safety_gaps_declared"] = True  # known_limitations.md is always generated from facts below
     findings: list[dict] = []
+    from ..inspection import partial
+
+    if partial.has_continuation(ws) or partial.terminal_review(ws):
+        checks["swe1_inspection"] = False
+        findings.append({"id": "SWE.1:PARTIAL_INSPECTION_OFFLINE_REVIEW", "severity": "major",
+                         "detail": "SWE.1 inspection gaps require offline review."})
     from ..development_demonstration import selected as demonstration
 
     if demonstration(ws):
@@ -637,13 +643,19 @@ def build_staging(ws: Path, stage: Path, run_id: str, fabro_run_id: str | None) 
     from ..quality import stage_into as quality_into
 
     achieved = quality_into(ws, stage)  # owner rule 2026-11-03: quality achieved vs the order's target
-    all_phases_pass = all(detail["gates"][p]["decision"] == "PASS" for p in PHASES)
+    all_phases_pass = all(checks[f"swe{p[-1]}_inspection"] for p in PHASES)
+    from ..inspection.partial import terminal_outcome, terminal_review
+
+    if held := terminal_review(ws):
+        _w(stage, "quality/partial-inspection-review.json", pretty_json(held))
     advisory = advisory_register(ws)
     if advisory:  # owner decision 2026-10-26: the gap register travels in the package for the end-of-run human review
         _w(stage, "quality/advisory-gaps.json", pretty_json({"schema": "forge-c/advisory-gap-register/1",
                                                             "entries": advisory}))
+    disposition = terminal_outcome(ws)
     quality = {
         "run_status": "COMPLETED" if all_phases_pass else "INCOMPLETE",
+        **({"inspection_outcome": disposition} if disposition else {}),
         "checks": checks,
         "open_findings": findings,
         "advisory_continued": sorted({e["phase"] for e in advisory}),
@@ -729,6 +741,13 @@ def finalize(ws: Path, run_id: str, fabro_run_id: str | None = None) -> dict:
         afo_bundle(ws, stage, dry_status)
     except Exception as exc:  # noqa: BLE001 - AFO evidence must never break packaging
         _w(stage, "operations/afo/error.json", pretty_json({"error": f"{type(exc).__name__}: {exc}"[:300]}))
+    carried = 0
+    try:  # feature 021 FR-008: every carried item with its provenance; never changes the status
+        from ..lrtx.carry_manifest import bundle_into as carry_bundle
+
+        carried = carry_bundle(ws, stage, dry_status)
+    except Exception as exc:  # noqa: BLE001 - carry evidence must never break packaging
+        _w(stage, "carry/error.json", pretty_json({"error": f"{type(exc).__name__}: {exc}"[:300]}))
     sealed: dict = {}
 
     def seal(_key: str) -> dict:
@@ -747,6 +766,7 @@ def finalize(ws: Path, run_id: str, fabro_run_id: str | None = None) -> dict:
             "gap_count": res["gap_count"],
             "gaps": gaps,
             "quality_run_status": quality["run_status"],
+            **({"inspection_outcome": quality["inspection_outcome"]} if "inspection_outcome" in quality else {}),
             "scope": NOT_SAFETY,
             "work_order_purpose": quality.get("work_order_purpose", "LEGACY"),
             **({k: quality[k] for k in ("provided_code_modified", "provided_code_changes", "human_review_required")}
@@ -755,6 +775,7 @@ def finalize(ws: Path, run_id: str, fabro_run_id: str | None = None) -> dict:
             else "archive:evidence/" + selected_policy.relative_to(stage).as_posix(),
             "policy_sha256": sha256_file(selected_policy),
             "finalized_at": utc_now(),
+            **({"carried_items": carried} if carried else {}),
         }
         os.chmod(out_dir, 0o755)  # noqa: S103 - archive dir must stay listable; members are 0444
         (out_dir / "finalize-result.json").write_text(pretty_json(out))

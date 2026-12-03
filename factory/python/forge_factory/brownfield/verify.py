@@ -58,6 +58,36 @@ def _outside_scope(old: str, new: str, rel: str, scope: set[str]) -> list[str]:
     return out
 
 
+def _function_surroundings(text: str, operation: str) -> tuple[str, str] | None:
+    from . import scope as S
+
+    code = S.strip_comments(text)
+    definitions = [d for d in S.FUNC_HEAD.finditer(code) if d["name"] == operation]
+    if len(definitions) != 1:
+        return None
+    start = definitions[0].end()
+    depth = 1
+    for offset in range(start, len(code)):
+        depth += (code[offset] == "{") - (code[offset] == "}")
+        if depth == 0:
+            return text[:start], text[offset:]
+    return None
+
+
+def _recovery_scope(old: bytes, new: bytes, path: str, defects: list[dict]) -> list[str]:
+    from .recovery_conformance import DEFECT_FIELD
+
+    linked = [d for d in defects if d.get("status") in FIX_STATES and (d.get(DEFECT_FIELD) or {}).get("path") == path]
+    if len(linked) != 1:
+        return []
+    proof = linked[0][DEFECT_FIELD]
+    if proof["original_sha256"] != sha256_bytes(old):
+        return []
+    a = _function_surroundings(old.decode("utf-8"), proof["operation"])
+    b = _function_surroundings(new.decode("utf-8"), proof["operation"])
+    return [linked[0]["id"]] if a is not None and a == b else []
+
+
 def verify(ws: Path, step: str) -> dict:
     ws = Path(ws)
     m = manifest_of(ws)
@@ -80,16 +110,23 @@ def verify(ws: Path, step: str) -> dict:
             continue
         code_files = [x["path"] for x in m.get("delivered") or [] if x.get("role") == "delivered_code"]
         fixing = [x["id"] for x in defects if x.get("status") in FIX_STATES and rel in _defect_files(x, code_files)]
-        outside = _outside_scope(store.get(rel, b"").decode("utf-8", errors="replace"), p.read_text(errors="replace"),
-                                 rel, set((m.get("delivery") or {}).get("scope", {}).get("functions") or []))
-        if outside:
-            issues.append(f"DELIVERY_CHANGE_OUTSIDE_SCOPE:{rel}:{','.join(outside[:5])}")
+        outside = []
+        if not m.get("vendor_code_recovery"):
+            outside = _outside_scope(store.get(rel, b"").decode("utf-8", errors="replace"), p.read_text(errors="replace"),
+                                     rel, set((m.get("delivery") or {}).get("scope", {}).get("functions") or []))
+            if outside:
+                issues.append(f"DELIVERY_CHANGE_OUTSIDE_SCOPE:{rel}:{','.join(outside[:5])}")
         from ..inspection.provided_changes import enabled as change_control
         from ..inspection.provided_changes import linked_defects
 
         if mode == "FROZEN" and change_control(ws):  # owner 2026-11-03 (revised): explicitly linked defects only
             fixing = [x["id"] for x in linked_defects(ws, rel)]
-        ok = (mode == "FIX_ALLOWED" or (mode == "FROZEN" and change_control(ws))) and d["role"] == "delivered_code" \
+        if m.get("vendor_code_recovery"):
+            fixing = _recovery_scope(store.get(rel, b""), p.read_bytes(), rel, defects)
+            if not fixing:
+                issues.append(f"VENDOR_RECOVERY_REPAIR_OUTSIDE_DEFECT:{rel}")
+        ok = (mode == "FIX_ALLOWED" or (mode == "FROZEN" and not m.get("vendor_code_recovery") and change_control(ws))) \
+            and d["role"] == "delivered_code" \
             and fixing and not outside
         rows.append({"path": rel, "expected": exp, "actual": act, "status": "CHANGED_BY_FIX" if ok else "MISMATCH",
                      "defects": fixing})

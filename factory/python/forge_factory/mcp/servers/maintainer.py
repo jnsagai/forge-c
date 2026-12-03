@@ -13,20 +13,20 @@ import json
 import os
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationError, field_validator
 
 from ...common import state_dir
 from ..sdk import Operation, ToolContext, ToolDenied, ToolInput, build_server, result
 from .afo_payload import payload
 
 
-def _case() -> dict:
+def _case(*, allow_submitted: bool = False) -> dict:
     p = Path(os.environ.get("FORGE_AFO_MAINT_CASE", ""))
     root = (state_dir() / "afo/maintainer").resolve()
     if not p.is_file() or root not in p.resolve().parents:
         raise ToolDenied("AFO_CASE_OUT_OF_SCOPE", str(p)[:100])
     case = json.loads(p.read_text())
-    if (p.parent / "submission.json").exists():
+    if not allow_submitted and (p.parent / "submission.json").exists():
         raise ToolDenied("CASE_ALREADY_SUBMITTED", case["proposal_id"])
     return case
 
@@ -123,6 +123,25 @@ def read_case(ctx: ToolContext, a: NoIn) -> dict:
         if digest(rework["feedback"]) != rework["feedback_sha256"]:
             raise ToolDenied("REWORK_FEEDBACK_CHANGED", "frozen independent feedback hash mismatch")
         body["retained_rework"] = rework
+    if c.get("src"):
+        from ...afo.durable import strict_json
+        from ...afo.maintainer import case_dir, submission_state
+        from ...common import sha256_file
+
+        directory = case_dir(c["proposal_id"])
+        alternate = directory / "alternative-diagnosis.json"
+        if alternate.is_file():
+            record = strict_json(alternate.read_bytes(), 4096)
+            if record["case_sha256"] != sha256_file(directory / "case.json"):
+                raise ToolDenied("DIAGNOSIS_CASE_CHANGED")
+            body["alternative_diagnosis"] = {**record["diagnosis"], "trust": "UNTRUSTED_HYPOTHESIS"}
+        checkpoint = directory / "checkpoint-source.json"
+        if checkpoint.is_file():
+            source = strict_json(checkpoint.read_bytes(), 4096)
+            if source["case_sha256"] != sha256_file(directory / "case.json"):
+                raise ToolDenied("CHECKPOINT_CASE_CHANGED")
+            body["retained_checkpoint"] = {**source, "trust": "UNVERIFIED_DRAFT"}
+        body["submission_status"] = submission_state(c)
     body["reproducer_protocol"] = {
         "registered_signature": "BARE_SUFFIX_WITHOUT_SYMPTOM_PRESENT_PREFIX",
         "baseline_exit_code": 1, "baseline_last_nonempty_stdout_line": "SYMPTOM_PRESENT:<registered_signature>",
@@ -175,10 +194,28 @@ def edit_source(ctx: ToolContext, a: EditIn) -> dict:
                   {"sha256": sha}, "forge-afo", input_obj={"path": a.path, "sha256": sha})
 
 
+def _invalid_submission(_ctx: ToolContext, exc: ValidationError) -> str:
+    from ...afo.maintainer import submission_event
+
+    issue = exc.errors(include_input=False, include_context=False)[0]
+    field = next(iter(issue["loc"]), "")
+    limits = {"summary": (10, 300), "reproducer": (10, 200), "symptom_signature": (8, 160)}
+    kind = issue["type"]
+    if field not in limits:
+        field, reason = "request", "UNEXPECTED_FIELD"
+    elif kind in ("string_too_short", "string_too_long"):
+        low, high = limits[field]
+        reason = f"LENGTH_{low}_TO_{high}"
+    else:
+        reason = {"missing": "REQUIRED", "string_type": "EXPECTED_STRING"}.get(kind, "BARE_SIGNATURE_REQUIRED")
+    submission_event(_case(allow_submitted=True), "REQUEST_REJECTED", field=field, reason=reason)
+    return f"{field}:{reason}"
+
+
 def submit_candidate(ctx: ToolContext, a: SubmitIn) -> dict:
     from ...afo import maintainer as M
 
-    s = _call(M.submit, _case(), a.summary, a.reproducer, a.symptom_signature)
+    s = _call(M.submit, _case(allow_submitted=True), a.summary, a.reproducer, a.symptom_signature)
     return result(ctx, "BLOCKED" if s["veto"] else "PASS",
                   "candidate vetoed (quarantine)" if s["veto"] else "candidate submitted for independent evaluation",
                   [f"afo-candidate:{s['candidate'][:12]}"], s["veto"][:5], {}, "forge-afo",
@@ -194,7 +231,8 @@ OPERATIONS = [
     Operation("edit_source", EditIn, edit_source,
               "Replace one exact unique UTF8 fragment in a hash-bound allowlisted file; preserve all other bytes."),
     Operation("run_candidate_tests", TestsIn, run_candidate_tests, "Run candidate-owned tests in the sandbox UID."),
-    Operation("submit_candidate", SubmitIn, submit_candidate, "Hand the patch to the broker (commit, veto, seal)."),
+    Operation("submit_candidate", SubmitIn, submit_candidate, "Hand the patch to the broker (commit, veto, seal).",
+              on_invalid=_invalid_submission),
 ]
 
 if __name__ == "__main__":

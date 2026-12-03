@@ -38,3 +38,38 @@ def test_a_resume_task_with_a_packet_counts_in_the_total(tmp_path):
 def test_all_tasks_valid_without_a_resume_point_is_still_the_check_step(tmp_path):
     a = P.progress(_ws(tmp_path, "nothing to resume"))["active"]
     assert a["checking"] is True and "running the tool checks" in a["text"]
+
+
+def test_a_valid_checkpoint_older_than_the_resume_point_is_still_pending(tmp_path):
+    ws = _ws(tmp_path, "time box used; the next node execution resumes at test:UT-008", "VALID")
+    d = ws / ".forge-run/lrtx/SWE.4"
+    checkpoint = d / "packets/test__UT-008.json"
+    p = json.loads(checkpoint.read_text())
+    recorded = p["at"]
+    p["at"] = "2000-01-01T00:00:00Z"
+    checkpoint.write_text(json.dumps(p))
+    a = P.progress(ws)["active"]
+    assert (a["current"], a["done"], a["total"], a["checking"]) == ("UT-008", 7, 8, False)
+    checkpoint.write_text(json.dumps({**p, "at": recorded}))
+    assert P.progress(ws)["active"]["checking"] is True
+
+
+def test_swe1_counts_only_current_answers_for_tasks_routed_back_to_author(tmp_path):
+    ws = _ws(tmp_path, "time box used; the next node execution resumes at test:UT-007")
+    source = ws / ".forge-run/lrtx/SWE.4"
+    d = source.with_name("SWE.1")
+    source.rename(d)
+    route = {"at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+             "tasks": ["test:UT-006", "test:UT-007"]}
+    (d / "rework-routing.json").write_text(json.dumps(route))
+    visit = json.loads((d / "visit-state.json").read_text())["started_at"]
+    for suffix, done, current in [("006", 5, "UT-007"), ("007", 6, "UT-007")]:
+        a = P.progress(ws)
+        assert (a["active"]["done"], a["active"]["current"], a["active"]["checking"]) == (done, current, False)
+        assert "requirement_set" not in a
+        checkpoint = d / f"packets/test__UT-{suffix}.json"
+        rec = json.loads(checkpoint.read_text())
+        checkpoint.write_text(json.dumps({**rec, "at": route["at"], "rework": {"visit": visit}}))
+    a = P.progress(ws)
+    assert a["active"]["checking"] is True and a["active"]["done"] == 7
+    assert a["requirement_set"]["assembling"] is True

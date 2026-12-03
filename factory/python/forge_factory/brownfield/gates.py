@@ -33,6 +33,17 @@ def run(store, phase: str, check: str, state, fail_code) -> int:
         from .verify import verify
 
         v = verify(ws, "swe3_entry")
+        m = manifest_of(ws)
+        if m.get("vendor_code_recovery") and v["status"] != "MISMATCH":
+            from .recovery_conformance import verify as recovery_verify
+
+            recovery = recovery_verify(ws, v["status"], file_defect=True)
+            if recovery["status"] == "BLOCKED" and (
+                not recovery.get("defect") or code_mode(m) != "FIX_ALLOWED"
+            ):
+                state(ws, phase, {"step": "delivery_check", "result": "BLOCKED",
+                                  "issues": [recovery.get("issue", "VENDOR_CONFORMANCE_UNVERIFIED")]})
+                return fail_code(ws, phase, "delivery_check")
         s = seed(ws) if v["status"] != "MISMATCH" else {"rows": 0}
         claimed = []
         from ..inspection.provided_changes import enabled as change_control
@@ -118,10 +129,17 @@ def _verify_swe3(store, phase: str, state, fail_code) -> int:
     from .verify import verify
 
     ws = Path(store.workspace)
-    mode = code_mode(manifest_of(ws))
+    m = manifest_of(ws)
+    mode = code_mode(m)
     v = verify(ws, "swe3_verify")
     cc = code_checks(ws)
-    cf = conformance(ws, phase)
+    if m.get("vendor_code_recovery"):
+        from .recovery_conformance import verify as recovery_verify
+
+        cf = recovery_verify(ws, v["status"])
+        cf = {**cf, "findings": [], "issues": [cf["issue"]] if "issue" in cf else []}
+    else:
+        cf = conformance(ws, phase)
     misra_matrix(ws)  # coverage record (not compliance) for the release policy
     (ws / FINDINGS).write_text(pretty_json({"schema": "forge-c/delivered-code-findings/0.1", "code_mode": mode,
                                             "code_checks": cc, "conformance": cf["status"],
@@ -129,12 +147,12 @@ def _verify_swe3(store, phase: str, state, fail_code) -> int:
     # FROZEN: the author cannot change the code, so code problems are owner findings (package gaps), never rework.
     # FIX_ALLOWED: a conformance contradiction becomes a CODE defect in fix and SWE.3 reworks (b002).
     filed = file_contradictions(ws, cf["findings"]) if mode == "FIX_ALLOWED" else []
-    verdict = "FAIL" if v["status"] == "MISMATCH" or (mode == "FIX_ALLOWED" and any(
+    verdict = "FAIL" if v["status"] == "MISMATCH" or cf["status"] == "BLOCKED" or (mode == "FIX_ALLOWED" and any(
         f["kind"] == "CONTRADICTION" for f in cf["findings"])) else "PASS"
     state(ws, phase, {"step": "verify", "check": "delivery", "verdict": verdict, "code_mode": mode,
                       "delivery": v["status"], "code_findings": len(cc["findings"]),
                       "conformance_findings": len(cf["findings"]), "defects_filed": filed})
-    print(json.dumps({"verdict": verdict, "delivery": v["status"], "issues": v["issues"][:10],
+    print(json.dumps({"verdict": verdict, "delivery": v["status"], "issues": (v["issues"] + cf["issues"])[:10],
                       "code_findings": cc["findings"][:10], "conformance": cf["status"],
                       "conformance_findings": [f"{f['kind']}:{f['function']}:{f['requirement']}"
                                                for f in cf["findings"]][:10],

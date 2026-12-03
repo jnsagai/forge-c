@@ -79,6 +79,7 @@ RUNTIME_POLICY_SHA = "2b04da13cf739fcc869217b4acf245c4c1eae242cf59116fdf9c344e3d
 RETRYING_RUNTIME_POLICY_SHA = "bc778f70a44a52ac4f6837766c17ef09184a98feb755b01b604cfb2cfde5485f"  # allowance C
 LINE_POLICY_SHA = "c44a5ddf14b54740ee986fe1cf9a767957353b70e19fd66ab8ef5a12588c7740"
 RUN_MODEL = "hf.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF:Q8_0"
+MAINTAINER_MODEL = "qwen3.8:27b-q8_0"
 # Issuer history of that mission is read against how it ended, never against this allowance. Every scope
 # field except host identity (Intent, store) is the issued one.
 PRIOR_SCOPE = dict(
@@ -122,6 +123,18 @@ LINEAGES = tuple(
         # peripheral onboarding stage (feature 016) delivers them.
         ("spi-hal", "SPIH", "20261109-L46", "0011m-spi-hal", "STM32N6_SPI_HAL", "spi-ll"),
         ("tim-hal", "TIMH", "20261109-L47", "0013m-tim-hal", "STM32N6_TIM_HAL", "tim-ll"),
+        # Feature 020 (owner 2026-11-12): the UART module pilot - one module (ST's frozen UART HAL + USART LL) under one
+        # functional-level SWE.1 requirement set; a pilot lineage (PILOTS), not a ladder step.
+        ("uart-module", "UARTM", "20261113-L50", "0012u-st-cube-uart-module", "STM32N6_UART_MODULE_ST", None),
+        # Owner 2026-11-13: "run SWE.1 on spi module now on local. use this new way of working" - the SPI module
+        # (ST's frozen SPI HAL + SPI LL) on the feature 020 way of working (functional template v2, D40 rules).
+        ("spi-module", "SPIM", "20261113-L51", "0011u-st-cube-spi-module", "STM32N6_SPI_MODULE_ST", None),
+        # Owner 2026-11-14: "after finishing SPI, i want omniverse to place TIM to do the same SWE 1 work" - the TIM module
+        # (ST's frozen TIM HAL + TIM LL, general-purpose TIM2-TIM5) on the same way of working, after the SPI module.
+        ("tim-module", "TIMM", "20261114-L52", "0013u-st-cube-tim-module", "STM32N6_TIM_MODULE_ST", None),
+        # feature 020 round 4 (owner-approved recommendation 2026-11-14): the UART module again on template v3
+        # (granularity + D41), carrying what L50B validated; after TIM's SWE.1.
+        ("uart-module-r4", "UARTM", "20261114-L53", "0012v-st-cube-uart-module-r4", "STM32N6_UART_MODULE_ST", None),
     )
 )
 _LINEAGE = {L["id"]: L for L in LINEAGES}
@@ -151,6 +164,19 @@ assert LADDER_PHASES == PHASES[:len(LADDER_PHASES)] and LADDER_PHASES
 assert all(_LINEAGE[i]["depends_on"] in (None, LADDER[k - 1]) and (k or _LINEAGE[i]["depends_on"] is None)
            for k, i in enumerate(LADDER))
 assert LADDER_PHASES[-1] == PHASES[-1] or all(i in PROVIDED_LL for i in LADDER if _LINEAGE[i]["depends_on"])
+# Feature 020 (research R7): a pilot lineage runs ACTIVE with its own phases outside the driver ladder - no `after` or
+# `depends_on` chaining, after every ready ladder step (PILOT_PRIORITY) and before the lineages on hold. Generic: a
+# pilot is any lineage of LINEAGES off the ladder that builds on nothing, with a contiguous phase list from SWE.1.
+# The UART module pilot passed SWE.1 (L50B, decision D41) and is on hold; the SPI module is the active pilot.
+PILOTS = {"spi-module": ["SWE.1"], "tim-module": ["SWE.1"], "uart-module-r4": ["SWE.1"]}
+# Owner 2026-11-14 "after finishing SPI, i want omniverse to place TIM to do the same SWE 1 work": a pilot may wait
+# `after` another pilot's last phase PASS (it builds on nothing); the line places it by itself once that order passes.
+PILOT_AFTER = {"tim-module": "spi-module", "uart-module-r4": "tim-module"}
+PILOT_PRIORITY = 40
+assert all(i in _LINEAGE and i not in LADDER and _LINEAGE[i]["depends_on"] is None
+           and list(ph) == list(PHASES[:len(ph)]) and ph for i, ph in PILOTS.items())
+assert all(i in PILOTS and a in PILOTS and a != i for i, a in PILOT_AFTER.items())
+assert 30 < PILOT_PRIORITY < 50 - (len(LADDER) - 1)
 
 
 def derived_campaign():
@@ -158,18 +184,21 @@ def derived_campaign():
     the deployer substitutes @SOURCE@ with the deployed commit. Ladder steps are ACTIVE with descending priority and
     run the stage's phases; a HAL step builds on its LL lineage's SWE.6 (depends_on) when the stage reaches SWE.6,
     else on its PROVIDED_LL; every later step waits `after` the previous step's last stage phase unless it already
-    depends on it. Lineages off the ladder stay ON_HOLD."""
+    depends on it. A pilot lineage (PILOTS, feature 020) is ACTIVE on its own phases with PILOT_PRIORITY, chained only by
+    PILOT_AFTER (it waits `after` the named pilot's last phase PASS).
+    Other lineages off the ladder stay ON_HOLD."""
     from ..quality import defaults
 
     pos = {lid: k for k, lid in enumerate(LADDER)}
     out = []
     for L in LINEAGES:
         k = pos.get(L["id"])
-        e = dict(id=L["id"], status="ACTIVE" if k is not None else "ON_HOLD", example=L["example"], tag=L["tag"],
-                 series=L["series"], driver_class=L["driver_class"], factory_revision="@SOURCE@", profile=PROFILE,
-                 run_model=RUN_MODEL, purpose="ASPICE_ONLY",
-                 phases=list(LADDER_PHASES if k is not None else PHASES),
-                 priority=50 - k if k is not None else 30, quality=defaults("ASPICE_ONLY"))
+        pilot = PILOTS.get(L["id"]) if k is None else None  # feature 020
+        e = dict(id=L["id"], status="ACTIVE" if k is not None or pilot else "ON_HOLD", example=L["example"],
+                 tag=L["tag"], series=L["series"], driver_class=L["driver_class"], factory_revision="@SOURCE@",
+                 profile=PROFILE, run_model=RUN_MODEL, purpose="ASPICE_ONLY",
+                 phases=list(LADDER_PHASES if k is not None else pilot or PHASES),
+                 priority=50 - k if k is not None else PILOT_PRIORITY if pilot else 30, quality=defaults("ASPICE_ONLY"))
         if L["depends_on"] is not None:
             if k is not None and LADDER_PHASES[-1] != PHASES[-1]:
                 e["provided_from"] = PROVIDED_LL[L["id"]]
@@ -177,8 +206,14 @@ def derived_campaign():
                 e["depends_on"] = dict(lineage=L["depends_on"], phase=PHASES[-1], verdict="PASS")
         if k and e.get("depends_on", {}).get("lineage") != LADDER[k - 1]:
             e["after"] = dict(lineage=LADDER[k - 1], phase=LADDER_PHASES[-1], verdict="PASS")
+        if pilot and L["id"] in PILOT_AFTER:  # owner 2026-11-14: TIM after SPI
+            prev = PILOT_AFTER[L["id"]]
+            e["after"] = dict(lineage=prev, phase=PILOTS[prev][-1], verdict="PASS")
         e["note"] = (f"Driver ladder step {k + 1} of {len(LADDER)} (owner 2026-11-09: LL first, then the HAL on it)."
-                     if k is not None else "Not on the driver ladder (owner 2026-11-09).")
+                     if k is not None else
+                     f"Pilot lineage (feature 020): ACTIVE on {', '.join(pilot)} outside the driver ladder"
+                     + (f", after {PILOT_AFTER[L['id']]}." if L["id"] in PILOT_AFTER else ".") if pilot
+                     else "Not on the driver ladder (owner 2026-11-09).")
         out.append(e)
     return dict(schema="forge-c/line-campaign/1", campaign_id=CAMPAIGN, line="local", wo_prefix="WO-F014",
                 lineages=out, note="Derived from the factory source driver ladder (feature 019); never hand-edited.")
@@ -213,15 +248,21 @@ LEGACY_ROLE_ENVELOPES = {
     "qwen3.8:27b-q8_0": "0106c39092d46d07a2f15688dcde404e3212134ba629a858af48474b8353ae5f",
 }
 # Mission E envelopes: digests of the normalized roles of its two trial assets (adapter_revision excluded).
-ROLE_ENVELOPES_E = {  # authors swe1..6 (tool + json_schema), release, planner, maintainer; inspectors swe1..6
-    "hf.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF:Q8_0": "b1e6c9c97394e64afa2b7b63ad57789684240b55659b68050ac2bbca83ce605d",
-    "qwen3.8:27b-q8_0": "28d2407f5124900ca483b9d6fa757da22ba4f65bf4da7cb6ca54d8849c5e69e8",
+_PREVIOUS_ROLE_ENVELOPES_E = {
+    RUN_MODEL: "b1e6c9c97394e64afa2b7b63ad57789684240b55659b68050ac2bbca83ce605d",
+    MAINTAINER_MODEL: "28d2407f5124900ca483b9d6fa757da22ba4f65bf4da7cb6ca54d8849c5e69e8",
+}
+ROLE_ENVELOPES_E = {
+    RUN_MODEL: "4c72eb0f4e477cb24b56e156abe640b826696079a0d9e6fffe678cb2d4dbae09",
+    MAINTAINER_MODEL: "171d353646d314c7ddb7e53011d201d8a13379671ace8cfc6c24b2a36c3294b6",
 }
 # CAPA-191: E's first qwen envelope declared the inspectors' json_schema sampling as the profile default (0.2, seed 1)
 # but the stepwise inspector sends temperature 0; every SWE.1 inspection call was refused. Controls issued before the
 # fix (V21.1..V21.4) still validate as history; a new issuance requires the corrected envelope.
 ROLE_ENVELOPES_E_HISTORY = {
-    "qwen3.8:27b-q8_0": frozenset({"64e20f79a75c10515331af72273b1df8221576b22e1682629b38480a582bc69b"}),
+    RUN_MODEL: frozenset({_PREVIOUS_ROLE_ENVELOPES_E[RUN_MODEL]}),
+    MAINTAINER_MODEL: frozenset({_PREVIOUS_ROLE_ENVELOPES_E[MAINTAINER_MODEL],
+                                 "64e20f79a75c10515331af72273b1df8221576b22e1682629b38480a582bc69b"}),
 }
 QUALITY_SHA = "4fcd28818fd411e3aaddf347e372487c694a6bf3ea88b07f1cc00d9ee1594b6b"
 
@@ -581,15 +622,16 @@ def mission_authority(control):
 
 def _mission(store, control, *, anchor=None):
     from .mission_ledger import MissionLedger
+    from .mission_lifetime import LIFETIME, control_limits, end
 
     prior_conserved(store)
     mission = MissionLedger(store).snapshot(MISSION)
     limits = mission["limits"]
     if (
-        control["mission"] != {k: mission[k] for k in ("mission_id", "lineage", "limits")}
+        control["mission"] != dict(mission_id=mission["mission_id"], lineage=mission["lineage"], limits=control_limits(mission))
         or mission["lineage"] != LINEAGE
         or any(limits.get(k) != v for k, v in CAPS.items())
-        or not time.time() < limits["deadline"] <= DEADLINE
+        or not (limits.get("authorization_lifetime") == LIFETIME or time.time() < end(limits) <= DEADLINE)
         or mission.get("initial_authorization_ref", mission["authorization_ref"]) != ALLOWANCE_REF
         or mission["unbounded_historical_usage"]
     ):
@@ -606,12 +648,27 @@ def _mission(store, control, *, anchor=None):
     return mission, base
 
 
+def time_authority_current(record, *, clock=None):
+    """Standing issuance has no calendar timer; kernel identity and Intent still fence it."""
+    from .mission_lifetime import LIFETIME
+
+    clock = clock or time
+    if record.get("authorization_lifetime") == LIFETIME:
+        return (record.get("expiry_ticket") is None and record.get("expiry_boottime_deadline") is None
+                and isinstance(record.get("standing_authority_ref"), dict)
+                and record.get("guardian", {}).get("boot_id") == Path("/proc/sys/kernel/random/boot_id").read_text().strip())
+    ticket = record["expiry_ticket"]
+    return (ticket["remote_boot_id"] == Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            and clock.monotonic() < ticket["deadline_monotonic"]
+            and clock.clock_gettime(clock.CLOCK_BOOTTIME) < record["expiry_boottime_deadline"])
+
+
 def _snapshot_store():
     from ..common import state_dir
     from .queue import ReadSnapshot
 
     # CAPA-214: a 3 s deadline expired under host load (TIM LL L43K); the queue maximum is 120 s
-    return ReadSnapshot(state_dir() / "supervisor/line-queue.sqlite3", max_rows=10000, timeout_s=120)
+    return ReadSnapshot(state_dir() / "supervisor/line-queue.sqlite3", timeout_s=120)
 
 
 def _read_file(ref):
@@ -625,6 +682,31 @@ def _read_file(ref):
     ):
         _fail("REFERENCE_INVALID")
     return bound_json(ref)
+
+
+def _role_envelope_digest(roles):
+    return digest({role: [{k: v for k, v in identity.items() if k != "adapter_revision"}
+                          for identity in identities] for role, identities in roles.items()})
+
+
+def maintenance_trial_roles(model, roles):
+    """Apply the maintainer assignment to a pinned Mission E template at issuance."""
+    expected = ROLE_ENVELOPES_E[model]
+    original = _role_envelope_digest(roles)
+    if original == expected:
+        return roles
+    if original != _PREVIOUS_ROLE_ENVELOPES_E[model]:
+        _fail("ORIGINAL_ROLE_ENVELOPES_REQUIRED")
+    maintainer = "afo-factory-maintainer"
+    result = dict(roles)
+    if model == MAINTAINER_MODEL:
+        tool_identity = next(i for i in roles["swe1-inspector"] if i["schema_mode"] == "tool")
+        result[maintainer] = [dict(tool_identity, role=maintainer, task_class="MAINTENANCE")]
+    else:
+        del result[maintainer]
+    if _role_envelope_digest(result) != expected:
+        _fail("ORIGINAL_ROLE_ENVELOPES_REQUIRED")
+    return result
 
 
 def _trial_envelopes(control, envelopes=None):
@@ -646,12 +728,9 @@ def _trial_envelopes(control, envelopes=None):
         _fail("ORIGINAL_ROLE_ENVELOPES_REQUIRED")
     for model, ref in refs.items():
         trial = resolve(ref)
-        normalized = {
-            role: [{k: v for k, v in identity.items() if k != "adapter_revision"} for identity in identities]
-            for role, identities in trial["roles"].items()
-        }
+        envelope_digest = _role_envelope_digest(trial["roles"])
         if (
-            (digest(normalized) != envelopes[model] and digest(normalized) not in history.get(model, ()))
+            (envelope_digest != envelopes[model] and envelope_digest not in history.get(model, ()))
             or trial.get("model") != model
             or trial.get("profile") != PROFILE
             or trial.get("source_revision") != control["source_revision"]
@@ -779,7 +858,7 @@ def validate_expiry_ticket(ticket, deadline):
         _fail("ACTUAL_UTC_EXPIRY_TICKET_INVALID")
 
 
-def create(store, *, control_ref, runtime_policy, line_policy, directive, expiry_ticket, controller_revision=None):
+def create(store, *, control_ref, runtime_policy, line_policy, directive, expiry_ticket=None, controller_revision=None):
     """External operator only. Does not amend, admit, reserve or reset a mission.
 
     It must stay alive as the guardian. Production MCP does not expose creation,
@@ -845,7 +924,13 @@ def create(store, *, control_ref, runtime_policy, line_policy, directive, expiry
             _fail("POLICY_INVALID")
         _trial_envelopes(control, envelopes=ROLE_ENVELOPES_E)
         mission, base = _mission(store, control)
-        validate_expiry_ticket(expiry_ticket, mission["limits"]["deadline"])
+        standing = mission.get("standing_authority")
+        if standing:
+            if (expiry_ticket is not None or standing["intent_path"] != str(intent.path)
+                    or any(standing["control_context"].get(k) != context[k] for k in ("user_namespace", "uid_map"))):
+                _fail("STANDING_AUTHORITY_CONTEXT_CHANGED")
+        else:
+            validate_expiry_ticket(expiry_ticket, mission["limits"]["deadline"])
         parent = intent.path.parent / "owner-supervised-development"
         parent.mkdir(mode=0o700, exist_ok=True)
         _private(parent, directory=True)
@@ -865,6 +950,7 @@ def create(store, *, control_ref, runtime_policy, line_policy, directive, expiry
             # BOOTTIME includes suspend; MONOTONIC alone would extend UTC authority.
             expiry_boottime_deadline=(
                 expiry_ticket["remote_boottime"] + expiry_ticket["deadline_monotonic"] - expiry_ticket["remote_monotonic"]
+                if expiry_ticket is not None else None
             ),
             guardian_socket=str(socket_path),
             guardian_socket_identity=dict(device=socket_stat.st_dev, inode=socket_stat.st_ino),
@@ -898,6 +984,9 @@ def create(store, *, control_ref, runtime_policy, line_policy, directive, expiry
             trial_refs=control.get("product_role_trials") or {},
             issued_at=time.time(),
         )
+        if standing:
+            record.update(authorization_lifetime=standing["authorization_lifetime"],
+                          standing_authority_ref=standing["owner_record_ref"])
         parent = intent.path.parent / "owner-supervised-development"
         parent.mkdir(mode=0o700, exist_ok=True)
         _private(parent, directory=True)
@@ -948,11 +1037,7 @@ def current(*, store=None):
     ):
         _fail("RECORD_INVALID")
     state = intent.read()
-    if (
-        record["expiry_ticket"]["remote_boot_id"] != Path("/proc/sys/kernel/random/boot_id").read_text().strip()
-        or time.monotonic() >= record["expiry_ticket"]["deadline_monotonic"]
-        or time.clock_gettime(time.CLOCK_BOOTTIME) >= record["expiry_boottime_deadline"]
-    ):
+    if not time_authority_current(record):
         _fail("ACTUAL_UTC_WINDOW_EXPIRED")
     current_context = state.get("control_context") or {}
     if (
@@ -1000,7 +1085,11 @@ def current(*, store=None):
         ref = record[key]
         if sha256_file(Path(ref["path"])) != ref["sha256"]:
             _fail("POLICY_CHANGED")
-    _mission(store, control, anchor=record["mission_anchor"])
+    mission, _ = _mission(store, control, anchor=record["mission_anchor"])
+    standing = mission.get("standing_authority")
+    if (bool(standing) != (record.get("authorization_lifetime") == "UNTIL_OWNER_STOP")
+            or standing and record.get("standing_authority_ref") != standing["owner_record_ref"]):
+        _fail("STANDING_AUTHORITY_CHANGED")
     return record
 
 
@@ -1082,7 +1171,7 @@ class DevelopmentGrant:
         self.allow = True
         self.code = "OWNER_SUPERVISED_DEVELOPMENT_UNACCEPTED"
         self.authorization_id = "owner-development-" + digest(record)[:24]
-        self.expires_utc = (
+        self.expires_utc = None if record.get("authorization_lifetime") == "UNTIL_OWNER_STOP" else (
             __import__("datetime")
             .datetime.fromtimestamp(record["mission"]["limits"]["deadline"], __import__("datetime").UTC)
             .isoformat()
@@ -1270,7 +1359,7 @@ def main(argv=None):
     ap.add_argument("--runtime-policy", required=True, type=Path)
     ap.add_argument("--line-policy", required=True, type=Path)
     ap.add_argument("--campaigns", required=True, type=Path)
-    ap.add_argument("--expiry-ticket", required=True, type=Path)
+    ap.add_argument("--expiry-ticket", type=Path, help="finite mode only; standing owner authority needs no expiry ticket")
     ap.add_argument("--interval", type=float, default=30)
     ap.add_argument("--max-cycles", type=int)
     ap.add_argument("--bootstrap-managed-profile", action="store_true",
@@ -1302,7 +1391,7 @@ def main(argv=None):
         runtime_policy=a.runtime_policy,
         line_policy=a.line_policy,
         directive=DIRECTIVE,
-        expiry_ticket=strict_json(a.expiry_ticket.read_bytes(), 65536),
+        expiry_ticket=strict_json(a.expiry_ticket.read_bytes(), 65536) if a.expiry_ticket else None,
         controller_revision=revision()["commit"],
     )
     old_env = {key: os.environ.get(key) for key in (FILE, SHA, "FORGE_AFO_POLICY")}

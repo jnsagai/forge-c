@@ -234,6 +234,9 @@ def prepare(example: Path, wo: str, provided_from: str | None = None, resume_lim
     qm_scope = qm.binding() if purpose == qm.PURPOSE else None
     development = binding(purpose) if aspice_scope is None and qm_scope is None else None
     spec = json.loads((example / "workorder.json").read_text())
+    from .governance import level as swe1_level_setting
+
+    level_keys = swe1_level_setting.manifest_keys(spec)  # feature 020: an invalid block is refused before anything
     onboarded = None
     from .onboarding.factory_hal import block as factory_hal_block
 
@@ -304,6 +307,10 @@ def prepare(example: Path, wo: str, provided_from: str | None = None, resume_lim
     from .upstream import OUT_OF_CONTEXT, out_of_context
 
     upstream = out_of_context(upstream, layer=spec.get("layer", "LL+HAL"), purpose=purpose)  # owner 2026-11-09
+    if level_keys.get(swe1_level_setting.VENDOR_RECOVERY) and (
+        purpose != "ASPICE_ONLY" or upstream["status"] != OUT_OF_CONTEXT or assisted
+    ):
+        raise swe1_level_setting.LevelRefused("VENDOR_RECOVERY_REQUIRES_OUT_OF_CONTEXT_ASPICE_VENDOR_INPUTS")
     target, budgets = dict(spec["target"]), dict(spec["budgets"])
     if upstream["status"] == OUT_OF_CONTEXT:
         target["safety_allocation"] = ("OUT_OF_CONTEXT: no software safety requirement is allocated (driver developed "
@@ -372,6 +379,21 @@ def prepare(example: Path, wo: str, provided_from: str | None = None, resume_lim
             data = BI.render(api)
             inputs[BI.OUT] = data
             listed.append({"path": BI.OUT, "role": BI.ROLE, "sha256": sha256_bytes(data), "bytes": len(data)})
+    if level_keys:  # feature 020 (T011): the deterministic governance inventory, a listed fingerprinted input;
+        from .governance import inventory as GI  # an unclassifiable module is refused here (INPUT_GAP)
+
+        inventory = GI.build(spec, listed, inputs, intake, wo)
+        data = GI.render(inventory)
+        inputs[GI.OUT] = data
+        listed.append({"path": GI.OUT, "role": GI.ROLE, "sha256": sha256_bytes(data), "bytes": len(data)})
+        if level_keys.get(swe1_level_setting.VENDOR_RECOVERY):
+            from .brownfield import delivery as BD
+            from .governance import vendor_recovery as VR
+
+            data = VR.build(spec, inventory, listed, inputs, BD.stored(wo))
+            inputs[VR.PATH] = data
+            listed.append({"path": VR.PATH, "role": VR.ROLE, "sha256": sha256_bytes(data), "bytes": len(data)})
+            spec = VR.configure_delivery(wo, spec, inventory, data)
     from .quality import resolve as resolve_quality
 
     if quality is not None:  # autonomous line M3: the campaign's order quality block replaces the example's
@@ -413,7 +435,9 @@ def prepare(example: Path, wo: str, provided_from: str | None = None, resume_lim
         **({"provided_build": provided_build} if provided_build else {}),  # CAPA-128 (brownfield/cmsis.py)
         "target": target,
         "trace_profile": TRACE_PROFILE,
-        "register_contract": REGISTER_CONTRACT,
+        # feature 020 (research R2): a functional-level SWE.1 order has no register contract; only it gets level keys
+        **({} if level_keys else {"register_contract": REGISTER_CONTRACT}),
+        **level_keys,
         "unit_verification": UNIT_VERIFICATION,
         "quality": quality_block, "quality_source": quality_source,  # owner rule 2026-11-03: the order's quality
         **({"hal_unit_isolation": HAL_UNIT_ISOLATION} if layer == "HAL" and not standalone else {}),
@@ -522,8 +546,10 @@ def prepare(example: Path, wo: str, provided_from: str | None = None, resume_lim
             manifest[GTEST_LINKAGE_FIELD] = GTEST_LINKAGE
             manifest["outputs"]["SWE.4"] = (
                 "workproducts/SWE.4/unit_verification_report.md + software/tests/unit/test_*.cpp")
-    from .inspection import assessment_context
+    from .inspection import recovery_context as assessment_context
 
+    if manifest.get("vendor_code_recovery"):
+        manifest[assessment_context.POLICY] = assessment_context.VERSION
     if aspice_scope or qm_scope:
         manifest[assessment_context.FIELD] = assessment_context.binding(manifest)
     from .delivery_first import contract as delivery_first_contract
@@ -852,13 +878,21 @@ def local_profile_structured(local: dict | None, manifest: dict, model: str) -> 
         # from the code tasks of a local code author, which a delivered-code work order has none of; phases outside
         # the profile's list run as the existing agent nodes (as a HAL work order does). Without the key: unchanged.
         phases, inspect = [x for x in phases if x in keep], [x for x in inspect if x in keep]
-    if manifest.get("development_execution") and (manifest.get("delivery") or {}).get("build", {}).get("style") == "cmsis":
+    if ((manifest.get("development_execution") or manifest.get("vendor_code_recovery"))
+            and (manifest.get("delivery") or {}).get("build", {}).get("style") == "cmsis"):
         # The legacy structured interface schema permits integer-only parameters.
         # The existing native MCP role supports the pinned vendor pointer signatures.
         phases = [x for x in phases if x != "SWE.2"]
         # The legacy structured inspector also carries the generated-array note;
         # preserve its frozen context and select the existing CMSIS-aware native inspector.
         inspect = [x for x in inspect if x != "SWE.2"]
+    from .governance.level import FUNCTIONAL, swe1_level
+
+    functional = swe1_level(manifest) == FUNCTIONAL
+    if functional:  # feature 020 (T020, research R1): functional SWE.1 is the structured functional author with the
+        # feature 018 two-phase inspection whatever the profile's phases_by_layer says (code-side; profiles untouched)
+        phases = ["SWE.1", *[x for x in phases if x != "SWE.1"]]
+        inspect = ["SWE.1", *[x for x in inspect if x != "SWE.1"]]
     out = {
         "phases": phases,
         "inspect_phases": inspect,
@@ -871,7 +905,7 @@ def local_profile_structured(local: dict | None, manifest: dict, model: str) -> 
         out["visit_time_requested_s"] = int(st["visit_time_s"])
     from .lrtx.swe1_quality import enabled as two_phase_enabled
 
-    if two_phase_enabled(prof) and "SWE.1" in phases and "SWE.1" in inspect:  # feature 018 (owner 2026-11-09)
+    if (two_phase_enabled(prof) or functional) and "SWE.1" in phases and "SWE.1" in inspect:  # features 018, 020
         out["two_phase_inspection"] = True
     if st.get("role_models"):  # in-run model swap (owner 2026-10-31): author and inspector models per role
         out["author_model"] = st["role_models"]["author"]
@@ -891,10 +925,14 @@ def local_profile_structured(local: dict | None, manifest: dict, model: str) -> 
 
 
 def _provided_api_arg(ws: Path) -> dict:
-    """CAPA-131: the provided ST LL's instance API for the HAL prompts; no argument otherwise (graph byte-identical)."""
+    """CAPA-131: the provided ST LL's instance API for the HAL prompts; no argument otherwise (graph byte-identical).
+    CAPA-243: with it, the provided LL index that the HAL SWE.2 author reads instead of the whole header."""
+    from .brownfield.api_index import write_provided
     from .brownfield.cmsis import provided_api
 
     api = provided_api(ws)
+    if api:
+        write_provided(ws)
     return {"provided_api": api} if api else {}
 
 
@@ -993,6 +1031,9 @@ def run(
         )
     # Preserve provider/profile/auth refusal order before touching a delivery or source workspace.
     spec = json.loads((example / "workorder.json").read_text())
+    from .governance.level import check_phase_scope
+
+    check_phase_scope(spec, stop_after)  # feature 020: a functional-level order runs SWE.1 only (R2)
     fresh_origin = None
     if fresh_recovery_from:
         from .brownfield.resume import source_workspace
@@ -1155,6 +1196,18 @@ def run(
                 (ws / ".forge-run/manifest.json").write_text(pretty_json(manifest))
     from .inspection.provided_early_code import enabled as early_provided_code_enabled
 
+    structured = local_profile_structured(local, manifest, model)
+    from .inspection.partial import MARKER, TERMINAL_DEFAULT_MARKER, in_scope, terminal_scope
+
+    if (structured and structured.get("two_phase_inspection") and not structured.get("demonstration")
+            and not (acp_inspectors or manifest.get("delivery_first")) and (not phases or phases[0] == "SWE.1") and in_scope(manifest)):
+        structured["partial_inspection"] = True
+        if terminal_scope(manifest):
+            structured["partial_inspection_terminal"] = True
+            manifest[MARKER] = TERMINAL_DEFAULT_MARKER
+        else:
+            manifest[MARKER] = 1
+        (ws / ".forge-run/manifest.json").write_text(pretty_json(manifest))
     graph, nodes = build(
         wo,
         goal=f"{manifest['driver']} for {manifest['target'].get('part_number')} (offline review)",
@@ -1174,7 +1227,7 @@ def run(
         execution_policy=manifest.get("development_execution"),
         assessment_manifest=manifest,
         delivery_style=((manifest.get("delivery") or {}).get("build") or {}).get("style"),
-        structured=local_profile_structured(local, manifest, model),
+        structured=structured,
         recovery_plan=recovery_plan,
         stop_after=stop_after,
         **_provided_api_arg(ws),
