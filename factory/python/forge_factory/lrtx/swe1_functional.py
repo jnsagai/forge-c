@@ -1069,6 +1069,27 @@ def _run(ws, task, model, budget, ctx, findings=None) -> dict:
     return rec
 
 
+def _phase_repair_batch(findings, swrs, last_keys):
+    """Keep the active requirement, with every owner of a finding that spans tasks."""
+    from ..inspection.recovery_findings import decode, encode
+
+    pending = [pair for f in findings if (pair := decode(f)) and pair[0]["targets"]]
+    if not pending:
+        return findings, False
+    same = {swr for swr, row in swrs.items() if row["task"] + "|" + row["key"] in last_keys}
+    first = next((target for fix, _ in pending for target in fix["targets"] if target in same),
+                 pending[0][0]["targets"][0])
+    selected = []
+    for fix, detail in pending:
+        if first not in fix["targets"]:
+            continue
+        owners = {swrs[swr]["task"] for swr in fix["targets"] if swr in swrs}
+        selected.append(({**fix, "targets": fix["targets"] if len(owners) > 1 else [first]}, detail))
+    return [encode(fix, detail) for fix, detail in selected], all(
+        fix["category"] == "verification" and len(fix["targets"]) == 1 for fix, _ in selected
+    )
+
+
 def visit(ws: Path, model: str, max_calls: int | None = None, resume: bool = False,
           time_budget_s: float | None = None) -> dict:
     from ..registry.agents import load_agents
@@ -1094,20 +1115,11 @@ def visit(ws: Path, model: str, max_calls: int | None = None, resume: bool = Fal
     scoped_verification = False
     if findings and amap:
         from ..inspection.recovery_context import selected
-        from ..inspection.recovery_findings import decode, encode
         if selected(_manifest(ws)):
-            # One independent freeze/reinspection closes a phase finding before the next row is released.
-            pending = [pair for f in findings if (pair := decode(f)) and pair[0]["targets"]]
             previous = ws / ".forge-run/lrtx/SWE.1/rework-routing.json"
             last = json.loads(previous.read_bytes()) if previous.is_file() else {}
             last_keys = {k for r in last.get("findings", []) for k in r.get("target_keys", [])}
-            same = {swr for swr, r in amap["swr"].items() if r["task"] + "|" + r["key"] in last_keys}
-            if pending:
-                first = next((t for fix, _ in pending for t in fix["targets"] if t in same),
-                             pending[0][0]["targets"][0])
-                findings = [encode({**r, "targets": [first]}, msg) for f in findings if (pair := decode(f))
-                            for r, msg in [pair] if first in r["targets"]]
-                scoped_verification = all(decode(f)[0]["category"] == "verification" for f in findings)
+            findings, scoped_verification = _phase_repair_batch(findings, amap["swr"], last_keys)
     if findings:  # findings name their SWR ids (assembly map) or task ids; the rest go to the state-behaviour task
         routed, report = V.attribute_findings(findings, amap, TASK_STATE)
         S.record(ws, "SWE.1/rework-routing.json", {"schema": "forge-c/lrtx-rework-routing/1", "at": utc_now(),

@@ -623,10 +623,13 @@ def attribute_findings(findings: list[str], amap: dict | None, default: str,
             groups = {r["task"] for r in targets if r}
             if not groups:
                 groups.add(fix["group"] if fix["group"] != "SET" else "governance")
-            instruction = ("TARGET_KEYS " + json.dumps([r["key"] for r in targets if r]) + f" {finding} Required change: {fix['action']}. Closure check: {fix['closure']}. "
-                           f"Repair only these keys: {[r['key'] for r in targets if r]}. "
-                           f"Read-only examples: {fix['examples']}.")
             for t in groups:
+                keys = [r["key"] for r in targets if r and r["task"] == t]
+                instruction = ("TARGET_KEYS " + json.dumps(keys)
+                               + f" {finding} Required change: {fix['action']}. Closure check: {fix['closure']}. "
+                               + (f"Repair only these keys in this task: {keys}. " if keys else
+                                  "Repair the identified gap within this task's scope. ")
+                               + f"Read-only examples: {fix['examples']}.")
                 out.setdefault(t, []).append(instruction)
             report.append({"finding": finding[:300], "targets": fix["targets"], "examples": fix["examples"],
                            "target_keys": [r["task"] + "|" + r["key"] for r in targets if r],

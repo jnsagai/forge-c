@@ -311,7 +311,9 @@ def phase1_nodes(dot: str, structured: dict) -> str:
     """Feature 018 (owner 2026-11-09): SWE.1 phase 1 between the author and its freeze gate - every requirement is
     inspected on its own (inspector model) and a flagged one is reworked alone (author model) until none needs rework:
       swe1_author -> swe1_iq_inspect -> swe1_iq_check -[rework]-> swe1_iq_rework -> swe1_iq_inspect
-                                        swe1_iq_check -[done]-> swe1_author_gate
+                                        swe1_iq_check -[done]-> swe1_iq_complete
+      swe1_iq_complete -[current verdicts]-> swe1_author_gate
+                       -[missing evidence]-> finalize
     The rounds are bounded in code (per requirement); the nodes' visit limits never use the phase's rework budget."""
     run, t, box = runner_cmd(), structured.get("timeout_s", 3600), int(structured.get("visit_time_s", 1200))
     am = structured.get("author_model") or structured["model"]
@@ -323,6 +325,16 @@ def phase1_nodes(dot: str, structured: dict) -> str:
     rew = f"{run} iq-rework --phase SWE.1 --workspace . --model {am} --time-budget {box}"
     chk = f"{run} iq-check --phase SWE.1 --workspace ."
     v = CONTINUATION_MAX_VISITS
+    done = ["  swe1_iq_check -> swe1_author_gate"]
+    if structured.get("swe1_governance"):
+        complete = f"{run} iq-complete --phase SWE.1 --workspace ."
+        done = [
+            "  swe1_iq_check -> swe1_iq_complete",
+            '  swe1_iq_complete [shape=parallelogram, label="SWE.1 phase 1: verify current individual verdicts", '
+            f'max_visits={v}, script="{_q(complete)}"]',
+            '  swe1_iq_complete -> swe1_author_gate [condition="outcome=succeeded"]',
+            "  swe1_iq_complete -> finalize",
+        ]
     dot = dot.replace(edge, "\n".join([
         "  swe1_author -> swe1_iq_inspect",
         f'  swe1_iq_inspect [shape=parallelogram, label="SWE.1 phase 1: inspect each requirement on its own", '
@@ -331,7 +343,7 @@ def phase1_nodes(dot: str, structured: dict) -> str:
         f'  swe1_iq_check [shape=parallelogram, label="SWE.1 phase 1: requirement rework pending check", '
         f'max_visits={v}, script="{_q(chk)}"]',
         '  swe1_iq_check -> swe1_iq_rework [condition="outcome=succeeded"]',
-        "  swe1_iq_check -> swe1_author_gate",
+        *done,
         f'  swe1_iq_rework [shape=parallelogram, label="SWE.1 phase 1: rework each flagged requirement alone", '
         f'max_visits={v}, timeout="{t}s", script="{_q(rew)}"]',
         "  swe1_iq_rework -> swe1_iq_inspect"]) + "\n", 1)

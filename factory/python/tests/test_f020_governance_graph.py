@@ -53,7 +53,7 @@ def test_functional_graph_runs_governance_and_its_check_before_the_author():
     assert "continue-check --phase SWE.1 --workspace . --of governance" in node(g, "swe1_governance_cont")
     assert nodes["swe1_governance"]["role"] == "swe1-author" and nodes["swe1_governance"]["phase"] == "SWE.1"
     # the rest of the SWE.1 graph (two-phase inspection, rework route) is the register-level one
-    assert "swe1_author -> swe1_author_cont" in e and "swe1_iq_check -> swe1_author_gate" in e
+    assert "swe1_author -> swe1_author_cont" in e and "swe1_iq_check -> swe1_iq_complete" in e
     assert 'swe1_route -> swe1_author [condition="outcome=succeeded"]' in e  # rework never re-runs governance
 
 

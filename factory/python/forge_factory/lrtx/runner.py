@@ -64,7 +64,7 @@ def inspector_module(ws: Path, phase: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("step", choices=["author", "code", "tests", "inspect", "continue-check",
-                                     "iq-inspect", "iq-rework", "iq-check",  # iq-*: feature 018 phase 1 (SWE.1)
+                                     "iq-inspect", "iq-rework", "iq-check", "iq-complete",  # feature 018 (SWE.1)
                                      "governance", "governance-check"])  # feature 020: functional SWE.1
     ap.add_argument("--of", choices=["author", "code", "tests", "inspect", "iq-inspect", "iq-rework", "governance"],
                     default="author",
@@ -109,6 +109,19 @@ def main(argv: list[str] | None = None) -> int:
 
         if a.phase != "SWE.1":
             ap.error("the per-requirement phase is SWE.1 only")
+        if a.step == "iq-complete":
+            from ..inspection.gate import _state
+
+            try:
+                result = _call(ws, Q.iq_complete, ws)
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                result = Q.reply(ws, a.step, "BLOCKED", [f"SWE1_INDIVIDUAL_EVIDENCE_INVALID:{type(exc).__name__}"])
+            print(json.dumps(result))
+            if result["status"] == "PASS":
+                return 0
+            _state(ws, a.phase, {"step": "iq-complete", "result": "BLOCKED", "issues": result["issues"],
+                                 "gate": {"decision": "BLOCKED", "reason": result["issues"][0]}})
+            return 1
         if a.step == "iq-check":  # exit 0 = a requirement needs rework, 1 = phase 1 done (the freeze gate)
             log = ws / ".forge-run/lrtx/SWE.1/phase1/checks.log"
             log.parent.mkdir(parents=True, exist_ok=True)

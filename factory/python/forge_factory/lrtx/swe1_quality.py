@@ -715,6 +715,34 @@ def iq_check(ws: Path) -> int:
         return 1
 
 
+def iq_complete(ws: Path) -> dict:
+    """Require a current individual verdict before an Omniverse SWE.1 baseline can freeze."""
+    from ..inspection.swe1_progress import workspace_enabled
+
+    ws = Path(ws)
+    if not workspace_enabled(ws):
+        return reply(ws, "iq-complete", "PASS", [])
+    refs = requirements(ws)
+    if not refs:
+        return reply(ws, "iq-complete", "BLOCKED", ["SWE1_INDIVIDUAL_REQUIREMENTS_MISSING"])
+    done = verdicts(ws)
+    target = _state(ws).get("rework_target") or {}
+    comparison = RP.context(target)
+    comparison_sha = sha256_bytes(canonical_json(comparison)) if comparison is not None else None
+    if target and not any((_tk(ref), ref["sha"]) == (target["key"], target["after"]) for ref in refs):
+        return reply(ws, "iq-complete", "BLOCKED", [f"SWE1_REPAIR_TARGET_STALE:{target['swr']}"])
+    issues = []
+    for ref in refs:
+        verdict = done.get((_tk(ref), ref["sha"]))
+        if verdict is None:
+            issues.append(f"SWE1_INDIVIDUAL_VERDICT_MISSING:{ref['swr']}")
+        elif comparison_sha and _tk(ref) == target.get("key"):
+            proof = verdict.get(RP.FIELD) or {}
+            if proof.get("context_sha256") != comparison_sha:
+                issues.append(f"SWE1_REPAIR_COMPARISON_MISSING:{ref['swr']}")
+    return reply(ws, "iq-complete", "BLOCKED" if issues else "PASS", issues)
+
+
 def summary(ws: Path) -> dict:
     """phase1/summary.json: the input of the set phase (carried findings) and the owner's view (US3)."""
     ws = Path(ws)
