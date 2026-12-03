@@ -21,7 +21,7 @@ from pathlib import Path
 from ..common import REPO_ROOT, pretty_json
 
 FEATURE = "specs/011-safec-semantic-first"
-DOCS = ("CLAUDE_FEATURE011_START.md", "docs/adr/ADR-0015-safec-semantic-boundary.md",
+DOCS = (f"{FEATURE}/CLAUDE_FEATURE011_START.md", "docs/adr/ADR-0015-safec-semantic-boundary.md",
         *(f"{FEATURE}/{n}.md" for n in ("spec", "plan", "research", "data-model", "acceptance-tests", "tasks",
                                         "validation", "quickstart")))
 SCHEMAS = {"request": f"{FEATURE}/contracts/bridge-request.schema.json",

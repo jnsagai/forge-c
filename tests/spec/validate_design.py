@@ -153,7 +153,7 @@ class ForgeV04Design(unittest.TestCase):
         self.assertTrue((ROOT/'factory/release-manager/scripts/build_review_package.py').is_file())
         self.assertTrue((ROOT/'factory/release-manager/tests/test_packager.py').is_file())
         self.assertTrue((ROOT/'factory/release-manager/policies/release-package-policy.json').is_file())
-        self.assertTrue((ROOT/'CLAUDE_START.md').is_file())
+        self.assertTrue((ROOT/'docs/history/v0.5/CLAUDE_START.md').is_file())
         self.assertIn('offline',(FEATURE/'plan.md').read_text().lower())
 
     def test_editable_drawio(self):

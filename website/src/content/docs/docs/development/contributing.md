@@ -23,7 +23,7 @@ make test
 
 Run the focused checks for your actual change. Record tool versions, commands, results, and relevant hashes. Do not mark a task passed without executed evidence.
 
-Factory-specific bootstrap and development guidance lives in [CLAUDE.md](https://github.com/jnsagai/forge-c/blob/main/CLAUDE.md) and [PROJECT_HANDOFF_v0.5.md](https://github.com/jnsagai/forge-c/blob/main/PROJECT_HANDOFF_v0.5.md). Those documents contain historical baseline plans; compare them with later evidence before assuming a feature is missing.
+Follow the [contributor setup guide](https://github.com/jnsagai/forge-c/blob/main/docs/CONTRIBUTING.md) for factory bootstrap and verification. Earlier implementation handoffs are indexed in the [repository history](https://github.com/jnsagai/forge-c/blob/main/docs/history/README.md).
 
 ## Update the website
 

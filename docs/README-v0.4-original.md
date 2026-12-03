@@ -4,7 +4,7 @@
 
 **DESIGN PACKAGE — NOT a deployed self-healing factory.** This repository combines the previously working OSS RCC host demonstrator (v0.1), v0.3 offline-release reference packager, a v0.4 feature specification, 51 actionable Spec Kit tasks, 20 draft agent SKILLs, a 34-operation MCP integration registry, policy prototypes and editable draw.io architecture.
 
-**Start Claude Code with [`CLAUDE_START.md`](CLAUDE_START.md).** Claude implements this plan incrementally; **Fabro + local Qwen** are the intended eventual dark-factory runtime. No paid API or commercial checking tool is required for initial execution.
+**Original Claude Code handoff:** [`CLAUDE_START.md`](history/v0.5/CLAUDE_START.md). Claude implements this plan incrementally; **Fabro + local Qwen** are the intended eventual dark-factory runtime. No paid API or commercial checking tool is required for initial execution.
 
 ## Read these first
 
