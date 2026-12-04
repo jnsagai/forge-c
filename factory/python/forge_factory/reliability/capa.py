@@ -260,6 +260,10 @@ class CapaRegistry:
             except (OSError, KeyError, ValueError):
                 manifests = {}
         for obs in sorted(suspects, key=lambda o: o["ts_utc"]):
+            if obs["error_code"] == "PACKAGE_GAP:package_blocked":
+                # Finalization can report many unrelated failures as a blocked package.
+                inconclusive.add(obs["attempt_id"])
+                continue
             evidence = [f"cre-observation:{obs['obs_id']}"]
             if obs in scoped:
                 result = recurrence.assess(self, rec, obs, after[obs["attempt_id"]], manifests=manifests,

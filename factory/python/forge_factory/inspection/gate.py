@@ -45,9 +45,9 @@ def _state(ws: Path, phase: str, payload: dict) -> None:
     gate = payload.get("gate") or {}
     if payload.get("step") == "route" and gate.get("decision") == "BLOCKED":
         reason = str(gate.get("reason") or "")
-        code, _, detail = reason.partition(":")
+        code = reason.partition(":")[0]
         if code == completeness.RETRY_EXHAUSTED:
-            gate = {**gate, "reason_code": code, "reason_refs": [detail.split(":", 1)[0].strip()]}
+            gate = {**gate, "reason_code": code, "reason_refs": completeness.retry_refs(reason)}
         elif reason.lower().startswith(("rework budget exhausted", "development repair exhausted")):
             gate = {**gate, "reason_code": "REWORK_BUDGET_EXHAUSTED"}
         elif reason.startswith("STUCK:"):

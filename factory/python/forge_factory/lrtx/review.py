@@ -542,6 +542,7 @@ def item_packet(ws: Path, phase: str, item: dict, bl: dict, srcs: list[dict], mo
         instr += (" Give a repair for each finding in order. Separate faulty target SWRs from good examples. "
                   "Use the affected task for a missing requirement or SET for a whole-baseline issue. "
                   "State the required change and how independent reinspection can prove closure.")
+        findings = recovery_findings.retry_feedback(findings, previous)
     if prior_checks:
         schema = recovery_findings.closure_schema(schema, prior_checks, {s["path"] for s in srcs})
         instr += (" Independently check each previous finding against its closure test and every named successor. "

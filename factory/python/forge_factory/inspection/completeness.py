@@ -124,8 +124,31 @@ def retry_exhaustion(ws: Path, phase: str, bl: dict, last: dict | None, since: s
         item, reason = exhausted.get("item"), exhausted.get("reason")
         if (isinstance(item, str) and re.fullmatch(r"[A-Z0-9_.-]+", item)
                 and isinstance(reason, str) and reason in RETRY_REASONS):
-            return f"{RETRY_EXHAUSTED}:{item}:{reason}"
+            from .recovery_findings import validation_rule
+
+            rules = {rule for text in row.get("issues", []) if isinstance(text, str)
+                     and (rule := validation_rule(text.removeprefix(f"{item}: ")))}
+            suffix = f":{rules.pop()}" if len(rules) == 1 else ""
+            return f"{RETRY_EXHAUSTED}:{item}:{reason}{suffix}"
     return None
+
+
+def retry_refs(reason: str) -> list[str]:
+    """The checklist item and, when established, the specific validation rule."""
+    from .recovery_findings import CLOSURE_TARGET_MISMATCH, OWNER_REQUIRED
+
+    fields = reason.split(":")
+    if len(fields) == 4 and fields[3] in {OWNER_REQUIRED, CLOSURE_TARGET_MISMATCH}:
+        return [fields[1].strip(), fields[3]]
+    return [fields[1].strip()] if len(fields) >= 2 else []
+
+
+def scoped_retry_code(code: str) -> bool:
+    from .recovery_findings import CLOSURE_TARGET_MISMATCH, OWNER_REQUIRED
+
+    fields = code.split(":")
+    return (len(fields) == 3 and fields[0] == RETRY_EXHAUSTED
+            and fields[2] in {OWNER_REQUIRED, CLOSURE_TARGET_MISMATCH})
 
 
 # ---- not performed: an inspector visit that recorded nothing ------------------------------------------------------

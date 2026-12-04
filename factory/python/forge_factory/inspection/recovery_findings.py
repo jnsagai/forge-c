@@ -3,6 +3,14 @@ import json
 import re
 
 PREFIX = "REPAIR "
+OWNER_REQUIRED = "REPAIR_OWNER_REQUIRED"
+CLOSURE_TARGET_MISMATCH = "REPAIR_CLOSURE_TARGET_MISMATCH"
+SET_CATEGORIES = ("source_conflict", "lifecycle", "scope")
+OWNER_ERROR = "Name the affected author task for a missing requirement or supply target SWRs."
+
+
+def _owner_missing(repair):
+    return not repair["targets"] and repair["group"] == "SET" and repair["category"] not in SET_CATEGORIES
 CATEGORIES = ("atomicity", "behavior", "state_transition", "precondition", "failure_path", "source_trace",
               "source_conflict", "scope", "verification", "resource", "lifecycle", "editorial", "other")
 
@@ -26,11 +34,40 @@ def validate(doc):
     if len(repairs) != len(doc["findings"]):
         return ["Give exactly one repair per finding in the same order. PASS has no findings or repairs."]
     for r in repairs:
-        if not r["targets"] and r["group"] == "SET" and r["category"] not in {"source_conflict", "lifecycle", "scope"}:
-            return ["Name the affected author task for a missing requirement or supply target SWRs."]
+        if _owner_missing(r):
+            return [OWNER_ERROR]
         if set(r["targets"]) & set(r["examples"]):
             return ["A correct comparison example cannot be a repair target."]
     return []
+
+
+def validation_rule(error):
+    if error == OWNER_ERROR:
+        return OWNER_REQUIRED
+    if (error == "An open finding must map to the affected current obligation or the original task."
+            or re.fullmatch(r"Closure \S+: its repair must (?:address one of|use original group) .+\.", error)):
+        return CLOSURE_TARGET_MISMATCH
+    return None
+
+
+def retry_feedback(errors, previous):
+    if not isinstance(previous, dict) or not errors:
+        return errors
+    result = []
+    for error in errors:
+        rule = validation_rule(error)
+        if rule == OWNER_REQUIRED:
+            repair = next((i for i, row in enumerate(previous.get("repairs", [])) if _owner_missing(row)), None)
+            field = f"repairs[{repair}]" if repair is not None else "repairs[]"
+            error = (f"{error} Set {field}.group to the affected author task from its allowed values. "
+                     f"If existing SWRs need edits, supply their IDs in {field}.targets. "
+                     "A task name in the finding or action text leaves group unchanged. Keep the verdict and finding text.")
+        elif rule == CLOSURE_TARGET_MISMATCH:
+            error = (f"{error} Place the closure ID in repairs[].closure_ids of the repair that addresses it. "
+                     "Use an affected successor in that repair's targets, or its original group when there is no successor. "
+                     "Keep the verdict and finding text.")
+        result.append(error)
+    return result
 
 
 def encode(repair, finding):

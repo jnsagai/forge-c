@@ -340,6 +340,19 @@ def test_unclassified_failure_requires_diagnosis_before_retry(open_capa):
     assert plan(records, OTHER, retry_gate=gate).reason == "WAITING_CAPA_VERIFICATION:CAPA_REQUIRED"
 
 
+def test_inspector_diagnosis_requires_an_exact_capa_key(open_capa):
+    db, records, gate = open_capa
+    core = records.source.core
+    core["error_code"] = "INSPECTOR_CHECK_RETRY_EXHAUSTED:SWE1-05:REPAIR_OWNER_REQUIRED"
+    core["capa"] = "CAPA-273"
+    core["class"] = "FACTORY_DEFECT"
+    assert gate.blocked(records.source, FIX) == "WAITING_CAPA_VERIFICATION:CAPA_REQUIRED"
+    db.execute("INSERT INTO cre_capa_links VALUES(?,?,?)", (
+        "CAPA-273", "FAILURE_KEY", "WORK|WWDGHAL|SWE.4|FACTORY_DEFECT|" + core["error_code"]))
+    db.commit()
+    assert gate.blocked(records.source, FIX) == "WAITING_CAPA_VERIFICATION:CAPA-273"
+
+
 @pytest.fixture
 def refuted_capa(open_capa):
     db, records, gate = open_capa

@@ -13,6 +13,8 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+from ..inspection.completeness import scoped_retry_code
+
 REV = re.compile(r"[0-9a-f]{40}")
 WO = re.compile(r"(?:^|:)(WO-[A-Za-z0-9_-]{1,180})(?=:|$)")
 CAPA = re.compile(r"(?:L)?CAPA-\d{3,}")
@@ -162,6 +164,9 @@ class FactoryRetryGate:
             "SELECT w.capa_id, k.ref FROM cre_capa_links w JOIN cre_capa_links k ON w.capa_id=k.capa_id "
             "WHERE w.kind='WORK_ORDER' AND w.ref=? AND k.kind='FAILURE_KEY'", (attempt.wo,),
         )
+        error = str(core.get("error_code") or "")
+        if scoped_retry_code(error):
+            return sorted({cid for cid, key in rows if CAPA.fullmatch(cid) and key == prefix + error})
         ids = {cid for cid, key in rows if CAPA.fullmatch(cid) and key.startswith(prefix)}
         named = str(core.get("capa") or "")
         if not ids and CAPA.fullmatch(named):

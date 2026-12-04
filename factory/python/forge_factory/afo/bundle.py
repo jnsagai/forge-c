@@ -27,7 +27,7 @@ import re
 from pathlib import Path
 
 from ..common import sha256_file
-from ..inspection.completeness import RETRY_EXHAUSTED
+from ..inspection.completeness import RETRY_EXHAUSTED, scoped_retry_code
 from . import contracts
 
 PHASES = ("SWE.1", "SWE.2", "SWE.3", "SWE.4", "SWE.5", "SWE.6")
@@ -153,7 +153,8 @@ def routed_capa(ws, phase: str, dom: dict) -> dict | None:
         doc = json.loads((state_dir() / ROUTES).read_text())
         if time.time() - float(doc["generated_epoch"]) > ROUTES_MAX_AGE_S:
             return None
-        kind = str(factory_refusal(dom) or dom.get("error_code") or "").split(":")[0]
+        code = str(factory_refusal(dom) or dom.get("error_code") or "")
+        kind = code if scoped_retry_code(code) else code.split(":")[0]
         hit = doc["routes"].get(f"{_part(ws)}|{phase}|{kind}")
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -236,7 +237,7 @@ def afo_class(obs: dict, open_capa: set[str]) -> str:
         return "SECURITY"
     if SPEC_GAP.search(obs.get("error_code", "")):
         return "SPECIFICATION_GAP"
-    if obs["fingerprint"] in open_capa or factory_refusal(obs):
+    if obs["fingerprint"] in open_capa or scoped_retry_code(obs.get("error_code", "")) or factory_refusal(obs):
         return "FACTORY_CODE_DEFECT"
     return obs["failure_class"] if obs["failure_class"] in ("INFRASTRUCTURE", "TRANSIENT_DEPENDENCY", "PRODUCT_QUALITY") \
         else "UNKNOWN"

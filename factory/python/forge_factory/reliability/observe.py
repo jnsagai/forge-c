@@ -22,7 +22,7 @@ from pathlib import Path
 
 from ..common import REPO_ROOT, canonical_json, sha256_bytes, state_dir
 from ..events.redact import redact_text
-from ..inspection.completeness import RETRY_EXHAUSTED
+from ..inspection.completeness import RETRY_EXHAUSTED, retry_refs
 from ..kpi.sources import order_of
 from . import events as E
 from .store import CREStore
@@ -140,7 +140,7 @@ def gate_cause(ctx: dict, row: dict, source_ref: str, evidence_sha256: str) -> d
     refs = gate.get("reason_refs") or []
     if reason.startswith(RETRY_EXHAUSTED + ":"):
         code = RETRY_EXHAUSTED
-        refs = [reason.split(":", 2)[1].strip()]
+        refs = retry_refs(reason)
     elif not code and "budget exhausted" in reason.lower():
         code = "REWORK_BUDGET_EXHAUSTED"
     code = code if isinstance(code, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{1,80}", code) else None

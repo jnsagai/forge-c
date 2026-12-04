@@ -204,6 +204,20 @@ def test_a_full_clean_window_makes_the_capa_effective(env):
     assert rec["state"] == "EFFECTIVE"
 
 
+def test_blocked_package_cannot_reopen_or_certify_a_capa(env):
+    _, _, reg = env
+    _prevented(env)
+    operation = "-/package"
+    code = "PACKAGE_GAP:package_blocked"
+    exposures = [{"attempt_id": f"a{i}", "revision": full("HEAD"), "operations": [operation]} for i in range(5)]
+    observations = [{"attempt_id": "a0", "obs_id": "o0", "disposition": "ACTIVE", "operation": operation,
+                     "error_code": code, "ts_utc": "2026-12-03T22:17:00Z"}]
+    rec = reg.evaluate_effectiveness("CAPA-T", exposures, observations, [code], [operation])
+    assert rec["state"] == "EFFECTIVENESS_OBSERVING"
+    assert reg.links("CAPA-T", "RECURRENCE") == []
+    assert reg.links("CAPA-T", "EXPOSURE_COUNT")[-1].startswith("4/5@")
+
+
 # ---- CRE-T022 / AT-019 -------------------------------------------------------------------------------------------
 def test_only_verified_sanitized_lessons_are_retrievable(env):
     _, store, reg = env
