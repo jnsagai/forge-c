@@ -581,6 +581,8 @@ class CodexBackend:
             argv = ["codex", "exec", "--ephemeral", "--skip-git-repo-check", "--sandbox", "read-only", "--color", "never",
                     "--json", "-C", td, "-o", str(out),
                     "-c", "developer_instructions=" + json.dumps(self.REPLY_INSTRUCTIONS)]
+            if cfg.get("ignore_user_config"):
+                argv.extend(["--ignore-user-config", "--ignore-rules"])
             if cfg.get("model"):
                 argv += ["-m", cfg["model"]]
             mode = "prompt_schema"
