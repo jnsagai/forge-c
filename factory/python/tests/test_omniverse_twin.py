@@ -25,11 +25,14 @@ def test_twin_preserves_the_reference_workflow_limits():
 
 def test_twin_reports_blocked_until_both_repairs_validate(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_LRTX_PROFILE", twin_replay.PROFILE)
-    monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path))
-    assert twin_replay.report(tmp_path)["status"] == "BLOCKED"
+    monkeypatch.setenv("FORGE_LRTX_ROOT", str(tmp_path))
+    ws = tmp_path / "state"
+    ws.mkdir()
+    monkeypatch.setenv("FORGE_STATE_DIR", str(ws))
+    assert twin_replay.report(ws)["status"] == "BLOCKED"
     for name in twin_replay.CASES:
         fixture = twin_replay.case(name)
         digest = twin_replay.sha256_bytes(twin_replay.canonical_json(fixture["doc"]))
         record = {"case": name, "retry_validated": True, "finding_verdict": "FAIL", "fixture_sha256": digest}
-        (tmp_path / f"{name}-result.json").write_text(json.dumps(record))
-    assert twin_replay.report(tmp_path) == {"status": "PASS", "completed": ["L52AG", "L52AJ"], "pending": []}
+        (ws / f"{name}-result.json").write_text(json.dumps(record))
+    assert twin_replay.report(ws) == {"status": "PASS", "completed": ["L52AG", "L52AJ"], "pending": []}

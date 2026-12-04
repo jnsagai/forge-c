@@ -60,7 +60,8 @@ def _call(prof, model, role, task, schema):
     port = prof["deployment"]["ports"]["gateway"]
     request = Request(f"http://127.0.0.1:{port}/v1/chat/completions", data=canonical_json(body),
                       headers={"Content-Type": "application/json"})
-    with urlopen(request, timeout=920) as response:
+    timeout = prof["runtime"]["cloud_bridge"]["models"][model]["timeout_s"]
+    with urlopen(request, timeout=timeout + 20) as response:
         result = json.load(response)
     if result.get("model") != model:
         raise ValueError(f"Twin model identity mismatch for {role}")
@@ -71,7 +72,11 @@ def _call(prof, model, role, task, schema):
 
 
 def _isolated(workspace: Path) -> None:
-    if os.environ.get("FORGE_LRTX_PROFILE") != PROFILE or not workspace.resolve().is_relative_to(state_dir().resolve()):
+    from .stack import settings
+
+    own_state = (settings(PROFILE)["root"] / "state").resolve()
+    if (os.environ.get("FORGE_LRTX_PROFILE") != PROFILE or state_dir().resolve() != own_state
+            or not workspace.resolve().is_relative_to(own_state)):
         raise ValueError("An isolated twin workspace is required")
 
 
@@ -115,6 +120,7 @@ def replay(workspace: Path, name: str) -> dict:
     if stable(retry) != stable(before):
         raise ValueError(f"Inspector changed evidence or findings for {name}")
     result = {"case": name, "check": fixture["item"], "diagnosis": diagnosis, "models": {**roles, "supervisor": supervisor},
+              "profile_sha256": prof["_sha256"],
               "fixture_sha256": sha256_bytes(canonical_json(before)), "retry_validated": True, "finding_verdict": retry["verdict"]}
     (workspace / f"{name}-result.json").write_bytes(canonical_json(result) + b"\n")
     return result
@@ -143,28 +149,33 @@ def report(workspace: Path) -> dict:
 def submit() -> dict:
     from ..fabro.runconfig import create_workspace, write_run
     from ..policy.authz import Binding
-    from ..workorder import launch_run
+    from ..workorder import factory_revision, launch_run
     from ..workflow.builder import _env
 
     if os.environ.get("FORGE_LRTX_PROFILE") != PROFILE:
         raise ValueError("Launch the replay inside the isolated twin stack")
     work_order = "WO-TWIN-SWE1-REPLAY-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
     workspace = state_dir() / "workorders" / work_order / "workspace"
+    _isolated(workspace)
     if workspace.exists():
         raise FileExistsError(workspace)
     create_workspace(workspace, {"fixture/requirements.md": "Synthetic capture and time-base requirements for recovery replay."})
+    prof = profile.load(PROFILE)
+    models = prof["runtime"]["cloud_bridge"]["models"]
+    timeout = 3 * (max(model["timeout_s"] for model in models.values()) + 20) + 30
     lines = ["digraph Twin {", '  graph [default_max_retries=0]',
              '  start [shape=Mdiamond, label="Start"]', '  exit [shape=Msquare, label="Exit"]']
     for name in (*CASES, "report"):
         command = shlex.join([sys.executable, "-m", "forge_factory.lrtx.twin_replay",
                               name, "--workspace", str(workspace)])
-        lines.append(f'  {name} [shape=parallelogram, timeout="2800s", script={json.dumps(f"{_env()} {command}")}]')
+        lines.append(f'  {name} [shape=parallelogram, timeout="{timeout}s", script={json.dumps(f"{_env()} {command}")}]')
     lines += ["  start -> L52AG", "  L52AG -> L52AJ", "  L52AJ -> report", "  report -> exit", "}"]
     manifest = workspace / ".forge-run/manifest.json"
     manifest.parent.mkdir()
     manifest.write_bytes(canonical_json({"work_order": work_order, "driver": "Synthetic TIM incident replay",
+                                         "factory_revision": factory_revision(), "phase_scope": {"stop_after": "SWE.1"},
                                          "purpose": "ISOLATED_COMPARISON", "created_at": datetime.now(timezone.utc).isoformat()}))
-    model = profile.load(PROFILE)["structured"]["role_models"]["author"]
+    model = prof["structured"]["role_models"]["author"]
     goal = "Validate the bounded recovery path on two synthetic TIM incidents"
     toml = write_run(workspace, "\n".join(lines) + "\n", goal, Binding(work_order, str(workspace), {}), model=model)
     run_id = launch_run(workspace, work_order, toml, os.environ["FORGE_FABRO_BIN"], {"line": "omniverse-twin"})

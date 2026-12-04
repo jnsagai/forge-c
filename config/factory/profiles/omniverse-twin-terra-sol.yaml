@@ -40,13 +40,13 @@ runtime:
         backend: codex
         model: gpt-6.1-terra
         reasoning_effort: medium
-        timeout_s: 900
+        timeout_s: 180
         ignore_user_config: true
       gpt-6.2-sol:
         backend: codex
         model: gpt-6.2-sol
         reasoning_effort: medium
-        timeout_s: 900
+        timeout_s: 180
         ignore_user_config: true
 structured:
   coherent_scope_groups: true
