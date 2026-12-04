@@ -32,6 +32,12 @@ guessing values ([screenshot](https://github.com/jnsagai/forge-c/blob/forge-c-hi
 
 ![The no-model demo](docs/images/demo-no-model.svg)
 
+**And live, with a model (under a minute of model time):** `python3 scripts/demo_live.py /tmp/forge-c-hi-live` makes
+one author call through your logged-in Claude Code on the five-need example, runs the gates, and shows the questions
+the model asked instead of guessing. A recording of a real run:
+
+![The live demo](docs/images/demo-live.svg)
+
 ## The problem, and who it is for
 
 Coding agents write requirements quickly, but in regulated domains speed is not the bottleneck: every requirement must

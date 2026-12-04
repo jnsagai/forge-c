@@ -1,0 +1,32 @@
+forge-c-hi live: five loose needs, one model, the gates
+   STK-BAT-001 The monitor must stop charging when the battery gets too hot.
+   STK-BAT-002 The monitor must cut the power to the motor if the battery becomes dangerously hot while riding.
+   STK-BAT-003 A broken or disconnected temperature sensor must not go unnoticed.
+   STK-BAT-004 The rider must be told when the battery is too hot, and why the bike stopped.
+   STK-BAT-005 After the battery has cooled down, the bike must become usable again without a workshop visit.
+
+1  The author skill writes the system requirements (Claude sonnet, one call)
+   7 requirements and 9 open points in 48 s
+   SYS-BAT-001: While the battery pack is being charged, when the temperature of any of the four sensors exceeds the charge cut-off temperature, the controller shall 
+   SYS-BAT-002: While the bicycle is being ridden, when the temperature of any of the four sensors exceeds the motor cut-off temperature, the controller shall open th
+   SYS-BAT-003: When the reading of a temperature sensor meets the sensor-fault criterion, the controller shall record a sensor fault for that sensor.
+
+2  The deterministic gates check them, without a model
+   gate sys-req PASS
+     validate      PASS
+     trace         PASS
+     issues: 0
+   quality PASS
+     gate: quality
+     issues: 0
+
+3  What the model asks instead of guessing
+   ? OP-SYS-001 STK-BAT-001 says 'too hot' without a value. Product owner: what is the charge cut-off temperature (in degrees Celsius), and may it differ pe
+   ? OP-SYS-002 STK-BAT-002 says 'dangerously hot' without a value. Product owner: what is the motor cut-off temperature (in degrees Celsius)?
+   ? OP-SYS-003 No needs state how fast the controller must react after a limit is exceeded or a sensor fault occurs. Product owner: what is the maximum tim
+   ? OP-SYS-004 STK-BAT-003 says 'broken or disconnected' without a criterion. Product owner: what reading (for example out-of-range ADC value, in counts or
+   ? OP-SYS-005 The inputs do not say how the system reacts to a sensor fault. Product owner: must a sensor fault deactivate the charge enable, open the mai
+   ? OP-SYS-006 CON-BAT-003 gives a two-digit fault code but no code assignment. Product owner: which code number identifies each fault (over-temperature wh
+
+Next: answer them in needs/product-decisions.md, then run the conductor for the independent inspection:
+   cd forge-c-hi-live && python3 .claude/skills/hi-conductor/scripts/conduct.py --stage sys-req

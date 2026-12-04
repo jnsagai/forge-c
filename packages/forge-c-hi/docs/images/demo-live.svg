@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="668" viewBox="0 0 1240 668">
+<style>text{font:13.5px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;white-space:pre}
+.l{opacity:0;animation:show 19.2s infinite}
+@keyframes k0{0%,3.65%{opacity:0}4.43%,97%{opacity:1}100%{opacity:0}}.l0{animation-name:k0}
+@keyframes k1{0%,5.21%{opacity:0}5.99%,97%{opacity:1}100%{opacity:0}}.l1{animation-name:k1}
+@keyframes k2{0%,6.77%{opacity:0}7.55%,97%{opacity:1}100%{opacity:0}}.l2{animation-name:k2}
+@keyframes k3{0%,8.33%{opacity:0}9.11%,97%{opacity:1}100%{opacity:0}}.l3{animation-name:k3}
+@keyframes k4{0%,9.90%{opacity:0}10.68%,97%{opacity:1}100%{opacity:0}}.l4{animation-name:k4}
+@keyframes k5{0%,11.46%{opacity:0}12.24%,97%{opacity:1}100%{opacity:0}}.l5{animation-name:k5}
+@keyframes k6{0%,13.02%{opacity:0}13.80%,97%{opacity:1}100%{opacity:0}}.l6{animation-name:k6}
+@keyframes k7{0%,18.75%{opacity:0}19.53%,97%{opacity:1}100%{opacity:0}}.l7{animation-name:k7}
+@keyframes k8{0%,24.48%{opacity:0}25.26%,97%{opacity:1}100%{opacity:0}}.l8{animation-name:k8}
+@keyframes k9{0%,26.04%{opacity:0}26.82%,97%{opacity:1}100%{opacity:0}}.l9{animation-name:k9}
+@keyframes k10{0%,27.60%{opacity:0}28.39%,97%{opacity:1}100%{opacity:0}}.l10{animation-name:k10}
+@keyframes k11{0%,29.17%{opacity:0}29.95%,97%{opacity:1}100%{opacity:0}}.l11{animation-name:k11}
+@keyframes k12{0%,30.73%{opacity:0}31.51%,97%{opacity:1}100%{opacity:0}}.l12{animation-name:k12}
+@keyframes k13{0%,36.46%{opacity:0}37.24%,97%{opacity:1}100%{opacity:0}}.l13{animation-name:k13}
+@keyframes k14{0%,38.02%{opacity:0}38.80%,97%{opacity:1}100%{opacity:0}}.l14{animation-name:k14}
+@keyframes k15{0%,39.58%{opacity:0}40.36%,97%{opacity:1}100%{opacity:0}}.l15{animation-name:k15}
+@keyframes k16{0%,41.15%{opacity:0}41.93%,97%{opacity:1}100%{opacity:0}}.l16{animation-name:k16}
+@keyframes k17{0%,42.71%{opacity:0}43.49%,97%{opacity:1}100%{opacity:0}}.l17{animation-name:k17}
+@keyframes k18{0%,44.27%{opacity:0}45.05%,97%{opacity:1}100%{opacity:0}}.l18{animation-name:k18}
+@keyframes k19{0%,45.83%{opacity:0}46.61%,97%{opacity:1}100%{opacity:0}}.l19{animation-name:k19}
+@keyframes k20{0%,47.40%{opacity:0}48.18%,97%{opacity:1}100%{opacity:0}}.l20{animation-name:k20}
+@keyframes k21{0%,48.96%{opacity:0}49.74%,97%{opacity:1}100%{opacity:0}}.l21{animation-name:k21}
+@keyframes k22{0%,54.69%{opacity:0}55.47%,97%{opacity:1}100%{opacity:0}}.l22{animation-name:k22}
+@keyframes k23{0%,56.25%{opacity:0}57.03%,97%{opacity:1}100%{opacity:0}}.l23{animation-name:k23}
+@keyframes k24{0%,57.81%{opacity:0}58.59%,97%{opacity:1}100%{opacity:0}}.l24{animation-name:k24}
+@keyframes k25{0%,59.37%{opacity:0}60.16%,97%{opacity:1}100%{opacity:0}}.l25{animation-name:k25}
+@keyframes k26{0%,60.94%{opacity:0}61.72%,97%{opacity:1}100%{opacity:0}}.l26{animation-name:k26}
+@keyframes k27{0%,62.50%{opacity:0}63.28%,97%{opacity:1}100%{opacity:0}}.l27{animation-name:k27}
+@keyframes k28{0%,64.06%{opacity:0}64.84%,97%{opacity:1}100%{opacity:0}}.l28{animation-name:k28}
+@keyframes k29{0%,65.62%{opacity:0}66.41%,97%{opacity:1}100%{opacity:0}}.l29{animation-name:k29}
+@keyframes k30{0%,67.19%{opacity:0}67.97%,97%{opacity:1}100%{opacity:0}}.l30{animation-name:k30}
+@keyframes k31{0%,68.75%{opacity:0}69.53%,97%{opacity:1}100%{opacity:0}}.l31{animation-name:k31}
+</style>
+<rect width="1240" height="668" rx="8" fill="#0d1117"/>
+<circle cx="24" cy="20" r="5.5" fill="#ff5f56"/>
+<circle cx="42" cy="20" r="5.5" fill="#ffbd2e"/>
+<circle cx="60" cy="20" r="5.5" fill="#27c93f"/>
+<text x="620.0" y="25" fill="#8b949e" text-anchor="middle">python3 scripts/demo_live.py forge-c-hi-live   (recorded 2026-12-04, Claude Sonnet, 48 s)</text>
+<text class="l l0" x="16" y="63" fill="#e6edf3">forge-c-hi live: five loose needs, one model, the gates</text>
+<text class="l l1" x="16" y="82" fill="#e6edf3">   STK-BAT-001 The monitor must stop charging when the battery gets too hot.</text>
+<text class="l l2" x="16" y="101" fill="#e6edf3">   STK-BAT-002 The monitor must cut the power to the motor if the battery becomes dangerously hot while riding.</text>
+<text class="l l3" x="16" y="120" fill="#e6edf3">   STK-BAT-003 A broken or disconnected temperature sensor must not go unnoticed.</text>
+<text class="l l4" x="16" y="139" fill="#e6edf3">   STK-BAT-004 The rider must be told when the battery is too hot, and why the bike stopped.</text>
+<text class="l l5" x="16" y="158" fill="#e6edf3">   STK-BAT-005 After the battery has cooled down, the bike must become usable again without a workshop visit.</text>
+<text class="l l6" x="16" y="177" fill="#e6edf3"></text>
+<text class="l l7" x="16" y="196" fill="#79c0ff">1  The author skill writes the system requirements (Claude sonnet, one call)</text>
+<text class="l l8" x="16" y="215" fill="#79c0ff">   7 requirements and 9 open points in 48 s</text>
+<text class="l l9" x="16" y="234" fill="#e6edf3">   SYS-BAT-001: While the battery pack is being charged, when the temperature of any of the four sensors exceeds the charge cut-off temperature, the c</text>
+<text class="l l10" x="16" y="253" fill="#e6edf3">   SYS-BAT-002: While the bicycle is being ridden, when the temperature of any of the four sensors exceeds the motor cut-off temperature, the controll</text>
+<text class="l l11" x="16" y="272" fill="#e6edf3">   SYS-BAT-003: When the reading of a temperature sensor meets the sensor-fault criterion, the controller shall record a sensor fault for that sensor.</text>
+<text class="l l12" x="16" y="291" fill="#e6edf3"></text>
+<text class="l l13" x="16" y="310" fill="#79c0ff">2  The deterministic gates check them, without a model</text>
+<text class="l l14" x="16" y="329" fill="#e6edf3">   gate sys-req PASS</text>
+<text class="l l15" x="16" y="348" fill="#e6edf3">     validate      PASS</text>
+<text class="l l16" x="16" y="367" fill="#e6edf3">     trace         PASS</text>
+<text class="l l17" x="16" y="386" fill="#e6edf3">     issues: 0</text>
+<text class="l l18" x="16" y="405" fill="#e6edf3">   quality PASS</text>
+<text class="l l19" x="16" y="424" fill="#e6edf3">     gate: quality</text>
+<text class="l l20" x="16" y="443" fill="#e6edf3">     issues: 0</text>
+<text class="l l21" x="16" y="462" fill="#e6edf3"></text>
+<text class="l l22" x="16" y="481" fill="#79c0ff">3  What the model asks instead of guessing</text>
+<text class="l l23" x="16" y="500" fill="#e3b341">   ? OP-SYS-001 STK-BAT-001 says &#x27;too hot&#x27; without a value. Product owner: what is the charge cut-off temperature (in degrees Celsius), and may it dif</text>
+<text class="l l24" x="16" y="519" fill="#e3b341">   ? OP-SYS-002 STK-BAT-002 says &#x27;dangerously hot&#x27; without a value. Product owner: what is the motor cut-off temperature (in degrees Celsius)?</text>
+<text class="l l25" x="16" y="538" fill="#e3b341">   ? OP-SYS-003 No needs state how fast the controller must react after a limit is exceeded or a sensor fault occurs. Product owner: what is the maxim</text>
+<text class="l l26" x="16" y="557" fill="#e3b341">   ? OP-SYS-004 STK-BAT-003 says &#x27;broken or disconnected&#x27; without a criterion. Product owner: what reading (for example out-of-range ADC value, in cou</text>
+<text class="l l27" x="16" y="576" fill="#e3b341">   ? OP-SYS-005 The inputs do not say how the system reacts to a sensor fault. Product owner: must a sensor fault deactivate the charge enable, open t</text>
+<text class="l l28" x="16" y="595" fill="#e3b341">   ? OP-SYS-006 CON-BAT-003 gives a two-digit fault code but no code assignment. Product owner: which code number identifies each fault (over-temperat</text>
+<text class="l l29" x="16" y="614" fill="#e6edf3"></text>
+<text class="l l30" x="16" y="633" fill="#e6edf3">Next: answer them in needs/product-decisions.md, then run the conductor for the independent inspection:</text>
+<text class="l l31" x="16" y="652" fill="#e6edf3">   cd forge-c-hi-live &amp;&amp; python3 .claude/skills/hi-conductor/scripts/conduct.py --stage sys-req</text>
+</svg>
