@@ -1377,7 +1377,8 @@ def inspect_scope(ws, scope, manifest, design, checks, assigned, *, schema_mode=
                 raise Refused(f"INSPECTION_RETRY_EXHAUSTED:{scope}:{exc}") from exc
             code = str(exc).split(":", 1)[0] if isinstance(exc, Refused) else type(exc).__name__
             if MODULE == "tim" and code == "EMPTY_MODEL_OUTPUT":
-                schema_mode = "json_object"
+                attempted_mode = schema_mode or structured.schema_mode_for(INSPECTOR)[0]
+                schema_mode = "json_schema" if attempted_mode == "json_object" else "json_object"
             print(json.dumps({"phase": PHASE, "scope": scope, "status": "INSPECTION_RETRY", "attempt": attempt + 1,
                               "reason": code, "response_mode": schema_mode or "profile"}), flush=True)
 
@@ -1391,7 +1392,7 @@ def inspection_retry_modes(previous):
     reason = terminal.get("reason") or ""
     prefix, _, detail = reason.partition(":")
     scope, _, code = detail.partition(":")
-    if prefix == "INSPECTION_RETRY_EXHAUSTED" and scope in SCOPES and ("NOT_JSON:" in code or "EMPTY_MODEL_OUTPUT:" in code):
+    if prefix == "INSPECTION_RETRY_EXHAUSTED" and scope in SCOPES and "NOT_JSON:" in code:
         return {scope: "json_object"}
     return {}
 
@@ -1480,7 +1481,7 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
             response_mode = (retry_modes or {}).get(scope)
             if MODULE == "tim" and prior.get("inspector") == INSPECTOR and prior.get("skill_sha256") == skill_sha:
                 response_mode = response_mode or prior.get("response_mode")
-            options = {"schema_mode": response_mode} if response_mode == "json_object" else {}
+            options = {"schema_mode": response_mode} if response_mode in {"json_object", "json_schema"} else {}
             review = inspect_scope(ws, scope, manifest, current, checks, remaining, **options)
             if retained:
                 review["items"] += [row for row in prior["items"] if row["id"] in retained]

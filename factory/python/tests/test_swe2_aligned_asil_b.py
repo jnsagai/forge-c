@@ -238,20 +238,21 @@ def test_compiler_repair_sees_only_the_failed_view(design, monkeypatch):
 
 def test_tim_inspection_retries_an_empty_reply_with_the_same_frozen_scope(design, monkeypatch):
     monkeypatch.setattr(pilot, "MODULE", "tim")
+    monkeypatch.setattr(pilot.structured, "schema_mode_for", lambda *_: ("json_schema", "test"))
     modes = []
 
     def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None):
         assert current is design and scope == "HAL_TIM" and assigned == ["SWE2-20"]
         modes.append(schema_mode)
-        if not schema_mode:
+        if len(modes) < 3:
             raise pilot.Refused("EMPTY_MODEL_OUTPUT:swe2-inspector")
         return {"items": [verdict("SWE2-20")]}
 
     monkeypatch.setattr(pilot, "inspect", inspect)
     assert pilot.inspect_scope(Path.cwd(), "HAL_TIM", {}, design, {}, ["SWE2-20"]) == {
-        "items": [verdict("SWE2-20")], "response_mode": "json_object",
+        "items": [verdict("SWE2-20")], "response_mode": "json_schema",
     }
-    assert modes == [None, "json_object"]
+    assert modes == [None, "json_object", "json_schema"]
 
 
 def test_tim_successor_starts_with_the_recovery_mode_for_only_the_failed_scope(tmp_path, monkeypatch):
@@ -261,6 +262,9 @@ def test_tim_successor_starts_with_the_recovery_mode_for_only_the_failed_scope(t
     pilot.write(terminal, {"phase_outcome": "BLOCKED",
                            "reason": f"INSPECTION_RETRY_EXHAUSTED:{scope}:MODEL_RESPONSE_REFUSED:swe2-inspector:NOT_JSON:Expecting value"})
     assert pilot.inspection_retry_modes(tmp_path) == {scope: "json_object"}
+    pilot.write(terminal, {"phase_outcome": "BLOCKED",
+                           "reason": f"INSPECTION_RETRY_EXHAUSTED:{scope}:EMPTY_MODEL_OUTPUT:swe2-inspector"})
+    assert pilot.inspection_retry_modes(tmp_path) == {}
     pilot.write(terminal, {"phase_outcome": "BLOCKED", "reason": f"INSPECTION_RETRY_EXHAUSTED:{scope}:INSPECTION_INCOMPLETE"})
     assert pilot.inspection_retry_modes(tmp_path) == {}
 
