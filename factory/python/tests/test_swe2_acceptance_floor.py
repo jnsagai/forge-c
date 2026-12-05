@@ -58,3 +58,26 @@ def test_watchdog_waits_for_worker_loss_and_refuses_unverified_checkpoint(tmp_pa
     assert report["recovery"]["action"] == "RETRY_FROM_FROZEN_SWE1"
     assert report["phase_outcome"] == "INFRASTRUCTURE_INTERRUPTED"
     assert swe2_acceptance.watchdog(run)["state"] == "SETTLED"
+
+
+def test_swe2_shift_keeps_workflow_cells_when_several_orders_enter(tmp_path, monkeypatch):
+    monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path))
+    checks, scopes, _, _ = pilot.checklist()
+    policy = swe2_acceptance.profile(checks, scopes)
+    first, second = [tmp_path / "workorders" / f"WO-F014-SWE2-SPI-{n}" / "architecture" for n in (1, 2)]
+    for run in (first, second):
+        swe2_acceptance.register(run, policy, {"order": "WO-SWE1"}, "sealed-inputs")
+        pilot.status(run, state="AUTHORING")
+
+    def selected_order(focus=None):
+        hall = next(row for row in floor_api.floor(focus=focus)["halls"] if row["id"] == "SWE.2")
+        progress = hall["swe2_progress"]
+        assert [cell["id"] for cell in progress["cells"]] == list(pilot.swe2_progress.STEPS)
+        return progress["order"]
+
+    assert selected_order() == second.parent.name
+    swe2_acceptance.write(second / swe2_acceptance.FINAL, {"phase_outcome": "BLOCKED"})
+    assert selected_order() == first.parent.name
+    swe2_acceptance.write(first / swe2_acceptance.FINAL, {"phase_outcome": "BLOCKED"})
+    assert selected_order() == second.parent.name
+    assert selected_order(first.parent.name) == first.parent.name
