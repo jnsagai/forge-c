@@ -62,7 +62,7 @@ DESIGN = obj(
     deviations=array(obj(requirement=TEXT, expected=TEXT, observed=TEXT, source=TEXT, disposition=TEXT)),
     repair=obj(expected=TEXT, changed=TEXT, evidence=TEXT, adjacent_checks=TEXT),
 )
-REVIEW = obj(items=array(obj(
+REVIEW_FIELDS = dict(
     id=TEXT,
     verdict={"type": "string", "enum": ["PASS", "FAIL"]},
     evidence=TEXT,
@@ -70,8 +70,20 @@ REVIEW = obj(items=array(obj(
     expected=TEXT,
     observed=TEXT,
     correction=TEXT,
-    editorial={"type": "boolean"},
-)))
+)
+REVIEW = obj(
+    items=array(obj(**REVIEW_FIELDS, editorial={"type": "boolean"})),
+    asil_b=array(obj(**REVIEW_FIELDS, citations={
+        **array(obj(source=TEXT, excerpt={**TEXT, "minLength": 8, "maxLength": 400})),
+        "minItems": 1,
+    })),
+)
+ASIL_B_ITEMS = {
+    "SWE2-13": {"ISO6-T02-1A", "ISO6-T02-1B", "ISO6-T03-1A"},
+    "SWE2-20": {"ISO6-T03-1F", "ISO6-T03-1I"},
+    "SWE2-23": {"ISO6-T03-1B", "ISO6-T03-1D", "ISO6-T03-1E"},
+    "SWE2-28": {"ISO6-T04-1B"},
+}
 
 
 class Refused(ValueError):
@@ -136,6 +148,9 @@ def checklist():
     scopes = {k: candidate["review_scopes"][k]["check_ids"] for k in ("per_swc", OVERALL)}
     if set(checks) != {item for ids in scopes.values() for item in ids}:
         raise Refused("CHECKLIST_SCOPE_COVERAGE")
+    asil_b = {key: set(check["asil_b_items"]) for key, check in checks.items() if "asil_b_items" in check}
+    if asil_b != ASIL_B_ITEMS or any(not set(asil_b) <= set(ids) for ids in scopes.values()):
+        raise Refused("ASIL_B_CHECKLIST_COVERAGE")
     return checks, scopes, sha256_file(REPO_ROOT / CHECKLIST), base["policy"]
 
 
@@ -326,7 +341,7 @@ def status(run, **fields):
               "source_order": SOURCE_ORDER, "source_baseline": SOURCE_BASELINE, "threshold": THRESHOLD,
               **fields}
     write(run / "status.json", report)
-    print(json.dumps({k: v for k, v in report.items() if k != "findings"}, ensure_ascii=False), flush=True)
+    print(json.dumps({k: v for k, v in report.items() if k not in {"findings", "asil_b"}}, ensure_ascii=False), flush=True)
 
 
 def create_design(ws, manifest, current=None, fix=None):
@@ -376,14 +391,68 @@ def create_design(ws, manifest, current=None, fix=None):
     checks, scopes, _, _ = checklist()
     ids = scopes[OVERALL] if not fix or fix["scope"] == OVERALL else scopes["per_swc"]
     criteria = [f"{i} {checks[i]['criterion']}" for i in ids]
+    criteria += [f"{item} under {parent}: {criterion}" for item, (parent, criterion) in asil_b_items(checks, ids).items()]
     return model_call(AUTHOR, "swe2-author", "repair" if fix else "design", instructions, sources, criteria, DESIGN)
+
+
+def asil_b_items(checks, assigned):
+    return {item: (parent, criterion) for parent in assigned
+            for item, criterion in checks[parent].get("asil_b_items", {}).items()}
+
+
+def citation_sources(material, sources):
+    """Expose the exact scoped text the inspector can cite, with stable locators."""
+    refs = {f"input/{index}": {"path": row["path"], "text": row["text"], "sha256": row["sha256"]}
+            for index, row in enumerate(sources, 1)}
+    for field, path in {**VIEWS, "decisions": "software_architecture.md",
+                        "analyses": "architecture_evidence.json"}.items():
+        value = material[field]
+        parts = value.items() if isinstance(value, dict) else [(None, value)]
+        for scope, body in parts:
+            if body.strip():
+                locator = f"design/{field}/{scope}" if scope else f"design/{field}"
+                refs[locator] = {"path": path, "text": body, "sha256": sha256_bytes(body.encode("utf-8"))}
+    return refs
+
+
+def validate_review(scope, response, assigned, properties, refs):
+    rows = response["items"]
+    if Counter(row["id"] for row in rows) != Counter(assigned):
+        raise Refused(f"INSPECTION_INCOMPLETE:{scope}")
+    for row in [*rows, *response["asil_b"]]:
+        if not row["evidence"].strip() or (row["verdict"] == "FAIL" and
+                any(not row[key].strip() for key in ("affected_element", "expected", "observed", "correction"))):
+            raise Refused(f"INSPECTION_EVIDENCE_MISSING:{scope}:{row['id']}")
+    if Counter(row["id"] for row in response["asil_b"]) != Counter(properties.keys()):
+        raise Refused(f"ASIL_B_INSPECTION_INCOMPLETE:{scope}")
+    reviewed = []
+    for row in response["asil_b"]:
+        item = row["id"]
+        resolved = []
+        for citation in row["citations"]:
+            key, excerpt = citation["source"], citation["excerpt"].strip()
+            provenance = refs.get(key)
+            if not provenance or len(excerpt) < 8 or excerpt not in provenance["text"]:
+                raise Refused(f"ASIL_B_CITATION_UNBOUND:{scope}:{item}")
+            resolved.append({**citation, "path": provenance["path"], "source_sha256": provenance["sha256"]})
+        if not resolved:
+            raise Refused(f"ASIL_B_CITATION_UNBOUND:{scope}:{item}")
+        if row["verdict"] == "PASS":
+            if not any(c["source"].startswith("design/") for c in resolved):
+                raise Refused(f"ASIL_B_DESIGN_EVIDENCE_MISSING:{scope}:{item}")
+            if item == "ISO6-T04-1B" and not any(c["source"].startswith("input/") for c in resolved):
+                raise Refused(f"ASIL_B_UPSTREAM_EVIDENCE_MISSING:{scope}:{item}")
+        reviewed.append({**row, "parent_check": properties[item][0], "citations": resolved})
+    return {"items": rows, "asil_b": reviewed}
 
 
 def inspect(ws, scope, manifest, current, checks, assigned):
     sources = evidence(ws, scope, manifest)
     material = review_material(scope, current)
+    refs = citation_sources(material, sources)
+    locators = {key: value["path"] for key, value in refs.items()}
     sources.append({"path": f"frozen PlantUML and evidence for {scope}", "sha256": identity(material),
-                    "text": json.dumps(material, ensure_ascii=False)})
+                    "text": json.dumps({"design": material, "citation_sources": locators}, ensure_ascii=False)})
     instructions = (
         f"Independently inspect {scope} against every supplied SWE.2 check ID and the frozen inputs. "
         "Read the actual model, not claims of completeness. PlantUML defines the architecture. Markdown "
@@ -392,20 +461,20 @@ def inspect(ws, scope, manifest, current, checks, assigned):
         "ASPICE_ONLY, with ASIL B architectural practices applied without claiming an allocated ASIL. "
         "For failures cite the affected model element, expected behavior, observed behavior and one specific "
         "correction. Editorial is true only for text corrections without behavior, trace, safety or coverage impact. "
+        "Return the parent checks in items and one separate PASS or FAIL per ISO6 item in asil_b. "
+        "For each ISO6 item cite at least one exact excerpt using the supplied citation_sources locator. "
+        "A design locator identifies the corresponding field and optional component block in the frozen design. "
+        "For PASS include a design citation. For ISO6-T04-1B PASS also cite a supplied upstream input. "
+        "Treat missing applicable evidence or unresolved applicability as a finding. "
         "SWE2-09 applies when owner trace profile is active. The delivered SPI HAL and SPI LL APIs are parallel "
         "and share hardware, so inspect their access and ownership assumptions. Historic numeric engineering targets "
         "require an applicable authoritative allocation. Apply estimates and never promote benchmarks to requirements."
     )
+    properties = asil_b_items(checks, assigned)
     criteria = [f"{i} [{checks[i]['severity_if_failed']}] {checks[i]['criterion']}" for i in assigned]
+    criteria += [f"{item} under {parent}: {criterion}" for item, (parent, criterion) in properties.items()]
     response = model_call(INSPECTOR, "swe2-inspector", f"inspect:{scope}", instructions, sources, criteria, REVIEW)
-    rows = response["items"]
-    if Counter(row["id"] for row in rows) != Counter(assigned):
-        raise Refused(f"INSPECTION_INCOMPLETE:{scope}")
-    for row in rows:
-        if not row["evidence"].strip() or (row["verdict"] == "FAIL" and
-                any(not row[key].strip() for key in ("affected_element", "expected", "observed", "correction"))):
-            raise Refused(f"INSPECTION_EVIDENCE_MISSING:{scope}:{row['id']}")
-    return rows
+    return validate_review(scope, response, assigned, properties, refs)
 
 
 def review_material(scope, design):
@@ -446,21 +515,55 @@ def checks_for(scope, scopes, manifest):
     return [i for i in chosen if i != "SWE2-09" or bool(manifest.get("trace_profile"))]
 
 
+def verify_frozen(run, baseline, design, inputs, checklist_seal):
+    root = run / "baselines" / baseline
+    receipt = root / "baseline.json"
+    if root.is_symlink() or receipt.is_symlink():
+        raise Refused("FROZEN_ARCHITECTURE_BINDING_CHANGED")
+    record = read(receipt)
+    files = record["files"]
+    expected = identity({"design": design, "inputs": inputs, "checklist": checklist_seal})
+    if (expected != baseline or record["baseline"] != baseline or record["inputs"] != inputs
+            or record["checklist"] != checklist_seal):
+        raise Refused("FROZEN_ARCHITECTURE_BINDING_CHANGED")
+    required = {name for field, name in VIEWS.items() if design[field].strip()}
+    required |= {Path(name).with_suffix(".svg").name for name in required}
+    required |= {"architecture_evidence.json", "software_architecture.md"}
+    if set(files) != required:
+        raise Refused("FROZEN_ARCHITECTURE_FILES_CHANGED")
+    for name in required:
+        artifact = root / name
+        if artifact.is_symlink() or sha256_file(artifact) != files[name]:
+            raise Refused(f"FROZEN_ARCHITECTURE_CHANGED:{name}")
+    texts = {name: design[field] for field, name in VIEWS.items() if design[field].strip()}
+    texts["software_architecture.md"] = design["decisions"]
+    if any((root / name).read_text() != value.strip() + "\n" for name, value in texts.items()):
+        raise Refused("FROZEN_ARCHITECTURE_MODEL_CHANGED")
+    metadata = {k: v for k, v in design.items() if k not in (*VIEWS, "decisions")}
+    if read(root / "architecture_evidence.json") != metadata:
+        raise Refused("FROZEN_ARCHITECTURE_EVIDENCE_CHANGED")
+
+
 def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache):
+    verify_frozen(run, baseline, current, inputs, checklist_seal)
     evidence = {}
+    skill_sha = structured.skill("swe2-inspector")["sha256"]
     for scope in SCOPES:
+        assigned = checks_for(scope, scopes, manifest)
         digest = identity({"scope": scope, "evidence": review_material(scope, current), "inputs": inputs,
-                           "checklist": checklist_seal, "inspector": INSPECTOR,
-                           "skill": structured.skill("swe2-inspector")["sha256"]})
+                           "checklist": checklist_seal, "inspector": INSPECTOR, "skill": skill_sha})
         prior = cache.get(scope) or {}
-        reused = prior.get("digest") == digest and all(row["verdict"] == "PASS" for row in prior["items"])
+        reused = (prior.get("digest") == digest and Counter(r["id"] for r in prior["items"]) == Counter(assigned)
+                  and Counter(r["id"] for r in prior.get("asil_b", [])) == Counter(asil_b_items(checks, assigned).keys())
+                  and all(row["verdict"] == "PASS" for row in [*prior["items"], *prior["asil_b"]]))
         if reused:
-            evidence[scope] = {**prior, "reused": True}
+            evidence[scope] = {**prior, "verified_baseline": baseline, "reused": True}
             continue
         status(run, state="INSPECTING", baseline=baseline, scope=scope)
-        assigned = checks_for(scope, scopes, manifest)
-        evidence[scope] = {"digest": digest, "inspected_baseline": baseline,
-                           "items": inspect(ws, scope, manifest, current, checks, assigned), "reused": False}
+        evidence[scope] = {"digest": digest, "inspected_baseline": baseline, "verified_baseline": baseline,
+                           "inspector": INSPECTOR, "skill_sha256": skill_sha,
+                           **inspect(ws, scope, manifest, current, checks, assigned), "reused": False}
+    verify_frozen(run, baseline, current, inputs, checklist_seal)
     cache.update(evidence)
     return evidence
 
@@ -469,16 +572,25 @@ def score(evidence, checks):
     rows = [dict(row, scope=scope, severity=checks[row["id"]]["severity_if_failed"])
             for scope, verdict in evidence.items() for row in verdict["items"]]
     failures = [row for row in rows if row["verdict"] == "FAIL"]
-    passed = len(rows) - len(failures)
+    asil_b = {scope: {"inspected_baseline": review["inspected_baseline"],
+                      "verified_baseline": review["verified_baseline"], "inspector": review["inspector"],
+                      "skill_sha256": review["skill_sha256"], "reused": review["reused"], "items": review["asil_b"]}
+              for scope, review in evidence.items()}
+    for scope, review in asil_b.items():
+        failures += [dict(row, id=row["parent_check"], asil_b_id=row["id"], scope=scope,
+                          severity=checks[row["parent_check"]]["severity_if_failed"], editorial=False)
+                     for row in review["items"] if row["verdict"] == "FAIL"]
+    failed_parents = {(row["scope"], row["id"]) for row in failures}
+    passed = len(rows) - len(failed_parents)
     return {"passed": passed, "total": len(rows),
             "percentage": round(100 * passed / len(rows), 2), "above_threshold": 100 * passed > THRESHOLD * len(rows),
-            "scope_verdicts": {scope: "PASS" if all(row["verdict"] == "PASS" for row in review["items"]) else "FAIL"
-                               for scope, review in evidence.items()},
-            "findings": failures}
+            "scope_verdicts": {scope: "FAIL" if any(owner == scope for owner, _ in failed_parents) else "PASS"
+                               for scope in evidence},
+            "findings": failures, "asil_b": asil_b}
 
 
 def finding_key(row):
-    return row["scope"], row["id"]
+    return row["scope"], row["id"], row.get("asil_b_id", "")
 
 
 def progress(previous, latest):
@@ -506,7 +618,7 @@ def finish(run, baseline, summary, *, clean=False):
     # The existing open-findings path is a review candidate after rework exhaustion.
     # Model claims cannot waive missing evidence, safety, coverage, or substantive findings.
     held = bool(summary.get("upstream_holds"))
-    clean = clean and not held
+    clean = clean and not held and not gaps
     eligible = (not held and summary["above_threshold"] and bool(gaps)
                 and all(g["editorial"] and g["id"] in {"SWE2-07", "SWE2-30"} for g in gaps))
     result = "PASS" if clean else "ELIGIBLE_FOR_OPEN_FINDINGS_REVIEW" if eligible else "BLOCKED"

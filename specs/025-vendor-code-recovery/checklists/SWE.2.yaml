@@ -21,10 +21,10 @@
 # under ISO 26262-6:2018 4.3. Use the approved safety scope and allocations
 # to establish the actual ASIL (SWE2-25).
 #
-# This draft sits outside the runtime checklist paths. Runtime adoption
-# requires moving the legacy Markdown structure checks to the PlantUML
-# model and its linked interface, register and allocation evidence.
-# The review scopes below also need runtime support for scoped verdicts.
+# The aligned pilot consumes this checklist. Inspect the ASIL B ++ items
+# individually wherever their parent check applies. Record exact citations
+# to the frozen architecture or its pinned inputs. A failed item fails its
+# parent for scoring, and missing evidence blocks the inspection.
 
 schema: forge-c/inspection-checklist/v0.4
 phase: SWE.2
@@ -193,6 +193,17 @@ additional_checks:
     Automotive SPICE 4.0 SWE.2 BP1; ISO 26262-6:2018 7.4.1 through 7.4.5,
     ASIL B ++ in Table 2 rows 1a and 1b and Table 3 row 1a;
     STRADA static workshop and USART example
+  asil_b_items:
+    ISO6-T02-1A: >-
+      Inspect natural-language notes and design decisions linked to the model.
+      Verify that they explain the relevant constraints, assumptions and rationale
+      clearly enough to understand or verify the design.
+    ISO6-T02-1B: >-
+      Inspect the informal context overview. Verify that it identifies the system
+      boundary, callers, external services, hardware and main connections.
+    ISO6-T03-1A: >-
+      Inspect the component hierarchy. Verify that HAL and LL have clear ownership
+      and that unit boundaries support allocation and SWE.3 refinement.
   evidence:
   - plantuml_component_source_and_rendered_view
   - plantuml_context_overview_and_notation_rationale
@@ -310,6 +321,15 @@ additional_checks:
     Automotive SPICE 4.0 SWE.2 BP2 and BP3; ISO 26262-6:2018 7.4.3 and 7.4.5,
     ASIL B ++ in Table 3 rows 1f and 1i;
     HAL guideline 3.1, 11.3, 11.4, 11.6, 11.8 and 11.9
+  asil_b_items:
+    ISO6-T03-1F: >-
+      Inspect actual interaction order and the supporting timing and scheduling
+      evidence. Verify priorities, blocking, preemption, bounded waits and
+      task, ISR, DMA and callback assumptions where applicable.
+    ISO6-T03-1I: >-
+      Inspect the owner, clients and access rules for shared registers, buffers,
+      channels and hardware. Verify how competing accesses are prevented or
+      handled in the applicable task, ISR and DMA scenarios.
   evidence:
   - execution_context_and_shared_resource_analysis
   - scheduling_and_conflicting_access_evidence
@@ -365,6 +385,18 @@ additional_checks:
   source: >-
     Automotive SPICE 4.0 SWE.2 BP3; ISO 26262-6:2018 7.4.1 through 7.4.3,
     7.4.7 and 7.4.14, ASIL B ++ in Table 3 rows 1b, 1d and 1e
+  asil_b_items:
+    ISO6-T03-1B: >-
+      Inspect the size and complexity of component responsibilities, interfaces,
+      control flow, dependencies and shared state. Verify the rationale for
+      material complexity in the context of the target design.
+    ISO6-T03-1D: >-
+      Inspect how the requirement allocations and operations fit each component's
+      stated responsibility and verify the reason for any material exception.
+    ISO6-T03-1E: >-
+      Inspect the direction and contracts of dependencies. Verify that components
+      use explicit interfaces, encapsulate their internals and account for coupling
+      through shared hardware or mutable state.
   evidence:
   - architecture_analysis_and_decision_records
   - component_complexity_cohesion_and_coupling_review
@@ -450,6 +482,12 @@ additional_checks:
   source: >-
     ISO 26262-6:2018 4.3, 7.4.14 and 7.5.4, ASIL B ++ in Table 4 row 1b;
     ISO 26262-8:2018 clause 9; Automotive SPICE 4.0 SWE.2 BP3 and BP4
+  asil_b_items:
+    ISO6-T04-1B: >-
+      Independently inspect the frozen architectural design. Cite model evidence
+      and a frozen upstream input for suitability against requirements,
+      target compatibility or adherence to the design guideline. Record concrete
+      findings and closure evidence for the design revision under review.
   evidence:
   - frozen_plantuml_sources_and_render_results
   - architecture_verification_methods_and_report
