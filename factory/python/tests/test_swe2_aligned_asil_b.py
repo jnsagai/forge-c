@@ -56,7 +56,9 @@ def test_tim_rebuild_fits_without_resending_invalid_design(design, monkeypatch):
                                for key in ("SWR-001", "SWR-002")], "assumptions": {}}
     monkeypatch.setattr(pilot, "tim_author_contract", lambda _: contract)
     response = {**{key: value for key, value in design.items() if key not in ("allocation", "scenarios")},
-                "static": blank_view, "dynamic": {"SHARED": "participant Client\nparticipant Driver",
+                "interfaces": [{"id": "IF_hal_api", "contract": "Starts the timer"}],
+                "static": {**blank_view, "SHARED": "HAL_TIM --> IF_hal_api"},
+                "dynamic": {"SHARED": "participant Client\nparticipant Driver",
                                                    "SC_TIM_01": "Client -> Driver : start timer"},
                 "state": blank_view, "upstream_assumptions": {}}
 
@@ -73,6 +75,7 @@ def test_tim_rebuild_fits_without_resending_invalid_design(design, monkeypatch):
     issued = pilot.create_design(Path.cwd(), {}, {**design, "decisions": "unfrozen scratch " * 5000}, remedies)
     assert set(pilot.view_blocks(issued["static"])) == set(pilot.BLOCKS)
     assert "<<SWC>> as HAL_TIM" in issued["static"] and "<<SWC>> as LL_TIM" in issued["static"]
+    assert 'interface "IF_hal_api" as IF_hal_api' in issued["static"]
     assert [row["requirement"] for row in issued["allocation"]] == ["SWR-001", "SWR-002"]
     assert issued["scenarios"] == [{"operation": "HAL_TIM_Base_Start", "component": "HAL_TIM", "element": "SC_TIM_01"}]
     assert "HAL_TIM_Base_Start" in issued["dynamic"]

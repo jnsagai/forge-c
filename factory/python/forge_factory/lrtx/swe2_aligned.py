@@ -420,6 +420,7 @@ AUTHOR_REPAIR_CHECKS = {
     "COMPONENT_REQUIRED": "Use the fixed component aliases in the model and trace targets.",
     "ALLOCATION_TARGET_MISSING": "Point each listed requirement to a named element in the views.",
     "SCENARIO_TARGET_MISSING": "Spell each listed operation and its scenario ID in the dynamic view.",
+    "TIM_INTERFACE_ALIAS_INVALID": "Use a unique PlantUML alias made of letters, digits and underscores, starting with a letter or underscore.",
 }
 
 
@@ -501,10 +502,12 @@ def assemble_author_design(candidate, contract):
             continue
         if field == "static":
             declarations = [f'component "{owner.replace("_", " ")}" <<SWC>> as {owner}' for owner in COMPONENTS]
+            aliases = set(COMPONENTS)
             for entry in candidate["interfaces"]:
                 interface = entry["id"]
-                if not re.fullmatch(r"IF_[A-Z0-9_]+", interface):
+                if interface in aliases or not re.fullmatch(r"[A-Za-z_]\w*", interface, re.ASCII):
                     raise RepairRefused(f"TIM_INTERFACE_ALIAS_INVALID:{interface}")
+                aliases.add(interface)
                 declarations.append(f'interface "{interface}" as {interface}')
             bodies["SHARED"] = "\n".join([*declarations, bodies["SHARED"]])
         views[field] = compose_view(bodies)
