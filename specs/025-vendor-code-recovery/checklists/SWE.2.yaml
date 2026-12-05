@@ -23,8 +23,11 @@
 #
 # The aligned pilot consumes this checklist. Inspect the ASIL B ++ items
 # individually wherever their parent check applies. Record exact citations
-# to the frozen architecture or its pinned inputs. A failed item fails its
-# parent for scoring, and missing evidence blocks the inspection.
+# to the frozen architecture or its pinned inputs. The author may propose a
+# different way to meet an item's objective and record its scope, rationale,
+# and evidence. The inspector records acceptance or rejection against that
+# objective. A rejected alternative fails its parent for scoring, and missing
+# evidence blocks the inspection. Independent review and mandatory controls apply.
 
 schema: forge-c/inspection-checklist/v0.4
 phase: SWE.2
@@ -185,10 +188,10 @@ additional_checks:
     allocation and SWE.3 derivation. Use stable component, port, interface and operation
     IDs with clear ownership, direction and justified dependencies.
     Check that the hierarchy reflects cohesive responsibilities and clear ownership
-    from top-level components to unit boundaries. Include an informal context overview
-    in PlantUML with a labeled boundary and external connections. Use natural-language
-    notes in the model to explain architectural constraints and behavior that need clarification.
-    Record why the chosen notations make the design understandable and verifiable.
+    from top-level components to unit boundaries. Include a context overview in PlantUML
+    with a labeled boundary and external connections. Prefer an informal overview and
+    natural-language notes for clarifying architectural constraints and behavior. Record
+    why the chosen notations make the design understandable and verifiable.
   source: >-
     Automotive SPICE 4.0 SWE.2 BP1; ISO 26262-6:2018 7.4.1 through 7.4.5,
     ASIL B ++ in Table 2 rows 1a and 1b and Table 3 row 1a;
@@ -484,9 +487,9 @@ additional_checks:
     ISO 26262-8:2018 clause 9; Automotive SPICE 4.0 SWE.2 BP3 and BP4
   asil_b_items:
     ISO6-T04-1B: >-
-      Independently inspect the frozen architectural design. Cite model evidence
-      and a frozen upstream input for suitability against requirements,
-      target compatibility or adherence to the design guideline. Record concrete
+      Verify the frozen architectural design by independent design inspection or
+      an independently evaluated alternative which achieves the same verification
+      objectives. Cite model evidence and a frozen upstream input. Record concrete
       findings and closure evidence for the design revision under review.
   evidence:
   - frozen_plantuml_sources_and_render_results

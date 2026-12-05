@@ -1,4 +1,5 @@
 """Regression coverage for independent ASIL B ++ verdicts in the aligned SWE.2 pilot."""
+import json
 from copy import deepcopy
 from pathlib import Path
 
@@ -22,7 +23,7 @@ component "SPI LL" <<SWC>> as LL_SPI
     return {"static": static, "dynamic": static.replace("actor Caller", "participant Caller"),
             "state": "", "decisions": "The caller initiates an SPI transfer.",
             "analyses": "The SPI interrupt owns the completion acknowledgement.",
-            "interfaces": [], "allocation": [], "scenarios": [], "deviations": [],
+            "interfaces": [], "allocation": [], "scenarios": [], "deviations": [], "asil_b_alternatives": [],
             "repair": {"expected": "", "changed": "", "evidence": "", "adjacent_checks": ""}}
 
 
@@ -54,8 +55,10 @@ def inspection(tmp_path, monkeypatch, design):
 
     def model_call(model, role, task, _instructions, sources, criteria, schema):
         assert (model, role, schema) == (pilot.INSPECTOR, "swe2-inspector", pilot.REVIEW)
-        assert any("frozen PlantUML" in row["path"] for row in sources)
+        packet = next(row for row in sources if "frozen PlantUML" in row["path"])
+        material = json.loads(packet["text"])["design"]
         scope = task.split(":", 1)[1]
+        alternatives = {proposal["item"] for proposal in material["asil_b_alternatives"] if proposal["scope"] == scope}
         inspections.append(scope)
         assigned = pilot.checks_for(scope, scopes, {})
         properties = pilot.asil_b_items(checks, assigned)
@@ -67,8 +70,11 @@ def inspection(tmp_path, monkeypatch, design):
             citations = [{"source": locator, "excerpt": f"as {cited_component}"}]
             if item == "ISO6-T04-1B":
                 citations.append({"source": "input/1", "excerpt": "shall complete the transfer"})
-            response["asil_b"].append({**verdict(item, "FAIL" if (scope, item) in failures else "PASS"),
-                                       "citations": citations})
+            failed = (scope, item) in failures
+            assessment = "REJECTED_ALTERNATIVE" if failed else "ACCEPTED_ALTERNATIVE"
+            response["asil_b"].append({**verdict(item, "FAIL" if failed else "PASS"), "citations": citations,
+                                       "approach_assessment": assessment if item in alternatives else "DIRECT"})
+        assert pilot.structured.validate(response, schema) == []
         return response
 
     monkeypatch.setattr(pilot, "model_call", model_call)
@@ -131,7 +137,7 @@ def test_inspection_requires_current_scoped_property_evidence(case, design):
     item = "ISO6-T04-1B"
     material = pilot.review_material("HAL_SPI", design)
     refs = pilot.citation_sources(material, [{"path": "SWE1", "text": "Transfer shall complete", "sha256": "input"}])
-    row = {**verdict(item), "citations": [
+    row = {**verdict(item), "approach_assessment": "DIRECT", "citations": [
         {"source": "design/static/HAL_SPI", "excerpt": "as HAL_SPI"},
         {"source": "input/1", "excerpt": "Transfer shall complete"},
     ]}
@@ -148,7 +154,7 @@ def test_inspection_requires_current_scoped_property_evidence(case, design):
         row["citations"].pop()
     response = {"items": [dict(verdict("SWE2-28"), editorial=False)], "asil_b": rows}
     with pytest.raises(pilot.Refused, match="ASIL_B_(INSPECTION_INCOMPLETE|CITATION_UNBOUND|UPSTREAM_EVIDENCE_MISSING)"):
-        pilot.validate_review("HAL_SPI", response, assigned, pilot.asil_b_items(checks, assigned), refs)
+        pilot.validate_review("HAL_SPI", response, assigned, pilot.asil_b_items(checks, assigned), refs, {})
 
 
 @pytest.mark.parametrize("rehash", [False, True])
@@ -166,3 +172,73 @@ def test_tampered_frozen_plantuml_refuses_inspection(inspection, rehash):
     with pytest.raises(pilot.Refused, match=expected):
         inspect()
     assert not calls
+
+
+@pytest.fixture
+def alternative():
+    return {"scope": "HAL_SPI", "item": "ISO6-T03-1I",
+            "approach": "Use a scheduler-owned transfer queue to serialize peripheral access.",
+            "rationale": "One consumer holds the transfer's register and buffer ownership through completion.",
+            "evidence": "Sequence SPI-Transfer and the owner table in the resource analysis."}
+
+
+def test_alternative_requires_independent_decision_and_reinspection(inspection, design, alternative):
+    inspect, run, baseline, inputs, checks, seal, _, failures, _ = inspection
+    inspect()
+    changed = deepcopy(design)
+    changed["asil_b_alternatives"] = [alternative]
+    assert pilot.structured.validate(changed, pilot.DESIGN) == []
+    proposed_baseline = pilot.freeze(run, changed, inputs, seal)
+    assert proposed_baseline != baseline
+    stored = pilot.read(run / "baselines" / proposed_baseline / "architecture_evidence.json")
+    assert stored["asil_b_alternatives"] == [alternative]
+    verified = inspect(changed, proposed_baseline)
+    assert not verified["HAL_SPI"]["reused"]
+    assert verified["LL_SPI"]["reused"]
+    assert not verified[pilot.OVERALL]["reused"]
+    rows = {r["id"]: r for r in verified["HAL_SPI"]["asil_b"]}
+    assert rows[alternative["item"]]["author_alternative"] == alternative
+    assert rows[alternative["item"]]["approach_assessment"] == "ACCEPTED_ALTERNATIVE"
+    accepted = pilot.score(verified, checks)
+    assert accepted["findings"] == []
+    assert pilot.finish(run, proposed_baseline, accepted, clean=True) == 0
+
+    failures.add(("HAL_SPI", alternative["item"]))
+    # Force a fresh inspection with an updated rationale on a newly frozen model.
+    changed["asil_b_alternatives"] = [{**alternative, "rationale": "Revised rationale for the queue."}]
+    next_baseline = pilot.freeze(run, changed, inputs, seal)
+    report = pilot.score(inspect(changed, next_baseline), checks)
+    finding, = report["findings"]
+    assert finding["approach_assessment"] == "REJECTED_ALTERNATIVE"
+    assert finding["asil_b_id"] == alternative["item"]
+    assert report["above_threshold"]
+    assert pilot.finish(run, next_baseline, report) == 2
+
+
+@pytest.mark.parametrize(("change", "code"), [
+    ({"item": "ISO6-T99-1A"}, "TARGET_UNKNOWN"),
+    ({"scope": "OTHER"}, "TARGET_UNKNOWN"),
+    ({"rationale": " "}, "JUSTIFICATION_MISSING"),
+])
+def test_alternative_proposal_targets_and_justification(design, alternative, change, code):
+    design["asil_b_alternatives"] = [{**alternative, **change}]
+    finding, = pilot.validate_asil_b_alternatives(design)
+    assert finding.startswith(f"ASIL_B_ALTERNATIVE_{code}")
+
+
+def test_alternative_for_an_unaffected_component_is_preserved(design, alternative):
+    candidate = {**design, "asil_b_alternatives": [alternative]}
+    assert pilot.unaffected_component_changed(design, candidate, "LL_SPI")
+    assert not pilot.unaffected_component_changed(design, candidate, "HAL_SPI")
+
+
+def test_proposal_cannot_replace_the_inspectors_assessment(design, alternative):
+    checks, _, _, _ = pilot.checklist()
+    assigned = ["SWE2-20"]
+    properties = pilot.asil_b_items(checks, assigned)
+    refs = pilot.citation_sources(pilot.review_material("HAL_SPI", design), [])
+    rows = [{**verdict(item), "approach_assessment": "DIRECT",
+             "citations": [{"source": "design/static/HAL_SPI", "excerpt": "as HAL_SPI"}]} for item in properties]
+    response = {"items": [dict(verdict("SWE2-20"), editorial=False)], "asil_b": rows}
+    with pytest.raises(pilot.Refused, match="ASIL_B_ALTERNATIVE_ASSESSMENT_MISSING_OR_INCONSISTENT"):
+        pilot.validate_review("HAL_SPI", response, assigned, properties, refs, {alternative["item"]: alternative})

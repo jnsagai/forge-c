@@ -60,6 +60,9 @@ DESIGN = obj(
     allocation=array(obj(requirement=TEXT, component=TEXT, element=TEXT)),
     scenarios=array(obj(operation=TEXT, component=TEXT, element=TEXT)),
     deviations=array(obj(requirement=TEXT, expected=TEXT, observed=TEXT, source=TEXT, disposition=TEXT)),
+    asil_b_alternatives=array(obj(
+        item=TEXT, scope={"type": "string", "enum": list(SCOPES)}, approach=TEXT, rationale=TEXT, evidence=TEXT,
+    )),
     repair=obj(expected=TEXT, changed=TEXT, evidence=TEXT, adjacent_checks=TEXT),
 )
 REVIEW_FIELDS = dict(
@@ -73,10 +76,12 @@ REVIEW_FIELDS = dict(
 )
 REVIEW = obj(
     items=array(obj(**REVIEW_FIELDS, editorial={"type": "boolean"})),
-    asil_b=array(obj(**REVIEW_FIELDS, citations={
-        **array(obj(source=TEXT, excerpt={**TEXT, "minLength": 8, "maxLength": 400})),
-        "minItems": 1,
-    })),
+    asil_b=array(obj(
+        **REVIEW_FIELDS,
+        approach_assessment={"type": "string",
+                             "enum": ["DIRECT", "ACCEPTED_ALTERNATIVE", "REJECTED_ALTERNATIVE"]},
+        citations={**array(obj(source=TEXT, excerpt={**TEXT, "minLength": 8, "maxLength": 400})), "minItems": 1},
+    )),
 )
 ASIL_B_ITEMS = {
     "SWE2-13": {"ISO6-T02-1A", "ISO6-T02-1B", "ISO6-T03-1A"},
@@ -314,6 +319,23 @@ def validate_design(ws, design):
         findings.append("INTERFACE_IDS_OR_CONTRACTS_MISSING")
     if not design["decisions"].strip() or not design["analyses"].strip():
         findings.append("DECISIONS_OR_ANALYSIS_MISSING")
+    findings.extend(validate_asil_b_alternatives(design))
+    return findings
+
+
+def validate_asil_b_alternatives(design):
+    items = set().union(*ASIL_B_ITEMS.values())
+    findings, seen = [], set()
+    for proposal in design.get("asil_b_alternatives", []):
+        scope, item = proposal["scope"], proposal["item"]
+        key = (scope, item)
+        if scope not in SCOPES or item not in items:
+            findings.append(f"ASIL_B_ALTERNATIVE_TARGET_UNKNOWN:{scope}:{item}")
+        elif key in seen:
+            findings.append(f"ASIL_B_ALTERNATIVE_DUPLICATED:{scope}:{item}")
+        elif any(not proposal[field].strip() for field in ("approach", "rationale", "evidence")):
+            findings.append(f"ASIL_B_ALTERNATIVE_JUSTIFICATION_MISSING:{scope}:{item}")
+        seen.add(key)
     return findings
 
 
@@ -357,6 +379,12 @@ def create_design(ws, manifest, current=None, fix=None):
         "upstream provenance finding. Apply an evidence-based estimate without adopting the unresolved limit. "
         "Estimate resources and identify assumptions. This is ASPICE_ONLY with QM scope and no approved ASIL allocation. "
         "Apply the ASIL B architecture recommendations in the checklist as design practices. "
+        "You may propose an alternative under ISO 26262-6:2018 clause 4.3. "
+        "For each affected scope and ISO6 item, record the alternative approach, why it achieves the same design "
+        "or verification objective for this target, and concrete evidence in the model or linked analysis. "
+        "Put proposals in asil_b_alternatives and use an empty list for direct application. "
+        "The inspector decides whether each alternative is adequate. Preserve all applicable requirements, mandatory "
+        "controls and independent review. "
         f"Return editable PlantUML as {list(VIEWS.values())}. Begin each nonempty file with @startuml "
         "on its own line and close it with @enduml. No preprocessor, URL, images, network resources or includes. "
         "Inside each nonempty PlantUML source mark three blocks with standalone comment lines "
@@ -366,7 +394,8 @@ def create_design(ws, manifest, current=None, fix=None):
         "and its owned flows in its block. Include all three blocks, allowing an empty block where appropriate. "
         "Declare lifelines and external components before they are used. "
         f"Declare each developed component as component \"label\" <<SWC>> as COMPONENT_ID exactly once using "
-        f"the IDs {COMPONENTS}. Use a plain-language context view and notes, label interface IDs, and show typed "
+        f"the IDs {COMPONENTS}. Provide a context view. Prefer an informal overview and plain-language notes. "
+        "Label interface IDs and show typed "
         "operations, responsibilities, dependencies, and register or interrupt ownership. Include numbered scenario IDs "
         "in the dynamic source and list each in-scope operation verbatim there. Multiple related operations can share a "
         "scenario with distinct behavior still visible. Add a state diagram when state affects the contract. "
@@ -380,7 +409,8 @@ def create_design(ws, manifest, current=None, fix=None):
     if fix:
         instructions += (
             " Repair exactly the supplied finding before moving on. Preserve previously passed evidence and all "
-            "unrelated design, including all unrelated allocation and scenario entries. Return a complete "
+            "unrelated design, including all unrelated allocation, scenario and ASIL B alternative entries. "
+            "Return a complete "
             "unified design and keep the peer component's blocks byte-identical on a local SWC repair. "
             "Provide expected, changed, evidence, and adjacent_checks to show what was verified "
             "against the inspector's correction and any connected interface or scenario."
@@ -415,7 +445,7 @@ def citation_sources(material, sources):
     return refs
 
 
-def validate_review(scope, response, assigned, properties, refs):
+def validate_review(scope, response, assigned, properties, refs, alternatives):
     rows = response["items"]
     if Counter(row["id"] for row in rows) != Counter(assigned):
         raise Refused(f"INSPECTION_INCOMPLETE:{scope}")
@@ -428,6 +458,12 @@ def validate_review(scope, response, assigned, properties, refs):
     reviewed = []
     for row in response["asil_b"]:
         item = row["id"]
+        alternative = alternatives.get(item)
+        assessment = "DIRECT"
+        if alternative:
+            assessment = "ACCEPTED_ALTERNATIVE" if row["verdict"] == "PASS" else "REJECTED_ALTERNATIVE"
+        if row.get("approach_assessment") != assessment:
+            raise Refused(f"ASIL_B_ALTERNATIVE_ASSESSMENT_MISSING_OR_INCONSISTENT:{scope}:{item}")
         resolved = []
         for citation in row["citations"]:
             key, excerpt = citation["source"], citation["excerpt"].strip()
@@ -442,7 +478,8 @@ def validate_review(scope, response, assigned, properties, refs):
                 raise Refused(f"ASIL_B_DESIGN_EVIDENCE_MISSING:{scope}:{item}")
             if item == "ISO6-T04-1B" and not any(c["source"].startswith("input/") for c in resolved):
                 raise Refused(f"ASIL_B_UPSTREAM_EVIDENCE_MISSING:{scope}:{item}")
-        reviewed.append({**row, "parent_check": properties[item][0], "citations": resolved})
+        reviewed.append({**row, "parent_check": properties[item][0], "citations": resolved,
+                         **({"author_alternative": alternative} if alternative else {})})
     return {"items": rows, "asil_b": reviewed}
 
 
@@ -465,6 +502,12 @@ def inspect(ws, scope, manifest, current, checks, assigned):
         "For each ISO6 item cite at least one exact excerpt using the supplied citation_sources locator. "
         "A design locator identifies the corresponding field and optional component block in the frozen design. "
         "For PASS include a design citation. For ISO6-T04-1B PASS also cite a supplied upstream input. "
+        "For a proposed alternative in the scope being inspected, judge whether its evidence demonstrates the same "
+        "objective on this target. Explain your decision in evidence and report ACCEPTED_ALTERNATIVE with PASS or "
+        "REJECTED_ALTERNATIVE with FAIL; provide a correction when rejecting it. Use DIRECT when no alternative is "
+        "proposed for this item and scope. Judge the underlying model and analysis rather than the proposal alone. "
+        "When you accept an alternative, assess the parent check against the achieved objective and its remaining "
+        "requirements. "
         "Treat missing applicable evidence or unresolved applicability as a finding. "
         "SWE2-09 applies when owner trace profile is active. The delivered SPI HAL and SPI LL APIs are parallel "
         "and share hardware, so inspect their access and ownership assumptions. Historic numeric engineering targets "
@@ -474,7 +517,9 @@ def inspect(ws, scope, manifest, current, checks, assigned):
     criteria = [f"{i} [{checks[i]['severity_if_failed']}] {checks[i]['criterion']}" for i in assigned]
     criteria += [f"{item} under {parent}: {criterion}" for item, (parent, criterion) in properties.items()]
     response = model_call(INSPECTOR, "swe2-inspector", f"inspect:{scope}", instructions, sources, criteria, REVIEW)
-    return validate_review(scope, response, assigned, properties, refs)
+    alternatives = {proposal["item"]: proposal for proposal in material.get("asil_b_alternatives", [])
+                    if proposal["scope"] == scope}
+    return validate_review(scope, response, assigned, properties, refs, alternatives)
 
 
 def review_material(scope, design):
@@ -487,6 +532,7 @@ def review_material(scope, design):
             material[field] = {name: blocks[name] for name in (scope, "SHARED")}
     material["allocation"] = [row for row in material["allocation"] if row["component"] == scope]
     material["scenarios"] = [row for row in material["scenarios"] if row["component"] == scope]
+    material["asil_b_alternatives"] = [row for row in design.get("asil_b_alternatives", []) if row["scope"] == scope]
     return material
 
 
@@ -608,9 +654,10 @@ def unaffected_component_changed(previous, candidate, target):
            (view_blocks(candidate[field].strip()).get(peer) if candidate[field].strip() else "")
            for field in VIEWS):
         return True
-    return any([row for row in previous[field] if row["component"] == peer] !=
-               [row for row in candidate[field] if row["component"] == peer]
-               for field in ("allocation", "scenarios"))
+    return any([row for row in previous.get(field, []) if row[schema_key] == peer] !=
+               [row for row in candidate.get(field, []) if row[schema_key] == peer]
+               for field, schema_key in (("allocation", "component"), ("scenarios", "component"),
+                                         ("asil_b_alternatives", "scope")))
 
 
 def finish(run, baseline, summary, *, clean=False):
