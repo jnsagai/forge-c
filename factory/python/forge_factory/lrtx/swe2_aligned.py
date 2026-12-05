@@ -1285,14 +1285,14 @@ def verify_frozen(run, baseline, design, inputs, checklist_seal):
         raise Refused("FROZEN_ARCHITECTURE_EVIDENCE_CHANGED")
 
 
-def inspect_scope(ws, scope, manifest, design, checks, assigned):
+def inspect_scope(ws, scope, manifest, design, checks, assigned, *, schema_mode=None):
     """Retry a refused inspection on the same baseline without charging an author repair."""
     retries = completeness.NOT_PERFORMED_LIMIT
-    schema_mode = None
     for attempt in range(retries):
         try:
             options = {"schema_mode": schema_mode} if schema_mode else {}
-            return inspect(ws, scope, manifest, design, checks, assigned, **options)
+            result = inspect(ws, scope, manifest, design, checks, assigned, **options)
+            return {**result, "response_mode": schema_mode} if schema_mode else result
         except (Refused, TimeoutError, subprocess.TimeoutExpired) as exc:
             if attempt + 1 == retries:
                 raise Refused(f"INSPECTION_RETRY_EXHAUSTED:{scope}:{exc}") from exc
@@ -1301,6 +1301,20 @@ def inspect_scope(ws, scope, manifest, design, checks, assigned):
                 schema_mode = "json_object"
             print(json.dumps({"phase": PHASE, "scope": scope, "status": "INSPECTION_RETRY", "attempt": attempt + 1,
                               "reason": code, "response_mode": schema_mode or "profile"}), flush=True)
+
+
+def inspection_retry_modes(previous):
+    if MODULE != "tim" or previous is None or not (previous / swe2_acceptance.FINAL).is_file():
+        return {}
+    terminal = read(previous / swe2_acceptance.FINAL)
+    if terminal["phase_outcome"] != "BLOCKED":
+        return {}
+    reason = terminal.get("reason") or ""
+    prefix, _, detail = reason.partition(":")
+    scope, _, code = detail.partition(":")
+    if prefix == "INSPECTION_RETRY_EXHAUSTED" and scope in SCOPES and ("NOT_JSON:" in code or "EMPTY_MODEL_OUTPUT:" in code):
+        return {scope: "json_object"}
+    return {}
 
 
 def checkpoint(run, baseline, inputs, checklist_seal, evidence, candidates=None):
@@ -1363,7 +1377,7 @@ def retained_checks(prior):
     return {row["id"] for row in prior["items"] if row["verdict"] == "PASS" and row["id"] not in failed}
 
 
-def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache):
+def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache, *, retry_modes=None):
     verify_frozen(run, baseline, current, inputs, checklist_seal)
     evidence = {}
     skill_sha = structured.skill("swe2-inspector")["sha256"]
@@ -1384,7 +1398,11 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
         else:
             status(run, state="INSPECTING", baseline=baseline, scope=scope)
             remaining = [check for check in assigned if check not in retained]
-            review = inspect_scope(ws, scope, manifest, current, checks, remaining)
+            response_mode = (retry_modes or {}).get(scope)
+            if MODULE == "tim" and prior.get("inspector") == INSPECTOR and prior.get("skill_sha256") == skill_sha:
+                response_mode = response_mode or prior.get("response_mode")
+            options = {"schema_mode": response_mode} if response_mode == "json_object" else {}
+            review = inspect_scope(ws, scope, manifest, current, checks, remaining, **options)
             if retained:
                 review["items"] += [row for row in prior["items"] if row["id"] in retained]
                 review["asil_b"] += [row for row in prior["asil_b"] if row["parent_check"] in retained]
@@ -1637,6 +1655,7 @@ def run_pilot(ws, run, previous=None):
         pending = {"scope": OVERALL, "id": "AUTHOR_VALIDATION", "observed": [reason]}
     else:
         current, cache = recover_checkpoint(previous, inputs, checklist_seal, controls)
+    retry_modes = inspection_retry_modes(previous)
     execution_mode = os.environ.get("FORGE_SWE2_EXECUTION_MODE")
     swe2_acceptance.register(run, controls, {**handoff, "module": MODULE.upper(), "assumption_sources": upstream,
                                            "execution_mode": execution_mode}, inputs, previous)
@@ -1669,7 +1688,8 @@ def run_pilot(ws, run, previous=None):
                     state="FROZEN", cycle=cycle, baseline=baseline, verified_at=utc_now(), frozen=cycle + 1, scope=None,
                     progress={"judged": 0, "passed": 0, "total": sum(len(assigned) for assigned in controls["checks"].values())},
                     scope_progress={}, inspection_updated_at=None, focus=None)
-        review = inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache)
+        review = inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache,
+                             retry_modes=retry_modes)
         summary = score(review, checks)
         if bind_inputs(ws)[1] != inputs:
             raise Refused("UPSTREAM_CHANGED_DURING_INSPECTION")

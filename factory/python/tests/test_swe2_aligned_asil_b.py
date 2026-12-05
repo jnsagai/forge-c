@@ -249,9 +249,20 @@ def test_tim_inspection_retries_an_empty_reply_with_the_same_frozen_scope(design
 
     monkeypatch.setattr(pilot, "inspect", inspect)
     assert pilot.inspect_scope(Path.cwd(), "HAL_TIM", {}, design, {}, ["SWE2-20"]) == {
-        "items": [verdict("SWE2-20")]
+        "items": [verdict("SWE2-20")], "response_mode": "json_object",
     }
     assert modes == [None, "json_object"]
+
+
+def test_tim_successor_starts_with_the_recovery_mode_for_only_the_failed_scope(tmp_path, monkeypatch):
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    scope = pilot.SCOPES[0]
+    terminal = tmp_path / pilot.swe2_acceptance.FINAL
+    pilot.write(terminal, {"phase_outcome": "BLOCKED",
+                           "reason": f"INSPECTION_RETRY_EXHAUSTED:{scope}:MODEL_RESPONSE_REFUSED:swe2-inspector:NOT_JSON:Expecting value"})
+    assert pilot.inspection_retry_modes(tmp_path) == {scope: "json_object"}
+    pilot.write(terminal, {"phase_outcome": "BLOCKED", "reason": f"INSPECTION_RETRY_EXHAUSTED:{scope}:INSPECTION_INCOMPLETE"})
+    assert pilot.inspection_retry_modes(tmp_path) == {}
 
 
 @pytest.fixture
