@@ -124,17 +124,6 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .hall-kpis div { display: grid; }
 .hall-kpis b { font-family: var(--display); font-size: 24px; font-weight: 700; line-height: 1.1; }
 .cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 12px; }
-.swe2-cells { align-items: start; }
-.swe2-cell { padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--line); border-radius: 6px; background: var(--panel); min-width: 0; }
-.swe2-cell[data-state="working"] { border-left-color: var(--safety); }
-.swe2-cell[data-state="complete"] { border-left-color: var(--go); }
-.swe2-cell[data-state="blocked"] { border-left-color: var(--stop); }
-.swe2-cell h3 { margin: 0; font-size: 15px; }
-.swe2-cell p { margin: 5px 0; }
-.swe2-cell summary { cursor: pointer; margin-top: 6px; }
-.swe2-evidence { display: grid; gap: 6px; padding-left: 16px; max-height: 18rem; overflow: auto; overflow-wrap: anywhere; }
-.swe2-evidence b { display: block; }
-.swe2-context { display: flex; flex-wrap: wrap; gap: 5px 16px; }
 .cell { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; display: grid; grid-template-rows: auto auto 1fr; overflow: hidden; }
 .cell-head { display: flex; align-items: center; gap: 9px; padding: 9px 11px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
 .cell-head .t { display: grid; min-width: 0; }
@@ -155,6 +144,7 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .counters b { font-family: var(--mono); color: var(--ink); font-weight: 500; }
 .tool-detail { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12px; display: grid; gap: 4px; }
 .tool-detail .step { font-size: 11px; }
+.cell-foot details .tool-detail { max-height: 18rem; overflow: auto; overflow-wrap: anywhere; }
 .what { font-size: 12px; color: var(--muted); }
 .why { font-size: 12px; color: var(--stop); }
 
@@ -742,9 +732,9 @@ function gauge(value, max, label, unit) {
       <circle cx="46" cy="50" r="4" fill="var(--ink)"/></svg>
     <div class="g-val">${value == null ? "—" : esc(value)} <span class="muted">${esc(unit)}</span></div><div class="g-lab">${esc(label)}</div></div>`;
 }
-function segs(done, total) {
+function segs(done, total, running = true) {
   const on = total ? Math.round(done / total * 20) : 0;
-  return `<div class="segs" aria-hidden="true">${Array.from({length: 20}, (_, i) => `<i class="${i < on ? "on" : i === on && done < total ? "head" : ""}"></i>`).join("")}</div>`;
+  return `<div class="segs" aria-hidden="true">${Array.from({length: 20}, (_, i) => `<i class="${i < on ? "on" : i === on && done < total && running ? "head" : ""}"></i>`).join("")}</div>`;
 }
 const mins = (s) => s == null ? "—" : s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`;
 function testsBar(t) {  // owner 2026-11-01: tests to run and tests already run, live while the tool runs
@@ -765,7 +755,7 @@ function barHtml(b, c) {
       <span><b>${done}</b> / ${b.steps.length} complete</span></div><div class="steps">${steps}</div></div>`;
   }
   if (b.kind === "measured") {
-    return `<div class="prog">${segs(b.done, b.total)}<div class="row"><span>${tag("measured")} <b>${b.done}</b> / ${b.total} ${esc(b.unit)}</span><span>${b.eta ? `ETA <b>${esc(clk(b.eta_at) || b.eta)}</b>${etaIn(b.eta_at)}` : ""}</span></div>${b.sub ? `<div class="row"><span class="steps"><span class="step now">${esc(b.sub)}</span></span></div>` : ""}</div>`;
+    return `<div class="prog">${segs(b.done, b.total, b.running)}<div class="row"><span>${tag("measured")} <b>${b.done}</b> / ${b.total} ${esc(b.unit)}</span><span>${b.eta ? `ETA <b>${esc(clk(b.eta_at) || b.eta)}</b>${etaIn(b.eta_at)}` : ""}</span></div>${b.sub ? `<div class="row"><span class="steps"><span class="step now">${esc(b.sub)}</span></span></div>` : ""}</div>`;
   }
   if (b.kind === "estimate") {
     const known = b.pct != null;
@@ -774,9 +764,9 @@ function barHtml(b, c) {
       <div class="row"><span>${tag("estimate")} ${known ? `<b>${mins(b.elapsed_s)}</b> of ~${mins(b.typical_s)} typical (${b.n} run${b.n === 1 ? "" : "s"})` : `<b>${mins(b.elapsed_s)}</b> in this node · no earlier run of it`}</span><span>${b.eta ? `ETA <b>${esc(clk(b.eta_at) || b.eta)}</b>${etaIn(b.eta_at)}${b.eta_basis === "longest" ? ' <span class="late">longest earlier run</span>' : ""}` : b.eta_basis === "past_longest" ? '<span class="late">longer than every earlier run</span>' : b.over ? '<span class="late">longer than usual</span>' : known ? `${b.pct}%` : ""}</span></div>${wp}</div>`;
   }
   if (b.kind === "step") {
-    const steps = [["checking", "checking"], [b.step === "rejected" || b.step === "rework" ? "rejected" : b.step === "stopped" ? "stopped" : "passed", b.step === "checking" ? "result" : b.step]];
+    const steps = [["checking", b.action || "checking"], [b.step === "rejected" || b.step === "rework" ? "rejected" : b.step === "stopped" ? "stopped" : "passed", b.step === "checking" ? "result" : b.step]];
     return `<div class="prog"><div class="steps">${steps.map(([cls, label], i) => `<span class="step ${i === 0 ? (b.step === "checking" ? "now" : "done") : (b.step === "checking" ? "" : cls)}">${esc(label)}</span>`).join('<span class="step-sep">▸</span>')}</div>
-      <div class="row"><span>${tag("measured")} ${b.step === "checking" ? "check running" : `last decision <b>${esc(b.decision || b.step)}</b>`}</span>${b.step === "checking" ? "" : nextEta(b)}</div></div>`;
+      <div class="row"><span>${tag("measured")} ${b.step === "checking" ? esc(b.activity || "check running") : `last decision <b>${esc(b.decision || b.step)}</b>`}</span>${b.step === "checking" ? "" : nextEta(b)}</div></div>`;
   }
   if (b.kind === "tools") {
     const cls = {passed: "passed", failed: "rejected", pending: ""};
@@ -792,9 +782,13 @@ function toolDetail(d) {
   const st = (t) => t.status === "PASS" ? "passed" : t.status ? "rejected" : "";
   return `<ul class="tool-detail">${d.map((t) => `<li><span class="step ${st(t)}">${esc(t.tool)}</span> <b>${t.runs}</b> run${t.runs === 1 ? "" : "s"}${t.failed ? `, <span class="late">${t.failed} not passed</span>` : ""}${t.tests ? ` · ${t.tests.done}/${t.tests.total} ${esc(t.tests.unit || "tests")}${t.tests.failed ? `, <span class="late">${t.tests.failed} failed</span>` : ""}` : ""}<br><span class="muted">${esc(t.status || "")}: ${esc(t.summary || "")}</span></li>`).join("")}</ul>`;
 }
+function cellEvidence(groups) {
+  return (groups || []).map(({id, label, rows}) => rows?.length ? `<details class="more" data-more="${esc(id)}"${FLOOR_OPEN[id] ? " open" : ""}>` +
+    `<summary>${esc(label)}</summary><div class="body"><ul class="tool-detail">${rows.map((row) => `<li><b>${esc(row.label)}</b><br>${esc(row.text)}</li>`).join("")}</ul></div></details>` : "").join("");
+}
 function cellCard(c) {
   const st = c.state === "ready" ? "idle" : c.state, p = c.progress, s = c.speed;
-  return `<article class="cell s-${st}" data-cell="${esc(c.id)}" tabindex="0" aria-label="${esc(c.name)}: ${STATE_TEXT[c.state] || c.state}">
+  return `<article class="cell s-${st}" data-cell="${esc(c.id)}" tabindex="0" aria-label="${esc(c.name)}: ${STATE_TEXT[c.state] || c.state}"${c.current ? ' aria-current="step"' : ""}>
     <div class="cell-head">${stack()}<div class="t"><h3>${esc(c.name)}</h3><span>${esc(c.tag)}</span></div><span class="state-tag">${STATE_TEXT[c.state] || esc(c.state)}</span></div>
     <div class="machine">${arm()}<div class="readout">
       ${c.job ? `<div class="job">${esc(c.job)}</div>` : `<div class="job muted">No job</div>`}
@@ -806,6 +800,7 @@ function cellCard(c) {
       ${toolDetail(c.detail)}
       ${c.why ? `<div class="why">${esc(c.why)}</div>` : ""}
       <div class="what">${esc(c.what)}</div>
+      ${cellEvidence(c.evidence)}
     </div></article>`;
 }
 function renderKpis(d) {
@@ -914,29 +909,40 @@ function renderHalls(d) {
 function visibleHalls(d) {
   return d.focus ? d.halls.filter((h) => h.state !== "out") : d.halls;
 }
-function renderSWE2Progress(view) {
-  const states = {complete: "Complete", working: "In progress", pending: "Pending", blocked: "Blocked", skipped: "Not needed", waiting: "Waiting for verification"};
+function swe2Cells(view) {
+  const states = {complete: "done", working: "working", pending: "waiting", blocked: "stopped", skipped: "idle", waiting: "waiting"};
   const scopes = {HAL_SPI: "HAL", LL_SPI: "LL", HAL_TIM: "HAL", LL_TIM: "LL", SHARED: "Shared design", whole_architecture: "Whole architecture"};
-  const details = (id, label, rows) => rows?.length ? `<details data-more="${esc(id)}"${FLOOR_OPEN[id] ? " open" : ""}>` +
-    `<summary>${esc(label)}</summary><ul class="swe2-evidence">${rows.map((row) => `<li><b>${esc(row.label)}</b>${esc(row.text)}</li>`).join("")}</ul></details>` : "";
-  const when = (label, at) => at ? `<span class="note">${label} <time datetime="${esc(at)}" title="${esc(at)}">${esc(stAgo(Date.parse(at)))}</time></span>` : "";
-  const context = `<div class="swe2-context"><span>Order <b>${esc(stOrder(view.order))}</b></span>` +
-    (view.baseline ? `<span title="${esc(view.baseline)}">Baseline <b>${esc(view.baseline.slice(0, 12))}</b></span>` : "") +
-    when("Last activity", view.updated_at) + when("Last verified progress", view.last_verified_at) + `</div>`;
-  const notice = view.reason ? `<p class="note">${view.interrupted ? "Recovery required · " : ""}${esc(view.reason)}</p>` : "";
-  return context + notice + `<div class="cells swe2-cells">${view.cells.map((cell) => {
+  const actions = {intake: "Verify inputs", source_reconciliation: "Reconcile sources", architecture_authoring: "Draft design",
+    freeze: "Validate PlantUML", independent_inspection: "Inspect", rework: "Repair", acceptance_and_handoff: "Check acceptance"};
+  return view.cells.map((cell) => {
     const key = `swe2-${view.order}-${cell.id}`;
-    const groups = (cell.groups || []).map((group) => {
-      const count = group.total == null ? group.summary : `${group.judged}/${group.total} judged · ${group.passed} passed · ${group.reused} reused`;
-      return details(`${key}-${group.id}`, `${scopes[group.id] || group.id} · ${count}`, group.details);
-    }).join("");
-    return `<article class="swe2-cell" data-state="${esc(cell.state)}"${view.active === cell.id ? ' aria-current="step"' : ""}>` +
-      `<h3>${esc(cell.title)}</h3><span class="note">${esc(states[cell.state] || cell.state)}</span>` +
-      (cell.summary ? `<p>${esc(cell.summary)}</p>` : "") +
-      (cell.state === "working" && cell.current_scope ? `<p class="note">Reviewing ${esc(scopes[cell.current_scope] || cell.current_scope)}</p>` : "") +
-      groups + details(key, "Evidence", cell.details) +
-      `<div>${when("Updated", cell.updated_at)}</div></article>`;
-  }).join("")}</div>`;
+    const state = cell.state === "working" && cell.id === "rework" ? "rework" : states[cell.state] || "idle";
+    const current = cell.id === view.active;
+    const scope = scopes[cell.current_scope] || cell.current_scope;
+    const totals = cell.totals;
+    let bar = {kind: state === "waiting" ? "waiting" : "idle"};
+    if (totals?.total > 0) {
+      bar = {kind: "measured", done: totals.judged, total: totals.total, unit: "checks judged",
+        running: state === "working", sub: state === "working" ? scope : null};
+    } else if (["done", "stopped", "working", "rework"].includes(state)) {
+      bar = {kind: "step", action: actions[cell.id], activity: "Step in progress",
+        step: state === "done" ? "complete" : state === "stopped" ? "stopped" : "checking"};
+    }
+    const evidence = (cell.groups || []).map((group) => ({id: `${key}-${group.id}`,
+      label: `${scopes[group.id] || group.id} · ${group.total == null ? group.summary : `${group.judged}/${group.total} judged · ${group.passed} passed · ${group.reused} reused`}`,
+      rows: group.details}));
+    evidence.push({id: key, label: "Evidence", rows: cell.details});
+    const updated = cell.updated_at || (current ? view.updated_at : null);
+    const timestamps = [updated && `Updated ${stAgo(Date.parse(updated))}`,
+      current && view.last_verified_at && `Last verified progress ${stAgo(Date.parse(view.last_verified_at))}`];
+    const order = stOrder(view.order);
+    const summary = totals && cell.summary?.startsWith(`${totals.judged}/${totals.total} judged`) ? null : cell.summary;
+    return {id: key, name: cell.title, state, current, bar, evidence, tag: current && summary ? order : "",
+      job: summary || (current || totals?.judged ? order : null),
+      counters: totals ? [["Passed", totals.passed], ["Reused", totals.reused]] : [],
+      why: current && view.reason ? `${view.interrupted ? "Recovery required · " : ""}${view.reason}` : null,
+      what: timestamps.filter(Boolean).join(" · ")};
+  });
 }
 function renderHall(d) {
   const h = visibleHalls(d).find((x) => x.id === selected);
@@ -945,9 +951,9 @@ function renderHall(d) {
   const requirements = hallTally(h.requirements, "Requirements passed individually", "Individual passes / assembled requirements. The shift counts only the latest attempt in each retry chain.");
   const kpis = h.id === "SHIP" ? "" : `<div class="hall-kpis">${artifacts}${requirements}<div><span class="label">Entered</span><b>${h.entered}</b></div><div><span class="label">Passed</span><b>${h.passed}</b></div><div><span class="label">Rework cycles</span><b>${h.reworks}</b></div><div><span class="label">Stopped</span><b>${h.stopped}</b></div></div>`;
   const active = (c) => Number(c.state === "working" || c.state === "rework");
-  const cells = [...h.cells].sort((a, b) => active(b) - active(a));
+  const cells = (h.swe2_progress ? swe2Cells(h.swe2_progress) : [...h.cells]).sort((a, b) => active(b) - active(a));
   renderChanged($("#hall-detail"), `<div class="hall-detail-head"><div><h2>${h.id} · ${esc(h.name)}</h2></div>${kpis}</div>` +
-    (h.swe2_progress ? renderSWE2Progress(h.swe2_progress) : cells.length ? `<div class="cells">${cells.map(cellCard).join("")}</div>` :
+    (cells.length ? `<div class="cells">${cells.map(cellCard).join("")}</div>` :
       `<p class="note">${esc(h.note || "No orders have reached this hall in this shift.")}</p>`));
 }
 function renderOrders(d) {
