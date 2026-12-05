@@ -265,6 +265,43 @@ def test_tim_successor_starts_with_the_recovery_mode_for_only_the_failed_scope(t
     assert pilot.inspection_retry_modes(tmp_path) == {}
 
 
+def test_tim_component_contract_keeps_assumption_evidence_in_scope(design, monkeypatch):
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    monkeypatch.setattr(pilot, "evidence", lambda *_: [])
+    scope = pilot.COMPONENTS[0]
+    assumption = {"id": "tim-dma-ownership", "scope": pilot.OVERALL, "assumption": "Ownership is provisional",
+                  "revalidation": "Confirm ownership against the vendor reference"}
+    design = {**design, "upstream_assumptions": [assumption]}
+    item = "SWE2-07"
+    checks = {item: {"criterion": "Document the design decisions", "severity_if_failed": "major"}}
+    include_assumption_verdict = False
+
+    def model_call(model, role, task, instructions, sources, criteria, schema):
+        material = json.loads(sources[-1]["text"])["design"]
+        row, = material["upstream_assumptions"]
+        assert row["id"] == assumption["id"]
+        items = [dict(verdict(item), editorial=False, carry_forward=False, downstream_impact="", closure_check="")]
+        response = {"items": items, "asil_b": []}
+        if task == f"inspect:{scope}":
+            assert "Return only items and asil_b" in instructions
+            assert "upstream_assumptions" not in schema["properties"]
+            misplaced = {**response, "upstream_assumptions": [verdict(row["id"])]}
+            assert pilot.structured.validate(misplaced, schema)
+        else:
+            assert row["revalidation"] == assumption["revalidation"]
+            response["upstream_assumptions"] = [verdict(row["id"])] if include_assumption_verdict else []
+        assert not pilot.structured.validate(response, schema)
+        return response
+
+    monkeypatch.setattr(pilot, "model_call", model_call)
+    assert pilot.inspect(Path.cwd(), scope, {}, design, checks, [item])["upstream_assumptions"] == []
+    with pytest.raises(pilot.Refused, match="UPSTREAM_ASSUMPTION_INSPECTION_INCOMPLETE"):
+        pilot.inspect(Path.cwd(), pilot.OVERALL, {}, design, checks, [item])
+    include_assumption_verdict = True
+    result = pilot.inspect(Path.cwd(), pilot.OVERALL, {}, design, checks, [item])
+    assert result["upstream_assumptions"] == [verdict(assumption["id"])]
+
+
 @pytest.fixture
 def inspection(tmp_path, monkeypatch, design):
     checks, scopes, checklist_seal, _ = pilot.checklist()

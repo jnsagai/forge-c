@@ -92,6 +92,7 @@ REVIEW = obj(
         citations={**array(obj(source=TEXT, excerpt={**TEXT, "minLength": 8, "maxLength": 400})), "minItems": 1},
     )),
 )
+COMPONENT_REVIEW = obj(**{key: REVIEW["properties"][key] for key in ("items", "asil_b")})
 ASIL_B_ITEMS = {
     "SWE2-13": {"ISO6-T02-1A", "ISO6-T02-1B", "ISO6-T03-1A"},
     "SWE2-20": {"ISO6-T03-1F", "ISO6-T03-1I"},
@@ -1167,6 +1168,25 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None)
     locators = {key: value["path"] for key, value in refs.items()}
     sources.append({"path": f"frozen PlantUML and evidence for {scope}", "sha256": identity(material),
                     "text": json.dumps({"design": material, "citation_sources": locators}, ensure_ascii=False)})
+    review_schema = REVIEW
+    assumption_instructions = (
+        "For whole_architecture, give one separate PASS or FAIL per registered upstream assumption in "
+        "upstream_assumptions; for component reviews return an empty array. Judge its scope, cited basis, effect and "
+        "revalidation. "
+    )
+    if MODULE == "tim":
+        if scope == OVERALL:
+            assumption_instructions = (
+                "Give one separate PASS or FAIL per registered assumption in upstream_assumptions. "
+                "Judge each assumption's scope, cited basis, effect and revalidation. "
+            )
+        else:
+            review_schema = COMPONENT_REVIEW
+            assumption_instructions = (
+                "Use the supplied assumptions as evidence for component checks. Report their effects under the "
+                "applicable items. The whole-architecture review owns the separate assumption verdicts. "
+                "Return only items and asil_b in this component response. "
+            )
     instructions = (
         f"Independently inspect {scope} against every supplied SWE.2 check ID and the frozen inputs. "
         "Read the actual model, not claims of completeness. PlantUML defines the architecture. Markdown "
@@ -1178,9 +1198,8 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None)
         "Mark carry_forward only for a remaining SWE2-07 or SWE2-30 finding whose impact is bounded and documented "
         "and leaves behavior, requirement coverage, architecture interfaces and safety intact. Explain the downstream "
         "impact, the affected decision if any, and the independent closure check. "
-        "For whole_architecture, give one separate PASS or FAIL per registered upstream assumption in "
-        "upstream_assumptions; for component reviews return an empty array. Judge its scope, cited basis, effect and "
-        "revalidation. A sound provisional assumption does not fail a check solely because its SWE.1 finding is open. "
+        f"{assumption_instructions}"
+        "A sound provisional assumption does not fail a check solely because its SWE.1 finding is open. "
         "Fail a missing or unsupported assumption, or one used to assert unverified behavior, satisfy a safety control, "
         "or contradict the pinned source. Keep all other SWE.2 checks mandatory. "
         "Return the parent checks in items and one separate PASS or FAIL per ISO6 item in asil_b. "
@@ -1203,7 +1222,7 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None)
     criteria = [f"{i} [{checks[i]['severity_if_failed']}] {checks[i]['criterion']}" for i in assigned]
     criteria += [f"{item} under {parent}: {criterion}" for item, (parent, criterion) in properties.items()]
     response_mode = {"schema_mode": schema_mode} if schema_mode else {}
-    response = model_call(INSPECTOR, "swe2-inspector", f"inspect:{scope}", instructions, sources, criteria, REVIEW,
+    response = model_call(INSPECTOR, "swe2-inspector", f"inspect:{scope}", instructions, sources, criteria, review_schema,
                           **response_mode)
     alternatives = {proposal["item"]: proposal for proposal in material.get("asil_b_alternatives", [])
                     if proposal["scope"] == scope}
