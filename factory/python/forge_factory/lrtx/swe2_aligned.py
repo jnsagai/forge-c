@@ -751,10 +751,23 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     is_validation = fix["id"] == "AUTHOR_VALIDATION"
     query = " ".join(str(fix.get(key) or "") for key in ("affected_element", "expected", "observed", "correction", "evidence"))
     segments = repair_segments(current, scope)
+    target_assumption = fix.get("assumption_id")
+    registered_assumption = None
+    repair_schema = REPAIR_SCHEMA
+    if target_assumption:
+        for i, row in enumerate(current["upstream_assumptions"]):
+            if row["id"] == target_assumption and f"upstream_assumptions/{i}" in segments:
+                registered_assumption = row
+                break
+        if registered_assumption is None:
+            raise RepairRefused("REPAIR_ASSUMPTION_OUTSIDE_SCOPE")
+        assumption_fields = REPAIR_TABLES["upstream_assumptions"]["items"]["properties"]
+        repair_schema = obj(**REPAIR_SCHEMA["properties"],
+                            assumption=obj(**{key: spec for key, spec in assumption_fields.items() if key != "id"}))
     if not is_validation:
         # A finding gets only the assumption rows it names. Keep the others bound to the baseline.
         eligible_assumptions = {f"upstream_assumptions/{i}" for i, row in enumerate(current["upstream_assumptions"])
-                                if row["id"] == fix.get("assumption_id") or row["id"] in query}
+                                if row["id"] != target_assumption and row["id"] in query}
         segments = {key: value for key, value in segments.items()
                     if not key.startswith("upstream_assumptions/") or key in eligible_assumptions}
     repair_context = {"finding": fix, "editable_sections": segments,
@@ -762,6 +775,8 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     if not is_validation:
         repair_context["assumption_inventory"] = [{key: row[key] for key in ("id", "scope")}
                                                   for row in current["upstream_assumptions"]]
+    if registered_assumption:
+        repair_context["registered_assumption"] = registered_assumption
     context_label = "draft evidence and validation findings" if is_validation else "frozen evidence and specific inspection finding"
     required = [*materials[:3], *[source for source in materials[3:] if source["path"] == assumptions],
                 {"path": context_label, "sha256": identity(repair_context),
@@ -789,10 +804,22 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
         "changed engineering claim in the supplied evidence and retain the independent safety review. "
         "Treat missing source evidence as a limitation rather than inventing it."
     )
+    if registered_assumption:
+        instructions += (
+            " Return the updated record for registered_assumption in the assumption object. "
+            "Preserve its meaning and fields that this finding does not affect. "
+            "The factory retains the original assumption ID. Include any necessary accompanying design edits separately."
+        )
     task = "repair-draft-validation" if is_validation else f"repair:{scope}"
-    patch = model_call(AUTHOR, "swe2-author", task, instructions, required, criteria, REPAIR_SCHEMA,
+    patch = model_call(AUTHOR, "swe2-author", task, instructions, required, criteria, repair_schema,
                        optional_sources=optional)
-    return apply_scoped_repair(current, scope, patch, allowed=segments)
+    candidate = apply_scoped_repair(current, scope, patch, allowed=segments)
+    if registered_assumption:
+        candidate["upstream_assumptions"] = [
+            {**patch["assumption"], "id": target_assumption} if row["id"] == target_assumption else row
+            for row in candidate["upstream_assumptions"]
+        ]
+    return candidate
 
 
 def validate_design(ws, design, upstream=None):

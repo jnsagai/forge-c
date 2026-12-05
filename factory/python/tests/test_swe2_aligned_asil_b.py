@@ -333,6 +333,13 @@ def test_tim_rework_exposes_only_the_assumption_named_in_the_finding(design, mon
     def model_call(model, role, task, instructions, sources, criteria, schema, **options):
         context = json.loads(sources[-1]["text"])
         seen.append(context)
+        if "assumption" in schema["properties"]:
+            assert context["registered_assumption"] == original
+            assert "upstream_assumptions/0" not in context["editable_sections"]
+            answer = {"edits": [], "assumption": {key: value for key, value in changed.items() if key != "id"},
+                      "repair": design["repair"]}
+            assert not pilot.structured.validate(answer, schema)
+            return answer
         return {"edits": [{"location": "upstream_assumptions/0", "before": before, "after": after}],
                 "repair": design["repair"]}
 
