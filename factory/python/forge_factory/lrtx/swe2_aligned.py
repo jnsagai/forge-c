@@ -383,8 +383,9 @@ def model_call(model, role, task, instructions, sources, criteria, schema, *, op
 
     packet = build_packet(sources)
     if MODULE == "tim":
+        input_limit = context - reserve - reasoning
         if optional_sources:
-            max_chars = int((context - reserve - reasoning - 64) * structured.CHARS_PER_TOKEN)
+            max_chars = int((input_limit - 64) * structured.CHARS_PER_TOKEN)
             available = max_chars - packet["accounting"]["serialized_chars"]
             selected = list(sources)
             for entry in optional_sources:
@@ -394,8 +395,12 @@ def model_call(model, role, task, instructions, sources, criteria, schema, *, op
                     selected.append(entry)
                     available -= size
             packet = build_packet(selected)
+            # Serialized source framing can be larger than the preliminary character estimate.
+            while len(selected) > len(sources) and packet["accounting"]["estimated_prompt_tokens"] > input_limit:
+                selected.pop()
+                packet = build_packet(selected)
         estimated = packet["accounting"]["estimated_prompt_tokens"]
-        fits = estimated + reserve + reasoning <= context
+        fits = estimated <= input_limit
         print(json.dumps({"phase": PHASE, "task": task, "status": "MODEL_REQUEST_FITS" if fits else "MODEL_REQUEST_REFUSED",
                           "estimated_input_tokens": estimated, "answer_reserve": reserve,
                           "reasoning_reserve": reasoning, "context_tokens": context}), flush=True)
@@ -761,6 +766,8 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
                 break
         if registered_assumption is None:
             raise RepairRefused("REPAIR_ASSUMPTION_OUTSIDE_SCOPE")
+        # Assumption revalidation may update its architectural context. Keep the sealed SWE.1 mappings fixed.
+        segments = {key: value for key, value in segments.items() if not key.startswith(("allocation/", "scenarios/"))}
         assumption_fields = REPAIR_TABLES["upstream_assumptions"]["items"]["properties"]
         repair_schema = obj(**REPAIR_SCHEMA["properties"],
                             assumption=obj(**{key: spec for key, spec in assumption_fields.items() if key != "id"}))

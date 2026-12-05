@@ -336,6 +336,7 @@ def test_tim_rework_exposes_only_the_assumption_named_in_the_finding(design, mon
         if "assumption" in schema["properties"]:
             assert context["registered_assumption"] == original
             assert "upstream_assumptions/0" not in context["editable_sections"]
+            assert not any(key.startswith(("allocation/", "scenarios/")) for key in context["editable_sections"])
             answer = {"edits": [], "assumption": {key: value for key, value in changed.items() if key != "id"},
                       "repair": design["repair"]}
             assert not pilot.structured.validate(answer, schema)
@@ -352,6 +353,35 @@ def test_tim_rework_exposes_only_the_assumption_named_in_the_finding(design, mon
     repaired = pilot.tim_scoped_repair(Path.cwd(), {}, design, targeted, checks, scopes)
     assert repaired["upstream_assumptions"] == [changed]
     assert design["upstream_assumptions"] == [original]
+
+
+def test_tim_repair_drops_only_optional_sources_if_final_framing_exceeds_budget(monkeypatch):
+    from forge_factory.lrtx import profile
+
+    profile_id = "local-rtx-v2-omniverse2-ornith-think-afo-finite-review-20261104"
+    monkeypatch.setenv("FORGE_LRTX_PROFILE", profile_id)
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    local = profile.load(profile_id)
+    model = profile.role_models(local)["author"]
+    input_limit = local["runtime"]["context_limit_tokens"] - 20000 - local["gateway"]["reasoning"][model]["extra_output_tokens"]
+    required = {"path": "frozen finding", "text": "Required evidence", "sha256": "required"}
+    optional = {"path": "extra source", "text": "Optional excerpt", "sha256": "optional"}
+    sizes = []
+
+    def packet(*, sources, **_):
+        sizes.append(len(sources))
+        estimated = input_limit + 1 if sources == [required, optional] else input_limit - 1
+        return {"sources": sources, "accounting": {"estimated_prompt_tokens": estimated, "serialized_chars": 100}}
+
+    def call(packet, **_):
+        assert packet["sources"] == [required]
+        return {"doc": {}, "errors": []}
+
+    monkeypatch.setattr(pilot.structured, "packet", packet)
+    monkeypatch.setattr(pilot.structured, "call", call)
+    assert pilot.model_call(model, "swe2-author", "repair", "Correct the finding", [required], [], {},
+                            optional_sources=[optional]) == {}
+    assert sizes == [1, 2, 1]
 
 
 @pytest.fixture
