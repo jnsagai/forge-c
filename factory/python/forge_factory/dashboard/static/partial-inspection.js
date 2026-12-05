@@ -39,14 +39,15 @@
     const processPolicy = Boolean(data.process_policy);
     const sealed = Boolean(data.continued || data.sealed);
     form.hidden = !data.supported || !data.settings || (sealed && !processPolicy);
-    title.textContent = processPolicy ? "SWE.1 acceptance and handoff" : "SWE.1 inspection threshold";
+    const phase = data.phase || "SWE.1";
+    title.textContent = processPolicy ? `${phase} acceptance and handoff` : "SWE.1 inspection threshold";
     approve.hidden = !(data.review_window && data.status === "REVIEW_REQUIRED");
     const scoreOnly = data.mode === "SWE1_SCORE";
     const terminal = data.mode === "SWE1_TERMINAL";
     const optionLabel = enabled.closest("label");
     optionLabel.hidden = scoreOnly;
-    optionLabel.lastChild.textContent = terminal ?
-      " Allow a SWE.1 pass with documented open findings" : " Continue with gaps to SWE.2";
+    optionLabel.lastChild.textContent = processPolicy || terminal ?
+      ` Allow a ${phase} pass with documented open findings` : " Continue with gaps to SWE.2";
     automatic.closest("label").hidden = scoreOnly || processPolicy;
     threshold.closest("label").hidden = processPolicy;
     manual.closest("label").hidden = !processPolicy;
@@ -60,15 +61,27 @@
     status.textContent = labels[data.status] || (data.continued ? "Continued with gaps to SWE.2." :
       "This order has no partial-inspection route.");
     if (processPolicy) {
-      if (data.status === "WAITING_FOR_LOOP_LIMIT") {
+      if (data.status === "WAITING_FOR_EVIDENCE") {
+        status.textContent = `Waiting for the frozen ${phase} inspection evidence.`;
+      } else if (data.status === "BLOCKED") {
+        status.textContent = `${phase} is held for repair or evidence.`;
+      } else if (data.status === "WAITING_FOR_LOOP_LIMIT") {
         status.textContent = "The factory continues rework while the existing rework rule allows it.";
       } else if (data.status === "DISABLED") {
         status.textContent = "Pass with open findings is off.";
       }
+      if (data.status === "PASS_WITH_OPEN_FINDINGS") status.textContent = `${phase} passed with documented open findings.`;
+      if (data.status === "INFRASTRUCTURE_INTERRUPTED") status.textContent = "The worker exited before acceptance. Recovery is required.";
+      if (data.score_is_prior && checked) score.textContent = "Last completed inspection · " + score.textContent;
       if (checked?.native_verdict) score.textContent += ` · Inspection verdict ${checked.native_verdict}`;
+      const scopes = Object.entries(data.scopes || {}).map(([key, counts]) => {
+        const scope = key === "whole_architecture" ? "Whole architecture" : key.replaceAll("_", " ");
+        return `${scope} ${counts.passed}/${counts.total} passed (${counts.judged} judged)`;
+      });
+      if (scopes.length) score.textContent += (score.textContent ? " · " : "") + scopes.join(" · ");
     }
     if (data.reason === "SCORE_MUST_EXCEED_THRESHOLD") {
-      status.textContent = "The final score must exceed the threshold. Factory repair is required.";
+      status.textContent = "The final score must exceed the threshold. Rework is required.";
     }
     if (scoreOnly) {
       status.textContent = "Inspection score. The threshold decision waits for the in-run inspection-and-fix limit.";
@@ -91,6 +104,7 @@
       const proposal = data.impact?.findings?.[finding.finding_id];
       item.textContent = [finding.requirement_id, finding.criterion, finding.severity, finding.evidence,
         finding.required_action, proposal?.disposition?.replaceAll("_", " "), proposal?.rationale,
+        typeof finding.downstream_impact === "string" ? finding.downstream_impact : null,
         finding.downstream_impact?.disposition === "INDEPENDENT_REVIEW_BEFORE_USE" ?
           "Independent review required before downstream use" : null, finding.owner,
         finding.revalidation?.join(" and ")].filter(Boolean).join(" · ");

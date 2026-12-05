@@ -400,3 +400,21 @@ Use `BL-SWE.1-003` and `INS-SWE.1-003` from that order as the first qualificatio
 Qualification shall also exercise an above-threshold result while verified progress continues, a score exactly at threshold, a missing verdict, a failed mandatory control, and a complete above-threshold baseline with only deferrable findings after rework stops. Expected dispositions are respectively rework, hold, hold, hold, and pass with findings.
 
 Qualification replay on a copy of L52AM reproduced all seven baseline artifact hashes, 210 of 221 checks passed, and 16 original IQ, set and phase finding records. The default produced `PASS_WITH_OPEN_FINDINGS`. Human rework produced `MANUAL_REWORK_REQUIRED`. Each replay preserved the native `FAIL` verdict and an offline `BLOCKED` package containing the applicable receipt and all findings.
+
+### Aligned SWE.2 pilot
+
+The isolated SPI vendor-recovery pilot binds the shared policy, its applicable check inventory and the frozen SWE.1 intake. A verified SWE.1 pass with findings retains its original verdict and full gap register. An open finding that affects an in-scope requirement or has unbounded scope holds SWE.2 acceptance until independently resolved or dispositioned. The pilot stops at SWE.2.
+
+The inspector can carry a documented finding on the decision record or communication record when the evidence bounds its downstream impact and shows it leaves behavior, coverage, interfaces and safety intact. Every ASIL B item and all other applicable checks remain mandatory. The threshold is strictly above 90% by default and is evaluated only after a recorded quality stop. Operator settings expose the per-order human rework switch.
+
+Under the configured state directory, place the output at `workorders/<order>/architecture` to show the aligned order on Plant Floor. An explicit `--previous <prior-order>/architecture` reuses a verified checkpoint from a separate order in the same line. A scope is reused only when its input, model evidence, inspector, and checklist still match the prior passing review. The interruption watcher records a recovery request when the registered worker is gone. Run the existing pilot entry point with `--watchdog-once --output <order>/architecture` to record that request and identify the verified checkpoint, when available. Relaunch uses a new order.
+
+TIM model authoring and downstream SWE.3 continuation require their respective qualified profiles.
+
+### Native SWE.2 through SWE.6
+
+New local ASPICE engineering orders pin each scheduled phase's checklist, required artifacts, and required tool passes. Native phase acceptance adds independent review of the phase report's presentation. This is the only finding type eligible for native SWE.2–SWE.6 carry-forward. The existing technical, tool, traceability, and safety checks are mandatory. The Plant Floor reports raw counts, and a phase scoring exactly 90% is held.
+
+When a complete inspection finds only editorial issues, the author addresses one cited excerpt and completes a checklist covering the correction, the change scope, and how the independent inspector can verify it. The next freeze uses the ordinary presence and tool gates. Existing technical rework routes continue to handle technical findings. Previously passed native inspection items may be reused from proven order lineage only if the original item passed, its entire input packet matches again, its frozen upstream and phase artifacts still match, and its original checklist and inspector configuration are unchanged.
+
+A native phase may continue to the next scheduled phase in the same engineering work order after an accepted editorial-only finding. A phase-scoped work order stops at its declared phase. Cross-order promotion still requires the existing admission and verified dependency rules. A manual hold and any accepted findings are recorded with their original inspection and carried to the offline review package. Live model, line scheduler and cross-order handoff qualification are separate from the model-free gate tests.

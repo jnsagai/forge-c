@@ -69,14 +69,20 @@ def serve(handler, q, lines):
         if local.get("url"):
             code, body = _relay(local["url"], wo, raw)
             return _send(handler, code, body)
-        ws = state_dir() / "workorders" / wo / "workspace"
-        if not ws.is_dir() or ws.resolve() != ws.absolute():
-            return _send(handler, 404, {"error": "Work order unavailable."})
-        from ..inspection import process_acceptance
-        from . import swe1_threshold
+        from ..inspection import native_process_acceptance, process_acceptance
+        from . import swe1_threshold, swe2_acceptance
 
-        controller = (process_acceptance if process_acceptance.selected(ws) else
-                      swe1_threshold if swe1_threshold.supported(ws) else partial)
+        workorder = state_dir() / "workorders" / wo
+        run = workorder / "architecture"
+        if (run / swe2_acceptance.RECORD).is_file() and run.resolve() == run.absolute():
+            ws, controller = run, swe2_acceptance
+        else:
+            ws = workorder / "workspace"
+            if not ws.is_dir() or ws.resolve() != ws.absolute():
+                return _send(handler, 404, {"error": "Work order unavailable."})
+            controller = (native_process_acceptance if native_process_acceptance.selected(ws) else
+                          process_acceptance if process_acceptance.selected(ws) else
+                          swe1_threshold if swe1_threshold.supported(ws) else partial)
         if raw is not None:
             request = json.loads(raw)
             if not isinstance(request, dict):

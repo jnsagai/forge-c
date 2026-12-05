@@ -28,6 +28,7 @@ from ..common import pretty_json, utc_now
 from ..contracts.agent_output import parse
 from ..events.emit import emit
 from . import completeness, outage, partial, process_acceptance, swe1_progress
+from . import native_process_acceptance as native
 from .engine import InspectionError, Store
 
 
@@ -305,7 +306,7 @@ def _apply_inspection_coverage(store, phase, gate):
 
 def step_inspect(store: Store, phase: str, text: str) -> int:
     res = parse(text)
-    if res.ok and res.status == "FAILED" and phase == "SWE.1" and any(
+    if res.ok and res.status == "FAILED" and (phase == "SWE.1" or native.selected(store.workspace, phase)) and any(
             "CALL_REFUSED:CAPABILITY_LIMIT" in issue or "PACKET_TOO_LARGE:" in issue for issue in res.issues):
         _state(store.workspace, phase, {"step": "inspect", "result": outage.INFRA, "status": "INSPECTION_CAPACITY",
                                       "issues": list(res.issues)[:10]})
@@ -325,8 +326,21 @@ def step_inspect(store: Store, phase: str, text: str) -> int:
     if res.ok and swe1_progress.selected(store, phase) and (
             g["reason"].startswith("INS-SWE.1-") or g["reason"] == "PARTIAL_INSPECTION_GAPS"):
         evidence = swe1_progress.inspection_evidence(store)
+    native_evidence = None
+    if (res.ok and res.status in {"PASS", "REWORK"} and native.selected(store.workspace, phase)
+            and g["reason"].startswith(f"INS-{phase}-")):
+        proof = native.evidence(store, phase, native.policy(store.workspace, phase))
+        if proof and not any(hold.startswith("UNJUDGED:") for hold in proof["holds"]):
+            native_evidence = {key: proof[key] for key in ("baseline_hash", "inspection_id", "inspection_sha256",
+                                                          "passed_ids", "inventory", "findings", "holds", "mandatory_findings")}
+        if g["decision"] == "PASS" and (not proof or proof["holds"] or proof["findings"]
+                                        or proof["passed"] != proof["total"]):
+            g = {**g, "decision": "BLOCKED", "reason": "NATIVE_ACCEPTANCE_EVIDENCE_INCOMPLETE"}
+    elif g["decision"] == "PASS" and native.selected(store.workspace, phase):
+        g = {**g, "decision": "BLOCKED", "reason": "NATIVE_ACCEPTANCE_INSPECTION_NOT_CONFIRMED"}
     _state(store.workspace, phase, {"step": "inspect", "agent_status": res.status, "agent_ok": res.ok, "gate": g}
-           | ({"swe1_loop_evidence": evidence} if evidence else {}))
+           | ({"swe1_loop_evidence": evidence} if evidence else {})
+           | ({"process_evidence": native_evidence} if native_evidence else {}))
     print(json.dumps(g))
     from ..assurance import observe  # EASA-T022: observe-only assurance gate; never changes this decision
 
@@ -645,8 +659,8 @@ def step_route(store: Store, phase: str) -> int:
         print(json.dumps(g))
         return 1
     if phase == "SWE.1":
-        from .recovery_context import selected
         from ..brownfield import manifest_of
+        from .recovery_context import selected
         if selected(manifest_of(store.workspace)):
             prior = [json.loads(x) for x in _epoch_lines(store.workspace, phase, store.budget_start())]
             last = next((v for v in reversed(prior) if v.get("step") in {"author", "inspect"}), {})
@@ -669,7 +683,19 @@ def step_route(store: Store, phase: str) -> int:
                                                        and process_acceptance.selected(store.workspace))
     if g["decision"] == "PASS":
         g = _apply_inspection_coverage(store, phase, g)
-    if development.selected(store.workspace):
+    native_mode = native.selected(store.workspace, phase)
+    visits, latest_visit = [], {}
+    if native_mode:
+        visits = [json.loads(row) for row in _epoch_lines(store.workspace, phase, store.budget_start())]
+        latest_visit = next((row for row in reversed(visits) if row.get("step") in {"author", "inspect"}), {})
+        last_gate = latest_visit.get("gate") or {}
+        if str(last_gate.get("reason", "")).startswith("NATIVE_ACCEPTANCE_"):
+            _state(store.workspace, phase, {"step": "route", "gate": last_gate})
+            print(json.dumps(last_gate))
+            return 1
+        if g["decision"] == "PASS" and latest_visit.get("step") == "author" and latest_visit.get("result") == "REJECTED":
+            g = {**g, "decision": "REWORK", "reason": "AUTHOR_REWORK_REJECTED"}
+    if development.selected(store.workspace) and not native_mode:
         if g["decision"] == "PASS":
             _state(store.workspace, phase, {"step": "route", "gate": g})
             return 0
@@ -736,6 +762,29 @@ def step_route(store: Store, phase: str) -> int:
             g = {**g, "rework_policy": "VERIFIED_PROGRESS", "max_rework_cycles": None}
         else:
             exhausted = False  # preserve non-budget blocks and still allow the upstream path below
+    native_stop = None
+    if native_mode and g["decision"] != "PASS":
+        if quality := latest_visit.get("process_evidence"):
+            current = native.evidence(store, phase, native.policy(store.workspace, phase))
+            if current.get("inspection_sha256") == quality["inspection_sha256"]:
+                verified = [row["process_evidence"] for row in visits if row.get("process_evidence")]
+                completed = completed_inspection_loops(visits, phase)
+                if len({proof["inspection_id"] for proof in verified}) > 1:
+                    progress = native.progress(verified[-2], quality)
+                    extension = {"cycle": completed, **progress}
+                    exhausted = not progress["progress"]
+                    stuck = None if progress["progress"] else ("NO_VERIFIED_PROGRESS", progress["why"])
+                    if exhausted and completed:
+                        native_stop = {"completed": completed, "limit": completed,
+                                       "inspection_sha256": quality["inspection_sha256"],
+                                       "reason_code": "NO_VERIFIED_PROGRESS"}
+                else:
+                    exhausted, stuck = False, None
+                if not exhausted:
+                    g = {**g, "decision": "REWORK", "rework_policy": "VERIFIED_PROGRESS"}
+        elif latest_visit.get("step") == "inspect" and (latest_visit.get("gate") or {}).get("decision") == "BLOCKED":
+            g = latest_visit["gate"]
+            exhausted = True
     elif not evidence_policy and exhausted and stuck is None and g["decision"] != "PASS":
         extra = extra_cycles()
         if cycles < budget + extra:
@@ -769,13 +818,16 @@ def step_route(store: Store, phase: str) -> int:
     if g["decision"] != "PASS" and exhausted:
         if stuck is None:
             reason = f"rework budget exhausted ({cycles} failed cycles)"
-        elif stuck[0] in {swe1_progress.RECURRING, swe1_progress.NO_PROGRESS}:
+        elif stuck[0] in {swe1_progress.RECURRING, swe1_progress.NO_PROGRESS, "NO_VERIFIED_PROGRESS"}:
             reason = f"STUCK: {stuck[0]}: {', '.join(stuck[1:])[:120]}; targeted diagnosis required"
         else:
             reason = f"STUCK: identical deterministic rejection twice ({', '.join(stuck)[:120]}); stopped early"
         g = {**g, "decision": "BLOCKED", "reason": reason}
         if partial_mode:
             g = partial_route(store, g, limit=cycles, stuck=stuck)
+        elif native_mode:
+            if native_stop:
+                g = {**g, "decision": "NATIVE_PROCESS_REVIEW", "process_stop": native_stop}
         elif not (stuck and stuck[0] in {swe1_progress.RECURRING, swe1_progress.NO_PROGRESS}) \
                 and advisory_enabled(store.workspace) and store.latest_baseline(phase) and \
                 recovery_state(store.workspace, phase)["state"] != "PENDING":
@@ -787,7 +839,7 @@ def step_route(store: Store, phase: str) -> int:
     if extension is not None:
         g = {**g, "progress_extension": extension}
         if extension["progress"]:
-            label = ("verified progress" if evidence_policy
+            label = ("verified progress" if (evidence_policy or native_mode)
                      else f"progress extension {extension['cycle']}/{extension['of']}")
             if g["decision"] == "BLOCKED":
                 g = {**g, "decision": "REWORK", "reason": f"{g['reason']} ({label})"}
@@ -796,13 +848,13 @@ def step_route(store: Store, phase: str) -> int:
     if g["decision"] == "BLOCKED":
         emit("workflow", "WARN", f"{phase} rework budget exhausted -> BLOCKED", phase=phase)
         return 1
-    if g["decision"] in {"ADVISORY_CONTINUE", "PARTIAL_INSPECTION_REVIEW"}:
+    if g["decision"] in {"ADVISORY_CONTINUE", "PARTIAL_INSPECTION_REVIEW", "NATIVE_PROCESS_REVIEW"}:
         emit("workflow", "WARN", f"{phase} ladder exhausted -> {g['decision']}", phase=phase)
         return 1  # the failure path's advisory node reviews the deviation
     return 0
 
 
-def completed_inspection_loops(visits):
+def completed_inspection_loops(visits, phase="SWE.1"):
     """Count author/fix visits that actually produced a completed independent inspection."""
     frozen, completed = False, 0
     for visit in visits:
@@ -811,7 +863,7 @@ def completed_inspection_loops(visits):
             frozen = str(visit.get("result", "")).startswith("FROZEN")
         elif step == "inspect":
             reason = str((visit.get("gate") or {}).get("reason", ""))
-            settled = reason.startswith("INS-SWE.1-") or reason == "PARTIAL_INSPECTION_GAPS"
+            settled = reason.startswith(f"INS-{phase}-") or (phase == "SWE.1" and reason == "PARTIAL_INSPECTION_GAPS")
             if frozen and visit.get("agent_ok") and settled:
                 completed += 1
                 frozen = False
@@ -953,6 +1005,16 @@ def step_advisory(store: Store, phase: str) -> int:
     route recorded ADVISORY_CONTINUE; otherwise 1, the existing upstream/finalize chain."""
     routes = [json.loads(x) for x in _epoch_lines(store.workspace, phase, store.budget_start()) if '"step": "route"' in x]
     gate = routes[-1].get("gate", {}) if routes else {}
+    if native.selected(store.workspace, phase) and gate.get("decision") == "NATIVE_PROCESS_REVIEW":
+        report = native.verified(store.workspace, phase)
+        if report.get("status") not in {process_acceptance.WITH_FINDINGS, process_acceptance.MANUAL}:
+            report = native.settle(store, phase, gate["process_stop"])
+        held = report["status"] not in {process_acceptance.WITH_FINDINGS, process_acceptance.MANUAL}
+        _state(store.workspace, phase, {"step": "partial", "decision": report["status"],
+                                       "evidence_sha256": report["evidence_sha256"],
+                                       **({"gate": {"decision": "BLOCKED",
+                                                    "reason": report["reason"] or report["status"]}} if held else {})})
+        return 0 if report["status"] == process_acceptance.WITH_FINDINGS else 1
     if phase == partial.PHASE and gate.get("decision") == "PARTIAL_INSPECTION_REVIEW":
         if process_acceptance.selected(store.workspace):
             return _step_process_acceptance(store, phase, gate)
@@ -1068,7 +1130,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--phase", required=True, choices=[f"SWE.{i}" for i in range(1, 7)])
     ap.add_argument("--step", required=True,
                     choices=["author", "inspect", "route", "verify", "upstream", "triage", "return", "advisory",
-                             "partial-pilot-boundary", "demo-snapshot", "demo-repair"])
+                             "partial-pilot-boundary", "demo-snapshot", "demo-repair", "editorial-check", "editorial-freeze"])
     ap.add_argument("--check", default="")
     a = ap.parse_args(argv)
     store = Store(a.workspace.resolve())
@@ -1094,6 +1156,13 @@ def _run_step(store: Store, a: argparse.Namespace) -> int:
 
             print(json.dumps(snapshot(store, a.phase)))
             return 0
+        if a.step == "editorial-check":
+            from ..lrtx.phase_editorial_repair import next_finding
+
+            return 0 if next_finding(store.workspace, a.phase) else 1
+        if a.step == "editorial-freeze":
+            reply = store.workspace / ".forge-run" / "lrtx" / a.phase / "reply.json"
+            return step_author(store, a.phase, reply.read_text() if reply.is_file() else "")
         if a.step == "author":
             rc = step_author(store, a.phase, sys.stdin.read())
         elif a.step == "inspect":

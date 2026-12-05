@@ -64,7 +64,7 @@ def inspector_module(ws: Path, phase: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("step", choices=["author", "code", "tests", "inspect", "continue-check",
-                                     "iq-inspect", "iq-rework", "iq-check",  # iq-*: feature 018 phase 1 (SWE.1)
+                                     "iq-inspect", "iq-rework", "iq-check", "editorial",  # iq-*: feature 018 phase 1 (SWE.1)
                                      "governance", "governance-check"])  # feature 020: functional SWE.1
     ap.add_argument("--of", choices=["author", "code", "tests", "inspect", "iq-inspect", "iq-rework", "governance"],
                     default="author",
@@ -79,6 +79,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--phase", required=True, choices=[f"SWE.{i}" for i in range(1, 7)])
     ap.add_argument("--workspace", type=Path, default=Path("."))
     ap.add_argument("--model", default="")
+    ap.add_argument("--node", default="")
     a = ap.parse_args(argv)
     ws = a.workspace.resolve()
     if (
@@ -146,6 +147,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not a.model:
         ap.error("--model is required")
+    if a.step == "editorial":
+        from . import phase_editorial_repair, visit
+
+        (ws / ".forge-run/lrtx" / a.phase / "reply.json").unlink(missing_ok=True)
+        try:
+            rep = _call(ws, phase_editorial_repair.repair, ws, a.phase, a.model, a.node, a.time_budget)
+        except Exception as exc:  # noqa: BLE001 - record failure before returning to deterministic routing
+            rep = visit.reply(ws, a.phase, "FAILED", [f"EDITORIAL_REWORK_ERROR:{type(exc).__name__}:{str(exc)[:160]}"])
+        print(json.dumps(rep))
+        return 0
     if a.step == "inspect":
         mod = import_module(f"forge_factory.lrtx.{inspector_module(ws, a.phase)}")
 

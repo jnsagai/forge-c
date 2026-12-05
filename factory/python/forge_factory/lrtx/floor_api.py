@@ -928,8 +928,16 @@ def order(ws: Path, now: float | None = None) -> dict:
                               "rejected": 0, "blocked": None, "last": None, "calls": 0, "out_tokens": 0, "model_s": 0,
                               "carried": True, "last_author": None, "last_inspect": None, "last_route": None}
         phases = {ph: phases[ph] for ph in PHASES if ph in phases}
+    from ..inspection import native_process_acceptance, process_acceptance
+
+    for ph, row in phases.items():
+        if acceptance := native_process_acceptance.verified(ws, ph):
+            row["acceptance"] = acceptance["status"]
+            row["score"] = {key: acceptance["evidence"][key] for key in ("passed", "total")}
+    manual = next((ph for ph, row in phases.items() if row.get("acceptance") == process_acceptance.MANUAL), None)
+    with_findings = (phases.get(target) or {}).get("acceptance") == process_acceptance.WITH_FINDINGS
     if pkg is not None:
-        state = "DONE" if (phases.get(target) or {}).get("passed") else "STOPPED"
+        state = "DONE" if (phases.get(target) or {}).get("passed") or with_findings else "STOPPED"
     elif ended:
         state = "STOPPED"
     elif active or node:
@@ -938,7 +946,9 @@ def order(ws: Path, now: float | None = None) -> dict:
         newest = max([p["last"] or 0 for p in phases.values()] + [created or 0])
         state = "STOPPED" if now - newest > STALE_S else "RUNNING"
     note = None
-    if state == "STOPPED":
+    if state == "STOPPED" and manual:
+        note = f"{manual} is waiting for human rework"
+    elif state == "STOPPED":
         note = next((p["blocked"] for p in reversed(list(phases.values())) if p["blocked"]), None) or \
             (f"Fabro run ended ({life.replace(':', ', ')}) before its target phase" if ended else
              "the node stopped before the phase finished" if prog.get("stopped_visit") else "ended before its target phase")
@@ -947,6 +957,9 @@ def order(ws: Path, now: float | None = None) -> dict:
     elif state == "RUNNING" and node:
         note = f"{at} {node['cell']} cell: node {node['node']} ({node['model'] or 'deterministic'})" + \
             (f", {node['elapsed_s'] // 60} min in this node" if node.get("elapsed_s") else "")
+    elif state == "DONE" and with_findings:
+        score = phases[target]["score"]
+        note = f"{target} passed with findings · {score['passed']}/{score['total']} checks passed"
     elif state == "DONE":
         rw = sum(p["reworks"] for p in phases.values())
         note = "every phase at first inspection" if all(p["first_pass"] for p in phases.values() if p["inspections"]) \
@@ -1295,6 +1308,13 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
         except Exception as exc:  # noqa: BLE001 - one unreadable order never hides the floor
             orders.append({"wo": ws.parent.name, "state": "UNKNOWN", "note": f"{type(exc).__name__}", "phases": {},
                            "at": "SWE.1", "target": "SWE.1"})
+    from . import swe2_acceptance
+
+    for run in (state_root() / "workorders").glob("*/architecture"):
+        if (run / swe2_acceptance.RECORD).is_file():
+            observed = swe2_acceptance.floor_order(run, start, focus)
+            if observed:
+                orders.append(observed)
     orders.sort(key=lambda o: o.get("created") or 0)
     sel = next((o for o in orders if focus and (o["wo"] == focus or o["wo"].endswith(focus))), None)
     scope = [sel] if sel else orders

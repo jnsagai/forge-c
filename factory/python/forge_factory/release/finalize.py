@@ -644,6 +644,7 @@ def build_staging(ws: Path, stage: Path, run_id: str, fabro_run_id: str | None) 
 
     achieved = quality_into(ws, stage)  # owner rule 2026-11-03: quality achieved vs the order's target
     all_phases_pass = all(checks[f"swe{p[-1]}_inspection"] for p in PHASES)
+    from ..inspection import native_process_acceptance as native
     from ..inspection.partial import terminal_outcome, terminal_review
 
     if held := terminal_review(ws):
@@ -652,7 +653,14 @@ def build_staging(ws: Path, stage: Path, run_id: str, fabro_run_id: str | None) 
     if advisory:  # owner decision 2026-10-26: the gap register travels in the package for the end-of-run human review
         _w(stage, "quality/advisory-gaps.json", pretty_json({"schema": "forge-c/advisory-gap-register/1",
                                                             "entries": advisory}))
-    disposition = terminal_outcome(ws)
+    reports = {phase: native.verified(ws, phase) for phase in native.PHASES}
+    reports = {phase: report for phase, report in reports.items() if report}
+    if reports:
+        _w(stage, "quality/process-acceptance.json", pretty_json(reports))
+    from ..brownfield import manifest_of
+
+    target = (manifest_of(ws).get("phase_scope") or {}).get("stop_after", "SWE.6")
+    disposition = native.outcome(ws, target) or terminal_outcome(ws)
     quality = {
         "run_status": "COMPLETED" if all_phases_pass else "INCOMPLETE",
         **({"inspection_outcome": disposition} if disposition else {}),

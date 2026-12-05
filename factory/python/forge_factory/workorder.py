@@ -1211,6 +1211,22 @@ def run(
         else:
             manifest[MARKER] = 1
         (ws / ".forge-run/manifest.json").write_text(pretty_json(manifest))
+    if local and not (acp_authors or acp_inspectors or (structured or {}).get("demonstration")):
+        from .inspection import native_process_acceptance
+        from .inspection.engine import PHASES, Store
+
+        active = phases or PHASES
+        planned = [phase for phase in active
+                   if not stop_after or PHASES.index(phase) <= PHASES.index(stop_after)]
+        bindings = native_process_acceptance.bind(Store(ws), manifest, planned)
+        if bindings:
+            if structured is None:
+                structured = {"phases": [], "inspect_phases": [], "model": model}
+            structured["inspect_phases"] = [phase for phase in PHASES
+                                            if phase in bindings or phase in structured["inspect_phases"]]
+            manifest[native_process_acceptance.MARKER] = bindings
+            structured["phase_acceptance"] = list(bindings)
+            (ws / ".forge-run/manifest.json").write_text(pretty_json(manifest))
     graph, nodes = build(
         wo,
         goal=f"{manifest['driver']} for {manifest['target'].get('part_number')} (offline review)",

@@ -13,8 +13,9 @@ from tempfile import TemporaryDirectory
 import yaml
 
 from ..common import REPO_ROOT, canonical_json, sha256_bytes, sha256_file, utc_now
+from ..inspection import completeness, partial, process_acceptance
 from ..inspection.views import plantuml_jar
-from . import structured
+from . import structured, swe2_acceptance
 from .cloud_bridge import ClaudeCliBackend, CodexBackend
 
 PHASE = "SWE.2"
@@ -75,7 +76,8 @@ REVIEW_FIELDS = dict(
     correction=TEXT,
 )
 REVIEW = obj(
-    items=array(obj(**REVIEW_FIELDS, editorial={"type": "boolean"})),
+    items=array(obj(**REVIEW_FIELDS, editorial={"type": "boolean"}, carry_forward={"type": "boolean"},
+                    downstream_impact=TEXT, closure_check=TEXT)),
     asil_b=array(obj(
         **REVIEW_FIELDS,
         approach_assessment={"type": "string",
@@ -116,20 +118,57 @@ def source(ws, path, *, text=None):
     return {"path": path, "sha256": sha256_file(ws / path), "text": text}
 
 
-def bind_inputs(ws):
-    manifest, baseline, inspection = (read(ws / rel) for rel in (MANIFEST, BASELINE, INSPECTION))
-    if (manifest["work_order"], manifest["peripheral"], manifest["layer"]) != (SOURCE_ORDER, "spi", "LL+HAL"):
-        raise Refused("UNEXPECTED_SWE1_SOURCE")
-    if (baseline["baseline_id"], baseline["baseline_hash"], identity(baseline["files"])) != (
-            SOURCE_BASELINE, SOURCE_HASH, SOURCE_HASH):
-        raise Refused("WRONG_SWE1_BASELINE")
-    if (inspection["baseline_id"], inspection["baseline_hash"], inspection["verdict"],
-            inspection["inspector_role"]) != (SOURCE_BASELINE, SOURCE_HASH, "PASS", "swe1-inspector"):
+def swe1_handoff(ws):
+    """Resolve the current SWE.1 baseline and preserve its actual engineering outcome."""
+    manifest = read(ws / MANIFEST)
+    if manifest.get("work_order") == SOURCE_ORDER:
+        baseline, inspection = (read(ws / rel) for rel in (BASELINE, INSPECTION))
+        if (baseline["baseline_id"], baseline["baseline_hash"]) != (SOURCE_BASELINE, SOURCE_HASH):
+            raise Refused("WRONG_SWE1_BASELINE")
+        baseline_ref, inspection_ref = BASELINE, INSPECTION
+    else:
+        if not process_acceptance.selected(ws):
+            raise Refused("SWE1_ACCEPTANCE_PROFILE_REQUIRED")
+        store = partial.Store(ws)
+        baseline = store.latest_baseline("SWE.1")
+        inspections = store.inspections("SWE.1")
+        if not baseline or not inspections or store.stale_reason("SWE.1", baseline):
+            raise Refused("SWE1_BASELINE_NOT_CURRENT")
+        inspection = inspections[-1]
+        baseline_ref = f"configuration/baselines/SWE.1/{baseline['baseline_id']}.json"
+        inspection_ref = f"inspection/SWE.1/{inspection['inspection_id']}.json"
+
+    if (identity(baseline["files"]) != baseline["baseline_hash"]
+            or inspection["baseline_id"] != baseline["baseline_id"]
+            or inspection["baseline_hash"] != baseline["baseline_hash"]
+            or inspection["inspector_role"] != "swe1-inspector"
+            or baseline["author_role"] != "swe1-author" or inspection["author_role"] != baseline["author_role"]):
+        raise Refused("SWE1_INSPECTION_BINDING_INVALID")
+    findings, decision, receipt = [], "PASS", None
+    prospective = process_acceptance.selected(ws)
+    outcome = partial.terminal_outcome(ws) if prospective else None
+    if outcome:
+        receipt = partial.records(ws)[-1]
+        findings, decision = receipt["evidence"]["findings"], process_acceptance.WITH_FINDINGS
+    elif inspection["verdict"] != "PASS" or inspection.get("findings"):
         raise Refused("SWE1_PASS_EVIDENCE_MISSING")
-    if inspection.get("findings") or inspection.get("author_role") == inspection["inspector_role"]:
-        raise Refused("SWE1_INSPECTION_HAS_FINDINGS_OR_ROLE_CONFLICT")
-    files = {MANIFEST: sha256_file(ws / MANIFEST), BASELINE: sha256_file(ws / BASELINE),
-             INSPECTION: sha256_file(ws / INSPECTION), **baseline["files"]}
+    elif prospective and process_acceptance.assess(partial.Store(ws))["status"] != "PASS":
+        raise Refused("SWE1_CLEAN_PASS_EVIDENCE_INCOMPLETE")
+    return {"order": manifest["work_order"], "baseline": baseline["baseline_id"], "baseline_sha256": baseline["baseline_hash"],
+            "inspection": inspection["inspection_id"], "native_verdict": inspection["verdict"], "decision": decision,
+            "findings": findings, "receipt_sha256": identity(receipt) if receipt else None,
+            "baseline_file": baseline_ref, "inspection_file": inspection_ref,
+            "artifact_sha256": baseline["files"]}
+
+
+def bind_inputs(ws):
+    manifest = read(ws / MANIFEST)
+    if (manifest["peripheral"], manifest["layer"]) != ("spi", "LL+HAL"):
+        raise Refused("UNEXPECTED_SWE1_SOURCE")
+    handoff = swe1_handoff(ws)
+    files = {MANIFEST: sha256_file(ws / MANIFEST),
+             **{handoff[key]: sha256_file(ws / handoff[key]) for key in ("baseline_file", "inspection_file")},
+             **handoff["artifact_sha256"]}
     for row in [*manifest["inputs"], *manifest["delivered"]]:
         files[row["path"]] = row["sha256"]
     for path, digest in files.items():
@@ -140,7 +179,7 @@ def bind_inputs(ws):
             raise Refused(f"FROZEN_INPUT_MISMATCH:{path}")
     if not any(row["path"].endswith("hal_driver_guideline.md") for row in manifest["inputs"]):
         raise Refused("HAL_GUIDELINE_MISSING")
-    return manifest, identity(files)
+    return manifest, identity({"files": files, "handoff": handoff})
 
 
 def checklist():
@@ -229,9 +268,17 @@ def evidence(ws, scope, manifest, *, include_delivery=False):
     excerpts = "\n".join(f"{i + 1} {ds_lines[i]}" for i in indexes)
     sources.append(source(ws, ds, text=excerpts))
     gaps = {r["id"]: NUMERIC_SOURCE_GAPS[r["id"]] for r in reqs
-            if r["id"] in NUMERIC_SOURCE_GAPS and not r["links"]}
+            if manifest["work_order"] == SOURCE_ORDER and r["id"] in NUMERIC_SOURCE_GAPS and not r["links"]}
     if gaps:
         sources.append(source(ws, req_path, text=json.dumps({"frozen_numeric_limits_with_open_provenance": gaps})))
+    handoff = swe1_handoff(ws)
+    if handoff["findings"]:
+        affected = {req["id"] for req in reqs}
+        findings = [finding for finding in handoff["findings"] if
+                    not finding["downstream_impact"].get("requirements")
+                    or affected.intersection(finding["downstream_impact"]["requirements"])]
+        sources.append({"path": "verified SWE.1 handoff", "sha256": identity(handoff),
+                        "text": json.dumps({"baseline": handoff["baseline"], "open_findings": findings})})
     return sources
 
 
@@ -359,11 +406,14 @@ def render(root, design):
 
 
 def status(run, **fields):
-    report = {"phase": PHASE, "updated_at": utc_now(), "author": AUTHOR, "inspector": INSPECTOR,
-              "source_order": SOURCE_ORDER, "source_baseline": SOURCE_BASELINE, "threshold": THRESHOLD,
-              **fields}
-    write(run / "status.json", report)
-    print(json.dumps({k: v for k, v in report.items() if k not in {"findings", "asil_b"}}, ensure_ascii=False), flush=True)
+    path = run / "status.json"
+    previous = read(path) if path.is_file() else {}
+    report = {**previous, "phase": PHASE, "updated_at": utc_now(), "author": AUTHOR, "inspector": INSPECTOR,
+              "threshold": THRESHOLD, **fields}
+    write(path, report)
+    compact = {key: report[key] for key in ("phase", "updated_at", "state", "cycle", "scope", "focus", "reason",
+                                           "passed", "total", "percentage") if key in report}
+    print(json.dumps(compact, ensure_ascii=False), flush=True)
 
 
 def create_design(ws, manifest, current=None, fix=None):
@@ -374,6 +424,8 @@ def create_design(ws, manifest, current=None, fix=None):
         "and represent it accurately. The HAL guideline describes newer Cube2 layering. Document concrete deviations "
         "rather than inventing a HAL-to-LL dependency. Follow applicable datasheet and reference manual behavior. "
         "Keep delivered-code observations and documented intent identifiable. Record any open engineering conflict. "
+        "Keep carried SWE.1 findings and the affected design decisions visible. Work products affected by them "
+        "remain awaiting independent disposition. "
         "SWE.1 remains frozen. Vendor source remains frozen. Avoid fixed RAM, CPU or time targets from tests or simulation. "
         "Where frozen SWE.1 prescribes a numeric limit without an approved source, retain its trace and record an "
         "upstream provenance finding. Apply an evidence-based estimate without adopting the unresolved limit. "
@@ -453,6 +505,10 @@ def validate_review(scope, response, assigned, properties, refs, alternatives):
         if not row["evidence"].strip() or (row["verdict"] == "FAIL" and
                 any(not row[key].strip() for key in ("affected_element", "expected", "observed", "correction"))):
             raise Refused(f"INSPECTION_EVIDENCE_MISSING:{scope}:{row['id']}")
+    for row in rows:
+        if row.get("carry_forward") and (row["verdict"] != "FAIL"
+                or not all(row[k].strip() for k in ("downstream_impact", "closure_check"))):
+            raise Refused(f"INSPECTION_DISPOSITION_INCOMPLETE:{scope}:{row['id']}")
     if Counter(row["id"] for row in response["asil_b"]) != Counter(properties.keys()):
         raise Refused(f"ASIL_B_INSPECTION_INCOMPLETE:{scope}")
     reviewed = []
@@ -498,6 +554,9 @@ def inspect(ws, scope, manifest, current, checks, assigned):
         "ASPICE_ONLY, with ASIL B architectural practices applied without claiming an allocated ASIL. "
         "For failures cite the affected model element, expected behavior, observed behavior and one specific "
         "correction. Editorial is true only for text corrections without behavior, trace, safety or coverage impact. "
+        "Mark carry_forward only for a remaining SWE2-07 or SWE2-30 finding whose impact is bounded and documented "
+        "and leaves behavior, requirement coverage, architecture interfaces and safety intact. Explain the downstream "
+        "impact, the affected decision if any, and the independent closure check. "
         "Return the parent checks in items and one separate PASS or FAIL per ISO6 item in asil_b. "
         "For each ISO6 item cite at least one exact excerpt using the supplied citation_sources locator. "
         "A design locator identifies the corresponding field and optional component block in the frozen design. "
@@ -590,6 +649,47 @@ def verify_frozen(run, baseline, design, inputs, checklist_seal):
         raise Refused("FROZEN_ARCHITECTURE_EVIDENCE_CHANGED")
 
 
+def inspect_scope(ws, scope, manifest, design, checks, assigned):
+    """Retry a refused inspection on the same baseline without charging an author repair."""
+    retries = completeness.NOT_PERFORMED_LIMIT
+    for attempt in range(retries):
+        try:
+            return inspect(ws, scope, manifest, design, checks, assigned)
+        except (Refused, TimeoutError, subprocess.TimeoutExpired) as exc:
+            if attempt + 1 == retries:
+                raise Refused(f"INSPECTION_RETRY_EXHAUSTED:{scope}:{exc}") from exc
+
+
+def checkpoint(run, baseline, inputs, checklist_seal, evidence):
+    body = {"baseline": baseline, "inputs": inputs, "checklist": checklist_seal, "reviews": evidence,
+            "policy": swe2_acceptance.order(run)["policy"]["sha256"]}
+    swe2_acceptance.write(run / "review-checkpoint.json", {**body, "sha256": identity(body)})
+
+
+def recover_checkpoint(previous, inputs, checklist_seal, controls):
+    if previous is None:
+        return None, {}
+    saved = read(previous / "review-checkpoint.json")
+    body = {key: value for key, value in saved.items() if key != "sha256"}
+    if (identity(body) != saved["sha256"] or saved["inputs"] != inputs or saved["checklist"] != checklist_seal
+            or saved["policy"] != controls["sha256"] or swe2_acceptance.order(previous)["inputs"] != inputs
+            or not re.fullmatch(r"[a-f0-9]{64}", saved["baseline"])
+            or not set(saved["reviews"]) <= set(SCOPES)):
+        raise Refused("SWE2_PREVIOUS_REVIEW_BINDING_CHANGED")
+    root = previous / "baselines" / saved["baseline"]
+    current = read(root / "architecture_evidence.json")
+    for field, name in VIEWS.items():
+        path = root / name
+        current[field] = path.read_text().strip() if path.is_file() else ""
+    current["decisions"] = (root / "software_architecture.md").read_text().strip()
+    verify_frozen(previous, saved["baseline"], current, inputs, checklist_seal)
+    return current, saved["reviews"]
+
+
+def failed_properties(review):
+    return {row["parent_check"] for row in review["asil_b"] if row["verdict"] == "FAIL"}
+
+
 def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache):
     verify_frozen(run, baseline, current, inputs, checklist_seal)
     evidence = {}
@@ -604,11 +704,26 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
                   and all(row["verdict"] == "PASS" for row in [*prior["items"], *prior["asil_b"]]))
         if reused:
             evidence[scope] = {**prior, "verified_baseline": baseline, "reused": True}
-            continue
-        status(run, state="INSPECTING", baseline=baseline, scope=scope)
-        evidence[scope] = {"digest": digest, "inspected_baseline": baseline, "verified_baseline": baseline,
-                           "inspector": INSPECTOR, "skill_sha256": skill_sha,
-                           **inspect(ws, scope, manifest, current, checks, assigned), "reused": False}
+        else:
+            status(run, state="INSPECTING", baseline=baseline, scope=scope)
+            evidence[scope] = {"digest": digest, "inspected_baseline": baseline, "verified_baseline": baseline,
+                               "inspector": INSPECTOR, "skill_sha256": skill_sha,
+                               **inspect_scope(ws, scope, manifest, current, checks, assigned), "reused": False}
+        verify_frozen(run, baseline, current, inputs, checklist_seal)
+        if (run / swe2_acceptance.RECORD).is_file():
+            checkpoint(run, baseline, inputs, checklist_seal, evidence)
+            by_scope = {}
+            for owner in SCOPES:
+                review = evidence.get(owner, {"items": [], "asil_b": []})
+                failed = failed_properties(review)
+                by_scope[owner] = {
+                    "judged": len(review["items"]), "total": len(checks_for(owner, scopes, manifest)),
+                    "passed": sum(row["verdict"] == "PASS" and row["id"] not in failed for row in review["items"]),
+                    "reused": review.get("reused", False),
+                }
+            status(run, state="INSPECTING", baseline=baseline, scope=scope, verified_at=utc_now(),
+                   progress={key: sum(row[key] for row in by_scope.values()) for key in ("judged", "passed", "total")},
+                   scope_progress=by_scope)
     verify_frozen(run, baseline, current, inputs, checklist_seal)
     cache.update(evidence)
     return evidence
@@ -660,103 +775,184 @@ def unaffected_component_changed(previous, candidate, target):
                                          ("asil_b_alternatives", "scope")))
 
 
-def finish(run, baseline, summary, *, clean=False):
-    gaps = summary["findings"]
-    # The existing open-findings path is a review candidate after rework exhaustion.
-    # Model claims cannot waive missing evidence, safety, coverage, or substantive findings.
-    held = bool(summary.get("upstream_holds"))
-    clean = clean and not held and not gaps
-    eligible = (not held and summary["above_threshold"] and bool(gaps)
-                and all(g["editorial"] and g["id"] in {"SWE2-07", "SWE2-30"} for g in gaps))
-    result = "PASS" if clean else "ELIGIBLE_FOR_OPEN_FINDINGS_REVIEW" if eligible else "BLOCKED"
-    package = {"work_order": run.parent.name, "baseline": baseline, "inspection": summary,
-               "phase_outcome": result, "safety_approval": None, "release_approval": None,
-               "package_status": "REVIEW_CANDIDATE" if clean or eligible else "BLOCKED"}
-    write(run / "offline_review.json", package)
-    status(run, state=result, baseline=baseline, **summary)
-    return 0 if clean else 2
+def carryable_findings(summary, controls):
+    result = []
+    for finding in summary["findings"]:
+        if (finding["id"] not in controls["deferrable_checks"] or finding.get("asil_b_id")
+                or not finding.get("carry_forward")
+                or not all(finding.get(k, "").strip() for k in
+                           ("downstream_impact", "closure_check", "affected_element", "correction", "evidence"))):
+            continue
+        result.append({**finding, "finding_id": identity(finding_key(finding)),
+                       "owner": "swe2-author", "closure_inspector": "swe2-inspector",
+                       "downstream_disposition": "INDEPENDENT_REVIEW_BEFORE_USE"})
+    return result
 
 
-def run_pilot(ws, run):
-    manifest, inputs = bind_inputs(ws)
-    checks, scopes, checklist_seal, policy = checklist()
-    upstream = {r["id"]: NUMERIC_SOURCE_GAPS[r["id"]] for r in selected_requirements(ws, OVERALL)
-                if r["id"] in NUMERIC_SOURCE_GAPS and not r["links"]}
-    run.mkdir(parents=True, exist_ok=True)
-    cache = {}
-    current = None
-    pending = None
-    previous = None
-    consecutive_no_progress = 0
-    current_target = None
-    for cycle in range(len(checks) * len(SCOPES) * policy["maximum_rework_cycles"] + 1):
+def finish(run, baseline, summary, *, stop=None):
+    """Settle a complete inspection using the same acceptance decision as SWE.1."""
+    with swe2_acceptance.lock(run):
+        if (run / swe2_acceptance.FINAL).exists():
+            raise Refused("SWE2_ACCEPTANCE_ALREADY_SEALED")
+        doc = swe2_acceptance.order(run)
+        policy = doc["policy"]
+        settings = swe2_acceptance.settings(run, policy)
+        digest = identity(summary)
+        findings = summary["findings"]
+        gaps = carryable_findings(summary, policy)
+        holds = list(summary.get("upstream_holds", {}))
+        frozen = run / "baselines" / baseline
+        receipt = read(frozen / "baseline.json")
+        if not set(policy["required_artifacts"]) <= set(receipt["files"]):
+            holds.append("REQUIRED_ARCHITECTURE_ARTIFACT_MISSING")
+        carryable = {finding_key(row) for row in gaps}
+        holds += [f"{row['scope']}:{row['id']}" for row in findings if finding_key(row) not in carryable]
+        counts = {"passed": summary["passed"], "total": summary["total"],
+                  "findings": findings, "holds": holds, "inspection_sha256": digest}
+        disposition, reason = process_acceptance.disposition(counts, settings, stop)
+        if disposition == "ELIGIBLE":
+            disposition = process_acceptance.WITH_FINDINGS
+        elif disposition not in {"PASS", process_acceptance.MANUAL}:
+            if not reason and holds:
+                reason = "MANDATORY_CHECK_OR_UPSTREAM_HOLD"
+            disposition = "BLOCKED"
+        passed = disposition in {"PASS", process_acceptance.WITH_FINDINGS}
+        package = {"work_order": doc["work_order"], "baseline": baseline, "source": doc["source"], "inspection": summary,
+                   "phase_outcome": disposition, "reason": reason, "safety_approval": None, "release_approval": None,
+                   "settings": settings, "policy_sha256": policy["sha256"], "inspection_sha256": digest,
+                   "stop": stop, "holds": holds, "open_findings": gaps,
+                   "package_status": "REVIEW_CANDIDATE" if passed else "BLOCKED"}
+        swe2_acceptance.write(run / swe2_acceptance.FINAL, {**package, "receipt_sha256": identity(package)})
+    status(run, state=disposition, baseline=baseline, score=summary, reason=reason,
+           passed=summary["passed"], total=summary["total"], percentage=summary["percentage"])
+    return 0 if passed else 2
+
+
+def quality_stop(summary, completed, reason):
+    return {"inspection_sha256": identity(summary), "completed": completed, "limit": completed,
+            "reason_code": reason}
+
+
+def unresolved_source_findings(handoff, requirements):
+    return {row["finding_id"]: row for row in handoff["findings"]
+            if not row["downstream_impact"].get("requirements")
+            or requirements.intersection(row["downstream_impact"]["requirements"])}
+
+
+def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, retries, cycle):
+    pinned_finding = pending
+    prior_design = current
+    for attempt in range(retries):
         state = "REWORKING" if pending else "AUTHORING"
-        status(run, state=state, cycle=cycle, focus=finding_key(pending) if pending else "HAL_SPI + LL_SPI")
-        candidate = None
-        defects = []
-        prior_design = current
-        pinned_finding = pending
-        for attempt in range(policy["maximum_rework_cycles"]):
-            candidate = create_design(ws, manifest, current, pending)
-            defects = validate_design(ws, candidate)
-            if pending and not all(s.strip() for s in candidate["repair"].values()):
-                defects.append("AUTHOR_REPAIR_CHECKLIST_INCOMPLETE")
-            if pinned_finding and review_material(OVERALL, candidate) == review_material(OVERALL, prior_design):
-                defects.append("REPAIR_CHANGED_NO_EVIDENCE")
-            if not defects and pinned_finding and unaffected_component_changed(prior_design, candidate, pinned_finding["scope"]):
-                defects.append("REPAIR_CHANGED_UNAFFECTED_COMPONENT")
-            if defects:
-                write(run / "author_findings.json", {"cycle": cycle, "attempt": attempt, "findings": defects})
-                current = candidate
-                pending = {"scope": (pending or {}).get("scope", OVERALL), "id": "AUTHOR_VALIDATION",
-                           "correction": "Resolve all deterministic author findings.", "observed": defects}
-                continue
+        status(run, state=state, cycle=cycle, scope=pending["scope"] if pending else None,
+               focus=finding_key(pending) if pending else "HAL_SPI + LL_SPI")
+        candidate = create_design(ws, manifest, current, pending)
+        for field in (*VIEWS, "decisions"):
+            candidate[field] = candidate[field].strip()
+        defects = validate_design(ws, candidate)
+        if pending and not all(s.strip() for s in candidate["repair"].values()):
+            defects.append("AUTHOR_REPAIR_CHECKLIST_INCOMPLETE")
+        if pinned_finding and review_material(OVERALL, candidate) == review_material(OVERALL, prior_design):
+            defects.append("REPAIR_CHANGED_NO_EVIDENCE")
+        if not defects and pinned_finding and unaffected_component_changed(prior_design, candidate, pinned_finding["scope"]):
+            defects.append("REPAIR_CHANGED_UNAFFECTED_COMPONENT")
+        if not defects:
             try:
-                baseline = freeze(run, candidate, inputs, checklist_seal)
+                status(run, state="VALIDATING", cycle=cycle)
+                return candidate, freeze(run, candidate, inputs, checklist_seal)
             except Refused as exc:
                 defects = [str(exc)]
-                write(run / "author_findings.json", {"cycle": cycle, "attempt": attempt, "findings": defects})
-                current = candidate
-                pending = {"scope": (pending or {}).get("scope", OVERALL), "id": "AUTHOR_VALIDATION",
-                           "correction": "Repair renderability of the affected PlantUML file.", "observed": defects}
-                continue
-            break
+        write(run / "author_findings.json", {"cycle": cycle, "attempt": attempt, "findings": defects})
+        current = candidate
+        pending = {"scope": (pending or {}).get("scope", OVERALL), "id": "AUTHOR_VALIDATION",
+                   "correction": "Resolve all deterministic author findings.", "observed": defects}
+    raise Refused("AUTHOR_VALIDATION_EXHAUSTED:" + ",".join(defects[:8]))
+
+
+def run_pilot(ws, run, previous=None):
+    manifest, inputs = bind_inputs(ws)
+    handoff = swe1_handoff(ws)
+    checks, scopes, checklist_seal, policy = checklist()
+    controls = swe2_acceptance.profile(checks, {scope: checks_for(scope, scopes, manifest) for scope in SCOPES})
+    current, cache = recover_checkpoint(previous, inputs, checklist_seal, controls)
+    reqs = selected_requirements(ws, OVERALL)
+    upstream = {r["id"]: NUMERIC_SOURCE_GAPS[r["id"]] for r in reqs
+                if r["id"] in NUMERIC_SOURCE_GAPS and not r["links"]}
+    upstream.update(unresolved_source_findings(handoff, {row["id"] for row in reqs}))
+    swe2_acceptance.register(run, controls, handoff, inputs, previous)
+    pending = None
+    latest = None
+    consecutive_no_progress = 0
+    current_target = None
+    inspections = []
+    retries = policy["maximum_rework_cycles"]
+    for cycle in range(len(checks) * len(SCOPES) * retries + 1):
+        if cycle == 0 and current is not None:
+            status(run, state="VALIDATING", cycle=cycle, focus="Verify prior SWE.2 work products")
+            baseline = freeze(run, current, inputs, checklist_seal)
         else:
-            raise Refused("AUTHOR_VALIDATION_EXHAUSTED:" + ",".join(defects[:8]))
+            current, baseline = author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, retries, cycle)
         if bind_inputs(ws)[1] != inputs:
             raise Refused("UPSTREAM_CHANGED_AFTER_AUTHOR")
-        current = candidate
+        status(run, state="FROZEN", cycle=cycle, baseline=baseline, verified_at=utc_now(), frozen=cycle + 1, scope=None,
+               progress={"judged": 0, "passed": 0, "total": sum(len(checks_for(k, scopes, manifest)) for k in SCOPES)},
+               scope_progress={})
         review = inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache)
         summary = score(review, checks)
         summary["upstream_holds"] = upstream
         if bind_inputs(ws)[1] != inputs:
             raise Refused("UPSTREAM_CHANGED_DURING_INSPECTION")
         write(run / f"inspection-{cycle:03d}.json", {"baseline": baseline, "by_scope": review, **summary})
+        inspections.append("FAIL" if summary["findings"] else "PASS")
+        status(run, state="INSPECTION_GATE", cycle=cycle, baseline=baseline, score=summary, inspections=inspections,
+               score_baseline=baseline,
+               passed=summary["passed"], total=summary["total"], percentage=summary["percentage"], verified_at=utc_now())
         if not summary["findings"]:
-            return finish(run, baseline, summary, clean=True)
-        if previous is not None:
-            consecutive_no_progress = 0 if progress(previous, summary) else consecutive_no_progress + 1
-        if consecutive_no_progress >= policy["maximum_rework_cycles"]:
             return finish(run, baseline, summary)
-        previous = summary
+        made_progress = latest is not None and progress(latest, summary)
+        if latest is not None:
+            consecutive_no_progress = 0 if made_progress else consecutive_no_progress + 1
+        if consecutive_no_progress >= retries:
+            return finish(run, baseline, summary, stop=quality_stop(summary, cycle + 1, "NO_VERIFIED_PROGRESS"))
+        latest = summary
         unresolved = {finding_key(row): row for row in summary["findings"]}
         pending = unresolved.get(current_target) if current_target else None
         if pending is None:
             pending = min(unresolved.values(), key=lambda row: (row["severity"] != "critical", row["editorial"],
                                                                row["scope"], row["id"]))
         current_target = finding_key(pending)
-    return finish(run, baseline, summary)
+        routing = "Verified findings closed" if made_progress else "Resolve the current inspected finding"
+        status(run, state="REWORK_ROUTE", cycle=cycle, focus=current_target, scope=pending["scope"], reworks=cycle + 1,
+               route_reason=routing, next_action=pending["correction"])
+    return finish(run, baseline, summary, stop=quality_stop(summary, cycle + 1, "QUALITY_REWORK_EXHAUSTED"))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--source", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--preflight", action="store_true")
+    parser.add_argument("--watchdog-once", action="store_true", help="Record a recovery request for an interrupted order.")
+    parser.add_argument("--previous", type=Path, help="Reuse a prior aligned SWE.2 architecture checkpoint from this line.")
     args = parser.parse_args(argv)
-    ws, run = args.source.resolve(), args.output.resolve()
+    run = args.output.resolve()
+    if args.watchdog_once:
+        try:
+            print(json.dumps(swe2_acceptance.watchdog(run)))
+        except (OSError, ValueError, KeyError) as exc:
+            print(f"WATCHDOG_EVIDENCE_UNAVAILABLE: {str(exc)[:160]}")
+            return 2
+        return 0
+    if args.source is None:
+        parser.error("--source is required for architecture authoring and preflight")
+    ws = args.source.resolve()
+    previous = args.previous.resolve() if args.previous is not None else None
     if run.is_relative_to(ws) or ws.is_relative_to(run):
         parser.error("Use separate source and output directories")
+    if previous and (previous == run or previous.parent.parent != run.parent.parent or previous.name != run.name):
+        parser.error("The prior checkpoint must be from a separate order in the same line directory")
+    if not args.preflight and ((run / swe2_acceptance.RECORD).exists() or (run / swe2_acceptance.FINAL).exists()):
+        parser.error("The output already belongs to an order. Use a new order and --previous.")
     try:
         if args.preflight:
             manifest, inputs = bind_inputs(ws)
@@ -767,14 +963,18 @@ def main(argv=None):
                 materials = evidence(ws, scope, manifest, include_delivery=scope == OVERALL)
                 print(scope, len(inventory(ws, scope)), len(selected_requirements(ws, scope)),
                       sum(len(s["text"]) for s in materials))
-            print(f"PASS: baseline {SOURCE_BASELINE} sealed as {inputs}, {len(checks)} checks ({checklist_seal})")
+            print(f"PASS: baseline {swe1_handoff(ws)['baseline']} sealed as {inputs}, {len(checks)} checks ({checklist_seal})")
             return 0
-        return run_pilot(ws, run)
+        return run_pilot(ws, run, previous)
     except (Refused, structured.PacketRefused, KeyError, OSError, subprocess.TimeoutExpired) as exc:
         reason = str(exc)[:400]
-        if not args.preflight:
-            write(run / "offline_review.json", {"package_status": "BLOCKED", "reason": reason,
-                                                "safety_approval": None, "release_approval": None})
+        if not args.preflight and (run / swe2_acceptance.RECORD).is_file():
+            with swe2_acceptance.lock(run):
+                if not (run / swe2_acceptance.FINAL).exists():
+                    settings = swe2_acceptance.settings(run, swe2_acceptance.order(run)["policy"])
+                    swe2_acceptance.write(run / swe2_acceptance.FINAL, {"package_status": "BLOCKED",
+                        "phase_outcome": "BLOCKED", "reason": reason, "settings": settings,
+                        "safety_approval": None, "release_approval": None})
             status(run, state="BLOCKED", reason=reason)
         else:
             print(f"BLOCKED: {reason}")

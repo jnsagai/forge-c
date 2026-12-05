@@ -723,7 +723,13 @@ def classify_order(rec: dict, life: str | None, capa_of: dict, *, completed_run=
 
         if terminal_outcome(rec["ws"]) == scoped:
             return None  # Settled scoped order; downstream dependencies still require a native PASS.
-    from ..inspection.process_acceptance import is_manual_hold
+    from ..inspection import native_process_acceptance as native
+    from ..inspection.process_acceptance import MANUAL, is_manual_hold
+
+    if native.outcome(rec["ws"], rec["phase"]) == scoped and scoped:
+        return None
+    if any(native.verified(rec["ws"], phase).get("status") == MANUAL for phase in native.PHASES):
+        return None
 
     if is_manual_hold(rec["ws"]):
         return None  # The operator chose to perform the next rework. Recovery must not dispatch another automatic run.

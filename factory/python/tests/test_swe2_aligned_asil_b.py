@@ -38,6 +38,8 @@ def inspection(tmp_path, monkeypatch, design):
     checks, scopes, checklist_seal, _ = pilot.checklist()
     inputs = "pinned-swe1-and-delivery"
     run = tmp_path / "run"
+    controls = pilot.swe2_acceptance.profile(checks, scopes)
+    pilot.swe2_acceptance.register(run, controls, {"order": "SPI-SWE1"}, inputs)
 
     def render(root, doc):
         for field, name in pilot.VIEWS.items():
@@ -64,7 +66,7 @@ def inspection(tmp_path, monkeypatch, design):
         properties = pilot.asil_b_items(checks, assigned)
         assert all(any(line.startswith(item) for line in criteria) for item in properties)
         locator = f"design/static/{scope}" if scope != pilot.OVERALL else "design/static"
-        response = {"items": [dict(verdict(item), editorial=False) for item in assigned], "asil_b": []}
+        response = {"items": [dict(verdict(item), editorial=False, carry_forward=False, downstream_impact="", closure_check="") for item in assigned], "asil_b": []}
         for item in properties:
             cited_component = "HAL_SPI" if scope == pilot.OVERALL else scope
             citations = [{"source": locator, "excerpt": f"as {cited_component}"}]
@@ -124,7 +126,7 @@ def test_failed_asil_items_fail_parent_once_and_hold_above_threshold(inspection)
     assert report["scope_verdicts"]["HAL_SPI"] == "FAIL"
     assert {pilot.finding_key(row) for row in report["findings"]} == {
         ("HAL_SPI", "SWE2-20", "ISO6-T03-1F"), ("HAL_SPI", "SWE2-20", "ISO6-T03-1I")}
-    assert pilot.finish(run, baseline, report, clean=True) == 2
+    assert pilot.finish(run, baseline, report, stop=pilot.quality_stop(report, 3, "NO_VERIFIED_PROGRESS")) == 2
     package = pilot.read(run / "offline_review.json")
     assert package["phase_outcome"] == "BLOCKED"
     assert package["inspection"]["asil_b"] == report["asil_b"]
@@ -201,7 +203,7 @@ def test_alternative_requires_independent_decision_and_reinspection(inspection, 
     assert rows[alternative["item"]]["approach_assessment"] == "ACCEPTED_ALTERNATIVE"
     accepted = pilot.score(verified, checks)
     assert accepted["findings"] == []
-    assert pilot.finish(run, proposed_baseline, accepted, clean=True) == 0
+    assert accepted["passed"] == accepted["total"]
 
     failures.add(("HAL_SPI", alternative["item"]))
     # Force a fresh inspection with an updated rationale on a newly frozen model.
@@ -242,3 +244,72 @@ def test_proposal_cannot_replace_the_inspectors_assessment(design, alternative):
     response = {"items": [dict(verdict("SWE2-20"), editorial=False)], "asil_b": rows}
     with pytest.raises(pilot.Refused, match="ASIL_B_ALTERNATIVE_ASSESSMENT_MISSING_OR_INCONSISTENT"):
         pilot.validate_review("HAL_SPI", response, assigned, properties, refs, {alternative["item"]: alternative})
+
+
+@pytest.mark.parametrize(("scenario", "expected"), [
+    ("automatic", "PASS_WITH_OPEN_FINDINGS"),
+    ("manual", "MANUAL_REWORK_REQUIRED"),
+    ("no-quality-stop", "BLOCKED"),
+    ("at-threshold", "BLOCKED"),
+    ("upstream", "BLOCKED"),
+    ("mandatory", "BLOCKED"),
+])
+def test_shared_acceptance_dispositions(inspection, scenario, expected):
+    inspect, run, baseline, _, checks, _, _, _, _ = inspection
+    judgment = inspect()
+    target = "SWE2-20" if scenario == "mandatory" else "SWE2-07"
+    row = next(item for item in judgment["HAL_SPI"]["items"] if item["id"] == target)
+    row.update(verdict="FAIL", carry_forward=True,
+               downstream_impact="The explanation needs revision. Component behavior and contracts are unchanged.",
+               closure_check="Verify the revised decision record against the same interface contracts.")
+    summary = pilot.score(judgment, checks)
+    assert summary["above_threshold"]
+    if scenario == "manual":
+        pilot.swe2_acceptance.configure(run, {"revision": 0, "enabled": True, "manual_rework": True}, "floor")
+    elif scenario == "upstream":
+        summary["upstream_holds"] = {"SWR-009": "Unresolved requirement affects start behavior."}
+    elif scenario == "at-threshold":
+        summary.update(passed=9, total=10, percentage=90, above_threshold=False)
+    stop = None if scenario == "no-quality-stop" else pilot.quality_stop(summary, 4, "NO_VERIFIED_PROGRESS")
+    rc = pilot.finish(run, baseline, summary, stop=stop)
+    package = pilot.read(run / "offline_review.json")
+    assert package["phase_outcome"] == expected
+    assert package["inspection"]["findings"]
+    assert bool(rc) != (expected == "PASS_WITH_OPEN_FINDINGS")
+    assert package["safety_approval"] is None
+    if scenario == "automatic":
+        gap, = package["open_findings"]
+        assert gap["downstream_disposition"] == "INDEPENDENT_REVIEW_BEFORE_USE"
+        assert gap["closure_check"]
+
+
+def test_new_run_reuses_bound_checkpoints_only(inspection, design):
+    inspect, run, baseline, inputs, checks, seal, calls, _, _ = inspection
+    inspect()
+    controls = pilot.swe2_acceptance.order(run)["policy"]
+    current, reused = pilot.recover_checkpoint(run, inputs, seal, controls)
+    assert current == design
+    with pytest.raises(pilot.Refused, match="PREVIOUS_REVIEW_BINDING_CHANGED"):
+        pilot.recover_checkpoint(run, "different-swe1", seal, controls)
+    newer = run.parent / "next"
+    pilot.swe2_acceptance.register(newer, controls, {"order": "SPI-SWE1"}, inputs, run)
+    copied = pilot.freeze(newer, current, inputs, seal)
+    _, scopes, _, _ = pilot.checklist()
+    result = pilot.inspect_all(newer.parent, newer, {}, current, copied, inputs, checks, scopes, seal, reused)
+    assert copied == baseline
+    assert all(row["reused"] for row in result.values())
+    assert calls == list(pilot.SCOPES)
+
+
+def test_refused_inspection_retries_same_revision_without_author_rework(monkeypatch, design):
+    calls = []
+
+    def inspect(*args):
+        calls.append(args[3])
+        if len(calls) == 1:
+            raise pilot.Refused("INSPECTION_INCOMPLETE")
+        return {"items": [], "asil_b": []}
+
+    monkeypatch.setattr(pilot, "inspect", inspect)
+    assert pilot.inspect_scope(Path("."), "HAL_SPI", {}, design, {}, []) == {"items": [], "asil_b": []}
+    assert calls == [design, design]

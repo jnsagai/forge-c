@@ -1002,6 +1002,7 @@ def phase_verdict(workspace: Path, phase: str) -> dict:
     infrastructure outcome (model calls refused/unreachable after the bounded wait; retryable, not a product
     rejection). Versioned SWE.1 orders may have a sealed scoped acceptance or an operator rework hold.
     NO covers other outcomes, including a missing log."""
+    from ..inspection import native_process_acceptance as native
     from ..inspection import outage, partial, process_acceptance
     from .line_conductor import _gate_log
 
@@ -1017,6 +1018,10 @@ def phase_verdict(workspace: Path, phase: str) -> dict:
                                                            and (last.get("gate") or {}).get("infra_outcome"))):
         return {"phase": phase, "verdict": outage.INFRA, "reason": f"{last.get('step')}:{outage.CODE}",
                 "line": last.get("_line")}
+    report = native.verified(workspace, phase)
+    if report.get("status") in {process_acceptance.WITH_FINDINGS, process_acceptance.MANUAL}:
+        return {"phase": phase, "verdict": report["status"], "reason": "SCOPED_ACCEPTANCE",
+                "evidence_sha256": report["evidence_sha256"]}
     if phase == partial.PHASE and process_acceptance.selected(workspace):
         if process_acceptance.is_manual_hold(workspace):
             return {"phase": phase, "verdict": process_acceptance.MANUAL, "reason": process_acceptance.MANUAL}

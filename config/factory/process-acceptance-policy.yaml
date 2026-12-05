@@ -18,3 +18,32 @@ processes:
       - workproducts/SWE.1/governance/governance-package.json
       - traceability/requirements_to_tests.csv
       - safety/software_safety_requirements.md
+  SWE.2:
+    purpose: ASPICE_ONLY
+    profile: vendor-recovery-spi
+    stop_after: SWE.2
+    rework_policy: VERIFIED_PROGRESS
+    deferrable_checks: [SWE2-07, SWE2-30]
+    required_artifacts:
+      - architecture_static.puml
+      - architecture_static.svg
+      - architecture_dynamic.puml
+      - architecture_dynamic.svg
+      - architecture_evidence.json
+      - software_architecture.md
+native_processes:
+  SWE.2:
+    documentation: workproducts/SWE.2/software_architecture.md
+    closure: Review the presentation against the unchanged architecture and trace evidence.
+  SWE.3:
+    documentation: workproducts/SWE.3/detailed_design.md
+    closure: Review the presentation against the unchanged unit design, implementation and code evidence.
+  SWE.4:
+    documentation: workproducts/SWE.4/unit_verification_report.md
+    closure: Review the presentation against the unchanged unit results, coverage and trace evidence.
+  SWE.5:
+    documentation: workproducts/SWE.5/integration_verification_report.md
+    closure: Review the presentation against the unchanged integration results, interfaces and trace evidence.
+  SWE.6:
+    documentation: workproducts/SWE.6/software_verification_report.md
+    closure: Review the presentation against the unchanged validation results, requirement coverage and safety scope.
