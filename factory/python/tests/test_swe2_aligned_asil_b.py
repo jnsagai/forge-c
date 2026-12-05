@@ -219,6 +219,9 @@ def test_compiler_repair_sees_only_the_failed_view(design, monkeypatch):
     assert repaired["analyses"] == unrelated
     assert repaired["static"] == previous["static"]
     assert "actor Caller" in repaired["dynamic"]
+    monkeypatch.setattr(pilot, "model_call", lambda *a, **k: {"edits": [], "repair": design["repair"]})
+    with pytest.raises(pilot.RepairRefused, match="REPAIR_CHANGED_NO_COMPILER_EVIDENCE"):
+        pilot.create_design(Path.cwd(), {}, previous, fix)
 
 
 @pytest.fixture

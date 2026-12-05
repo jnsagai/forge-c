@@ -708,7 +708,10 @@ def tim_compiler_repair(current, fix, failed_field):
     schema = obj(edits=array(obj(location={**TEXT, "enum": list(locations)}, before=TEXT, after=TEXT)),
                  repair=DESIGN["properties"]["repair"])
     patch = model_call(AUTHOR, "swe2-author", "repair-draft-plantuml", instructions, [source], [], schema)
-    return apply_scoped_repair(current, OVERALL, patch, allowed=locations)
+    candidate = apply_scoped_repair(current, OVERALL, patch, allowed=locations)
+    if candidate[field] == current[field]:
+        raise RepairRefused(f"REPAIR_CHANGED_NO_COMPILER_EVIDENCE:{failed_field}")
+    return candidate
 
 
 def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
