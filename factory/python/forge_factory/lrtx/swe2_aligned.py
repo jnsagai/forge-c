@@ -94,7 +94,6 @@ REVIEW = obj(
         citations={**array(CITATION), "minItems": 1},
     )),
 )
-COMPONENT_REVIEW = obj(**{key: REVIEW["properties"][key] for key in ("items", "asil_b")})
 ASIL_B_ITEMS = {
     "SWE2-13": {"ISO6-T02-1A", "ISO6-T02-1B", "ISO6-T03-1A"},
     "SWE2-20": {"ISO6-T03-1F", "ISO6-T03-1I"},
@@ -1228,6 +1227,15 @@ def repair_inspection_citations(scope, response, issues, refs, properties, *, sc
                                    for row in response["asil_b"]]}
 
 
+def keyed_inspection_schema(targets):
+    groups = {}
+    for field, identifiers in targets.items():
+        row_fields = REVIEW["properties"][field]["items"]["properties"]
+        row_schema = obj(**{key: schema for key, schema in row_fields.items() if key != "id"})
+        groups[field] = obj(**dict.fromkeys(identifiers, row_schema))
+    return obj(**groups)
+
+
 def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None, include_assumptions=True):
     sources = evidence(ws, scope, manifest)
     material = review_material(scope, current)
@@ -1237,6 +1245,7 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
                     "text": json.dumps({"design": material, "citation_sources": locators}, ensure_ascii=False)})
     review_schema = REVIEW
     inspect_assumptions = scope == OVERALL and include_assumptions
+    assumed = [row["id"] for row in current.get("upstream_assumptions", [])] if inspect_assumptions else []
     assumption_instructions = (
         "For whole_architecture, give one separate PASS or FAIL per registered upstream assumption in "
         "upstream_assumptions; for component reviews return an empty array. Judge its scope, cited basis, effect and "
@@ -1249,7 +1258,6 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
                 "Judge each assumption's scope, cited basis, effect and revalidation. "
             )
         else:
-            review_schema = COMPONENT_REVIEW
             assumption_instructions = (
                 "Use the supplied assumptions as evidence for these checks. Report their effects under the "
                 "applicable items. SWE2-10 owns the separate assumption verdicts. "
@@ -1287,14 +1295,25 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
         "require an applicable authoritative allocation. Apply estimates and never promote benchmarks to requirements."
     )
     properties = asil_b_items(checks, assigned)
+    if MODULE == "tim":
+        targets = {"items": assigned, "asil_b": properties}
+        if inspect_assumptions:
+            targets["upstream_assumptions"] = assumed
+        review_schema = keyed_inspection_schema(targets)
+        instructions += (
+            " Within each result group, return an object keyed by the exact target IDs in the output schema. "
+            "Do not repeat the ID inside its verdict. Use an empty object for a group with no assigned targets. "
+            "Keep evidence specific and concise. For a PASS, leave the finding-only detail fields empty."
+        )
     criteria = [f"{i} [{checks[i]['severity_if_failed']}] {checks[i]['criterion']}" for i in assigned]
     criteria += [f"{item} under {parent}: {criterion}" for item, (parent, criterion) in properties.items()]
     response_mode = {"schema_mode": schema_mode} if schema_mode else {}
     response = model_call(INSPECTOR, "swe2-inspector", f"inspect:{scope}", instructions, sources, criteria, review_schema,
                           **response_mode)
+    if MODULE == "tim":
+        response = {field: [{"id": item, **row} for item, row in group.items()] for field, group in response.items()}
     alternatives = {proposal["item"]: proposal for proposal in material.get("asil_b_alternatives", [])
                     if proposal["scope"] == scope}
-    assumed = [row["id"] for row in current.get("upstream_assumptions", [])] if inspect_assumptions else []
     try:
         return validate_review(scope, response, assigned, properties, refs, alternatives, assumed)
     except CitationRefused as exc:

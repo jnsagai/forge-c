@@ -34,6 +34,10 @@ def verdict(item, result="PASS"):
             "observed": "The IRQ and caller both acknowledge completion.", "correction": "Assign acknowledgement to the IRQ."}
 
 
+def keyed_verdicts(rows):
+    return {row["id"]: {key: value for key, value in row.items() if key != "id"} for row in rows}
+
+
 def test_tim_rebuild_fits_without_resending_invalid_design(design, monkeypatch):
     from forge_factory.lrtx import profile
 
@@ -285,16 +289,22 @@ def test_tim_component_contract_keeps_assumption_evidence_in_scope(design, monke
         row, = material["upstream_assumptions"]
         assert row["id"] == assumption["id"]
         items = [dict(verdict(item), editorial=False, carry_forward=False, downstream_impact="", closure_check="")]
-        response = {"items": items, "asil_b": []}
+        response = {"items": keyed_verdicts(items), "asil_b": {}}
         if task == f"inspect:{scope}":
             assert "Return only items and asil_b" in instructions
             assert "upstream_assumptions" not in schema["properties"]
-            misplaced = {**response, "upstream_assumptions": [verdict(row["id"])]}
+            misplaced = {**response, "upstream_assumptions": keyed_verdicts([verdict(row["id"])])}
             assert pilot.structured.validate(misplaced, schema)
+            extra_property = {**response, "asil_b": keyed_verdicts([verdict("ISO6-T02-1A")])}
+            assert pilot.structured.validate(extra_property, schema)
         else:
             assert row["revalidation"] == assumption["revalidation"]
-            response["upstream_assumptions"] = [verdict(row["id"])] if include_assumption_verdict else []
-        assert not pilot.structured.validate(response, schema)
+            response["upstream_assumptions"] = keyed_verdicts([verdict(row["id"])]) if include_assumption_verdict else {}
+        errors = pilot.structured.validate(response, schema)
+        if task != f"inspect:{scope}" and not include_assumption_verdict:
+            assert errors == [f"$.upstream_assumptions.{row['id']}: required"]
+        else:
+            assert not errors
         return response
 
     monkeypatch.setattr(pilot, "model_call", model_call)
@@ -594,7 +604,9 @@ def test_tim_retries_only_rejected_citations_without_changing_the_verdict(design
     def model_call(model, role, task, instructions, sources, criteria, schema, *, schema_mode=None):
         calls.append((task, schema_mode))
         if task == f"inspect:{scope}":
-            return response
+            keyed = {field: keyed_verdicts(items) for field, items in response.items()}
+            assert not pilot.structured.validate(keyed, schema)
+            return keyed
         assert model == pilot.INSPECTOR and role == "swe2-inspector"
         assert set(schema["required"]) == rejected
         assert {line.split(":")[0] for line in criteria} == rejected
