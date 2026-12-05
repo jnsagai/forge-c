@@ -73,6 +73,25 @@ def test_tim_rebuild_fits_without_resending_invalid_design(design, monkeypatch):
     assert issued["scenarios"] == [{"operation": "HERIM_Base_Start", "component": "HAL_TIM", "element": "SC-HAL-01"}]
 
 
+def test_scoped_repair_requires_unique_original_text_and_preserves_peer(design):
+    patch = {"edits": [{"location": "static/HAL_SPI", "before": '"SPI HAL"', "after": '"SPI HAL IRQ"'}],
+             "repair": {"expected": "Name IRQ ownership", "changed": "Changed the HAL label",
+                        "evidence": "HAL static view", "adjacent_checks": "LL unchanged"}}
+    revised = pilot.apply_scoped_repair(design, "HAL_SPI", patch)
+    assert '"SPI HAL IRQ"' in revised["static"]
+    assert not pilot.unaffected_component_changed(design, revised, "HAL_SPI")
+    assert revised["dynamic"] == design["dynamic"]
+    assert revised["repair"] == patch["repair"]
+    assert '"SPI HAL IRQ"' not in design["static"]
+
+    patch["edits"][0]["before"] = "missing anchor"
+    with pytest.raises(pilot.RepairRefused, match="REPAIR_ANCHOR_IS_NOT_UNIQUE"):
+        pilot.apply_scoped_repair(design, "HAL_SPI", patch)
+    patch["edits"][0]["location"] = "static/LL_SPI"
+    with pytest.raises(pilot.RepairRefused, match="REPAIR_LOCATION_OUTSIDE_SCOPE"):
+        pilot.apply_scoped_repair(design, "HAL_SPI", patch)
+
+
 @pytest.fixture
 def inspection(tmp_path, monkeypatch, design):
     checks, scopes, checklist_seal, _ = pilot.checklist()

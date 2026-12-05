@@ -104,6 +104,10 @@ class Refused(ValueError):
     """The evidence or runtime failed to support a decision."""
 
 
+class RepairRefused(Refused):
+    """A proposed edit cannot be applied to the frozen architecture."""
+
+
 def read(path):
     return json.loads(path.read_bytes())
 
@@ -348,7 +352,7 @@ def spi_sources(ws, scope, manifest, reqs, include_delivery):
     return sources
 
 
-def model_call(model, role, task, instructions, sources, criteria, schema):
+def model_call(model, role, task, instructions, sources, criteria, schema, *, optional_sources=()):
     reserve = 20000
     if MODULE == "tim":
         from . import profile
@@ -358,13 +362,26 @@ def model_call(model, role, task, instructions, sources, criteria, schema):
             raise Refused(f"SWE2_MODEL_ROLE_PROFILE_MISMATCH:{role}")
         context = local["runtime"]["context_limit_tokens"]
         reasoning = (local.get("gateway", {}).get("reasoning", {}).get(model, {}).get("extra_output_tokens", 0))
-    packet = structured.packet(
-        phase=PHASE, task=task, role=role, instructions=instructions, sources=sources,
-        criteria=criteria, model=model, output_schema=schema, output_reserve=reserve,
-        with_lessons=False,
-    )
+    def build_packet(selected):
+        return structured.packet(
+            phase=PHASE, task=task, role=role, instructions=instructions, sources=selected,
+            criteria=criteria, model=model, output_schema=schema, output_reserve=reserve,
+            with_lessons=False,
+        )
+
+    packet = build_packet(sources)
     if MODULE == "tim":
-        # The gateway adds reasoning to the answer reserve. Account for it before dispatch.
+        if optional_sources:
+            max_chars = int((context - reserve - reasoning - 64) * structured.CHARS_PER_TOKEN)
+            available = max_chars - packet["accounting"]["serialized_chars"]
+            selected = list(sources)
+            for entry in optional_sources:
+                # The estimate includes the full excerpt and its locator, with room for message framing.
+                size = len(entry["text"]) + len(entry["path"]) + 80
+                if size <= available:
+                    selected.append(entry)
+                    available -= size
+            packet = build_packet(selected)
         estimated = packet["accounting"]["estimated_prompt_tokens"]
         fits = estimated + reserve + reasoning <= context
         print(json.dumps({"phase": PHASE, "task": task, "status": "MODEL_REQUEST_FITS" if fits else "MODEL_REQUEST_REFUSED",
@@ -429,23 +446,27 @@ def author_design_schema():
                   "scenarios": array(obj(operations=array(TEXT), component=TEXT, element=TEXT))})
 
 
+def compose_view(bodies):
+    sections = []
+    for owner in ("SHARED", *COMPONENTS):
+        body = bodies[owner]
+        if body and not body.endswith("\n"):
+            body += "\n"
+        sections.append(f"' BEGIN {owner}\n{body}' END {owner}")
+    return "\n".join(["@startuml", *sections, "@enduml"])
+
+
 def assemble_author_design(candidate):
     views = {}
     for field in VIEWS:
-        bodies = candidate[field]
+        bodies = {key: value.strip("\n") for key, value in candidate[field].items()}
         if field == "state" and not any(body.strip() for body in bodies.values()):
             views[field] = ""
             continue
-        lines = ["@startuml"]
-        for owner in ("SHARED", *COMPONENTS):
-            lines.append(f"' BEGIN {owner}")
-            if field == "static" and owner in COMPONENTS:
-                lines.append(f'component "{owner.replace("_", " ")}" <<SWC>> as {owner}')
-            body = bodies[owner].strip("\n")
-            if body:
-                lines.append(body)
-            lines.append(f"' END {owner}")
-        views[field] = "\n".join([*lines, "@enduml"])
+        if field == "static":
+            declarations = [f'component "{owner.replace("_", " ")}" <<SWC>> as {owner}' for owner in COMPONENTS]
+            bodies["SHARED"] = "\n".join([*declarations, bodies["SHARED"]])
+        views[field] = compose_view(bodies)
     mappings = {}
     for field, single, grouped in (("allocation", "requirement", "requirements"), ("scenarios", "operation", "operations")):
         mappings[field] = [{single: key, "component": row["component"], "element": row["element"]}
@@ -461,6 +482,104 @@ def author_repair_diagnostics(fix):
     return {check: {"affected": sorted(set(target for target in targets if target)),
                     "action": AUTHOR_REPAIR_CHECKS.get(check, "Correct this validation failure in the candidate.")}
             for check, targets in grouped.items()}
+
+
+REPAIR_TABLES = {field: spec for field, spec in DESIGN["properties"].items() if spec["type"] == "array"}
+REPAIR_TEXT_FIELDS = ("decisions", "analyses")
+REPAIR_SCHEMA = obj(edits=array(obj(location=TEXT, before=TEXT, after=TEXT)), repair=DESIGN["properties"]["repair"])
+
+
+def repair_segments(design, scope):
+    owners = BLOCKS if scope == OVERALL else (scope, "SHARED")
+    segments = {field: design[field] for field in REPAIR_TEXT_FIELDS}
+    for field in VIEWS:
+        bodies = view_blocks(design[field].strip()) if design[field].strip() else dict.fromkeys(BLOCKS, "")
+        segments.update({f"{field}/{owner}": bodies[owner] for owner in owners})
+    for field in REPAIR_TABLES:
+        for index, row in enumerate(design[field]):
+            owner = row.get("component") or row.get("scope")
+            if scope == OVERALL or owner in {None, scope, OVERALL}:
+                segments[f"{field}/{index}"] = json.dumps(row, ensure_ascii=False, separators=(",", ":"))
+        segments[f"{field}/add"] = ""
+    return segments
+
+
+def apply_scoped_repair(design, scope, patch):
+    original = repair_segments(design, scope)
+    segments = original.copy()
+    for edit in patch["edits"]:
+        key, before, after = edit["location"], edit["before"], edit["after"]
+        if key not in segments:
+            raise RepairRefused(f"REPAIR_LOCATION_OUTSIDE_SCOPE:{key}")
+        body = segments[key]
+        if (before and body.count(before) != 1) or (not before and body):
+            raise RepairRefused(f"REPAIR_ANCHOR_IS_NOT_UNIQUE:{key}")
+        segments[key] = body.replace(before, after, 1) if before else after
+    updated = {**design, **{field: segments[field] for field in REPAIR_TEXT_FIELDS}, "repair": patch["repair"]}
+    for field in VIEWS:
+        bodies = view_blocks(design[field].strip()) if design[field].strip() else dict.fromkeys(BLOCKS, "")
+        modified = {owner: segments.get(f"{field}/{owner}", body) for owner, body in bodies.items()}
+        if modified != bodies:
+            updated[field] = compose_view(modified) if any(modified.values()) or field != "state" else ""
+    for field, table in REPAIR_TABLES.items():
+        rows = []
+        try:
+            additions = json.loads(segments[f"{field}/add"] or "[]")
+            for index, row in enumerate(design[field]):
+                key = f"{field}/{index}"
+                if key not in segments or segments[key] == original[key]:
+                    rows.append(row)
+                elif segments[key]:
+                    rows.append(json.loads(segments[key]))
+        except ValueError as exc:
+            raise RepairRefused(f"REPAIR_INVALID_TABLE_JSON:{field}") from exc
+        if not isinstance(additions, list) or structured.validate([*rows, *additions], table):
+            raise RepairRefused(f"REPAIR_INVALID_TABLE_ROWS:{field}")
+        updated[field] = [*rows, *additions]
+    try:
+        peer_changed = unaffected_component_changed(design, updated, scope)
+    except Refused as exc:
+        raise RepairRefused(str(exc)) from exc
+    if peer_changed:
+        raise RepairRefused("REPAIR_CHANGED_UNAFFECTED_COMPONENT")
+    return updated
+
+
+def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
+    scope = fix["scope"]
+    materials = evidence(ws, scope, manifest)
+    assumptions = "SWE.1 findings requiring SWE.2 assumptions"
+    repair_context = {"finding": fix, "editable_sections": repair_segments(current, scope),
+                      "required_table_fields": {field: schema["items"]["required"] for field, schema in REPAIR_TABLES.items()}}
+    required = [*materials[:3], *[source for source in materials[3:] if source["path"] == assumptions],
+                {"path": "frozen evidence and specific inspection finding", "sha256": identity(repair_context),
+                 "text": json.dumps(repair_context, ensure_ascii=False, separators=(",", ":"))}]
+    query = " ".join(str(fix.get(key) or "") for key in ("affected_element", "expected", "observed", "correction", "evidence"))
+    locators = set(re.findall(r"\b[\w]+_[\w]+\b|\b\d+(?:\.\d+){1,3}\b", query))
+    optional = [source for source in materials[3:] if source["path"] != assumptions]
+    optional.sort(key=lambda entry: (not any(term in entry["path"] for term in locators),
+                                     not entry["path"].startswith(("inputs/RM", "inputs/DS", "inputs/hal_driver"))))
+    ids = scopes[OVERALL] if scope == OVERALL else scopes["per_swc"]
+    criteria = [f"{key} {checks[key]['criterion']}" for key in ids if key == fix["id"]]
+    criteria += [f"{item} under {parent}: {criterion}" for item, (parent, criterion) in asil_b_items(checks, ids).items()
+                 if item == fix.get("asil_b_id")]
+    instructions = (
+        f"Repair the named inspection finding in {scope} using the delivered code and applicable normative sources. "
+        "Return only edits needed to close this finding and a checklist with expected, changed, evidence and "
+        "adjacent_checks. Copy a unique exact before substring from the named editable section, including "
+        "enough surrounding text to disambiguate it, and provide its after text. For an empty section use an "
+        "empty before value. View sections contain PlantUML bodies. Preserve the existing SWC aliases and "
+        "do not introduce a wrapper, block markers, external references or images. A numbered table section "
+        "is an exact compact JSON object. Replace the whole object to edit it or use an empty after string to "
+        "remove it. For a table's add section, return a JSON array with new objects of that table's schema. "
+        "The existing trace inventories, mandatory safety practices and upstream assumptions still apply. "
+        "Keep unrelated text, links, assumptions, decisions and architecture behavior intact. Ground every "
+        "changed engineering claim in the supplied evidence and retain the independent safety review. "
+        "Treat missing source evidence as a limitation rather than inventing it."
+    )
+    patch = model_call(AUTHOR, "swe2-author", f"repair:{scope}", instructions, required, criteria, REPAIR_SCHEMA,
+                       optional_sources=optional)
+    return apply_scoped_repair(current, scope, patch)
 
 
 def validate_design(ws, design, upstream=None):
@@ -617,6 +736,9 @@ def record_design(ws, run, design, cycle):
 
 
 def create_design(ws, manifest, current=None, fix=None):
+    if MODULE == "tim" and fix and fix["id"] != "AUTHOR_VALIDATION":
+        checks, scopes, _, _ = checklist()
+        return tim_scoped_repair(ws, manifest, current, fix, checks, scopes)
     instructions = (
         f"Author a single SWE.2 architecture from the independent frozen {MODULE.upper()} SWE.1 baseline and vendor delivery. "
         "Integrate HAL and LL in the same component, sequence and applicable state views. "
@@ -1162,16 +1284,20 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
         status(run, state=state, cycle=cycle, scope=pending["scope"] if pending else None,
                focus=finding_key(pinned_finding or pending) if pending else " + ".join(COMPONENTS),
                repair_attempts=attempts, author_validation_findings=[])
-        candidate = create_design(ws, manifest, current, pending)
-        for field in (*VIEWS, "decisions"):
-            candidate[field] = candidate[field].strip()
-        defects = validate_design(ws, candidate, upstream)
-        if pending and not all(s.strip() for s in candidate["repair"].values()):
-            defects.append("AUTHOR_REPAIR_CHECKLIST_INCOMPLETE")
-        if pinned_finding and review_material(OVERALL, candidate) == review_material(OVERALL, prior_design):
-            defects.append("REPAIR_CHANGED_NO_EVIDENCE")
-        if not defects and pinned_finding and unaffected_component_changed(prior_design, candidate, pinned_finding["scope"]):
-            defects.append("REPAIR_CHANGED_UNAFFECTED_COMPONENT")
+        try:
+            candidate = create_design(ws, manifest, current, pending)
+        except RepairRefused as exc:
+            candidate, defects = prior_design, [str(exc)]
+        else:
+            for field in (*VIEWS, "decisions"):
+                candidate[field] = candidate[field].strip()
+            defects = validate_design(ws, candidate, upstream)
+            if pending and (MODULE != "tim" or pinned_finding) and not all(s.strip() for s in candidate["repair"].values()):
+                defects.append("AUTHOR_REPAIR_CHECKLIST_INCOMPLETE")
+            if pinned_finding and review_material(OVERALL, candidate) == review_material(OVERALL, prior_design):
+                defects.append("REPAIR_CHANGED_NO_EVIDENCE")
+            if not defects and pinned_finding and unaffected_component_changed(prior_design, candidate, pinned_finding["scope"]):
+                defects.append("REPAIR_CHANGED_UNAFFECTED_COMPONENT")
         if not defects:
             try:
                 record_design(ws, run, candidate, cycle)
