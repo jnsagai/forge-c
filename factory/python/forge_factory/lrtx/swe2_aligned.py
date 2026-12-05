@@ -580,6 +580,18 @@ def normalize_sequence_body(text):
     return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
 
 
+def normalize_state_body(text, scope):
+    text = re.sub(r"\A[ \t]*statechart[ \t]*\r?\n", "", text)
+    if scope == "SHARED":
+        return re.sub(r"(?ims)^[ \t]*note left[ \t]*\n(.*?)^[ \t]*end ?note[ \t]*$",
+                      r"legend left\n\1endlegend", text, count=1)
+    if scope == COMPONENTS[-1]:
+        # A note about a stateless peer is diagram context, not a new state of the peer or HAL.
+        joined = re.compile(rf"(?ims)^[ \t]*note left of ({re.escape(scope)} \([^\n]*\))[ \t]*\n(.*?)^[ \t]*end ?note[ \t]*$")
+        return joined.sub(r"footer\n\1\n\2endfooter", text, count=1)
+    return text
+
+
 def assemble_author_design(candidate, contract):
     views = {}
     for field in ("static", "state"):
@@ -587,6 +599,8 @@ def assemble_author_design(candidate, contract):
         if field == "state" and not any(body.strip() for body in bodies.values()):
             views[field] = ""
             continue
+        if field == "state":
+            bodies = {owner: normalize_state_body(body, owner) for owner, body in bodies.items()}
         if field == "static":
             declarations = [f'component "{owner.replace("_", " ")}" <<SWC>> as {owner}' for owner in COMPONENTS]
             aliases = dict.fromkeys(COMPONENTS, "component")
@@ -941,6 +955,10 @@ def create_design(ws, manifest, current=None, fix=None):
                 normalized = {owner: normalize_sequence_body(body) for owner, body in bodies["dynamic"].items()}
                 if normalized != bodies["dynamic"]:
                     return {**current, "dynamic": compose_view(normalized)}
+            if failed == VIEWS["state"] and "state" in bodies:
+                normalized = {owner: normalize_state_body(body, owner) for owner, body in bodies["state"].items()}
+                if normalized != bodies["state"]:
+                    return {**current, "state": compose_view(normalized)}
             if failed:
                 return tim_compiler_repair(current, fix, failed)
             checks, scopes, _, _ = checklist()
@@ -985,8 +1003,9 @@ def create_design(ws, manifest, current=None, fix=None):
             "interface connections, ownership and dependencies using these aliases. Put common hardware, external "
             "actors and integration relationships in SHARED. Use rectangle or node for hardware and quote multi-word "
             "container labels. Use simple directed or undirected links and write multiline notes as note left of ALIAS "
-            "through end note. Add state transitions with guards and effects where "
-            "state affects contracts. An unused static or state field is an empty string. "
+            "through end note. Add state transitions with explicit source and destination, guards and effects where "
+            "state affects contracts. Use native state statements, with no statechart heading. Put shared or stateless "
+            "component context in a legend or footer. An unused static or state field is an empty string. "
             "The dynamic view has a SHARED field for participant declarations and one body for each supplied "
             "SC_TIM ID. Author actual sequence messages and branches for every group, covering distinct behaviors "
             "in the listed operations, including entry conditions, register or callback effects, error and completion "

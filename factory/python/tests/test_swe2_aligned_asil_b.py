@@ -179,6 +179,18 @@ def test_sequence_shorthand_preserves_labels_without_inventing_an_endpoint():
     assert pilot.normalize_sequence_body(expected) == expected
 
 
+def test_state_view_preserves_transitions_and_explanatory_context():
+    assert pilot.normalize_state_body("statechart\n[*] --> RESET\nRESET --> READY\n", "HAL_SPI") == (
+        "[*] --> RESET\nRESET --> READY\n"
+    )
+    assert pilot.normalize_state_body("note left\nstatechart\nShared boundary\nENDNOTE\n", "SHARED") == (
+        "legend left\nstatechart\nShared boundary\nendlegend\n"
+    )
+    assert pilot.normalize_state_body("note left of LL_SPI (stateless driver)\nNo LL state machine.\nENDNOTE\n", "LL_SPI") == (
+        "footer\nLL_SPI (stateless driver)\nNo LL state machine.\nendfooter\n"
+    )
+
+
 def test_missing_design_documentation_repairs_existing_draft(design, monkeypatch):
     monkeypatch.setattr(pilot, "MODULE", "tim")
     monkeypatch.setattr(pilot, "evidence", lambda *_: [])
