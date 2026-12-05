@@ -236,6 +236,24 @@ def test_compiler_repair_sees_only_the_failed_view(design, monkeypatch):
         pilot.create_design(Path.cwd(), {}, previous, fix)
 
 
+def test_tim_inspection_retries_an_empty_reply_with_the_same_frozen_scope(design, monkeypatch):
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    modes = []
+
+    def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None):
+        assert current is design and scope == "HAL_TIM" and assigned == ["SWE2-20"]
+        modes.append(schema_mode)
+        if not schema_mode:
+            raise pilot.Refused("EMPTY_MODEL_OUTPUT:swe2-inspector")
+        return {"items": [verdict("SWE2-20")]}
+
+    monkeypatch.setattr(pilot, "inspect", inspect)
+    assert pilot.inspect_scope(Path.cwd(), "HAL_TIM", {}, design, {}, ["SWE2-20"]) == {
+        "items": [verdict("SWE2-20")]
+    }
+    assert modes == [None, "json_object"]
+
+
 @pytest.fixture
 def inspection(tmp_path, monkeypatch, design):
     checks, scopes, checklist_seal, _ = pilot.checklist()

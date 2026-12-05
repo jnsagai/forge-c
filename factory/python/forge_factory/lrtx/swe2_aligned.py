@@ -352,7 +352,7 @@ def spi_sources(ws, scope, manifest, reqs, include_delivery):
     return sources
 
 
-def model_call(model, role, task, instructions, sources, criteria, schema, *, optional_sources=()):
+def model_call(model, role, task, instructions, sources, criteria, schema, *, optional_sources=(), schema_mode=None):
     reserve = 20000
     if MODULE == "tim":
         from . import profile
@@ -389,10 +389,13 @@ def model_call(model, role, task, instructions, sources, criteria, schema, *, op
                           "reasoning_reserve": reasoning, "context_tokens": context}), flush=True)
         if not fits:
             raise Refused(f"SWE2_PACKET_EXCEEDS_PROFILE_CONTEXT:{task}")
-        mode, _ = structured.schema_mode_for(model)
+        mode = schema_mode or structured.schema_mode_for(model)[0]
         answer = structured.call(packet, schema_mode=mode)
         if answer["errors"] or answer["doc"] is None:
-            if role == "swe2-author" and not any(error.startswith(("CALL_FAILED:", "CALL_REFUSED:")) for error in answer["errors"]):
+            refused_call = any(error.startswith(("CALL_FAILED:", "CALL_REFUSED:")) for error in answer["errors"])
+            if role == "swe2-inspector" and answer.get("raw_chars") == 0 and not refused_call:
+                raise Refused(f"EMPTY_MODEL_OUTPUT:{role}")
+            if role == "swe2-author" and not refused_call:
                 # Schema errors can contain the model's actual text. Retain the locations, not their values.
                 locations = [error.split(":", 1)[0][:120] for error in answer["errors"] if error.startswith("$")]
                 details = ",".join(locations[:6]) or "invalid JSON or truncated output"
@@ -1157,7 +1160,7 @@ def validate_review(scope, response, assigned, properties, refs, alternatives, a
     return {"items": rows, "asil_b": reviewed, "upstream_assumptions": assumption_reviews}
 
 
-def inspect(ws, scope, manifest, current, checks, assigned):
+def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None):
     sources = evidence(ws, scope, manifest)
     material = review_material(scope, current)
     refs = citation_sources(material, sources)
@@ -1199,7 +1202,9 @@ def inspect(ws, scope, manifest, current, checks, assigned):
     properties = asil_b_items(checks, assigned)
     criteria = [f"{i} [{checks[i]['severity_if_failed']}] {checks[i]['criterion']}" for i in assigned]
     criteria += [f"{item} under {parent}: {criterion}" for item, (parent, criterion) in properties.items()]
-    response = model_call(INSPECTOR, "swe2-inspector", f"inspect:{scope}", instructions, sources, criteria, REVIEW)
+    response_mode = {"schema_mode": schema_mode} if schema_mode else {}
+    response = model_call(INSPECTOR, "swe2-inspector", f"inspect:{scope}", instructions, sources, criteria, REVIEW,
+                          **response_mode)
     alternatives = {proposal["item"]: proposal for proposal in material.get("asil_b_alternatives", [])
                     if proposal["scope"] == scope}
     assumed = [row["id"] for row in current.get("upstream_assumptions", [])] if scope == OVERALL else []
@@ -1283,12 +1288,19 @@ def verify_frozen(run, baseline, design, inputs, checklist_seal):
 def inspect_scope(ws, scope, manifest, design, checks, assigned):
     """Retry a refused inspection on the same baseline without charging an author repair."""
     retries = completeness.NOT_PERFORMED_LIMIT
+    schema_mode = None
     for attempt in range(retries):
         try:
-            return inspect(ws, scope, manifest, design, checks, assigned)
+            options = {"schema_mode": schema_mode} if schema_mode else {}
+            return inspect(ws, scope, manifest, design, checks, assigned, **options)
         except (Refused, TimeoutError, subprocess.TimeoutExpired) as exc:
             if attempt + 1 == retries:
                 raise Refused(f"INSPECTION_RETRY_EXHAUSTED:{scope}:{exc}") from exc
+            code = str(exc).split(":", 1)[0] if isinstance(exc, Refused) else type(exc).__name__
+            if MODULE == "tim" and code == "EMPTY_MODEL_OUTPUT":
+                schema_mode = "json_object"
+            print(json.dumps({"phase": PHASE, "scope": scope, "status": "INSPECTION_RETRY", "attempt": attempt + 1,
+                              "reason": code, "response_mode": schema_mode or "profile"}), flush=True)
 
 
 def checkpoint(run, baseline, inputs, checklist_seal, evidence, candidates=None):
