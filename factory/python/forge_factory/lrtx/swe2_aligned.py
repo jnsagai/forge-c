@@ -365,7 +365,12 @@ def model_call(model, role, task, instructions, sources, criteria, schema):
     )
     if MODULE == "tim":
         # The gateway adds reasoning to the answer reserve. Account for it before dispatch.
-        if packet["accounting"]["estimated_prompt_tokens"] + reserve + reasoning > context:
+        estimated = packet["accounting"]["estimated_prompt_tokens"]
+        fits = estimated + reserve + reasoning <= context
+        print(json.dumps({"phase": PHASE, "task": task, "status": "MODEL_REQUEST_FITS" if fits else "MODEL_REQUEST_REFUSED",
+                          "estimated_input_tokens": estimated, "answer_reserve": reserve,
+                          "reasoning_reserve": reasoning, "context_tokens": context}), flush=True)
+        if not fits:
             raise Refused(f"SWE2_PACKET_EXCEEDS_PROFILE_CONTEXT:{task}")
         mode, _ = structured.schema_mode_for(model)
         answer = structured.call(packet, schema_mode=mode)
@@ -392,6 +397,13 @@ def model_call(model, role, task, instructions, sources, criteria, schema):
 VIEWS = {"static": "architecture_static.puml", "dynamic": "architecture_dynamic.puml",
          "state": "architecture_state.puml"}
 BLOCKS = (*COMPONENTS, "SHARED")
+AUTHOR_REPAIR_CHECKS = {
+    "PLANTUML_CONTENT_OUTSIDE_BLOCK": "Provide diagram statements inside their view fields.",
+    "PLANTUML_BLOCKS_MISSING_OR_DUPLICATED": "Use the supplied component and shared fields for every view.",
+    "COMPONENT_REQUIRED": "Use the fixed component aliases in the model and trace targets.",
+    "ALLOCATION_TARGET_MISSING": "Point each listed requirement to a named element in the views.",
+    "SCENARIO_TARGET_MISSING": "Spell each listed operation and its scenario ID in the dynamic view.",
+}
 
 
 FORBIDDEN_PUML = re.compile(r"(?im)^\s*!|%[a-z_]+\s*\(|\[\[|<\s*img\b|https?://")
@@ -407,6 +419,48 @@ def view_blocks(text):
     if outer.strip().split() != ["@startuml", "@enduml"]:
         raise Refused("PLANTUML_CONTENT_OUTSIDE_BLOCK")
     return {m[1]: m[2] for m in blocks}
+
+
+def author_design_schema():
+    """Transmit view bodies and grouped trace mappings while retaining the stored design contract."""
+    view = obj(**dict.fromkeys(BLOCKS, TEXT))
+    return obj(**{**DESIGN["properties"], **dict.fromkeys(VIEWS, view),
+                  "allocation": array(obj(requirements=array(TEXT), component=TEXT, element=TEXT)),
+                  "scenarios": array(obj(operations=array(TEXT), component=TEXT, element=TEXT))})
+
+
+def assemble_author_design(candidate):
+    views = {}
+    for field in VIEWS:
+        bodies = candidate[field]
+        if field == "state" and not any(body.strip() for body in bodies.values()):
+            views[field] = ""
+            continue
+        lines = ["@startuml"]
+        for owner in ("SHARED", *COMPONENTS):
+            lines.append(f"' BEGIN {owner}")
+            if field == "static" and owner in COMPONENTS:
+                lines.append(f'component "{owner.replace("_", " ")}" <<SWC>> as {owner}')
+            body = bodies[owner].strip("\n")
+            if body:
+                lines.append(body)
+            lines.append(f"' END {owner}")
+        views[field] = "\n".join([*lines, "@enduml"])
+    mappings = {}
+    for field, single, grouped in (("allocation", "requirement", "requirements"), ("scenarios", "operation", "operations")):
+        mappings[field] = [{single: key, "component": row["component"], "element": row["element"]}
+                           for row in candidate[field] for key in row[grouped]]
+    return {**candidate, **views, **mappings}
+
+
+def author_repair_diagnostics(fix):
+    grouped = {}
+    for finding in fix["observed"]:
+        check, _, target = finding.partition(":")
+        grouped.setdefault(check, []).append(target)
+    return {check: {"affected": sorted(set(target for target in targets if target)),
+                    "action": AUTHOR_REPAIR_CHECKS.get(check, "Correct this validation failure in the candidate.")}
+            for check, targets in grouped.items()}
 
 
 def validate_design(ws, design, upstream=None):
@@ -587,25 +641,48 @@ def create_design(ws, manifest, current=None, fix=None):
         "or verification objective for this target, and concrete evidence in the model or linked analysis. "
         "Put proposals in asil_b_alternatives and use an empty list for direct application. "
         "The inspector decides whether each alternative is adequate. Preserve all applicable requirements, mandatory "
-        "controls and independent review. "
-        f"Return editable PlantUML as {list(VIEWS.values())}. Begin each nonempty file with @startuml "
-        "on its own line and close it with @enduml. No preprocessor, URL, images, network resources or includes. "
-        "Inside each nonempty PlantUML source mark three blocks with standalone comment lines "
-        f"' BEGIN SHARED and ' END SHARED, ' BEGIN {COMPONENTS[0]} and ' END {COMPONENTS[0]}, "
-        f"' BEGIN {COMPONENTS[1]} and ' END {COMPONENTS[1]} (the leading apostrophe is PlantUML comment syntax). "
-        "Use SHARED for common actors, hardware and integration interactions. Keep each developed SWC "
-        "and its owned flows in its block. Include all three blocks, allowing an empty block where appropriate. "
-        "Declare lifelines and external components before they are used. "
-        f"Declare each developed component as component \"label\" <<SWC>> as COMPONENT_ID exactly once using "
-        f"the IDs {COMPONENTS}. Provide a context view. Prefer an informal overview and plain-language notes. "
-        "Label interface IDs and show typed "
-        "operations, responsibilities, dependencies, and register or interrupt ownership. Include numbered scenario IDs "
-        "in the dynamic source and list each in-scope operation verbatim there. Multiple related operations can share a "
-        "scenario with distinct behavior still visible. Add a state diagram when state affects the contract. "
-        "In allocation, return exactly the supplied SWE.1 IDs (allow multiple rows per ID) with the responsible "
-        "component and element names present in the PlantUML. In scenarios, map exactly the supplied in-scope "
-        "operations to scenario IDs shown "
-        "in the dynamic source. Put design decisions and rationale only in decisions Markdown. Put separate source-linked "
+        "controls and independent review. Do not use PlantUML preprocessors, URLs, network resources or includes. "
+        "Identify who owns each interface, register access and interrupt. Describe the data and control flows, "
+        "guards, effects, errors, resource use and the evidence for the design decisions. "
+    )
+    if MODULE == "tim":
+        instructions += (
+            f"Each view has three fields: SHARED, {COMPONENTS[0]} and {COMPONENTS[1]}. Return only PlantUML "
+            "statements inside those fields, without fences, @startuml, @enduml or BEGIN/END markers. The factory "
+            f"adds the two <<SWC>> declarations with aliases {COMPONENTS} in the static view. Refer to those aliases "
+            "directly and do not redeclare them. Declare shared sequence participants before use in SHARED. "
+            "Use SHARED for common actors, hardware and integration interactions. Keep each developed SWC's own "
+            "statements in its field. Label interaction groups with scenario IDs and show each covered operation "
+            "verbatim, with distinct behavior where it differs. Add state transitions with guards and effects when "
+            "the state affects contracts. An unused view field is an empty string. "
+            "For allocation, group supplied requirement IDs that have the same owning component and exact named "
+            "PlantUML element. For scenarios, group supplied operation names that share a component and scenario "
+            "ID. Use the exact supplied strings. Include every requirement and in-scope operation, without "
+            "abbreviations or ranges. Grouping compresses the response without removing engineering traceability. "
+            "Include every interface ID as a literal in the static view and provide its typed contract. "
+        )
+    else:
+        instructions += (
+            f"Return editable PlantUML as {list(VIEWS.values())}. Begin each nonempty file with @startuml "
+            "on its own line and close it with @enduml. No images. "
+            "Inside each nonempty PlantUML source mark three blocks with standalone comment lines "
+            f"' BEGIN SHARED and ' END SHARED, ' BEGIN {COMPONENTS[0]} and ' END {COMPONENTS[0]}, "
+            f"' BEGIN {COMPONENTS[1]} and ' END {COMPONENTS[1]} (the leading apostrophe is PlantUML comment syntax). "
+            "Use SHARED for common actors, hardware and integration interactions. Keep each developed SWC "
+            "and its owned flows in its block. Include all three blocks, allowing an empty block where appropriate. "
+            "Declare lifelines and external components before they are used. "
+            f"Declare each developed component as component \"label\" <<SWC>> as COMPONENT_ID exactly once using "
+            f"the IDs {COMPONENTS}. Provide a context view. Prefer an informal overview and plain-language notes. "
+            "Label interface IDs and show typed "
+            "operations, responsibilities, dependencies, and register or interrupt ownership. Include numbered scenario IDs "
+            "in the dynamic source and list each in-scope operation verbatim there. Multiple related operations can share a "
+            "scenario with distinct behavior still visible. Add a state diagram when state affects the contract. "
+            "In allocation, return exactly the supplied SWE.1 IDs (allow multiple rows per ID) with the responsible "
+            "component and element names present in the PlantUML. In scenarios, map exactly the supplied in-scope "
+            "operations to scenario IDs shown in the dynamic source. "
+        )
+    instructions += (
+        "Put design decisions and rationale only in decisions Markdown. Put separate source-linked "
         "estimates, verification evidence and analyses in analyses. Keep repair fields empty for first authoring."
     )
     sources = evidence(ws, fix["scope"] if fix else OVERALL, manifest, include_delivery=not fix)
@@ -614,7 +691,17 @@ def create_design(ws, manifest, current=None, fix=None):
         upstream = assumption_sources(handoff, selected_requirements(ws, OVERALL))
         sources.append({"path": "Complete SWE.1 finding inventory", "sha256": identity(upstream),
                         "text": json.dumps(sorted(upstream))})
-    if fix:
+    validation_retry = MODULE == "tim" and fix and fix["id"] == "AUTHOR_VALIDATION"
+    if validation_retry:
+        instructions += (
+            " The previous candidate failed deterministic validation before any baseline was frozen. Rebuild "
+            "the candidate from the same authoritative inputs and correct every named validation failure. "
+            "The affected IDs are diagnostics and the complete source inventories still apply."
+        )
+        diagnostics = author_repair_diagnostics(fix)
+        sources.append({"path": "deterministic author validation findings", "sha256": identity(diagnostics),
+                        "text": json.dumps(diagnostics, separators=(",", ":"))})
+    elif fix:
         instructions += (
             " Repair exactly the supplied finding before moving on. Preserve previously passed evidence and all "
             "unrelated design, including all unrelated allocations, scenarios, upstream assumptions and ASIL B alternatives. "
@@ -624,14 +711,17 @@ def create_design(ws, manifest, current=None, fix=None):
             "Provide expected, changed, evidence, and adjacent_checks to show what was verified "
             "against the inspector's correction and any connected interface or scenario."
         )
-        sources += [{"path": "scoped repair finding", "sha256": identity(fix), "text": json.dumps(fix)},
+        sources += [{"path": "scoped repair finding", "sha256": identity(fix), "text": json.dumps(fix, separators=(",", ":"))},
                     {"path": "previous design", "sha256": identity(current),
-                     "text": json.dumps(current, ensure_ascii=False)}]
+                     "text": json.dumps(current, ensure_ascii=False, separators=(",", ":"))}]
     checks, scopes, _, _ = checklist()
     ids = scopes[OVERALL] if not fix or fix["scope"] == OVERALL else scopes["per_swc"]
     criteria = [f"{i} {checks[i]['criterion']}" for i in ids]
     criteria += [f"{item} under {parent}: {criterion}" for item, (parent, criterion) in asil_b_items(checks, ids).items()]
-    return model_call(AUTHOR, "swe2-author", "repair" if fix else "design", instructions, sources, criteria, DESIGN)
+    task = "rebuild-after-validation" if validation_retry else "repair" if fix else "design"
+    schema = author_design_schema() if MODULE == "tim" else DESIGN
+    result = model_call(AUTHOR, "swe2-author", task, instructions, sources, criteria, schema)
+    return assemble_author_design(result) if MODULE == "tim" else result
 
 
 def asil_b_items(checks, assigned):
@@ -1094,9 +1184,14 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
                 defects = [str(exc)]
         write(run / "author_findings.json", {"cycle": cycle, "attempt": attempt, "findings": defects})
         status(run, author_validation_findings=defects)
-        current = candidate
-        pending = {"scope": (pending or {}).get("scope", OVERALL), "id": "AUTHOR_VALIDATION",
-                   "correction": "Resolve all deterministic author findings.", "observed": defects}
+        if MODULE == "tim" and pinned_finding:
+            current = prior_design
+            diagnostics = author_repair_diagnostics({"observed": defects})
+            pending = {**pinned_finding, "deterministic_validation": diagnostics}
+        else:
+            current = candidate
+            pending = {"scope": (pending or {}).get("scope", OVERALL), "id": "AUTHOR_VALIDATION",
+                       "correction": "Resolve all deterministic author findings.", "observed": defects}
     raise Refused("AUTHOR_VALIDATION_EXHAUSTED:" + ",".join(defects[:8]))
 
 

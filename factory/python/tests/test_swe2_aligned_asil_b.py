@@ -34,6 +34,45 @@ def verdict(item, result="PASS"):
             "observed": "The IRQ and caller both acknowledge completion.", "correction": "Assign acknowledgement to the IRQ."}
 
 
+def test_tim_rebuild_fits_without_resending_invalid_design(design, monkeypatch):
+    from forge_factory.lrtx import profile
+
+    components = ("HAL_TIM", "LL_TIM")
+    profile_id = "local-rtx-v2-omniverse2-ornith-think-afo-finite-review-20261104"
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    monkeypatch.setattr(pilot, "COMPONENTS", components)
+    monkeypatch.setattr(pilot, "BLOCKS", (*components, "SHARED"))
+    monkeypatch.setenv("FORGE_LRTX_PROFILE", profile_id)
+    local = profile.load(profile_id)
+    monkeypatch.setattr(pilot.structured, "CONTEXT_TOKENS", local["runtime"]["context_limit_tokens"])
+    model = profile.role_models(local)["author"]
+    monkeypatch.setattr(pilot, "AUTHOR", model)
+    monkeypatch.setattr(pilot, "evidence", lambda *args, **kwargs: [
+        {"path": "sealed evidence", "sha256": "a" * 64, "text": "a" * 253489},
+    ])
+    blank_view = dict.fromkeys(pilot.BLOCKS, "")
+    response = {**design, "static": {**blank_view, "SHARED": "interface IF_HAL"},
+                "dynamic": {**blank_view, "HAL_TIM": "' SC-HAL-01 HERIM_Base_Start"}, "state": blank_view,
+                "allocation": [{"requirements": ["SWR-001", "SWR-002"], "component": "HAL_TIM", "element": "HAL_TIM"}],
+                "scenarios": [{"operations": ["HERIM_Base_Start"], "component": "HAL_TIM", "element": "SC-HAL-01"}]}
+
+    def call(packet, **kwargs):
+        assert packet["task"] == "rebuild-after-validation"
+        assert "previous design" not in {row["path"] for row in packet["sources"]}
+        assert all(missing in packet["_messages"][-1]["content"] for missing in ("SWR-001", "SWR-002"))
+        assert not pilot.structured.validate(response, packet["output_schema"])
+        return {"doc": response, "errors": []}
+
+    monkeypatch.setattr(pilot.structured, "call", call)
+    remedies = {"id": "AUTHOR_VALIDATION", "scope": pilot.OVERALL,
+                "observed": ["ALLOCATION_TARGET_MISSING:SWR-001", "ALLOCATION_TARGET_MISSING:SWR-002"]}
+    issued = pilot.create_design(Path.cwd(), {}, {**design, "decisions": "unfrozen scratch " * 5000}, remedies)
+    assert set(pilot.view_blocks(issued["static"])) == set(pilot.BLOCKS)
+    assert "<<SWC>> as HAL_TIM" in issued["static"] and "<<SWC>> as LL_TIM" in issued["static"]
+    assert [row["requirement"] for row in issued["allocation"]] == ["SWR-001", "SWR-002"]
+    assert issued["scenarios"] == [{"operation": "HERIM_Base_Start", "component": "HAL_TIM", "element": "SC-HAL-01"}]
+
+
 @pytest.fixture
 def inspection(tmp_path, monkeypatch, design):
     checks, scopes, checklist_seal, _ = pilot.checklist()
