@@ -16,7 +16,7 @@ from pathlib import Path
 from ..common import sha256_bytes, utc_now
 from ..brownfield import manifest_of
 from ..inspection.ears import STARTUP_NO_CALL
-from ..inspection import recovery_context, recovery_findings
+from ..inspection import process_acceptance, recovery_context, recovery_findings
 from . import structured as S
 from . import visit as V
 
@@ -914,7 +914,7 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
         # instead of a REINSPECT/REWORK loop (30 cycles on L44E)
         return _reply(ws, phase, "FAILED", [f"LRTX_INSPECTION_RECORD_DENIED:{i}" for i in res.get("issues") or []]
                       or ["LRTX_INSPECTION_RECORD_DENIED"], budget)
-    if phase == "SWE.1" and res["status"] == "PASS":
+    if phase == "SWE.1" and res["status"] == "PASS" and not process_acceptance.selected(ws):
         partial.propose(st, model, budget)
     status = "PASS" if res["status"] == "PASS" else "REWORK"
     notes = [f"LRTX_INSPECTOR_FINDING_CONTESTED:{i}: {c}" for i, cs in contested.items() for c in cs]

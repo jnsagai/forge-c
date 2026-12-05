@@ -723,6 +723,10 @@ def classify_order(rec: dict, life: str | None, capa_of: dict, *, completed_run=
 
         if terminal_outcome(rec["ws"]) == scoped:
             return None  # Settled scoped order; downstream dependencies still require a native PASS.
+    from ..inspection.process_acceptance import is_manual_hold
+
+    if is_manual_hold(rec["ws"]):
+        return None  # The operator chose to perform the next rework. Recovery must not dispatch another automatic run.
     if (rec["package"] or {}).get("package_status") == READY:
         return None  # packaged for offline review: a packaging-only (PKG) order's carried phases all passed
     kind = (life or "").split(":")[0]

@@ -10,6 +10,8 @@
   const threshold = form.elements.threshold;
   const enabled = form.elements.enabled;
   const automatic = form.elements.automatic;
+  const manual = form.elements.manual_rework;
+  const title = panel.querySelector("h2");
   let selectedOrder, selectedLine, url, report, dirty, pending, readPending, requestId = 0;
 
   const labels = {
@@ -21,6 +23,7 @@
     PASS_WITH_OPEN_FINDINGS: "SWE.1 passed with documented open findings.",
     ELIGIBLE: "Eligible after bounded rework.",
     REVIEW_REQUIRED: "Human review required.",
+    MANUAL_REWORK_REQUIRED: "Handoff held for human rework. Submit the revised work for independent inspection.",
   };
   function observed(data) {
     document.dispatchEvent(new CustomEvent("floor-inspection-observed", {
@@ -33,7 +36,10 @@
     panel.hidden = !data.supported;
     if (settings) settings.hidden = panel.hidden;
     observed(data.supported === undefined && !data.status ? null : data);
-    form.hidden = !data.supported || Boolean(data.continued);
+    const processPolicy = Boolean(data.process_policy);
+    const sealed = Boolean(data.continued || data.sealed);
+    form.hidden = !data.supported || !data.settings || (sealed && !processPolicy);
+    title.textContent = processPolicy ? "SWE.1 acceptance and handoff" : "SWE.1 inspection threshold";
     approve.hidden = !(data.review_window && data.status === "REVIEW_REQUIRED");
     const scoreOnly = data.mode === "SWE1_SCORE";
     const terminal = data.mode === "SWE1_TERMINAL";
@@ -41,13 +47,26 @@
     optionLabel.hidden = scoreOnly;
     optionLabel.lastChild.textContent = terminal ?
       " Allow a SWE.1 pass with documented open findings" : " Continue with gaps to SWE.2";
-    automatic.closest("label").hidden = scoreOnly;
+    automatic.closest("label").hidden = scoreOnly || processPolicy;
+    threshold.closest("label").hidden = processPolicy;
+    manual.closest("label").hidden = !processPolicy;
+    manual.disabled = sealed;
+    enabled.disabled = sealed;
+    form.querySelector('button[type="submit"]').hidden = sealed;
     approve.textContent = terminal ? "Approve these SWE.1 findings" : "Approve these findings for SWE.2";
     const checked = data.evidence;
     score.textContent = checked ?
       `${checked.passed}/${checked.total} checks passed · ${data.percentage}% · threshold ${data.settings.threshold}%` : "";
     status.textContent = labels[data.status] || (data.continued ? "Continued with gaps to SWE.2." :
       "This order has no partial-inspection route.");
+    if (processPolicy) {
+      if (data.status === "WAITING_FOR_LOOP_LIMIT") {
+        status.textContent = "The factory continues rework while the existing rework rule allows it.";
+      } else if (data.status === "DISABLED") {
+        status.textContent = "Pass with open findings is off.";
+      }
+      if (checked?.native_verdict) score.textContent += ` · Inspection verdict ${checked.native_verdict}`;
+    }
     if (data.reason === "SCORE_MUST_EXCEED_THRESHOLD") {
       status.textContent = "The final score must exceed the threshold. Factory repair is required.";
     }
@@ -71,7 +90,9 @@
       const item = document.createElement("li");
       const proposal = data.impact?.findings?.[finding.finding_id];
       item.textContent = [finding.requirement_id, finding.criterion, finding.severity, finding.evidence,
-        finding.required_action, proposal?.disposition?.replaceAll("_", " "), proposal?.rationale, finding.owner,
+        finding.required_action, proposal?.disposition?.replaceAll("_", " "), proposal?.rationale,
+        finding.downstream_impact?.disposition === "INDEPENDENT_REVIEW_BEFORE_USE" ?
+          "Independent review required before downstream use" : null, finding.owner,
         finding.revalidation?.join(" and ")].filter(Boolean).join(" · ");
       return item;
     });
@@ -84,7 +105,8 @@
     if (!dirty && data.settings) {
       threshold.value = data.settings.threshold;
       enabled.checked = data.settings.enabled;
-      automatic.checked = data.settings.automatic;
+      automatic.checked = Boolean(data.settings.automatic);
+      manual.checked = Boolean(data.settings.manual_rework);
       automatic.disabled = !enabled.checked;
     }
   }
@@ -158,7 +180,13 @@
   });
   form.addEventListener("submit", event => {
     event.preventDefault();
-    if (form.reportValidity()) send({action: "configure", revision: report?.settings.revision,
+    if (report?.sealed || !form.reportValidity()) return;
+    if (report?.process_policy) {
+      send({action: "configure", revision: report.settings.revision, manual_rework: manual.checked,
+        enabled: enabled.checked});
+      return;
+    }
+    send({action: "configure", revision: report?.settings.revision,
       threshold: threshold.valueAsNumber, enabled: enabled.checked,
       automatic: report?.mode === "SWE1_SCORE" ? false : automatic.checked});
   });

@@ -343,7 +343,7 @@ The threshold decision uses the completed inspect-and-fix iterations of one work
 
 ## Automotive SPICE process acceptance with open findings
 
-Owner decision of 2026-12-05. This section defines the prospective factory acceptance policy. Runtime activation and qualification are pending. The partial SWE.1 inspection pilot above describes the existing implementation until this policy is activated.
+Owner decision of 2026-12-05. The first implementation binds the functional SWE.1 vendor-recovery profile on the Omniverse line for new, SWE.1-scoped engineering orders. The existing partial inspection pilot continues to apply to its original orders. Live activation requires deployment approval.
 
 ### Scope
 
@@ -367,7 +367,8 @@ Apply the following rules in order to the latest process state.
 | An infrastructure interruption or an invalid, missing, or incomplete inspection prevents a current verdict | Use the existing recovery and retry policy. Hold if the evidence cannot be completed. |
 | The current baseline passes all applicable checks and has no open findings | Record the ordinary process pass. |
 | The existing rework policy still permits a cycle based on independently verified progress or its configured retry allowance | Continue rework and independently inspect the resulting baseline. |
-| The rework policy ends the loop for lack of verified improvement or exhausts its authorized quality rework allowance after a complete inspection, all mandatory controls pass, the exact score exceeds the threshold, and every remaining finding can be carried forward | Automatically record `PASS_WITH_OPEN_FINDINGS` for the process. |
+| The rework policy ends the loop for lack of verified improvement or exhausts its authorized quality rework allowance after a complete inspection, all mandatory controls pass, the exact score exceeds the threshold, and every remaining finding can be carried forward | Record `PASS_WITH_OPEN_FINDINGS` with automatic progression unless the order requires human rework. |
+| The order qualifies for `PASS_WITH_OPEN_FINDINGS` and the operator has selected human rework | Record `MANUAL_REWORK_REQUIRED` and hold the handoff. The revised work goes through the normal authoring and independent inspection route. |
 | The rework loop ends with a score at or below threshold, a failed mandatory control, or a finding that prevents acceptance of the current process under its profile | Hold and record the reason. |
 
 Verified progress shall use the existing process comparator and preserve verified coverage and approvals across revisions. Crossing the score threshold during active rework shall never end the loop early. A finding may be substantive and still be carried forward when the independent evidence bounds its impact and the record assigns its disposition. The decision shall preserve the original inspection verdicts and findings.
@@ -377,6 +378,10 @@ Verified progress shall use the existing process comparator and preserve verifie
 The decision receipt shall bind the order, process, policy version, baseline and inspection identities, scored inventory, exact counts, threshold, and the reason rework ended. The gap register shall retain each finding's stable identity, criterion, severity, evidence, affected work product, owner, required action, downstream impact, and independent closure or revalidation check.
 
 A downstream process shall receive the frozen artifacts and open findings where its route is authorized. It may use unaffected inputs. A finding that affects a downstream decision shall be resolved or independently dispositioned before the affected decision or work product can be accepted. The dashboard and offline package shall expose the engineering disposition, original inspection result, and gap register.
+
+The Plant Floor shall show a per-order **Require human rework before handoff with open findings** setting. It defaults off and may be changed through Operator settings until the acceptance decision is sealed. A manual hold shall survive restarts and shall require a new independently inspected baseline through a governed rework order. Ordinary clean passes require no manual rework. The decision receipt shall bind the setting and its revision.
+
+The first profile follows the order's SWE.1 stop boundary and publishes the acceptance receipt and offline work products. A later multi-process profile shall qualify its downstream dependency checks before accepting handoffs with open findings.
 
 ### SWE.1 minimum and qualification reference
 
@@ -393,3 +398,5 @@ For functional SWE.1, the minimum artifact set is the seven frozen work products
 Use `BL-SWE.1-003` and `INS-SWE.1-003` from that order as the first qualification replay. The recorded result was 210 of 221 checks at 95.02% after three completed inspections. Verify that every original finding remains visible and that any hard hold is explicitly identified. Keep that historical decision and archive intact.
 
 Qualification shall also exercise an above-threshold result while verified progress continues, a score exactly at threshold, a missing verdict, a failed mandatory control, and a complete above-threshold baseline with only deferrable findings after rework stops. Expected dispositions are respectively rework, hold, hold, hold, and pass with findings.
+
+Qualification replay on a copy of L52AM reproduced all seven baseline artifact hashes, 210 of 221 checks passed, and 16 original IQ, set and phase finding records. The default produced `PASS_WITH_OPEN_FINDINGS`. Human rework produced `MANUAL_REWORK_REQUIRED`. Each replay preserved the native `FAIL` verdict and an offline `BLOCKED` package containing the applicable receipt and all findings.

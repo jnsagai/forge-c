@@ -1,0 +1,20 @@
+schema: forge-c/process-acceptance/1
+version: 1
+defaults:
+  threshold: 90
+  manual_rework: false
+processes:
+  SWE.1:
+    purpose: ASPICE_ONLY
+    level: functional
+    stop_after: SWE.1
+    rework_policy: VERIFIED_PROGRESS
+    mandatory_checks: [SWE1-01, SWE1-03, SWE1-04, SWE1-07, SWE1-08]
+    required_artifacts:
+      - workproducts/SWE.1/software_requirements.md
+      - workproducts/SWE.1/software_requirements.reqif
+      - workproducts/SWE.1/requirement_attributes.json
+      - workproducts/SWE.1/governance/governance-package.md
+      - workproducts/SWE.1/governance/governance-package.json
+      - traceability/requirements_to_tests.csv
+      - safety/software_safety_requirements.md

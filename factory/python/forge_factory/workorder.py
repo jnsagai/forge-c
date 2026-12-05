@@ -1197,6 +1197,7 @@ def run(
     from .inspection.provided_early_code import enabled as early_provided_code_enabled
 
     structured = local_profile_structured(local, manifest, model)
+    from .inspection import process_acceptance
     from .inspection.partial import MARKER, TERMINAL_DEFAULT_MARKER, in_scope, terminal_scope
 
     if (structured and structured.get("two_phase_inspection") and not structured.get("demonstration")
@@ -1205,6 +1206,8 @@ def run(
         if terminal_scope(manifest):
             structured["partial_inspection_terminal"] = True
             manifest[MARKER] = TERMINAL_DEFAULT_MARKER
+            if (acceptance := process_acceptance.binding(manifest)) is not None:
+                manifest[process_acceptance.MARKER] = acceptance
         else:
             manifest[MARKER] = 1
         (ws / ".forge-run/manifest.json").write_text(pretty_json(manifest))

@@ -528,6 +528,7 @@ details.more .log, details.more .issue-list { border: 0; }
       <label>Minimum pass percentage <input name="threshold" type="number" min="85" max="100" step="1" required></label>
       <label><input name="enabled" type="checkbox"> Continue with gaps to SWE.2</label>
       <label><input name="automatic" type="checkbox"> Allow automatic editorial deferral after pilot review</label>
+      <label hidden><input name="manual_rework" type="checkbox"> Require human rework before handoff with open findings</label>
       <button type="submit">Save settings</button>
     </form>
     <ul aria-label="Open inspection findings"></ul>
@@ -1576,14 +1577,19 @@ function renderManagerActions(d, m) {
       ${evidenceButton("incident-evidence", "View incident and next action", i.issue_id)}</li>`);
   }
   const inspected = inspectionOrder(d);
-  const partial = m.live && partialObservation?.line === line &&
+  const partial = partialObservation?.line === line &&
     sameOrder(partialObservation.order, inspected) ? partialObservation.data : null;
   const windowEnd = Date.parse(partial?.review_window?.expires_at || "");
-  if (partial?.supported && partial.status === "REVIEW_REQUIRED" && windowEnd > Date.now()) {
+  if (m.live && partial?.supported && partial.status === "REVIEW_REQUIRED" && windowEnd > Date.now()) {
     decisions.push(`<li><strong>${esc(stOrder(inspected))} · Inspection decision</strong>
       <p>Review the open findings before the order can proceed. Closes ${esc(utcDate(partial.review_window.expires_at))}.</p>
       <p class="manager-evidence">Owner unassigned</p>
       ${evidenceButton("operator-settings", "Open inspection review")}</li>`);
+  }
+  if (partial?.status === "MANUAL_REWORK_REQUIRED") {
+    decisions.push(`<li><strong>${esc(stOrder(inspected))} · Human rework required</strong>
+      <p>Handoff is held. Use the open findings to prepare a revision for independent inspection.</p>
+      ${evidenceButton("operator-settings", "View findings and handoff setting")}</li>`);
   }
   const holds = m.live && lane.guardian?.fresh ? (lane.ladder?.steps || []).filter(capaWait) : [];
   const recovery = issues.filter(retryActive);

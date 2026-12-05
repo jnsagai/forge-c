@@ -72,25 +72,25 @@ def serve(handler, q, lines):
         ws = state_dir() / "workorders" / wo / "workspace"
         if not ws.is_dir() or ws.resolve() != ws.absolute():
             return _send(handler, 404, {"error": "Work order unavailable."})
+        from ..inspection import process_acceptance
         from . import swe1_threshold
 
-        score_only = swe1_threshold.supported(ws)
+        controller = (process_acceptance if process_acceptance.selected(ws) else
+                      swe1_threshold if swe1_threshold.supported(ws) else partial)
         if raw is not None:
             request = json.loads(raw)
             if not isinstance(request, dict):
                 raise ValueError("A JSON object is required.")
             operator = f"plant-floor/{handler.client_address[0]}"
             if request.get("action") == "configure":
-                configure = swe1_threshold.configure if score_only else partial.configure
-                configure(ws, request, operator)
+                controller.configure(ws, request, operator)
             elif request.get("action") == "approve":
-                if score_only:
-                    raise ValueError("This SWE.1-only order supports inspection scoring.")
+                if controller is not partial:
+                    raise ValueError("This order does not support approval through the floor.")
                 partial.approve(ws, request.get("evidence_sha256"), operator)
             else:
                 raise ValueError("Unknown action.")
-        snapshot = swe1_threshold.snapshot if score_only else partial.snapshot
-        return _send(handler, 200, snapshot(ws))
+        return _send(handler, 200, controller.snapshot(ws))
     except partial.Conflict as exc:
         return _send(handler, 409, {"error": str(exc)})
     except (ValueError, TypeError, UnicodeError) as exc:

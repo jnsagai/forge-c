@@ -27,7 +27,7 @@ from pathlib import Path
 from ..common import pretty_json, utc_now
 from ..contracts.agent_output import parse
 from ..events.emit import emit
-from . import completeness, outage, partial, swe1_progress
+from . import completeness, outage, partial, process_acceptance, swe1_progress
 from .engine import InspectionError, Store
 
 
@@ -284,6 +284,25 @@ def step_author(store: Store, phase: str, text: str) -> int:
     return 0
 
 
+def _apply_inspection_coverage(store, phase, gate):
+    if phase != partial.PHASE:
+        return gate
+    if process_acceptance.selected(store.workspace):
+        if gate["decision"] != "PASS":
+            return gate
+        report = process_acceptance.assess(store)
+        acceptable = {"PASS"}
+    elif partial.enabled(store, phase):
+        report = partial.assess(store)
+        acceptable = {"PASS", "DISABLED"}
+    else:
+        return gate
+    if gate["decision"] == "PASS" and report["status"] not in acceptable:
+        return {**gate, "decision": "REWORK", "reason": "PARTIAL_INSPECTION_GAPS",
+                "partial_status": report["status"]}
+    return gate
+
+
 def step_inspect(store: Store, phase: str, text: str) -> int:
     res = parse(text)
     if res.ok and res.status == "FAILED" and phase == "SWE.1" and any(
@@ -301,11 +320,7 @@ def step_inspect(store: Store, phase: str, text: str) -> int:
         return fail_code(store.workspace, phase, "inspect")
     # CAPA-123: a visit that recorded no inspection never re-uses the baseline's earlier verdict as a failed cycle
     g = completeness.not_performed(store, phase, store.gate(phase))
-    if partial.enabled(store, phase):
-        report = partial.assess(store)
-        if g["decision"] == "PASS" and report["status"] not in ("PASS", "DISABLED"):
-            g = {**g, "decision": "REWORK", "reason": "PARTIAL_INSPECTION_GAPS",
-                 "partial_status": report["status"]}
+    g = _apply_inspection_coverage(store, phase, g)
     evidence = None
     if res.ok and swe1_progress.selected(store, phase) and (
             g["reason"].startswith("INS-SWE.1-") or g["reason"] == "PARTIAL_INSPECTION_GAPS"):
@@ -650,9 +665,10 @@ def step_route(store: Store, phase: str) -> int:
         return 0 if over["decision"] == "REINSPECT" else 1
     from .. import development_execution as development
 
-    partial_mode = partial.enabled(store, phase)
-    if partial_mode and g["decision"] == "PASS" and partial.assess(store)["status"] not in ("PASS", "DISABLED"):
-        g = {**g, "decision": "REWORK", "reason": "PARTIAL_INSPECTION_GAPS"}
+    partial_mode = partial.enabled(store, phase) or (phase == partial.PHASE
+                                                       and process_acceptance.selected(store.workspace))
+    if g["decision"] == "PASS":
+        g = _apply_inspection_coverage(store, phase, g)
     if development.selected(store.workspace):
         if g["decision"] == "PASS":
             _state(store.workspace, phase, {"step": "route", "gate": g})
@@ -809,6 +825,8 @@ def partial_route(store, gate, *, limit, stuck=None, refused=False):
     visits = [json.loads(line) for line in _epoch_lines(ws, partial.PHASE, store.budget_start())]
     latest = next((visit for visit in reversed(visits) if visit.get("step") in ("author", "inspect")), {})
     completed = completed_inspection_loops(visits)
+    if process_acceptance.selected(ws):
+        return _process_acceptance_route(store, gate, latest, completed, limit, stuck, refused)
     terminal = partial.terminal_scope(partial.manifest_for(ws))
     from .recovery_context import selected
     editorial_stop = (selected(partial.manifest_for(ws)) and stuck and stuck[0] == swe1_progress.NO_PROGRESS
@@ -838,6 +856,62 @@ def partial_route(store, gate, *, limit, stuck=None, refused=False):
         return {**gate, "partial_loop_limit": loop_limit, "partial_status": report["status"]}
     return {**gate, "decision": "PARTIAL_INSPECTION_REVIEW", "partial_status": report["status"],
             "partial_loop_limit": loop_limit}
+
+
+def _process_acceptance_route(store, gate, latest, completed, limit, stuck, refused):
+    from . import defects
+
+    ws = store.workspace
+    inspections = store.inspections(partial.PHASE)
+    last = inspections[-1] if inspections else {}
+    native = latest.get("gate") or {}
+    quality_stall = stuck and stuck[0] in {swe1_progress.RECURRING, swe1_progress.NO_PROGRESS}
+    stop = None
+    if (last and latest.get("step") == "inspect" and latest.get("agent_ok")
+            and latest.get("agent_status") in {"PASS", "REWORK"}
+            and native.get("reason") in {last["inspection_id"], "PARTIAL_INSPECTION_GAPS"}
+            and str(latest.get("ts", "")) >= last.get("recorded_at", "")
+            and not refused and (not stuck or quality_stall) and completed > 0
+            and (quality_stall or completed >= limit) and not defects.open_from(ws, partial.PHASE)):
+        stop = {"completed": completed, "limit": completed if quality_stall else limit,
+                "inspection_sha256": partial.digest(last), "reason": gate["reason"],
+                "reason_code": "NO_VERIFIED_PROGRESS" if quality_stall else "QUALITY_REWORK_EXHAUSTED"}
+    report = process_acceptance.assess(store, stop=stop)
+    if report["status"] in {"ELIGIBLE", process_acceptance.MANUAL}:
+        return {**gate, "decision": "PARTIAL_INSPECTION_REVIEW", "partial_status": report["status"],
+                "partial_loop_limit": stop}
+    if not stop:
+        report = {**report, "status": "HOLD", "reason": "QUALITY_STOP_NOT_VERIFIED"}
+    partial.report_hold(store, {**report, "route_reason": gate["reason"]})
+    return {**gate, "partial_status": report["status"], **({"partial_loop_limit": stop} if stop else {})}
+
+
+def _step_process_acceptance(store, phase, gate):
+    ws = store.workspace
+    report = process_acceptance.assess(store, stop=gate.get("partial_loop_limit"))
+    with partial.database(create=True) as con:
+        manifest = partial.manifest_for(ws)
+        if report["status"] not in {"ELIGIBLE", process_acceptance.MANUAL}:
+            partial.report_hold(store, report)
+            return 1
+        policy = manifest[process_acceptance.MARKER]
+        if process_acceptance.settings(con, manifest, policy) != report["settings"]:
+            # The operator may have changed the setting between routing and handoff.
+            current = process_acceptance.settings(con, manifest, policy)
+            report = process_acceptance.assess(store, stop=gate.get("partial_loop_limit"), policy=policy, opts=current)
+        if report["status"] != "ELIGIBLE":
+            partial.report_hold(store, report)
+            if report["status"] == process_acceptance.MANUAL:
+                _state(ws, phase, {"step": "partial", "decision": process_acceptance.MANUAL,
+                                   "evidence_sha256": report["evidence_sha256"]})
+            return 1
+        if not partial.has_continuation(ws):
+            since = store.budget_start()
+            cycles = _count(ws, phase, "route", since)
+            advisory_record(store, phase, since, gate, cycles, gate["max_rework_cycles"], None, None, report)
+            _state(ws, phase, {"step": "partial", "decision": process_acceptance.WITH_FINDINGS,
+                               "evidence_sha256": report["evidence_sha256"]})
+    return 0
 
 
 def _step_partial_advisory(store, phase, gate):
@@ -880,6 +954,8 @@ def step_advisory(store: Store, phase: str) -> int:
     routes = [json.loads(x) for x in _epoch_lines(store.workspace, phase, store.budget_start()) if '"step": "route"' in x]
     gate = routes[-1].get("gate", {}) if routes else {}
     if phase == partial.PHASE and gate.get("decision") == "PARTIAL_INSPECTION_REVIEW":
+        if process_acceptance.selected(store.workspace):
+            return _step_process_acceptance(store, phase, gate)
         return _step_partial_advisory(store, phase, gate)
     return 0 if gate.get("decision") == "ADVISORY_CONTINUE" else 1
 

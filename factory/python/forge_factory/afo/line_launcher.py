@@ -993,15 +993,16 @@ def wait_for_end(run_id: str, host, *, poll_s: float = 30.0, timeout_s: float | 
 
 
 # ---------------------------------------------------------------------------------------------------------- verdict
-VERDICTS = ("PASS", "NO", "INFRA_UNAVAILABLE")
+VERDICTS = ("PASS", "NO", "INFRA_UNAVAILABLE", "PASS_WITH_OPEN_FINDINGS", "MANUAL_REWORK_REQUIRED")
 
 
 def phase_verdict(workspace: Path, phase: str) -> dict:
     """The phase gate verdict from <workspace>/.forge-run/gates/gate-log.jsonl. PASS: the phase's last inspect
     decision is PASS (the ladders' rule). INFRA_UNAVAILABLE: its latest author/inspect/route record is CAPA-122's
     infrastructure outcome (model calls refused/unreachable after the bounded wait; retryable, not a product
-    rejection). NO: everything else, including a missing log."""
-    from ..inspection import outage
+    rejection). Versioned SWE.1 orders may have a sealed scoped acceptance or an operator rework hold.
+    NO covers other outcomes, including a missing log."""
+    from ..inspection import outage, partial, process_acceptance
     from .line_conductor import _gate_log
 
     if phase not in PHASES:
@@ -1016,6 +1017,13 @@ def phase_verdict(workspace: Path, phase: str) -> dict:
                                                            and (last.get("gate") or {}).get("infra_outcome"))):
         return {"phase": phase, "verdict": outage.INFRA, "reason": f"{last.get('step')}:{outage.CODE}",
                 "line": last.get("_line")}
+    if phase == partial.PHASE and process_acceptance.selected(workspace):
+        if process_acceptance.is_manual_hold(workspace):
+            return {"phase": phase, "verdict": process_acceptance.MANUAL, "reason": process_acceptance.MANUAL}
+        accepted = partial.terminal_outcome(workspace)
+        if accepted:
+            return {"phase": phase, "verdict": process_acceptance.WITH_FINDINGS, "reason": "SCOPED_ACCEPTANCE",
+                    "evidence_sha256": accepted["evidence_sha256"]}
     ins = [e for e in rows if e.get("step") == "inspect"]
     decision = (ins[-1].get("gate") or {}).get("decision") if ins else None
     return {"phase": phase, "verdict": "PASS" if decision == "PASS" else "NO",
