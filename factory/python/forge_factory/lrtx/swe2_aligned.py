@@ -81,6 +81,7 @@ REVIEW_FIELDS = dict(
     observed=TEXT,
     correction=TEXT,
 )
+CITATION = obj(source=TEXT, excerpt={**TEXT, "minLength": 8, "maxLength": 400})
 REVIEW = obj(
     upstream_assumptions=array(obj(**REVIEW_FIELDS)),
     items=array(obj(**REVIEW_FIELDS, editorial={"type": "boolean"}, carry_forward={"type": "boolean"},
@@ -89,7 +90,7 @@ REVIEW = obj(
         **REVIEW_FIELDS,
         approach_assessment={"type": "string",
                              "enum": ["DIRECT", "ACCEPTED_ALTERNATIVE", "REJECTED_ALTERNATIVE"]},
-        citations={**array(obj(source=TEXT, excerpt={**TEXT, "minLength": 8, "maxLength": 400})), "minItems": 1},
+        citations={**array(CITATION), "minItems": 1},
     )),
 )
 COMPONENT_REVIEW = obj(**{key: REVIEW["properties"][key] for key in ("items", "asil_b")})
@@ -107,6 +108,15 @@ class Refused(ValueError):
 
 class RepairRefused(Refused):
     """A proposed edit cannot be applied to the frozen architecture."""
+
+
+class CitationRefused(Refused):
+    """The independent verdict contains citations that need to be verified again."""
+
+    def __init__(self, scope, issues):
+        self.issues = issues
+        item, code = next(iter(issues.items()))
+        super().__init__(f"{code}:{scope}:{item}")
 
 
 def read(path):
@@ -1116,6 +1126,24 @@ def citation_sources(material, sources):
     return refs
 
 
+def bind_citations(row, refs):
+    resolved = []
+    for citation in row["citations"]:
+        key, excerpt = citation["source"], citation["excerpt"].strip()
+        provenance = refs.get(key)
+        if not provenance or len(excerpt) < 8 or excerpt not in provenance["text"]:
+            return [], "ASIL_B_CITATION_UNBOUND"
+        resolved.append({**citation, "path": provenance["path"], "source_sha256": provenance["sha256"]})
+    if not resolved:
+        return [], "ASIL_B_CITATION_UNBOUND"
+    if row["verdict"] == "PASS":
+        if not any(c["source"].startswith("design/") for c in resolved):
+            return [], "ASIL_B_DESIGN_EVIDENCE_MISSING"
+        if row["id"] == "ISO6-T04-1B" and not any(c["source"].startswith("input/") for c in resolved):
+            return [], "ASIL_B_UPSTREAM_EVIDENCE_MISSING"
+    return resolved, None
+
+
 def validate_review(scope, response, assigned, properties, refs, alternatives, assumption_ids=()):
     rows = response["items"]
     if Counter(row["id"] for row in rows) != Counter(assigned):
@@ -1134,6 +1162,7 @@ def validate_review(scope, response, assigned, properties, refs, alternatives, a
     if Counter(row["id"] for row in response["asil_b"]) != Counter(properties.keys()):
         raise Refused(f"ASIL_B_INSPECTION_INCOMPLETE:{scope}")
     reviewed = []
+    citation_issues = {}
     for row in response["asil_b"]:
         item = row["id"]
         alternative = alternatives.get(item)
@@ -1142,23 +1171,46 @@ def validate_review(scope, response, assigned, properties, refs, alternatives, a
             assessment = "ACCEPTED_ALTERNATIVE" if row["verdict"] == "PASS" else "REJECTED_ALTERNATIVE"
         if row.get("approach_assessment") != assessment:
             raise Refused(f"ASIL_B_ALTERNATIVE_ASSESSMENT_MISSING_OR_INCONSISTENT:{scope}:{item}")
-        resolved = []
-        for citation in row["citations"]:
-            key, excerpt = citation["source"], citation["excerpt"].strip()
-            provenance = refs.get(key)
-            if not provenance or len(excerpt) < 8 or excerpt not in provenance["text"]:
-                raise Refused(f"ASIL_B_CITATION_UNBOUND:{scope}:{item}")
-            resolved.append({**citation, "path": provenance["path"], "source_sha256": provenance["sha256"]})
-        if not resolved:
-            raise Refused(f"ASIL_B_CITATION_UNBOUND:{scope}:{item}")
-        if row["verdict"] == "PASS":
-            if not any(c["source"].startswith("design/") for c in resolved):
-                raise Refused(f"ASIL_B_DESIGN_EVIDENCE_MISSING:{scope}:{item}")
-            if item == "ISO6-T04-1B" and not any(c["source"].startswith("input/") for c in resolved):
-                raise Refused(f"ASIL_B_UPSTREAM_EVIDENCE_MISSING:{scope}:{item}")
+        resolved, issue = bind_citations(row, refs)
+        if issue:
+            citation_issues[item] = issue
         reviewed.append({**row, "parent_check": properties[item][0], "citations": resolved,
                          **({"author_alternative": alternative} if alternative else {})})
+    if citation_issues:
+        raise CitationRefused(scope, citation_issues)
     return {"items": rows, "asil_b": reviewed, "upstream_assumptions": assumption_reviews}
+
+
+def repair_inspection_citations(scope, response, issues, refs, properties, *, schema_mode=None):
+    affected = {row["id"]: row for row in response["asil_b"] if row["id"] in issues}
+    requested = {cite["source"] for row in affected.values() for cite in row["citations"]}
+    if "ISO6-T04-1B" in affected:
+        requested.add("input/1")  # The accepted SWE.1 requirements.
+    selected = {key: ref for key, ref in refs.items() if key.startswith("design/") or key in requested}
+    repair = {"verdicts": affected, "rejections": issues,
+              "sources": {key: ref["path"] for key, ref in selected.items()}}
+    sources = [{"path": "citation correction targets", "sha256": identity(repair),
+                "text": json.dumps(repair, ensure_ascii=False)}]
+    sources += [{**ref, "path": f"{key} — {ref['path']}"} for key, ref in selected.items()]
+    criteria = [f"{item}: {properties[item][1]}" for item in affected]
+    instructions = (
+        f"Recheck only the rejected citations in the {scope} independent review. "
+        "Return a complete replacement citation list for each supplied item. Preserve exact existing citations "
+        "that still support the stated verdict. Use a contiguous excerpt of 8 to 400 characters copied "
+        "exactly from the named source, with the supplied design/ or input/ locator as source. "
+        "Do not paraphrase, use ellipses, or add context that is absent from the source. "
+        "A PASS needs at least one frozen design citation. ISO6-T04-1B PASS also needs an upstream citation. "
+        "If the supplied evidence does not support a verdict, return an empty citation list for that item. "
+        "The factory will require a new independent verdict for any item whose citations remain invalid."
+    )
+    schema = obj(**{item: array(CITATION) for item in affected})
+    options = {"schema_mode": schema_mode} if schema_mode else {}
+    corrected = model_call(INSPECTOR, "swe2-inspector", f"inspect-citations:{scope}", instructions, sources,
+                           criteria, schema, **options)
+    if set(corrected) != set(affected):
+        raise Refused(f"INSPECTION_CITATION_REPAIR_INCOMPLETE:{scope}")
+    return {**response, "asil_b": [{**row, "citations": corrected[row["id"]]} if row["id"] in corrected else row
+                                   for row in response["asil_b"]]}
 
 
 def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None):
@@ -1227,7 +1279,15 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None)
     alternatives = {proposal["item"]: proposal for proposal in material.get("asil_b_alternatives", [])
                     if proposal["scope"] == scope}
     assumed = [row["id"] for row in current.get("upstream_assumptions", [])] if scope == OVERALL else []
-    return validate_review(scope, response, assigned, properties, refs, alternatives, assumed)
+    try:
+        return validate_review(scope, response, assigned, properties, refs, alternatives, assumed)
+    except CitationRefused as exc:
+        if MODULE != "tim":
+            raise
+        print(json.dumps({"phase": PHASE, "scope": scope, "status": "INSPECTION_CITATION_REPAIR",
+                          "items": exc.issues}), flush=True)
+        response = repair_inspection_citations(scope, response, exc.issues, refs, properties, schema_mode=schema_mode)
+        return validate_review(scope, response, assigned, properties, refs, alternatives, assumed)
 
 
 def review_material(scope, design):

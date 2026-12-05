@@ -511,6 +511,59 @@ def test_inspection_requires_current_scoped_property_evidence(case, design):
         pilot.validate_review("HAL_SPI", response, assigned, pilot.asil_b_items(checks, assigned), refs, {})
 
 
+@pytest.mark.parametrize("repair_is_bound", [True, False])
+def test_tim_retries_only_rejected_citations_without_changing_the_verdict(design, monkeypatch, repair_is_bound):
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    monkeypatch.setattr(pilot, "evidence", lambda *_: [
+        {"path": "accepted SWE.1", "text": "Transfer shall complete", "sha256": "req"},
+        {"path": "unrelated input", "text": "Unrelated delivery notes", "sha256": "notes"},
+    ])
+    checks, _, _, _ = pilot.checklist()
+    scope = pilot.COMPONENTS[0]
+    assigned = ["SWE2-20", "SWE2-28"]
+    property_ids = pilot.asil_b_items(checks, assigned)
+    trace = "ISO6-T04-1B"
+    rejected = {trace, "ISO6-T03-1F"}
+    citation = {"source": f"design/static/{scope}", "excerpt": f"as {scope}"}
+    response = {
+        "items": [dict(verdict(item), editorial=False, carry_forward=False, downstream_impact="", closure_check="")
+                  for item in assigned],
+        "asil_b": [
+            {**verdict(item, "FAIL" if item == "ISO6-T03-1F" else "PASS"), "approach_assessment": "DIRECT",
+             "citations": [{"source": citation["source"], "excerpt": "Invented model element"}]
+             if item in rejected else [citation]}
+            for item in property_ids
+        ],
+    }
+    calls = []
+
+    def model_call(model, role, task, instructions, sources, criteria, schema):
+        calls.append(task)
+        if task == f"inspect:{scope}":
+            return response
+        assert model == pilot.INSPECTOR and role == "swe2-inspector"
+        assert set(schema["required"]) == rejected
+        assert {line.split(":")[0] for line in criteria} == rejected
+        assert not any("unrelated input" in row["path"] for row in sources)
+        assert any(row["path"].startswith("input/1") for row in sources)
+        upstream = {"source": "input/1", "excerpt": "Transfer shall complete"}
+        invalid = {"source": "input/1", "excerpt": "A different requirement"}
+        return {trace: [citation, upstream if repair_is_bound else invalid], "ISO6-T03-1F": [citation]}
+
+    monkeypatch.setattr(pilot, "model_call", model_call)
+    if repair_is_bound:
+        review = pilot.inspect(Path.cwd(), scope, {}, design, checks, assigned)
+        assert review["items"] == response["items"]
+        before = {row["id"]: row["verdict"] for row in response["asil_b"]}
+        assert {row["id"]: row["verdict"] for row in review["asil_b"]} == before
+        original_trace = next(row for row in response["asil_b"] if row["id"] == trace)
+        assert original_trace["citations"][0]["excerpt"] == "Invented model element"
+    else:
+        with pytest.raises(pilot.CitationRefused, match="ASIL_B_CITATION_UNBOUND"):
+            pilot.inspect(Path.cwd(), scope, {}, design, checks, assigned)
+    assert calls == [f"inspect:{scope}", f"inspect-citations:{scope}"]
+
+
 @pytest.mark.parametrize("rehash", [False, True])
 def test_tampered_frozen_plantuml_refuses_inspection(inspection, rehash):
     inspect, run, baseline, _, _, _, calls, _, _ = inspection
