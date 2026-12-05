@@ -749,13 +749,23 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     materials = evidence(ws, scope, manifest)
     assumptions = "SWE.1 findings requiring SWE.2 assumptions"
     is_validation = fix["id"] == "AUTHOR_VALIDATION"
-    repair_context = {"finding": fix, "editable_sections": repair_segments(current, scope),
+    query = " ".join(str(fix.get(key) or "") for key in ("affected_element", "expected", "observed", "correction", "evidence"))
+    segments = repair_segments(current, scope)
+    if not is_validation:
+        # A finding gets only the assumption rows it names. Keep the others bound to the baseline.
+        eligible_assumptions = {f"upstream_assumptions/{i}" for i, row in enumerate(current["upstream_assumptions"])
+                                if row["id"] == fix.get("assumption_id") or row["id"] in query}
+        segments = {key: value for key, value in segments.items()
+                    if not key.startswith("upstream_assumptions/") or key in eligible_assumptions}
+    repair_context = {"finding": fix, "editable_sections": segments,
                       "required_table_fields": {field: schema["items"]["required"] for field, schema in REPAIR_TABLES.items()}}
+    if not is_validation:
+        repair_context["assumption_inventory"] = [{key: row[key] for key in ("id", "scope")}
+                                                  for row in current["upstream_assumptions"]]
     context_label = "draft evidence and validation findings" if is_validation else "frozen evidence and specific inspection finding"
     required = [*materials[:3], *[source for source in materials[3:] if source["path"] == assumptions],
                 {"path": context_label, "sha256": identity(repair_context),
                  "text": json.dumps(repair_context, ensure_ascii=False, separators=(",", ":"))}]
-    query = " ".join(str(fix.get(key) or "") for key in ("affected_element", "expected", "observed", "correction", "evidence"))
     locators = set(re.findall(r"\b[\w]+_[\w]+\b|\b\d+(?:\.\d+){1,3}\b", query))
     optional = [source for source in materials[3:] if source["path"] != assumptions]
     optional.sort(key=lambda entry: (not any(term in entry["path"] for term in locators),
@@ -782,7 +792,7 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     task = "repair-draft-validation" if is_validation else f"repair:{scope}"
     patch = model_call(AUTHOR, "swe2-author", task, instructions, required, criteria, REPAIR_SCHEMA,
                        optional_sources=optional)
-    return apply_scoped_repair(current, scope, patch)
+    return apply_scoped_repair(current, scope, patch, allowed=segments)
 
 
 def validate_design(ws, design, upstream=None):

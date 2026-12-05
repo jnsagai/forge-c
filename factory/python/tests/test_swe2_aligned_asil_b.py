@@ -316,6 +316,37 @@ def test_tim_component_contract_keeps_assumption_evidence_in_scope(design, monke
     assert result["upstream_assumptions"] == [verdict(assumption["id"])]
 
 
+def test_tim_rework_exposes_only_the_assumption_named_in_the_finding(design, monkeypatch):
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    monkeypatch.setattr(pilot, "evidence", lambda *_: [])
+    original = {"id": "pinned-assumption", "scope": pilot.OVERALL, "assumption": "Unconfirmed vendor behavior",
+                "evidence": "Bound vendor input", "rationale": "Open upstream", "downstream_impact": "Conditional",
+                "revalidation": "Keep the complete original evidence for unrelated work"}
+    design = {**design, "upstream_assumptions": [original]}
+    checks, scopes, _, _ = pilot.checklist()
+    fix = {"id": "SWE2-20", "scope": pilot.OVERALL, "correction": "Document the interrupt ownership"}
+    before = json.dumps(original, ensure_ascii=False, separators=(",", ":"))
+    changed = {**original, "revalidation": "Verify the referenced interrupt contract"}
+    after = json.dumps(changed, ensure_ascii=False, separators=(",", ":"))
+    seen = []
+
+    def model_call(model, role, task, instructions, sources, criteria, schema, **options):
+        context = json.loads(sources[-1]["text"])
+        seen.append(context)
+        return {"edits": [{"location": "upstream_assumptions/0", "before": before, "after": after}],
+                "repair": design["repair"]}
+
+    monkeypatch.setattr(pilot, "model_call", model_call)
+    with pytest.raises(pilot.RepairRefused, match="REPAIR_LOCATION_OUTSIDE_SCOPE"):
+        pilot.tim_scoped_repair(Path.cwd(), {}, design, fix, checks, scopes)
+    assert "upstream_assumptions/0" not in seen[0]["editable_sections"]
+    assert seen[0]["assumption_inventory"] == [{"id": original["id"], "scope": pilot.OVERALL}]
+    targeted = {**fix, "id": "SWE2-10", "assumption_id": original["id"]}
+    repaired = pilot.tim_scoped_repair(Path.cwd(), {}, design, targeted, checks, scopes)
+    assert repaired["upstream_assumptions"] == [changed]
+    assert design["upstream_assumptions"] == [original]
+
+
 @pytest.fixture
 def inspection(tmp_path, monkeypatch, design):
     checks, scopes, checklist_seal, _ = pilot.checklist()
