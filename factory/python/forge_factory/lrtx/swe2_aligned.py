@@ -15,7 +15,7 @@ import yaml
 from ..common import REPO_ROOT, canonical_json, sha256_bytes, sha256_file, utc_now
 from ..inspection import completeness, partial, process_acceptance
 from ..inspection.views import plantuml_jar
-from . import structured, swe2_acceptance
+from . import structured, swe2_acceptance, swe2_progress
 from .cloud_bridge import ClaudeCliBackend, CodexBackend
 
 PHASE = "SWE.2"
@@ -431,6 +431,51 @@ def status(run, **fields):
     print(json.dumps(compact, ensure_ascii=False), flush=True)
 
 
+def record_step(run, step, summary, details, groups=(), **fields):
+    current = read(run / "status.json") if (run / "status.json").is_file() else {}
+    at = utc_now()
+    step_evidence = {**current.get("step_evidence", {}), step: swe2_progress.checkpoint(
+        details, updated_at=at, summary=summary, groups=groups)}
+    status(run, step_evidence=step_evidence, **fields)
+
+
+def record_intake(run, manifest, handoff, requirements, upstream):
+    note = swe2_progress.note
+    record_step(run, "intake", f"{len(requirements)} requirements bound · {len(upstream)} inherited findings",
+                [note("Source order", handoff["order"]), note("Baseline", handoff["baseline"]),
+                 note("SWE.1 disposition", handoff["decision"]), note("Inputs checked", len(manifest["inputs"])),
+                 *[note(row["id"], "Bound to the accepted SWE.1 baseline") for row in requirements]],
+                state="RECONCILING", scope=None, focus=None, verified_at=utc_now())
+
+
+def record_design(ws, run, design, cycle):
+    note = swe2_progress.note
+    assumption_rows = design["upstream_assumptions"]
+    deviations = design["deviations"]
+    operations = {row["operation"] for row in design["scenarios"]}
+    mappings = [(row["id"], op) for row in selected_requirements(ws, OVERALL)
+                for op in row["operations"] if op in operations]
+    record_step(run, "source_reconciliation",
+                f"{len(mappings)} API links · {len(assumption_rows)} assumptions · {len(deviations)} deviations",
+                [*[note(req, op) for req, op in mappings],
+                 *[note(row["id"], f"{row['assumption']} · Revalidation: {row['revalidation']}") for row in assumption_rows],
+                 *[note(row["requirement"], f"{row['source']} · {row['disposition']}") for row in deviations]])
+    groups = []
+    for scope in COMPONENTS:
+        allocations = [row for row in design["allocation"] if row["component"] == scope]
+        scenarios = [row for row in design["scenarios"] if row["component"] == scope]
+        groups.append({"id": scope, "summary": f"{len(allocations)} trace links · {len(scenarios)} API scenario entries",
+                       "details": [note("Component", scope), *[note(row["requirement"], row["element"]) for row in allocations],
+                                   *[note(row["operation"], row["element"]) for row in scenarios]]})
+    groups.append({"id": "SHARED", "summary": f"{len(design['interfaces'])} interface contracts · architecture decisions recorded",
+                   "details": [*[note(row["id"], row["contract"]) for row in design["interfaces"]],
+                               note("State view", VIEWS["state"] if design["state"].strip() else "No state view supplied"),
+                               note("Design decisions", "software_architecture.md")]})
+    record_step(run, "architecture_authoring", "Design inventory checked · ready for PlantUML validation",
+                [note("Design fingerprint", identity(design))], groups=groups, state="VALIDATING", cycle=cycle,
+                verified_at=utc_now())
+
+
 def create_design(ws, manifest, current=None, fix=None):
     instructions = (
         "Author a single SWE.2 architecture from the independent frozen SPI SWE.1 baseline and vendor delivery. "
@@ -698,8 +743,9 @@ def inspect_scope(ws, scope, manifest, design, checks, assigned):
                 raise Refused(f"INSPECTION_RETRY_EXHAUSTED:{scope}:{exc}") from exc
 
 
-def checkpoint(run, baseline, inputs, checklist_seal, evidence):
+def checkpoint(run, baseline, inputs, checklist_seal, evidence, candidates=None):
     body = {"baseline": baseline, "inputs": inputs, "checklist": checklist_seal, "reviews": evidence,
+            "reuse_candidates": candidates or {},
             "policy": swe2_acceptance.order(run)["policy"]["sha256"]}
     swe2_acceptance.write(run / "review-checkpoint.json", {**body, "sha256": identity(body)})
 
@@ -712,7 +758,7 @@ def recover_checkpoint(previous, inputs, checklist_seal, controls):
     if (identity(body) != saved["sha256"] or saved["inputs"] != inputs or saved["checklist"] != checklist_seal
             or saved["policy"] != controls["sha256"] or swe2_acceptance.order(previous)["inputs"] != inputs
             or not re.fullmatch(r"[a-f0-9]{64}", saved["baseline"])
-            or not set(saved["reviews"]) <= set(SCOPES)):
+            or not (set(saved["reviews"]) | set(saved.get("reuse_candidates", {}))) <= set(SCOPES)):
         raise Refused("SWE2_PREVIOUS_REVIEW_BINDING_CHANGED")
     root = previous / "baselines" / saved["baseline"]
     current = read(root / "architecture_evidence.json")
@@ -721,11 +767,18 @@ def recover_checkpoint(previous, inputs, checklist_seal, controls):
         current[field] = path.read_text().strip() if path.is_file() else ""
     current["decisions"] = (root / "software_architecture.md").read_text().strip()
     verify_frozen(previous, saved["baseline"], current, inputs, checklist_seal)
-    return current, saved["reviews"]
+    return current, {**saved.get("reuse_candidates", {}), **saved["reviews"]}
 
 
 def failed_properties(review):
     return {row["parent_check"] for row in review["asil_b"] if row["verdict"] == "FAIL"}
+
+
+def retained_checks(prior):
+    failed = failed_properties(prior)
+    if any(row["verdict"] == "FAIL" for row in prior.get("upstream_assumptions", [])):
+        failed.add("SWE2-10")
+    return {row["id"] for row in prior["items"] if row["verdict"] == "PASS" and row["id"] not in failed}
 
 
 def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache):
@@ -739,21 +792,30 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
         prior = cache.get(scope) or {}
         assumption_ids = [row["id"] for row in current.get("upstream_assumptions", [])] if scope == OVERALL else []
         assumption_reviews = prior.get("upstream_assumptions", [])
-        reused = (Counter(row["id"] for row in assumption_reviews) == Counter(assumption_ids)
-                  and all(row["verdict"] == "PASS" for row in assumption_reviews)
-                  and prior.get("digest") == digest and Counter(r["id"] for r in prior["items"]) == Counter(assigned)
-                  and Counter(r["id"] for r in prior.get("asil_b", [])) == Counter(asil_b_items(checks, assigned).keys())
-                  and all(row["verdict"] == "PASS" for row in [*prior["items"], *prior["asil_b"]]))
+        comparable = (prior.get("digest") == digest and Counter(r["id"] for r in prior["items"]) == Counter(assigned)
+                      and Counter(r["id"] for r in prior.get("asil_b", [])) == Counter(asil_b_items(checks, assigned).keys())
+                      and Counter(row["id"] for row in assumption_reviews) == Counter(assumption_ids))
+        retained = retained_checks(prior) if comparable else set()
+        reused = comparable and retained == set(assigned) and all(row["verdict"] == "PASS" for row in assumption_reviews)
         if reused:
             evidence[scope] = {**prior, "verified_baseline": baseline, "reused": True}
         else:
             status(run, state="INSPECTING", baseline=baseline, scope=scope)
+            remaining = [check for check in assigned if check not in retained]
+            review = inspect_scope(ws, scope, manifest, current, checks, remaining)
+            if retained:
+                review["items"] += [row for row in prior["items"] if row["id"] in retained]
+                review["asil_b"] += [row for row in prior["asil_b"] if row["parent_check"] in retained]
+                review["reused_checks"] = sorted(retained)
+                origins = prior.get("reused_check_sources", {})
+                source = {"baseline": prior["inspected_baseline"], "order": prior.get("inspection_order")}
+                review["reused_check_sources"] = {key: origins.get(key, source) for key in sorted(retained)}
             evidence[scope] = {"digest": digest, "inspected_baseline": baseline, "verified_baseline": baseline,
-                               "inspector": INSPECTOR, "skill_sha256": skill_sha,
-                               **inspect_scope(ws, scope, manifest, current, checks, assigned), "reused": False}
+                               "inspector": INSPECTOR, "skill_sha256": skill_sha, "inspection_order": run.parent.name,
+                               **review, "reused": False}
         verify_frozen(run, baseline, current, inputs, checklist_seal)
         if (run / swe2_acceptance.RECORD).is_file():
-            checkpoint(run, baseline, inputs, checklist_seal, evidence)
+            checkpoint(run, baseline, inputs, checklist_seal, evidence, cache)
             by_scope = {}
             for owner in SCOPES:
                 review = evidence.get(owner, {"items": [], "asil_b": []})
@@ -766,7 +828,7 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
                     "passed": sum(row["verdict"] == "PASS" and row["id"] not in failed for row in review["items"]),
                     "reused": review.get("reused", False),
                 }
-            status(run, state="INSPECTING", baseline=baseline, scope=scope, verified_at=utc_now(),
+            status(run, state="INSPECTING", baseline=baseline, scope=scope, verified_at=utc_now(), inspection_updated_at=utc_now(),
                    progress={key: sum(row[key] for row in by_scope.values()) for key in ("judged", "passed", "total")},
                    scope_progress=by_scope)
     verify_frozen(run, baseline, current, inputs, checklist_seal)
@@ -914,10 +976,16 @@ def assumption_sources(handoff, requirements, *, include_whole=True):
 def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, retries, cycle, upstream):
     pinned_finding = pending
     prior_design = current
+    previous = read(run / "status.json") if (run / "status.json").is_file() else {}
+    attempts = previous.get("repair_attempts", 0)
+    target = previous.get("repair_target") or {}
     for attempt in range(retries):
-        state = "REWORKING" if pending else "AUTHORING"
+        state = "REWORKING" if pinned_finding else "AUTHORING"
+        if pinned_finding:
+            attempts += 1
         status(run, state=state, cycle=cycle, scope=pending["scope"] if pending else None,
-               focus=finding_key(pending) if pending else "HAL_SPI + LL_SPI")
+               focus=finding_key(pinned_finding or pending) if pending else "HAL_SPI + LL_SPI",
+               repair_attempts=attempts, author_validation_findings=[])
         candidate = create_design(ws, manifest, current, pending)
         for field in (*VIEWS, "decisions"):
             candidate[field] = candidate[field].strip()
@@ -930,11 +998,16 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
             defects.append("REPAIR_CHANGED_UNAFFECTED_COMPONENT")
         if not defects:
             try:
-                status(run, state="VALIDATING", cycle=cycle)
-                return candidate, freeze(run, candidate, inputs, checklist_seal)
+                record_design(ws, run, candidate, cycle)
+                baseline = freeze(run, candidate, inputs, checklist_seal)
+                if pinned_finding:
+                    status(run, repair_target={**target, "checklist": candidate["repair"], "verified_candidate": baseline},
+                           repair_updated_at=utc_now())
+                return candidate, baseline
             except Refused as exc:
                 defects = [str(exc)]
         write(run / "author_findings.json", {"cycle": cycle, "attempt": attempt, "findings": defects})
+        status(run, author_validation_findings=defects)
         current = candidate
         pending = {"scope": (pending or {}).get("scope", OVERALL), "id": "AUTHOR_VALIDATION",
                    "correction": "Resolve all deterministic author findings.", "observed": defects}
@@ -947,34 +1020,55 @@ def run_pilot(ws, run, previous=None):
     checks, scopes, checklist_seal, policy = checklist()
     controls = swe2_acceptance.profile(checks, {scope: checks_for(scope, scopes, manifest) for scope in SCOPES})
     current, cache = recover_checkpoint(previous, inputs, checklist_seal, controls)
-    upstream = assumption_sources(handoff, selected_requirements(ws, OVERALL))
+    requirements = selected_requirements(ws, OVERALL)
+    upstream = assumption_sources(handoff, requirements)
     swe2_acceptance.register(run, controls, {**handoff, "assumption_sources": upstream}, inputs, previous)
+    record_intake(run, manifest, handoff, requirements, upstream)
     pending = None
     latest = None
     consecutive_no_progress = 0
     current_target = None
     inspections = []
+    closed_repairs = {}
     retries = policy["maximum_rework_cycles"]
     for cycle in range(len(checks) * len(SCOPES) * retries + 1):
         if cycle == 0 and current is not None:
-            status(run, state="VALIDATING", cycle=cycle, focus="Verify prior SWE.2 work products")
+            record_design(ws, run, current, cycle)
             baseline = freeze(run, current, inputs, checklist_seal)
         else:
             current, baseline = author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, retries,
                                              cycle, upstream)
         if bind_inputs(ws)[1] != inputs:
             raise Refused("UPSTREAM_CHANGED_AFTER_AUTHOR")
-        status(run, state="FROZEN", cycle=cycle, baseline=baseline, verified_at=utc_now(), frozen=cycle + 1, scope=None,
-               progress={"judged": 0, "passed": 0, "total": sum(len(checks_for(k, scopes, manifest)) for k in SCOPES)},
-               scope_progress={})
+        verify_frozen(run, baseline, current, inputs, checklist_seal)
+        # A retry can recover a verified design even if the worker exits before the first scope verdict.
+        checkpoint(run, baseline, inputs, checklist_seal, {}, cache)
+        note = swe2_progress.note
+        diagrams = [name for field, name in VIEWS.items() if current[field].strip()]
+        diagram_count = swe2_progress.quantity(len(diagrams), "diagram", "diagrams")
+        trace_count = swe2_progress.quantity(len(current["allocation"]), "trace link", "trace links")
+        record_step(run, "freeze", f"{diagram_count} rendered · {trace_count} resolved",
+                    [note("Baseline", baseline), *[note(name, "Rendered and verified against the baseline") for name in diagrams],
+                     note("Operations covered", len({row["operation"] for row in current["scenarios"]}))],
+                    state="FROZEN", cycle=cycle, baseline=baseline, verified_at=utc_now(), frozen=cycle + 1, scope=None,
+                    progress={"judged": 0, "passed": 0, "total": sum(len(assigned) for assigned in controls["checks"].values())},
+                    scope_progress={}, inspection_updated_at=None, focus=None)
         review = inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache)
         summary = score(review, checks)
         if bind_inputs(ws)[1] != inputs:
             raise Refused("UPSTREAM_CHANGED_DURING_INSPECTION")
         write(run / f"inspection-{cycle:03d}.json", {"baseline": baseline, "by_scope": review, **summary})
+        remaining = {finding_key(row): row for row in summary["findings"]}
+        verified_repair = current_target is not None and current_target not in remaining and progress(latest, summary)
+        if verified_repair:
+            closed_repairs[current_target] = {"id": " · ".join(filter(None, current_target)), "baseline": baseline}
+        for finding in remaining:
+            closed_repairs.pop(finding, None)
         inspections.append("FAIL" if summary["findings"] else "PASS")
         status(run, state="INSPECTION_GATE", cycle=cycle, baseline=baseline, score=summary, inspections=inspections,
                score_baseline=baseline,
+               repair_target=None if verified_repair else read(run / "status.json").get("repair_target"),
+               closed_repairs=list(closed_repairs.values()), repair_updated_at=utc_now() if current_target else None,
                passed=summary["passed"], total=summary["total"], percentage=summary["percentage"], verified_at=utc_now())
         if not summary["findings"]:
             return finish(run, baseline, summary)
@@ -984,14 +1078,15 @@ def run_pilot(ws, run, previous=None):
         if consecutive_no_progress >= retries:
             return finish(run, baseline, summary, stop=quality_stop(summary, cycle + 1, "NO_VERIFIED_PROGRESS"))
         latest = summary
-        unresolved = {finding_key(row): row for row in summary["findings"]}
-        pending = unresolved.get(current_target) if current_target else None
+        pending = remaining.get(current_target) if current_target else None
         if pending is None:
-            pending = min(unresolved.values(), key=lambda row: (row["severity"] != "critical", row["editorial"],
-                                                               row["scope"], row["id"]))
+            pending = min(remaining.values(), key=lambda row: (row["severity"] != "critical", row["editorial"],
+                                                              row["scope"], row["id"]))
         current_target = finding_key(pending)
         routing = "Verified findings closed" if made_progress else "Resolve the current inspected finding"
         status(run, state="REWORK_ROUTE", cycle=cycle, focus=current_target, scope=pending["scope"], reworks=cycle + 1,
+               repair_target={"id": " · ".join(filter(None, current_target)),
+                              "closure": pending.get("closure_check") or pending["correction"]}, repair_updated_at=utc_now(),
                route_reason=routing, next_action=pending["correction"])
     return finish(run, baseline, summary, stop=quality_stop(summary, cycle + 1, "QUALITY_REWORK_EXHAUSTED"))
 
@@ -1044,7 +1139,9 @@ def main(argv=None):
                     swe2_acceptance.write(run / swe2_acceptance.FINAL, {"package_status": "BLOCKED",
                         "phase_outcome": "BLOCKED", "reason": reason, "settings": settings,
                         "safety_approval": None, "release_approval": None})
-            status(run, state="BLOCKED", reason=reason)
+            path = run / "status.json"
+            failed_step = swe2_progress.ACTIVE.get(read(path).get("state")) if path.is_file() else "intake"
+            status(run, state="BLOCKED", reason=reason, failed_step=failed_step)
         else:
             print(f"BLOCKED: {reason}")
         return 2

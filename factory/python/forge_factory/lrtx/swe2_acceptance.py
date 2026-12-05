@@ -111,13 +111,14 @@ def configure(run, body, operator):
     return new
 
 
-def snapshot(run):
-    doc = order(run)
+def snapshot(run, *, doc=None, activity=None):
+    doc = order(run) if doc is None else doc
     controls = doc["policy"]
     final = run / FINAL
     package = read(final) if final.is_file() else {}
     current = run / "status.json"
-    activity = read(current) if current.is_file() else {}
+    if activity is None:
+        activity = read(current) if current.is_file() else {}
     report = package.get("inspection") or activity.get("score")
     observation = watch(run, doc, activity, bool(package))
     stage = activity.get("state")
@@ -138,6 +139,7 @@ def snapshot(run):
             or ("WAITING_FOR_LOOP_LIMIT" if report else "WAITING_FOR_EVIDENCE"),
             "reason": package.get("reason") or observation.get("reason"), "evidence": evidence,
             "percentage": percentage, "stage": stage, "scope": activity.get("scope"),
+            "baseline": package.get("baseline") or activity.get("baseline"),
             "focus": activity.get("focus"), "observation": observation,
             "upstream_assumptions": package.get("upstream_assumptions", []),
             "scopes": activity.get("scope_progress", {}),
@@ -170,11 +172,12 @@ def checkpoint_available(run, doc):
 
 def floor_order(run, shift_start, focus):
     from .progress_api import _ts
+    from . import swe2_progress
 
     try:
         doc = order(run)
         current = read(run / "status.json")
-        acceptance = snapshot(run)
+        acceptance = snapshot(run, doc=doc, activity=current)
     except (OSError, ValueError, KeyError, TypeError):
         return None
     wo = doc["work_order"]
@@ -211,6 +214,7 @@ def floor_order(run, shift_start, focus):
     return {"wo": wo, "part": "SPI HAL + LL architecture", "at": PHASE, "target": PHASE, "state": state,
             "note": note, "created": _ts(doc["created_at"]), "last_progress_at": _ts(current.get("verified_at")),
             "newest": touched, "phases": {PHASE: phase}, "active": active, "resumed_from": doc.get("resumed_from"),
+            "swe2_progress": swe2_progress.view(run, doc, current, acceptance),
             "node": {"phase": PHASE, "cell": cell, "node": stage,
                      "model": current["author"] if cell == "author" else current["inspector"] if cell == "inspector" else None}
             if cell and state == "RUNNING" else None}

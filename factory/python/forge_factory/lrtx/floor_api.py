@@ -1353,6 +1353,10 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
                       "running": [o["wo"].replace("WO-F014-", "") for o in running],
                       # owner 2026-11-09 ("I dont see the cells"): a just-launched order has no gate entry yet
                       "cells": _cells(ph, scope, now) if (here or running) and state != "out" else []})
+        if ph == "SWE.2" and state != "out":
+            aligned = [row for row in (running or here) if row.get("swe2_progress")]
+            if len(aligned) == 1 and len(running) <= 1:
+                halls[-1]["swe2_progress"] = aligned[0]["swe2_progress"]
     done = [o for o in orders if o["state"] == "DONE"]
     model_s = sum(p["model_s"] for o in orders for p in o["phases"].values())
     out_tokens = sum(p["out_tokens"] for o in orders for p in o["phases"].values())

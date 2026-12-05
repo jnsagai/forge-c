@@ -124,6 +124,17 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .hall-kpis div { display: grid; }
 .hall-kpis b { font-family: var(--display); font-size: 24px; font-weight: 700; line-height: 1.1; }
 .cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 12px; }
+.swe2-cells { align-items: start; }
+.swe2-cell { padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--line); border-radius: 6px; background: var(--panel); min-width: 0; }
+.swe2-cell[data-state="working"] { border-left-color: var(--safety); }
+.swe2-cell[data-state="complete"] { border-left-color: var(--go); }
+.swe2-cell[data-state="blocked"] { border-left-color: var(--stop); }
+.swe2-cell h3 { margin: 0; font-size: 15px; }
+.swe2-cell p { margin: 5px 0; }
+.swe2-cell summary { cursor: pointer; margin-top: 6px; }
+.swe2-evidence { display: grid; gap: 6px; padding-left: 16px; max-height: 18rem; overflow: auto; overflow-wrap: anywhere; }
+.swe2-evidence b { display: block; }
+.swe2-context { display: flex; flex-wrap: wrap; gap: 5px 16px; }
 .cell { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; display: grid; grid-template-rows: auto auto 1fr; overflow: hidden; }
 .cell-head { display: flex; align-items: center; gap: 9px; padding: 9px 11px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
 .cell-head .t { display: grid; min-width: 0; }
@@ -903,6 +914,30 @@ function renderHalls(d) {
 function visibleHalls(d) {
   return d.focus ? d.halls.filter((h) => h.state !== "out") : d.halls;
 }
+function renderSWE2Progress(view) {
+  const states = {complete: "Complete", working: "In progress", pending: "Pending", blocked: "Blocked", skipped: "Not needed", waiting: "Waiting for verification"};
+  const scopes = {HAL_SPI: "HAL", LL_SPI: "LL", SHARED: "Shared design", whole_architecture: "Whole architecture"};
+  const details = (id, label, rows) => rows?.length ? `<details data-more="${esc(id)}"${FLOOR_OPEN[id] ? " open" : ""}>` +
+    `<summary>${esc(label)}</summary><ul class="swe2-evidence">${rows.map((row) => `<li><b>${esc(row.label)}</b>${esc(row.text)}</li>`).join("")}</ul></details>` : "";
+  const when = (label, at) => at ? `<span class="note">${label} <time datetime="${esc(at)}" title="${esc(at)}">${esc(stAgo(Date.parse(at)))}</time></span>` : "";
+  const context = `<div class="swe2-context"><span>Order <b>${esc(stOrder(view.order))}</b></span>` +
+    (view.baseline ? `<span title="${esc(view.baseline)}">Baseline <b>${esc(view.baseline.slice(0, 12))}</b></span>` : "") +
+    when("Last activity", view.updated_at) + when("Last verified progress", view.last_verified_at) + `</div>`;
+  const notice = view.reason ? `<p class="note">${view.interrupted ? "Recovery required · " : ""}${esc(view.reason)}</p>` : "";
+  return context + notice + `<div class="cells swe2-cells">${view.cells.map((cell) => {
+    const key = `swe2-${view.order}-${cell.id}`;
+    const groups = (cell.groups || []).map((group) => {
+      const count = group.total == null ? group.summary : `${group.judged}/${group.total} judged · ${group.passed} passed · ${group.reused} reused`;
+      return details(`${key}-${group.id}`, `${scopes[group.id] || group.id} · ${count}`, group.details);
+    }).join("");
+    return `<article class="swe2-cell" data-state="${esc(cell.state)}"${view.active === cell.id ? ' aria-current="step"' : ""}>` +
+      `<h3>${esc(cell.title)}</h3><span class="note">${esc(states[cell.state] || cell.state)}</span>` +
+      (cell.summary ? `<p>${esc(cell.summary)}</p>` : "") +
+      (cell.state === "working" && cell.current_scope ? `<p class="note">Reviewing ${esc(scopes[cell.current_scope] || cell.current_scope)}</p>` : "") +
+      groups + details(key, "Evidence", cell.details) +
+      `<div>${when("Updated", cell.updated_at)}</div></article>`;
+  }).join("")}</div>`;
+}
 function renderHall(d) {
   const h = visibleHalls(d).find((x) => x.id === selected);
   if (!h) return;
@@ -912,7 +947,7 @@ function renderHall(d) {
   const active = (c) => Number(c.state === "working" || c.state === "rework");
   const cells = [...h.cells].sort((a, b) => active(b) - active(a));
   renderChanged($("#hall-detail"), `<div class="hall-detail-head"><div><h2>${h.id} · ${esc(h.name)}</h2></div>${kpis}</div>` +
-    (cells.length ? `<div class="cells">${cells.map(cellCard).join("")}</div>` :
+    (h.swe2_progress ? renderSWE2Progress(h.swe2_progress) : cells.length ? `<div class="cells">${cells.map(cellCard).join("")}</div>` :
       `<p class="note">${esc(h.note || "No orders have reached this hall in this shift.")}</p>`));
 }
 function renderOrders(d) {

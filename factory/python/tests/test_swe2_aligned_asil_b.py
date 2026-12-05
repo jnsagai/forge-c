@@ -39,7 +39,7 @@ def inspection(tmp_path, monkeypatch, design):
     checks, scopes, checklist_seal, _ = pilot.checklist()
     inputs = "pinned-swe1-and-delivery"
     run = tmp_path / "run"
-    controls = pilot.swe2_acceptance.profile(checks, scopes)
+    controls = pilot.swe2_acceptance.profile(checks, {scope: pilot.checks_for(scope, scopes, {}) for scope in pilot.SCOPES})
     pilot.swe2_acceptance.register(run, controls, {"order": "SPI-SWE1"}, inputs)
 
     def render(root, doc):
@@ -63,7 +63,8 @@ def inspection(tmp_path, monkeypatch, design):
         scope = task.split(":", 1)[1]
         alternatives = {proposal["item"] for proposal in material["asil_b_alternatives"] if proposal["scope"] == scope}
         inspections.append(scope)
-        assigned = pilot.checks_for(scope, scopes, {})
+        sent_checks = {line.split()[0] for line in criteria}
+        assigned = [item for item in pilot.checks_for(scope, scopes, {}) if item in sent_checks]
         properties = pilot.asil_b_items(checks, assigned)
         assert all(any(line.startswith(item) for line in criteria) for item in properties)
         locator = f"design/static/{scope}" if scope != pilot.OVERALL else "design/static"
@@ -135,6 +136,84 @@ def test_failed_asil_items_fail_parent_once_and_hold_above_threshold(inspection)
     package = pilot.read(run / "offline_review.json")
     assert package["phase_outcome"] == "BLOCKED"
     assert package["inspection"]["asil_b"] == report["asil_b"]
+
+
+def test_unchanged_scope_reuses_individual_passes_and_rechecks_failed_parent(inspection):
+    inspect, run, baseline, _, checks, _, calls, failures, _ = inspection
+    failures.add(("HAL_SPI", "ISO6-T03-1F"))
+    first = inspect()["HAL_SPI"]
+    result = inspect()["HAL_SPI"]
+    assert calls[len(pilot.SCOPES):] == ["HAL_SPI"]
+    assert set(result["reused_checks"]) == {row["id"] for row in first["items"]} - {"SWE2-20"}
+    assert result["reused_check_sources"]["SWE2-13"] == {"order": run.parent.name, "baseline": baseline}
+    assert pilot.score({"HAL_SPI": result}, checks)["findings"][0]["asil_b_id"] == "ISO6-T03-1F"
+
+
+def test_floor_reports_the_seven_steps_and_verified_rework_closure(inspection, design, tmp_path, monkeypatch):
+    from forge_factory.lrtx import floor_api
+
+    _, _, _, _, _, _, _, failures, _ = inspection
+    order_id = "WO-SWE2-SPI-TEST"
+    run = tmp_path / "workorders" / order_id / "architecture"
+    manifest = {"inputs": [{"path": "hal_driver_guideline.md"}]}
+    handoff = {"order": "SWE1-SPI", "baseline": "BL-SWE.1-001", "decision": "PASS", "findings": []}
+    requirement = {"id": "SWR-001", "operations": ["HAL_SPI_Send"]}
+    monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(pilot, "bind_inputs", lambda _: (manifest, "bound-inputs"))
+    monkeypatch.setattr(pilot, "swe1_handoff", lambda _: handoff)
+    monkeypatch.setattr(pilot, "selected_requirements", lambda *_: [requirement])
+    monkeypatch.setattr(pilot, "inventory", lambda _, scope: [] if scope == "LL_SPI" else ["HAL_SPI_Send"])
+    design["static"] = design["static"].replace("actor Caller", "actor Caller\n' IF_SPI")
+    design["dynamic"] = design["dynamic"].replace("participant Caller", "participant Caller\n' SC-01 HAL_SPI_Send")
+    design.update(interfaces=[{"id": "IF_SPI", "contract": "SPI transfer"}],
+                  allocation=[{"requirement": "SWR-001", "component": "HAL_SPI", "element": "HAL_SPI"}],
+                  scenarios=[{"operation": "HAL_SPI_Send", "component": "HAL_SPI", "element": "SC-01"}])
+    failures.add(("HAL_SPI", "ISO6-T03-1F"))
+
+    def report():
+        hall = next(row for row in floor_api.floor(focus=order_id)["halls"] if row["id"] == "SWE.2")
+        progress = hall["swe2_progress"]
+        return progress, {cell["id"]: cell for cell in progress["cells"]}
+
+    def create(_, manifest, current, fix):
+        view, cells = report()
+        assert cells["intake"]["state"] == "complete"
+        if not fix:
+            assert view["active"] == "architecture_authoring"
+            assert cells["independent_inspection"]["totals"]["judged"] == 0
+            return deepcopy(design)
+        assert view["active"] == "rework"
+        assert any("acknowledgement" in row["text"] for row in cells["rework"]["details"])
+        assert cells["rework"]["summary"] == "0 verified closures · 1 author attempt"
+        failures.clear()
+        return {**current, "static": current["static"].replace('"SPI HAL"', '"SPI HAL IRQ"'),
+                "repair": {key: "IRQ acknowledgement checked" for key in current["repair"]}}
+
+    monkeypatch.setattr(pilot, "create_design", create)
+    assert pilot.run_pilot(tmp_path, run) == 0
+    view, cells = report()
+    assert list(cells) == list(pilot.swe2_progress.STEPS)
+    assert all(cell["state"] == "complete" for cell in cells.values())
+    assert cells["freeze"]["summary"] == "2 diagrams rendered · 1 trace link resolved"
+    totals = cells["independent_inspection"]["totals"]
+    assert totals["judged"] == totals["passed"] == totals["total"] and totals["reused"] > 0
+    assert cells["rework"]["summary"].startswith("1 verified closure")
+    assert view["active"] == "acceptance_and_handoff"
+
+
+def test_floor_drops_prior_baseline_verdicts_and_keeps_recovery_context(inspection, monkeypatch):
+    inspect, run, baseline, _, _, _, _, _, _ = inspection
+    inspect()
+    acceptance = pilot.swe2_acceptance
+    frame = acceptance.floor_order(run, 0, None)["swe2_progress"]
+    assert frame["baseline"] == baseline and frame["cells"][4]["totals"]["passed"] > 0
+    pilot.status(run, state="INSPECTING", baseline="another-baseline")
+    monkeypatch.setattr(acceptance, "worker_identity", lambda *_: None)
+    frame = acceptance.floor_order(run, 0, None)["swe2_progress"]
+    assert frame["interrupted"] and frame["reason"] == "SWE2_WORKER_EXITED"
+    assert frame["cells"][4]["state"] == "blocked"
+    assert frame["cells"][4]["totals"]["judged"] == 0
+    assert frame["cells"][4]["summary"] == "Current inspection checkpoint unavailable"
 
 
 @pytest.mark.parametrize("case", ["missing", "duplicate", "invented", "foreign", "no-upstream"])
@@ -296,6 +375,8 @@ def test_new_run_reuses_bound_checkpoints_only(inspection, design):
     newer = run.parent / "next"
     pilot.swe2_acceptance.register(newer, controls, {"order": "SPI-SWE1"}, inputs, run)
     copied = pilot.freeze(newer, current, inputs, seal)
+    pilot.checkpoint(newer, copied, inputs, seal, {}, reused)
+    assert pilot.recover_checkpoint(newer, inputs, seal, controls) == (current, reused)
     _, scopes, _, _ = pilot.checklist()
     result = pilot.inspect_all(newer.parent, newer, {}, current, copied, inputs, checks, scopes, seal, reused)
     assert copied == baseline
