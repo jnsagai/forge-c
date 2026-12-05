@@ -916,7 +916,7 @@ function visibleHalls(d) {
 }
 function renderSWE2Progress(view) {
   const states = {complete: "Complete", working: "In progress", pending: "Pending", blocked: "Blocked", skipped: "Not needed", waiting: "Waiting for verification"};
-  const scopes = {HAL_SPI: "HAL", LL_SPI: "LL", SHARED: "Shared design", whole_architecture: "Whole architecture"};
+  const scopes = {HAL_SPI: "HAL", LL_SPI: "LL", HAL_TIM: "HAL", LL_TIM: "LL", SHARED: "Shared design", whole_architecture: "Whole architecture"};
   const details = (id, label, rows) => rows?.length ? `<details data-more="${esc(id)}"${FLOOR_OPEN[id] ? " open" : ""}>` +
     `<summary>${esc(label)}</summary><ul class="swe2-evidence">${rows.map((row) => `<li><b>${esc(row.label)}</b>${esc(row.text)}</li>`).join("")}</ul></details>` : "";
   const when = (label, at) => at ? `<span class="note">${label} <time datetime="${esc(at)}" title="${esc(at)}">${esc(stAgo(Date.parse(at)))}</time></span>` : "";

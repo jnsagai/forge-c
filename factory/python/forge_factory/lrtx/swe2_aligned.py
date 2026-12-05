@@ -1,4 +1,4 @@
-"""Opt-in SWE.2 pilot for the sealed SPI module baseline and two account models."""
+"""Aligned SWE.2 pilot for a sealed vendor-code recovery module baseline."""
 from __future__ import annotations
 
 import argparse
@@ -13,19 +13,21 @@ from tempfile import TemporaryDirectory
 import yaml
 
 from ..common import REPO_ROOT, canonical_json, sha256_bytes, sha256_file, utc_now
-from ..inspection import completeness, partial, process_acceptance
+from ..governance import vendor_recovery
+from ..inspection import completeness, partial, process_acceptance, swe1_reassessment
 from ..inspection.views import plantuml_jar
 from . import structured, swe2_acceptance, swe2_progress
 from .cloud_bridge import ClaudeCliBackend, CodexBackend
 
 PHASE = "SWE.2"
-AUTHOR = "gpt-6.1-terra"
-INSPECTOR = "claude-opus-5-5"
+MODULE = os.environ.get("FORGE_SWE2_MODULE", "spi")
+AUTHOR = "hf.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF:Q8_0" if MODULE == "tim" else "gpt-6.1-terra"
+INSPECTOR = "qwen3.8:27b-q8_0" if MODULE == "tim" else "claude-opus-5-5"
 SOURCE_ORDER = "WO-F014-SWE1-SPIM-20261113-L51E"
 SOURCE_BASELINE = "BL-SWE.1-004"
 SOURCE_INSPECTION = "INS-SWE.1-004"
 SOURCE_HASH = "378d1412d0fb605b32d51f7aa63b61c4e88e7614ec2890b6e9538ee7c790ec3b"
-COMPONENTS = ("HAL_SPI", "LL_SPI")
+COMPONENTS = (f"HAL_{MODULE.upper()}", f"LL_{MODULE.upper()}")
 OVERALL = "whole_architecture"
 SCOPES = (*COMPONENTS, OVERALL)
 CHECKLIST = "specs/025-vendor-code-recovery/checklists/SWE.2.yaml"
@@ -118,21 +120,23 @@ def write(path, value):
 
 
 def source(ws, path, *, text=None):
-    if text is None:
-        return structured.source(ws, path)
-    return {"path": path, "sha256": sha256_file(ws / path), "text": text}
+    artifact = input_file(ws, path)
+    data = artifact.read_bytes()
+    return {"path": path, "sha256": sha256_bytes(data),
+            "text": data.decode("utf-8", errors="replace") if text is None else text}
 
 
 def swe1_handoff(ws):
     """Resolve the current SWE.1 baseline and preserve its actual engineering outcome."""
     manifest = read(ws / MANIFEST)
+    reassessed = swe1_reassessment.accepted(ws) if MODULE == "tim" else None
     if manifest.get("work_order") == SOURCE_ORDER:
         baseline, inspection = (read(ws / rel) for rel in (BASELINE, INSPECTION))
         if (baseline["baseline_id"], baseline["baseline_hash"]) != (SOURCE_BASELINE, SOURCE_HASH):
             raise Refused("WRONG_SWE1_BASELINE")
         baseline_ref, inspection_ref = BASELINE, INSPECTION
     else:
-        if not process_acceptance.selected(ws):
+        if not reassessed and not process_acceptance.selected(ws):
             raise Refused("SWE1_ACCEPTANCE_PROFILE_REQUIRED")
         store = partial.Store(ws)
         baseline = store.latest_baseline("SWE.1")
@@ -152,7 +156,10 @@ def swe1_handoff(ws):
     findings, decision, receipt = [], "PASS", None
     prospective = process_acceptance.selected(ws)
     outcome = partial.terminal_outcome(ws) if prospective else None
-    if outcome:
+    if reassessed:
+        receipt = reassessed
+        findings, decision = receipt["assessment"]["evidence"]["findings"], receipt["decision"]
+    elif outcome:
         receipt = partial.records(ws)[-1]
         findings, decision = receipt["evidence"]["findings"], process_acceptance.WITH_FINDINGS
     elif inspection["verdict"] != "PASS" or inspection.get("findings"):
@@ -166,9 +173,19 @@ def swe1_handoff(ws):
             "artifact_sha256": baseline["files"]}
 
 
+def input_file(ws, rel):
+    primary = ws / rel
+    root = ws if primary.is_file() else ws.parent / "delivered/files"
+    artifact = root / rel
+    if (not artifact.is_file() or artifact.is_symlink() or root.is_symlink()
+            or not artifact.resolve().is_relative_to(root.resolve())):
+        raise Refused(f"UNSAFE_OR_MISSING_INPUT:{rel}")
+    return artifact
+
+
 def bind_inputs(ws):
     manifest = read(ws / MANIFEST)
-    if (manifest["peripheral"], manifest["layer"]) != ("spi", "LL+HAL"):
+    if MODULE not in {"spi", "tim"} or (manifest["peripheral"], manifest["layer"]) != (MODULE, "LL+HAL"):
         raise Refused("UNEXPECTED_SWE1_SOURCE")
     handoff = swe1_handoff(ws)
     files = {MANIFEST: sha256_file(ws / MANIFEST),
@@ -177,9 +194,7 @@ def bind_inputs(ws):
     for row in [*manifest["inputs"], *manifest["delivered"]]:
         files[row["path"]] = row["sha256"]
     for path, digest in files.items():
-        artifact = ws / path
-        if not artifact.is_file() or artifact.is_symlink() or not artifact.resolve().is_relative_to(ws):
-            raise Refused(f"UNSAFE_OR_MISSING_INPUT:{path}")
+        artifact = input_file(ws, path)
         if sha256_file(artifact) != digest:
             raise Refused(f"FROZEN_INPUT_MISMATCH:{path}")
     if not any(row["path"].endswith("hal_driver_guideline.md") for row in manifest["inputs"]):
@@ -213,8 +228,8 @@ def selected_requirements(ws, scope):
         requirements = [r for r in requirements if
                         any(op.startswith(prefix) for op in r["operations"])
                         or r.get("allocated_interface") in (scope, f"SWC_{scope}")
-                        or (not r["operations"] and (f"SPI {layer} driver" in r["statement"]
-                            or f"SPI {peer_layer} driver" not in r["statement"]))]
+                        or (not r["operations"] and (f"{MODULE.upper()} {layer} driver" in r["statement"]
+                            or f"{MODULE.upper()} {peer_layer} driver" not in r["statement"]))]
         if not requirements:
             raise Refused(f"NO_REQUIREMENTS:{scope}")
     return requirements
@@ -230,10 +245,69 @@ def evidence(ws, scope, manifest, *, include_delivery=False):
     req_path = f"{SWE1}/requirement_attributes.json"
     reqs = selected_requirements(ws, scope)
     compact = [{k: r[k] for k in ("id", "statement", "operations", "links") if k in r} for r in reqs]
+    if MODULE == "tim":
+        for row in compact:
+            row["links"] = [{"input_id": link["input_id"], "locator": link["locator"]} for link in row["links"]]
     sources = [source(ws, req_path, text=json.dumps(compact, ensure_ascii=False)),
                source(ws, f"{SWE1}/governance/governance-package.json"),
                source(ws, "inputs/governance-inventory.json",
                       text=json.dumps({"in_scope_operations": inventory(ws, scope)}))]
+    if MODULE == "tim":
+        sources.extend(tim_sources(ws, scope, manifest, reqs))
+    else:
+        sources.extend(spi_sources(ws, scope, manifest, reqs, include_delivery))
+    handoff = swe1_handoff(ws)
+    upstream = assumption_sources(handoff, reqs, include_whole=scope == OVERALL)
+    if upstream:
+        if MODULE == "tim":
+            fields = ("criterion", "severity", "evidence", "required_action", "downstream_impact", "revalidation")
+            upstream = {key: {field: row[field] for field in fields} for key, row in upstream.items()}
+        data = {"order": handoff["order"], "baseline": handoff["baseline"], "open_findings": upstream}
+        sources.append({"path": "SWE.1 findings requiring SWE.2 assumptions", "sha256": identity(data),
+                        "text": json.dumps(data, ensure_ascii=False)})
+    return sources
+
+
+def tim_sources(ws, scope, manifest, reqs):
+    cited = {(link["input_id"], link["locator"]) for row in reqs for link in row["links"]}
+    operations = set(inventory(ws, scope))
+    overview = scope == OVERALL
+    representatives = {}
+    if overview:
+        inv = read(ws / "inputs/governance-inventory.json")["api"]
+        for row in sorted(inv, key=lambda row: row["function"]):
+            if row["scope_class"] == "in":
+                representatives.setdefault((row["component"], row["scope_group"]), row["function"])
+    representative_code = set(representatives.values())
+    core_sections = {"54.1", "54.2", "54.3", "54.4.4", "54.4.15", "54.4.26", "54.4.27", "54.4.30"}
+    sources = {}
+    catalog = []
+    for entry in vendor_recovery.load(ws, manifest):
+        locator = entry["locator"]
+        if entry["kind"] == "vendor_code":
+            if entry["operation"] not in operations:
+                continue
+            catalog.append(f"{entry['path']}#{locator}")
+            if overview and entry["operation"] not in representative_code:
+                continue
+        elif overview:
+            if not (entry["kind"] == "datasheet" or locator in core_sections
+                    or (entry.get("general") and len(entry["text"]) <= 4000)):
+                continue
+        elif not (entry.get("general") or (entry["input_id"], locator) in cited):
+            continue
+        for item in [entry, *entry.get("support", [])]:
+            path = f"{item['path']}#{item['locator']}"
+            sources[path] = {"path": path, "sha256": item["sha256"], "text": item["text"]}
+    guide = "inputs/hal_driver_guideline.md"
+    lines = input_file(ws, guide).read_text().splitlines()
+    ranges = [(282, 318), (349, 410), (3064, 3134), (6586, 6670), (7790, 7816)]
+    excerpts = "\n\n".join(f"Lines {a}–{b}\n" + "\n".join(lines[a - 1:b]) for a, b in ranges)
+    return [*sources.values(), source(ws, guide, text=excerpts),
+            source(ws, vendor_recovery.PATH, text="In-scope implementation locators\n" + "\n".join(catalog))]
+
+
+def spi_sources(ws, scope, manifest, reqs, include_delivery):
     paths = [row["path"] for row in manifest["inputs"] if row["role"] in
              ("reference_manual_memory_map", "reference_manual_register_conventions")]
     if scope in COMPONENTS or include_delivery:
@@ -241,8 +315,7 @@ def evidence(ws, scope, manifest, *, include_delivery=False):
                   row["path"].startswith(("software/hal/", "software/ll/"))
                   and (scope == OVERALL or row["path"].startswith(
                       "software/" + scope.split("_", maxsplit=1)[0].lower() + "/"))]
-    for rel in paths:
-        sources.append(source(ws, rel))
+    sources = [source(ws, rel) for rel in paths]
     rm = next(row["path"] for row in manifest["inputs"] if row["role"] == "reference_manual_spi_chapter")
     manual = (ws / rm).read_text()
     sections = list(re.finditer(r"(?m)^#{2,6} (67\.\d+(?:\.\d+)?)\s+", manual))
@@ -272,21 +345,33 @@ def evidence(ws, scope, manifest, *, include_delivery=False):
     indexes = sorted({j for i in matches for j in range(max(0, i - 1), min(len(ds_lines), i + 2))})
     excerpts = "\n".join(f"{i + 1} {ds_lines[i]}" for i in indexes)
     sources.append(source(ws, ds, text=excerpts))
-    handoff = swe1_handoff(ws)
-    upstream = assumption_sources(handoff, reqs, include_whole=scope == OVERALL)
-    if upstream:
-        data = {"order": handoff["order"], "baseline": handoff["baseline"], "open_findings": upstream}
-        sources.append({"path": "SWE.1 findings requiring SWE.2 assumptions", "sha256": identity(data),
-                        "text": json.dumps(data, ensure_ascii=False)})
     return sources
 
 
 def model_call(model, role, task, instructions, sources, criteria, schema):
+    reserve = 20000
+    if MODULE == "tim":
+        from . import profile
+
+        local = profile.load(os.environ["FORGE_LRTX_PROFILE"])
+        if not local.get("local_only") or profile.role_models(local).get(role.removeprefix("swe2-")) != model:
+            raise Refused(f"SWE2_MODEL_ROLE_PROFILE_MISMATCH:{role}")
+        context = local["runtime"]["context_limit_tokens"]
+        reasoning = (local.get("gateway", {}).get("reasoning", {}).get(model, {}).get("extra_output_tokens", 0))
     packet = structured.packet(
         phase=PHASE, task=task, role=role, instructions=instructions, sources=sources,
-        criteria=criteria, model=model, output_schema=schema, output_reserve=20000,
+        criteria=criteria, model=model, output_schema=schema, output_reserve=reserve,
         with_lessons=False,
     )
+    if MODULE == "tim":
+        # The gateway adds reasoning to the answer reserve. Account for it before dispatch.
+        if packet["accounting"]["estimated_prompt_tokens"] + reserve + reasoning > context:
+            raise Refused(f"SWE2_PACKET_EXCEEDS_PROFILE_CONTEXT:{task}")
+        mode, _ = structured.schema_mode_for(model)
+        answer = structured.call(packet, schema_mode=mode)
+        if answer["errors"] or answer["doc"] is None:
+            raise Refused(f"MODEL_RESPONSE_REFUSED:{role}:" + ",".join(answer["errors"][:6]))
+        return answer["doc"]
     body = structured.request_body(packet)
     if model == AUTHOR:
         backend = CodexBackend(os.environ["FORGE_SPI_CODEX_HOME"])
@@ -313,7 +398,8 @@ FORBIDDEN_PUML = re.compile(r"(?im)^\s*!|%[a-z_]+\s*\(|\[\[|<\s*img\b|https?://"
 
 
 def view_blocks(text):
-    pattern = r"(?ms)^' BEGIN (HAL_SPI|LL_SPI|SHARED)\n(.*?)^' END \1\s*$"
+    tags = "|".join(map(re.escape, BLOCKS))
+    pattern = rf"(?ms)^' BEGIN ({tags})\n(.*?)^' END \1\s*$"
     blocks = list(re.finditer(pattern, text))
     if sorted(m[1] for m in blocks) != sorted(BLOCKS):
         raise Refused("PLANTUML_BLOCKS_MISSING_OR_DUPLICATED")
@@ -478,9 +564,9 @@ def record_design(ws, run, design, cycle):
 
 def create_design(ws, manifest, current=None, fix=None):
     instructions = (
-        "Author a single SWE.2 architecture from the independent frozen SPI SWE.1 baseline and vendor delivery. "
+        f"Author a single SWE.2 architecture from the independent frozen {MODULE.upper()} SWE.1 baseline and vendor delivery. "
         "Integrate HAL and LL in the same component, sequence and applicable state views. "
-        "The delivered SPI HAL and LL are parallel APIs over one peripheral. Confirm their relationship from the code "
+        "Identify the relationship of the delivered HAL and LL APIs and the peripheral instances they access "
         "and represent it accurately. The HAL guideline describes newer Cube2 layering. Document concrete deviations "
         "rather than inventing a HAL-to-LL dependency. Follow applicable datasheet and reference manual behavior. "
         "Keep delivered-code observations and documented intent identifiable. Record any open engineering conflict. "
@@ -505,8 +591,8 @@ def create_design(ws, manifest, current=None, fix=None):
         f"Return editable PlantUML as {list(VIEWS.values())}. Begin each nonempty file with @startuml "
         "on its own line and close it with @enduml. No preprocessor, URL, images, network resources or includes. "
         "Inside each nonempty PlantUML source mark three blocks with standalone comment lines "
-        "' BEGIN SHARED and ' END SHARED, ' BEGIN HAL_SPI and ' END HAL_SPI, "
-        "' BEGIN LL_SPI and ' END LL_SPI (the leading apostrophe is PlantUML comment syntax). "
+        f"' BEGIN SHARED and ' END SHARED, ' BEGIN {COMPONENTS[0]} and ' END {COMPONENTS[0]}, "
+        f"' BEGIN {COMPONENTS[1]} and ' END {COMPONENTS[1]} (the leading apostrophe is PlantUML comment syntax). "
         "Use SHARED for common actors, hardware and integration interactions. Keep each developed SWC "
         "and its owned flows in its block. Include all three blocks, allowing an empty block where appropriate. "
         "Declare lifelines and external components before they are used. "
@@ -648,8 +734,8 @@ def inspect(ws, scope, manifest, current, checks, assigned):
         "requirements. "
         "Treat missing applicable SWE.2 evidence as a finding. For inherited uncertainties, evaluate whether "
         "the provisional design and its stated limits are justified, including where the impact is not yet known. "
-        "SWE2-09 applies when owner trace profile is active. The delivered SPI HAL and SPI LL APIs are parallel "
-        "and share hardware, so inspect their access and ownership assumptions. Historic numeric engineering targets "
+        "SWE2-09 applies when owner trace profile is active. Check access and ownership for the hardware shared by HAL and LL. "
+        "Historic numeric engineering targets "
         "require an applicable authoritative allocation. Apply estimates and never promote benchmarks to requirements."
     )
     properties = asil_b_items(checks, assigned)
@@ -984,7 +1070,7 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
         if pinned_finding:
             attempts += 1
         status(run, state=state, cycle=cycle, scope=pending["scope"] if pending else None,
-               focus=finding_key(pinned_finding or pending) if pending else "HAL_SPI + LL_SPI",
+               focus=finding_key(pinned_finding or pending) if pending else " + ".join(COMPONENTS),
                repair_attempts=attempts, author_validation_findings=[])
         candidate = create_design(ws, manifest, current, pending)
         for field in (*VIEWS, "decisions"):
@@ -1022,7 +1108,7 @@ def run_pilot(ws, run, previous=None):
     current, cache = recover_checkpoint(previous, inputs, checklist_seal, controls)
     requirements = selected_requirements(ws, OVERALL)
     upstream = assumption_sources(handoff, requirements)
-    swe2_acceptance.register(run, controls, {**handoff, "assumption_sources": upstream}, inputs, previous)
+    swe2_acceptance.register(run, controls, {**handoff, "module": MODULE.upper(), "assumption_sources": upstream}, inputs, previous)
     record_intake(run, manifest, handoff, requirements, upstream)
     pending = None
     latest = None

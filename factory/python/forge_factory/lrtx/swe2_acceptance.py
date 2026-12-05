@@ -211,7 +211,7 @@ def floor_order(run, shift_start, focus):
              "first_pass": bool(inspections) and inspections[0] == "PASS", "reworks": current.get("reworks", 0),
              "last": touched, "calls": 0, "out_tokens": 0, "model_s": 0, "frozen": current.get("frozen", 0),
              "rejected": current.get("rejected", 0), "blocked": note if stopped else None}
-    return {"wo": wo, "part": "SPI HAL + LL architecture", "at": PHASE, "target": PHASE, "state": state,
+    return {"wo": wo, "part": f"{doc['source'].get('module', 'SPI')} HAL + LL architecture", "at": PHASE, "target": PHASE, "state": state,
             "note": note, "created": _ts(doc["created_at"]), "last_progress_at": _ts(current.get("verified_at")),
             "newest": touched, "phases": {PHASE: phase}, "active": active, "resumed_from": doc.get("resumed_from"),
             "swe2_progress": swe2_progress.view(run, doc, current, acceptance),

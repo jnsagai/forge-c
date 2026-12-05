@@ -1293,6 +1293,8 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
     now = now or time.time()
     start = shift_start(now, since)
     orders = []
+    from ..inspection.swe1_reassessment import floor_summary
+
     for w in glob.glob(str(state_root() / "workorders/*/workspace")):
         ws = Path(w)
         # owner 2026-11-03 ("local is not in the floor monitor?"): a native-node order (HAL) writes no gate log and no
@@ -1304,7 +1306,11 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
         if newest < start:
             continue
         try:
-            orders.append(order(ws, now))
+            row = order(ws, now)
+            if row["state"] == "STOPPED" and row["target"] == "SWE.1" and (summary := floor_summary(ws)):
+                row.update(state="DONE", note=summary)
+                row["phases"]["SWE.1"].update(passed=True, blocked=None)
+            orders.append(row)
         except Exception as exc:  # noqa: BLE001 - one unreadable order never hides the floor
             orders.append({"wo": ws.parent.name, "state": "UNKNOWN", "note": f"{type(exc).__name__}", "phases": {},
                            "at": "SWE.1", "target": "SWE.1"})
