@@ -245,9 +245,9 @@ def test_tim_inspection_retries_an_empty_reply_with_the_same_frozen_scope(design
     monkeypatch.setattr(pilot.structured, "schema_mode_for", lambda *_: ("json_schema", "test"))
     modes = []
 
-    def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None):
+    def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None, stream=True):
         assert current is design and scope == "HAL_TIM" and assigned == ["SWE2-20"]
-        modes.append(schema_mode)
+        modes.append((schema_mode, stream))
         if len(modes) < 3:
             raise pilot.Refused("EMPTY_MODEL_OUTPUT:swe2-inspector")
         return {"items": [verdict("SWE2-20")]}
@@ -256,7 +256,7 @@ def test_tim_inspection_retries_an_empty_reply_with_the_same_frozen_scope(design
     assert pilot.inspect_scope(Path.cwd(), "HAL_TIM", {}, design, {}, ["SWE2-20"]) == {
         "items": [verdict("SWE2-20")], "response_mode": "json_schema",
     }
-    assert modes == [None, "json_object", "json_schema"]
+    assert modes == [(None, True), ("json_object", True), ("json_schema", False)]
 
 
 def test_tim_successor_starts_with_the_recovery_mode_for_only_the_failed_scope(tmp_path, monkeypatch):

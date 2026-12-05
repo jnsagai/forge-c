@@ -529,7 +529,8 @@ def request_body(p: dict, temperature: float | None = None, schema_mode: str = "
 
 
 def call(
-    p: dict, *, temperature: float | None = None, schema_mode: str = "json_schema", timeout: float = 21600, url: str | None = None
+    p: dict, *, temperature: float | None = None, schema_mode: str = "json_schema", timeout: float = 21600,
+    url: str | None = None, stream: bool = True,
 ) -> dict:
     """One structured call. Returns {doc, errors, usage, wall_ms, raw_chars, format_note}; never raises on model
     output problems (they are findings for the localized repair loop)."""
@@ -541,6 +542,9 @@ def call(
             return {"doc": None, "errors": ["CALL_REFUSED:DEVELOPMENT_PHASE_REPAIR_EXHAUSTED"], "usage": None,
                     "wall_ms": 0, "finish_reason": None, "raw_chars": 0, "format_note": "phase allowance retained"}
     body = request_body(p, temperature, schema_mode)
+    if not stream:
+        body["stream"] = False
+        body.pop("stream_options", None)
     ws = RECOVERY_WORKSPACE.get()
     if ws is not None and (ws / ".forge-run/durable-binding.json").is_file():
         import uuid
@@ -561,15 +565,24 @@ def call(
     content, usage, finish = [], None, None
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - loopback gateway of the profile
-            for raw in r:
-                line = raw.decode("utf-8", errors="replace").strip()
-                if not line.startswith("data: ") or line[6:] in ("", "[DONE]"):
-                    continue
-                chunk = json.loads(line[6:])
-                usage = chunk.get("usage") or usage
-                for ch in chunk.get("choices") or []:
-                    content.append((ch.get("delta") or {}).get("content") or "")
-                    finish = ch.get("finish_reason") or finish
+            if stream:
+                for raw in r:
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data: ") or line[6:] in ("", "[DONE]"):
+                        continue
+                    chunk = json.loads(line[6:])
+                    usage = chunk.get("usage") or usage
+                    for ch in chunk.get("choices") or []:
+                        content.append((ch.get("delta") or {}).get("content") or "")
+                        finish = ch.get("finish_reason") or finish
+            else:
+                reply = json.load(r)
+                if not isinstance(reply, dict):
+                    raise ValueError("Invalid completion response")
+                usage = reply.get("usage")
+                for choice in reply.get("choices") or []:
+                    content.append((choice.get("message") or {}).get("content") or "")
+                    finish = choice.get("finish_reason") or finish
     except urllib.error.HTTPError as exc:
         code = f"HTTP_{exc.code}"
         try:

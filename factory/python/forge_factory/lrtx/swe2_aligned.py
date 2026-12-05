@@ -363,7 +363,8 @@ def spi_sources(ws, scope, manifest, reqs, include_delivery):
     return sources
 
 
-def model_call(model, role, task, instructions, sources, criteria, schema, *, optional_sources=(), schema_mode=None):
+def model_call(model, role, task, instructions, sources, criteria, schema, *, optional_sources=(), schema_mode=None,
+               stream=True):
     reserve = 20000
     if MODULE == "tim":
         from . import profile
@@ -401,7 +402,8 @@ def model_call(model, role, task, instructions, sources, criteria, schema, *, op
         if not fits:
             raise Refused(f"SWE2_PACKET_EXCEEDS_PROFILE_CONTEXT:{task}")
         mode = schema_mode or structured.schema_mode_for(model)[0]
-        answer = structured.call(packet, schema_mode=mode)
+        options = {"stream": False} if not stream else {}
+        answer = structured.call(packet, schema_mode=mode, **options)
         if answer["errors"] or answer["doc"] is None:
             refused_call = any(error.startswith(("CALL_FAILED:", "CALL_REFUSED:")) for error in answer["errors"])
             if role == "swe2-inspector" and answer.get("raw_chars") == 0 and not refused_call:
@@ -1236,7 +1238,7 @@ def keyed_inspection_schema(targets):
     return obj(**groups)
 
 
-def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None, include_assumptions=True):
+def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None, include_assumptions=True, stream=True):
     sources = evidence(ws, scope, manifest)
     material = review_material(scope, current)
     refs = citation_sources(material, sources)
@@ -1308,6 +1310,8 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
     criteria = [f"{i} [{checks[i]['severity_if_failed']}] {checks[i]['criterion']}" for i in assigned]
     criteria += [f"{item} under {parent}: {criterion}" for item, (parent, criterion) in properties.items()]
     response_mode = {"schema_mode": schema_mode} if schema_mode else {}
+    if not stream:
+        response_mode["stream"] = False
     response = model_call(INSPECTOR, "swe2-inspector", f"inspect:{scope}", instructions, sources, criteria, review_schema,
                           **response_mode)
     if MODULE == "tim":
@@ -1402,11 +1406,14 @@ def verify_frozen(run, baseline, design, inputs, checklist_seal):
 def inspect_scope(ws, scope, manifest, design, checks, assigned, *, schema_mode=None, include_assumptions=True):
     """Retry a refused inspection on the same baseline without charging an author repair."""
     retries = completeness.NOT_PERFORMED_LIMIT
+    empty_responses = 0
     for attempt in range(retries):
         try:
             options = {"schema_mode": schema_mode} if schema_mode else {}
             if not include_assumptions:
                 options["include_assumptions"] = False
+            if empty_responses >= 2:
+                options["stream"] = False
             result = inspect(ws, scope, manifest, design, checks, assigned, **options)
             return {**result, "response_mode": schema_mode} if schema_mode else result
         except (Refused, TimeoutError, subprocess.TimeoutExpired) as exc:
@@ -1414,9 +1421,11 @@ def inspect_scope(ws, scope, manifest, design, checks, assigned, *, schema_mode=
                 raise Refused(f"INSPECTION_RETRY_EXHAUSTED:{scope}:{exc}") from exc
             code = str(exc).split(":", 1)[0] if isinstance(exc, Refused) else type(exc).__name__
             if MODULE == "tim" and code == "EMPTY_MODEL_OUTPUT":
+                empty_responses += 1
                 schema_mode = alternate_inspection_mode(schema_mode)
             print(json.dumps({"phase": PHASE, "scope": scope, "status": "INSPECTION_RETRY", "attempt": attempt + 1,
-                              "reason": code, "response_mode": schema_mode or "profile"}), flush=True)
+                              "reason": code, "response_mode": schema_mode or "profile",
+                              "stream": empty_responses < 2}), flush=True)
 
 
 def inspection_retry_modes(previous):
