@@ -166,6 +166,25 @@ def test_static_syntax_repair_preserves_draft_without_a_model_call(design, monke
     }
 
 
+def test_missing_design_documentation_repairs_existing_draft(design, monkeypatch):
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    monkeypatch.setattr(pilot, "evidence", lambda *_: [])
+    previous = {**design, "analyses": ""}
+
+    def patch(model, role, task, instructions, sources, criteria, schema, **kwargs):
+        assert task == "repair-draft-validation"
+        evidence = json.loads(sources[-1]["text"])
+        assert evidence["editable_sections"]["analyses"] == ""
+        assert "DECISIONS_OR_ANALYSIS_MISSING" in evidence["finding"]["deterministic_validation"]
+        return {"edits": [{"location": "analyses", "before": "", "after": "The ISR owns timer flag acknowledgement."}],
+                "repair": design["repair"]}
+
+    monkeypatch.setattr(pilot, "model_call", patch)
+    fix = {"id": "AUTHOR_VALIDATION", "scope": pilot.OVERALL, "observed": ["DECISIONS_OR_ANALYSIS_MISSING"]}
+    repaired = pilot.create_design(Path.cwd(), {}, previous, fix)
+    assert repaired == {**previous, "analyses": "The ISR owns timer flag acknowledgement."}
+
+
 @pytest.fixture
 def inspection(tmp_path, monkeypatch, design):
     checks, scopes, checklist_seal, _ = pilot.checklist()

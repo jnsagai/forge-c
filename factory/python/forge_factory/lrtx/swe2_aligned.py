@@ -422,6 +422,7 @@ AUTHOR_REPAIR_CHECKS = {
     "SCENARIO_TARGET_MISSING": "Spell each listed operation and its scenario ID in the dynamic view.",
     "TIM_INTERFACE_ALIAS_INVALID": "Use a unique PlantUML alias made of letters, digits and underscores, starting with a letter or underscore.",
     "PLANTUML_RENDER_FAILED": "Correct the PlantUML statement at the reported line and section, preserving the rest of the design.",
+    "DECISIONS_OR_ANALYSIS_MISSING": "Complete the empty decisions or analyses section from the authoritative sources and model.",
 }
 
 
@@ -656,9 +657,11 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     materials = evidence(ws, scope, manifest)
     assumptions = "SWE.1 findings requiring SWE.2 assumptions"
     is_validation = fix["id"] == "AUTHOR_VALIDATION"
+    compiler_failure = is_validation and any(item.startswith("PLANTUML_RENDER_FAILED:") for item in fix["observed"])
     repair_context = {"finding": fix, "editable_sections": repair_segments(current, scope),
                       "required_table_fields": {field: schema["items"]["required"] for field, schema in REPAIR_TABLES.items()}}
-    context_label = "draft evidence and compiler findings" if is_validation else "frozen evidence and specific inspection finding"
+    context_label = ("draft evidence and compiler findings" if compiler_failure else "draft evidence and validation findings"
+                     if is_validation else "frozen evidence and specific inspection finding")
     required = [*materials[:3], *[source for source in materials[3:] if source["path"] == assumptions],
                 {"path": context_label, "sha256": identity(repair_context),
                  "text": json.dumps(repair_context, ensure_ascii=False, separators=(",", ":"))}]
@@ -671,7 +674,7 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     criteria = [f"{key} {checks[key]['criterion']}" for key in ids if key == fix["id"]]
     criteria += [f"{item} under {parent}: {criterion}" for item, (parent, criterion) in asil_b_items(checks, ids).items()
                  if item == fix.get("asil_b_id")]
-    target = "compiler findings in the assembled draft" if is_validation else "named inspection finding"
+    target = "validation findings in the assembled draft" if is_validation else "named inspection finding"
     instructions = (
         f"Repair the {target} in {scope} using the delivered code and applicable normative sources. "
         "Return only edits needed to close this finding and a checklist with expected, changed, evidence and "
@@ -686,7 +689,7 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
         "changed engineering claim in the supplied evidence and retain the independent safety review. "
         "Treat missing source evidence as a limitation rather than inventing it."
     )
-    task = "repair-draft-plantuml" if is_validation else f"repair:{scope}"
+    task = "repair-draft-plantuml" if compiler_failure else "repair-draft-validation" if is_validation else f"repair:{scope}"
     patch = model_call(AUTHOR, "swe2-author", task, instructions, required, criteria, REPAIR_SCHEMA,
                        optional_sources=optional)
     return apply_scoped_repair(current, scope, patch)
@@ -862,15 +865,19 @@ def create_design(ws, manifest, current=None, fix=None):
     if MODULE == "tim" and fix and fix["id"] != "AUTHOR_VALIDATION":
         checks, scopes, _, _ = checklist()
         return tim_scoped_repair(ws, manifest, current, fix, checks, scopes)
-    if MODULE == "tim" and current and fix and any(item.startswith("PLANTUML_RENDER_FAILED:") for item in fix["observed"]):
-        if any(item.startswith("PLANTUML_RENDER_FAILED:architecture_static.puml") for item in fix["observed"]):
-            bodies = view_blocks(current["static"].strip())
-            normalized = {owner: normalize_static_body(body) for owner, body in bodies.items()}
-            if normalized != bodies:
-                return {**current, "static": compose_view(normalized)}
-        checks, scopes, _, _ = checklist()
-        diagnostics = author_repair_diagnostics(fix)
-        return tim_scoped_repair(ws, manifest, current, {**fix, "deterministic_validation": diagnostics}, checks, scopes)
+    if MODULE == "tim" and current and fix:
+        try:
+            bodies = {field: view_blocks(current[field].strip()) for field in VIEWS if current[field].strip()}
+        except Refused:
+            pass  # Rebuild only when the draft's view sections cannot be resolved safely.
+        else:
+            if "static" in bodies and any(item.startswith("PLANTUML_RENDER_FAILED:architecture_static.puml") for item in fix["observed"]):
+                normalized = {owner: normalize_static_body(body) for owner, body in bodies["static"].items()}
+                if normalized != bodies["static"]:
+                    return {**current, "static": compose_view(normalized)}
+            checks, scopes, _, _ = checklist()
+            diagnostics = author_repair_diagnostics(fix)
+            return tim_scoped_repair(ws, manifest, current, {**fix, "deterministic_validation": diagnostics}, checks, scopes)
     instructions = (
         f"Author a single SWE.2 architecture from the independent frozen {MODULE.upper()} SWE.1 baseline and vendor delivery. "
         "Integrate HAL and LL in the same component, sequence and applicable state views. "
@@ -943,8 +950,9 @@ def create_design(ws, manifest, current=None, fix=None):
             "operations to scenario IDs shown in the dynamic source. "
         )
     instructions += (
-        "Put design decisions and rationale only in decisions Markdown. Put separate source-linked "
-        "estimates, verification evidence and analyses in analyses. Keep repair fields empty for first authoring."
+        "Complete both documentation fields. Put design decisions and rationale in decisions Markdown. Put separate "
+        "source-linked resource estimates, verification evidence, and analysis of concurrency and failure paths in analyses. "
+        "Keep repair fields empty for first authoring."
     )
     sources = evidence(ws, fix["scope"] if fix else OVERALL, manifest, include_delivery=not fix)
     optional = ()
@@ -1461,7 +1469,7 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
         except RepairRefused as exc:
             candidate, defects = current, [str(exc)]
             if MODULE == "tim" and pending and pending["id"] == "AUTHOR_VALIDATION" and candidate:
-                defects.extend(item for item in pending["observed"] if item.startswith("PLANTUML_RENDER_FAILED:"))
+                defects = list(dict.fromkeys([*defects, *pending["observed"]]))
         else:
             for field in (*VIEWS, "decisions"):
                 candidate[field] = candidate[field].strip()
