@@ -139,6 +139,7 @@ def snapshot(run):
             "reason": package.get("reason") or observation.get("reason"), "evidence": evidence,
             "percentage": percentage, "stage": stage, "scope": activity.get("scope"),
             "focus": activity.get("focus"), "observation": observation,
+            "upstream_assumptions": package.get("upstream_assumptions", []),
             "scopes": activity.get("scope_progress", {}),
             "score_is_prior": bool(not package and report and activity.get("baseline") != activity.get("score_baseline"))}
 

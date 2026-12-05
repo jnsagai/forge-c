@@ -61,6 +61,10 @@ DESIGN = obj(
     allocation=array(obj(requirement=TEXT, component=TEXT, element=TEXT)),
     scenarios=array(obj(operation=TEXT, component=TEXT, element=TEXT)),
     deviations=array(obj(requirement=TEXT, expected=TEXT, observed=TEXT, source=TEXT, disposition=TEXT)),
+    upstream_assumptions=array(obj(
+        id=TEXT, scope={"type": "string", "enum": list(SCOPES)}, assumption=TEXT,
+        rationale=TEXT, evidence=TEXT, downstream_impact=TEXT, revalidation=TEXT,
+    )),
     asil_b_alternatives=array(obj(
         item=TEXT, scope={"type": "string", "enum": list(SCOPES)}, approach=TEXT, rationale=TEXT, evidence=TEXT,
     )),
@@ -76,6 +80,7 @@ REVIEW_FIELDS = dict(
     correction=TEXT,
 )
 REVIEW = obj(
+    upstream_assumptions=array(obj(**REVIEW_FIELDS)),
     items=array(obj(**REVIEW_FIELDS, editorial={"type": "boolean"}, carry_forward={"type": "boolean"},
                     downstream_impact=TEXT, closure_check=TEXT)),
     asil_b=array(obj(
@@ -267,18 +272,12 @@ def evidence(ws, scope, manifest, *, include_delivery=False):
     indexes = sorted({j for i in matches for j in range(max(0, i - 1), min(len(ds_lines), i + 2))})
     excerpts = "\n".join(f"{i + 1} {ds_lines[i]}" for i in indexes)
     sources.append(source(ws, ds, text=excerpts))
-    gaps = {r["id"]: NUMERIC_SOURCE_GAPS[r["id"]] for r in reqs
-            if manifest["work_order"] == SOURCE_ORDER and r["id"] in NUMERIC_SOURCE_GAPS and not r["links"]}
-    if gaps:
-        sources.append(source(ws, req_path, text=json.dumps({"frozen_numeric_limits_with_open_provenance": gaps})))
     handoff = swe1_handoff(ws)
-    if handoff["findings"]:
-        affected = {req["id"] for req in reqs}
-        findings = [finding for finding in handoff["findings"] if
-                    not finding["downstream_impact"].get("requirements")
-                    or affected.intersection(finding["downstream_impact"]["requirements"])]
-        sources.append({"path": "verified SWE.1 handoff", "sha256": identity(handoff),
-                        "text": json.dumps({"baseline": handoff["baseline"], "open_findings": findings})})
+    upstream = assumption_sources(handoff, reqs, include_whole=scope == OVERALL)
+    if upstream:
+        data = {"order": handoff["order"], "baseline": handoff["baseline"], "open_findings": upstream}
+        sources.append({"path": "SWE.1 findings requiring SWE.2 assumptions", "sha256": identity(data),
+                        "text": json.dumps(data, ensure_ascii=False)})
     return sources
 
 
@@ -324,7 +323,7 @@ def view_blocks(text):
     return {m[1]: m[2] for m in blocks}
 
 
-def validate_design(ws, design):
+def validate_design(ws, design, upstream=None):
     findings = []
     for field in ("static", "dynamic", "state"):
         value = design[field].strip()
@@ -367,6 +366,22 @@ def validate_design(ws, design):
     if not design["decisions"].strip() or not design["analyses"].strip():
         findings.append("DECISIONS_OR_ANALYSIS_MISSING")
     findings.extend(validate_asil_b_alternatives(design))
+    if upstream is not None:
+        findings.extend(validate_assumptions(design["upstream_assumptions"], upstream))
+    return findings
+
+
+def validate_assumptions(assumptions, upstream):
+    if Counter(row["id"] for row in assumptions) != Counter(upstream.keys()):
+        return ["UPSTREAM_ASSUMPTION_COVERAGE"]
+    findings = []
+    for row in assumptions:
+        finding_id = row["id"]
+        affected = upstream[finding_id]["downstream_impact"].get("requirements")
+        if row["scope"] not in SCOPES or (not affected and row["scope"] != OVERALL):
+            findings.append(f"UPSTREAM_ASSUMPTION_SCOPE_INVALID:{finding_id}")
+        if not all(row[key].strip() for key in ("assumption", "rationale", "evidence", "downstream_impact", "revalidation")):
+            findings.append(f"UPSTREAM_ASSUMPTION_INCOMPLETE:{finding_id}")
     return findings
 
 
@@ -424,11 +439,16 @@ def create_design(ws, manifest, current=None, fix=None):
         "and represent it accurately. The HAL guideline describes newer Cube2 layering. Document concrete deviations "
         "rather than inventing a HAL-to-LL dependency. Follow applicable datasheet and reference manual behavior. "
         "Keep delivered-code observations and documented intent identifiable. Record any open engineering conflict. "
-        "Keep carried SWE.1 findings and the affected design decisions visible. Work products affected by them "
-        "remain awaiting independent disposition. "
+        "For every ID from the SWE.1 findings input, register one explicit provisional design assumption in "
+        "upstream_assumptions. State the affected scope, what the design assumes, the rationale and cited source or "
+        "input limitation, which decisions or downstream uses are affected, and how and when to confirm it. If impact "
+        "is unbounded use whole_architecture and describe a conservative design boundary. If the uncertainty cannot "
+        "justify a specific behavior, record what the design leaves conditional until the source is confirmed. "
+        "Use an empty register only when there are no findings. Keep the original SWE.1 findings open. "
+        "Never use an assumption to override normative evidence or demonstrate a safety control. "
         "SWE.1 remains frozen. Vendor source remains frozen. Avoid fixed RAM, CPU or time targets from tests or simulation. "
-        "Where frozen SWE.1 prescribes a numeric limit without an approved source, retain its trace and record an "
-        "upstream provenance finding. Apply an evidence-based estimate without adopting the unresolved limit. "
+        "For a frozen SWE.1 numeric limit with open provenance, retain its trace and assume the value is unallocated "
+        "until authoritative confirmation. Any estimate is provisional. "
         "Estimate resources and identify assumptions. This is ASPICE_ONLY with QM scope and no approved ASIL allocation. "
         "Apply the ASIL B architecture recommendations in the checklist as design practices. "
         "You may propose an alternative under ISO 26262-6:2018 clause 4.3. "
@@ -458,10 +478,16 @@ def create_design(ws, manifest, current=None, fix=None):
         "estimates, verification evidence and analyses in analyses. Keep repair fields empty for first authoring."
     )
     sources = evidence(ws, fix["scope"] if fix else OVERALL, manifest, include_delivery=not fix)
+    if fix and fix["scope"] in COMPONENTS:
+        handoff = swe1_handoff(ws)
+        upstream = assumption_sources(handoff, selected_requirements(ws, OVERALL))
+        sources.append({"path": "Complete SWE.1 finding inventory", "sha256": identity(upstream),
+                        "text": json.dumps(sorted(upstream))})
     if fix:
         instructions += (
             " Repair exactly the supplied finding before moving on. Preserve previously passed evidence and all "
-            "unrelated design, including all unrelated allocation, scenario and ASIL B alternative entries. "
+            "unrelated design, including all unrelated allocations, scenarios, upstream assumptions and ASIL B alternatives. "
+            "Return the entire original assumption ID inventory, changing only entries impacted by this repair. "
             "Return a complete "
             "unified design and keep the peer component's blocks byte-identical on a local SWC repair. "
             "Provide expected, changed, evidence, and adjacent_checks to show what was verified "
@@ -497,11 +523,14 @@ def citation_sources(material, sources):
     return refs
 
 
-def validate_review(scope, response, assigned, properties, refs, alternatives):
+def validate_review(scope, response, assigned, properties, refs, alternatives, assumption_ids=()):
     rows = response["items"]
     if Counter(row["id"] for row in rows) != Counter(assigned):
         raise Refused(f"INSPECTION_INCOMPLETE:{scope}")
-    for row in [*rows, *response["asil_b"]]:
+    assumption_reviews = response.get("upstream_assumptions", [])
+    if Counter(row["id"] for row in assumption_reviews) != Counter(assumption_ids):
+        raise Refused(f"UPSTREAM_ASSUMPTION_INSPECTION_INCOMPLETE:{scope}")
+    for row in [*rows, *response["asil_b"], *assumption_reviews]:
         if not row["evidence"].strip() or (row["verdict"] == "FAIL" and
                 any(not row[key].strip() for key in ("affected_element", "expected", "observed", "correction"))):
             raise Refused(f"INSPECTION_EVIDENCE_MISSING:{scope}:{row['id']}")
@@ -536,7 +565,7 @@ def validate_review(scope, response, assigned, properties, refs, alternatives):
                 raise Refused(f"ASIL_B_UPSTREAM_EVIDENCE_MISSING:{scope}:{item}")
         reviewed.append({**row, "parent_check": properties[item][0], "citations": resolved,
                          **({"author_alternative": alternative} if alternative else {})})
-    return {"items": rows, "asil_b": reviewed}
+    return {"items": rows, "asil_b": reviewed, "upstream_assumptions": assumption_reviews}
 
 
 def inspect(ws, scope, manifest, current, checks, assigned):
@@ -557,6 +586,11 @@ def inspect(ws, scope, manifest, current, checks, assigned):
         "Mark carry_forward only for a remaining SWE2-07 or SWE2-30 finding whose impact is bounded and documented "
         "and leaves behavior, requirement coverage, architecture interfaces and safety intact. Explain the downstream "
         "impact, the affected decision if any, and the independent closure check. "
+        "For whole_architecture, give one separate PASS or FAIL per registered upstream assumption in "
+        "upstream_assumptions; for component reviews return an empty array. Judge its scope, cited basis, effect and "
+        "revalidation. A sound provisional assumption does not fail a check solely because its SWE.1 finding is open. "
+        "Fail a missing or unsupported assumption, or one used to assert unverified behavior, satisfy a safety control, "
+        "or contradict the pinned source. Keep all other SWE.2 checks mandatory. "
         "Return the parent checks in items and one separate PASS or FAIL per ISO6 item in asil_b. "
         "For each ISO6 item cite at least one exact excerpt using the supplied citation_sources locator. "
         "A design locator identifies the corresponding field and optional component block in the frozen design. "
@@ -567,7 +601,8 @@ def inspect(ws, scope, manifest, current, checks, assigned):
         "proposed for this item and scope. Judge the underlying model and analysis rather than the proposal alone. "
         "When you accept an alternative, assess the parent check against the achieved objective and its remaining "
         "requirements. "
-        "Treat missing applicable evidence or unresolved applicability as a finding. "
+        "Treat missing applicable SWE.2 evidence as a finding. For inherited uncertainties, evaluate whether "
+        "the provisional design and its stated limits are justified, including where the impact is not yet known. "
         "SWE2-09 applies when owner trace profile is active. The delivered SPI HAL and SPI LL APIs are parallel "
         "and share hardware, so inspect their access and ownership assumptions. Historic numeric engineering targets "
         "require an applicable authoritative allocation. Apply estimates and never promote benchmarks to requirements."
@@ -578,7 +613,8 @@ def inspect(ws, scope, manifest, current, checks, assigned):
     response = model_call(INSPECTOR, "swe2-inspector", f"inspect:{scope}", instructions, sources, criteria, REVIEW)
     alternatives = {proposal["item"]: proposal for proposal in material.get("asil_b_alternatives", [])
                     if proposal["scope"] == scope}
-    return validate_review(scope, response, assigned, properties, refs, alternatives)
+    assumed = [row["id"] for row in current.get("upstream_assumptions", [])] if scope == OVERALL else []
+    return validate_review(scope, response, assigned, properties, refs, alternatives, assumed)
 
 
 def review_material(scope, design):
@@ -592,6 +628,8 @@ def review_material(scope, design):
     material["allocation"] = [row for row in material["allocation"] if row["component"] == scope]
     material["scenarios"] = [row for row in material["scenarios"] if row["component"] == scope]
     material["asil_b_alternatives"] = [row for row in design.get("asil_b_alternatives", []) if row["scope"] == scope]
+    material["upstream_assumptions"] = [row for row in design.get("upstream_assumptions", [])
+                                       if row["scope"] in {scope, OVERALL}]
     return material
 
 
@@ -699,7 +737,11 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
         digest = identity({"scope": scope, "evidence": review_material(scope, current), "inputs": inputs,
                            "checklist": checklist_seal, "inspector": INSPECTOR, "skill": skill_sha})
         prior = cache.get(scope) or {}
-        reused = (prior.get("digest") == digest and Counter(r["id"] for r in prior["items"]) == Counter(assigned)
+        assumption_ids = [row["id"] for row in current.get("upstream_assumptions", [])] if scope == OVERALL else []
+        assumption_reviews = prior.get("upstream_assumptions", [])
+        reused = (Counter(row["id"] for row in assumption_reviews) == Counter(assumption_ids)
+                  and all(row["verdict"] == "PASS" for row in assumption_reviews)
+                  and prior.get("digest") == digest and Counter(r["id"] for r in prior["items"]) == Counter(assigned)
                   and Counter(r["id"] for r in prior.get("asil_b", [])) == Counter(asil_b_items(checks, assigned).keys())
                   and all(row["verdict"] == "PASS" for row in [*prior["items"], *prior["asil_b"]]))
         if reused:
@@ -716,6 +758,9 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
             for owner in SCOPES:
                 review = evidence.get(owner, {"items": [], "asil_b": []})
                 failed = failed_properties(review)
+                rejected_assumption = any(row["verdict"] == "FAIL" for row in review.get("upstream_assumptions", []))
+                if rejected_assumption:
+                    failed.add("SWE2-10")
                 by_scope[owner] = {
                     "judged": len(review["items"]), "total": len(checks_for(owner, scopes, manifest)),
                     "passed": sum(row["verdict"] == "PASS" and row["id"] not in failed for row in review["items"]),
@@ -741,17 +786,21 @@ def score(evidence, checks):
         failures += [dict(row, id=row["parent_check"], asil_b_id=row["id"], scope=scope,
                           severity=checks[row["parent_check"]]["severity_if_failed"], editorial=False)
                      for row in review["items"] if row["verdict"] == "FAIL"]
+    reviewed_assumptions = evidence.get(OVERALL, {}).get("upstream_assumptions", [])
+    failures += [dict(row, id="SWE2-10", assumption_id=row["id"], scope=OVERALL,
+                      severity=checks["SWE2-10"]["severity_if_failed"], editorial=False, carry_forward=False)
+                 for row in reviewed_assumptions if row["verdict"] == "FAIL"]
     failed_parents = {(row["scope"], row["id"]) for row in failures}
     passed = len(rows) - len(failed_parents)
     return {"passed": passed, "total": len(rows),
             "percentage": round(100 * passed / len(rows), 2), "above_threshold": 100 * passed > THRESHOLD * len(rows),
             "scope_verdicts": {scope: "FAIL" if any(owner == scope for owner, _ in failed_parents) else "PASS"
                                for scope in evidence},
-            "findings": failures, "asil_b": asil_b}
+            "findings": failures, "asil_b": asil_b, "upstream_assumption_reviews": reviewed_assumptions}
 
 
 def finding_key(row):
-    return row["scope"], row["id"], row.get("asil_b_id", "")
+    return row["scope"], row["id"], row.get("asil_b_id") or row.get("assumption_id", "")
 
 
 def progress(previous, latest):
@@ -772,7 +821,7 @@ def unaffected_component_changed(previous, candidate, target):
     return any([row for row in previous.get(field, []) if row[schema_key] == peer] !=
                [row for row in candidate.get(field, []) if row[schema_key] == peer]
                for field, schema_key in (("allocation", "component"), ("scenarios", "component"),
-                                         ("asil_b_alternatives", "scope")))
+                                         ("asil_b_alternatives", "scope"), ("upstream_assumptions", "scope")))
 
 
 def carryable_findings(summary, controls):
@@ -800,9 +849,23 @@ def finish(run, baseline, summary, *, stop=None):
         digest = identity(summary)
         findings = summary["findings"]
         gaps = carryable_findings(summary, policy)
-        holds = list(summary.get("upstream_holds", {}))
+        holds = []
         frozen = run / "baselines" / baseline
         receipt = read(frozen / "baseline.json")
+        upstream = doc["source"].get("assumption_sources", {})
+        artifact = frozen / "architecture_evidence.json"
+        if not artifact.is_file() or sha256_file(artifact) != receipt["files"].get(artifact.name):
+            raise Refused("FROZEN_ARCHITECTURE_EVIDENCE_CHANGED")
+        assumptions = read(artifact).get("upstream_assumptions", [])
+        reviews = summary.get("upstream_assumption_reviews", [])
+        if (validate_assumptions(assumptions, upstream)
+                or Counter(row["id"] for row in reviews) != Counter(upstream.keys())
+                or any(row["verdict"] != "PASS" for row in reviews)):
+            holds.append("UPSTREAM_ASSUMPTION_EVIDENCE_INCOMPLETE")
+        review_by_id = {row["id"]: row for row in reviews}
+        assumption_register = [{**row, "upstream_finding": upstream.get(row["id"]),
+                                "inspection": review_by_id.get(row["id"])}
+                               for row in assumptions]
         if not set(policy["required_artifacts"]) <= set(receipt["files"]):
             holds.append("REQUIRED_ARCHITECTURE_ARTIFACT_MISSING")
         carryable = {finding_key(row) for row in gaps}
@@ -814,13 +877,13 @@ def finish(run, baseline, summary, *, stop=None):
             disposition = process_acceptance.WITH_FINDINGS
         elif disposition not in {"PASS", process_acceptance.MANUAL}:
             if not reason and holds:
-                reason = "MANDATORY_CHECK_OR_UPSTREAM_HOLD"
+                reason = "MANDATORY_CHECK_OR_EVIDENCE"
             disposition = "BLOCKED"
         passed = disposition in {"PASS", process_acceptance.WITH_FINDINGS}
         package = {"work_order": doc["work_order"], "baseline": baseline, "source": doc["source"], "inspection": summary,
                    "phase_outcome": disposition, "reason": reason, "safety_approval": None, "release_approval": None,
                    "settings": settings, "policy_sha256": policy["sha256"], "inspection_sha256": digest,
-                   "stop": stop, "holds": holds, "open_findings": gaps,
+                   "stop": stop, "holds": holds, "open_findings": gaps, "upstream_assumptions": assumption_register,
                    "package_status": "REVIEW_CANDIDATE" if passed else "BLOCKED"}
         swe2_acceptance.write(run / swe2_acceptance.FINAL, {**package, "receipt_sha256": identity(package)})
     status(run, state=disposition, baseline=baseline, score=summary, reason=reason,
@@ -833,13 +896,22 @@ def quality_stop(summary, completed, reason):
             "reason_code": reason}
 
 
-def unresolved_source_findings(handoff, requirements):
-    return {row["finding_id"]: row for row in handoff["findings"]
-            if not row["downstream_impact"].get("requirements")
-            or requirements.intersection(row["downstream_impact"]["requirements"])}
+def assumption_sources(handoff, requirements, *, include_whole=True):
+    ids = {row["id"] for row in requirements}
+    findings = {row["finding_id"]: row for row in handoff["findings"]
+                if include_whole or not row["downstream_impact"].get("requirements")
+                or ids.intersection(row["downstream_impact"]["requirements"])}
+    if handoff["order"] == SOURCE_ORDER:
+        for req in requirements:
+            if req["id"] in NUMERIC_SOURCE_GAPS and not req["links"]:
+                ident = "SWE1-PROVENANCE-" + req["id"]
+                findings[ident] = {"finding_id": ident, "criterion": "Source provenance",
+                                   "evidence": req["statement"], "unverified_value": NUMERIC_SOURCE_GAPS[req["id"]],
+                                   "downstream_impact": {"requirements": [req["id"]]}}
+    return findings
 
 
-def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, retries, cycle):
+def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, retries, cycle, upstream):
     pinned_finding = pending
     prior_design = current
     for attempt in range(retries):
@@ -849,7 +921,7 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
         candidate = create_design(ws, manifest, current, pending)
         for field in (*VIEWS, "decisions"):
             candidate[field] = candidate[field].strip()
-        defects = validate_design(ws, candidate)
+        defects = validate_design(ws, candidate, upstream)
         if pending and not all(s.strip() for s in candidate["repair"].values()):
             defects.append("AUTHOR_REPAIR_CHECKLIST_INCOMPLETE")
         if pinned_finding and review_material(OVERALL, candidate) == review_material(OVERALL, prior_design):
@@ -875,11 +947,8 @@ def run_pilot(ws, run, previous=None):
     checks, scopes, checklist_seal, policy = checklist()
     controls = swe2_acceptance.profile(checks, {scope: checks_for(scope, scopes, manifest) for scope in SCOPES})
     current, cache = recover_checkpoint(previous, inputs, checklist_seal, controls)
-    reqs = selected_requirements(ws, OVERALL)
-    upstream = {r["id"]: NUMERIC_SOURCE_GAPS[r["id"]] for r in reqs
-                if r["id"] in NUMERIC_SOURCE_GAPS and not r["links"]}
-    upstream.update(unresolved_source_findings(handoff, {row["id"] for row in reqs}))
-    swe2_acceptance.register(run, controls, handoff, inputs, previous)
+    upstream = assumption_sources(handoff, selected_requirements(ws, OVERALL))
+    swe2_acceptance.register(run, controls, {**handoff, "assumption_sources": upstream}, inputs, previous)
     pending = None
     latest = None
     consecutive_no_progress = 0
@@ -891,7 +960,8 @@ def run_pilot(ws, run, previous=None):
             status(run, state="VALIDATING", cycle=cycle, focus="Verify prior SWE.2 work products")
             baseline = freeze(run, current, inputs, checklist_seal)
         else:
-            current, baseline = author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, retries, cycle)
+            current, baseline = author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, retries,
+                                             cycle, upstream)
         if bind_inputs(ws)[1] != inputs:
             raise Refused("UPSTREAM_CHANGED_AFTER_AUTHOR")
         status(run, state="FROZEN", cycle=cycle, baseline=baseline, verified_at=utc_now(), frozen=cycle + 1, scope=None,
@@ -899,7 +969,6 @@ def run_pilot(ws, run, previous=None):
                scope_progress={})
         review = inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache)
         summary = score(review, checks)
-        summary["upstream_holds"] = upstream
         if bind_inputs(ws)[1] != inputs:
             raise Refused("UPSTREAM_CHANGED_DURING_INSPECTION")
         write(run / f"inspection-{cycle:03d}.json", {"baseline": baseline, "by_scope": review, **summary})

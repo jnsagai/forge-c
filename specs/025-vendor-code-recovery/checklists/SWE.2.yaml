@@ -134,8 +134,11 @@ additional_checks:
     datasheet and reference manual, pinned HAL guideline, target and silicon revision,
     in-scope layers, instances, build configurations, API inventory and external dependencies.
     Record document revisions and frozen input fingerprints. Explain scope exclusions and
-    carry forward applicable open SWE.1 findings with their original status and impact on
-    the architecture.
+    carry forward open SWE.1 findings with their original status. For each inherited finding, record the
+    provisional assumption, rationale and evidence, impact on the architecture and downstream use, and how
+    to revalidate it. For unknown impact, scope the assumption to the whole architecture and state a
+    conservative design boundary. Verify every assumption independently. An open SWE.1 finding alone
+    does not hold SWE.2 acceptance when its assumption is justified and the mandatory controls hold.
   source: Feature 025 FR-001, FR-002 and FR-005; Automotive SPICE 4.0 SWE.2 BP1 and BP4
   evidence:
   - frozen_input_manifest_and_target_scope

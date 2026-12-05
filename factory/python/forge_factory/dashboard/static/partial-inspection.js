@@ -115,6 +115,13 @@
       item.textContent = hold.toLowerCase().replaceAll("_", " ");
       rows.push(item);
     }
+    for (const assumption of data.upstream_assumptions || []) {
+      const item = document.createElement("li");
+      const requirements = assumption.upstream_finding?.downstream_impact?.requirements || [];
+      item.textContent = ["SWE.1 assumption", requirements.join(", ") || assumption.id,
+        assumption.assumption, assumption.downstream_impact, assumption.revalidation].filter(Boolean).join(" · ");
+      rows.push(item);
+    }
     findings.replaceChildren(...rows);
     if (!dirty && data.settings) {
       threshold.value = data.settings.threshold;

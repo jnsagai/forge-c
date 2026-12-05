@@ -24,6 +24,7 @@ component "SPI LL" <<SWC>> as LL_SPI
             "state": "", "decisions": "The caller initiates an SPI transfer.",
             "analyses": "The SPI interrupt owns the completion acknowledgement.",
             "interfaces": [], "allocation": [], "scenarios": [], "deviations": [], "asil_b_alternatives": [],
+            "upstream_assumptions": [],
             "repair": {"expected": "", "changed": "", "evidence": "", "adjacent_checks": ""}}
 
 
@@ -67,6 +68,10 @@ def inspection(tmp_path, monkeypatch, design):
         assert all(any(line.startswith(item) for line in criteria) for item in properties)
         locator = f"design/static/{scope}" if scope != pilot.OVERALL else "design/static"
         response = {"items": [dict(verdict(item), editorial=False, carry_forward=False, downstream_impact="", closure_check="") for item in assigned], "asil_b": []}
+        response["upstream_assumptions"] = [
+            verdict(row["id"], "FAIL" if (scope, row["id"]) in failures else "PASS")
+            for row in material["upstream_assumptions"] if scope == pilot.OVERALL
+        ]
         for item in properties:
             cited_component = "HAL_SPI" if scope == pilot.OVERALL else scope
             citations = [{"source": locator, "excerpt": f"as {cited_component}"}]
@@ -251,7 +256,6 @@ def test_proposal_cannot_replace_the_inspectors_assessment(design, alternative):
     ("manual", "MANUAL_REWORK_REQUIRED"),
     ("no-quality-stop", "BLOCKED"),
     ("at-threshold", "BLOCKED"),
-    ("upstream", "BLOCKED"),
     ("mandatory", "BLOCKED"),
 ])
 def test_shared_acceptance_dispositions(inspection, scenario, expected):
@@ -266,8 +270,6 @@ def test_shared_acceptance_dispositions(inspection, scenario, expected):
     assert summary["above_threshold"]
     if scenario == "manual":
         pilot.swe2_acceptance.configure(run, {"revision": 0, "enabled": True, "manual_rework": True}, "floor")
-    elif scenario == "upstream":
-        summary["upstream_holds"] = {"SWR-009": "Unresolved requirement affects start behavior."}
     elif scenario == "at-threshold":
         summary.update(passed=9, total=10, percentage=90, above_threshold=False)
     stop = None if scenario == "no-quality-stop" else pilot.quality_stop(summary, 4, "NO_VERIFIED_PROGRESS")
@@ -313,3 +315,72 @@ def test_refused_inspection_retries_same_revision_without_author_rework(monkeypa
     monkeypatch.setattr(pilot, "inspect", inspect)
     assert pilot.inspect_scope(Path("."), "HAL_SPI", {}, design, {}, []) == {"items": [], "asil_b": []}
     assert calls == [design, design]
+
+
+def upstream_assumption():
+    finding = {"finding_id": "SWE1-F-009", "criterion": "Source trace",
+               "evidence": "Exact integration start condition is open.",
+               "downstream_impact": {"requirements": ["SWR-009"]}}
+    assumption = {"id": finding["finding_id"], "scope": pilot.OVERALL,
+                  "assumption": "Architecture starts transfers only in a caller-confirmed ready state.",
+                  "rationale": "The source describes the ready state but leaves integration timing open.",
+                  "evidence": "SWR-009 and the transfer precondition in the SPI reference manual.",
+                  "downstream_impact": "Transfer start integration depends on the ready-state confirmation.",
+                  "revalidation": "Confirm the start contract before SWE.3 implements it."}
+    return finding, assumption
+
+
+@pytest.mark.parametrize(("review", "expected"), [("PASS", "PASS"), ("FAIL", "BLOCKED"), ("MISSING", "BLOCKED")])
+def test_upstream_assumption_controls_architecture_acceptance(inspection, design, review, expected):
+    inspect, run, _, inputs, checks, seal, _, failures, _ = inspection
+    finding, assumption = upstream_assumption()
+    original = {"order": "SPI-SWE1", "baseline": "BL-SWE.1-001", "decision": "PASS_WITH_OPEN_FINDINGS",
+                "findings": [finding], "assumption_sources": {finding["finding_id"]: finding}}
+    record = pilot.swe2_acceptance.order(run)
+    pilot.swe2_acceptance.write(run / pilot.swe2_acceptance.RECORD, {**record, "source": original})
+    candidate = {**design, "upstream_assumptions": [assumption]}
+    baseline = pilot.freeze(run, candidate, inputs, seal)
+    if review == "FAIL":
+        failures.add((pilot.OVERALL, finding["finding_id"]))
+    summary = pilot.score(inspect(candidate, baseline), checks)
+    if review == "MISSING":
+        summary["upstream_assumption_reviews"].clear()
+    if review == "FAIL":
+        assert summary["passed"] == summary["total"] - 1
+        assert summary["scope_verdicts"][pilot.OVERALL] == "FAIL"
+    else:
+        assert summary["passed"] == summary["total"]
+    pilot.finish(run, baseline, summary)
+    package = pilot.read(run / pilot.swe2_acceptance.FINAL)
+    assert package["phase_outcome"] == expected
+    assert package["source"] == original
+    registered, = package["upstream_assumptions"]
+    assert registered["assumption"] == assumption["assumption"]
+    assert registered["upstream_finding"] == finding
+    assert pilot.swe2_acceptance.snapshot(run)["upstream_assumptions"] == [registered]
+    if expected == "PASS":
+        assert not package["holds"]
+        assert registered["inspection"]["verdict"] == "PASS"
+
+
+def test_every_inherited_finding_requires_an_explicit_assumption():
+    finding, assumption = upstream_assumption()
+    unbounded = {**finding, "finding_id": "SWE1-F-SET", "downstream_impact": {"requirements": []}}
+    handoff = {"order": "SPI-SWE1", "findings": [finding, unbounded]}
+    registered = pilot.assumption_sources(handoff, [])
+    assert set(registered) == {row["finding_id"] for row in handoff["findings"]}
+    assert list(pilot.assumption_sources(handoff, [], include_whole=False)) == [unbounded["finding_id"]]
+    assert pilot.validate_assumptions([assumption], registered) == ["UPSTREAM_ASSUMPTION_COVERAGE"]
+    assert pilot.validate_assumptions([assumption, {**assumption, "id": unbounded["finding_id"]}], registered) == []
+    assert pilot.validate_assumptions(
+        [{**assumption, "revalidation": ""}, {**assumption, "id": unbounded["finding_id"]}], registered
+    ) == [f"UPSTREAM_ASSUMPTION_INCOMPLETE:{assumption['id']}"]
+
+
+def test_unknown_impact_requires_architecture_wide_assumption():
+    finding, assumption = upstream_assumption()
+    finding["downstream_impact"]["requirements"] = []
+    register = {finding["finding_id"]: finding}
+    assert pilot.validate_assumptions([{**assumption, "scope": "HAL_SPI"}], register) == [
+        f"UPSTREAM_ASSUMPTION_SCOPE_INVALID:{assumption['id']}"]
+    assert pilot.validate_assumptions([assumption], register) == []
