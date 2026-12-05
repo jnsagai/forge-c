@@ -334,6 +334,29 @@ def test_tim_component_contract_keeps_assumption_evidence_in_scope(design, monke
     assert result["upstream_assumptions"] == [verdict(assumption["id"])]
 
 
+def test_tim_assumption_batch_contract_exposes_only_assigned_records(design, monkeypatch):
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    target = {"id": "assigned", "evidence": "Reference manual 54.4.4", "revalidation": "Check the wrap state"}
+    design = {**design, "upstream_assumptions": [target, {**target, "id": "other"}]}
+
+    def evidence(*args, assumption_ids, assumption_evidence):
+        assert assumption_ids == [target["id"]]
+        assert assumption_evidence == target["evidence"]
+        return []
+
+    def model_call(model, role, task, instructions, sources, criteria, schema):
+        assert json.loads(sources[-1]["text"])["design"]["upstream_assumptions"] == [target]
+        assert schema["properties"]["upstream_assumptions"]["required"] == [target["id"]]
+        answer = {"items": {}, "asil_b": {}, "upstream_assumptions": keyed_verdicts([verdict(target["id"])])}
+        assert not pilot.structured.validate(answer, schema)
+        return answer
+
+    monkeypatch.setattr(pilot, "evidence", evidence)
+    monkeypatch.setattr(pilot, "model_call", model_call)
+    result = pilot.inspect(Path.cwd(), pilot.OVERALL, {}, design, {}, [], assumption_ids=[target["id"]])
+    assert result["upstream_assumptions"] == [verdict(target["id"])]
+
+
 def test_tim_rework_exposes_only_the_assumption_named_in_the_finding(design, monkeypatch):
     monkeypatch.setattr(pilot, "MODULE", "tim")
     monkeypatch.setattr(pilot, "evidence", lambda *_: [])
@@ -516,6 +539,61 @@ def test_tim_publishes_and_recovers_individual_inspection_batches(inspection, de
     score = pilot.score(review, checks)
     assert (score["passed"], score["total"]) == (73, 74)
     assert {row["id"] for row in score["findings"]} == {first_checks[0]}
+
+
+def test_tim_recovers_verified_assumptions_before_judging_parent(inspection, design, monkeypatch):
+    _, fixture_run, _, inputs, checks, seal, _, _, _ = inspection
+    _, scopes, _, _ = pilot.checklist()
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    manifest = {"trace_profile": True}
+    controls = pilot.swe2_acceptance.profile(
+        checks, {scope: pilot.checks_for(scope, scopes, manifest) for scope in pilot.SCOPES})
+    attempts = [("finding-" + str(i)) for i in range(9)]
+    design = {**design, "upstream_assumptions": [
+        {"id": item, "scope": pilot.OVERALL, "assumption": "Bound the interface"} for item in attempts]}
+    earlier = fixture_run.with_name("earlier") / "architecture"
+    pilot.swe2_acceptance.register(earlier, controls, {"order": "SPI-SWE1"}, inputs)
+    baseline = pilot.freeze(earlier, design, inputs, seal)
+    reviewed = []
+    seen_parent = []
+
+    def inspect_scope(ws, scope, manifest, current, review_checks, assigned, *, assumption_ids=None,
+                      include_assumptions=True):
+        if assumption_ids is not None:
+            assert scope == pilot.OVERALL and not assigned
+            reviewed.extend(assumption_ids)
+            if ws == earlier and assumption_ids[0] == attempts[4]:
+                raise pilot.Refused("no verdict in this batch")
+        if assigned == ["SWE2-10"]:
+            assert not include_assumptions
+            checkpoint = pilot.read(ws / "review-checkpoint.json")["reviews"][pilot.OVERALL]
+            assert [row["id"] for row in checkpoint["pending_upstream_assumptions"]] == attempts
+            assert checkpoint["items"] == []
+            seen_parent.append(True)
+        practices = pilot.asil_b_items(review_checks, assigned)
+        return {
+            "items": [verdict(item) for item in assigned],
+            "asil_b": [dict(verdict(item), parent_check=parent) for item, (parent, _) in practices.items()],
+            "upstream_assumptions": [verdict(item, "FAIL" if item == attempts[0] else "PASS")
+                                     for item in assumption_ids or []],
+        }
+
+    monkeypatch.setattr(pilot, "inspect_scope", inspect_scope)
+    with pytest.raises(pilot.Refused, match="no verdict in this batch"):
+        pilot.inspect_all(earlier, earlier, manifest, design, baseline, inputs, checks, scopes, seal, {})
+    assert pilot.read(earlier / "status.json")["progress"] == {"judged": 48, "passed": 48, "total": 74}
+    assert not seen_parent
+    recovered, cache = pilot.recover_checkpoint(earlier, inputs, seal, controls)
+    resumed = earlier.parent.with_name("resumed") / "architecture"
+    pilot.swe2_acceptance.register(resumed, controls, {"order": "SPI-SWE1"}, inputs)
+    assert pilot.freeze(resumed, recovered, inputs, seal) == baseline
+    reviewed.clear()
+    review = pilot.inspect_all(resumed, resumed, manifest, recovered, baseline, inputs, checks, scopes, seal, cache)
+    assert reviewed == attempts[4:]
+    assert seen_parent == [True]
+    score = pilot.score(review, checks)
+    assert (score["passed"], score["total"]) == (73, 74)
+    assert [(row["id"], row["assumption_id"]) for row in score["findings"]] == [("SWE2-10", attempts[0])]
 
 
 def test_all_nine_verdicts_at_each_scope_and_immutable_review_reuse(inspection, design):
