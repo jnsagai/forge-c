@@ -367,6 +367,55 @@ def inspection(tmp_path, monkeypatch, design):
     return inspect, run, baseline, inputs, checks, checklist_seal, inspections, failures, cache
 
 
+def test_tim_publishes_and_recovers_individual_inspection_batches(inspection, design, monkeypatch):
+    _, fixture_run, _, inputs, checks, seal, _, _, _ = inspection
+    _, scopes, _, _ = pilot.checklist()
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    manifest = {"trace_profile": True}
+    controls = pilot.swe2_acceptance.profile(checks, {scope: pilot.checks_for(scope, scopes, manifest) for scope in pilot.SCOPES})
+    previous_run = fixture_run.with_name("batched")
+    pilot.swe2_acceptance.register(previous_run, controls, {"order": "SPI-SWE1"}, inputs)
+    assumption = {"id": "tim-upstream-constraint", "scope": pilot.OVERALL, "assumption": "Bound the interface"}
+    design = {**design, "upstream_assumptions": [assumption]}
+    baseline = pilot.freeze(previous_run, design, inputs, seal)
+    calls = []
+    interrupt_second_batch = True
+
+    def inspect_scope(ws, scope, manifest, current, review_checks, assigned, *, include_assumptions=True):
+        calls.append((scope, tuple(assigned)))
+        if interrupt_second_batch and len(calls) == 2:
+            raise pilot.Refused("no verdict in this batch")
+        practices = pilot.asil_b_items(review_checks, assigned)
+        assumptions = [verdict(assumption["id"])] if scope == pilot.OVERALL and include_assumptions else []
+        assert bool(assumptions) == (scope == pilot.OVERALL and "SWE2-10" in assigned)
+        return {
+            "items": [verdict(item) for item in assigned],
+            "asil_b": [dict(verdict(item), parent_check=parent) for item, (parent, _) in practices.items()],
+            "upstream_assumptions": assumptions,
+        }
+
+    monkeypatch.setattr(pilot, "inspect_scope", inspect_scope)
+    with pytest.raises(pilot.Refused, match="no verdict in this batch"):
+        pilot.inspect_all(previous_run, previous_run, manifest, design, baseline, inputs, checks, scopes, seal, {})
+    first_scope, first_checks = calls[0]
+    saved = pilot.read(previous_run / "status.json")
+    assert saved["progress"] == {"judged": len(first_checks), "passed": len(first_checks), "total": 74}
+    assert not (previous_run / pilot.swe2_acceptance.FINAL).exists()
+
+    recovered, cache = pilot.recover_checkpoint(previous_run, inputs, seal, controls)
+    resumed_run = previous_run.with_name("successor")
+    pilot.swe2_acceptance.register(resumed_run, controls, {"order": "SPI-SWE1"}, inputs)
+    assert pilot.freeze(resumed_run, recovered, inputs, seal) == baseline
+    calls.clear()
+    interrupt_second_batch = False
+    review = pilot.inspect_all(resumed_run, resumed_run, manifest, recovered, baseline, inputs, checks, scopes, seal, cache)
+    assert not (set(first_checks) & {item for scope, batch in calls if scope == first_scope for item in batch})
+    assert review[first_scope]["reused_checks"] == sorted(first_checks)
+    assert review[pilot.OVERALL]["upstream_assumptions"] == [verdict(assumption["id"])]
+    score = pilot.score(review, checks)
+    assert (score["passed"], score["total"]) == (74, 74)
+
+
 def test_all_nine_verdicts_at_each_scope_and_immutable_review_reuse(inspection, design):
     inspect, run, baseline, inputs, checks, seal, calls, _, cache = inspection
     report = pilot.score(inspect(), checks)

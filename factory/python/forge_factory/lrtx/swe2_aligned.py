@@ -36,6 +36,7 @@ SWE1 = "workproducts/SWE.1"
 BASELINE = f"configuration/baselines/SWE.1/{SOURCE_BASELINE}.json"
 INSPECTION = f"inspection/SWE.1/{SOURCE_INSPECTION}.json"
 THRESHOLD = 90
+TIM_INSPECTION_BATCH_SIZE = 8
 NUMERIC_SOURCE_GAPS = {
     "SWR-018": "64 B static RAM release limit",
     "SWR-019": "4096 B flash release limit",
@@ -1213,7 +1214,7 @@ def repair_inspection_citations(scope, response, issues, refs, properties, *, sc
                                    for row in response["asil_b"]]}
 
 
-def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None):
+def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None, include_assumptions=True):
     sources = evidence(ws, scope, manifest)
     material = review_material(scope, current)
     refs = citation_sources(material, sources)
@@ -1221,13 +1222,14 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None)
     sources.append({"path": f"frozen PlantUML and evidence for {scope}", "sha256": identity(material),
                     "text": json.dumps({"design": material, "citation_sources": locators}, ensure_ascii=False)})
     review_schema = REVIEW
+    inspect_assumptions = scope == OVERALL and include_assumptions
     assumption_instructions = (
         "For whole_architecture, give one separate PASS or FAIL per registered upstream assumption in "
         "upstream_assumptions; for component reviews return an empty array. Judge its scope, cited basis, effect and "
         "revalidation. "
     )
     if MODULE == "tim":
-        if scope == OVERALL:
+        if inspect_assumptions:
             assumption_instructions = (
                 "Give one separate PASS or FAIL per registered assumption in upstream_assumptions. "
                 "Judge each assumption's scope, cited basis, effect and revalidation. "
@@ -1235,9 +1237,9 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None)
         else:
             review_schema = COMPONENT_REVIEW
             assumption_instructions = (
-                "Use the supplied assumptions as evidence for component checks. Report their effects under the "
-                "applicable items. The whole-architecture review owns the separate assumption verdicts. "
-                "Return only items and asil_b in this component response. "
+                "Use the supplied assumptions as evidence for these checks. Report their effects under the "
+                "applicable items. SWE2-10 owns the separate assumption verdicts. "
+                "Return only items and asil_b for these checks. "
             )
     instructions = (
         f"Independently inspect {scope} against every supplied SWE.2 check ID and the frozen inputs. "
@@ -1278,7 +1280,7 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None)
                           **response_mode)
     alternatives = {proposal["item"]: proposal for proposal in material.get("asil_b_alternatives", [])
                     if proposal["scope"] == scope}
-    assumed = [row["id"] for row in current.get("upstream_assumptions", [])] if scope == OVERALL else []
+    assumed = [row["id"] for row in current.get("upstream_assumptions", [])] if inspect_assumptions else []
     try:
         return validate_review(scope, response, assigned, properties, refs, alternatives, assumed)
     except CitationRefused as exc:
@@ -1364,12 +1366,14 @@ def verify_frozen(run, baseline, design, inputs, checklist_seal):
         raise Refused("FROZEN_ARCHITECTURE_EVIDENCE_CHANGED")
 
 
-def inspect_scope(ws, scope, manifest, design, checks, assigned, *, schema_mode=None):
+def inspect_scope(ws, scope, manifest, design, checks, assigned, *, schema_mode=None, include_assumptions=True):
     """Retry a refused inspection on the same baseline without charging an author repair."""
     retries = completeness.NOT_PERFORMED_LIMIT
     for attempt in range(retries):
         try:
             options = {"schema_mode": schema_mode} if schema_mode else {}
+            if not include_assumptions:
+                options["include_assumptions"] = False
             result = inspect(ws, scope, manifest, design, checks, assigned, **options)
             return {**result, "response_mode": schema_mode} if schema_mode else result
         except (Refused, TimeoutError, subprocess.TimeoutExpired) as exc:
@@ -1457,32 +1461,70 @@ def retained_checks(prior):
     return {row["id"] for row in prior["items"] if row["verdict"] == "PASS" and row["id"] not in failed}
 
 
+def inspection_batches(remaining):
+    if MODULE != "tim":
+        return [remaining]
+    batches = []
+    if "SWE2-10" in remaining:
+        batches.append(["SWE2-10"])
+    checks = [item for item in remaining if item != "SWE2-10"]
+    batches.extend(checks[i:i + TIM_INSPECTION_BATCH_SIZE] for i in range(0, len(checks), TIM_INSPECTION_BATCH_SIZE))
+    return batches
+
+
+def publish_inspection(run, scope, current, baseline, inputs, checklist_seal, assignments, evidence, cache):
+    verify_frozen(run, baseline, current, inputs, checklist_seal)
+    if not (run / swe2_acceptance.RECORD).is_file():
+        return
+    checkpoint(run, baseline, inputs, checklist_seal, evidence, cache)
+    by_scope = {}
+    for owner, assigned in assignments.items():
+        review = evidence.get(owner, {"items": [], "asil_b": []})
+        failed = failed_properties(review)
+        if any(row["verdict"] == "FAIL" for row in review.get("upstream_assumptions", [])):
+            failed.add("SWE2-10")
+        by_scope[owner] = {
+            "judged": len(review["items"]), "total": len(assigned),
+            "passed": sum(row["verdict"] == "PASS" and row["id"] not in failed for row in review["items"]),
+            "reused": review.get("reused", False),
+        }
+    status(run, state="INSPECTING", baseline=baseline, scope=scope, verified_at=utc_now(), inspection_updated_at=utc_now(),
+           progress={key: sum(row[key] for row in by_scope.values()) for key in ("judged", "passed", "total")},
+           scope_progress=by_scope)
+
+
 def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache, *, retry_modes=None):
     verify_frozen(run, baseline, current, inputs, checklist_seal)
     evidence = {}
     skill_sha = structured.skill("swe2-inspector")["sha256"]
-    for scope in SCOPES:
-        assigned = checks_for(scope, scopes, manifest)
+    assignments = {scope: checks_for(scope, scopes, manifest) for scope in SCOPES}
+    if MODULE == "tim" and current.get("upstream_assumptions") and "SWE2-10" not in assignments[OVERALL]:
+        raise Refused("UPSTREAM_ASSUMPTION_CHECK_MISSING")
+    for scope, assigned in assignments.items():
         digest = identity({"scope": scope, "evidence": review_material(scope, current), "inputs": inputs,
                            "checklist": checklist_seal, "inspector": INSPECTOR, "skill": skill_sha})
         prior = cache.get(scope) or {}
-        assumption_ids = [row["id"] for row in current.get("upstream_assumptions", [])] if scope == OVERALL else []
+        prior_ids = [row["id"] for row in prior.get("items", [])]
+        expected = prior_ids if MODULE == "tim" else assigned
+        assumption_ids = [row["id"] for row in current.get("upstream_assumptions", [])
+                          if scope == OVERALL and (MODULE != "tim" or "SWE2-10" in prior_ids)]
         assumption_reviews = prior.get("upstream_assumptions", [])
-        comparable = (prior.get("digest") == digest and Counter(r["id"] for r in prior["items"]) == Counter(assigned)
-                      and Counter(r["id"] for r in prior.get("asil_b", [])) == Counter(asil_b_items(checks, assigned).keys())
+        comparable = (prior.get("digest") == digest and Counter(prior_ids) == Counter(expected)
+                      and len(prior_ids) == len(set(prior_ids)) and set(prior_ids) <= set(assigned)
+                      and Counter(r["id"] for r in prior.get("asil_b", [])) == Counter(asil_b_items(checks, expected).keys())
                       and Counter(row["id"] for row in assumption_reviews) == Counter(assumption_ids))
         retained = retained_checks(prior) if comparable else set()
         reused = comparable and retained == set(assigned) and all(row["verdict"] == "PASS" for row in assumption_reviews)
         if reused:
             evidence[scope] = {**prior, "verified_baseline": baseline, "reused": True}
+            publish_inspection(run, scope, current, baseline, inputs, checklist_seal, assignments, evidence, cache)
         else:
             status(run, state="INSPECTING", baseline=baseline, scope=scope)
             remaining = [check for check in assigned if check not in retained]
             response_mode = (retry_modes or {}).get(scope)
             if MODULE == "tim" and prior.get("inspector") == INSPECTOR and prior.get("skill_sha256") == skill_sha:
                 response_mode = response_mode or prior.get("response_mode")
-            options = {"schema_mode": response_mode} if response_mode in {"json_object", "json_schema"} else {}
-            review = inspect_scope(ws, scope, manifest, current, checks, remaining, **options)
+            review = {"items": [], "asil_b": [], "upstream_assumptions": []}
             if retained:
                 review["items"] += [row for row in prior["items"] if row["id"] in retained]
                 review["asil_b"] += [row for row in prior["asil_b"] if row["parent_check"] in retained]
@@ -1490,27 +1532,22 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
                 origins = prior.get("reused_check_sources", {})
                 source = {"baseline": prior["inspected_baseline"], "order": prior.get("inspection_order")}
                 review["reused_check_sources"] = {key: origins.get(key, source) for key in sorted(retained)}
-            evidence[scope] = {"digest": digest, "inspected_baseline": baseline, "verified_baseline": baseline,
-                               "inspector": INSPECTOR, "skill_sha256": skill_sha, "inspection_order": run.parent.name,
-                               **review, "reused": False}
-        verify_frozen(run, baseline, current, inputs, checklist_seal)
-        if (run / swe2_acceptance.RECORD).is_file():
-            checkpoint(run, baseline, inputs, checklist_seal, evidence, cache)
-            by_scope = {}
-            for owner in SCOPES:
-                review = evidence.get(owner, {"items": [], "asil_b": []})
-                failed = failed_properties(review)
-                rejected_assumption = any(row["verdict"] == "FAIL" for row in review.get("upstream_assumptions", []))
-                if rejected_assumption:
-                    failed.add("SWE2-10")
-                by_scope[owner] = {
-                    "judged": len(review["items"]), "total": len(checks_for(owner, scopes, manifest)),
-                    "passed": sum(row["verdict"] == "PASS" and row["id"] not in failed for row in review["items"]),
-                    "reused": review.get("reused", False),
-                }
-            status(run, state="INSPECTING", baseline=baseline, scope=scope, verified_at=utc_now(), inspection_updated_at=utc_now(),
-                   progress={key: sum(row[key] for row in by_scope.values()) for key in ("judged", "passed", "total")},
-                   scope_progress=by_scope)
+                if MODULE == "tim" and "SWE2-10" in retained:
+                    review["upstream_assumptions"] = assumption_reviews
+            for batch in inspection_batches(remaining):
+                options = {"schema_mode": response_mode} if response_mode in {"json_object", "json_schema"} else {}
+                if MODULE == "tim" and scope == OVERALL and "SWE2-10" not in batch:
+                    options["include_assumptions"] = False
+                result = inspect_scope(ws, scope, manifest, current, checks, batch, **options)
+                for field in ("items", "asil_b", "upstream_assumptions"):
+                    review[field].extend(result[field])
+                response_mode = result.get("response_mode") or response_mode
+                if response_mode:
+                    review["response_mode"] = response_mode
+                evidence[scope] = {"digest": digest, "inspected_baseline": baseline, "verified_baseline": baseline,
+                                   "inspector": INSPECTOR, "skill_sha256": skill_sha, "inspection_order": run.parent.name,
+                                   **review, "reused": False}
+                publish_inspection(run, scope, current, baseline, inputs, checklist_seal, assignments, evidence, cache)
     verify_frozen(run, baseline, current, inputs, checklist_seal)
     cache.update(evidence)
     return evidence
