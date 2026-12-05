@@ -458,8 +458,7 @@ def model_call(model, role, task, instructions, sources, criteria, schema, *, op
     return result
 
 
-VIEWS = {"static": "architecture_static.puml", "dynamic": "architecture_dynamic.puml",
-         "state": "architecture_state.puml"}
+VIEWS = swe2_acceptance.VIEWS
 BLOCKS = (*COMPONENTS, "SHARED")
 AUTHOR_REPAIR_CHECKS = {
     "PLANTUML_CONTENT_OUTSIDE_BLOCK": "Provide diagram statements inside their view fields.",
@@ -1479,32 +1478,11 @@ def checks_for(scope, scopes, manifest):
 
 
 def verify_frozen(run, baseline, design, inputs, checklist_seal):
-    root = run / "baselines" / baseline
-    receipt = root / "baseline.json"
-    if root.is_symlink() or receipt.is_symlink():
-        raise Refused("FROZEN_ARCHITECTURE_BINDING_CHANGED")
-    record = read(receipt)
-    files = record["files"]
-    expected = identity({"design": design, "inputs": inputs, "checklist": checklist_seal})
-    if (expected != baseline or record["baseline"] != baseline or record["inputs"] != inputs
-            or record["checklist"] != checklist_seal):
-        raise Refused("FROZEN_ARCHITECTURE_BINDING_CHANGED")
-    required = {name for field, name in VIEWS.items() if design[field].strip()}
-    required |= {Path(name).with_suffix(".svg").name for name in required}
-    required |= {"architecture_evidence.json", "software_architecture.md"}
-    if set(files) != required:
-        raise Refused("FROZEN_ARCHITECTURE_FILES_CHANGED")
-    for name in required:
-        artifact = root / name
-        if artifact.is_symlink() or sha256_file(artifact) != files[name]:
-            raise Refused(f"FROZEN_ARCHITECTURE_CHANGED:{name}")
-    texts = {name: design[field] for field, name in VIEWS.items() if design[field].strip()}
-    texts["software_architecture.md"] = design["decisions"]
-    if any((root / name).read_text() != value.strip() + "\n" for name, value in texts.items()):
-        raise Refused("FROZEN_ARCHITECTURE_MODEL_CHANGED")
-    metadata = {k: v for k, v in design.items() if k not in (*VIEWS, "decisions")}
-    if read(root / "architecture_evidence.json") != metadata:
-        raise Refused("FROZEN_ARCHITECTURE_EVIDENCE_CHANGED")
+    try:
+        swe2_acceptance.verify_frozen(run, baseline, design, inputs, checklist_seal)
+    except ValueError as exc:
+        raise Refused(str(exc)) from exc
+
 
 
 def inspect_scope(ws, scope, manifest, design, checks, assigned, *, schema_mode=None, include_assumptions=True,
@@ -1559,23 +1537,10 @@ def checkpoint(run, baseline, inputs, checklist_seal, evidence, candidates=None)
 
 
 def recover_checkpoint(previous, inputs, checklist_seal, controls):
-    if previous is None:
-        return None, {}
-    saved = read(previous / "review-checkpoint.json")
-    body = {key: value for key, value in saved.items() if key != "sha256"}
-    if (identity(body) != saved["sha256"] or saved["inputs"] != inputs or saved["checklist"] != checklist_seal
-            or saved["policy"] != controls["sha256"] or swe2_acceptance.order(previous)["inputs"] != inputs
-            or not re.fullmatch(r"[a-f0-9]{64}", saved["baseline"])
-            or not (set(saved["reviews"]) | set(saved.get("reuse_candidates", {}))) <= set(SCOPES)):
-        raise Refused("SWE2_PREVIOUS_REVIEW_BINDING_CHANGED")
-    root = previous / "baselines" / saved["baseline"]
-    current = read(root / "architecture_evidence.json")
-    for field, name in VIEWS.items():
-        path = root / name
-        current[field] = path.read_text().strip() if path.is_file() else ""
-    current["decisions"] = (root / "software_architecture.md").read_text().strip()
-    verify_frozen(previous, saved["baseline"], current, inputs, checklist_seal)
-    return current, {**saved.get("reuse_candidates", {}), **saved["reviews"]}
+    try:
+        return swe2_acceptance.restore_checkpoint(previous, inputs, checklist_seal, controls)
+    except ValueError as exc:
+        raise Refused(str(exc)) from exc
 
 
 AUTHOR_CANDIDATE = "author-candidate.json"

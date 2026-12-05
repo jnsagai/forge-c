@@ -55,7 +55,7 @@ def inspection_groups(assignments, reviews):
         review = reviews.get(scope, {})
         items = review.get("items", [])
         practices = review.get("asil_b", [])
-        assumptions = review.get("upstream_assumptions", [])
+        assumptions = review.get("upstream_assumptions") or review.get("pending_upstream_assumptions", [])
         failed = {r["parent_check"] for r in practices if r["verdict"] == "FAIL"}
         if any(r["verdict"] == "FAIL" for r in assumptions):
             failed.add("SWE2-10")
@@ -120,6 +120,12 @@ def view(run, doc, activity, acceptance):
                    "updated_at": activity.get("inspection_updated_at") or (activity.get("verified_at") if observed else None),
                    "groups": groups, "totals": totals,
                    "current_scope": activity.get("scope") if stage == "INSPECTING" and observed < totals["total"] else None}
+    pending_assumptions = reviews.get("whole_architecture", {}).get("pending_upstream_assumptions", [])
+    if pending_assumptions:
+        expected = doc["source"].get("assumption_sources", {})
+        verified_ids = {row["id"] for row in pending_assumptions}
+        if verified_ids <= expected.keys():
+            inspections["assumption_progress"] = {"judged": len(verified_ids), "total": len(expected)}
     if not observed and activity.get("inspection_updated_at"):
         inspections["summary"] = "Current inspection checkpoint unavailable"
     if sealed or interrupted:

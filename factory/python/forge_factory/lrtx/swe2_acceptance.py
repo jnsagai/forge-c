@@ -4,17 +4,20 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from ..common import CONFIG_DIR, canonical_json, load_yaml, sha256_bytes, utc_now
+from ..common import CONFIG_DIR, canonical_json, load_yaml, sha256_bytes, sha256_file, utc_now
 from ..inspection import partial, process_acceptance
 
 PHASE = "SWE.2"
 RECORD = "pilot-order.json"
 FINAL = "offline_review.json"
 SCHEMA = "forge-c/swe2-pilot-order/1"
+VIEWS = {"static": "architecture_static.puml", "dynamic": "architecture_dynamic.puml",
+         "state": "architecture_state.puml"}
 
 
 def read(path):
@@ -159,12 +162,62 @@ def watch(run, doc, activity, sealed):
     return {"state": "WORKER_ACTIVE" if worker else "WORKER_UNOBSERVED", "last_verified_at": checked}
 
 
-def checkpoint_available(run, doc):
-    from . import swe2_aligned
+def verify_frozen(run, baseline, design, inputs, checklist_seal):
+    root = run / "baselines" / baseline
+    receipt = root / "baseline.json"
+    if root.is_symlink() or receipt.is_symlink():
+        raise ValueError("FROZEN_ARCHITECTURE_BINDING_CHANGED")
+    record = read(receipt)
+    files = record["files"]
+    expected = identity({"design": design, "inputs": inputs, "checklist": checklist_seal})
+    if (expected != baseline or record["baseline"] != baseline or record["inputs"] != inputs
+            or record["checklist"] != checklist_seal):
+        raise ValueError("FROZEN_ARCHITECTURE_BINDING_CHANGED")
+    required = {name for field, name in VIEWS.items() if design[field].strip()}
+    required |= {Path(name).with_suffix(".svg").name for name in required}
+    required |= {"architecture_evidence.json", "software_architecture.md"}
+    if set(files) != required:
+        raise ValueError("FROZEN_ARCHITECTURE_FILES_CHANGED")
+    for name in required:
+        artifact = root / name
+        if artifact.is_symlink() or sha256_file(artifact) != files[name]:
+            raise ValueError(f"FROZEN_ARCHITECTURE_CHANGED:{name}")
+    texts = {name: design[field] for field, name in VIEWS.items() if design[field].strip()}
+    texts["software_architecture.md"] = design["decisions"]
+    if any((root / name).read_text() != value.strip() + "\n" for name, value in texts.items()):
+        raise ValueError("FROZEN_ARCHITECTURE_MODEL_CHANGED")
+    metadata = {k: v for k, v in design.items() if k not in (*VIEWS, "decisions")}
+    if read(root / "architecture_evidence.json") != metadata:
+        raise ValueError("FROZEN_ARCHITECTURE_EVIDENCE_CHANGED")
 
+
+def restore_checkpoint(previous, inputs, checklist_seal, controls):
+    if previous is None:
+        return None, {}
+    saved = read(previous / "review-checkpoint.json")
+    registered = order(previous)
+    review_scopes = set(saved["reviews"]) | set(saved.get("reuse_candidates", {}))
+    body = {key: value for key, value in saved.items() if key != "sha256"}
+    if (identity(body) != saved["sha256"] or saved["inputs"] != inputs or saved["checklist"] != checklist_seal
+            or registered["inputs"] != inputs or saved["policy"] != controls["sha256"]
+            or saved["policy"] != registered["policy"]["sha256"]
+            or not re.fullmatch(r"[a-f0-9]{64}", saved["baseline"])
+            or not review_scopes <= registered["policy"]["checks"].keys()):
+        raise ValueError("SWE2_PREVIOUS_REVIEW_BINDING_CHANGED")
+    root = previous / "baselines" / saved["baseline"]
+    current = read(root / "architecture_evidence.json")
+    for field, name in VIEWS.items():
+        path = root / name
+        current[field] = path.read_text().strip() if path.is_file() else ""
+    current["decisions"] = (root / "software_architecture.md").read_text().strip()
+    verify_frozen(previous, saved["baseline"], current, inputs, checklist_seal)
+    return current, {**saved.get("reuse_candidates", {}), **saved["reviews"]}
+
+
+def checkpoint_available(run, doc):
     try:
         checkpoint = read(run / "review-checkpoint.json")
-        swe2_aligned.recover_checkpoint(run, doc["inputs"], checkpoint["checklist"], doc["policy"])
+        restore_checkpoint(run, doc["inputs"], checkpoint["checklist"], doc["policy"])
         return True
     except (OSError, ValueError, KeyError, TypeError):
         return False

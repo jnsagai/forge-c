@@ -551,8 +551,9 @@ def test_tim_recovers_verified_assumptions_before_judging_parent(inspection, des
     attempts = [("finding-" + str(i)) for i in range(9)]
     design = {**design, "upstream_assumptions": [
         {"id": item, "scope": pilot.OVERALL, "assumption": "Bound the interface"} for item in attempts]}
+    source = {"order": "SPI-SWE1", "assumption_sources": dict.fromkeys(attempts, {})}
     earlier = fixture_run.with_name("earlier") / "architecture"
-    pilot.swe2_acceptance.register(earlier, controls, {"order": "SPI-SWE1"}, inputs)
+    pilot.swe2_acceptance.register(earlier, controls, source, inputs)
     baseline = pilot.freeze(earlier, design, inputs, seal)
     reviewed = []
     seen_parent = []
@@ -581,11 +582,18 @@ def test_tim_recovers_verified_assumptions_before_judging_parent(inspection, des
     monkeypatch.setattr(pilot, "inspect_scope", inspect_scope)
     with pytest.raises(pilot.Refused, match="no verdict in this batch"):
         pilot.inspect_all(earlier, earlier, manifest, design, baseline, inputs, checks, scopes, seal, {})
-    assert pilot.read(earlier / "status.json")["progress"] == {"judged": 48, "passed": 48, "total": 74}
+    activity = pilot.read(earlier / "status.json")
+    assert activity["progress"] == {"judged": 48, "passed": 48, "total": 74}
+    order = pilot.swe2_acceptance.order(earlier)
+    acceptance = pilot.swe2_acceptance.snapshot(earlier, doc=order, activity=activity)
+    floor = pilot.swe2_progress.view(earlier, order, activity, acceptance)
+    cell = next(cell for cell in floor["cells"] if cell["id"] == "independent_inspection")
+    assert cell["assumption_progress"] == {"judged": 4, "total": 9}
+    assert cell["totals"]["judged"] == 48
     assert not seen_parent
     recovered, cache = pilot.recover_checkpoint(earlier, inputs, seal, controls)
     resumed = earlier.parent.with_name("resumed") / "architecture"
-    pilot.swe2_acceptance.register(resumed, controls, {"order": "SPI-SWE1"}, inputs)
+    pilot.swe2_acceptance.register(resumed, controls, source, inputs)
     assert pilot.freeze(resumed, recovered, inputs, seal) == baseline
     reviewed.clear()
     review = pilot.inspect_all(resumed, resumed, manifest, recovered, baseline, inputs, checks, scopes, seal, cache)
@@ -947,6 +955,17 @@ def test_new_run_reuses_bound_checkpoints_only(inspection, design):
     assert copied == baseline
     assert all(row["reused"] for row in result.values())
     assert calls == list(pilot.SCOPES)
+
+
+def test_observer_recovers_only_the_orders_registered_scopes(inspection, monkeypatch):
+    inspect, run, baseline, inputs, _, seal, _, _, _ = inspection
+    inspect()
+    doc = pilot.swe2_acceptance.order(run)
+    monkeypatch.setattr(pilot, "SCOPES", ("HAL_TIM", "LL_TIM", pilot.OVERALL))
+    assert pilot.swe2_acceptance.checkpoint_available(run, doc)
+
+    pilot.checkpoint(run, baseline, inputs, seal, {"HAL_TIM": {"items": []}})
+    assert not pilot.swe2_acceptance.checkpoint_available(run, doc)
 
 
 def test_refused_inspection_retries_same_revision_without_author_rework(monkeypatch, design):
