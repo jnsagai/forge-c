@@ -545,6 +545,36 @@ def normalize_static_body(text, aliases=None):
     return "".join(output)
 
 
+def normalize_sequence_body(text):
+    message = re.compile(r'^\w+\s*(?:<?[-.]+[<>]*)\s*(\w+)\s*:')
+    receiver = None
+    inside_note = False
+    lines = []
+    for line in text.splitlines():
+        value = line.strip()
+        if value.casefold() in {"end note", "endnote"}:
+            inside_note = False
+        elif not inside_note:
+            if value.startswith(("group ", "' BEGIN ")):
+                receiver = None
+            elif (target := message.match(value)):
+                receiver = target[1]
+            elif value.startswith("->["):
+                # This shorthand supplies a guard and effect, but no endpoints. Attach its text to
+                # the preceding interaction without inventing a sender, receiver or additional call.
+                lines.extend([f"note right of {receiver}" if receiver else "note across", value[2:], "end note"])
+                continue
+            elif value.startswith("note: "):
+                lines.extend(["note across", value.removeprefix("note: "), "end note"])
+                continue
+            elif value in {"```", "```plantuml", "```puml"}:
+                continue
+            elif value.startswith("note ") and ":" not in value:
+                inside_note = True
+        lines.append(line)
+    return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+
+
 def assemble_author_design(candidate, contract):
     views = {}
     for field in ("static", "state"):
@@ -564,11 +594,11 @@ def assemble_author_design(candidate, contract):
             bodies = {owner: normalize_static_body(body, aliases) for owner, body in bodies.items()}
             bodies["SHARED"] = "\n".join([*declarations, bodies["SHARED"]])
         views[field] = compose_view(bodies)
-    dynamic = {"SHARED": author_view_body(candidate["dynamic"]["SHARED"]).strip()}
+    dynamic = {"SHARED": normalize_sequence_body(author_view_body(candidate["dynamic"]["SHARED"])).strip()}
     owned = {owner: [] for owner in COMPONENTS}
     operations = []
     for key, row in contract["scenarios"].items():
-        body = author_view_body(candidate["dynamic"][key]).strip()
+        body = normalize_sequence_body(author_view_body(candidate["dynamic"][key])).strip()
         if not body:
             raise RepairRefused(f"TIM_SCENARIO_BEHAVIOR_MISSING:{key}")
         api = row["operations"]
@@ -670,7 +700,9 @@ def tim_compiler_repair(current, fix, failed_field):
         "faults in one section. Add no wrappers, preprocessing commands, dependencies or unsupported notation. "
         "Fill the repair checklist fields with the syntax check you performed."
     )
-    patch = model_call(AUTHOR, "swe2-author", "repair-draft-plantuml", instructions, [source], [], REPAIR_SCHEMA)
+    schema = obj(edits=array(obj(location={**TEXT, "enum": list(locations)}, before=TEXT, after=TEXT)),
+                 repair=DESIGN["properties"]["repair"])
+    patch = model_call(AUTHOR, "swe2-author", "repair-draft-plantuml", instructions, [source], [], schema)
     return apply_scoped_repair(current, OVERALL, patch, allowed=locations)
 
 
@@ -897,6 +929,10 @@ def create_design(ws, manifest, current=None, fix=None):
                 normalized = {owner: normalize_static_body(body) for owner, body in bodies["static"].items()}
                 if normalized != bodies["static"]:
                     return {**current, "static": compose_view(normalized)}
+            if failed == VIEWS["dynamic"] and "dynamic" in bodies:
+                normalized = {owner: normalize_sequence_body(body) for owner, body in bodies["dynamic"].items()}
+                if normalized != bodies["dynamic"]:
+                    return {**current, "dynamic": compose_view(normalized)}
             if failed:
                 return tim_compiler_repair(current, fix, failed)
             checks, scopes, _, _ = checklist()
@@ -947,7 +983,8 @@ def create_design(ws, manifest, current=None, fix=None):
             "SC_TIM ID. Author actual sequence messages and branches for every group, covering distinct behaviors "
             "in the listed operations, including entry conditions, register or callback effects, error and completion "
             "paths. Reuse participants declared in SHARED. The factory adds the group heading and the exact operation "
-            "inventory from the supplied source. Do not copy the inventory into the sequence or change its grouping. "
+            "inventory from the supplied source. Use explicit sender and receiver aliases for all messages and put "
+            "guard-only annotations in native PlantUML notes. Do not copy the inventory into the sequence or change its grouping. "
             "Requirement links are mechanically carried from the accepted SWE.1 operation bindings. Refer to the "
             "scenario IDs when needed and leave the requirement ID lists to the factory. Fill every "
             "supplied A-key with the engineering assumption for its corresponding frozen finding. The factory binds "

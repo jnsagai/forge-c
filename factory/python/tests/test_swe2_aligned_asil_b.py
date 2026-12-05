@@ -166,6 +166,14 @@ def test_static_syntax_repair_preserves_draft_without_a_model_call(design, monke
     }
 
 
+def test_sequence_shorthand_preserves_labels_without_inventing_an_endpoint():
+    original = "Client -> HAL : configure\n->[ready] update the register\nnote: Keep prior IRQ ownership\n```\n"
+    expected = ("Client -> HAL : configure\nnote right of HAL\n[ready] update the register\nend note\n"
+                "note across\nKeep prior IRQ ownership\nend note\n")
+    assert pilot.normalize_sequence_body(original) == expected
+    assert pilot.normalize_sequence_body(expected) == expected
+
+
 def test_missing_design_documentation_repairs_existing_draft(design, monkeypatch):
     monkeypatch.setattr(pilot, "MODULE", "tim")
     monkeypatch.setattr(pilot, "evidence", lambda *_: [])
@@ -195,7 +203,9 @@ def test_compiler_repair_sees_only_the_failed_view(design, monkeypatch):
     def patch(model, role, task, instructions, sources, criteria, schema):
         assert task == "repair-draft-plantuml"
         assert len(sources) == 1 and unrelated not in sources[0]["text"]
-        assert all(key.startswith("dynamic/") for key in json.loads(sources[0]["text"])["editable_sections"])
+        sections = json.loads(sources[0]["text"])["editable_sections"]
+        assert all(key.startswith("dynamic/") for key in sections)
+        assert set(schema["properties"]["edits"]["items"]["properties"]["location"]["enum"]) == set(sections)
         return {"edits": [{"location": "dynamic/SHARED", "before": "participant Caller", "after": "actor Caller"}],
                 "repair": design["repair"]}
 
