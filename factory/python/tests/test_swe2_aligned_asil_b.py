@@ -185,6 +185,27 @@ def test_missing_design_documentation_repairs_existing_draft(design, monkeypatch
     assert repaired == {**previous, "analyses": "The ISR owns timer flag acknowledgement."}
 
 
+def test_compiler_repair_sees_only_the_failed_view(design, monkeypatch):
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    unrelated = "Retain independent assumptions in the architecture record. " * 1600
+    previous = {**design, "analyses": unrelated}
+    fix = {"id": "AUTHOR_VALIDATION", "scope": pilot.OVERALL,
+           "observed": ["PLANTUML_RENDER_FAILED:architecture_dynamic.puml:line 3:section SHARED"]}
+
+    def patch(model, role, task, instructions, sources, criteria, schema):
+        assert task == "repair-draft-plantuml"
+        assert len(sources) == 1 and unrelated not in sources[0]["text"]
+        assert all(key.startswith("dynamic/") for key in json.loads(sources[0]["text"])["editable_sections"])
+        return {"edits": [{"location": "dynamic/SHARED", "before": "participant Caller", "after": "actor Caller"}],
+                "repair": design["repair"]}
+
+    monkeypatch.setattr(pilot, "model_call", patch)
+    repaired = pilot.create_design(Path.cwd(), {}, previous, fix)
+    assert repaired["analyses"] == unrelated
+    assert repaired["static"] == previous["static"]
+    assert "actor Caller" in repaired["dynamic"]
+
+
 @pytest.fixture
 def inspection(tmp_path, monkeypatch, design):
     checks, scopes, checklist_seal, _ = pilot.checklist()

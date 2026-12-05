@@ -514,6 +514,7 @@ def normalize_static_body(text, aliases=None):
     container = re.compile(r'^([ \t]*(?:rectangle|package|frame|node) +)([\w-]+(?: +[\w-]+)+)( +\{)[ \t]*$')
     instance = re.compile(r'^([ \t]*)object( +"[^"\n]+" +as +\w+)[ \t]*$')
     edge = re.compile(r'^([ \t]*\w+) +--\((up|down|left|right)\)( +\w+(?:\s*:\s*.*)?)[ \t]*$')
+    dependency = re.compile(r'^([ \t]*\w+) +>\.>( +\w+(?:\s*:\s*.*)?)[ \t]*$')
     short_note = re.compile(r'^([ \t]*)((?:left|right|top|bottom) of \w+)[ \t]*$')
     note = re.compile(r'^\s*note\s+[^:]+$')
     lines = text.splitlines(keepends=True)
@@ -521,7 +522,7 @@ def normalize_static_body(text, aliases=None):
     output = []
     for index, row in enumerate(lines):
         line = row.removesuffix("\n")
-        if line.strip() == "end note":
+        if line.strip().casefold() in {"end note", "endnote"}:
             inside_note = False
         elif not inside_note:
             if (duplicate := declaration.fullmatch(line)) and aliases.get(duplicate[2]) == duplicate[1]:
@@ -532,6 +533,8 @@ def normalize_static_body(text, aliases=None):
                 line = f"{obj[1]}rectangle{obj[2]} <<object>>"
             elif (link := edge.fullmatch(line)):
                 line = f"{link[1]} -{link[2]}-{link[3]}"
+            elif (link := dependency.fullmatch(line)):
+                line = f"{link[1]} ..>{link[2]}"
             elif (anchor := short_note.fullmatch(line)):
                 boundary = next((item.strip() for item in lines[index + 1:]
                                  if item.startswith("' END ") or item.strip().startswith(("note ", "end note"))), "")
@@ -611,12 +614,12 @@ def repair_segments(design, scope):
     return segments
 
 
-def apply_scoped_repair(design, scope, patch):
+def apply_scoped_repair(design, scope, patch, *, allowed=None):
     original = repair_segments(design, scope)
     segments = original.copy()
     for edit in patch["edits"]:
         key, before, after = edit["location"], edit["before"], edit["after"]
-        if key not in segments:
+        if key not in segments or (allowed is not None and key not in allowed):
             raise RepairRefused(f"REPAIR_LOCATION_OUTSIDE_SCOPE:{key}")
         body = segments[key]
         if (before and body.count(before) != 1) or (not before and body):
@@ -652,16 +655,33 @@ def apply_scoped_repair(design, scope, patch):
     return updated
 
 
+def tim_compiler_repair(current, fix, failed_field):
+    field = next(field for field, name in VIEWS.items() if name == failed_field)
+    bodies = view_blocks(current[field].strip())
+    locations = {f"{field}/{scope}": body for scope, body in bodies.items()}
+    context = {"compiler": fix["observed"], "editable_sections": locations}
+    source = {"path": f"draft {failed_field} and compiler diagnostics", "sha256": identity(context),
+              "text": json.dumps(context, ensure_ascii=False, separators=(",", ":"))}
+    instructions = (
+        "Correct only the PlantUML syntax of the supplied view. Read the reported compiler line and check the rest "
+        "of the view for the same syntax fault. Preserve the engineering meaning, component ownership, endpoints, "
+        "guard conditions, labels, scenario IDs, and order. List edits for the provided sections only. Use a "
+        "unique exact before substring and replace it with after. A multiline replacement may fix several syntax "
+        "faults in one section. Add no wrappers, preprocessing commands, dependencies or unsupported notation. "
+        "Fill the repair checklist fields with the syntax check you performed."
+    )
+    patch = model_call(AUTHOR, "swe2-author", "repair-draft-plantuml", instructions, [source], [], REPAIR_SCHEMA)
+    return apply_scoped_repair(current, OVERALL, patch, allowed=locations)
+
+
 def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     scope = fix["scope"]
     materials = evidence(ws, scope, manifest)
     assumptions = "SWE.1 findings requiring SWE.2 assumptions"
     is_validation = fix["id"] == "AUTHOR_VALIDATION"
-    compiler_failure = is_validation and any(item.startswith("PLANTUML_RENDER_FAILED:") for item in fix["observed"])
     repair_context = {"finding": fix, "editable_sections": repair_segments(current, scope),
                       "required_table_fields": {field: schema["items"]["required"] for field, schema in REPAIR_TABLES.items()}}
-    context_label = ("draft evidence and compiler findings" if compiler_failure else "draft evidence and validation findings"
-                     if is_validation else "frozen evidence and specific inspection finding")
+    context_label = "draft evidence and validation findings" if is_validation else "frozen evidence and specific inspection finding"
     required = [*materials[:3], *[source for source in materials[3:] if source["path"] == assumptions],
                 {"path": context_label, "sha256": identity(repair_context),
                  "text": json.dumps(repair_context, ensure_ascii=False, separators=(",", ":"))}]
@@ -689,7 +709,7 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
         "changed engineering claim in the supplied evidence and retain the independent safety review. "
         "Treat missing source evidence as a limitation rather than inventing it."
     )
-    task = "repair-draft-plantuml" if compiler_failure else "repair-draft-validation" if is_validation else f"repair:{scope}"
+    task = "repair-draft-validation" if is_validation else f"repair:{scope}"
     patch = model_call(AUTHOR, "swe2-author", task, instructions, required, criteria, REPAIR_SCHEMA,
                        optional_sources=optional)
     return apply_scoped_repair(current, scope, patch)
@@ -871,10 +891,14 @@ def create_design(ws, manifest, current=None, fix=None):
         except Refused:
             pass  # Rebuild only when the draft's view sections cannot be resolved safely.
         else:
-            if "static" in bodies and any(item.startswith("PLANTUML_RENDER_FAILED:architecture_static.puml") for item in fix["observed"]):
+            failed = next((item.split(":")[1] for item in fix["observed"]
+                           if item.startswith("PLANTUML_RENDER_FAILED:") and item.split(":")[1] in VIEWS.values()), None)
+            if failed == VIEWS["static"] and "static" in bodies:
                 normalized = {owner: normalize_static_body(body) for owner, body in bodies["static"].items()}
                 if normalized != bodies["static"]:
                     return {**current, "static": compose_view(normalized)}
+            if failed:
+                return tim_compiler_repair(current, fix, failed)
             checks, scopes, _, _ = checklist()
             diagnostics = author_repair_diagnostics(fix)
             return tim_scoped_repair(ws, manifest, current, {**fix, "deterministic_validation": diagnostics}, checks, scopes)
@@ -1131,6 +1155,10 @@ def review_material(scope, design):
     material["asil_b_alternatives"] = [row for row in design.get("asil_b_alternatives", []) if row["scope"] == scope]
     material["upstream_assumptions"] = [row for row in design.get("upstream_assumptions", [])
                                        if row["scope"] in {scope, OVERALL}]
+    if MODULE == "tim":
+        # Whole-architecture inspection owns the exact revalidation plan for each inherited finding.
+        material["upstream_assumptions"] = [{key: value for key, value in row.items() if key != "revalidation"}
+                                            for row in material["upstream_assumptions"]]
     return material
 
 
@@ -1457,7 +1485,10 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
     previous = read(run / "status.json") if (run / "status.json").is_file() else {}
     attempts = previous.get("repair_attempts", 0)
     target = previous.get("repair_target") or {}
-    for attempt in range(retries):
+    best_rendered = 0
+    no_progress_left = retries
+    max_attempts = retries * (len(VIEWS) + 1) if MODULE == "tim" and not pinned_finding else retries
+    for attempt in range(max_attempts):
         state = "REWORKING" if pinned_finding else "AUTHORING"
         if pinned_finding:
             attempts += 1
@@ -1502,6 +1533,15 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
             current = candidate
             pending = {"scope": (pending or {}).get("scope", OVERALL), "id": "AUTHOR_VALIDATION",
                        "correction": "Resolve all deterministic author findings.", "observed": defects}
+        failed_view = next((error.split(":")[1] for error in defects if error.startswith("PLANTUML_RENDER_FAILED:")), None)
+        rendered = list(VIEWS.values()).index(failed_view) if failed_view in VIEWS.values() else 0
+        if MODULE == "tim" and not pinned_finding and rendered > best_rendered:
+            best_rendered = rendered
+            no_progress_left = retries
+        else:
+            no_progress_left -= 1
+        if not no_progress_left:
+            break
     raise Refused("AUTHOR_VALIDATION_EXHAUSTED:" + ",".join(defects[:8]))
 
 
