@@ -411,8 +411,14 @@ def model_call(model, role, task, instructions, sources, criteria, schema, *, op
         answer = structured.call(packet, schema_mode=mode, **options)
         if answer["errors"] or answer["doc"] is None:
             refused_call = any(error.startswith(("CALL_FAILED:", "CALL_REFUSED:")) for error in answer["errors"])
-            if role == "swe2-inspector" and answer.get("raw_chars") == 0 and not refused_call:
-                raise Refused(f"EMPTY_MODEL_OUTPUT:{role}")
+            if role == "swe2-inspector" and not refused_call:
+                if answer.get("raw_chars") == 0:
+                    raise Refused(f"EMPTY_MODEL_OUTPUT:{role}")
+                errors = answer["errors"]
+                if any(error.startswith("NOT_JSON") for error in errors):
+                    raise Refused(f"INSPECTOR_OUTPUT_CONTRACT:{role}:NOT_JSON")
+                if any(error.startswith("$") for error in errors):
+                    raise Refused(f"INSPECTOR_OUTPUT_CONTRACT:{role}:SCHEMA")
             if role == "swe2-author" and not refused_call:
                 # Schema errors can contain the model's actual text. Retain the locations, not their values.
                 locations = [error.split(":", 1)[0][:120] for error in answer["errors"] if error.startswith("$")]
@@ -1492,6 +1498,8 @@ def inspect_scope(ws, scope, manifest, design, checks, assigned, *, schema_mode=
             if MODULE == "tim" and code == "EMPTY_MODEL_OUTPUT":
                 empty_responses += 1
                 schema_mode = alternate_inspection_mode(schema_mode)
+            elif MODULE == "tim" and code == "INSPECTOR_OUTPUT_CONTRACT":
+                schema_mode = "json_schema"
             print(json.dumps({"phase": PHASE, "scope": scope, "status": "INSPECTION_RETRY", "attempt": attempt + 1,
                               "reason": code, "response_mode": schema_mode or "profile",
                               "stream": empty_responses < 2}), flush=True)
@@ -1631,9 +1639,7 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
         else:
             status(run, state="INSPECTING", baseline=baseline, scope=scope)
             remaining = [check for check in assigned if check not in retained]
-            response_mode = (retry_modes or {}).get(scope)
-            if MODULE == "tim" and prior.get("inspector") == INSPECTOR and prior.get("skill_sha256") == skill_sha:
-                response_mode = response_mode or prior.get("response_mode")
+            retry_mode = (retry_modes or {}).get(scope)
             review = {"items": [], "asil_b": [], "upstream_assumptions": []}
             if retained:
                 review["items"] += [row for row in prior["items"] if row["id"] in retained]
@@ -1645,15 +1651,15 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
                 if MODULE == "tim" and "SWE2-10" in retained:
                     review["upstream_assumptions"] = assumption_reviews
             for batch in inspection_batches(remaining):
-                options = {"schema_mode": response_mode} if response_mode in {"json_object", "json_schema"} else {}
+                options = {"schema_mode": retry_mode} if retry_mode in {"json_object", "json_schema"} else {}
+                retry_mode = None  # A previous batch's fallback cannot qualify this batch's response format.
                 if MODULE == "tim" and scope == OVERALL and "SWE2-10" not in batch:
                     options["include_assumptions"] = False
                 result = inspect_scope(ws, scope, manifest, current, checks, batch, **options)
                 for field in ("items", "asil_b", "upstream_assumptions"):
                     review[field].extend(result[field])
-                response_mode = result.get("response_mode") or response_mode
-                if response_mode:
-                    review["response_mode"] = response_mode
+                if "response_mode" in result:
+                    review["response_mode"] = result["response_mode"]
                 evidence[scope] = {"digest": digest, "inspected_baseline": baseline, "verified_baseline": baseline,
                                    "inspector": INSPECTOR, "skill_sha256": skill_sha, "inspection_order": run.parent.name,
                                    **review, "reused": False}

@@ -259,6 +259,24 @@ def test_tim_inspection_retries_an_empty_reply_with_the_same_frozen_scope(design
     assert modes == [(None, True), ("json_object", True), ("json_schema", False)]
 
 
+def test_tim_retries_a_malformed_json_object_with_the_strict_response_schema(design, monkeypatch):
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    modes = []
+
+    def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None):
+        assert current is design and assigned == ["SWE2-20"]
+        modes.append(schema_mode)
+        if schema_mode == "json_object":
+            raise pilot.Refused("INSPECTOR_OUTPUT_CONTRACT:swe2-inspector:SCHEMA")
+        return {"items": [verdict("SWE2-20")]}
+
+    monkeypatch.setattr(pilot, "inspect", inspect)
+    assert pilot.inspect_scope(Path.cwd(), "LL_TIM", {}, design, {}, ["SWE2-20"], schema_mode="json_object") == {
+        "items": [verdict("SWE2-20")], "response_mode": "json_schema",
+    }
+    assert modes == ["json_object", "json_schema"]
+
+
 def test_tim_successor_starts_with_the_recovery_mode_for_only_the_failed_scope(tmp_path, monkeypatch):
     monkeypatch.setattr(pilot, "MODULE", "tim")
     scope = pilot.SCOPES[0]
@@ -459,7 +477,8 @@ def test_tim_publishes_and_recovers_individual_inspection_batches(inspection, de
     calls = []
     interrupt_second_batch = True
 
-    def inspect_scope(ws, scope, manifest, current, review_checks, assigned, *, include_assumptions=True):
+    def inspect_scope(ws, scope, manifest, current, review_checks, assigned, *, include_assumptions=True, schema_mode=None):
+        assert schema_mode is None
         calls.append((scope, tuple(assigned)))
         if interrupt_second_batch and len(calls) == 2:
             raise pilot.Refused("no verdict in this batch")
@@ -470,6 +489,7 @@ def test_tim_publishes_and_recovers_individual_inspection_batches(inspection, de
             "items": [verdict(item) for item in assigned],
             "asil_b": [dict(verdict(item), parent_check=parent) for item, (parent, _) in practices.items()],
             "upstream_assumptions": assumptions,
+            "response_mode": "json_object",
         }
 
     monkeypatch.setattr(pilot, "inspect_scope", inspect_scope)
