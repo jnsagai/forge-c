@@ -1182,6 +1182,11 @@ def validate_review(scope, response, assigned, properties, refs, alternatives, a
     return {"items": rows, "asil_b": reviewed, "upstream_assumptions": assumption_reviews}
 
 
+def alternate_inspection_mode(schema_mode):
+    attempted = schema_mode or structured.schema_mode_for(INSPECTOR)[0]
+    return "json_schema" if attempted == "json_object" else "json_object"
+
+
 def repair_inspection_citations(scope, response, issues, refs, properties, *, schema_mode=None):
     affected = {row["id"]: row for row in response["asil_b"] if row["id"] in issues}
     requested = {cite["source"] for row in affected.values() for cite in row["citations"]}
@@ -1205,9 +1210,18 @@ def repair_inspection_citations(scope, response, issues, refs, properties, *, sc
         "The factory will require a new independent verdict for any item whose citations remain invalid."
     )
     schema = obj(**{item: array(CITATION) for item in affected})
+    task = f"inspect-citations:{scope}"
     options = {"schema_mode": schema_mode} if schema_mode else {}
-    corrected = model_call(INSPECTOR, "swe2-inspector", f"inspect-citations:{scope}", instructions, sources,
-                           criteria, schema, **options)
+    try:
+        corrected = model_call(INSPECTOR, "swe2-inspector", task, instructions, sources, criteria, schema, **options)
+    except Refused as exc:
+        if str(exc).split(":", 1)[0] != "EMPTY_MODEL_OUTPUT":
+            raise
+        retry_mode = alternate_inspection_mode(schema_mode)
+        print(json.dumps({"phase": PHASE, "scope": scope, "status": "INSPECTION_CITATION_RETRY",
+                          "reason": "EMPTY_MODEL_OUTPUT", "response_mode": retry_mode}), flush=True)
+        corrected = model_call(INSPECTOR, "swe2-inspector", task, instructions, sources, criteria, schema,
+                               schema_mode=retry_mode)
     if set(corrected) != set(affected):
         raise Refused(f"INSPECTION_CITATION_REPAIR_INCOMPLETE:{scope}")
     return {**response, "asil_b": [{**row, "citations": corrected[row["id"]]} if row["id"] in corrected else row
@@ -1381,8 +1395,7 @@ def inspect_scope(ws, scope, manifest, design, checks, assigned, *, schema_mode=
                 raise Refused(f"INSPECTION_RETRY_EXHAUSTED:{scope}:{exc}") from exc
             code = str(exc).split(":", 1)[0] if isinstance(exc, Refused) else type(exc).__name__
             if MODULE == "tim" and code == "EMPTY_MODEL_OUTPUT":
-                attempted_mode = schema_mode or structured.schema_mode_for(INSPECTOR)[0]
-                schema_mode = "json_schema" if attempted_mode == "json_object" else "json_object"
+                schema_mode = alternate_inspection_mode(schema_mode)
             print(json.dumps({"phase": PHASE, "scope": scope, "status": "INSPECTION_RETRY", "attempt": attempt + 1,
                               "reason": code, "response_mode": schema_mode or "profile"}), flush=True)
 

@@ -567,6 +567,7 @@ def test_inspection_requires_current_scoped_property_evidence(case, design):
 @pytest.mark.parametrize("repair_is_bound", [True, False])
 def test_tim_retries_only_rejected_citations_without_changing_the_verdict(design, monkeypatch, repair_is_bound):
     monkeypatch.setattr(pilot, "MODULE", "tim")
+    monkeypatch.setattr(pilot.structured, "schema_mode_for", lambda *_: ("json_schema", "test"))
     monkeypatch.setattr(pilot, "evidence", lambda *_: [
         {"path": "accepted SWE.1", "text": "Transfer shall complete", "sha256": "req"},
         {"path": "unrelated input", "text": "Unrelated delivery notes", "sha256": "notes"},
@@ -590,8 +591,8 @@ def test_tim_retries_only_rejected_citations_without_changing_the_verdict(design
     }
     calls = []
 
-    def model_call(model, role, task, instructions, sources, criteria, schema):
-        calls.append(task)
+    def model_call(model, role, task, instructions, sources, criteria, schema, *, schema_mode=None):
+        calls.append((task, schema_mode))
         if task == f"inspect:{scope}":
             return response
         assert model == pilot.INSPECTOR and role == "swe2-inspector"
@@ -599,6 +600,8 @@ def test_tim_retries_only_rejected_citations_without_changing_the_verdict(design
         assert {line.split(":")[0] for line in criteria} == rejected
         assert not any("unrelated input" in row["path"] for row in sources)
         assert any(row["path"].startswith("input/1") for row in sources)
+        if not schema_mode:
+            raise pilot.Refused("EMPTY_MODEL_OUTPUT:swe2-inspector")
         upstream = {"source": "input/1", "excerpt": "Transfer shall complete"}
         invalid = {"source": "input/1", "excerpt": "A different requirement"}
         return {trace: [citation, upstream if repair_is_bound else invalid], "ISO6-T03-1F": [citation]}
@@ -614,7 +617,8 @@ def test_tim_retries_only_rejected_citations_without_changing_the_verdict(design
     else:
         with pytest.raises(pilot.CitationRefused, match="ASIL_B_CITATION_UNBOUND"):
             pilot.inspect(Path.cwd(), scope, {}, design, checks, assigned)
-    assert calls == [f"inspect:{scope}", f"inspect-citations:{scope}"]
+    assert calls == [(f"inspect:{scope}", None), (f"inspect-citations:{scope}", None),
+                     (f"inspect-citations:{scope}", "json_object")]
 
 
 @pytest.mark.parametrize("rehash", [False, True])
