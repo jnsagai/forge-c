@@ -130,6 +130,42 @@ def test_author_candidate_resume_checks_the_input_and_content_binding(tmp_path, 
         pilot.recover_author_candidate(run, "sealed-source", checklist_seal, policy)
 
 
+def test_static_view_canonicalizes_supported_syntax_and_preserves_note_text():
+    original = '''rectangle Timer peripheral boundary {
+object "Timer registers" as TIM_Periph
+}
+appSW --(up) TIM_Periph : platform wiring
+left of HAL_TIM
+object "literal in notes" as EXAMPLE
+end note
+'''
+    expected = '''rectangle "Timer peripheral boundary" {
+rectangle "Timer registers" as TIM_Periph <<object>>
+}
+appSW -up- TIM_Periph : platform wiring
+note left of HAL_TIM
+object "literal in notes" as EXAMPLE
+end note
+'''
+    assert pilot.normalize_static_body(original) == expected
+    assert pilot.normalize_static_body(expected) == expected
+
+
+def test_static_syntax_repair_preserves_draft_without_a_model_call(design, monkeypatch):
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    monkeypatch.setattr(pilot, "model_call", lambda *a, **k: pytest.fail("Static syntax fix needs no model call"))
+    body = pilot.view_blocks(design["static"])
+    body["SHARED"] += 'rectangle Peripheral boundary {\nobject "Registers" as REG\n}\n'
+    previous = {**design, "static": pilot.compose_view(body)}
+    fix = {"id": "AUTHOR_VALIDATION", "scope": pilot.OVERALL,
+           "observed": ["PLANTUML_RENDER_FAILED:architecture_static.puml:line 4:section SHARED"]}
+    repaired = pilot.create_design(Path.cwd(), {}, previous, fix)
+    assert 'rectangle "Registers" as REG <<object>>' in repaired["static"]
+    assert {field: value for field, value in repaired.items() if field != "static"} == {
+        field: value for field, value in previous.items() if field != "static"
+    }
+
+
 @pytest.fixture
 def inspection(tmp_path, monkeypatch, design):
     checks, scopes, checklist_seal, _ = pilot.checklist()

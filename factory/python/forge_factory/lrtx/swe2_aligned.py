@@ -505,18 +505,40 @@ def author_view_body(text):
     return text
 
 
-def static_view_body(text, aliases):
-    # The assembler owns the plain declarations for the fixed SWCs and interfaces. Keep authored relations,
-    # styled declarations and any richer declarations for native validation instead of discarding their semantics.
-    optional_stereotype = r"(?:\s+<<SWC>>)?"
-    repeated = re.compile(r'^\s*(component|interface)\s+(?:"[^"\n]+"|\[[^\]\n]+\]|\w+)'
-                          + optional_stereotype + r'\s+as\s+(\w+)' + optional_stereotype + r'\s*$')
-    lines = []
-    for line in text.splitlines():
-        match = repeated.fullmatch(line)
-        if not match or aliases.get(match[2]) != match[1]:
-            lines.append(line)
-    return "\n".join(lines)
+def normalize_static_body(text, aliases=None):
+    aliases = aliases or {}
+    stereotype = r"(?:\s+<<SWC>>)?"
+    declaration = re.compile(r'^\s*(component|interface)\s+(?:"[^"\n]+"|\[[^\]\n]+\]|\w+)'
+                             + stereotype + r'\s+as\s+(\w+)' + stereotype + r'\s*$')
+    container = re.compile(r'^([ \t]*(?:rectangle|package|frame|node) +)([\w-]+(?: +[\w-]+)+)( +\{)[ \t]*$')
+    instance = re.compile(r'^([ \t]*)object( +"[^"\n]+" +as +\w+)[ \t]*$')
+    edge = re.compile(r'^([ \t]*\w+) +--\((up|down|left|right)\)( +\w+(?:\s*:\s*.*)?)[ \t]*$')
+    short_note = re.compile(r'^([ \t]*)((?:left|right|top|bottom) of \w+)[ \t]*$')
+    note = re.compile(r'^\s*note\s+[^:]+$')
+    lines = text.splitlines(keepends=True)
+    inside_note = False
+    output = []
+    for index, row in enumerate(lines):
+        line = row.removesuffix("\n")
+        if line.strip() == "end note":
+            inside_note = False
+        elif not inside_note:
+            if (duplicate := declaration.fullmatch(line)) and aliases.get(duplicate[2]) == duplicate[1]:
+                continue
+            if (group := container.fullmatch(line)) and "as" not in group[2].split():
+                line = f'{group[1]}"{group[2]}"{group[3]}'
+            elif (obj := instance.fullmatch(line)):
+                line = f"{obj[1]}rectangle{obj[2]} <<object>>"
+            elif (link := edge.fullmatch(line)):
+                line = f"{link[1]} -{link[2]}-{link[3]}"
+            elif (anchor := short_note.fullmatch(line)):
+                boundary = next((item.strip() for item in lines[index + 1:]
+                                 if item.startswith("' END ") or item.strip().startswith(("note ", "end note"))), "")
+                if boundary == "end note":
+                    line = f"{anchor[1]}note {anchor[2]}"
+            inside_note = note.fullmatch(line) is not None
+        output.append(line + ("\n" if row.endswith("\n") else ""))
+    return "".join(output)
 
 
 def assemble_author_design(candidate, contract):
@@ -535,7 +557,7 @@ def assemble_author_design(candidate, contract):
                     raise RepairRefused(f"TIM_INTERFACE_ALIAS_INVALID:{interface}")
                 aliases[interface] = "interface"
                 declarations.append(f'interface "{interface}" as {interface}')
-            bodies = {owner: static_view_body(body, aliases) for owner, body in bodies.items()}
+            bodies = {owner: normalize_static_body(body, aliases) for owner, body in bodies.items()}
             bodies["SHARED"] = "\n".join([*declarations, bodies["SHARED"]])
         views[field] = compose_view(bodies)
     dynamic = {"SHARED": author_view_body(candidate["dynamic"]["SHARED"]).strip()}
@@ -841,6 +863,11 @@ def create_design(ws, manifest, current=None, fix=None):
         checks, scopes, _, _ = checklist()
         return tim_scoped_repair(ws, manifest, current, fix, checks, scopes)
     if MODULE == "tim" and current and fix and any(item.startswith("PLANTUML_RENDER_FAILED:") for item in fix["observed"]):
+        if any(item.startswith("PLANTUML_RENDER_FAILED:architecture_static.puml") for item in fix["observed"]):
+            bodies = view_blocks(current["static"].strip())
+            normalized = {owner: normalize_static_body(body) for owner, body in bodies.items()}
+            if normalized != bodies:
+                return {**current, "static": compose_view(normalized)}
         checks, scopes, _, _ = checklist()
         diagnostics = author_repair_diagnostics(fix)
         return tim_scoped_repair(ws, manifest, current, {**fix, "deterministic_validation": diagnostics}, checks, scopes)
@@ -881,14 +908,17 @@ def create_design(ws, manifest, current=None, fix=None):
             "with IDs like IF_HAL_API and IF_TIM_REGISTERS. The factory declares those interface IDs in the static "
             "view. Refer to the component and interface aliases directly and do not redeclare them. Show the "
             "interface connections, ownership and dependencies using these aliases. Put common hardware, external "
-            "actors and integration relationships in SHARED. Add state transitions with guards and effects where "
+            "actors and integration relationships in SHARED. Use rectangle or node for hardware and quote multi-word "
+            "container labels. Use simple directed or undirected links and write multiline notes as note left of ALIAS "
+            "through end note. Add state transitions with guards and effects where "
             "state affects contracts. An unused static or state field is an empty string. "
             "The dynamic view has a SHARED field for participant declarations and one body for each supplied "
             "SC_TIM ID. Author actual sequence messages and branches for every group, covering distinct behaviors "
             "in the listed operations, including entry conditions, register or callback effects, error and completion "
             "paths. Reuse participants declared in SHARED. The factory adds the group heading and the exact operation "
             "inventory from the supplied source. Do not copy the inventory into the sequence or change its grouping. "
-            "Requirement links are mechanically carried from the accepted SWE.1 operation bindings. Fill every "
+            "Requirement links are mechanically carried from the accepted SWE.1 operation bindings. Refer to the "
+            "scenario IDs when needed and leave the requirement ID lists to the factory. Fill every "
             "supplied A-key with the engineering assumption for its corresponding frozen finding. The factory binds "
             "findings with unbounded impact to whole_architecture. Supply a scope where the schema asks for one. "
         )
