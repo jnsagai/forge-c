@@ -1108,7 +1108,9 @@ def run_pilot(ws, run, previous=None):
     current, cache = recover_checkpoint(previous, inputs, checklist_seal, controls)
     requirements = selected_requirements(ws, OVERALL)
     upstream = assumption_sources(handoff, requirements)
-    swe2_acceptance.register(run, controls, {**handoff, "module": MODULE.upper(), "assumption_sources": upstream}, inputs, previous)
+    execution_mode = os.environ.get("FORGE_SWE2_EXECUTION_MODE")
+    swe2_acceptance.register(run, controls, {**handoff, "module": MODULE.upper(), "assumption_sources": upstream,
+                                           "execution_mode": execution_mode}, inputs, previous)
     record_intake(run, manifest, handoff, requirements, upstream)
     pending = None
     latest = None

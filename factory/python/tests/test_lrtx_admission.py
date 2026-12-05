@@ -124,6 +124,18 @@ def test_implausible_gpu_power_is_not_energy_data(monkeypatch):
     assert la._nvidia()["power_w"] == 54.2
 
 
+def test_gpu_driver_failure_keeps_admission_resource_sampling_available(monkeypatch):
+    def failed_query(*args, check, **kwargs):
+        assert check
+        raise la.subprocess.CalledProcessError(18, args[0], output="Failed to initialize NVML: Driver/library version mismatch")
+
+    monkeypatch.setattr(la.subprocess, "run", failed_query)
+    assert la.resources()["gpu"] == {"status": "UNKNOWN"}
+
+    monkeypatch.setattr(la.subprocess, "run", lambda *a, **k: la.subprocess.CompletedProcess(a[0], 0, stdout="invalid CSV"))
+    assert la.resources()["gpu"] == {"status": "UNKNOWN"}
+
+
 def test_periodic_samples_feed_gpu_energy_with_stated_coverage(tmp_path, monkeypatch):
     import time
 
