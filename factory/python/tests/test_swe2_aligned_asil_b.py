@@ -113,6 +113,23 @@ def test_scoped_repair_requires_unique_original_text_and_preserves_peer(design):
         pilot.apply_scoped_repair(design, "HAL_SPI", patch)
 
 
+def test_author_candidate_resume_checks_the_input_and_content_binding(tmp_path, design):
+    run = tmp_path / "order" / "architecture"
+    checks, scopes, checklist_seal, _ = pilot.checklist()
+    policy = pilot.swe2_acceptance.profile(checks, {scope: pilot.checks_for(scope, scopes, {}) for scope in pilot.SCOPES})
+    pilot.swe2_acceptance.register(run, policy, {"order": "SWE1"}, "sealed-source")
+    failure = "PLANTUML_RENDER_FAILED:architecture_static.puml:line 7:section HAL_SPI"
+    pilot.save_author_candidate(run, design, "sealed-source", checklist_seal, failure)
+    assert pilot.recover_author_candidate(run, "sealed-source", checklist_seal, policy) == (design, failure)
+    with pytest.raises(pilot.Refused, match="SWE2_PREVIOUS_AUTHOR_CANDIDATE_BINDING_CHANGED"):
+        pilot.recover_author_candidate(run, "other-source", checklist_seal, policy)
+    saved = pilot.read(run / pilot.AUTHOR_CANDIDATE)
+    saved["design"]["decisions"] = "tampered"
+    pilot.write(run / pilot.AUTHOR_CANDIDATE, saved)
+    with pytest.raises(pilot.Refused, match="SWE2_PREVIOUS_AUTHOR_CANDIDATE_BINDING_CHANGED"):
+        pilot.recover_author_candidate(run, "sealed-source", checklist_seal, policy)
+
+
 @pytest.fixture
 def inspection(tmp_path, monkeypatch, design):
     checks, scopes, checklist_seal, _ = pilot.checklist()

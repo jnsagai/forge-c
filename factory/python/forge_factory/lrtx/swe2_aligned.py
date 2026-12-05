@@ -421,6 +421,7 @@ AUTHOR_REPAIR_CHECKS = {
     "ALLOCATION_TARGET_MISSING": "Point each listed requirement to a named element in the views.",
     "SCENARIO_TARGET_MISSING": "Spell each listed operation and its scenario ID in the dynamic view.",
     "TIM_INTERFACE_ALIAS_INVALID": "Use a unique PlantUML alias made of letters, digits and underscores, starting with a letter or underscore.",
+    "PLANTUML_RENDER_FAILED": "Correct the PlantUML statement at the reported line and section, preserving the rest of the design.",
 }
 
 
@@ -632,10 +633,12 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     scope = fix["scope"]
     materials = evidence(ws, scope, manifest)
     assumptions = "SWE.1 findings requiring SWE.2 assumptions"
+    is_validation = fix["id"] == "AUTHOR_VALIDATION"
     repair_context = {"finding": fix, "editable_sections": repair_segments(current, scope),
                       "required_table_fields": {field: schema["items"]["required"] for field, schema in REPAIR_TABLES.items()}}
+    context_label = "draft evidence and compiler findings" if is_validation else "frozen evidence and specific inspection finding"
     required = [*materials[:3], *[source for source in materials[3:] if source["path"] == assumptions],
-                {"path": "frozen evidence and specific inspection finding", "sha256": identity(repair_context),
+                {"path": context_label, "sha256": identity(repair_context),
                  "text": json.dumps(repair_context, ensure_ascii=False, separators=(",", ":"))}]
     query = " ".join(str(fix.get(key) or "") for key in ("affected_element", "expected", "observed", "correction", "evidence"))
     locators = set(re.findall(r"\b[\w]+_[\w]+\b|\b\d+(?:\.\d+){1,3}\b", query))
@@ -646,8 +649,9 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     criteria = [f"{key} {checks[key]['criterion']}" for key in ids if key == fix["id"]]
     criteria += [f"{item} under {parent}: {criterion}" for item, (parent, criterion) in asil_b_items(checks, ids).items()
                  if item == fix.get("asil_b_id")]
+    target = "compiler findings in the assembled draft" if is_validation else "named inspection finding"
     instructions = (
-        f"Repair the named inspection finding in {scope} using the delivered code and applicable normative sources. "
+        f"Repair the {target} in {scope} using the delivered code and applicable normative sources. "
         "Return only edits needed to close this finding and a checklist with expected, changed, evidence and "
         "adjacent_checks. Copy a unique exact before substring from the named editable section, including "
         "enough surrounding text to disambiguate it, and provide its after text. For an empty section use an "
@@ -660,7 +664,8 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
         "changed engineering claim in the supplied evidence and retain the independent safety review. "
         "Treat missing source evidence as a limitation rather than inventing it."
     )
-    patch = model_call(AUTHOR, "swe2-author", f"repair:{scope}", instructions, required, criteria, REPAIR_SCHEMA,
+    task = "repair-draft-plantuml" if is_validation else f"repair:{scope}"
+    patch = model_call(AUTHOR, "swe2-author", task, instructions, required, criteria, REPAIR_SCHEMA,
                        optional_sources=optional)
     return apply_scoped_repair(current, scope, patch)
 
@@ -753,13 +758,26 @@ def render(root, design):
                 previous.unlink(missing_ok=True)
             continue
         path = root / name
-        path.write_text(design[field].strip() + "\n", encoding="utf-8")
+        content = design[field].strip() + "\n"
+        path.write_text(content, encoding="utf-8")
         command = ["java", "-Djava.awt.headless=true", "-DPLANTUML_SECURITY_PROFILE=SANDBOX",
                    "-Xmx512m", "-jar", str(jar), "-tsvg", name]
         result = subprocess.run(command, cwd=root, capture_output=True, timeout=120)
         svg = path.with_suffix(".svg")
         if result.returncode or not svg.is_file():
-            raise Refused(f"PLANTUML_RENDER_FAILED:{name}")
+            line = re.search(rb"Error line (\d+) in file", result.stderr)
+            where = ""
+            if line:
+                number = int(line[1])
+                section = "view"
+                for statement in content.splitlines()[:number]:
+                    owner = statement.removeprefix("' BEGIN ")
+                    if owner != statement and owner in BLOCKS:
+                        section = owner
+                    elif statement == f"' END {section}":
+                        section = "view"
+                where = f":line {number}:section {section}"
+            raise Refused(f"PLANTUML_RENDER_FAILED:{name}{where}")
 
 
 def status(run, **fields):
@@ -822,6 +840,10 @@ def create_design(ws, manifest, current=None, fix=None):
     if MODULE == "tim" and fix and fix["id"] != "AUTHOR_VALIDATION":
         checks, scopes, _, _ = checklist()
         return tim_scoped_repair(ws, manifest, current, fix, checks, scopes)
+    if MODULE == "tim" and current and fix and any(item.startswith("PLANTUML_RENDER_FAILED:") for item in fix["observed"]):
+        checks, scopes, _, _ = checklist()
+        diagnostics = author_repair_diagnostics(fix)
+        return tim_scoped_repair(ws, manifest, current, {**fix, "deterministic_validation": diagnostics}, checks, scopes)
     instructions = (
         f"Author a single SWE.2 architecture from the independent frozen {MODULE.upper()} SWE.1 baseline and vendor delivery. "
         "Integrate HAL and LL in the same component, sequence and applicable state views. "
@@ -1166,6 +1188,28 @@ def recover_checkpoint(previous, inputs, checklist_seal, controls):
     return current, {**saved.get("reuse_candidates", {}), **saved["reviews"]}
 
 
+AUTHOR_CANDIDATE = "author-candidate.json"
+
+
+def save_author_candidate(run, candidate, inputs, checklist_seal, reason):
+    body = {"order": run.parent.name, "design": candidate, "inputs": inputs, "checklist": checklist_seal,
+            "reason": reason, "policy": swe2_acceptance.order(run)["policy"]["sha256"]}
+    write(run / AUTHOR_CANDIDATE, {**body, "sha256": identity(body)})
+
+
+def recover_author_candidate(previous, inputs, checklist_seal, controls):
+    saved = read(previous / AUTHOR_CANDIDATE)
+    digest = saved.pop("sha256")
+    prior = swe2_acceptance.order(previous)
+    if (identity(saved) != digest or saved["order"] != prior["work_order"] or saved["inputs"] != inputs
+            or prior["inputs"] != inputs or saved["policy"] != controls["sha256"]
+            or prior["policy"]["sha256"] != controls["sha256"] or saved["checklist"] != checklist_seal
+            or not saved["reason"].startswith("PLANTUML_RENDER_FAILED:")
+            or structured.validate(saved["design"], DESIGN)):
+        raise Refused("SWE2_PREVIOUS_AUTHOR_CANDIDATE_BINDING_CHANGED")
+    return saved["design"], saved["reason"]
+
+
 def failed_properties(review):
     return {row["parent_check"] for row in review["asil_b"] if row["verdict"] == "FAIL"}
 
@@ -1370,7 +1414,7 @@ def assumption_sources(handoff, requirements, *, include_whole=True):
 
 
 def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, retries, cycle, upstream):
-    pinned_finding = pending
+    pinned_finding = pending if not (MODULE == "tim" and pending and pending["id"] == "AUTHOR_VALIDATION") else None
     prior_design = current
     previous = read(run / "status.json") if (run / "status.json").is_file() else {}
     attempts = previous.get("repair_attempts", 0)
@@ -1385,7 +1429,9 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
         try:
             candidate = create_design(ws, manifest, current, pending)
         except RepairRefused as exc:
-            candidate, defects = prior_design, [str(exc)]
+            candidate, defects = current, [str(exc)]
+            if MODULE == "tim" and pending and pending["id"] == "AUTHOR_VALIDATION" and candidate:
+                defects.extend(item for item in pending["observed"] if item.startswith("PLANTUML_RENDER_FAILED:"))
         else:
             for field in (*VIEWS, "decisions"):
                 candidate[field] = candidate[field].strip()
@@ -1406,6 +1452,8 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
                 return candidate, baseline
             except Refused as exc:
                 defects = [str(exc)]
+                if MODULE == "tim" and not pinned_finding and defects[0].startswith("PLANTUML_RENDER_FAILED:"):
+                    save_author_candidate(run, candidate, inputs, checklist_seal, defects[0])
         write(run / "author_findings.json", {"cycle": cycle, "attempt": attempt, "findings": defects})
         status(run, author_validation_findings=defects)
         if MODULE == "tim" and pinned_finding:
@@ -1424,14 +1472,21 @@ def run_pilot(ws, run, previous=None):
     handoff = swe1_handoff(ws)
     checks, scopes, checklist_seal, policy = checklist()
     controls = swe2_acceptance.profile(checks, {scope: checks_for(scope, scopes, manifest) for scope in SCOPES})
-    current, cache = recover_checkpoint(previous, inputs, checklist_seal, controls)
     requirements = selected_requirements(ws, OVERALL)
     upstream = assumption_sources(handoff, requirements)
+    pending = None
+    if MODULE == "tim" and previous and not (previous / "review-checkpoint.json").exists():
+        current, reason = recover_author_candidate(previous, inputs, checklist_seal, controls)
+        if validate_design(ws, current, upstream):
+            raise Refused("SWE2_PREVIOUS_AUTHOR_CANDIDATE_FAILED_VALIDATION")
+        cache = {}
+        pending = {"scope": OVERALL, "id": "AUTHOR_VALIDATION", "observed": [reason]}
+    else:
+        current, cache = recover_checkpoint(previous, inputs, checklist_seal, controls)
     execution_mode = os.environ.get("FORGE_SWE2_EXECUTION_MODE")
     swe2_acceptance.register(run, controls, {**handoff, "module": MODULE.upper(), "assumption_sources": upstream,
                                            "execution_mode": execution_mode}, inputs, previous)
     record_intake(run, manifest, handoff, requirements, upstream)
-    pending = None
     latest = None
     consecutive_no_progress = 0
     current_target = None
@@ -1439,7 +1494,7 @@ def run_pilot(ws, run, previous=None):
     closed_repairs = {}
     retries = policy["maximum_rework_cycles"]
     for cycle in range(len(checks) * len(SCOPES) * retries + 1):
-        if cycle == 0 and current is not None:
+        if cycle == 0 and current is not None and pending is None:
             record_design(ws, run, current, cycle)
             baseline = freeze(run, current, inputs, checklist_seal)
         else:
