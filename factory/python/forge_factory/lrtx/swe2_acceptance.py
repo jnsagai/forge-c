@@ -214,6 +214,8 @@ def floor_order(run, shift_start, focus):
     part = f"{doc['source'].get('module', 'SPI')} HAL + LL architecture"
     if doc["source"].get("execution_mode") == "cpu":
         part += " (CPU pilot)"
+    elif doc["source"].get("execution_mode") == "gpu":
+        part += " (GPU)"
     return {"wo": wo, "part": part, "at": PHASE, "target": PHASE, "state": state,
             "note": note, "created": _ts(doc["created_at"]), "last_progress_at": _ts(current.get("verified_at")),
             "newest": touched, "phases": {PHASE: phase}, "active": active, "resumed_from": doc.get("resumed_from"),

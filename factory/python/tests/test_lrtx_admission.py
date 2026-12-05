@@ -102,6 +102,31 @@ def test_admitted_gateway_meters_queue_load_prefill_decode_and_resources(tmp_pat
     assert c.get("/health").json()["admission"]["admitted"] == 1
 
 
+def test_gpu_only_gateway_rejects_cpu_and_partial_residency_before_dispatch(tmp_path, monkeypatch):
+    monkeypatch.setenv("FORGE_GATEWAY_REQUIRE_GPU", "1")
+    monkeypatch.setattr(la, "loaded", lambda url, model: True)
+    resident = {"name": "m", "size": 100, "size_vram": 0}
+    monkeypatch.setattr(la, "resources", lambda url=None: {"residency": {"loaded": [resident]}})
+    calls = []
+
+    def upstream(request):
+        calls.append(request)
+        return _upstream(request)
+
+    client = TestClient(gw.create_app("http://up", tmp_path / "usage.jsonl", transport=httpx.MockTransport(upstream),
+                                      admission=la.Admission(1, 2, 10)))
+    request = {"model": "m", "stream": True, "messages": []}
+    for vram in (0, 99):
+        resident["size_vram"] = vram
+        response = client.post("/v1/chat/completions", json=request)
+        assert response.status_code == 503
+        assert response.json()["error"]["type"] == "MODEL_NOT_GPU_RESIDENT"
+    assert not calls
+    resident["size_vram"] = 100
+    assert client.post("/v1/chat/completions", json=request).status_code == 200
+    assert len(calls) == 1
+
+
 def test_gateway_without_admission_keeps_its_meter_format(tmp_path, monkeypatch):
     monkeypatch.delenv("FORGE_GATEWAY_MAX_INFLIGHT", raising=False)
     meter = tmp_path / "u.jsonl"
