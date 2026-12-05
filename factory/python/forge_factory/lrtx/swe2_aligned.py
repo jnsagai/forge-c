@@ -438,12 +438,48 @@ def view_blocks(text):
     return {m[1]: m[2] for m in blocks}
 
 
-def author_design_schema():
-    """Transmit view bodies and grouped trace mappings while retaining the stored design contract."""
+def tim_author_contract(ws):
+    """Bind authored scenario bodies to the exact API inventory and accepted SWE.1 links."""
+    groups = {}
+    for row in read(ws / "inputs/governance-inventory.json")["api"]:
+        if row["scope_class"] == "in" and row["component"] in COMPONENTS:
+            groups.setdefault((row["component"], row["scope_group"]), set()).add(row["function"])
+    scenarios = {f"SC_TIM_{index:02d}": {"component": component, "group": group, "operations": sorted(operations)}
+                 for index, ((component, group), operations) in enumerate(sorted(groups.items()), 1)}
+    destinations = {}
+    for key, row in scenarios.items():
+        for operation in row["operations"]:
+            if operation in destinations:
+                raise Refused(f"TIM_API_SCENARIO_AMBIGUOUS:{operation}")
+            destinations[operation] = row["component"], key
+    requirements = selected_requirements(ws, OVERALL)
+    allocation = []
+    for row in requirements:
+        try:
+            targets = {destinations[operation] for operation in row["operations"]}
+        except KeyError as exc:
+            raise Refused(f"TIM_REQUIREMENT_OPERATION_OUTSIDE_INVENTORY:{row['id']}:{exc.args[0]}") from exc
+        if not targets:
+            component = row.get("allocated_interface")
+            if component not in COMPONENTS:
+                raise Refused(f"TIM_REQUIREMENT_ALLOCATION_UNRESOLVED:{row['id']}")
+            targets.add((component, component))
+        allocation.extend({"requirement": row["id"], "component": component, "element": element}
+                          for component, element in sorted(targets))
+    upstream = assumption_sources(swe1_handoff(ws), requirements)
+    assumptions = {f"A{index:02d}": key for index, key in enumerate(sorted(upstream), 1)}
+    return {"scenarios": scenarios, "allocation": allocation, "assumptions": assumptions}
+
+
+def author_design_schema(contract):
+    """Transmit authored behavior and rationale separately from source-owned identities."""
     view = obj(**dict.fromkeys(BLOCKS, TEXT))
-    return obj(**{**DESIGN["properties"], **dict.fromkeys(VIEWS, view),
-                  "allocation": array(obj(requirements=array(TEXT), component=TEXT, element=TEXT)),
-                  "scenarios": array(obj(operations=array(TEXT), component=TEXT, element=TEXT))})
+    assumption = obj(**{key: spec for key, spec in DESIGN["properties"]["upstream_assumptions"]["items"]["properties"].items()
+                        if key != "id"})
+    fields = {key: spec for key, spec in DESIGN["properties"].items() if key not in {"allocation", "scenarios"}}
+    return obj(**{**fields, "static": view, "state": view,
+                  "dynamic": obj(**dict.fromkeys(("SHARED", *contract["scenarios"]), TEXT)),
+                  "upstream_assumptions": obj(**dict.fromkeys(contract["assumptions"], assumption))})
 
 
 def compose_view(bodies):
@@ -456,22 +492,37 @@ def compose_view(bodies):
     return "\n".join(["@startuml", *sections, "@enduml"])
 
 
-def assemble_author_design(candidate):
+def assemble_author_design(candidate, contract):
     views = {}
-    for field in VIEWS:
+    for field in ("static", "state"):
         bodies = {key: value.strip("\n") for key, value in candidate[field].items()}
         if field == "state" and not any(body.strip() for body in bodies.values()):
             views[field] = ""
             continue
         if field == "static":
             declarations = [f'component "{owner.replace("_", " ")}" <<SWC>> as {owner}' for owner in COMPONENTS]
+            for entry in candidate["interfaces"]:
+                interface = entry["id"]
+                if not re.fullmatch(r"IF_[A-Z0-9_]+", interface):
+                    raise RepairRefused(f"TIM_INTERFACE_ALIAS_INVALID:{interface}")
+                declarations.append(f'interface "{interface}" as {interface}')
             bodies["SHARED"] = "\n".join([*declarations, bodies["SHARED"]])
         views[field] = compose_view(bodies)
-    mappings = {}
-    for field, single, grouped in (("allocation", "requirement", "requirements"), ("scenarios", "operation", "operations")):
-        mappings[field] = [{single: key, "component": row["component"], "element": row["element"]}
-                           for row in candidate[field] for key in row[grouped]]
-    return {**candidate, **views, **mappings}
+    dynamic = {"SHARED": candidate["dynamic"]["SHARED"].strip()}
+    owned = {owner: [] for owner in COMPONENTS}
+    operations = []
+    for key, row in contract["scenarios"].items():
+        body = candidate["dynamic"][key].strip()
+        if not body:
+            raise RepairRefused(f"TIM_SCENARIO_BEHAVIOR_MISSING:{key}")
+        api = row["operations"]
+        notes = [", ".join(api[index:index + 3]) for index in range(0, len(api), 3)]
+        owned[row["component"]].extend([f"group {key} {row['group']}", "note across", *notes, "end note", body, "end"])
+        operations.extend({"operation": operation, "component": row["component"], "element": key} for operation in api)
+    dynamic.update({owner: "\n".join(lines) for owner, lines in owned.items()})
+    assumptions = [{"id": finding, **candidate["upstream_assumptions"][key]} for key, finding in contract["assumptions"].items()]
+    return {**candidate, **views, "dynamic": compose_view(dynamic), "allocation": contract["allocation"],
+            "scenarios": operations, "upstream_assumptions": assumptions}
 
 
 def author_repair_diagnostics(fix):
@@ -768,20 +819,23 @@ def create_design(ws, manifest, current=None, fix=None):
         "guards, effects, errors, resource use and the evidence for the design decisions. "
     )
     if MODULE == "tim":
+        contract = tim_author_contract(ws)
         instructions += (
-            f"Each view has three fields: SHARED, {COMPONENTS[0]} and {COMPONENTS[1]}. Return only PlantUML "
-            "statements inside those fields, without fences, @startuml, @enduml or BEGIN/END markers. The factory "
-            f"adds the two <<SWC>> declarations with aliases {COMPONENTS} in the static view. Refer to those aliases "
-            "directly and do not redeclare them. Declare shared sequence participants before use in SHARED. "
-            "Use SHARED for common actors, hardware and integration interactions. Keep each developed SWC's own "
-            "statements in its field. Label interaction groups with scenario IDs and show each covered operation "
-            "verbatim, with distinct behavior where it differs. Add state transitions with guards and effects when "
-            "the state affects contracts. An unused view field is an empty string. "
-            "For allocation, group supplied requirement IDs that have the same owning component and exact named "
-            "PlantUML element. For scenarios, group supplied operation names that share a component and scenario "
-            "ID. Use the exact supplied strings. Include every requirement and in-scope operation, without "
-            "abbreviations or ranges. Grouping compresses the response without removing engineering traceability. "
-            "Include every interface ID as a literal in the static view and provide its typed contract. "
+            f"Static and state views have three fields: SHARED, {COMPONENTS[0]} and {COMPONENTS[1]}. "
+            "Return only PlantUML statements inside those fields without fences, @startuml, @enduml or block markers. "
+            f"The factory declares the two <<SWC>> components with aliases {COMPONENTS}. Provide typed interfaces "
+            "with IDs like IF_HAL_API and IF_TIM_REGISTERS. The factory declares those interface IDs in the static "
+            "view. Refer to the component and interface aliases directly and do not redeclare them. Show the "
+            "interface connections, ownership and dependencies using these aliases. Put common hardware, external "
+            "actors and integration relationships in SHARED. Add state transitions with guards and effects where "
+            "state affects contracts. An unused static or state field is an empty string. "
+            "The dynamic view has a SHARED field for participant declarations and one body for each supplied "
+            "SC_TIM ID. Author actual sequence messages and branches for every group, covering distinct behaviors "
+            "in the listed operations, including entry conditions, register or callback effects, error and completion "
+            "paths. Reuse participants declared in SHARED. The factory adds the group heading and the exact operation "
+            "inventory from the supplied source. Do not copy the inventory into the sequence or change its grouping. "
+            "Requirement links are mechanically carried from the accepted SWE.1 operation bindings. Fill every "
+            "supplied A-key with the engineering assumption for its corresponding frozen finding. "
         )
     else:
         instructions += (
@@ -808,6 +862,15 @@ def create_design(ws, manifest, current=None, fix=None):
         "estimates, verification evidence and analyses in analyses. Keep repair fields empty for first authoring."
     )
     sources = evidence(ws, fix["scope"] if fix else OVERALL, manifest, include_delivery=not fix)
+    optional = ()
+    if MODULE == "tim":
+        assignments = {key: contract[key] for key in ("scenarios", "assumptions")}
+        essential = {"SWE.1 findings requiring SWE.2 assumptions", "inputs/hal_driver_guideline.md"}
+        optional = [part for part in sources[3:] if part["path"] not in essential]
+        optional.sort(key=lambda part: not part["path"].startswith(("inputs/RM", "inputs/DS")))
+        sources = [*sources[:3], *[part for part in sources[3:] if part["path"] in essential],
+                   {"path": "frozen API scenario groups and upstream assumption keys", "sha256": identity(assignments),
+                    "text": json.dumps(assignments, ensure_ascii=False, separators=(",", ":"))}]
     if fix and fix["scope"] in COMPONENTS:
         handoff = swe1_handoff(ws)
         upstream = assumption_sources(handoff, selected_requirements(ws, OVERALL))
@@ -841,9 +904,11 @@ def create_design(ws, manifest, current=None, fix=None):
     criteria = [f"{i} {checks[i]['criterion']}" for i in ids]
     criteria += [f"{item} under {parent}: {criterion}" for item, (parent, criterion) in asil_b_items(checks, ids).items()]
     task = "rebuild-after-validation" if validation_retry else "repair" if fix else "design"
-    schema = author_design_schema() if MODULE == "tim" else DESIGN
-    result = model_call(AUTHOR, "swe2-author", task, instructions, sources, criteria, schema)
-    return assemble_author_design(result) if MODULE == "tim" else result
+    if MODULE == "tim":
+        result = model_call(AUTHOR, "swe2-author", task, instructions, sources, criteria, author_design_schema(contract),
+                            optional_sources=optional)
+        return assemble_author_design(result, contract)
+    return model_call(AUTHOR, "swe2-author", task, instructions, sources, criteria, DESIGN)
 
 
 def asil_b_items(checks, assigned):

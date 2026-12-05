@@ -51,10 +51,14 @@ def test_tim_rebuild_fits_without_resending_invalid_design(design, monkeypatch):
         {"path": "sealed evidence", "sha256": "a" * 64, "text": "a" * 253489},
     ])
     blank_view = dict.fromkeys(pilot.BLOCKS, "")
-    response = {**design, "static": {**blank_view, "SHARED": "interface IF_HAL"},
-                "dynamic": {**blank_view, "HAL_TIM": "' SC-HAL-01 HERIM_Base_Start"}, "state": blank_view,
-                "allocation": [{"requirements": ["SWR-001", "SWR-002"], "component": "HAL_TIM", "element": "HAL_TIM"}],
-                "scenarios": [{"operations": ["HERIM_Base_Start"], "component": "HAL_TIM", "element": "SC-HAL-01"}]}
+    contract = {"scenarios": {"SC_TIM_01": {"operations": ["HAL_TIM_Base_Start"], "component": "HAL_TIM", "group": "time base"}},
+                "allocation": [{"requirement": key, "component": "HAL_TIM", "element": "SC_TIM_01"}
+                               for key in ("SWR-001", "SWR-002")], "assumptions": {}}
+    monkeypatch.setattr(pilot, "tim_author_contract", lambda _: contract)
+    response = {**{key: value for key, value in design.items() if key not in ("allocation", "scenarios")},
+                "static": blank_view, "dynamic": {"SHARED": "participant Client\nparticipant Driver",
+                                                   "SC_TIM_01": "Client -> Driver : start timer"},
+                "state": blank_view, "upstream_assumptions": {}}
 
     def call(packet, **kwargs):
         assert packet["task"] == "rebuild-after-validation"
@@ -70,7 +74,8 @@ def test_tim_rebuild_fits_without_resending_invalid_design(design, monkeypatch):
     assert set(pilot.view_blocks(issued["static"])) == set(pilot.BLOCKS)
     assert "<<SWC>> as HAL_TIM" in issued["static"] and "<<SWC>> as LL_TIM" in issued["static"]
     assert [row["requirement"] for row in issued["allocation"]] == ["SWR-001", "SWR-002"]
-    assert issued["scenarios"] == [{"operation": "HERIM_Base_Start", "component": "HAL_TIM", "element": "SC-HAL-01"}]
+    assert issued["scenarios"] == [{"operation": "HAL_TIM_Base_Start", "component": "HAL_TIM", "element": "SC_TIM_01"}]
+    assert "HAL_TIM_Base_Start" in issued["dynamic"]
 
 
 def test_scoped_repair_requires_unique_original_text_and_preserves_peer(design):
