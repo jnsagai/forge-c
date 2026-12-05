@@ -411,6 +411,8 @@ Under the configured state directory, place the output at `workorders/<order>/ar
 
 TIM model authoring and downstream SWE.3 continuation require their respective qualified profiles.
 
+The [SWE.2 unit inspection checklist](../025-vendor-code-recovery/checklists/SWE.2-units.yaml) defines the stable review unit, check IDs, cited evidence and reuse conditions for each workflow step. It maps to the existing component and whole-architecture checklist. The aligned pilot currently persists and reuses inspections by scope. Persisting and resuming individual unit verdicts requires unit-level checkpoints.
+
 ### Native SWE.2 through SWE.6
 
 New local ASPICE engineering orders pin each scheduled phase's checklist, required artifacts, and required tool passes. Native phase acceptance adds independent review of the phase report's presentation. This is the only finding type eligible for native SWE.2–SWE.6 carry-forward. The existing technical, tool, traceability, and safety checks are mandatory. The Plant Floor reports raw counts, and a phase scoring exactly 90% is held.
