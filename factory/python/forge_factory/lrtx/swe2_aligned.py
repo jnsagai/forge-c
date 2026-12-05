@@ -496,29 +496,52 @@ def compose_view(bodies):
     return "\n".join(["@startuml", *sections, "@enduml"])
 
 
+def author_view_body(text):
+    text = text.strip("\r\n")
+    lines = text.splitlines()
+    if len(lines) >= 2 and lines[0].strip() == "@startuml" and lines[-1].strip() == "@enduml":
+        return "\n".join(lines[1:-1])
+    return text
+
+
+def static_view_body(text, aliases):
+    # The assembler owns the plain declarations for the fixed SWCs and interfaces. Keep authored relations,
+    # styled declarations and any richer declarations for native validation instead of discarding their semantics.
+    optional_stereotype = r"(?:\s+<<SWC>>)?"
+    repeated = re.compile(r'^\s*(component|interface)\s+(?:"[^"\n]+"|\[[^\]\n]+\]|\w+)'
+                          + optional_stereotype + r'\s+as\s+(\w+)' + optional_stereotype + r'\s*$')
+    lines = []
+    for line in text.splitlines():
+        match = repeated.fullmatch(line)
+        if not match or aliases.get(match[2]) != match[1]:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def assemble_author_design(candidate, contract):
     views = {}
     for field in ("static", "state"):
-        bodies = {key: value.strip("\n") for key, value in candidate[field].items()}
+        bodies = {key: author_view_body(value) for key, value in candidate[field].items()}
         if field == "state" and not any(body.strip() for body in bodies.values()):
             views[field] = ""
             continue
         if field == "static":
             declarations = [f'component "{owner.replace("_", " ")}" <<SWC>> as {owner}' for owner in COMPONENTS]
-            aliases = set(COMPONENTS)
+            aliases = dict.fromkeys(COMPONENTS, "component")
             for entry in candidate["interfaces"]:
                 interface = entry["id"]
                 if interface in aliases or not re.fullmatch(r"[A-Za-z_]\w*", interface, re.ASCII):
                     raise RepairRefused(f"TIM_INTERFACE_ALIAS_INVALID:{interface}")
-                aliases.add(interface)
+                aliases[interface] = "interface"
                 declarations.append(f'interface "{interface}" as {interface}')
+            bodies = {owner: static_view_body(body, aliases) for owner, body in bodies.items()}
             bodies["SHARED"] = "\n".join([*declarations, bodies["SHARED"]])
         views[field] = compose_view(bodies)
-    dynamic = {"SHARED": candidate["dynamic"]["SHARED"].strip()}
+    dynamic = {"SHARED": author_view_body(candidate["dynamic"]["SHARED"]).strip()}
     owned = {owner: [] for owner in COMPONENTS}
     operations = []
     for key, row in contract["scenarios"].items():
-        body = candidate["dynamic"][key].strip()
+        body = author_view_body(candidate["dynamic"][key]).strip()
         if not body:
             raise RepairRefused(f"TIM_SCENARIO_BEHAVIOR_MISSING:{key}")
         api = row["operations"]
