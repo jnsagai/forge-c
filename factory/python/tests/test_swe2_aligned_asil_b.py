@@ -53,14 +53,19 @@ def test_tim_rebuild_fits_without_resending_invalid_design(design, monkeypatch):
     blank_view = dict.fromkeys(pilot.BLOCKS, "")
     contract = {"scenarios": {"SC_TIM_01": {"operations": ["HAL_TIM_Base_Start"], "component": "HAL_TIM", "group": "time base"}},
                 "allocation": [{"requirement": key, "component": "HAL_TIM", "element": "SC_TIM_01"}
-                               for key in ("SWR-001", "SWR-002")], "assumptions": {}}
+                               for key in ("SWR-001", "SWR-002")],
+                "assumptions": {"A01": {"id": "opaque-finding-id", "scope": pilot.OVERALL}}}
     monkeypatch.setattr(pilot, "tim_author_contract", lambda _: contract)
     response = {**{key: value for key, value in design.items() if key not in ("allocation", "scenarios")},
                 "interfaces": [{"id": "IF_hal_api", "contract": "Starts the timer"}],
                 "static": {**blank_view, "SHARED": "HAL_TIM --> IF_hal_api"},
                 "dynamic": {"SHARED": "participant Client\nparticipant Driver",
                                                    "SC_TIM_01": "Client -> Driver : start timer"},
-                "state": blank_view, "upstream_assumptions": {}}
+                "state": blank_view, "upstream_assumptions": {"A01": {
+                    "assumption": "Keep the behavior conditional", "rationale": "Source applicability is unresolved",
+                    "evidence": "Upstream source gap", "downstream_impact": "HAL and LL behavior",
+                    "revalidation": "Confirm the source before integration",
+                }}}
 
     def call(packet, **kwargs):
         assert packet["task"] == "rebuild-after-validation"
@@ -79,6 +84,8 @@ def test_tim_rebuild_fits_without_resending_invalid_design(design, monkeypatch):
     assert [row["requirement"] for row in issued["allocation"]] == ["SWR-001", "SWR-002"]
     assert issued["scenarios"] == [{"operation": "HAL_TIM_Base_Start", "component": "HAL_TIM", "element": "SC_TIM_01"}]
     assert "HAL_TIM_Base_Start" in issued["dynamic"]
+    assert issued["upstream_assumptions"][0]["id"] == "opaque-finding-id"
+    assert issued["upstream_assumptions"][0]["scope"] == pilot.OVERALL
 
 
 def test_scoped_repair_requires_unique_original_text_and_preserves_peer(design):

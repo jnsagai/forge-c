@@ -468,19 +468,22 @@ def tim_author_contract(ws):
         allocation.extend({"requirement": row["id"], "component": component, "element": element}
                           for component, element in sorted(targets))
     upstream = assumption_sources(swe1_handoff(ws), requirements)
-    assumptions = {f"A{index:02d}": key for index, key in enumerate(sorted(upstream), 1)}
+    assumptions = {f"A{index:02d}": {"id": key, "scope": None if row["downstream_impact"].get("requirements") else OVERALL}
+                   for index, (key, row) in enumerate(sorted(upstream.items()), 1)}
     return {"scenarios": scenarios, "allocation": allocation, "assumptions": assumptions}
 
 
 def author_design_schema(contract):
     """Transmit authored behavior and rationale separately from source-owned identities."""
     view = obj(**dict.fromkeys(BLOCKS, TEXT))
-    assumption = obj(**{key: spec for key, spec in DESIGN["properties"]["upstream_assumptions"]["items"]["properties"].items()
-                        if key != "id"})
+    assumption_fields = DESIGN["properties"]["upstream_assumptions"]["items"]["properties"]
+    assumptions = {key: obj(**{field: spec for field, spec in assumption_fields.items()
+                               if field != "id" and (field != "scope" or binding["scope"] is None)})
+                   for key, binding in contract["assumptions"].items()}
     fields = {key: spec for key, spec in DESIGN["properties"].items() if key not in {"allocation", "scenarios"}}
     return obj(**{**fields, "static": view, "state": view,
                   "dynamic": obj(**dict.fromkeys(("SHARED", *contract["scenarios"]), TEXT)),
-                  "upstream_assumptions": obj(**dict.fromkeys(contract["assumptions"], assumption))})
+                  "upstream_assumptions": obj(**assumptions)})
 
 
 def compose_view(bodies):
@@ -523,7 +526,10 @@ def assemble_author_design(candidate, contract):
         owned[row["component"]].extend([f"group {key} {row['group']}", "note across", *notes, "end note", body, "end"])
         operations.extend({"operation": operation, "component": row["component"], "element": key} for operation in api)
     dynamic.update({owner: "\n".join(lines) for owner, lines in owned.items()})
-    assumptions = [{"id": finding, **candidate["upstream_assumptions"][key]} for key, finding in contract["assumptions"].items()]
+    assumptions = []
+    for key, binding in contract["assumptions"].items():
+        authored = candidate["upstream_assumptions"][key]
+        assumptions.append({**authored, "id": binding["id"], "scope": binding["scope"] or authored["scope"]})
     return {**candidate, **views, "dynamic": compose_view(dynamic), "allocation": contract["allocation"],
             "scenarios": operations, "upstream_assumptions": assumptions}
 
@@ -838,7 +844,8 @@ def create_design(ws, manifest, current=None, fix=None):
             "paths. Reuse participants declared in SHARED. The factory adds the group heading and the exact operation "
             "inventory from the supplied source. Do not copy the inventory into the sequence or change its grouping. "
             "Requirement links are mechanically carried from the accepted SWE.1 operation bindings. Fill every "
-            "supplied A-key with the engineering assumption for its corresponding frozen finding. "
+            "supplied A-key with the engineering assumption for its corresponding frozen finding. The factory binds "
+            "findings with unbounded impact to whole_architecture. Supply a scope where the schema asks for one. "
         )
     else:
         instructions += (
