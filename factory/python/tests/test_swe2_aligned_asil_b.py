@@ -92,6 +92,11 @@ def test_tim_rebuild_fits_without_resending_invalid_design(design, monkeypatch):
     assert "HAL_TIM_Base_Start" in issued["dynamic"]
     assert issued["upstream_assumptions"][0]["id"] == "opaque-finding-id"
     assert issued["upstream_assumptions"][0]["scope"] == pilot.OVERALL
+    monkeypatch.setattr(pilot.structured, "call", lambda *a, **k: {
+        "doc": {}, "errors": ["$.dynamic: unexpected author text"],
+    })
+    with pytest.raises(pilot.RepairRefused, match=r"AUTHOR_OUTPUT_INVALID:design:\$\.dynamic$"):
+        pilot.create_design(Path.cwd(), {})
 
 
 def test_scoped_repair_requires_unique_original_text_and_preserves_peer(design):

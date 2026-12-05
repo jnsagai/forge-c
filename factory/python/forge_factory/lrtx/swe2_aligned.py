@@ -392,6 +392,11 @@ def model_call(model, role, task, instructions, sources, criteria, schema, *, op
         mode, _ = structured.schema_mode_for(model)
         answer = structured.call(packet, schema_mode=mode)
         if answer["errors"] or answer["doc"] is None:
+            if role == "swe2-author" and not any(error.startswith(("CALL_FAILED:", "CALL_REFUSED:")) for error in answer["errors"]):
+                # Schema errors can contain the model's actual text. Retain the locations, not their values.
+                locations = [error.split(":", 1)[0][:120] for error in answer["errors"] if error.startswith("$")]
+                details = ",".join(locations[:6]) or "invalid JSON or truncated output"
+                raise RepairRefused(f"AUTHOR_OUTPUT_INVALID:{task}:{details}")
             raise Refused(f"MODEL_RESPONSE_REFUSED:{role}:" + ",".join(answer["errors"][:6]))
         return answer["doc"]
     body = structured.request_body(packet)
