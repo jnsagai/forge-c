@@ -1188,6 +1188,27 @@ def alternate_inspection_mode(schema_mode):
     return "json_schema" if attempted == "json_object" else "json_object"
 
 
+def citation_catalog(refs):
+    choices, sources = {}, []
+    for locator, ref in refs.items():
+        excerpts = []
+        for line in ref["text"].splitlines():
+            line = line.strip()
+            for start in range(0, len(line), 320):
+                excerpt = line[start:start + 400].strip()
+                if len(excerpt) >= 8:
+                    key = f"C{len(choices) + 1}"
+                    choices[key] = {"source": locator, "excerpt": excerpt}
+                    excerpts.append(f"{key} {excerpt}")
+                if start + 400 >= len(line):
+                    break
+        if excerpts:
+            text = "\n".join(excerpts)
+            sources.append({"path": f"{locator} — {ref['path']}", "text": text,
+                            "sha256": sha256_bytes(text.encode("utf-8"))})
+    return choices, sources
+
+
 def repair_inspection_citations(scope, response, issues, refs, properties, *, schema_mode=None):
     affected = {row["id"]: row for row in response["asil_b"] if row["id"] in issues}
     requested = {cite["source"] for row in affected.values() for cite in row["citations"]}
@@ -1196,21 +1217,20 @@ def repair_inspection_citations(scope, response, issues, refs, properties, *, sc
     selected = {key: ref for key, ref in refs.items() if key.startswith("design/") or key in requested}
     repair = {"verdicts": affected, "rejections": issues,
               "sources": {key: ref["path"] for key, ref in selected.items()}}
+    choices, options_by_source = citation_catalog(selected)
     sources = [{"path": "citation correction targets", "sha256": identity(repair),
-                "text": json.dumps(repair, ensure_ascii=False)}]
-    sources += [{**ref, "path": f"{key} — {ref['path']}"} for key, ref in selected.items()]
+                "text": json.dumps(repair, ensure_ascii=False)}, *options_by_source]
     criteria = [f"{item}: {properties[item][1]}" for item in affected]
     instructions = (
         f"Recheck only the rejected citations in the {scope} independent review. "
-        "Return a complete replacement citation list for each supplied item. Preserve exact existing citations "
-        "that still support the stated verdict. Use a contiguous excerpt of 8 to 400 characters copied "
-        "exactly from the named source, with the supplied design/ or input/ locator as source. "
-        "Do not paraphrase, use ellipses, or add context that is absent from the source. "
+        "Return a list of the C-prefixed excerpt IDs for each supplied item. Select exact supplied excerpts "
+        "that support the recorded verdict and cover every evidence requirement. The factory copies the chosen "
+        "excerpts from the pinned source. Return only the excerpt IDs, without retyping the excerpts. "
         "A PASS needs at least one frozen design citation. ISO6-T04-1B PASS also needs an upstream citation. "
         "If the supplied evidence does not support a verdict, return an empty citation list for that item. "
         "The factory will require a new independent verdict for any item whose citations remain invalid."
     )
-    schema = obj(**{item: array(CITATION) for item in affected})
+    schema = obj(**{item: array({"type": "string", "pattern": "^C[1-9][0-9]*$"}) for item in affected})
     task = f"inspect-citations:{scope}"
     options = {"schema_mode": schema_mode} if schema_mode else {}
     try:
@@ -1225,7 +1245,12 @@ def repair_inspection_citations(scope, response, issues, refs, properties, *, sc
                                schema_mode=retry_mode)
     if set(corrected) != set(affected):
         raise Refused(f"INSPECTION_CITATION_REPAIR_INCOMPLETE:{scope}")
-    return {**response, "asil_b": [{**row, "citations": corrected[row["id"]]} if row["id"] in corrected else row
+    cited = {}
+    for item, keys in corrected.items():
+        if any(key not in choices for key in keys):
+            raise Refused(f"INSPECTION_CITATION_REFERENCE_UNKNOWN:{scope}:{item}")
+        cited[item] = [choices[key] for key in keys]
+    return {**response, "asil_b": [{**row, "citations": cited[row["id"]]} if row["id"] in cited else row
                                    for row in response["asil_b"]]}
 
 

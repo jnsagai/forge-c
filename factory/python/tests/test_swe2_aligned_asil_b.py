@@ -574,8 +574,8 @@ def test_inspection_requires_current_scoped_property_evidence(case, design):
         pilot.validate_review("HAL_SPI", response, assigned, pilot.asil_b_items(checks, assigned), refs, {})
 
 
-@pytest.mark.parametrize("repair_is_bound", [True, False])
-def test_tim_retries_only_rejected_citations_without_changing_the_verdict(design, monkeypatch, repair_is_bound):
+@pytest.mark.parametrize("outcome", ["bound", "unknown", "no-design"])
+def test_tim_retries_only_rejected_citations_without_changing_the_verdict(design, monkeypatch, outcome):
     monkeypatch.setattr(pilot, "MODULE", "tim")
     monkeypatch.setattr(pilot.structured, "schema_mode_for", lambda *_: ("json_schema", "test"))
     monkeypatch.setattr(pilot, "evidence", lambda *_: [
@@ -614,12 +614,16 @@ def test_tim_retries_only_rejected_citations_without_changing_the_verdict(design
         assert any(row["path"].startswith("input/1") for row in sources)
         if not schema_mode:
             raise pilot.Refused("EMPTY_MODEL_OUTPUT:swe2-inspector")
-        upstream = {"source": "input/1", "excerpt": "Transfer shall complete"}
-        invalid = {"source": "input/1", "excerpt": "A different requirement"}
-        return {trace: [citation, upstream if repair_is_bound else invalid], "ISO6-T03-1F": [citation]}
+        design_rows = next(row["text"] for row in sources if row["path"].startswith(f"design/static/{scope} — "))
+        design_choice = next(line.split()[0] for line in design_rows.splitlines() if f"as {scope}" in line)
+        input_choice = next(row["text"].split()[0] for row in sources if row["path"].startswith("input/1 — "))
+        trace_choices = {"bound": [design_choice, input_choice], "unknown": ["C99999999"], "no-design": [input_choice]}
+        result = {trace: trace_choices[outcome], "ISO6-T03-1F": [design_choice]}
+        assert not pilot.structured.validate(result, schema)
+        return result
 
     monkeypatch.setattr(pilot, "model_call", model_call)
-    if repair_is_bound:
+    if outcome == "bound":
         review = pilot.inspect(Path.cwd(), scope, {}, design, checks, assigned)
         assert review["items"] == response["items"]
         before = {row["id"]: row["verdict"] for row in response["asil_b"]}
@@ -627,7 +631,8 @@ def test_tim_retries_only_rejected_citations_without_changing_the_verdict(design
         original_trace = next(row for row in response["asil_b"] if row["id"] == trace)
         assert original_trace["citations"][0]["excerpt"] == "Invented model element"
     else:
-        with pytest.raises(pilot.CitationRefused, match="ASIL_B_CITATION_UNBOUND"):
+        expected = "INSPECTION_CITATION_REFERENCE_UNKNOWN" if outcome == "unknown" else "ASIL_B_DESIGN_EVIDENCE_MISSING"
+        with pytest.raises(pilot.Refused, match=expected):
             pilot.inspect(Path.cwd(), scope, {}, design, checks, assigned)
     assert calls == [(f"inspect:{scope}", None), (f"inspect-citations:{scope}", None),
                      (f"inspect-citations:{scope}", "json_object")]
