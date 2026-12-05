@@ -1614,6 +1614,7 @@ def publish_inspection(run, scope, current, baseline, inputs, checklist_seal, as
 def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache, *, retry_modes=None):
     verify_frozen(run, baseline, current, inputs, checklist_seal)
     evidence = {}
+    pending = {}
     skill_sha = structured.skill("swe2-inspector")["sha256"]
     assignments = {scope: checks_for(scope, scopes, manifest) for scope in SCOPES}
     if MODULE == "tim" and current.get("upstream_assumptions") and "SWE2-10" not in assignments[OVERALL]:
@@ -1631,39 +1632,49 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
                       and len(prior_ids) == len(set(prior_ids)) and set(prior_ids) <= set(assigned)
                       and Counter(r["id"] for r in prior.get("asil_b", [])) == Counter(asil_b_items(checks, expected).keys())
                       and Counter(row["id"] for row in assumption_reviews) == Counter(assumption_ids))
+        same_checkpoint = (MODULE == "tim" and comparable and prior.get("verified_baseline") == baseline
+                           and prior.get("inspection_order") != run.parent.name)
         retained = retained_checks(prior) if comparable else set()
-        reused = comparable and retained == set(assigned) and all(row["verdict"] == "PASS" for row in assumption_reviews)
+        if same_checkpoint:
+            retained = set(prior_ids)
+        reused = (comparable and retained == set(assigned)
+                  and (same_checkpoint or all(row["verdict"] == "PASS" for row in assumption_reviews)))
         if reused:
             evidence[scope] = {**prior, "verified_baseline": baseline, "reused": True}
+            continue
+        review = {"digest": digest, "inspected_baseline": baseline, "verified_baseline": baseline,
+                  "inspector": INSPECTOR, "skill_sha256": skill_sha, "inspection_order": run.parent.name,
+                  "items": [], "asil_b": [], "upstream_assumptions": [], "reused": False}
+        if retained:
+            review["items"] = [row for row in prior["items"] if row["id"] in retained]
+            review["asil_b"] = [row for row in prior["asil_b"] if row["parent_check"] in retained]
+            review["reused_checks"] = sorted(retained)
+            origins = prior.get("reused_check_sources", {})
+            source = {"baseline": prior["inspected_baseline"], "order": prior.get("inspection_order")}
+            review["reused_check_sources"] = {key: origins.get(key, source) for key in sorted(retained)}
+            if MODULE == "tim" and "SWE2-10" in retained:
+                review["upstream_assumptions"] = list(assumption_reviews)
+        evidence[scope] = review
+        pending[scope] = [check for check in assigned if check not in retained]
+
+    if any(review["items"] for review in evidence.values()):
+        focus = next(iter(pending), SCOPES[-1])
+        publish_inspection(run, focus, current, baseline, inputs, checklist_seal, assignments, evidence, cache)
+    for scope, remaining in pending.items():
+        status(run, state="INSPECTING", baseline=baseline, scope=scope)
+        retry_mode = (retry_modes or {}).get(scope)
+        review = evidence[scope]
+        for batch in inspection_batches(remaining):
+            options = {"schema_mode": retry_mode} if retry_mode in {"json_object", "json_schema"} else {}
+            retry_mode = None  # A previous batch's fallback cannot qualify this batch's response format.
+            if MODULE == "tim" and scope == OVERALL and "SWE2-10" not in batch:
+                options["include_assumptions"] = False
+            result = inspect_scope(ws, scope, manifest, current, checks, batch, **options)
+            for field in ("items", "asil_b", "upstream_assumptions"):
+                review[field].extend(result[field])
+            if "response_mode" in result:
+                review["response_mode"] = result["response_mode"]
             publish_inspection(run, scope, current, baseline, inputs, checklist_seal, assignments, evidence, cache)
-        else:
-            status(run, state="INSPECTING", baseline=baseline, scope=scope)
-            remaining = [check for check in assigned if check not in retained]
-            retry_mode = (retry_modes or {}).get(scope)
-            review = {"items": [], "asil_b": [], "upstream_assumptions": []}
-            if retained:
-                review["items"] += [row for row in prior["items"] if row["id"] in retained]
-                review["asil_b"] += [row for row in prior["asil_b"] if row["parent_check"] in retained]
-                review["reused_checks"] = sorted(retained)
-                origins = prior.get("reused_check_sources", {})
-                source = {"baseline": prior["inspected_baseline"], "order": prior.get("inspection_order")}
-                review["reused_check_sources"] = {key: origins.get(key, source) for key in sorted(retained)}
-                if MODULE == "tim" and "SWE2-10" in retained:
-                    review["upstream_assumptions"] = assumption_reviews
-            for batch in inspection_batches(remaining):
-                options = {"schema_mode": retry_mode} if retry_mode in {"json_object", "json_schema"} else {}
-                retry_mode = None  # A previous batch's fallback cannot qualify this batch's response format.
-                if MODULE == "tim" and scope == OVERALL and "SWE2-10" not in batch:
-                    options["include_assumptions"] = False
-                result = inspect_scope(ws, scope, manifest, current, checks, batch, **options)
-                for field in ("items", "asil_b", "upstream_assumptions"):
-                    review[field].extend(result[field])
-                if "response_mode" in result:
-                    review["response_mode"] = result["response_mode"]
-                evidence[scope] = {"digest": digest, "inspected_baseline": baseline, "verified_baseline": baseline,
-                                   "inspector": INSPECTOR, "skill_sha256": skill_sha, "inspection_order": run.parent.name,
-                                   **review, "reused": False}
-                publish_inspection(run, scope, current, baseline, inputs, checklist_seal, assignments, evidence, cache)
     verify_frozen(run, baseline, current, inputs, checklist_seal)
     cache.update(evidence)
     return evidence
