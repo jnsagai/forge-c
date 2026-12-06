@@ -272,7 +272,8 @@ def inventory(ws, scope):
                    if row["scope_class"] == "in" and (scope == OVERALL or row["component"] == scope)})
 
 
-def evidence(ws, scope, manifest, *, include_delivery=False, assumption_ids=None, assumption_evidence="", ll_trace=False):
+def evidence(ws, scope, manifest, *, include_delivery=False, assumption_ids=None, assumption_evidence="", ll_trace=False,
+             intake_only=False):
     req_path = f"{SWE1}/requirement_attributes.json"
     reqs = selected_requirements(ws, scope)
     handoff = swe1_handoff(ws)
@@ -292,7 +293,13 @@ def evidence(ws, scope, manifest, *, include_delivery=False, assumption_ids=None
                source(ws, f"{SWE1}/governance/governance-package.json"),
                source(ws, "inputs/governance-inventory.json",
                       text=json.dumps({"in_scope_operations": inventory(ws, scope)}))]
-    if MODULE == "tim":
+    if intake_only:
+        intake = {"swe1": {key: value for key, value in handoff.items() if key != "findings"},
+                  "scope": {key: manifest[key] for key in ("work_order", "peripheral", "layer", "target", "scope",
+                                                           "inputs", "delivered") if key in manifest}}
+        sources.append({"path": "frozen TIM intake and SWE.1 receipt", "sha256": identity(intake),
+                        "text": json.dumps(intake, ensure_ascii=False)})
+    elif MODULE == "tim":
         sources.extend(tim_sources(ws, scope, manifest, reqs, assumption_evidence=assumption_evidence,
                                    targeted=assumption_ids is not None, ll_trace=ll_trace))
     else:
@@ -1443,7 +1450,7 @@ def keyed_inspection_schema(targets):
 
 
 def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None, include_assumptions=True,
-            assumption_ids=None, previous_findings=(), stream=True):
+            assumption_ids=None, previous_findings=(), stream=True, intake_only=False):
     material = review_material(scope, current)
     ll_trace = MODULE == "tim" and TIM_LL_TRACE_CHECK in assigned and scope in {COMPONENTS[1], OVERALL}
     if assumption_ids is not None:
@@ -1452,7 +1459,10 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
         cited = " ".join(row.get("evidence", "") for row in rows)
         sources = evidence(ws, scope, manifest, assumption_ids=assumption_ids, assumption_evidence=cited)
     else:
-        sources = evidence(ws, scope, manifest, ll_trace=True) if ll_trace else evidence(ws, scope, manifest)
+        if intake_only:
+            sources = evidence(ws, scope, manifest, intake_only=True)
+        else:
+            sources = evidence(ws, scope, manifest, ll_trace=True) if ll_trace else evidence(ws, scope, manifest)
         if MODULE == "tim" and scope == OVERALL and not include_assumptions:
             material["upstream_assumptions"] = [
                 {key: value for key, value in row.items() if key != "revalidation"}
@@ -1533,6 +1543,10 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
             "The governance inventory is a list of delivered functions. Use the pinned register authority for "
             "hardware applicability. Require a traceable disposition and never require a new SWR for an unsupported operation."
         )
+    if intake_only:
+        instructions += (" Assess the identified upstream baseline, scope and assumption register using the "
+                         "frozen intake, original findings and current design. Individual assumptions and implemented "
+                         "behavior are evaluated by their own review assignments.")
     if previous_findings:
         instructions += (
             " Treat earlier findings as evidence to assess. For a PASS on a previously failed check, address "
@@ -1640,6 +1654,8 @@ def inspect_scope(ws, scope, manifest, design, checks, assigned, *, schema_mode=
                 options["previous_findings"] = previous_findings
             if empty_responses >= 2:
                 options["stream"] = False
+            if MODULE == "tim" and empty_responses and scope == OVERALL and assigned == ["SWE2-10"] and not include_assumptions:
+                options["intake_only"] = True
             result = inspect(ws, scope, manifest, design, checks, assigned, **options)
             return {**result, "response_mode": schema_mode} if schema_mode else result
         except (Refused, TimeoutError, subprocess.TimeoutExpired) as exc:

@@ -276,6 +276,25 @@ def test_tim_inspection_retries_an_empty_reply_with_the_same_frozen_scope(design
     assert modes == [(None, True), ("json_object", True), ("json_schema", False)]
 
 
+def test_tim_intake_check_retries_with_the_frozen_receipt_and_scope(design, monkeypatch):
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    monkeypatch.setattr(pilot.structured, "schema_mode_for", lambda *_: ("json_schema", "test"))
+    options = []
+
+    def inspect(ws, scope, manifest, current, checks, assigned, **kwargs):
+        assert current is design and scope == pilot.OVERALL and assigned == ["SWE2-10"]
+        options.append(kwargs)
+        if len(options) == 1:
+            raise pilot.Refused("EMPTY_MODEL_OUTPUT:swe2-inspector")
+        return {"items": [verdict("SWE2-10")]}
+
+    monkeypatch.setattr(pilot, "inspect", inspect)
+    result = pilot.inspect_scope(Path.cwd(), pilot.OVERALL, {}, design, {}, ["SWE2-10"], include_assumptions=False)
+    assert result["items"] == [verdict("SWE2-10")]
+    assert options == [{"include_assumptions": False},
+                       {"include_assumptions": False, "schema_mode": "json_object", "intake_only": True}]
+
+
 def test_tim_retries_a_malformed_json_object_with_the_strict_response_schema(design, monkeypatch):
     monkeypatch.setattr(pilot, "MODULE", "tim")
     modes = []
