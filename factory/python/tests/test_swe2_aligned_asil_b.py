@@ -711,17 +711,18 @@ def test_floor_reports_the_seven_steps_and_verified_rework_closure(inspection, d
 
 
 def test_floor_drops_prior_baseline_verdicts_and_keeps_recovery_context(inspection, monkeypatch):
-    inspect, run, baseline, _, _, _, _, _, _ = inspection
-    inspect()
+    inspect, run, baseline, _, checks, _, _, _, _ = inspection
+    score = pilot.score(inspect(), checks)
     acceptance = pilot.swe2_acceptance
     frame = acceptance.floor_order(run, 0, None)["swe2_progress"]
     assert frame["baseline"] == baseline and frame["cells"][4]["totals"]["passed"] > 0
-    pilot.status(run, state="INSPECTING", baseline="another-baseline")
+    pilot.status(run, state="INSPECTING", baseline="another-baseline", score=score, score_baseline=baseline)
     monkeypatch.setattr(acceptance, "worker_identity", lambda *_: None)
     frame = acceptance.floor_order(run, 0, None)["swe2_progress"]
     assert frame["interrupted"] and frame["reason"] == "SWE2_WORKER_EXITED"
     assert frame["cells"][4]["state"] == "blocked"
     assert frame["cells"][4]["totals"]["judged"] == 0
+    assert frame["cells"][4]["previous_baseline_score"] == {"passed": score["passed"], "total": score["total"]}
     assert frame["cells"][4]["summary"] == "Current inspection checkpoint unavailable"
 
 

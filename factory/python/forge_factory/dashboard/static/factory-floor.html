@@ -921,11 +921,14 @@ function swe2Cells(view) {
     const scope = scopes[cell.current_scope] || cell.current_scope;
     const totals = cell.totals;
     const assumptions = cell.assumption_progress;
+    const previous = cell.previous_baseline_score;
     let bar = {kind: state === "waiting" ? "waiting" : "idle"};
     if (totals?.total > 0) {
       bar = {kind: "measured", done: totals.judged, total: totals.total, unit: "checks judged",
-        running: state === "working", sub: assumptions ?
-          `${assumptions.judged}/${assumptions.total} inherited assumptions judged` : state === "working" ? scope : null};
+        running: state === "working", sub: [
+          assumptions ? `${assumptions.judged}/${assumptions.total} inherited assumptions judged` : state === "working" ? scope : null,
+          previous ? `Previous baseline ${previous.passed}/${previous.total} passed` : null
+        ].filter(Boolean).join(" · ")};
     } else if (["done", "stopped", "working", "rework"].includes(state)) {
       bar = {kind: "step", action: actions[cell.id], activity: "Step in progress",
         step: state === "done" ? "complete" : state === "stopped" ? "stopped" : "checking"};

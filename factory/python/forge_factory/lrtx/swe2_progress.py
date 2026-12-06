@@ -120,6 +120,9 @@ def view(run, doc, activity, acceptance):
                    "updated_at": activity.get("inspection_updated_at") or (activity.get("verified_at") if observed else None),
                    "groups": groups, "totals": totals,
                    "current_scope": activity.get("scope") if stage == "INSPECTING" and observed < totals["total"] else None}
+    prior = acceptance.get("evidence") if acceptance.get("score_is_prior") else None
+    if prior and prior.get("total"):
+        inspections["previous_baseline_score"] = {key: prior[key] for key in ("passed", "total")}
     pending_assumptions = reviews.get("whole_architecture", {}).get("pending_upstream_assumptions", [])
     if pending_assumptions:
         expected = doc["source"].get("assumption_sources", {})
