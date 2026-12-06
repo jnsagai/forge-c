@@ -1,0 +1,143 @@
+# Draft checklist for grouped vendor-recovery units. Existing phase gates supply the acceptance policy.
+schema: forge-c/swe3-unit-checklist/1
+phase: SWE.3
+status: draft
+phase_checklist: factory/checklists/v0.4-brownfield/SWE.3.yaml
+
+review:
+  record_fields:
+    - order
+    - baseline_id
+    - unit_id
+    - item_id
+    - check_id
+    - applicability
+    - evidence_refs
+    - evidence_and_dependency_digests
+    - checklist_version
+    - inspector_identity
+    - verdict
+  verdicts:
+    PASS: The independently reviewed evidence meets the applicable check.
+    FAIL: Record the observed gap, expected result and independent closure condition.
+    NOT_INSPECTED: Keep the item pending until valid evidence and a verdict are available.
+    NOT_APPLICABLE: Cite the scope evidence and the applicability rule.
+  reuse:
+    - Seal each valid verdict and retain its original inspection and baseline references.
+    - Reuse a PASS only when identity, review controls, scoped work products and dependencies match.
+    - Reopen changed items and actual consumers of changed shared dependencies. Recompute final acceptance.
+  rework_checklist: [expected_correction, change, closure_evidence, adjacent_checks]
+
+stages:
+  - id: intake
+    unit_types: [accepted_input, inherited_finding]
+    checks:
+      - id: S3-IN-01
+        phase_checks: [SWE3-01, SWE3-06]
+        verify: Verify the accepted SWE.1 and SWE.2 receipts, scoped target and all material hashes, including applicable hardware references, HAL guideline and original delivery.
+        evidence: Accepted receipt IDs and baseline manifests with source versions and applicability.
+      - id: S3-IN-02
+        phase_checks: [SWE3-01, SWE3-06]
+        verify: Keep upstream findings linked. Check inherited assumptions against current implementation evidence and retain any limits, affected behavior and revalidation steps.
+        evidence: Original finding, accepted assumption and downstream application or revised disposition.
+
+  - id: decomposition
+    unit_types: [software_unit, operation_allocation]
+    checks:
+      - id: S3-UN-01
+        phase_checks: [SWE3-01, SWE3-06]
+        verify: The unit has a stable ID, one parent SWC, coherent responsibility and explicit operation and helper ownership. Explain a single-function unit, split interface or grouping exception.
+        evidence: Unit inventory and static model, current operation inventory, and rationale where applicable.
+      - id: S3-UN-02
+        phase_checks: [SWE3-01, SWE3-06, SWE3-09]
+        verify: Every applicable public operation resolves to one implementation owner for the variant. Internal calls, shared helpers and dependency directions resolve without changing the accepted SWE.2 boundary.
+        evidence: Operation-to-unit map, accepted SWE.2 interface references, and linked scope dispositions.
+
+  - id: detailed_design
+    unit_types: [unit_contract, dynamic_scenario, state_transition, design_decision]
+    checks:
+      - id: S3-DD-01
+        phase_checks: [SWE3-01, SWE3-02, SWE3-10]
+        verify: Define exact signatures, types and units, valid input and output domains, states, ownership, initialization, errors and side effects at implementation granularity.
+        evidence: Static PlantUML, unit specification and cited delivery or hardware reference.
+      - id: S3-DD-02
+        phase_checks: [SWE3-01, SWE3-03, SWE3-10]
+        verify: Show significant call order, guards, valid and error paths, and recovery or cleanup. Use sequences for interactions, activities for complex control flow and states when state affects behavior.
+        evidence: Scenario or transition IDs, PlantUML, architecture links and applicability rationale for omitted views.
+      - id: S3-DD-03
+        phase_checks: [SWE3-02, SWE3-03, SWE3-05]
+        verify: Explain applicable task, ISR and DMA contexts, synchronization, lifetimes, register effects, memory ownership and control or data dependencies. Trace limits to approved allocations and state the basis of estimates.
+        evidence: State and interface contracts, cited HSI and device sections, and resource evidence with assumptions.
+      - id: S3-DD-04
+        phase_checks: [SWE3-01, SWE3-06]
+        verify: Document the rationale and any supported alternatives for design choices with an impact on behavior, trace, safety or verification. Keep the diagrams and decisions consistent.
+        evidence: Decision IDs and links to affected model elements, source references and verification implications.
+
+  - id: specification
+    unit_types: [unit_specification_item, trace_link]
+    checks:
+      - id: S3-SP-01
+        phase_checks: [SWE3-01, SWE3-06, SWE3-10]
+        verify: Each USPEC item identifies one observable implementation behavior of an allocated operation with conditions and expected results. Include applicable edge and error behavior supported by the inputs.
+        evidence: Unit and operation ID, specification statement, accepted SWE.1 ID and applicable SWE.2 model references.
+      - id: S3-SP-02
+        phase_checks: [SWE3-06, SWE3-10]
+        verify: The links from accepted requirements through design, USPEC and source resolve in both directions. Each applicable requirement is refined, with shared constraints still owned by their component.
+        evidence: Stable object IDs, operation and symbol locators, and generated trace matrices.
+
+  - id: construction
+    unit_types: [implementation_symbol, local_repair]
+    checks:
+      - id: S3-CO-01
+        phase_checks: [SWE3-02, SWE3-04, SWE3-06, SWE3-07, SWE3-09]
+        verify: Bind each implementation symbol to its reviewed design and USPEC. Confirm the guideline revision and applicable rule IDs, and review relevant violations and justified alternatives.
+        evidence: Exact code locator and hash, code trace record, guideline findings and inspector disposition.
+      - id: S3-CO-02
+        phase_checks: [SWE3-02, SWE3-08, SWE3-09]
+        verify: The original delivery is intact. Any corrected copy changes only the authorized API behavior for a verified source divergence and carries a testable defect bound to a pinned authority.
+        evidence: Scoped authorization, source discrepancy, patch, original and revised hashes, and code provenance.
+
+  - id: verification
+    unit_types: [tool_result, conformance_result, review_evidence]
+    checks:
+      - id: S3-VE-01
+        phase_checks: [SWE3-01, SWE3-06, SWE3-10]
+        verify: Render each required PlantUML view offline. Resolve stable IDs, check trace completeness and export and validate ReqIF when the selected profile requires it.
+        evidence: Render results and hashes, matrix validation, applicable ReqIF XSD validation and tool versions.
+      - id: S3-VE-02
+        phase_checks: [SWE3-02, SWE3-03, SWE3-04, SWE3-05, SWE3-07, SWE3-08, SWE3-09]
+        verify: Check compilation, applicable device register definitions and static analysis on the exact candidate. Measure build size and available stack evidence. State analysis coverage and unresolved results.
+        evidence: Compiler targets, tool reports, register probes, size or stack reports and structured deviations.
+      - id: S3-VE-03
+        phase_checks: [SWE3-02, SWE3-06, SWE3-08, SWE3-09]
+        verify: For a local correction, the same independent conformance check detects the original defect and confirms the corrected behavior. Required regressions pass on the corrected copy.
+        evidence: Paired results on exact design and code hashes, required regressions and reviewed change record.
+
+  - id: independent_review
+    unit_types: [unit_verdict, phase_acceptance]
+    checks:
+      - id: S3-RV-01
+        phase_checks: [SWE3-01, SWE3-03, SWE3-04, SWE3-06, SWE3-10]
+        verify: Review each applicable checklist item against frozen evidence. Check tool claims, alternative justifications, upstream limitations and any affected adjacent units before issuing a verdict.
+        evidence: Independent review identity, scope, digests and evidence-linked verdict or finding.
+      - id: S3-RV-02
+        phase_checks: [SWE3-01, SWE3-04, SWE3-06, SWE3-09, SWE3-10]
+        verify: Apply existing shared acceptance controls to the complete phase. Every required work product, open finding and verified rework disposition is visible in the offline package and SWE.4 handoff.
+        evidence: Acceptance settings and receipt, complete verdict inventory and downstream revalidation obligations.
+
+asil_b_design_practices:
+  authority: ISO 26262-6:2018 clauses 8.4.3–8.4.5, Tables 5 and 6
+  applicability: Record the work-order safety scope separately from the recommendations being exercised. Have the inspector evaluate documented alternatives or inapplicability.
+  notations:
+    - {id: ISO6-T05-1A, asil_b: '++', verify: Use clear natural-language unit specifications and rationale.}
+    - {id: ISO6-T05-1B, asil_b: '++', verify: Assess the applicability of informal notation and its value for the unit.}
+    - {id: ISO6-T05-1C, asil_b: '+', verify: Use the selected PlantUML notation for the detailed design model.}
+  implementation:
+    - {id: ISO6-T06-1A, asil_b: '++', verify: Check single entry and exit, evidence: Control-flow report and justified deviations.}
+    - {id: ISO6-T06-1B, asil_b: '++', verify: Check dynamic allocation and required creation-time checks if used, evidence: Allocation scan and design or execution evidence.}
+    - {id: ISO6-T06-1C, asil_b: '++', verify: Check initialization before use on all applicable paths, evidence: Data-flow report and initialization paths.}
+    - {id: ISO6-T06-1D, asil_b: '++', verify: Check unintended reuse of variable names, evidence: Symbol and scope analysis.}
+    - {id: ISO6-T06-1F, asil_b: '++', verify: Check pointer restrictions and applicable bounds and lifetimes, evidence: Pointer analysis and source-linked contracts.}
+    - {id: ISO6-T06-1G, asil_b: '++', verify: Check implicit conversions, evidence: Conversion diagnostics and relevant type contracts.}
+    - {id: ISO6-T06-1H, asil_b: '++', verify: Check for hidden data and control flow, evidence: Call graph and shared-state or callback review.}
+    - {id: ISO6-T06-1I, asil_b: '++', verify: Check unconditional jumps, evidence: Control-flow analysis and independent deviations review.}
