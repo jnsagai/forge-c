@@ -859,6 +859,9 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
                                 if row["id"] != target_assumption and row["id"] in query}
         segments = {key: value for key, value in segments.items()
                     if not key.startswith("upstream_assumptions/") or key in eligible_assumptions}
+    repair_schema = obj(**{**repair_schema["properties"], "edits": array(obj(
+        location={**TEXT, "enum": list(segments)}, before=TEXT, after=TEXT,
+    ))})
     repair_context = {"finding": fix, "editable_sections": segments,
                       "required_table_fields": {field: schema["items"]["required"] for field, schema in REPAIR_TABLES.items()}}
     if not is_validation:
@@ -883,7 +886,8 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
         f"Repair the {target} in {scope} using the delivered code and applicable normative sources. "
         "Return only edits needed to close this finding and a checklist with expected, changed, evidence and "
         "adjacent_checks. Copy a unique exact before substring from the named editable section, including "
-        "enough surrounding text to disambiguate it, and provide its after text. For an empty section use an "
+        "enough surrounding text to disambiguate it, and provide its after text. Copy the location key exactly. "
+        "For an empty section use an "
         "empty before value. View sections contain PlantUML bodies. Preserve the existing SWC aliases and "
         "do not introduce a wrapper, block markers, external references or images. A numbered table section "
         "is an exact compact JSON object. Replace the whole object to edit it or use an empty after string to "
