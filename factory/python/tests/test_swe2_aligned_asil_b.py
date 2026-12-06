@@ -711,6 +711,14 @@ def test_tim_missing_ll_trace_includes_device_register_authority(tmp_path, monke
     assert added == {f"{manual}#54.5.2", f"{implementation}#{operation}:L2200-L2214"}
 
 
+def test_rework_routes_one_bound_scenario_before_its_component_finding():
+    broad = {"scope": "LL_TIM", "id": "SWE2-18", "severity": "major", "editorial": False}
+    earlier = {**broad, "scenario_id": "SC_TIM_11"}
+    later = {**broad, "scenario_id": "SC_TIM_12"}
+    critical = {**broad, "id": "SWE2-26", "severity": "critical"}
+    assert sorted([broad, later, critical, earlier], key=pilot.rework_priority) == [critical, earlier, later, broad]
+
+
 def test_tim_reinspection_transmits_a_prior_finding_for_the_same_check(inspection, design, monkeypatch):
     _, fixture_run, _, inputs, checks, seal, _, _, _ = inspection
     _, scopes, _, _ = pilot.checklist()

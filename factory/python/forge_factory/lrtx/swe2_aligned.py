@@ -2063,6 +2063,11 @@ def progress(previous, latest):
     return new < old
 
 
+def rework_priority(row):
+    scenario = row.get("scenario_id") or ""
+    return row["severity"] != "critical", row["editorial"], row["scope"], row["id"], not scenario, scenario
+
+
 def unaffected_component_changed(previous, candidate, target):
     if target not in COMPONENTS:
         return False
@@ -2318,8 +2323,7 @@ def run_pilot(ws, run, previous=None):
         latest = summary
         pending = remaining.get(current_target) if current_target else None
         if pending is None:
-            pending = min(remaining.values(), key=lambda row: (row["severity"] != "critical", row["editorial"],
-                                                              row["scope"], row["id"]))
+            pending = min(remaining.values(), key=rework_priority)
         current_target = finding_key(pending)
         if made_progress:
             routing = "Verified findings closed"
