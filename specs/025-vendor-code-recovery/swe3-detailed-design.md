@@ -34,7 +34,9 @@ The USART export contains distinct HAL and LL unit breakdown views. Its LL stati
 | Verify the candidate | One deterministic check result | Tool version, inputs, exact design and code hashes, result and bounded gaps. |
 | Inspect and accept | One independent verdict or phase acceptance record | Original inspector identity, checklist and evidence digests, findings and closure conditions, and final disposition. |
 
-Freeze every completed increment against its evidence and dependencies. Carry forward an independent PASS when the unit or item ID, inputs, checklist and inspector configuration are compatible and the evidence and its dependencies match. A change to a shared public contract, type, resource or timing assumption reopens its consumers. Preserve the source receipt of every reused verdict. On a finding, the author records the expected correction, the change, evidence of closure and adjacent checks before moving to the next item. The inspector independently closes findings. Continue rework when quality progress is verified. Apply the shared acceptance and manual-rework controls to the phase when qualified.
+Freeze every completed increment against its evidence and dependencies. Carry forward an independent PASS when the unit or item ID, inputs, checklist and inspector configuration are compatible and the evidence and its dependencies match. A change to a shared public contract, type, resource or timing assumption reopens its consumers. Preserve the source receipt of every reused verdict. On a finding, the author records the expected correction, the change, evidence of closure and adjacent checks before moving to the next item. The inspector independently closes findings. Continue rework when quality progress is verified.
+
+The [SWE.3 review profile](checklists/SWE.3.yaml) assigns checks to individual units and to the whole detailed design. Its progress stages give the floor the countable work for each cell. The [shared process policy](../../config/factory/process-acceptance-policy.yaml) supplies the ASPICE threshold and default automatic handoff, with manual rework available as an operator setting. A score above threshold supports pass with findings only after the recorded quality loop reaches its stopping condition, the mandatory evidence passes and the remaining findings qualify for carry-forward.
 
 ## Source precedence and implementation
 
@@ -64,6 +66,13 @@ The [TIM base-lifecycle example](examples/TIM-base-lifecycle.puml) shows how two
 ```
 
 The current local LL author enumerates one unit per SWE.2 function and assembles code before rendering the detailed design. Keep that route available for previously issued work orders. The grouped vendor path will need an explicit profile and adapter to the accepted SWE.2 PlantUML evidence and trace inventory. The existing trace parser accepts multiple function names per unit and can be reused with the versioned grouped-unit mapping. See the [local LL author](../../factory/python/forge_factory/lrtx/swe3.py), [trace tooling](../../factory/python/forge_factory/inspection/swtrace.py) and [vendor recovery plan](plan.md).
+
+The first implementation slice verifies the SWE.2 receipt, full inspection and frozen work products. It can also check an authored unit map against the accepted operations and their SWC ownership. Run the read-only preflight with the producing order's architecture directory. For an optional unit map, use a JSON object with a `units` list. Each unit supplies `id`, `component`, `responsibility` and `operations`, and the map covers every accepted operation in scope exactly once.
+
+```bash
+PYTHONPATH=factory/python python3 -m forge_factory.lrtx.swe3_handoff \
+  /path/to/accepted-swe2-order/architecture --unit-map /path/to/units.json
+```
 
 ## Workshop evidence
 

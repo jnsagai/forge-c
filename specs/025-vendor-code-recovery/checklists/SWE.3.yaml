@@ -1,0 +1,68 @@
+# Scope assignments for the grouped vendor-recovery SWE.3 pilot.
+# Existing brownfield criteria and shared acceptance controls supply the phase gate.
+schema: forge-c/swe3-review-scopes/1
+phase: SWE.3
+version: 1
+status: draft
+base_checklist: factory/checklists/v0.4-brownfield/SWE.3.yaml
+unit_checklist: SWE.3-units.yaml
+
+review_scopes:
+  per_unit:
+    key: Stable SWU ID and check ID
+    unit_checklist_items:
+      - S3-UN-01
+      - S3-DD-01
+      - S3-DD-02
+      - S3-DD-03
+      - S3-DD-04
+      - S3-SP-01
+      - S3-CO-01
+      - S3-CO-02
+      - S3-VE-01
+      - S3-VE-02
+      - S3-VE-03
+      - S3-RV-01
+    instructions: >-
+      Inspect one software unit at a time. Use the applicable unit checklist and review its
+      ownership, interface contract, behavior, specification items, implementation and tool evidence.
+      Record one verdict for each applicable check. Judge the applicable ASIL B recommendations
+      separately and cite evidence for their disposition, including any justified alternatives.
+  whole_detailed_design:
+    key: SWE.3 baseline ID and check ID
+    unit_checklist_items: [S3-IN-01, S3-IN-02, S3-UN-02, S3-SP-02, S3-RV-02]
+    instructions: >-
+      Inspect the whole baseline independently after its unit checks are complete. Verify input and
+      scope binding, operation coverage, agreement at unit boundaries, shared resources and aggregate
+      impact, full traceability, implementation evidence and completeness of the SWE.4 handoff.
+    cross_unit_checks:
+      - id: S3-WH-01
+        phase_checks: [SWE3-01, SWE3-02, SWE3-03]
+        verify: Check that both ends of each unit interface agree on types, ranges, state, errors and calling context. Assess shared register, memory, interrupt and DMA ownership across the design.
+        evidence: Unit contracts, connected interaction views, HSI references and shared-resource analysis.
+      - id: S3-WH-02
+        phase_checks: [SWE3-03, SWE3-04, SWE3-05, SWE3-07, SWE3-08]
+        verify: Reconcile aggregate resource estimates, applicable safety controls, guideline findings and tool coverage with the build configuration. Verify applicable limits have approved sources and review the impacts of unresolved evidence.
+        evidence: Resource and safety analyses, revision-bound tool reports and inspected dispositions.
+      - id: S3-WH-03
+        phase_checks: [SWE3-06, SWE3-09, SWE3-10]
+        verify: Verify all required design, source, trace and review artifacts on one baseline. Include remaining findings, assumptions and independent closure conditions in the SWE.4 handoff.
+        evidence: Baseline receipt, forward and reverse trace matrices, unit verdict inventory and downstream handoff record.
+
+progress:
+  - {id: intake, name: Verify the SWE.2 handoff, unit: Input or inherited finding}
+  - {id: decomposition, name: Allocate software units, unit: Unit or operation allocation}
+  - {id: detailed_design, name: Author detailed design, unit: Unit contract or behavior view}
+  - {id: specification, name: Refine software requirements, unit: USPEC item}
+  - {id: construction, name: Construct or reconcile code, unit: Implementation symbol or local defect}
+  - {id: verification, name: Verify the baseline, unit: Tool or conformance result}
+  - {id: independent_review, name: Inspect units and design, unit: Scoped verdict}
+  - {id: rework, name: Rework individual findings, unit: Finding with independent closure evidence}
+  - {id: handoff, name: Accept and hand off to SWE.4, unit: Phase receipt}
+
+acceptance:
+  policy: config/factory/process-acceptance-policy.yaml
+  process: SWE.3
+  require_complete_scoped_inspection: true
+  mandatory_evidence: [design, implementation, trace, safety, applicable_tool_results]
+  rework: VERIFIED_PROGRESS
