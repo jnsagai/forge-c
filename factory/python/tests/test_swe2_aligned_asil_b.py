@@ -506,7 +506,8 @@ def test_tim_publishes_and_recovers_individual_inspection_batches(inspection, de
         if interrupt_second_batch and len(calls) == 2:
             raise pilot.Refused("no verdict in this batch")
         if not interrupt_second_batch and len(calls) == 1:
-            assert pilot.read(ws / "status.json")["progress"] == {"judged": 8, "passed": 7, "total": 74}
+            size = pilot.TIM_COMPONENT_INSPECTION_BATCH_SIZE
+            assert pilot.read(ws / "status.json")["progress"] == {"judged": size, "passed": size - 1, "total": 74}
         practices = pilot.asil_b_items(review_checks, assigned)
         assumptions = [verdict(assumption["id"])] if scope == pilot.OVERALL and include_assumptions else []
         assert bool(assumptions) == (scope == pilot.OVERALL and "SWE2-10" in assigned)
@@ -532,7 +533,13 @@ def test_tim_publishes_and_recovers_individual_inspection_batches(inspection, de
     assert pilot.freeze(resumed_run, recovered, inputs, seal) == baseline
     calls.clear()
     interrupt_second_batch = False
-    review = pilot.inspect_all(resumed_run, resumed_run, manifest, recovered, baseline, inputs, checks, scopes, seal, cache)
+    target_scope = pilot.COMPONENTS[1]
+    target = pilot.checks_for(target_scope, scopes, manifest)[-1]
+    review = pilot.inspect_all(resumed_run, resumed_run, manifest, recovered, baseline, inputs, checks, scopes, seal,
+                               cache, priority=(target_scope, target))
+    assert calls[0][0] == target_scope and calls[0][1][0] == target
+    assert all(len(batch) <= pilot.TIM_COMPONENT_INSPECTION_BATCH_SIZE
+               for scope, batch in calls if scope in pilot.COMPONENTS)
     assert not (set(first_checks) & {item for scope, batch in calls if scope == first_scope for item in batch})
     assert review[first_scope]["reused_checks"] == sorted(first_checks)
     assert review[pilot.OVERALL]["upstream_assumptions"] == [verdict(assumption["id"])]

@@ -37,6 +37,7 @@ BASELINE = f"configuration/baselines/SWE.1/{SOURCE_BASELINE}.json"
 INSPECTION = f"inspection/SWE.1/{SOURCE_INSPECTION}.json"
 THRESHOLD = 90
 TIM_INSPECTION_BATCH_SIZE = 8
+TIM_COMPONENT_INSPECTION_BATCH_SIZE = 4
 TIM_ASSUMPTION_BATCH_SIZE = 4
 UPSTREAM_FINDINGS_SOURCE = "SWE.1 findings requiring SWE.2 assumptions"
 NUMERIC_SOURCE_GAPS = {
@@ -1576,14 +1577,18 @@ def retained_checks(prior):
     return {row["id"] for row in prior["items"] if row["verdict"] == "PASS" and row["id"] not in failed}
 
 
-def inspection_batches(remaining):
+def inspection_batches(scope, remaining, preferred=None):
     if MODULE != "tim":
         return [remaining]
     batches = []
     if "SWE2-10" in remaining:
         batches.append(["SWE2-10"])
     checks = [item for item in remaining if item != "SWE2-10"]
-    batches.extend(checks[i:i + TIM_INSPECTION_BATCH_SIZE] for i in range(0, len(checks), TIM_INSPECTION_BATCH_SIZE))
+    if preferred in checks:
+        checks.remove(preferred)
+        checks.insert(0, preferred)
+    size = TIM_INSPECTION_BATCH_SIZE if scope == OVERALL else TIM_COMPONENT_INSPECTION_BATCH_SIZE
+    batches.extend(checks[i:i + size] for i in range(0, len(checks), size))
     return batches
 
 
@@ -1608,7 +1613,8 @@ def publish_inspection(run, scope, current, baseline, inputs, checklist_seal, as
            scope_progress=by_scope)
 
 
-def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache, *, retry_modes=None):
+def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache, *,
+                retry_modes=None, priority=()):
     verify_frozen(run, baseline, current, inputs, checklist_seal)
     evidence = {}
     pending = {}
@@ -1659,6 +1665,9 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
         evidence[scope] = review
         pending[scope] = [check for check in assigned if check not in retained]
 
+    priority_scope, priority_check = priority[:2] if len(priority) >= 2 else (None, None)
+    if MODULE == "tim" and priority_scope in pending and priority_check in pending[priority_scope]:
+        pending = {priority_scope: pending[priority_scope], **pending}
     if any(review["items"] or review.get("pending_upstream_assumptions") for review in evidence.values()):
         focus = next(iter(pending), SCOPES[-1])
         publish_inspection(run, focus, current, baseline, inputs, checklist_seal, assignments, evidence, cache)
@@ -1666,7 +1675,7 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
         status(run, state="INSPECTING", baseline=baseline, scope=scope)
         retry_mode = (retry_modes or {}).get(scope)
         review = evidence[scope]
-        for batch in inspection_batches(remaining):
+        for batch in inspection_batches(scope, remaining, priority_check if scope == priority_scope else None):
             options = {"schema_mode": retry_mode} if retry_mode in {"json_object", "json_schema"} else {}
             retry_mode = None  # A previous batch's fallback cannot qualify this batch's response format.
             split_assumptions = MODULE == "tim" and scope == OVERALL and len(upstream_ids) > TIM_ASSUMPTION_BATCH_SIZE
@@ -1916,6 +1925,10 @@ def run_pilot(ws, run, previous=None):
     else:
         current, cache = recover_checkpoint(previous, inputs, checklist_seal, controls)
     retry_modes = inspection_retry_modes(previous)
+    previous_repair = ()
+    if MODULE == "tim" and previous and (previous / "status.json").is_file():
+        target = read(previous / "status.json").get("repair_target") or {}
+        previous_repair = (target.get("id") or "").split(" · ")
     execution_mode = os.environ.get("FORGE_SWE2_EXECUTION_MODE")
     swe2_acceptance.register(run, controls, {**handoff, "module": MODULE.upper(), "assumption_sources": upstream,
                                            "execution_mode": execution_mode}, inputs, previous)
@@ -1949,7 +1962,7 @@ def run_pilot(ws, run, previous=None):
                     progress={"judged": 0, "passed": 0, "total": sum(len(assigned) for assigned in controls["checks"].values())},
                     scope_progress={}, inspection_updated_at=None, focus=None)
         review = inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache,
-                             retry_modes=retry_modes)
+                             retry_modes=retry_modes, priority=current_target or previous_repair)
         summary = score(review, checks)
         if bind_inputs(ws)[1] != inputs:
             raise Refused("UPSTREAM_CHANGED_DURING_INSPECTION")
