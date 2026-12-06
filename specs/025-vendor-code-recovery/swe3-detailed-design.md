@@ -46,9 +46,17 @@ Build an explicit chain from **SWE.1 SWR → SWE.2 component, operation, scenari
 
 Keep the original delivery immutable. If the work order permits a local `FIX_ALLOWED` repair and conformance evidence verifies a document-to-code divergence, correct the affected behavior in an isolated copy. Bind the repair to the normative reference, accepted requirement, architecture element, unit and allowed code scope. Reproduce the original failure, verify the corrected copy with the same independent check and run applicable regressions. Use the inspected final code revision when freezing or rebuilding the as-built detail design.
 
-## ASIL B design practices
+## Automotive SPICE SWE.3
 
-Map designated ASIL B design practices to the work order's safety scope and to exact evidence. ISO 26262-6:2018 clause 8.4.3 covers design notations and the properties of consistency, comprehensibility, maintainability and verifiability. Table 5 rates natural language and informal notation `++` for ASIL B. PlantUML is the project's selected UML notation and the unit specification uses precise natural language. Check the `++` Table 6 items in the [unit checklist](checklists/SWE.3-units.yaml). Record an applicable alternative or justified inapplicability with evidence and obtain the inspector's disposition. Use deterministic tool reports for the properties they establish and independent review for the remainder.
+The 4.0 base practices cover static design (`BP1`), dynamic design (`BP2`), unit construction (`BP3`), consistency and bidirectional traceability (`BP4`), and communication of the agreed design and developed units (`BP5`). The [review profile](checklists/SWE.3.yaml) maps each practice to checks and records the four corresponding information items. [VDA QMC PAM 4.0, §4.4.3](https://vda-qmc.de/wp-content/uploads/2023/12/Automotive-SPICE-PAM-v40.pdf#page=49)
+
+## ISO 26262 ASIL B methods and properties
+
+Under ISO 26262-6:2018 clause 8.4.3, the detailed design should demonstrate consistency, comprehensibility, maintainability and verifiability. Table 5 rates natural language and informal notation `++` for ASIL B. The proposal combines precise natural-language unit specifications with PlantUML, the selected UML notation. Semi-formal UML has a `+` rating in this table. [ISO 26262-6:2018](https://www.iso.org/standard/68388.html)
+
+Clause 8.4.5 checks whether the implementation preserves execution order, interface consistency, correct control and data flow, simplicity, readability, robustness, suitability for modification and verifiability. Table 6 gives eight ASIL B `++` ratings. They cover a single entry and exit, avoidance of dynamic objects or creation-time checks, initialization, avoiding reuse of variable names, limiting pointer use, avoiding implicit conversions, making control and data dependencies visible, and avoiding unconditional jumps. [Unit checklist](checklists/SWE.3-units.yaml)
+
+Bind each applicable property to the allocated software requirements, architecture and HSI. Record the selected method and the reason it meets the objective. For a justified alternative, the independent inspector evaluates the evidence under clause 4.3. Tool evidence has the scope of its checked rules and configuration. The package carries the design specification under 8.5.1 and the unit implementation under 8.5.2. [ISO 26262-6:2018](https://www.iso.org/standard/68388.html)
 
 ## First implementation slice
 

@@ -126,8 +126,15 @@ stages:
         evidence: Acceptance settings and receipt, complete verdict inventory and downstream revalidation obligations.
 
 asil_b_design_practices:
-  authority: ISO 26262-6:2018 clauses 8.4.3–8.4.5, Tables 5 and 6
-  applicability: Record the work-order safety scope separately from the recommendations being exercised. Have the inspector evaluate documented alternatives or inapplicability.
+  authority: ISO 26262-6:2018 clauses 4.3, 8.4 and 8.5, Tables 5 and 6
+  source: https://www.iso.org/standard/68388.html
+  applicability: Record the approved safety scope and applicable allocated software requirements, architecture and HSI. Have the inspector evaluate applicability and the evidence for any alternative.
+  method_selection: Prefer higher-rated entries for ASIL B and justify how the selected method or combination meets the relevant objective under clause 4.3.
+  design_properties:
+    - {id: ISO6-8.4.3-A, property: Consistency, evidence: 'Agreement among design views, interfaces and trace records.'}
+    - {id: ISO6-8.4.3-B, property: Comprehensibility, evidence: 'Defined terminology, legible behavior views and precise operation contracts.'}
+    - {id: ISO6-8.4.3-C, property: Maintainability, evidence: Cohesive responsibilities and explicit dependencies with linked design decisions.}
+    - {id: ISO6-8.4.3-D, property: Verifiability, evidence: 'Observable conditions, expected results and traceable verification inputs.'}
   notations:
     - {id: ISO6-T05-1A, asil_b: '++', verify: Use clear natural-language unit specifications and rationale.}
     - {id: ISO6-T05-1B, asil_b: '++', verify: Assess the applicability of informal notation and its value for the unit.}
@@ -141,3 +148,15 @@ asil_b_design_practices:
     - {id: ISO6-T06-1G, asil_b: '++', verify: Check implicit conversions, evidence: Conversion diagnostics and relevant type contracts.}
     - {id: ISO6-T06-1H, asil_b: '++', verify: Check for hidden data and control flow, evidence: Call graph and shared-state or callback review.}
     - {id: ISO6-T06-1I, asil_b: '++', verify: Check unconditional jumps, evidence: Control-flow analysis and independent deviations review.}
+  implementation_properties:
+    - {id: ISO6-8.4.5-A, property: Correct execution order, evidence: Call order matches applicable architectural behavior and state constraints.}
+    - {id: ISO6-8.4.5-B, property: Consistent unit interfaces, evidence: Matching provider and consumer contracts and implementation signatures.}
+    - {id: ISO6-8.4.5-C, property: Correct control and data flow, evidence: 'Inputs, branches, state updates and effects agree within and between units.'}
+    - {id: ISO6-8.4.5-D, property: Simplicity, evidence: Scoped responsibilities and a rationale for necessary complexity.}
+    - {id: ISO6-8.4.5-E, property: Readability and comprehensibility, evidence: 'Consistent naming, understandable code and clear state and branch descriptions.'}
+    - {id: ISO6-8.4.5-F, property: Robustness, evidence: Evidence for handling implausible inputs and applicable failure paths.}
+    - {id: ISO6-8.4.5-G, property: Suitability for modification, evidence: Traceable change impact and contained dependencies.}
+    - {id: ISO6-8.4.5-H, property: Verifiability, evidence: Checkable outcomes and evidence for the implementation under review.}
+  work_products:
+    '8.5.1': Software unit design specification
+    '8.5.2': Software unit implementation

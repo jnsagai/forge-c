@@ -32,15 +32,20 @@ def review_profile() -> dict:
     whole = scopes["whole_detailed_design"]["unit_checklist_items"]
     assigned = individual + whole + [check["id"] for check in cross_checks]
     phase_checks = {row["id"] for row in load_yaml(ancestor)["checks"] + base["additional_checks"]}
+    aspice = {row["id"]: row["checks"] for row in phase["automotive_spice"]["base_practices"]}
+    asil_b = units["asil_b_design_practices"]
     if (sha256_file(ancestor) != base["extends"]["sha256"] or phase["phase"] != "SWE.3"
             or units["phase"] != phase["phase"] or units["phase_checklist"] != phase["base_checklist"]
             or phase["phase"] not in policy["native_processes"] or len(assigned) != len(set(assigned))
             or Counter(individual + whole) != Counter(expected)
+            or set(aspice) != {f"SWE.3.BP{number}" for number in range(1, 6)}
+            or any(not checks or not set(checks) <= set(assigned) for checks in aspice.values())
             or {key for row in unit_checks + cross_checks for key in row["phase_checks"]} != phase_checks):
         raise ValueError("SWE3_REVIEW_PROFILE_INVALID")
     return {"sha256": swe2.identity([sha256_file(path) for path in (SCOPES, units_path, base_path, ancestor, policy_path)]),
             "per_unit": individual, "whole_detailed_design": assigned[len(individual):],
-            "settings": policy["defaults"], "progress": phase["progress"]}
+            "settings": policy["defaults"], "progress": phase["progress"],
+            "aspice_base_practices": aspice, "asil_b_design_practices": asil_b}
 
 
 def accepted_architecture(run: Path) -> dict:

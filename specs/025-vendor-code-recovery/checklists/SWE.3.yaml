@@ -26,8 +26,8 @@ review_scopes:
     instructions: >-
       Inspect one software unit at a time. Use the applicable unit checklist and review its
       ownership, interface contract, behavior, specification items, implementation and tool evidence.
-      Record one verdict for each applicable check. Judge the applicable ASIL B recommendations
-      separately and cite evidence for their disposition, including any justified alternatives.
+      Record one verdict for each applicable check. Judge the applicable ASIL B methods, principles
+      and properties separately and cite evidence for their disposition, including justified alternatives.
   whole_detailed_design:
     key: SWE.3 baseline ID and check ID
     unit_checklist_items: [S3-IN-01, S3-IN-02, S3-UN-02, S3-SP-02, S3-RV-02]
@@ -46,8 +46,34 @@ review_scopes:
         evidence: Resource and safety analyses, revision-bound tool reports and inspected dispositions.
       - id: S3-WH-03
         phase_checks: [SWE3-06, SWE3-09, SWE3-10]
-        verify: Verify all required design, source, trace and review artifacts on one baseline. Include remaining findings, assumptions and independent closure conditions in the SWE.4 handoff.
-        evidence: Baseline receipt, forward and reverse trace matrices, unit verdict inventory and downstream handoff record.
+        verify: Verify all required design, source, trace and review artifacts on one baseline. Include remaining findings, assumptions and independent closure conditions in the SWE.4 handoff. Record communication of the agreed design and developed units to affected parties.
+        evidence: Baseline receipt, forward and reverse trace matrices, unit verdict inventory, and versioned handoff and communication records.
+
+automotive_spice:
+  version: '4.0'
+  source: https://vda-qmc.de/wp-content/uploads/2023/12/Automotive-SPICE-PAM-v40.pdf#page=49
+  process: SWE.3
+  base_practices:
+    - id: SWE.3.BP1
+      checks: [S3-UN-01, S3-DD-01]
+      evidence: Unit decomposition, static relationships, typed interface contracts, valid input and output domains and applicable measurement units.
+    - id: SWE.3.BP2
+      checks: [S3-DD-02, S3-DD-03, S3-WH-01]
+      evidence: Behavior views that refine architectural scenarios, including applicable unit interactions, state, ordering and error paths.
+    - id: SWE.3.BP3
+      checks: [S3-CO-01, S3-CO-02, S3-VE-02, S3-VE-03]
+      evidence: Defined implementation symbols, revision-bound source, applicable coding-rule assessment and code-to-design evidence.
+    - id: SWE.3.BP4
+      checks: [S3-UN-02, S3-SP-01, S3-SP-02, S3-VE-01, S3-WH-01]
+      evidence: Verified consistency and resolvable forward and reverse links among requirements, architecture, detailed design and code.
+    - id: SWE.3.BP5
+      checks: [S3-RV-02, S3-WH-03]
+      evidence: Agreed design and developed units identified by version, with the receiving parties and communication record.
+  information_items:
+    '04-05': Software detailed design
+    '11-05': Software unit
+    '13-51': Consistency evidence
+    '13-52': Communication evidence
 
 progress:
   - {id: intake, name: Verify the SWE.2 handoff, unit: Input or inherited finding}

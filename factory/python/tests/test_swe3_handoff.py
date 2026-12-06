@@ -112,3 +112,21 @@ def test_swe3_review_profile_binds_disjoint_scopes_and_shared_acceptance():
     assert "S3-DD-01" in profile["per_unit"]
     assert "S3-WH-01" in profile["whole_detailed_design"]
     assert [row["id"] for row in profile["progress"]][-2:] == ["rework", "handoff"]
+
+
+def test_swe3_profile_binds_the_aspice_practices_and_asil_b_methods_and_properties():
+    profile = review_profile()
+    assert set(profile["aspice_base_practices"]) == {f"SWE.3.BP{number}" for number in range(1, 6)}
+    assert "S3-WH-03" in profile["aspice_base_practices"]["SWE.3.BP5"]
+    practices = profile["asil_b_design_practices"]
+    assert {row["id"] for row in practices["notations"] if row["asil_b"] == "++"} == {
+        "ISO6-T05-1A", "ISO6-T05-1B",
+    }
+    assert {row["id"] for row in practices["implementation"] if row["asil_b"] == "++"} == {
+        f"ISO6-T06-1{entry}" for entry in "ABCDFGHI"
+    }
+    for property_group, clause, items in (("design_properties", "8.4.3", "ABCD"),
+                                          ("implementation_properties", "8.4.5", "ABCDEFGH")):
+        rows = practices[property_group]
+        assert {row["id"] for row in rows} == {f"ISO6-{clause}-{entry}" for entry in items}
+        assert all(set(row) == {"id", "property", "evidence"} and row["evidence"] for row in rows)
