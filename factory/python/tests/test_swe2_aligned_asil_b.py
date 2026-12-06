@@ -139,6 +139,43 @@ def test_scoped_repair_requires_unique_original_text_and_preserves_peer(design):
         pilot.apply_scoped_repair(design, "HAL_SPI", patch)
 
 
+def test_tim_rework_schema_requires_each_checklist_answer(design, monkeypatch):
+    monkeypatch.setattr(pilot, "evidence", lambda *_: [])
+    checks, scopes, _, _ = pilot.checklist()
+    fix = {**verdict("SWE2-20", "FAIL"), "scope": "HAL_SPI"}
+
+    def author(_model, _role, _task, _instructions, _sources, _criteria, schema, **options):
+        invalid = {"edits": [], "repair": {**design["repair"], "changed": "  "}}
+        errors = pilot.structured.validate(invalid, schema)
+        assert all(any(error.startswith(f"$.repair.{field}:") for error in errors) for field in design["repair"])
+        valid = {"edits": [], "repair": dict.fromkeys(design["repair"], "Verified the targeted change.")}
+        assert not pilot.structured.validate(valid, schema)
+        return valid
+
+    monkeypatch.setattr(pilot, "model_call", author)
+    result = pilot.tim_scoped_repair(Path.cwd(), {}, design, fix, checks, scopes)
+    assert all(value.strip() for value in result["repair"].values())
+
+
+def test_scoped_repair_binds_numbered_table_row_without_an_echo(design):
+    original = {"id": "IF_IRQ", "contract": "The platform configures the interrupt."}
+    neighbor = {"id": "IF_DMA", "contract": "The software owns its DMA callback."}
+    candidate = {**design, "interfaces": [original, neighbor]}
+    revised = {**original, "contract": "The platform configures the interrupt priority before enabling it."}
+    old_json = json.dumps(original, indent=2, sort_keys=True)
+    for before in ("", old_json):
+        patch = {"edits": [{"location": "interfaces/0", "before": before, "after": json.dumps(revised)}],
+                 "repair": design["repair"]}
+        assert pilot.apply_scoped_repair(candidate, "HAL_SPI", patch, allowed={"interfaces/0"})["interfaces"] == [
+            revised, neighbor]
+    patch["edits"][0]["before"] = json.dumps(neighbor)
+    with pytest.raises(pilot.RepairRefused, match="REPAIR_ANCHOR_IS_NOT_UNIQUE:interfaces/0"):
+        pilot.apply_scoped_repair(candidate, "HAL_SPI", patch, allowed={"interfaces/0"})
+    with pytest.raises(pilot.RepairRefused, match="REPAIR_LOCATION_OUTSIDE_SCOPE:interfaces/0"):
+        pilot.apply_scoped_repair(candidate, "HAL_SPI", patch, allowed={"interfaces/1"})
+    assert candidate["interfaces"] == [original, neighbor]
+
+
 def test_author_candidate_resume_checks_the_input_and_content_binding(tmp_path, design):
     run = tmp_path / "order" / "architecture"
     checks, scopes, checklist_seal, _ = pilot.checklist()
@@ -420,7 +457,7 @@ def test_tim_rework_exposes_only_the_assumption_named_in_the_finding(design, mon
             assert "upstream_assumptions/0" not in context["editable_sections"]
             assert not any(key.startswith(("allocation/", "scenarios/")) for key in context["editable_sections"])
             answer = {"edits": [], "assumption": {key: value for key, value in changed.items() if key != "id"},
-                      "repair": design["repair"]}
+                      "repair": dict.fromkeys(design["repair"], "Verified the targeted revalidation.")}
             assert not pilot.structured.validate(answer, schema)
             return answer
         return {"edits": [{"location": "upstream_assumptions/0", "before": before, "after": after}],

@@ -90,6 +90,9 @@ DESIGN = obj(
     )),
     repair=obj(expected=TEXT, changed=TEXT, evidence=TEXT, adjacent_checks=TEXT),
 )
+COMPLETE_REPAIR_CHECKLIST = obj(**{
+    field: {**TEXT, "minLength": 1, "pattern": r"\S"} for field in DESIGN["properties"]["repair"]["required"]
+})
 REVIEW_FIELDS = dict(
     id=TEXT,
     verdict={"type": "string", "enum": ["PASS", "FAIL"]},
@@ -716,7 +719,7 @@ def tim_sequence_repair(ws, manifest, current, fix):
         instructions += (" Use the supplied register sections to determine applicability to TIM2 through TIM5. "
                          "Record unsupported operations as outside the target behavior. Record applicable behavior "
                          "with no SWE.1 link as an upstream gap, with no fabricated SWR ID.")
-    schema = obj(body=TEXT, repair=DESIGN["properties"]["repair"])
+    schema = obj(body=TEXT, repair=COMPLETE_REPAIR_CHECKLIST)
     result = model_call(AUTHOR, "swe2-author", f"repair-sequence:{scenario_id}", instructions, sources, [], schema,
                         optional_sources=optional)
     replacement = normalize_sequence_body(author_view_body(result["body"])).strip()
@@ -821,6 +824,16 @@ def apply_scoped_repair(design, scope, patch, *, allowed=None):
         if key not in segments or (allowed is not None and key not in allowed):
             raise RepairRefused(f"REPAIR_LOCATION_OUTSIDE_SCOPE:{key}")
         body = segments[key]
+        field, _, slot = key.partition("/")
+        if field in REPAIR_TABLES and slot.isdecimal() and body == original[key]:
+            if not before:
+                before = body
+            elif before != body:
+                try:
+                    if json.loads(before) == json.loads(body):
+                        before = body
+                except ValueError:
+                    pass
         if (before and body.count(before) != 1) or (not before and body):
             raise RepairRefused(f"REPAIR_ANCHOR_IS_NOT_UNIQUE:{key}")
         segments[key] = body.replace(before, after, 1) if before else after
@@ -889,6 +902,8 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     target_assumption = fix.get("assumption_id")
     registered_assumption = None
     repair_schema = REPAIR_SCHEMA
+    if not is_validation:
+        repair_schema = obj(**{**REPAIR_SCHEMA["properties"], "repair": COMPLETE_REPAIR_CHECKLIST})
     if target_assumption:
         for i, row in enumerate(current["upstream_assumptions"]):
             if row["id"] == target_assumption and f"upstream_assumptions/{i}" in segments:
@@ -899,7 +914,7 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
         # Assumption revalidation may update its architectural context. Keep the sealed SWE.1 mappings fixed.
         segments = {key: value for key, value in segments.items() if not key.startswith(("allocation/", "scenarios/"))}
         assumption_fields = REPAIR_TABLES["upstream_assumptions"]["items"]["properties"]
-        repair_schema = obj(**REPAIR_SCHEMA["properties"],
+        repair_schema = obj(**repair_schema["properties"],
                             assumption=obj(**{key: spec for key, spec in assumption_fields.items() if key != "id"}))
     if not is_validation:
         # A finding gets only the assumption rows it names. Keep the others bound to the baseline.
@@ -943,9 +958,10 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
         "enough surrounding text to disambiguate it, and provide its after text. Copy the location key exactly. "
         "For an empty section use an "
         "empty before value. View sections contain PlantUML bodies. Preserve the existing SWC aliases and "
-        "do not introduce a wrapper, block markers, external references or images. A numbered table section "
-        "is an exact compact JSON object. Replace the whole object to edit it or use an empty after string to "
-        "remove it. For a table's add section, return a JSON array with new objects of that table's schema. "
+        "do not introduce a wrapper, block markers, external references or images. A numbered table key already "
+        "binds the exact original row. To replace it, set before to an empty string and put the full JSON object "
+        "in after. To remove the row, leave after empty too. For a table's add section, return a JSON array "
+        "with new objects of that table's schema. "
         "The existing trace inventories, mandatory safety practices and upstream assumptions still apply. "
         "Keep unrelated text, links, assumptions, decisions and architecture behavior intact. Ground every "
         "changed engineering claim in the supplied evidence and retain the independent safety review. "
