@@ -299,9 +299,9 @@ def evidence(ws, scope, manifest, *, include_delivery=False, assumption_ids=None
     return sources
 
 
-def tim_sources(ws, scope, manifest, reqs, *, assumption_evidence="", targeted=False):
+def tim_sources(ws, scope, manifest, reqs, *, assumption_evidence="", targeted=False, operations=None):
     cited = {(link["input_id"], link["locator"]) for row in reqs for link in row["links"]}
-    operations = set(inventory(ws, scope))
+    operations = set(inventory(ws, scope) if operations is None else operations)
     overview = scope == OVERALL
     representatives = {}
     if overview and not targeted:
@@ -477,6 +477,7 @@ AUTHOR_REPAIR_CHECKS = {
     "DECISIONS_OR_ANALYSIS_MISSING": "Complete the empty decisions or analyses section from the authoritative sources and model.",
     "HARDWARE_ACCESS_OUTCOME_UNSUPPORTED": "Remove the unsupported wrong-domain write claim from both affected sections.",
     "HAL_LIFECYCLE_TRANSITIONS_MISSING": "Model observed lifecycle changes between named HAL states.",
+    "REPAIR_SCENARIO_CALL_TEXT_INVALID": "Keep one named group and use exact delivered operation names in its messages.",
 }
 
 
@@ -627,6 +628,59 @@ def normalize_sequence_body(text):
                 inside_note = True
         lines.append(line)
     return "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+
+
+TIM_SEQUENCE_HEADER = re.compile(r"(?m)^group (SC_TIM_\d+) [^\n]+\n")
+TIM_SEQUENCE_MESSAGE = re.compile(r"(?m)^\s*[\w.]+\s*[-.]+>+\s*[\w.]+\s*:\s*([^\n]+)")
+TIM_CORRUPTED_CALL = re.compile(r"TIMTIT|TIMTIMTIM")
+
+
+def tim_sequence_groups(body):
+    headers = list(TIM_SEQUENCE_HEADER.finditer(body))
+    return {match[1]: (match.start(), headers[index + 1].start() if index + 1 < len(headers) else len(body))
+            for index, match in enumerate(headers)}
+
+
+def tim_sequence_repair(ws, manifest, current, fix):
+    scope, scenario_id = fix["scope"], fix["scenario_id"]
+    scenario = tim_author_contract(ws)["scenarios"].get(scenario_id)
+    if not scenario or scenario["component"] != scope:
+        raise RepairRefused("REPAIR_SCENARIO_OUTSIDE_SCOPE")
+    bodies = view_blocks(current["dynamic"].strip())
+    owner = bodies[scope]
+    bounds = tim_sequence_groups(owner).get(scenario_id)
+    if not bounds:
+        raise RepairRefused("REPAIR_SCENARIO_SCOPE_MISSING")
+    start, end = bounds
+    header, separator, previous = owner[start:end].partition("\nend note\n")
+    if not separator or not previous.rstrip().endswith("\nend"):
+        raise RepairRefused("REPAIR_SCENARIO_STRUCTURE_INVALID")
+    operations = set(scenario["operations"])
+    requirements = [row for row in selected_requirements(ws, scope) if operations.intersection(row["operations"])]
+    context = {"scenario_id": scenario_id, "scope": scope, "operations": scenario["operations"],
+               "requirements": requirements, "participants": bodies["SHARED"],
+               "inspection_finding": fix}
+    sources = [{"path": "frozen scenario bindings and inspection finding", "sha256": identity(context),
+                "text": json.dumps(context, ensure_ascii=False)}]
+    optional = tim_sources(ws, scope, manifest, requirements, operations=operations)
+    instructions = (
+        "Replace the behavior in the named sequence group using the delivered APIs and pinned device references. "
+        "Use the supplied participant aliases. Return only the PlantUML body inside the group and the repair checklist. "
+        "Provide representative calls with exact operation names, relevant guards, failure handling and SWE.1 IDs. "
+        "Retain the surrounding group and factory-owned trace inventory. Leave unsupported behavior unverified."
+    )
+    schema = obj(body=TEXT, repair=DESIGN["properties"]["repair"])
+    result = model_call(AUTHOR, "swe2-author", f"repair-sequence:{scenario_id}", instructions, sources, [], schema,
+                        optional_sources=optional)
+    replacement = normalize_sequence_body(author_view_body(result["body"])).strip()
+    if TIM_SEQUENCE_HEADER.search(replacement) or TIM_CORRUPTED_CALL.search(replacement):
+        raise RepairRefused("REPAIR_SCENARIO_CALL_TEXT_INVALID")
+    calls = {operation for label in TIM_SEQUENCE_MESSAGE.findall(replacement)
+             for operation in re.findall(r"\b\w+\b", label)}
+    if not operations.intersection(calls):
+        raise RepairRefused("REPAIR_SCENARIO_PUBLIC_CALL_MISSING")
+    bodies[scope] = owner[:start] + header + separator + replacement + "\nend\n" + owner[end:]
+    return {**current, "dynamic": compose_view(bodies), "repair": result["repair"]}
 
 
 def normalize_state_body(text, scope):
@@ -1026,6 +1080,8 @@ def record_design(ws, run, design, cycle):
 
 def create_design(ws, manifest, current=None, fix=None):
     if MODULE == "tim" and fix and fix["id"] != "AUTHOR_VALIDATION":
+        if fix.get("scenario_id"):
+            return tim_sequence_repair(ws, manifest, current, fix)
         checks, scopes, _, _ = checklist()
         return tim_scoped_repair(ws, manifest, current, fix, checks, scopes)
     if MODULE == "tim" and current and fix:
@@ -1630,6 +1686,7 @@ def tim_access_evidence_finding(ws, manifest, design):
         return []
     return [{
         "id": TIM_WRONG_DOMAIN_CHECK, "authority_id": "TIM_WRONG_DOMAIN_WRITE_SOURCE",
+        "validation_code": "HARDWARE_ACCESS_OUTCOME_UNSUPPORTED",
         "verdict": "FAIL", "editorial": False, "carry_forward": False,
         "evidence": "The pinned RM0486 section 1.1 and page 181 establish TrustZone and the TIM address ranges. "
                     "The pinned device documents do not establish silent writes on wrong-domain access.",
@@ -1654,6 +1711,7 @@ def tim_state_evidence_finding(design):
         return []
     return [{
         "id": "SWE2-21", "authority_id": "TIM_HAL_LIFECYCLE_TRANSITIONS",
+        "validation_code": "HAL_LIFECYCLE_TRANSITIONS_MISSING",
         "verdict": "FAIL", "editorial": False, "carry_forward": False,
         "evidence": "Every transition in the HAL state view originates at the PlantUML initial pseudostate.",
         "affected_element": "HAL_TIM block of architecture_state.puml",
@@ -1664,8 +1722,30 @@ def tim_state_evidence_finding(design):
     }]
 
 
+def tim_sequence_evidence_findings(design):
+    """LCAPA-033: compiled PlantUML inventory notes cannot validate corrupted message text."""
+    dynamic = view_blocks(design["dynamic"].strip())
+    findings = []
+    for scope in COMPONENTS:
+        body = dynamic[scope]
+        for scenario_id, (start, end) in tim_sequence_groups(body).items():
+            if any(TIM_CORRUPTED_CALL.search(label) for label in TIM_SEQUENCE_MESSAGE.findall(body[start:end])):
+                findings.append({
+                    "id": "SWE2-18", "authority_id": f"TIM_SEQUENCE_CALL_TEXT:{scenario_id}",
+                    "scenario_id": scenario_id, "scope": scope, "validation_code": "REPAIR_SCENARIO_CALL_TEXT_INVALID",
+                    "verdict": "FAIL", "editorial": False, "carry_forward": False,
+                    "evidence": "Sequence messages contain repeated fragments inside TIM API identifiers.",
+                    "affected_element": f"{scenario_id} in the {scope} sequence view",
+                    "expected": "Use readable, delivered operation names in sequence messages for the mapped APIs.",
+                    "observed": "The API inventory note contains canonical names, while call labels are malformed.",
+                    "correction": "Replace the damaged behavior in this scenario with source-grounded calls and trace IDs.",
+                })
+    return findings
+
+
 def tim_evidence_findings(ws, manifest, design):
-    return tim_access_evidence_finding(ws, manifest, design) + tim_state_evidence_finding(design)
+    findings = tim_access_evidence_finding(ws, manifest, design) + tim_state_evidence_finding(design)
+    return findings + tim_sequence_evidence_findings(design)
 
 
 def publish_inspection(run, scope, current, baseline, inputs, checklist_seal, assignments, evidence, cache):
@@ -1696,12 +1776,13 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
     pending = {}
     skill_sha = structured.skill("swe2-inspector")["sha256"]
     assignments = {scope: checks_for(scope, scopes, manifest) for scope in SCOPES}
-    authority_findings = ([row for row in tim_evidence_findings(ws, manifest, current)
-                           if row["id"] in assignments[COMPONENTS[0]]] if MODULE == "tim" else [])
+    findings = tim_evidence_findings(ws, manifest, current) if MODULE == "tim" else []
     upstream_ids = [row["id"] for row in current.get("upstream_assumptions", [])]
     if MODULE == "tim" and current.get("upstream_assumptions") and "SWE2-10" not in assignments[OVERALL]:
         raise Refused("UPSTREAM_ASSUMPTION_CHECK_MISSING")
     for scope, assigned in assignments.items():
+        authority_findings = [row for row in findings if row.get("scope", COMPONENTS[0]) == scope
+                              and row["id"] in assigned]
         digest = identity({"scope": scope, "evidence": review_material(scope, current), "inputs": inputs,
                            "checklist": checklist_seal, "inspector": INSPECTOR, "skill": skill_sha})
         prior = cache.get(scope) or {}
@@ -1722,13 +1803,13 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
                   and (same_checkpoint or all(row["verdict"] == "PASS" for row in assumption_reviews)))
         if reused:
             evidence[scope] = {**prior, "verified_baseline": baseline, "reused": True}
-            if MODULE == "tim" and scope == COMPONENTS[0]:
+            if MODULE == "tim":
                 evidence[scope]["authority_findings"] = authority_findings
             continue
         review = {"digest": digest, "inspected_baseline": baseline, "verified_baseline": baseline,
                   "inspector": INSPECTOR, "skill_sha256": skill_sha, "inspection_order": run.parent.name,
                   "items": [], "asil_b": [], "upstream_assumptions": [], "reused": False}
-        if MODULE == "tim" and scope == COMPONENTS[0]:
+        if MODULE == "tim":
             review["authority_findings"] = authority_findings
         if retained:
             review["items"] = [row for row in prior["items"] if row["id"] in retained]
@@ -1965,11 +2046,10 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
             if pinned_finding and review_material(OVERALL, candidate) == review_material(OVERALL, prior_design):
                 defects.append("REPAIR_CHANGED_NO_EVIDENCE")
             if pinned_finding and pinned_finding.get("authority_id") and not defects:
-                unresolved = {row["authority_id"] for row in tim_evidence_findings(ws, manifest, candidate)}
+                unresolved = {row["authority_id"]: row["validation_code"]
+                              for row in tim_evidence_findings(ws, manifest, candidate)}
                 if pinned_finding["authority_id"] in unresolved:
-                    defects.append("HARDWARE_ACCESS_OUTCOME_UNSUPPORTED"
-                                   if pinned_finding["id"] == TIM_WRONG_DOMAIN_CHECK
-                                   else "HAL_LIFECYCLE_TRANSITIONS_MISSING")
+                    defects.append(unresolved[pinned_finding["authority_id"]])
             if not defects and pinned_finding and unaffected_component_changed(prior_design, candidate, pinned_finding["scope"]):
                 defects.append("REPAIR_CHANGED_UNAFFECTED_COMPONENT")
         if not defects:

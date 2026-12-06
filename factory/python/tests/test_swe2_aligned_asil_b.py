@@ -679,6 +679,40 @@ def test_tim_reinspection_transmits_a_prior_finding_for_the_same_check(inspectio
                           prior, priority=(scope, "SWE2-21"))
 
 
+def test_tim_replaces_only_the_corrupt_sequence_body_and_keeps_source_links(design, monkeypatch):
+    scope = pilot.COMPONENTS[0]
+    operation = "HAL_TIM_Base_Start"
+    broken = "appsw -> HAL : HAL_TIM_TIMTIT_TIMTIT_TIMTIT(instance)"
+    first = f"group SC_TIM_01 start\nnote across\n{operation}\nend note\n{broken}\nend"
+    second = f"group SC_TIM_02 start\nnote across\n{operation}\nend note\n{broken}\nend"
+    shapes = {**dict.fromkeys(pilot.BLOCKS, ""), "SHARED": "participant appsw\nparticipant HAL",
+              scope: first + "\n" + second}
+    candidate = {**design, "dynamic": pilot.compose_view(shapes)}
+    findings = pilot.tim_sequence_evidence_findings(candidate)
+    assert [row["scenario_id"] for row in findings] == ["SC_TIM_01", "SC_TIM_02"]
+    monkeypatch.setattr(pilot, "tim_author_contract", lambda _: {
+        "scenarios": {"SC_TIM_01": {"component": scope, "operations": [operation]}}})
+    monkeypatch.setattr(pilot, "selected_requirements", lambda *_: [{"id": "SWR-001", "operations": [operation]}])
+    monkeypatch.setattr(pilot, "tim_sources", lambda *_, operations:
+                        [{"path": "delivered implementation", "text": next(iter(operations))}])
+
+    def model_call(model, role, task, instructions, sources, criteria, schema, *, optional_sources):
+        assert role == "swe2-author" and task == "repair-sequence:SC_TIM_01"
+        context = json.loads(sources[0]["text"])
+        assert context["requirements"] == [{"id": "SWR-001", "operations": [operation]}]
+        assert broken not in sources[0]["text"]
+        assert optional_sources[0]["text"] == operation
+        return {"body": f"appsw -> HAL : {operation}(instance) · SWR-001", "repair": design["repair"]}
+
+    monkeypatch.setattr(pilot, "model_call", model_call)
+    repaired = pilot.tim_sequence_repair(Path.cwd(), {}, candidate, findings[0])
+    assert [row["scenario_id"] for row in pilot.tim_sequence_evidence_findings(repaired)] == ["SC_TIM_02"]
+    assert second in repaired["dynamic"]
+    assert f"note across\n{operation}\nend note\nappsw -> HAL : {operation}" in repaired["dynamic"]
+    assert repaired["scenarios"] == candidate["scenarios"]
+    assert repaired["allocation"] == candidate["allocation"]
+
+
 def test_all_nine_verdicts_at_each_scope_and_immutable_review_reuse(inspection, design):
     inspect, run, baseline, inputs, checks, seal, calls, _, cache = inspection
     report = pilot.score(inspect(), checks)
