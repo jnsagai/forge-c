@@ -292,7 +292,8 @@ def evidence(ws, scope, manifest, *, include_delivery=False, assumption_ids=None
     if upstream:
         if MODULE == "tim":
             fields = ("criterion", "severity", "evidence", "required_action", "downstream_impact", "revalidation")
-            upstream = {key: {field: row[field] for field in fields} for key, row in upstream.items()}
+            upstream = {key: {**{field: row[field] for field in fields}, "source_subject": tim_assumption_subject(row)}
+                        for key, row in upstream.items()}
         data = {"order": handoff["order"], "baseline": handoff["baseline"], "open_findings": upstream}
         sources.append({"path": UPSTREAM_FINDINGS_SOURCE, "sha256": identity(data),
                         "text": json.dumps(data, ensure_ascii=False)})
@@ -478,6 +479,7 @@ AUTHOR_REPAIR_CHECKS = {
     "HARDWARE_ACCESS_OUTCOME_UNSUPPORTED": "Remove the unsupported wrong-domain write claim from both affected sections.",
     "HAL_LIFECYCLE_TRANSITIONS_MISSING": "Model observed lifecycle changes between named HAL states.",
     "REPAIR_SCENARIO_CALL_TEXT_INVALID": "Keep one named group and use exact delivered operation names in its messages.",
+    "UPSTREAM_ASSUMPTION_WRONG_SUBJECT": "Connect this assumption to its own recorded requirement or exact operation.",
 }
 
 
@@ -525,7 +527,8 @@ def tim_author_contract(ws):
         allocation.extend({"requirement": row["id"], "component": component, "element": element}
                           for component, element in sorted(targets))
     upstream = assumption_sources(swe1_handoff(ws), requirements)
-    assumptions = {f"A{index:02d}": {"id": key, "scope": None if row["downstream_impact"].get("requirements") else OVERALL}
+    assumptions = {f"A{index:02d}": {"id": key, "scope": None if row["downstream_impact"].get("requirements") else OVERALL,
+                                     "source_subject": tim_assumption_subject(row)}
                    for index, (key, row) in enumerate(sorted(upstream.items()), 1)}
     return {"scenarios": scenarios, "allocation": allocation, "assumptions": assumptions}
 
@@ -1165,6 +1168,9 @@ def create_design(ws, manifest, current=None, fix=None):
             "scenario IDs when needed and leave the requirement ID lists to the factory. Fill every "
             "supplied A-key with the engineering assumption for its corresponding frozen finding. The factory binds "
             "findings with unbounded impact to whole_architecture. Supply a scope where the schema asks for one. "
+            "Use the requirement or operation in each source_subject when describing the assumption and its evidence. "
+            "If the attached evidence names a different requirement, record the discrepancy and use verified "
+            "source evidence for the recorded subject. "
         )
     else:
         instructions += (
@@ -1754,9 +1760,65 @@ def tim_sequence_evidence_findings(design):
     return findings
 
 
-def tim_evidence_findings(ws, manifest, design):
+def tim_assumption_subject(finding):
+    """LCAPA-036: identify a finding's subject independently of appended inspection text."""
+    requirement = finding.get("requirement_id") or ""
+    if re.fullmatch(r"SWR-\d+", requirement):
+        subject = {"requirement": requirement}
+        heading = re.match(r"(?:IQ|SQ)-\d+\s+(?:CORRECTABLE\s+)?(SWR-\d+)\b", finding.get("evidence", ""))
+        if heading and heading[1] != requirement:
+            subject["different_requirement_in_evidence"] = heading[1]
+        return subject
+    if requirement == "SET":
+        operations = sorted(set(re.findall(r"\b(?:__)?(?:HAL|LL)_TIM_\w+\b", finding.get("required_action", ""))))
+        return {"operations": operations} if operations else {}
+    return {}
+
+
+def tim_assumption_evidence_findings(ws, design, upstream):
+    subjects = {key: tim_assumption_subject(row) for key, row in upstream.items()}
+    if not any(subjects.values()) or not design.get("upstream_assumptions"):
+        return []
+    operations = {row["id"]: set(row["operations"]) for row in selected_requirements(ws, OVERALL)}
+    findings = []
+    for row in design["upstream_assumptions"]:
+        subject = subjects.get(row["id"])
+        if not subject:
+            continue
+        authored = " ".join(row.get(key, "") for key in ("assumption", "rationale", "evidence"))
+        requirement = subject.get("requirement")
+        requirement_refs = set(re.findall(r"\bSWR-\d+\b", authored))
+        operation_refs = set(re.findall(r"\b(?:__)?(?:HAL|LL)_TIM_\w+\b", authored))
+        if requirement:
+            bound = requirement in requirement_refs or (
+                not requirement_refs and bool(operations.get(requirement, set()) & operation_refs))
+            label = requirement
+        else:
+            bound = set(subject["operations"]) <= operation_refs
+            label = ", ".join(subject["operations"])
+        if bound:
+            continue
+        findings.append({
+            "id": "SWE2-10", "authority_id": "TIM_UPSTREAM_FINDING_SUBJECT",
+            "assumption_id": row["id"], "scope": OVERALL, "validation_code": "UPSTREAM_ASSUMPTION_WRONG_SUBJECT",
+            "verdict": "FAIL", "editorial": False, "carry_forward": False,
+            "evidence": f"The frozen SWE.1 finding records {label} as its subject.",
+            "affected_element": f"Upstream assumption {row['id']}",
+            "expected": f"Describe the architecture uncertainty for {label} using the corresponding sources.",
+            "observed": "The written assumption, rationale and evidence do not identify the finding's recorded subject.",
+            "correction": f"Keep the existing finding ID and revise only this assumption for {label}. "
+                          "Use its recorded corrective action and delivered source evidence. Record any "
+                          "discrepancy in the attached upstream evidence and give a concrete revalidation step.",
+        })
+    return findings
+
+
+def tim_evidence_findings(ws, manifest, design, *, upstream=None):
+    if upstream is None:
+        upstream = (assumption_sources(swe1_handoff(ws), selected_requirements(ws, OVERALL))
+                    if design.get("upstream_assumptions") else {})
     findings = tim_access_evidence_finding(ws, manifest, design) + tim_state_evidence_finding(design)
-    return findings + tim_sequence_evidence_findings(design)
+    return findings + tim_sequence_evidence_findings(design) + tim_assumption_evidence_findings(ws, design, upstream)
 
 
 def publish_inspection(run, scope, current, baseline, inputs, checklist_seal, assignments, evidence, cache):
@@ -1781,13 +1843,16 @@ def publish_inspection(run, scope, current, baseline, inputs, checklist_seal, as
 
 
 def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache, *,
-                retry_modes=None, priority=()):
+                retry_modes=None, priority=(), upstream=None):
     verify_frozen(run, baseline, current, inputs, checklist_seal)
     evidence = {}
     pending = {}
     skill_sha = structured.skill("swe2-inspector")["sha256"]
     assignments = {scope: checks_for(scope, scopes, manifest) for scope in SCOPES}
-    findings = tim_evidence_findings(ws, manifest, current) if MODULE == "tim" else []
+    if upstream is None:
+        upstream = (swe2_acceptance.order(run)["source"].get("assumption_sources", {})
+                    if (run / swe2_acceptance.RECORD).is_file() else {})
+    findings = tim_evidence_findings(ws, manifest, current, upstream=upstream) if MODULE == "tim" else []
     upstream_ids = [row["id"] for row in current.get("upstream_assumptions", [])]
     if MODULE == "tim" and current.get("upstream_assumptions") and "SWE2-10" not in assignments[OVERALL]:
         raise Refused("UPSTREAM_ASSUMPTION_CHECK_MISSING")
@@ -1902,9 +1967,10 @@ def score(evidence, checks):
                           severity=checks[row["parent_check"]]["severity_if_failed"], editorial=False)
                      for row in review["items"] if row["verdict"] == "FAIL"]
     reviewed_assumptions = evidence.get(OVERALL, {}).get("upstream_assumptions", [])
+    known_assumption_failures = {row["assumption_id"] for row in failures if row.get("assumption_id")}
     failures += [dict(row, id="SWE2-10", assumption_id=row["id"], scope=OVERALL,
                       severity=checks["SWE2-10"]["severity_if_failed"], editorial=False, carry_forward=False)
-                 for row in reviewed_assumptions if row["verdict"] == "FAIL"]
+                 for row in reviewed_assumptions if row["verdict"] == "FAIL" and row["id"] not in known_assumption_failures]
     failed_parents = {(row["scope"], row["id"]) for row in failures}
     passed = len(rows) - len(failed_parents)
     return {"passed": passed, "total": len(rows),
@@ -2057,10 +2123,11 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
             if pinned_finding and review_material(OVERALL, candidate) == review_material(OVERALL, prior_design):
                 defects.append("REPAIR_CHANGED_NO_EVIDENCE")
             if pinned_finding and pinned_finding.get("authority_id") and not defects:
-                unresolved = {row["authority_id"]: row["validation_code"]
-                              for row in tim_evidence_findings(ws, manifest, candidate)}
-                if pinned_finding["authority_id"] in unresolved:
-                    defects.append(unresolved[pinned_finding["authority_id"]])
+                unresolved = {finding_key({**row, "scope": row.get("scope", COMPONENTS[0])}): row["validation_code"]
+                              for row in tim_evidence_findings(ws, manifest, candidate, upstream=upstream)}
+                verified_target = finding_key(pinned_finding)
+                if verified_target in unresolved:
+                    defects.append(unresolved[verified_target])
             if not defects and pinned_finding and unaffected_component_changed(prior_design, candidate, pinned_finding["scope"]):
                 defects.append("REPAIR_CHANGED_UNAFFECTED_COMPONENT")
         if not defects:
@@ -2151,7 +2218,7 @@ def run_pilot(ws, run, previous=None):
                     progress={"judged": 0, "passed": 0, "total": sum(len(assigned) for assigned in controls["checks"].values())},
                     scope_progress={}, inspection_updated_at=None, focus=None)
         review = inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, checklist_seal, cache,
-                             retry_modes=retry_modes, priority=current_target or previous_repair)
+                             retry_modes=retry_modes, priority=current_target or previous_repair, upstream=upstream)
         summary = score(review, checks)
         if bind_inputs(ws)[1] != inputs:
             raise Refused("UPSTREAM_CHANGED_DURING_INSPECTION")

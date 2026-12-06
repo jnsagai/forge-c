@@ -1147,6 +1147,29 @@ def test_upstream_assumption_controls_architecture_acceptance(inspection, design
         assert registered["inspection"]["verdict"] == "PASS"
 
 
+def test_tim_inherited_assumptions_use_the_recorded_subject(monkeypatch):
+    upstream = {
+        "first": {"requirement_id": "SWR-126", "evidence": "SQ-05 SWR-070: conditional stop"},
+        "set": {"requirement_id": "SET", "required_action": "Cover HAL_TIM_IC_MspInit and HAL_TIM_IC_MspDeInit."},
+    }
+    assert pilot.tim_assumption_subject(upstream["first"]) == {
+        "requirement": "SWR-126", "different_requirement_in_evidence": "SWR-070"}
+    monkeypatch.setattr(pilot, "selected_requirements", lambda *_: [
+        {"id": "SWR-126", "operations": ["LL_TIM_OC_DisablePreload"]}])
+    design = {"upstream_assumptions": [
+        {"id": "first", "assumption": "Apply the conditional stop to SWR-070."},
+        {"id": "set", "evidence": "SWR-097 provides the ARR bound."},
+    ]}
+    findings = pilot.tim_assumption_evidence_findings(Path.cwd(), design, upstream)
+    assert {row["assumption_id"] for row in findings} == {"first", "set"}
+    assert all(row["id"] == "SWE2-10" and not row["carry_forward"] for row in findings)
+    design["upstream_assumptions"] = [
+        {"id": "first", "assumption": "LL_TIM_OC_DisablePreload clears the selected preload enable bit."},
+        {"id": "set", "evidence": "Revalidate the provision for HAL_TIM_IC_MspInit and HAL_TIM_IC_MspDeInit."},
+    ]
+    assert not pilot.tim_assumption_evidence_findings(Path.cwd(), design, upstream)
+
+
 def test_every_inherited_finding_requires_an_explicit_assumption():
     finding, assumption = upstream_assumption()
     unbounded = {**finding, "finding_id": "SWE1-F-SET", "downstream_impact": {"requirements": []}}
