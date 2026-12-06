@@ -214,22 +214,44 @@ def render_ok(puml: Path) -> tuple[bool, str]:
     jar = _plantuml_jar()
     if jar is None or not shutil.which("java"):
         return False, "PLANTUML_NOT_AVAILABLE"
-    with tempfile.TemporaryDirectory() as td:
-        r = subprocess.run(["java", "-Djava.awt.headless=true", "-jar", str(jar), "-tsvg", "-failfast2", "-o", td,
-                            str(puml)], capture_output=True, text=True, timeout=120)
-    if r.returncode == 0:
-        return True, ""
-    # CAPA-033 (r115): 'No diagram found' alone did not tell the author what to fix: add the syntax-check line
-    syn = subprocess.run(["java", "-Djava.awt.headless=true", "-jar", str(jar), "-syntax"], input=puml.read_text(
-        errors="replace"), capture_output=True, text=True, timeout=120)
-    detail = " ".join(syn.stdout.split())[:120]
+    java = ["java", "-Djava.awt.headless=true", "-DPLANTUML_SECURITY_PROFILE=SANDBOX", "-jar", str(jar)]
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            r = subprocess.run([*java, "-tsvg", "-failfast2", "-o", td, str(puml)],
+                               capture_output=True, text=True, timeout=120)
+            if r.returncode == 0:
+                return (True, "") if any(Path(td).glob("*.svg")) else (False, "PLANTUML_NO_RENDERED_VIEW")
+        # CAPA-033 (r115): report the actual syntax line so the author can repair the existing draft.
+        syn = subprocess.run([*java, "-syntax"], input=puml.read_text(errors="replace"),
+                             capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return False, "PLANTUML_RENDER_TIMEOUT"
+    syntax = syn.stdout.partition("\nERROR\n")
+    detail = " ".join(("ERROR\n" + syntax[2] if syntax[1] else syn.stdout).split())[:120]
     text = puml.read_text(errors="replace")
     first = text.lstrip()[:12]
     hint = "" if first.startswith("@startuml") else " (the file must start with @startuml and end with @enduml)"
     located = _syntax_location(syn.stdout, text)
     if located:  # CAPA-139: the actionable part first - the file line, its text and the likely cause
         return False, f"{located}{hint}; syntax: {detail}"
-    return False, f"{' '.join((r.stderr or r.stdout).split())[:80]}; syntax: {detail}{hint}"
+    return False, f"syntax: {detail}{hint}; {' '.join((r.stderr or r.stdout).split())[:80]}"
+
+
+def unit_render_findings(ws: Path, checked=()) -> list[str]:
+    """Check supplemental detailed-design views in the same author freeze gate."""
+    root = ws / DESIGN_DIR
+    if not root.resolve().is_relative_to(ws.resolve()):
+        return [f"UNIT:DESIGN_OUTSIDE_SCOPE:{DESIGN_DIR}"]
+    findings = []
+    for path in sorted(set(root.rglob("*.puml")) - set(checked)):
+        relative = path.relative_to(ws).as_posix()
+        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+            findings.append(f"UNIT:DESIGN_OUTSIDE_SCOPE:{relative}")
+            continue
+        passed, issue = render_ok(path)
+        if not passed:
+            findings.append(f"UNIT:DESIGN_RENDER_FAILED:{relative}:{issue[:200]}")
+    return findings
 
 
 _ACTIVITY_KEYWORD_AS_ACTION = re.compile(
@@ -373,6 +395,7 @@ def check_units(ws: Path, arch_model: dict | None = None, render: bool = True, e
     # CAPA-028: the scaffold's placeholder markers must all be replaced by the author
     f += [f"UNIT:SPEC_TODO:{s['id']}" for u in units for s in u["specs"] if "TODO" in s["text"]]
     f += [f"UNIT:UNIT_TODO:{u['id']}" for u in units if "TODO" in u["name"]]
+    rendered = set()
     for u in units:
         if u["swc"] not in dev:
             f.append(f"UNIT:SWC_NOT_DEVELOPED_HERE:{u['id']}:{u['swc']}")
@@ -408,8 +431,11 @@ def check_units(ws: Path, arch_model: dict | None = None, render: bool = True, e
                 f.append(f"UNIT:DESIGN_MISSING_SPEC_REF:{u['id']}:{','.join(missing_spec[:3])}")
             if render:
                 ok, why = render_ok(design)
+                rendered.add(design)
                 if not ok:
                     f.append(f"UNIT:DESIGN_RENDER_FAILED:{u['id']}:{why[:200]}")  # CAPA-139: was [:80]
+    if render:
+        f += unit_render_findings(ws, checked=rendered)
     refined = {r for u in units for s in u["specs"] for r in s["swrs"]}
     allocated_dev = {r for s in dev for r in model.get("allocation", {}).get(s, [])}
     comp = component_constraints(ws)

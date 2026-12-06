@@ -54,7 +54,7 @@ Native Fabro tools (`shell`, `web_*`, sub-agents) are denied by the Forge policy
 - `software/include/`
 
 ## Procedure
-1. Produce the outputs, then freeze them with `forge-evidence-mcp.freeze_baseline`.
+1. Produce the outputs. For each required detailed-design `.puml` file, call `forge-docs-mcp.validate_artifact` with `check=unit_plantuml` and the file path. On a render failure, keep the current draft and fix the reported syntax in the affected file before continuing. Render again internally and preserve the design behavior, IDs, links and unrelated files. Repeat while making progress. If a render remains blocked or stops improving, report the exact diagnostic and keep the draft. Freeze only after every required diagram renders on its final revision.
 2. On REWORK input, address each finding ID and refreeze; never edit inspection records.
 3. Follow the driver development guideline in the input manifest (ST Cube2 HAL SAD): `software/hal/stm32n6xx_hal_<ppp>.c/.h`, header-only `software/ll/stm32n6xx_ll_<ppp>.h`, HAL_/LL_ API prefixes, lower-case `hal_`/`ll_` `_t` types, const config pointers, no device RPN `#if`, timeout-bounded loops, local arrays <= 128 bytes (checklist SWE3-07).
 4. Self-check with `forge-docs-mcp.validate_artifact` (`check=hal_guideline`); the deterministic verification node re-checks and loops back on any violation.

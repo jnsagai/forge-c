@@ -194,6 +194,10 @@ def step_author(store: Store, phase: str, text: str) -> int:
     if phase == "SWE.3":  # CAPA-121 + owner 2026-11-03: every SWE.3 path gets the factory-rendered static timing bound;
         from ..static_timing import gate as timing_gate  # an over-budget or unbounded result is a rework finding
 
+        if not swtrace_enabled(store.workspace):  # traced orders already check all views through check_phase
+            from .swtrace import unit_render_findings
+
+            generated += unit_render_findings(store.workspace)
         generated += timing_gate(store.workspace)
     if phase == "SWE.3":  # owner 2026-11-03 (revised): provided-code changes only with a linked defect; diff report
         from .provided_changes import findings as provided_change_findings

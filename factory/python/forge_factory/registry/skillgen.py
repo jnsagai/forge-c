@@ -282,6 +282,13 @@ def render(role: dict) -> str:
     elif phase:
         proc = ["Produce the outputs, then freeze them with `forge-evidence-mcp.freeze_baseline`.",
                 "On REWORK input, address each finding ID and refreeze; never edit inspection records."]
+        if rid == "swe3-author":
+            proc[0] = ("Produce the outputs. For each required detailed-design `.puml` file, call "
+                       "`forge-docs-mcp.validate_artifact` with `check=unit_plantuml` and the file path. On a render failure, "
+                       "keep the current draft and fix the reported syntax in the affected file before continuing. Render "
+                       "again internally and preserve the design behavior, IDs, links and unrelated files. Repeat while "
+                       "making progress. If a render remains blocked or stops improving, report the exact diagnostic and "
+                       "keep the draft. Freeze only after every required diagram renders on its final revision.")
         proc += PHASE_EXTRA.get(phase, [])
     proc += ROLE_SPECIFIC.get(rid, [])
     if proc:

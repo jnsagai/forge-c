@@ -102,8 +102,8 @@ stages:
     checks:
       - id: S3-VE-01
         phase_checks: [SWE3-01, SWE3-06, SWE3-10]
-        verify: Render each required PlantUML view offline. Resolve stable IDs, check trace completeness and export and validate ReqIF when the selected profile requires it.
-        evidence: Render results and hashes, matrix validation, applicable ReqIF XSD validation and tool versions.
+        verify: Before freezing, render each required PlantUML view offline. On failure, return the affected draft and exact diagnostic to the author for an internal syntax-repair loop. Continue inspection only after each final revision renders. Resolve stable IDs, check trace completeness and validate applicable ReqIF.
+        evidence: Render results tied to exact source hashes, compiler diagnostics and recheck evidence when needed, matrix validation, applicable ReqIF XSD validation and tool versions.
       - id: S3-VE-02
         phase_checks: [SWE3-02, SWE3-03, SWE3-04, SWE3-05, SWE3-07, SWE3-08, SWE3-09]
         verify: Check compilation, applicable device register definitions and static analysis on the exact candidate. Measure build size and available stack evidence. State analysis coverage and unresolved results.

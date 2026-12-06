@@ -180,8 +180,8 @@ def main(argv: list[str] | None = None) -> int:
             rep = _call(ws, mod.visit_code, ws, a.model, resume=a.resume, time_budget_s=a.time_budget)
         elif a.step == "tests":  # SWE.4/SWE.5: test tasks (the unit-test / target-test author node)
             rep = _call(ws, mod.visit_tests, ws, a.model, resume=a.resume, time_budget_s=a.time_budget)
-        elif a.phase == "SWE.3":  # SWE.3 design: rendered from the validated code tasks and the measured tools
-            rep = _call(ws, mod.visit_design, ws, a.model)
+        elif a.phase == "SWE.3":  # SWE.3 design: validated code tasks, tool results and diagram render repairs
+            rep = _call(ws, mod.visit_design, ws, a.model, resume=a.resume, time_budget_s=a.time_budget)
         else:
             rep = _call(ws, mod.visit, ws, a.model, resume=a.resume, time_budget_s=a.time_budget)
     except Exception as exc:  # noqa: BLE001 - recorded as the author's FAILED reply; the gate rejects it
