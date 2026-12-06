@@ -738,6 +738,40 @@ def test_rework_routes_one_bound_scenario_before_its_component_finding():
     assert sorted([broad, later, critical, earlier], key=pilot.rework_priority) == [critical, earlier, later, broad]
 
 
+@pytest.mark.parametrize("preservation,origin,excerpt,passed,progress", [
+    ("PRESERVED", "EXISTING", "participant Caller", 2, True),
+    ("PRESERVED", "EXISTING", "participant Caller", 1, True),
+    ("PRESERVED", "INTRODUCED", "participant Caller", 2, False),
+    ("PRESERVED", "EXISTING", "participant Absent", 2, False),
+    ("REGRESSION", "EXISTING", "participant Caller", 2, False),
+])
+def test_rework_progress_requires_independent_evidence_for_newly_recorded_findings(
+        design, tmp_path, monkeypatch, preservation, origin, excerpt, passed, progress):
+    old_target = {**verdict("SWE2-13", "FAIL"), "scope": "HAL_SPI"}
+    old_peer = {**verdict("SWE2-14", "FAIL"), "scope": "HAL_SPI"}
+    added = {**verdict("SWE2-20", "FAIL"), "scope": "HAL_SPI"}
+    previous = {"passed": 1, "total": 3, "findings": [old_target, old_peer]}
+    latest = {"passed": passed, "total": 3, "findings": [added, old_peer] if passed == 1 else [added]}
+    candidate = {**design, "static": design["static"].replace('"SPI HAL"', '"SPI HAL driver"')}
+    monkeypatch.setattr(pilot, "verify_frozen", lambda *_: None)
+
+    def compare(_model, role, task, _instructions, sources, _criteria, schema):
+        assert role == "swe2-inspector" and task == "compare-repair-progress"
+        material = json.loads(sources[0]["text"])
+        assert '"SPI HAL driver"' in material["changed_evidence"]["static/HAL_SPI"]["after"]
+        assert "participant Caller" in material["unchanged_evidence"]["dynamic/SHARED"]
+        assert material["newly_recorded_findings"] == {"1": added}
+        assert schema["properties"]["findings"]["required"] == ["1"]
+        return {"preservation": preservation, "evidence": "Inspected the changed component relationship.",
+                "findings": {"1": {"origin": origin, "location": "dynamic/SHARED", "excerpt": excerpt}}}
+
+    monkeypatch.setattr(pilot, "model_call", compare)
+    assert pilot.compare_repair(tmp_path, (previous, design, "prior"), (latest, candidate, "revised"),
+                                pilot.finding_key(old_target), "inputs", "checklist", 2) is progress
+    receipt = pilot.read(tmp_path / "rework-comparison-002.json")
+    assert receipt["new_findings"] == {"1": added} and receipt["verified_progress"] is progress
+
+
 def test_tim_reinspection_transmits_a_prior_finding_for_the_same_check(inspection, design, monkeypatch):
     _, fixture_run, _, inputs, checks, seal, _, _, _ = inspection
     _, scopes, _, _ = pilot.checklist()
