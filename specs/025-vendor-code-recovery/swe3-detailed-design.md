@@ -48,6 +48,12 @@ Build an explicit chain from **SWE.1 SWR → SWE.2 component, operation, scenari
 
 Keep the original delivery immutable. If the work order permits a local `FIX_ALLOWED` repair and conformance evidence verifies a document-to-code divergence, correct the affected behavior in an isolated copy. Bind the repair to the normative reference, accepted requirement, architecture element, unit and allowed code scope. Reproduce the original failure, verify the corrected copy with the same independent check and run applicable regressions. Use the inspected final code revision when freezing or rebuilding the as-built detail design.
 
+## Defensive C and allocated safety mechanisms
+
+For each applicable operation, record pointer direction, nullability and bounds, allowed input and output domains, and the specified result on success and failure. Distinguish an output-only parameter from an in/out parameter. Record conditions that relate otherwise valid values and any allocated data-integrity check. Cite the accepted requirement, architecture or HSI that defines the condition and reaction. Model behavior-affecting guards and reactions in PlantUML and link the code and USPEC to them.
+
+Use the deterministic defensive C report to review covered source constructs. Review guard placement, aliasing, arithmetic behavior and failure reactions using appropriate control-flow or data-flow evidence and the approved unit contract. Link applicable boundary cases, individually valid but inconsistent inputs, and corrupted data to SWE.4 verification objectives with expected results. Report deviations in frozen vendor code against the original delivery and route local changes through the existing defect authorization.
+
 ## Automotive SPICE SWE.3
 
 The 4.0 base practices cover static design (`BP1`), dynamic design (`BP2`), unit construction (`BP3`), consistency and bidirectional traceability (`BP4`), and communication of the agreed design and developed units (`BP5`). The [review profile](checklists/SWE.3.yaml) maps each practice to checks and records the four corresponding information items. [VDA QMC PAM 4.0, §4.4.3](https://vda-qmc.de/wp-content/uploads/2023/12/Automotive-SPICE-PAM-v40.pdf#page=49)

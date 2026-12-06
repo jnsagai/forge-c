@@ -72,6 +72,10 @@ stages:
         phase_checks: [SWE3-01, SWE3-06]
         verify: Document the rationale and any supported alternatives for design choices with an impact on behavior, trace, safety or verification. Keep the diagrams and decisions consistent.
         evidence: Decision IDs and links to affected model elements, source references and verification implications.
+      - id: S3-DD-05
+        phase_checks: [SWE3-02, SWE3-03, SWE3-06, SWE3-10]
+        verify: Identify applicable range, plausibility and integrity checks at each unit boundary. Bind limits, allowed values, cross-field conditions and any protected data to the accepted design inputs. Define detection, error reporting, reaction and relevant timing for each allocated mechanism.
+        evidence: Unit contract and source locators, decision or mechanism ID, and PlantUML showing the guard and reaction where behavior is affected.
 
   - id: specification
     unit_types: [unit_specification_item, trace_link]
@@ -96,6 +100,14 @@ stages:
         phase_checks: [SWE3-02, SWE3-08, SWE3-09]
         verify: The original delivery is intact. Any corrected copy changes only the authorized API behavior for a verified source divergence and carries a testable defect bound to a pinned authority.
         evidence: Scoped authorization, source discrepancy, patch, original and revised hashes, and code provenance.
+      - id: S3-CO-03
+        phase_checks: [SWE3-02, SWE3-04, SWE3-07, SWE3-09]
+        verify: Check the declared direction, constness, nullability and bounds of pointers. Keep output-only pointees write-only, calculate in local variables where needed, and keep pointer arithmetic within the declared object and usage. Review aliases and justified exceptions against the accepted interface.
+        evidence: Signature, exact declaration and code references, applicable defensive lint results, data-flow evidence for aliases, and any inspector-reviewed justification.
+      - id: S3-CO-04
+        phase_checks: [SWE3-02, SWE3-04, SWE3-06, SWE3-10]
+        verify: Check approved unit boundary guards before dependent operations or side effects. On each success and failure path, verify the specified output and state outcome, including a safe value, explicit invalid status or preservation where required. Verify allocated plausibility and integrity checks and their reactions in the release build.
+        evidence: Trace from each approved condition and outcome to its implementation branches, control-flow evidence, and SWE.4 verification inputs for boundary, inconsistent and corrupt data when applicable.
 
   - id: verification
     unit_types: [tool_result, conformance_result, review_evidence]
@@ -112,6 +124,10 @@ stages:
         phase_checks: [SWE3-02, SWE3-06, SWE3-08, SWE3-09]
         verify: For a local correction, the same independent conformance check detects the original defect and confirms the corrected behavior. Required regressions pass on the corrected copy.
         evidence: Paired results on exact design and code hashes, required regressions and reviewed change record.
+      - id: S3-VE-04
+        phase_checks: [SWE3-04, SWE3-06, SWE3-07, SWE3-10]
+        verify: Run scoped defensive C checks on the final revision. Record which properties and source regions were analyzed. Provide independent evidence for remaining semantic checks and transfer each applicable guard or fault reaction to SWE.4 with its expected result.
+        evidence: Revision-bound lint report, per-operation review or analysis evidence and linked SWE.4 verification objectives from the approved design.
 
   - id: independent_review
     unit_types: [unit_verdict, phase_acceptance]

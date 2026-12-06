@@ -2,7 +2,7 @@
 # Existing brownfield criteria and shared acceptance controls supply the phase gate.
 schema: forge-c/swe3-review-scopes/1
 phase: SWE.3
-version: 1
+version: 2
 status: draft
 base_checklist: factory/checklists/v0.4-brownfield/SWE.3.yaml
 unit_checklist: SWE.3-units.yaml
@@ -16,12 +16,16 @@ review_scopes:
       - S3-DD-02
       - S3-DD-03
       - S3-DD-04
+      - S3-DD-05
       - S3-SP-01
       - S3-CO-01
       - S3-CO-02
+      - S3-CO-03
+      - S3-CO-04
       - S3-VE-01
       - S3-VE-02
       - S3-VE-03
+      - S3-VE-04
       - S3-RV-01
     instructions: >-
       Inspect one software unit at a time. Use the applicable unit checklist and review its
@@ -58,10 +62,10 @@ automotive_spice:
       checks: [S3-UN-01, S3-DD-01]
       evidence: Unit decomposition, static relationships, typed interface contracts, valid input and output domains and applicable measurement units.
     - id: SWE.3.BP2
-      checks: [S3-DD-02, S3-DD-03, S3-WH-01]
+      checks: [S3-DD-02, S3-DD-03, S3-DD-05, S3-WH-01]
       evidence: Behavior views that refine architectural scenarios, including applicable unit interactions, state, ordering and error paths.
     - id: SWE.3.BP3
-      checks: [S3-CO-01, S3-CO-02, S3-VE-02, S3-VE-03]
+      checks: [S3-CO-01, S3-CO-02, S3-CO-03, S3-CO-04, S3-VE-02, S3-VE-03, S3-VE-04]
       evidence: Defined implementation symbols, revision-bound source, applicable coding-rule assessment and code-to-design evidence.
     - id: SWE.3.BP4
       checks: [S3-UN-02, S3-SP-01, S3-SP-02, S3-VE-01, S3-WH-01]

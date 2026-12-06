@@ -52,11 +52,11 @@
     },
     "swe3-author": {
       "path": ".fabro/skills/swe3-author/SKILL.md",
-      "sha256": "4d27d5eb83376e1a4c54d5efd2a08703cda89d1ac7385aea423743ab16a9e2db"
+      "sha256": "ff3211c4094e6d364cc1e483f3d5cdf5ead2d131ac10172f4d917dca709dbe87"
     },
     "swe3-inspector": {
       "path": ".fabro/skills/swe3-inspector/SKILL.md",
-      "sha256": "688e4bc2434f2a4cb3fd7c6a4561bcdfab729beea3d77eadc39a0f742681519e"
+      "sha256": "6eab34085fe601bd547559d4eb9abb5d6ce1c96802d2bc08f46f968d88b98da8"
     },
     "swe4-author": {
       "path": ".fabro/skills/swe4-author/SKILL.md",

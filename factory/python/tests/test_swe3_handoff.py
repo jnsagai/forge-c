@@ -110,6 +110,7 @@ def test_swe3_review_profile_binds_disjoint_scopes_and_shared_acceptance():
     assert profile["settings"] == {"threshold": 90, "manual_rework": False}
     assert not set(profile["per_unit"]) & set(profile["whole_detailed_design"])
     assert "S3-DD-01" in profile["per_unit"]
+    assert {"S3-DD-05", "S3-CO-03", "S3-CO-04", "S3-VE-04"} <= set(profile["per_unit"])
     assert "S3-WH-01" in profile["whole_detailed_design"]
     assert [row["id"] for row in profile["progress"]][-2:] == ["rework", "handoff"]
 

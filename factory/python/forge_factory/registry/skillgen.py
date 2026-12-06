@@ -276,6 +276,9 @@ def render(role: dict) -> str:
         if phase == "SWE.3":
             proc.append("SWE3-07: HAL/LL guideline conformance is decided by the deterministic verification "
                         "node report `verification/static/hal_guideline_conformance.json`; cite it.")
+            proc.append("For the defensive C items, bind input ranges, plausibility, integrity and the required reaction "
+                        "to the approved unit contract. Use the `defensive_c` report only for covered direct pointer "
+                        "accesses. Review other paths with source and data-flow evidence, and cite any author justification.")
         if phase == "SWE.1":
             proc.append("SWE1-07: run `forge-docs-mcp.validate_artifact` with `check=ears`; every non-EARS "
                         "requirement is a major finding.")
@@ -289,6 +292,11 @@ def render(role: dict) -> str:
                        "again internally and preserve the design behavior, IDs, links and unrelated files. Repeat while "
                        "making progress. If a render remains blocked or stops improving, report the exact diagnostic and "
                        "keep the draft. Freeze only after every required diagram renders on its final revision.")
+            proc.insert(1, "For applicable C files, call `forge-docs-mcp.validate_artifact` with `check=defensive_c`. "
+                        "Use explicit parameter directions in the unit interface and Doxygen for code you author. "
+                        "Record guarded inputs, plausibility, integrity and the required output or fault reaction "
+                        "against approved design inputs. Resolve scoped findings or record supporting evidence for "
+                        "independent inspection. Carry observations on frozen vendor code into the delivery assessment.")
         proc += PHASE_EXTRA.get(phase, [])
     proc += ROLE_SPECIFIC.get(rid, [])
     if proc:

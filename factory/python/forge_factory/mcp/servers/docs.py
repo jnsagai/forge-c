@@ -23,7 +23,7 @@ from ..sdk import Operation, ToolContext, ToolDenied, ToolInput, build_server, r
 class ValidateIn(ToolInput):
     path: str = Field(default=".", max_length=200)
     check: Literal["ears", "hal_guideline", "register_map", "implementation", "swe3_all", "architecture", "plantuml",
-                   "unit_plantuml", "markdown", "json", "csv"] = "markdown"
+                   "unit_plantuml", "defensive_c", "markdown", "json", "csv"] = "markdown"
     candidate: str | None = None  # optional unfrozen SWE.3 diagram revision to render before writing it
 
 
@@ -147,6 +147,23 @@ def validate_artifact(ctx: ToolContext, a: ValidateIn) -> dict:
                       [ctx.store(json.dumps(rep, indent=1).encode(), "json")], rep["major_findings"][:30],
                       rep["stats"], "forge-architecture-check", input_obj=inputs)
     p = ctx.path(a.path, must_exist=True, kind="file")
+    if a.check == "defensive_c":
+        from ...inspection.defensive_c import inspect_source
+        from .build import PROFILES, includes
+
+        relative = p.relative_to(ctx.workspace)
+        if (ctx.phase != "SWE.3" or p.suffix not in {".c", ".h"} or len(relative.parts) < 3
+                or relative.parts[0] != "software" or relative.parts[1] not in {"hal", "ll", "src"}):
+            raise ToolDenied("SWE3_DEFENSIVE_C_SCOPE", a.path)
+        profile = "host-clang"
+        rep = inspect_source(ctx.workspace, p, [*PROFILES[profile]["flags"], *includes(ctx, profile)])
+        issues = ([f"{row['rule']}:{row['line']}:{row['function']}:{row['parameter']}" for row in rep.get("findings", [])]
+                  + ([rep["issue"]] if rep.get("issue") else []))
+        ref = ctx.store(json.dumps(rep, sort_keys=True).encode(), "json")
+        return result(ctx, rep["status"], "SWE.3 direct output-parameter lint", [ref], issues,
+                      {"source_sha256": rep["source_sha256"], "definitions": rep.get("definitions_checked", 0),
+                       "output_parameters": rep.get("output_parameters_checked", 0)},
+                      "clang", rep.get("tool_version", "unavailable"), input_obj=inputs)
     if a.check == "unit_plantuml":
         from tempfile import TemporaryDirectory
 
@@ -218,7 +235,7 @@ OPERATIONS = [
               "Read an immutable inputs/ document by character offset or bounded literal search (onboarding roles only)."),
     Operation("validate_artifact", ValidateIn, validate_artifact,
               "Validate a workproduct (ears|hal_guideline|register_map|implementation|swe3_all|architecture|plantuml|"
-              "unit_plantuml|markdown|json|csv)."),
+              "unit_plantuml|defensive_c|markdown|json|csv)."),
     Operation("render_diagram", DocIn, unsupported("plantuml"), "Render PlantUML (disabled)."),
     Operation("build_docs", DocIn, unsupported("mkdocs"), "Build MkDocs site (disabled)."),
 ]

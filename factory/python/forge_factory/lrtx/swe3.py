@@ -180,8 +180,11 @@ def code_packet(ws: Path, u: dict, model: str, findings=None, previous=None) -> 
              "U suffix, no implicit conversions. A cppcheck MISRA finding in this function is fixed in the code; only "
              "when a fix would contradict the requirement or the register contract, keep the code and answer "
              "coding_rule_justifications [{rule, rationale}] stating why the rule cannot be met here and why the "
-             "behaviour stays correct (judged by the inspector; never an approved deviation). code = the complete function definition preceded by exactly this "
-             f"Doxygen block: '/**', ' * @brief <one line>', ' * @unit {u['id']}', ' * @spec <spec ids>', ' */'. "
+             "behaviour stays correct (judged by the inspector; never an approved deviation). code = the complete "
+             f"function definition preceded by a Doxygen block with @brief, @unit {u['id']}, and @spec <spec ids>. "
+             "Add explicit Doxygen parameter directions when the approved interface specifies them. Use read-only "
+             "inputs and output-only parameters according to those contracts. Implement range, plausibility, "
+             "integrity and failure behavior only where supported by the approved unit inputs. "
              f"spec_items: the unit's specification items USPEC-LL-{u['n']:02d}-01, -02 ... (one per distinct "
              "behaviour), each with the behaviour the unit shall implement and the requirement ids it refines (traces, "
              f"only from: {', '.join(u['swrs']) or 'none'}). The @spec line lists exactly these ids." +
@@ -542,6 +545,9 @@ def visit_design(ws: Path, model: str = "", resume: bool = False, time_budget_s:
         res[op] = T.call(ws, "forge-build-mcp", op, args, "swe3-author", PHASE)
     res["cppcheck"] = T.call(ws, "forge-analysis-mcp", "cppcheck", {}, "swe3-author", PHASE)
     res["clang_analyze"] = T.call(ws, "forge-analysis-mcp", "clang_analyze", {}, "swe3-author", PHASE)
+    res["defensive_c"] = T.call(ws, "forge-docs-mcp", "validate_artifact",
+                                {"path": _header(ws).relative_to(ws).as_posix(), "check": "defensive_c"},
+                                "swe3-author", PHASE)
     i = _ident(ws)
     from ..layer import ll_instance
 
@@ -557,10 +563,12 @@ def visit_design(ws: Path, model: str = "", resume: bool = False, time_budget_s:
            f"{', '.join(u['swrs']) or '-'} |" for u in us]
     dd += ["", "## Static analysis and MISRA (subset)", "", "Results exactly as the tools reported them; MISRA compliance "
            "is not claimed."]
-    for k in ("cppcheck", "clang_analyze"):
+    for k in ("cppcheck", "clang_analyze", "defensive_c"):
         r = res[k]
         dd.append(f"- {k}: status {r['status']}; summary \"{r['summary']}\"; issues {r['issues']}; metrics "
                   f"{json.dumps(r.get('metrics') or {}, sort_keys=True)}")
+    if refs := res["defensive_c"].get("artifact_refs"):
+        dd += ["", "Defensive C evidence: " + ", ".join(refs)]
     _open, just = coding_rule_findings(ws, res["cppcheck"]["issues"], us) if res["cppcheck"]["status"] == "FAIL" \
         else ([], [])
     files[JUSTIFICATIONS] = json.dumps({"schema": "forge-c/coding-rule-justifications/1", "justified": just,
