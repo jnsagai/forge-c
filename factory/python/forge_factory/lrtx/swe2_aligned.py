@@ -273,7 +273,7 @@ def inventory(ws, scope):
 
 
 def evidence(ws, scope, manifest, *, include_delivery=False, assumption_ids=None, assumption_evidence="", ll_trace=False,
-             intake_only=False):
+             intake_only=False, ll_trace_only=False):
     req_path = f"{SWE1}/requirement_attributes.json"
     reqs = selected_requirements(ws, scope)
     handoff = swe1_handoff(ws)
@@ -301,7 +301,8 @@ def evidence(ws, scope, manifest, *, include_delivery=False, assumption_ids=None
                         "text": json.dumps(intake, ensure_ascii=False)})
     elif MODULE == "tim":
         sources.extend(tim_sources(ws, scope, manifest, reqs, assumption_evidence=assumption_evidence,
-                                   targeted=assumption_ids is not None, ll_trace=ll_trace))
+                                   targeted=assumption_ids is not None, ll_trace=ll_trace,
+                                   ll_trace_only=ll_trace_only))
     else:
         sources.extend(spi_sources(ws, scope, manifest, reqs, include_delivery))
     if upstream:
@@ -315,7 +316,8 @@ def evidence(ws, scope, manifest, *, include_delivery=False, assumption_ids=None
     return sources
 
 
-def tim_sources(ws, scope, manifest, reqs, *, assumption_evidence="", targeted=False, operations=None, ll_trace=False):
+def tim_sources(ws, scope, manifest, reqs, *, assumption_evidence="", targeted=False, operations=None, ll_trace=False,
+                ll_trace_only=False):
     cited = {(link["input_id"], link["locator"]) for row in reqs for link in row["links"]}
     operations = set(inventory(ws, scope) if operations is None else operations)
     overview = scope == OVERALL
@@ -332,17 +334,26 @@ def tim_sources(ws, scope, manifest, reqs, *, assumption_evidence="", targeted=F
     cited_sections = set(re.findall(r"\b54(?:\.\d+)+\b", assumption_evidence))
     # A missing SWE.1 link cannot select its own device evidence. Include the relevant pinned register sections.
     trace_operations = operations & TIM_LL_TRACE_SECTIONS.keys() if ll_trace else set()
-    trace_sections = {section for operation in trace_operations for section in TIM_LL_TRACE_SECTIONS[operation]}
+    if ll_trace_only:
+        linked_operations = {operation for row in reqs for operation in row["operations"]}
+        trace_operations |= operations - linked_operations
+    trace_sections = {section for operation in trace_operations for section in TIM_LL_TRACE_SECTIONS.get(operation, ())}
     core_sections = {"54.1", "54.2", "54.3", "54.4.4", "54.4.15", "54.4.26", "54.4.27", "54.4.30"}
     sources = {}
     catalog = []
     for entry in vendor_recovery.load(ws, manifest):
         locator = entry["locator"]
         trace_reference = entry["kind"] == "reference_manual" and locator in trace_sections
+        if ll_trace_only and entry["kind"] == "reference_manual" and (entry["input_id"], locator) in cited:
+            catalog.append(f"{entry['input_id']} {entry['path']}#{locator} sha256:{entry['sha256']}")
+            if not (trace_reference or entry.get("general")):
+                continue
         if entry["kind"] == "vendor_code":
             if entry["operation"] not in operations:
                 continue
             catalog.append(f"{entry['path']}#{locator}")
+            if ll_trace_only and entry["operation"] not in trace_operations:
+                continue
             if overview and entry["operation"] not in representative_code | cited_operations | trace_operations:
                 continue
         elif overview:
@@ -359,8 +370,9 @@ def tim_sources(ws, scope, manifest, reqs, *, assumption_evidence="", targeted=F
     lines = input_file(ws, guide).read_text().splitlines()
     ranges = [(282, 318), (349, 410), (3064, 3134), (6586, 6670), (7790, 7816)]
     excerpts = "\n\n".join(f"Lines {a}–{b}\n" + "\n".join(lines[a - 1:b]) for a, b in ranges)
+    heading = "In-scope implementation and linked reference locators" if ll_trace_only else "In-scope implementation locators"
     return [*sources.values(), source(ws, guide, text=excerpts),
-            source(ws, vendor_recovery.PATH, text="In-scope implementation locators\n" + "\n".join(catalog))]
+            source(ws, vendor_recovery.PATH, text=heading + "\n" + "\n".join(catalog))]
 
 
 def spi_sources(ws, scope, manifest, reqs, include_delivery):
@@ -1453,6 +1465,7 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
             assumption_ids=None, previous_findings=(), stream=True, intake_only=False):
     material = review_material(scope, current)
     ll_trace = MODULE == "tim" and TIM_LL_TRACE_CHECK in assigned and scope in {COMPONENTS[1], OVERALL}
+    ll_trace_only = ll_trace and assigned == [TIM_LL_TRACE_CHECK]
     if assumption_ids is not None:
         rows = [row for row in material["upstream_assumptions"] if row["id"] in assumption_ids]
         material["upstream_assumptions"] = rows
@@ -1461,8 +1474,10 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
     else:
         if intake_only:
             sources = evidence(ws, scope, manifest, intake_only=True)
+        elif ll_trace:
+            sources = evidence(ws, scope, manifest, ll_trace=True, ll_trace_only=ll_trace_only)
         else:
-            sources = evidence(ws, scope, manifest, ll_trace=True) if ll_trace else evidence(ws, scope, manifest)
+            sources = evidence(ws, scope, manifest)
         if MODULE == "tim" and scope == OVERALL and not include_assumptions:
             material["upstream_assumptions"] = [
                 {key: value for key, value in row.items() if key != "revalidation"}
@@ -1543,6 +1558,10 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
             "The governance inventory is a list of delivered functions. Use the pinned register authority for "
             "hardware applicability. Require a traceable disposition and never require a new SWR for an unsupported operation."
         )
+    if ll_trace_only:
+        instructions += (" Use the implementation locator inventory for already linked operations. Use the "
+                         "supplied implementation and register excerpts to determine applicability of operations "
+                         "without an approved link. Flag any trace claim that the supplied evidence does not establish.")
     if intake_only:
         instructions += (" Assess the identified upstream baseline, scope and assumption register using the "
                          "frozen intake, original findings and current design. Individual assumptions and implemented "

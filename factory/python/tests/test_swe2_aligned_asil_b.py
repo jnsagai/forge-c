@@ -729,6 +729,21 @@ def test_tim_missing_ll_trace_includes_device_register_authority(tmp_path, monke
     added = {row["path"] for row in focused} - {row["path"] for row in ordinary}
     assert added == {f"{manual}#54.5.2", f"{implementation}#{operation}:L2200-L2214"}
 
+    linked_operation = "LL_TIM_EnableCounter"
+    linked_locator = f"{linked_operation}:L1900-L1910"
+    entries.append({"kind": "vendor_code", "path": implementation, "locator": linked_locator,
+                    "operation": linked_operation, "sha256": "implementation", "text": "SET_BIT(TIMx->CR1, TIM_CR1_CEN);"})
+    entries.append({"kind": "reference_manual", "path": manual, "locator": "54.5.1", "general": False,
+                    "input_id": "IN-02", "sha256": "manual", "text": "Control register 1"})
+    requirements = [{"operations": [linked_operation], "links": [{"input_id": "IN-10", "locator": linked_locator},
+                                                                 {"input_id": "IN-02", "locator": "54.5.1"}]}]
+    isolated = pilot.tim_sources(tmp_path, "LL_TIM", {}, requirements, operations={operation, linked_operation},
+                                 ll_trace=True, ll_trace_only=True)
+    assert f"{implementation}#{linked_locator}" not in {row["path"] for row in isolated}
+    locator_list = next(row["text"] for row in isolated if row["path"] == pilot.vendor_recovery.PATH)
+    assert f"{implementation}#{linked_locator}" in locator_list
+    assert f"{manual}#54.5.1" in locator_list
+
 
 def test_rework_routes_one_bound_scenario_before_its_component_finding():
     broad = {"scope": "LL_TIM", "id": "SWE2-18", "severity": "major", "editorial": False}
