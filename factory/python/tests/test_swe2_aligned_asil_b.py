@@ -745,6 +745,37 @@ def test_tim_missing_ll_trace_includes_device_register_authority(tmp_path, monke
     assert f"{manual}#54.5.1" in locator_list
 
 
+def test_tim_ll_requires_distinct_hardware_exclusions_and_requirement_gaps(design, monkeypatch):
+    components = ("HAL_TIM", "LL_TIM")
+    monkeypatch.setattr(pilot, "COMPONENTS", components)
+    monkeypatch.setattr(pilot, "BLOCKS", (*components, "SHARED"))
+    manual = pilot.TIM_REGISTER_AUTHORITY
+    manifest = {"inputs": [{"path": manual}], "scope": ["TIM2/TIM3/TIM4/TIM5", "Out of scope: LL commutation"]}
+    sections = {"54.5.2": "Bits 2:0 Reserved, must be kept at reset value.",
+                "54.5.8": "OC1FE output compare fast enable", "54.5.10": "OC3FE output compare fast enable"}
+    monkeypatch.setattr(pilot.vendor_recovery, "load", lambda *_: [
+        {"kind": "reference_manual", "path": manual, "locator": key, "text": value}
+        for key, value in sections.items()])
+    monkeypatch.setattr(pilot, "inventory", lambda *_: [*pilot.TIM_LL_COMMUTATION, *pilot.TIM_LL_FAST_MODE])
+    monkeypatch.setattr(pilot, "selected_requirements", lambda *_: [])
+    blocks = {"SHARED": "participant Client\nparticipant Driver", "HAL_TIM": "", "LL_TIM": ""}
+    candidate = {**design, "dynamic": pilot.compose_view(blocks)}
+    findings = pilot.tim_ll_applicability_findings(Path.cwd(), manifest, candidate)
+    assert {row["validation_code"] for row in findings} == {
+        "TIM_LL_APPLICABILITY_UNRECORDED", "TIM_LL_REQUIREMENT_GAP_UNRECORDED"}
+
+    excluded = ", ".join(pilot.TIM_LL_COMMUTATION)
+    gaps = ", ".join(pilot.TIM_LL_FAST_MODE)
+    candidate["decisions"] = (f"{excluded} are out of scope. RM0486 section 54.5.2 identifies the CR2 bits as reserved.\n\n"
+                              f"{gaps} remain a SWE.1 gap under RM0486 section 54.5.8. Revalidate before detailed design.")
+    assert not pilot.tim_ll_applicability_findings(Path.cwd(), manifest, candidate)
+    blocks["LL_TIM"] = "Client -> Driver : LL_TIM_CC_EnablePreload(TIM2)"
+    candidate["dynamic"] = pilot.compose_view(blocks)
+    finding, = pilot.tim_ll_applicability_findings(Path.cwd(), manifest, candidate)
+    assert finding["validation_code"] == "TIM_LL_APPLICABILITY_UNRECORDED"
+    assert "LL_TIM_CC_EnablePreload" in finding["observed"]
+
+
 def test_rework_routes_one_bound_scenario_before_its_component_finding():
     broad = {"scope": "LL_TIM", "id": "SWE2-18", "severity": "major", "editorial": False}
     earlier = {**broad, "scenario_id": "SC_TIM_11"}

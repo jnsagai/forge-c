@@ -41,11 +41,12 @@ TIM_COMPONENT_INSPECTION_BATCH_SIZE = 4
 TIM_ASSUMPTION_BATCH_SIZE = 4
 TIM_LL_TRACE_CHECK = "SWE2-22"
 TIM_REGISTER_AUTHORITY = "inputs/RM0486-rev4-ch54-tim2-5.md"
+TIM_LL_COMMUTATION = ("LL_TIM_CC_EnablePreload", "LL_TIM_CC_DisablePreload", "LL_TIM_CC_IsEnabledPreload",
+                      "LL_TIM_CC_SetUpdate")
+TIM_LL_FAST_MODE = ("LL_TIM_OC_EnableFast", "LL_TIM_OC_DisableFast", "LL_TIM_OC_IsEnabledFast")
 TIM_LL_TRACE_SECTIONS = {
-    **dict.fromkeys(("LL_TIM_CC_EnablePreload", "LL_TIM_CC_DisablePreload", "LL_TIM_CC_IsEnabledPreload",
-                     "LL_TIM_CC_SetUpdate"), ("54.5.2",)),
-    **dict.fromkeys(("LL_TIM_OC_EnableFast", "LL_TIM_OC_DisableFast", "LL_TIM_OC_IsEnabledFast"),
-                    ("54.5.8", "54.5.10")),
+    **dict.fromkeys(TIM_LL_COMMUTATION, ("54.5.2",)),
+    **dict.fromkeys(TIM_LL_FAST_MODE, ("54.5.8", "54.5.10")),
 }
 UPSTREAM_FINDINGS_SOURCE = "SWE.1 findings requiring SWE.2 assumptions"
 TIM_WRONG_DOMAIN_CHECK = "SWE2-17"
@@ -512,6 +513,8 @@ AUTHOR_REPAIR_CHECKS = {
     "HARDWARE_ACCESS_OUTCOME_UNSUPPORTED": "Remove the unsupported wrong-domain write claim from both affected sections.",
     "HAL_LIFECYCLE_TRANSITIONS_MISSING": "Model observed lifecycle changes between named HAL states.",
     "REPAIR_SCENARIO_CALL_TEXT_INVALID": "Keep one named group and use exact delivered operation names in its messages.",
+    "TIM_LL_APPLICABILITY_UNRECORDED": "Document the TIM2–TIM5 exclusion using the pinned CR2 register definition.",
+    "TIM_LL_REQUIREMENT_GAP_UNRECORDED": "Register the unresolved SWE.1 trace and its revalidation in the design decisions.",
     "UPSTREAM_ASSUMPTION_WRONG_SUBJECT": "Connect this assumption to its own recorded requirement or exact operation.",
 }
 
@@ -1913,12 +1916,69 @@ def tim_assumption_evidence_findings(ws, design, upstream):
     return findings
 
 
+def tim_ll_applicability_findings(ws, manifest, design):
+    """Require a source-backed disposition when the offered API and hardware scope differ."""
+    if not any(row["path"] == TIM_REGISTER_AUTHORITY for row in manifest.get("inputs", [])):
+        return []
+    scope_summary = manifest.get("scope", [])
+    if not any("TIM2/TIM3/TIM4/TIM5" in scope for scope in scope_summary):
+        return []
+    sections = {entry["locator"]: entry["text"] for entry in vendor_recovery.load(ws, manifest)
+                if entry["kind"] == "reference_manual" and entry["path"] == TIM_REGISTER_AUTHORITY}
+    available = set(inventory(ws, COMPONENTS[1]))
+    linked = {operation for row in selected_requirements(ws, OVERALL) for operation in row["operations"]}
+    unlinked = available - linked
+    decisions = re.split(r"\n\s*\n", design["decisions"])
+    findings = []
+
+    commutation_excluded = any("out of scope" in scope.lower() and "commutation" in scope.lower() for scope in scope_summary)
+    if commutation_excluded and "Bits 2:0 Reserved, must be kept at reset value." in sections.get("54.5.2", ""):
+        calls = {operation for label in TIM_SEQUENCE_MESSAGE.findall(view_blocks(design["dynamic"].strip())[COMPONENTS[1]])
+                 for operation in re.findall(r"\bLL_TIM_\w+\b", label)}
+        exclusions = [text for text in decisions if "54.5.2" in text and re.search(r"\breserved\b", text, re.I)
+                      and re.search(r"\b(?:out of scope|unsupported|not supported|not applicable|excluded)\b", text, re.I)]
+        missing = [operation for operation in TIM_LL_COMMUTATION
+                   if operation in available and (operation in calls or not any(operation in text for text in exclusions))]
+        if missing:
+            findings.append({
+                "id": TIM_LL_TRACE_CHECK, "scope": COMPONENTS[1], "authority_id": "TIM_LL_COMMUTATION_APPLICABILITY",
+                "validation_code": "TIM_LL_APPLICABILITY_UNRECORDED", "verdict": "FAIL", "editorial": False,
+                "carry_forward": False, "affected_element": "TIM LL commutation operation disposition",
+                "evidence": "RM0486 section 54.5.2 reserves TIM2–TIM5 CR2 bits 2:0. The approved scope excludes LL commutation.",
+                "expected": "Identify delivered commutation controls outside the target architecture and cite their limitation.",
+                "observed": f"A documented exclusion is missing or a sequence message uses the control: {', '.join(missing)}.",
+                "correction": "Name these operations in a design decision as out of scope for TIM2–TIM5. Cite RM0486 "
+                              "section 54.5.2 and its reserved bits. Preserve the delivered inventory and model no execution "
+                              "of those controls on the scoped timers.",
+            })
+
+    if "OC1FE" in sections.get("54.5.8", "") and "OC3FE" in sections.get("54.5.10", ""):
+        gaps = [text for text in decisions if "SWE.1" in text and re.search(r"\b(?:gap|unmapped|missing)\b", text, re.I)
+                and re.search(r"\b(?:54\.5\.8|54\.5\.10)\b", text)
+                and re.search(r"\b(?:revalidat\w*|resolve|confirm)\b", text, re.I)]
+        missing = [operation for operation in TIM_LL_FAST_MODE if operation in unlinked
+                   and not any(operation in text for text in gaps)]
+        if missing:
+            findings.append({
+                "id": TIM_LL_TRACE_CHECK, "scope": COMPONENTS[1], "authority_id": "TIM_LL_FAST_MODE_SWE1_TRACE",
+                "validation_code": "TIM_LL_REQUIREMENT_GAP_UNRECORDED", "verdict": "FAIL", "editorial": False,
+                "carry_forward": False, "affected_element": "TIM LL output compare fast-mode traceability",
+                "evidence": "RM0486 sections 54.5.8 and 54.5.10 define fast mode. The frozen SWE.1 allocation omits these operations.",
+                "expected": "Record the unresolved SWE.1 links and a source-based assumption and revalidation step.",
+                "observed": f"No source gap disposition identifies {', '.join(missing)}.",
+                "correction": "Name the unlinked operations in a design decision as a SWE.1 gap. Cite the applicable "
+                              "register sections and document the architecture impact, assumed scope and revalidation. "
+                              "Preserve the accepted SWE.1 IDs and links.",
+            })
+    return findings
+
+
 def tim_evidence_findings(ws, manifest, design, *, upstream=None):
     if upstream is None:
         upstream = (assumption_sources(swe1_handoff(ws), selected_requirements(ws, OVERALL))
                     if design.get("upstream_assumptions") else {})
     findings = (tim_access_evidence_finding(ws, manifest, design) + tim_state_evidence_finding(design)
-                + tim_static_driver_alias_finding(design))
+                + tim_static_driver_alias_finding(design) + tim_ll_applicability_findings(ws, manifest, design))
     return findings + tim_sequence_evidence_findings(design) + tim_assumption_evidence_findings(ws, design, upstream)
 
 
