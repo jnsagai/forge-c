@@ -413,6 +413,7 @@ def model_call(model, role, task, instructions, sources, criteria, schema, *, op
             phase=PHASE, task=task, role=role, instructions=instructions, sources=selected,
             criteria=criteria, model=model, output_schema=schema, output_reserve=reserve,
             with_lessons=False,
+            sources_first=MODULE == "tim" and role == "swe2-inspector" and task.startswith("inspect:"),
         )
 
     packet = build_packet(sources)

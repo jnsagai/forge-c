@@ -38,6 +38,23 @@ def keyed_verdicts(rows):
     return {row["id"]: {key: value for key, value in row.items() if key != "id"} for row in rows}
 
 
+def test_review_batches_share_an_evidence_prefix_with_distinct_packet_identities():
+    options = dict(phase="SWE.2", task="inspect:HAL_TIM", role="swe2-inspector", model="test-inspector",
+                   instructions="Review only the assigned check.", output_schema=pilot.obj(verdict=pilot.TEXT),
+                   sources=[{"path": "frozen.puml", "sha256": "a" * 64, "text": "HAL_TIM --> TIM2"}],
+                   with_skill=False)
+    first = pilot.structured.packet(**options, criteria=["SWE2-13"], sources_first=True)
+    second = pilot.structured.packet(**options, criteria=["SWE2-18"], sources_first=True)
+    legacy = pilot.structured.packet(**options, criteria=["SWE2-13"])
+    assert first["_messages"][0] == second["_messages"][0]
+    prefixes = [row["_messages"][1]["content"].partition("TASK SWE.2")[0] for row in (first, second)]
+    assert prefixes[0] == prefixes[1] and "HAL_TIM --> TIM2" in prefixes[0]
+    assert first["sources"] == second["sources"] == legacy["sources"]
+    assert first["output_schema"] == second["output_schema"] == legacy["output_schema"]
+    assert len({row["input_hash"] for row in (first, second, legacy)}) == 3
+    assert legacy["_messages"][1]["content"].startswith("TASK SWE.2")
+
+
 def test_tim_rebuild_fits_without_resending_invalid_design(design, monkeypatch):
     from forge_factory.lrtx import profile
 
