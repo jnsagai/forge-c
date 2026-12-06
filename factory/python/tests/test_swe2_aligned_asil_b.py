@@ -896,17 +896,21 @@ def test_tim_retries_only_rejected_citations_without_changing_the_verdict(design
             assert not pilot.structured.validate(keyed, schema)
             return keyed
         assert model == pilot.INSPECTOR and role == "swe2-inspector"
-        assert set(schema["required"]) == rejected
-        assert {line.split(":")[0] for line in criteria} == rejected
+        targets = set(schema["required"])
+        assert targets <= rejected
+        assert {line.split(":")[0] for line in criteria} == targets
         assert not any("unrelated input" in row["path"] for row in sources)
-        assert any(row["path"].startswith("input/1") for row in sources)
-        if not schema_mode:
+        assert any(row["path"].startswith("input/1") for row in sources) == (trace in targets)
+        if targets == rejected or (trace in targets and not schema_mode):
             raise pilot.Refused("EMPTY_MODEL_OUTPUT:swe2-inspector")
         design_rows = next(row["text"] for row in sources if row["path"].startswith(f"design/static/{scope} — "))
         design_choice = next(line.split()[0] for line in design_rows.splitlines() if f"as {scope}" in line)
-        input_choice = next(row["text"].split()[0] for row in sources if row["path"].startswith("input/1 — "))
-        trace_choices = {"bound": [design_choice, input_choice], "unknown": ["C99999999"], "no-design": [input_choice]}
-        result = {trace: trace_choices[outcome], "ISO6-T03-1F": [design_choice]}
+        if trace in targets:
+            input_choice = next(row["text"].split()[0] for row in sources if row["path"].startswith("input/1 — "))
+            trace_choices = {"bound": [design_choice, input_choice], "unknown": ["C99999999"], "no-design": [input_choice]}
+            result = {trace: trace_choices[outcome]}
+        else:
+            result = {"ISO6-T03-1F": [design_choice]}
         assert not pilot.structured.validate(result, schema)
         return result
 
@@ -922,7 +926,7 @@ def test_tim_retries_only_rejected_citations_without_changing_the_verdict(design
         expected = "INSPECTION_CITATION_REFERENCE_UNKNOWN" if outcome == "unknown" else "ASIL_B_DESIGN_EVIDENCE_MISSING"
         with pytest.raises(pilot.Refused, match=expected):
             pilot.inspect(Path.cwd(), scope, {}, design, checks, assigned)
-    assert calls == [(f"inspect:{scope}", None), (f"inspect-citations:{scope}", None),
+    assert calls == [(f"inspect:{scope}", None), *[(f"inspect-citations:{scope}", None)] * 3,
                      (f"inspect-citations:{scope}", "json_object")]
 
 

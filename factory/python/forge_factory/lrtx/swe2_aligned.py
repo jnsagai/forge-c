@@ -1367,6 +1367,13 @@ def repair_inspection_citations(scope, response, issues, refs, properties, *, sc
     except Refused as exc:
         if str(exc).split(":", 1)[0] != "EMPTY_MODEL_OUTPUT":
             raise
+        if len(affected) > 1:
+            print(json.dumps({"phase": PHASE, "scope": scope, "status": "INSPECTION_CITATION_SPLIT",
+                              "reason": "EMPTY_MODEL_OUTPUT", "items": list(affected)}), flush=True)
+            for item in affected:
+                response = repair_inspection_citations(scope, response, {item: issues[item]}, refs, properties,
+                                                       schema_mode=schema_mode)
+            return response
         retry_mode = alternate_inspection_mode(schema_mode)
         print(json.dumps({"phase": PHASE, "scope": scope, "status": "INSPECTION_CITATION_RETRY",
                           "reason": "EMPTY_MODEL_OUTPUT", "response_mode": retry_mode}), flush=True)
