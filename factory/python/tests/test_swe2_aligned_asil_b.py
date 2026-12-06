@@ -673,6 +673,27 @@ def test_tim_static_relationships_must_reach_the_declared_drivers(design, monkey
     assert not pilot.tim_static_driver_alias_finding(candidate)
 
 
+def test_tim_missing_ll_trace_includes_device_register_authority(tmp_path, monkeypatch):
+    operation = "LL_TIM_CC_EnablePreload"
+    manual = pilot.TIM_REGISTER_AUTHORITY
+    implementation = "software/ll/stm32n6xx_ll_tim.h"
+    entries = [
+        {"kind": "reference_manual", "path": manual, "locator": "54.5.2", "general": False,
+         "input_id": "IN-02", "sha256": "manual", "text": "Bits 2:0 Reserved, must be kept at reset value."},
+        {"kind": "vendor_code", "path": implementation, "locator": f"{operation}:L2200-L2214",
+         "operation": operation, "sha256": "implementation", "text": "SET_BIT(TIMx->CR2, TIM_CR2_CCPC);"},
+    ]
+    guide = tmp_path / "guide.md"
+    guide.write_text("Guide fixture\n")
+    monkeypatch.setattr(pilot.vendor_recovery, "load", lambda *_: entries)
+    monkeypatch.setattr(pilot, "input_file", lambda *_: guide)
+    monkeypatch.setattr(pilot, "read", lambda *_: {"api": []})
+    ordinary = pilot.tim_sources(tmp_path, pilot.OVERALL, {}, [], operations={operation})
+    focused = pilot.tim_sources(tmp_path, pilot.OVERALL, {}, [], operations={operation}, ll_trace=True)
+    added = {row["path"] for row in focused} - {row["path"] for row in ordinary}
+    assert added == {f"{manual}#54.5.2", f"{implementation}#{operation}:L2200-L2214"}
+
+
 def test_tim_reinspection_transmits_a_prior_finding_for_the_same_check(inspection, design, monkeypatch):
     _, fixture_run, _, inputs, checks, seal, _, _, _ = inspection
     _, scopes, _, _ = pilot.checklist()

@@ -39,6 +39,14 @@ THRESHOLD = 90
 TIM_INSPECTION_BATCH_SIZE = 8
 TIM_COMPONENT_INSPECTION_BATCH_SIZE = 4
 TIM_ASSUMPTION_BATCH_SIZE = 4
+TIM_LL_TRACE_CHECK = "SWE2-22"
+TIM_REGISTER_AUTHORITY = "inputs/RM0486-rev4-ch54-tim2-5.md"
+TIM_LL_TRACE_SECTIONS = {
+    **dict.fromkeys(("LL_TIM_CC_EnablePreload", "LL_TIM_CC_DisablePreload", "LL_TIM_CC_IsEnabledPreload",
+                     "LL_TIM_CC_SetUpdate"), ("54.5.2",)),
+    **dict.fromkeys(("LL_TIM_OC_EnableFast", "LL_TIM_OC_DisableFast", "LL_TIM_OC_IsEnabledFast"),
+                    ("54.5.8", "54.5.10")),
+}
 UPSTREAM_FINDINGS_SOURCE = "SWE.1 findings requiring SWE.2 assumptions"
 TIM_WRONG_DOMAIN_CHECK = "SWE2-17"
 TIM_SILENT_WRONG_DOMAIN_WRITE = re.compile(
@@ -264,7 +272,7 @@ def inventory(ws, scope):
                    if row["scope_class"] == "in" and (scope == OVERALL or row["component"] == scope)})
 
 
-def evidence(ws, scope, manifest, *, include_delivery=False, assumption_ids=None, assumption_evidence=""):
+def evidence(ws, scope, manifest, *, include_delivery=False, assumption_ids=None, assumption_evidence="", ll_trace=False):
     req_path = f"{SWE1}/requirement_attributes.json"
     reqs = selected_requirements(ws, scope)
     handoff = swe1_handoff(ws)
@@ -286,7 +294,7 @@ def evidence(ws, scope, manifest, *, include_delivery=False, assumption_ids=None
                       text=json.dumps({"in_scope_operations": inventory(ws, scope)}))]
     if MODULE == "tim":
         sources.extend(tim_sources(ws, scope, manifest, reqs, assumption_evidence=assumption_evidence,
-                                   targeted=assumption_ids is not None))
+                                   targeted=assumption_ids is not None, ll_trace=ll_trace))
     else:
         sources.extend(spi_sources(ws, scope, manifest, reqs, include_delivery))
     if upstream:
@@ -300,7 +308,7 @@ def evidence(ws, scope, manifest, *, include_delivery=False, assumption_ids=None
     return sources
 
 
-def tim_sources(ws, scope, manifest, reqs, *, assumption_evidence="", targeted=False, operations=None):
+def tim_sources(ws, scope, manifest, reqs, *, assumption_evidence="", targeted=False, operations=None, ll_trace=False):
     cited = {(link["input_id"], link["locator"]) for row in reqs for link in row["links"]}
     operations = set(inventory(ws, scope) if operations is None else operations)
     overview = scope == OVERALL
@@ -315,23 +323,27 @@ def tim_sources(ws, scope, manifest, reqs, *, assumption_evidence="", targeted=F
     if targeted:
         cited_operations.update(op for row in reqs for op in row["operations"])
     cited_sections = set(re.findall(r"\b54(?:\.\d+)+\b", assumption_evidence))
+    # A missing SWE.1 link cannot select its own device evidence. Include the relevant pinned register sections.
+    trace_operations = operations & TIM_LL_TRACE_SECTIONS.keys() if ll_trace else set()
+    trace_sections = {section for operation in trace_operations for section in TIM_LL_TRACE_SECTIONS[operation]}
     core_sections = {"54.1", "54.2", "54.3", "54.4.4", "54.4.15", "54.4.26", "54.4.27", "54.4.30"}
     sources = {}
     catalog = []
     for entry in vendor_recovery.load(ws, manifest):
         locator = entry["locator"]
+        trace_reference = entry["kind"] == "reference_manual" and locator in trace_sections
         if entry["kind"] == "vendor_code":
             if entry["operation"] not in operations:
                 continue
             catalog.append(f"{entry['path']}#{locator}")
-            if overview and entry["operation"] not in representative_code | cited_operations:
+            if overview and entry["operation"] not in representative_code | cited_operations | trace_operations:
                 continue
         elif overview:
-            if not (entry["kind"] == "datasheet" or locator in core_sections | cited_sections
+            if not (trace_reference or entry["kind"] == "datasheet" or locator in core_sections | cited_sections
                     or (targeted and (entry["input_id"], locator) in cited)
                     or (entry.get("general") and len(entry["text"]) <= 4000)):
                 continue
-        elif not (entry.get("general") or (entry["input_id"], locator) in cited):
+        elif not (trace_reference or entry.get("general") or (entry["input_id"], locator) in cited):
             continue
         for item in [entry, *entry.get("support", [])]:
             path = f"{item['path']}#{item['locator']}"
@@ -666,13 +678,21 @@ def tim_sequence_repair(ws, manifest, current, fix):
                "inspection_finding": fix}
     sources = [{"path": "frozen scenario bindings and inspection finding", "sha256": identity(context),
                 "text": json.dumps(context, ensure_ascii=False)}]
-    optional = tim_sources(ws, scope, manifest, requirements, operations=operations)
+    ll_trace = bool(operations & TIM_LL_TRACE_SECTIONS.keys())
+    if ll_trace:
+        optional = tim_sources(ws, scope, manifest, requirements, operations=operations, ll_trace=True)
+    else:
+        optional = tim_sources(ws, scope, manifest, requirements, operations=operations)
     instructions = (
         "Replace the behavior in the named sequence group using the delivered APIs and pinned device references. "
         "Use the supplied participant aliases. Return only the PlantUML body inside the group and the repair checklist. "
         "Provide representative calls with exact operation names, relevant guards, failure handling and SWE.1 IDs. "
         "Retain the surrounding group and factory-owned trace inventory. Leave unsupported behavior unverified."
     )
+    if ll_trace:
+        instructions += (" Use the supplied register sections to determine applicability to TIM2 through TIM5. "
+                         "Record unsupported operations as outside the target behavior. Record applicable behavior "
+                         "with no SWE.1 link as an upstream gap, with no fabricated SWR ID.")
     schema = obj(body=TEXT, repair=DESIGN["properties"]["repair"])
     result = model_call(AUTHOR, "swe2-author", f"repair-sequence:{scenario_id}", instructions, sources, [], schema,
                         optional_sources=optional)
@@ -837,7 +857,8 @@ def tim_compiler_repair(current, fix, failed_field):
 
 def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     scope = fix["scope"]
-    materials = evidence(ws, scope, manifest)
+    ll_trace = fix["id"] == TIM_LL_TRACE_CHECK and scope in {COMPONENTS[1], OVERALL}
+    materials = evidence(ws, scope, manifest, ll_trace=True) if ll_trace else evidence(ws, scope, manifest)
     assumptions = UPSTREAM_FINDINGS_SOURCE
     is_validation = fix["id"] == "AUTHOR_VALIDATION"
     query = " ".join(str(fix.get(key) or "") for key in ("affected_element", "expected", "observed", "correction", "evidence"))
@@ -877,8 +898,14 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     required = [*materials[:3], *[source for source in materials[3:] if source["path"] == assumptions],
                 {"path": context_label, "sha256": identity(repair_context),
                  "text": json.dumps(repair_context, ensure_ascii=False, separators=(",", ":"))}]
+    if ll_trace:
+        trace_locators = set(TIM_LL_TRACE_SECTIONS) | {section for sections in TIM_LL_TRACE_SECTIONS.values()
+                                                    for section in sections}
+        required.extend(source for source in materials[3:]
+                        if source["path"].partition("#")[2].partition(":")[0] in trace_locators)
     locators = set(re.findall(r"\b[\w]+_[\w]+\b|\b\d+(?:\.\d+){1,3}\b", query))
-    optional = [source for source in materials[3:] if source["path"] != assumptions]
+    required_paths = {source["path"] for source in required}
+    optional = [source for source in materials[3:] if source["path"] not in required_paths]
     optional.sort(key=lambda entry: (not any(term in entry["path"] for term in locators),
                                      not entry["path"].startswith(("inputs/RM", "inputs/DS", "inputs/hal_driver"))))
     ids = scopes[OVERALL] if scope == OVERALL else scopes["per_swc"]
@@ -902,6 +929,10 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
         "Treat missing source evidence as a limitation rather than inventing it. "
         "An inspection correction tells you what to review. It does not establish hardware behavior."
     )
+    if ll_trace:
+        instructions += (" Distinguish functions unavailable for TIM2 through TIM5 from applicable functions missing "
+                         "requirements. Cite the register evidence and make each disposition explicit. Preserve the "
+                         "sealed SWE.1 allocations. Record any applicable coverage gap for SWE.1 without creating an SWR ID.")
     if registered_assumption:
         instructions += (
             " Return the updated record for registered_assumption in the assumption object. "
@@ -1413,13 +1444,14 @@ def keyed_inspection_schema(targets):
 def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None, include_assumptions=True,
             assumption_ids=None, previous_findings=(), stream=True):
     material = review_material(scope, current)
+    ll_trace = MODULE == "tim" and TIM_LL_TRACE_CHECK in assigned and scope in {COMPONENTS[1], OVERALL}
     if assumption_ids is not None:
         rows = [row for row in material["upstream_assumptions"] if row["id"] in assumption_ids]
         material["upstream_assumptions"] = rows
         cited = " ".join(row.get("evidence", "") for row in rows)
         sources = evidence(ws, scope, manifest, assumption_ids=assumption_ids, assumption_evidence=cited)
     else:
-        sources = evidence(ws, scope, manifest)
+        sources = evidence(ws, scope, manifest, ll_trace=True) if ll_trace else evidence(ws, scope, manifest)
         if MODULE == "tim" and scope == OVERALL and not include_assumptions:
             material["upstream_assumptions"] = [
                 {key: value for key, value in row.items() if key != "revalidation"}
@@ -1492,6 +1524,13 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
             " Verify the hardware source for each claimed forbidden-access outcome. An address-map entry identifies "
             "a register address. It supplies no evidence about the result of a forbidden access. "
             "Accept an explicit source limitation if the architecture avoids assuming the outcome."
+        )
+    if ll_trace:
+        instructions += (
+            " For missing LL requirement links, check the exact applicable register and delivered implementation. "
+            "Distinguish a documented target exclusion from an applicable operation missing a source requirement. "
+            "The governance inventory is a list of delivered functions. Use the pinned register authority for "
+            "hardware applicability. Require a traceable disposition and never require a new SWR for an unsupported operation."
         )
     if previous_findings:
         instructions += (
@@ -1883,6 +1922,8 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
     if MODULE == "tim" and current.get("upstream_assumptions") and "SWE2-10" not in assignments[OVERALL]:
         raise Refused("UPSTREAM_ASSUMPTION_CHECK_MISSING")
     for scope, assigned in assignments.items():
+        ll_trace = (MODULE == "tim" and scope in {COMPONENTS[1], OVERALL} and TIM_LL_TRACE_CHECK in assigned
+                    and any(item["path"] == TIM_REGISTER_AUTHORITY for item in manifest.get("inputs", [])))
         authority_findings = [row for row in findings if row.get("scope", COMPONENTS[0]) == scope
                               and row["id"] in assigned]
         digest = identity({"scope": scope, "evidence": review_material(scope, current), "inputs": inputs,
@@ -1901,6 +1942,8 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
         retained = retained_checks(prior) if comparable else set()
         if same_checkpoint:
             retained = set(prior_ids)
+        if ll_trace and not prior.get("ll_trace_evidence"):
+            retained.discard(TIM_LL_TRACE_CHECK)
         reused = (comparable and retained == set(assigned)
                   and (same_checkpoint or all(row["verdict"] == "PASS" for row in assumption_reviews)))
         if reused:
@@ -1911,6 +1954,8 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
         review = {"digest": digest, "inspected_baseline": baseline, "verified_baseline": baseline,
                   "inspector": INSPECTOR, "skill_sha256": skill_sha, "inspection_order": run.parent.name,
                   "items": [], "asil_b": [], "upstream_assumptions": [], "reused": False}
+        if ll_trace:
+            review["ll_trace_evidence"] = True
         if MODULE == "tim":
             review["authority_findings"] = authority_findings
         if retained:
