@@ -659,6 +659,20 @@ def test_tim_initial_pseudostate_arrows_do_not_describe_hal_lifecycle(design):
     assert not pilot.tim_state_evidence_finding(candidate)
 
 
+def test_tim_static_relationships_must_reach_the_declared_drivers(design, monkeypatch):
+    monkeypatch.setattr(pilot, "COMPONENTS", ("HAL_TIM", "LL_TIM"))
+    static = ('component "HAL TIM" as HAL_TIM\ncomponent "LL TIM" as LL_TIM\n'
+              'hal <-->> appsw : handle\nll ..> periph : registers\nisr -> hal : IRQ\n'
+              'appsw --> LL_TIM : prose may mention ll\n')
+    candidate = {**design, "static": static}
+    finding, = pilot.tim_static_driver_alias_finding(candidate)
+    assert pilot.finding_key(finding) == ("HAL_TIM", "SWE2-13", "TIM_STATIC_DRIVER_RELATIONSHIP_ENDPOINTS")
+    assert "hal → HAL_TIM, ll → LL_TIM" in finding["correction"]
+    candidate["static"] = static.replace("hal <--", "HAL_TIM <--").replace("ll ..>", "LL_TIM ..>")
+    candidate["static"] = candidate["static"].replace("-> hal :", "-> HAL_TIM :")
+    assert not pilot.tim_static_driver_alias_finding(candidate)
+
+
 def test_tim_reinspection_transmits_a_prior_finding_for_the_same_check(inspection, design, monkeypatch):
     _, fixture_run, _, inputs, checks, seal, _, _, _ = inspection
     _, scopes, _, _ = pilot.checklist()

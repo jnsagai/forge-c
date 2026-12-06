@@ -476,6 +476,7 @@ AUTHOR_REPAIR_CHECKS = {
     "TIM_INTERFACE_ALIAS_INVALID": "Use a unique PlantUML alias made of letters, digits and underscores, starting with a letter or underscore.",
     "PLANTUML_RENDER_FAILED": "Correct the PlantUML statement at the reported line and section, preserving the rest of the design.",
     "DECISIONS_OR_ANALYSIS_MISSING": "Complete the empty decisions or analyses section from the authoritative sources and model.",
+    "TIM_STATIC_DRIVER_ALIAS_UNBOUND": "Connect each driver relationship to its declared component alias.",
     "HARDWARE_ACCESS_OUTCOME_UNSUPPORTED": "Remove the unsupported wrong-domain write claim from both affected sections.",
     "HAL_LIFECYCLE_TRANSITIONS_MISSING": "Model observed lifecycle changes between named HAL states.",
     "REPAIR_SCENARIO_CALL_TEXT_INVALID": "Keep one named group and use exact delivered operation names in its messages.",
@@ -1739,6 +1740,30 @@ def tim_state_evidence_finding(design):
     }]
 
 
+def tim_static_driver_alias_finding(design):
+    """Detect undeclared shorthand endpoints that PlantUML renders as extra nodes."""
+    static = design["static"]
+    declared = set(re.findall(r"(?m)^\s*(?:component|interface|actor|node|rectangle|package)\b"
+                              r"[^\n]*?\bas\s+(\w+)\b", static))
+    shorthand = {scope.split("_", 1)[0].lower(): scope for scope in COMPONENTS if scope in declared}
+    edges = re.findall(r"(?m)^[ \t]*(\w+)[ \t]*[<>=.\-]{2,}[ \t]*(\w+)[ \t]*(?=:|$)", static)
+    unbound = sorted({alias for edge in edges for alias in edge if alias in shorthand and alias not in declared})
+    if not unbound:
+        return []
+    replacements = ", ".join(f"{alias} → {shorthand[alias]}" for alias in unbound)
+    return [{
+        "id": "SWE2-13", "authority_id": "TIM_STATIC_DRIVER_RELATIONSHIP_ENDPOINTS",
+        "validation_code": "TIM_STATIC_DRIVER_ALIAS_UNBOUND", "scope": COMPONENTS[0],
+        "verdict": "FAIL", "editorial": False, "carry_forward": False,
+        "evidence": "The TIM component view declares driver components and uses undeclared shorthand in relationships.",
+        "affected_element": "Relationship endpoints in architecture_static.puml",
+        "expected": "Show the TIM dependencies connected to the declared HAL and LL components.",
+        "observed": f"PlantUML draws implicit nodes for these relationship endpoints: {', '.join(unbound)}.",
+        "correction": f"Use the declared aliases at the affected relationship endpoints ({replacements}). "
+                      "Keep the direction, relationship labels, interfaces and other diagram views intact.",
+    }]
+
+
 def tim_sequence_evidence_findings(design):
     """LCAPA-033: compiled PlantUML inventory notes cannot validate corrupted message text."""
     dynamic = view_blocks(design["dynamic"].strip())
@@ -1817,7 +1842,8 @@ def tim_evidence_findings(ws, manifest, design, *, upstream=None):
     if upstream is None:
         upstream = (assumption_sources(swe1_handoff(ws), selected_requirements(ws, OVERALL))
                     if design.get("upstream_assumptions") else {})
-    findings = tim_access_evidence_finding(ws, manifest, design) + tim_state_evidence_finding(design)
+    findings = (tim_access_evidence_finding(ws, manifest, design) + tim_state_evidence_finding(design)
+                + tim_static_driver_alias_finding(design))
     return findings + tim_sequence_evidence_findings(design) + tim_assumption_evidence_findings(ws, design, upstream)
 
 
