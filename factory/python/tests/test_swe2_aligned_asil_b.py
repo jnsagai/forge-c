@@ -633,13 +633,50 @@ def test_tim_wrong_domain_claim_requires_authoritative_evidence_even_after_inspe
     assert pilot.finding_key(summary["findings"][0]) == ("HAL_TIM", item, "TIM_WRONG_DOMAIN_WRITE_SOURCE")
     group, = pilot.swe2_progress.inspection_groups({"HAL_TIM": [item]}, {"HAL_TIM": independent})
     assert (group["passed"], group["total"]) == (0, 1)
-    assert any("Source evidence finding" in row["text"] for row in group["details"])
+    assert any("Evidence finding" in row["text"] for row in group["details"])
 
     docs["rm.md"] += "\n" + claim
     assert not pilot.tim_access_evidence_finding(Path.cwd(), manifest, candidate)
     docs["rm.md"] = architectural_context
     candidate["interfaces"][0]["contract"] = architectural_context + " The wrong-domain access outcome is unverified."
     assert not pilot.tim_access_evidence_finding(Path.cwd(), manifest, candidate)
+
+
+def test_tim_initial_pseudostate_arrows_do_not_describe_hal_lifecycle(design):
+    static_state = pilot.compose_view({
+        **dict.fromkeys(pilot.BLOCKS, ""),
+        pilot.COMPONENTS[0]: "[*] --> RESET\n[*] --> READY : configured\n[*] --> BUSY : start",
+    })
+    candidate = {**design, "state": static_state}
+    finding, = pilot.tim_state_evidence_finding(candidate)
+    assert finding["id"] == "SWE2-21"
+    candidate["state"] = static_state.replace("[*] --> READY", "RESET --> READY").replace("[*] --> BUSY", "READY --> BUSY")
+    assert not pilot.tim_state_evidence_finding(candidate)
+
+
+def test_tim_reinspection_transmits_a_prior_finding_for_the_same_check(inspection, design, monkeypatch):
+    _, fixture_run, _, inputs, checks, seal, _, _, _ = inspection
+    _, scopes, _, _ = pilot.checklist()
+    monkeypatch.setattr(pilot, "MODULE", "tim")
+    manifest = {"trace_profile": True}
+    controls = pilot.swe2_acceptance.profile(
+        checks, {scope: pilot.checks_for(scope, scopes, manifest) for scope in pilot.SCOPES})
+    run = fixture_run.with_name("revised") / "architecture"
+    pilot.swe2_acceptance.register(run, controls, {"order": "SPI-SWE1"}, inputs)
+    baseline = pilot.freeze(run, design, inputs, seal)
+    scope = pilot.COMPONENTS[0]
+    original = verdict("SWE2-21", "FAIL")
+    prior = {scope: {"items": [original], "verified_baseline": "previous"}}
+
+    def inspect_scope(ws, owner, manifest, current, review_checks, assigned, *, previous_findings):
+        assert owner == scope and assigned[0] == "SWE2-21"
+        assert previous_findings == [original]
+        raise pilot.Refused("fixture ends before model call")
+
+    monkeypatch.setattr(pilot, "inspect_scope", inspect_scope)
+    with pytest.raises(pilot.Refused, match="fixture ends before model call"):
+        pilot.inspect_all(run, run, manifest, design, baseline, inputs, checks, scopes, seal,
+                          prior, priority=(scope, "SWE2-21"))
 
 
 def test_all_nine_verdicts_at_each_scope_and_immutable_review_reuse(inspection, design):

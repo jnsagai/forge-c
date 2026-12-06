@@ -476,6 +476,7 @@ AUTHOR_REPAIR_CHECKS = {
     "PLANTUML_RENDER_FAILED": "Correct the PlantUML statement at the reported line and section, preserving the rest of the design.",
     "DECISIONS_OR_ANALYSIS_MISSING": "Complete the empty decisions or analyses section from the authoritative sources and model.",
     "HARDWARE_ACCESS_OUTCOME_UNSUPPORTED": "Remove the unsupported wrong-domain write claim from both affected sections.",
+    "HAL_LIFECYCLE_TRANSITIONS_MISSING": "Model observed lifecycle changes between named HAL states.",
 }
 
 
@@ -1336,7 +1337,7 @@ def keyed_inspection_schema(targets):
 
 
 def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None, include_assumptions=True,
-            assumption_ids=None, stream=True):
+            assumption_ids=None, previous_findings=(), stream=True):
     material = review_material(scope, current)
     if assumption_ids is not None:
         rows = [row for row in material["upstream_assumptions"] if row["id"] in assumption_ids]
@@ -1354,6 +1355,10 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
     locators = {key: value["path"] for key, value in refs.items()}
     sources.append({"path": f"frozen PlantUML and evidence for {scope}", "sha256": identity(material),
                     "text": json.dumps({"design": material, "citation_sources": locators}, ensure_ascii=False)})
+    if previous_findings:
+        sources.append({"path": "earlier independent findings for the assigned checks",
+                        "sha256": identity(previous_findings),
+                        "text": json.dumps(previous_findings, ensure_ascii=False)})
     review_schema = REVIEW
     inspect_assumptions = scope == OVERALL and include_assumptions
     assumed = [row["id"] for row in material.get("upstream_assumptions", [])] if inspect_assumptions else []
@@ -1413,6 +1418,12 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
             " Verify the hardware source for each claimed forbidden-access outcome. An address-map entry identifies "
             "a register address. It supplies no evidence about the result of a forbidden access. "
             "Accept an explicit source limitation if the architecture avoids assuming the outcome."
+        )
+    if previous_findings:
+        instructions += (
+            " Treat earlier findings as evidence to assess. For a PASS on a previously failed check, address "
+            "the prior observation directly. Cite the current model or pinned source that shows the issue was "
+            "corrected or the original finding was factually mistaken."
         )
     if MODULE == "tim":
         targets = {"items": assigned, "asil_b": properties}
@@ -1500,7 +1511,7 @@ def verify_frozen(run, baseline, design, inputs, checklist_seal):
 
 
 def inspect_scope(ws, scope, manifest, design, checks, assigned, *, schema_mode=None, include_assumptions=True,
-                  assumption_ids=None):
+                  assumption_ids=None, previous_findings=()):
     """Retry a refused inspection on the same baseline without charging an author repair."""
     retries = completeness.NOT_PERFORMED_LIMIT
     empty_responses = 0
@@ -1511,6 +1522,8 @@ def inspect_scope(ws, scope, manifest, design, checks, assigned, *, schema_mode=
                 options["include_assumptions"] = False
             if assumption_ids is not None:
                 options["assumption_ids"] = assumption_ids
+            if previous_findings:
+                options["previous_findings"] = previous_findings
             if empty_responses >= 2:
                 options["stream"] = False
             result = inspect(ws, scope, manifest, design, checks, assigned, **options)
@@ -1629,6 +1642,32 @@ def tim_access_evidence_finding(ws, manifest, design):
     }]
 
 
+def tim_state_evidence_finding(design):
+    """LCAPA-032: initial pseudostates cannot describe changes between HAL handle states."""
+    if not design["state"].strip():
+        return []
+    hal = view_blocks(design["state"].strip())[COMPONENTS[0]]
+    statements = [line.strip() for line in hal.splitlines()
+                  if line.strip() and not line.lstrip().startswith("'")]
+    initial = [re.fullmatch(r"\[\*\]\s*-->\s*(\w+)(?:\s*:\s*.+)?", line) for line in statements]
+    if not initial or not all(initial) or not {"RESET", "READY", "BUSY"} <= {row[1] for row in initial}:
+        return []
+    return [{
+        "id": "SWE2-21", "authority_id": "TIM_HAL_LIFECYCLE_TRANSITIONS",
+        "verdict": "FAIL", "editorial": False, "carry_forward": False,
+        "evidence": "Every transition in the HAL state view originates at the PlantUML initial pseudostate.",
+        "affected_element": "HAL_TIM block of architecture_state.puml",
+        "expected": "Show actual transitions between the HAL handle states and reconcile them with delivered code and sequences.",
+        "observed": "RESET, READY and BUSY are shown only as destinations of initial transitions.",
+        "correction": "Use the initial pseudostate only for initial entry. Model the delivered operations' actual "
+                      "transitions between RESET, READY and BUSY with applicable guards and trace links.",
+    }]
+
+
+def tim_evidence_findings(ws, manifest, design):
+    return tim_access_evidence_finding(ws, manifest, design) + tim_state_evidence_finding(design)
+
+
 def publish_inspection(run, scope, current, baseline, inputs, checklist_seal, assignments, evidence, cache):
     verify_frozen(run, baseline, current, inputs, checklist_seal)
     if not (run / swe2_acceptance.RECORD).is_file():
@@ -1657,8 +1696,8 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
     pending = {}
     skill_sha = structured.skill("swe2-inspector")["sha256"]
     assignments = {scope: checks_for(scope, scopes, manifest) for scope in SCOPES}
-    authority_findings = (tim_access_evidence_finding(ws, manifest, current)
-                          if MODULE == "tim" and TIM_WRONG_DOMAIN_CHECK in assignments[COMPONENTS[0]] else [])
+    authority_findings = ([row for row in tim_evidence_findings(ws, manifest, current)
+                           if row["id"] in assignments[COMPONENTS[0]]] if MODULE == "tim" else [])
     upstream_ids = [row["id"] for row in current.get("upstream_assumptions", [])]
     if MODULE == "tim" and current.get("upstream_assumptions") and "SWE2-10" not in assignments[OVERALL]:
         raise Refused("UPSTREAM_ASSUMPTION_CHECK_MISSING")
@@ -1718,12 +1757,19 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
         status(run, state="INSPECTING", baseline=baseline, scope=scope)
         retry_mode = (retry_modes or {}).get(scope)
         review = evidence[scope]
+        prior = cache.get(scope) or {}
         for batch in inspection_batches(scope, remaining, priority_check if scope == priority_scope else None):
             options = {"schema_mode": retry_mode} if retry_mode in {"json_object", "json_schema"} else {}
             retry_mode = None  # A previous batch's fallback cannot qualify this batch's response format.
             split_assumptions = MODULE == "tim" and scope == OVERALL and len(upstream_ids) > TIM_ASSUMPTION_BATCH_SIZE
             if MODULE == "tim" and scope == OVERALL and ("SWE2-10" not in batch or split_assumptions):
                 options["include_assumptions"] = False
+            if MODULE == "tim" and prior.get("verified_baseline") != baseline:
+                candidates = [*prior.get("items", []), *prior.get("asil_b", []), *prior.get("authority_findings", [])]
+                prior_findings = [row for row in candidates
+                                  if row.get("parent_check", row["id"]) in batch and row["verdict"] == "FAIL"]
+                if prior_findings:
+                    options["previous_findings"] = prior_findings
             if split_assumptions and "SWE2-10" in batch:
                 partial = review.setdefault("pending_upstream_assumptions", [])
                 completed = {row["id"] for row in partial}
@@ -1918,9 +1964,12 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
                 defects.append("AUTHOR_REPAIR_CHECKLIST_INCOMPLETE")
             if pinned_finding and review_material(OVERALL, candidate) == review_material(OVERALL, prior_design):
                 defects.append("REPAIR_CHANGED_NO_EVIDENCE")
-            if (pinned_finding and pinned_finding.get("authority_id") == "TIM_WRONG_DOMAIN_WRITE_SOURCE"
-                    and tim_access_evidence_finding(ws, manifest, candidate)):
-                defects.append("HARDWARE_ACCESS_OUTCOME_UNSUPPORTED")
+            if pinned_finding and pinned_finding.get("authority_id") and not defects:
+                unresolved = {row["authority_id"] for row in tim_evidence_findings(ws, manifest, candidate)}
+                if pinned_finding["authority_id"] in unresolved:
+                    defects.append("HARDWARE_ACCESS_OUTCOME_UNSUPPORTED"
+                                   if pinned_finding["id"] == TIM_WRONG_DOMAIN_CHECK
+                                   else "HAL_LIFECYCLE_TRANSITIONS_MISSING")
             if not defects and pinned_finding and unaffected_component_changed(prior_design, candidate, pinned_finding["scope"]):
                 defects.append("REPAIR_CHANGED_UNAFFECTED_COMPONENT")
         if not defects:

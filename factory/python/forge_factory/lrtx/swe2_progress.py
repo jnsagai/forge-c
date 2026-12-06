@@ -78,7 +78,7 @@ def inspection_groups(assignments, reviews):
                                                 *citations, row.get("correction")) if part)
             details.append(note(row["id"], text))
         for row in authority_findings:
-            details.append(note(row["id"], "Source evidence finding · " + row["evidence"] + " · " + row["correction"]))
+            details.append(note(row["id"], "Evidence finding · " + row["evidence"] + " · " + row["correction"]))
         groups.append({"id": scope, "judged": len(items), "passed": len(passed), "reused": len(passed & reused),
                        "total": len(assigned), "details": details})
     return groups
