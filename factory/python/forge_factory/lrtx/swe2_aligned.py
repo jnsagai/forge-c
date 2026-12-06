@@ -2295,7 +2295,8 @@ def run_pilot(ws, run, previous=None):
             raise Refused("UPSTREAM_CHANGED_DURING_INSPECTION")
         write(run / f"inspection-{cycle:03d}.json", {"baseline": baseline, "by_scope": review, **summary})
         remaining = {finding_key(row): row for row in summary["findings"]}
-        verified_repair = current_target is not None and current_target not in remaining and progress(latest, summary)
+        # A verified target closure remains visible even when the full inspection uncovers other findings.
+        verified_repair = current_target is not None and current_target not in remaining
         if verified_repair:
             closed_repairs[current_target] = {"id": " · ".join(filter(None, current_target)), "baseline": baseline}
         for finding in remaining:
@@ -2319,7 +2320,12 @@ def run_pilot(ws, run, previous=None):
             pending = min(remaining.values(), key=lambda row: (row["severity"] != "critical", row["editorial"],
                                                               row["scope"], row["id"]))
         current_target = finding_key(pending)
-        routing = "Verified findings closed" if made_progress else "Resolve the current inspected finding"
+        if made_progress:
+            routing = "Verified findings closed"
+        elif verified_repair:
+            routing = "Previous target closed. Address the next inspected finding."
+        else:
+            routing = "Resolve the current inspected finding"
         status(run, state="REWORK_ROUTE", cycle=cycle, focus=current_target, scope=pending["scope"], reworks=cycle + 1,
                repair_target={"id": " · ".join(filter(None, current_target)),
                               "closure": pending.get("closure_check") or pending["correction"]}, repair_updated_at=utc_now(),
