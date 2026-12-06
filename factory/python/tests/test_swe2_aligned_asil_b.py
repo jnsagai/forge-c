@@ -611,6 +611,37 @@ def test_tim_recovers_verified_assumptions_before_judging_parent(inspection, des
     assert [(row["id"], row["assumption_id"]) for row in score["findings"]] == [("SWE2-10", attempts[0])]
 
 
+def test_tim_wrong_domain_claim_requires_authoritative_evidence_even_after_inspector_pass(design, monkeypatch):
+    claim = "A wrong-domain pointer silently programs the wrong register space."
+    architectural_context = "The peripheral has separate secure and nonsecure addresses."
+    candidate = {**design, "interfaces": [
+        {"id": "IF_TIM_REGISTERS", "contract": f"{architectural_context} {claim}"}]}
+    docs = {"rm.md": architectural_context, "delivery-notes.md": claim}
+    manifest = {"inputs": [{"path": "rm.md", "role": "reference_manual_memory_map"},
+                           {"path": "delivery-notes.md", "role": "conversion_provenance"}]}
+    monkeypatch.setattr(pilot, "source", lambda _, path: {"text": docs[path]})
+    findings = pilot.tim_access_evidence_finding(Path.cwd(), manifest, candidate)
+    assert len(findings) == 1
+    item = pilot.TIM_WRONG_DOMAIN_CHECK
+    checks, _, _, _ = pilot.checklist()
+    independent = {"items": [verdict(item)], "asil_b": [], "upstream_assumptions": [],
+                   "authority_findings": findings, "inspected_baseline": "frozen", "verified_baseline": "frozen",
+                   "inspector": pilot.INSPECTOR, "skill_sha256": "skill", "reused": False}
+    summary = pilot.score({"HAL_TIM": independent}, checks)
+    assert (summary["passed"], summary["total"]) == (0, 1)
+    assert independent["items"][0]["verdict"] == "PASS"
+    assert pilot.finding_key(summary["findings"][0]) == ("HAL_TIM", item, "TIM_WRONG_DOMAIN_WRITE_SOURCE")
+    group, = pilot.swe2_progress.inspection_groups({"HAL_TIM": [item]}, {"HAL_TIM": independent})
+    assert (group["passed"], group["total"]) == (0, 1)
+    assert any("Source evidence finding" in row["text"] for row in group["details"])
+
+    docs["rm.md"] += "\n" + claim
+    assert not pilot.tim_access_evidence_finding(Path.cwd(), manifest, candidate)
+    docs["rm.md"] = architectural_context
+    candidate["interfaces"][0]["contract"] = architectural_context + " The wrong-domain access outcome is unverified."
+    assert not pilot.tim_access_evidence_finding(Path.cwd(), manifest, candidate)
+
+
 def test_all_nine_verdicts_at_each_scope_and_immutable_review_reuse(inspection, design):
     inspect, run, baseline, inputs, checks, seal, calls, _, cache = inspection
     report = pilot.score(inspect(), checks)

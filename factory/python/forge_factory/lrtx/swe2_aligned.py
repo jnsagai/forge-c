@@ -40,6 +40,11 @@ TIM_INSPECTION_BATCH_SIZE = 8
 TIM_COMPONENT_INSPECTION_BATCH_SIZE = 4
 TIM_ASSUMPTION_BATCH_SIZE = 4
 UPSTREAM_FINDINGS_SOURCE = "SWE.1 findings requiring SWE.2 assumptions"
+TIM_WRONG_DOMAIN_CHECK = "SWE2-17"
+TIM_SILENT_WRONG_DOMAIN_WRITE = re.compile(
+    r"(?:^|[.;]\s+|\n)\s*(?:a\s+)?wrong[- ]domain\s+(?:address|pointer)\s+"
+    r"(?:will\s+)?silently\s+programs?\s+the\s+wrong\s+register\s+space\b", re.IGNORECASE,
+)
 NUMERIC_SOURCE_GAPS = {
     "SWR-018": "64 B static RAM release limit",
     "SWR-019": "4096 B flash release limit",
@@ -470,6 +475,7 @@ AUTHOR_REPAIR_CHECKS = {
     "TIM_INTERFACE_ALIAS_INVALID": "Use a unique PlantUML alias made of letters, digits and underscores, starting with a letter or underscore.",
     "PLANTUML_RENDER_FAILED": "Correct the PlantUML statement at the reported line and section, preserving the rest of the design.",
     "DECISIONS_OR_ANALYSIS_MISSING": "Complete the empty decisions or analyses section from the authoritative sources and model.",
+    "HARDWARE_ACCESS_OUTCOME_UNSUPPORTED": "Remove the unsupported wrong-domain write claim from both affected sections.",
 }
 
 
@@ -830,7 +836,8 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
         "The existing trace inventories, mandatory safety practices and upstream assumptions still apply. "
         "Keep unrelated text, links, assumptions, decisions and architecture behavior intact. Ground every "
         "changed engineering claim in the supplied evidence and retain the independent safety review. "
-        "Treat missing source evidence as a limitation rather than inventing it."
+        "Treat missing source evidence as a limitation rather than inventing it. "
+        "An inspection correction tells you what to review. It does not establish hardware behavior."
     )
     if registered_assumption:
         instructions += (
@@ -1401,6 +1408,12 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
         "require an applicable authoritative allocation. Apply estimates and never promote benchmarks to requirements."
     )
     properties = asil_b_items(checks, assigned)
+    if MODULE == "tim" and TIM_WRONG_DOMAIN_CHECK in assigned:
+        instructions += (
+            " Verify the hardware source for each claimed forbidden-access outcome. An address-map entry identifies "
+            "a register address. It supplies no evidence about the result of a forbidden access. "
+            "Accept an explicit source limitation if the architecture avoids assuming the outcome."
+        )
     if MODULE == "tim":
         targets = {"items": assigned, "asil_b": properties}
         if inspect_assumptions:
@@ -1566,12 +1579,13 @@ def recover_author_candidate(previous, inputs, checklist_seal, controls):
     return saved["design"], saved["reason"]
 
 
-def failed_properties(review):
-    return {row["parent_check"] for row in review["asil_b"] if row["verdict"] == "FAIL"}
+def failed_checks(review):
+    return ({row["parent_check"] for row in review["asil_b"] if row["verdict"] == "FAIL"}
+            | {row["id"] for row in review.get("authority_findings", [])})
 
 
 def retained_checks(prior):
-    failed = failed_properties(prior)
+    failed = failed_checks(prior)
     if any(row["verdict"] == "FAIL" for row in prior.get("upstream_assumptions", [])):
         failed.add("SWE2-10")
     return {row["id"] for row in prior["items"] if row["verdict"] == "PASS" and row["id"] not in failed}
@@ -1592,6 +1606,29 @@ def inspection_batches(scope, remaining, preferred=None):
     return batches
 
 
+def tim_access_evidence_finding(ws, manifest, design):
+    """LCAPA-031: a mapped TrustZone address does not establish a denied-access outcome."""
+    contracts = [row["contract"] for row in design["interfaces"] if row["id"] == "IF_TIM_REGISTERS"]
+    if not any(TIM_SILENT_WRONG_DOMAIN_WRITE.search(value) for value in (design["static"], *contracts)):
+        return []
+    authority = [item["path"] for item in manifest["inputs"]
+                 if item["role"] == "datasheet" or item["role"].startswith("reference_manual_")]
+    if any(TIM_SILENT_WRONG_DOMAIN_WRITE.search(source(ws, path)["text"]) for path in authority):
+        return []
+    return [{
+        "id": TIM_WRONG_DOMAIN_CHECK, "authority_id": "TIM_WRONG_DOMAIN_WRITE_SOURCE",
+        "verdict": "FAIL", "editorial": False, "carry_forward": False,
+        "evidence": "The pinned RM0486 section 1.1 and page 181 establish TrustZone and the TIM address ranges. "
+                    "The pinned device documents do not establish silent writes on wrong-domain access.",
+        "affected_element": "The static peripheral boundary note and IF_TIM_REGISTERS",
+        "expected": "Use the pinned hardware sources for a claimed access outcome. Record any unknown behavior explicitly.",
+        "observed": "The design claims that a wrong-domain pointer silently programs the wrong register space.",
+        "correction": "Retain the verified secure and nonsecure addresses and the initializer's correct-address obligation. "
+                      "Remove the unsupported silent-write assertion from the note and contract. Record the "
+                      "forbidden-access outcome as unverified unless a pinned authority establishes it.",
+    }]
+
+
 def publish_inspection(run, scope, current, baseline, inputs, checklist_seal, assignments, evidence, cache):
     verify_frozen(run, baseline, current, inputs, checklist_seal)
     if not (run / swe2_acceptance.RECORD).is_file():
@@ -1600,7 +1637,7 @@ def publish_inspection(run, scope, current, baseline, inputs, checklist_seal, as
     by_scope = {}
     for owner, assigned in assignments.items():
         review = evidence.get(owner, {"items": [], "asil_b": []})
-        failed = failed_properties(review)
+        failed = failed_checks(review)
         if any(row["verdict"] == "FAIL" for row in review.get("upstream_assumptions", [])):
             failed.add("SWE2-10")
         by_scope[owner] = {
@@ -1620,6 +1657,8 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
     pending = {}
     skill_sha = structured.skill("swe2-inspector")["sha256"]
     assignments = {scope: checks_for(scope, scopes, manifest) for scope in SCOPES}
+    authority_findings = (tim_access_evidence_finding(ws, manifest, current)
+                          if MODULE == "tim" and TIM_WRONG_DOMAIN_CHECK in assignments[COMPONENTS[0]] else [])
     upstream_ids = [row["id"] for row in current.get("upstream_assumptions", [])]
     if MODULE == "tim" and current.get("upstream_assumptions") and "SWE2-10" not in assignments[OVERALL]:
         raise Refused("UPSTREAM_ASSUMPTION_CHECK_MISSING")
@@ -1644,10 +1683,14 @@ def inspect_all(ws, run, manifest, current, baseline, inputs, checks, scopes, ch
                   and (same_checkpoint or all(row["verdict"] == "PASS" for row in assumption_reviews)))
         if reused:
             evidence[scope] = {**prior, "verified_baseline": baseline, "reused": True}
+            if MODULE == "tim" and scope == COMPONENTS[0]:
+                evidence[scope]["authority_findings"] = authority_findings
             continue
         review = {"digest": digest, "inspected_baseline": baseline, "verified_baseline": baseline,
                   "inspector": INSPECTOR, "skill_sha256": skill_sha, "inspection_order": run.parent.name,
                   "items": [], "asil_b": [], "upstream_assumptions": [], "reused": False}
+        if MODULE == "tim" and scope == COMPONENTS[0]:
+            review["authority_findings"] = authority_findings
         if retained:
             review["items"] = [row for row in prior["items"] if row["id"] in retained]
             review["asil_b"] = [row for row in prior["asil_b"] if row["parent_check"] in retained]
@@ -1709,6 +1752,9 @@ def score(evidence, checks):
     rows = [dict(row, scope=scope, severity=checks[row["id"]]["severity_if_failed"])
             for scope, verdict in evidence.items() for row in verdict["items"]]
     failures = [row for row in rows if row["verdict"] == "FAIL"]
+    for scope, review in evidence.items():
+        failures.extend(dict(row, scope=scope, severity=checks[row["id"]]["severity_if_failed"])
+                        for row in review.get("authority_findings", []))
     asil_b = {scope: {"inspected_baseline": review["inspected_baseline"],
                       "verified_baseline": review["verified_baseline"], "inspector": review["inspector"],
                       "skill_sha256": review["skill_sha256"], "reused": review["reused"], "items": review["asil_b"]}
@@ -1731,7 +1777,7 @@ def score(evidence, checks):
 
 
 def finding_key(row):
-    return row["scope"], row["id"], row.get("asil_b_id") or row.get("assumption_id", "")
+    return row["scope"], row["id"], row.get("asil_b_id") or row.get("assumption_id") or row.get("authority_id", "")
 
 
 def progress(previous, latest):
@@ -1872,6 +1918,9 @@ def author_cycle(ws, run, manifest, current, pending, inputs, checklist_seal, re
                 defects.append("AUTHOR_REPAIR_CHECKLIST_INCOMPLETE")
             if pinned_finding and review_material(OVERALL, candidate) == review_material(OVERALL, prior_design):
                 defects.append("REPAIR_CHANGED_NO_EVIDENCE")
+            if (pinned_finding and pinned_finding.get("authority_id") == "TIM_WRONG_DOMAIN_WRITE_SOURCE"
+                    and tim_access_evidence_finding(ws, manifest, candidate)):
+                defects.append("HARDWARE_ACCESS_OUTCOME_UNSUPPORTED")
             if not defects and pinned_finding and unaffected_component_changed(prior_design, candidate, pinned_finding["scope"]):
                 defects.append("REPAIR_CHANGED_UNAFFECTED_COMPONENT")
         if not defects:

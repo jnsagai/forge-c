@@ -55,8 +55,9 @@ def inspection_groups(assignments, reviews):
         review = reviews.get(scope, {})
         items = review.get("items", [])
         practices = review.get("asil_b", [])
+        authority_findings = review.get("authority_findings", [])
         assumptions = review.get("upstream_assumptions") or review.get("pending_upstream_assumptions", [])
-        failed = {r["parent_check"] for r in practices if r["verdict"] == "FAIL"}
+        failed = {r["parent_check"] for r in practices if r["verdict"] == "FAIL"} | {r["id"] for r in authority_findings}
         if any(r["verdict"] == "FAIL" for r in assumptions):
             failed.add("SWE2-10")
         reused = set(assigned if review.get("reused") else review.get("reused_checks", []))
@@ -76,6 +77,8 @@ def inspection_groups(assignments, reviews):
             text = " · ".join(part for part in (row["verdict"], row.get("approach_assessment"), row.get("evidence"),
                                                 *citations, row.get("correction")) if part)
             details.append(note(row["id"], text))
+        for row in authority_findings:
+            details.append(note(row["id"], "Source evidence finding · " + row["evidence"] + " · " + row["correction"]))
         groups.append({"id": scope, "judged": len(items), "passed": len(passed), "reused": len(passed & reused),
                        "total": len(assigned), "details": details})
     return groups
