@@ -157,6 +157,30 @@ def test_tim_rework_schema_requires_each_checklist_answer(design, monkeypatch):
     assert all(value.strip() for value in result["repair"].values())
 
 
+def test_tim_hal_lifecycle_repair_pins_operation_sources(design, monkeypatch):
+    intake = [{"path": f"input-{index}"} for index in range(3)]
+    code = [
+        {"path": "software/hal/stm32n6xx_hal_tim.c#HAL_TIM_Base_Init:L263-L326",
+         "text": "htim->Lock = HAL_UNLOCKED;"},
+        {"path": "software/hal/stm32n6xx_hal_tim.c#HAL_TIM_Base_Stop_DMA:L597-L645",
+         "text": "htim->State = HAL_TIM_STATE_READY;"},
+    ]
+    unrelated = {"path": "software/hal/stm32n6xx_hal_tim.c#HAL_TIM_IC_Init:L100-L200"}
+    monkeypatch.setattr(pilot, "evidence", lambda *_: [*intake, *code, unrelated])
+    checks, scopes, _, _ = pilot.checklist()
+    fix = {**verdict(pilot.TIM_HAL_LIFECYCLE_CHECK, "FAIL"), "scope": pilot.COMPONENTS[0],
+           "correction": "Acquire __HAL_LOCK at Base_Init before MSP initialization."}
+
+    def author(_model, _role, _task, instructions, sources, _criteria, _schema, *, optional_sources):
+        assert all(source in sources for source in code)
+        assert optional_sources == [unrelated]
+        assert "Lock field initialization from an __HAL_LOCK acquisition" in instructions
+        return {"edits": [], "repair": dict.fromkeys(design["repair"], "Checked delivered state changes.")}
+
+    monkeypatch.setattr(pilot, "model_call", author)
+    pilot.tim_scoped_repair(Path.cwd(), {}, design, fix, checks, scopes)
+
+
 def test_scoped_repair_binds_numbered_table_row_without_an_echo(design):
     original = {"id": "IF_IRQ", "contract": "The platform configures the interrupt."}
     neighbor = {"id": "IF_DMA", "contract": "The software owns its DMA callback."}

@@ -40,6 +40,15 @@ TIM_INSPECTION_BATCH_SIZE = 8
 TIM_COMPONENT_INSPECTION_BATCH_SIZE = 4
 TIM_ASSUMPTION_BATCH_SIZE = 4
 TIM_LL_TRACE_CHECK = "SWE2-22"
+TIM_HAL_LIFECYCLE_CHECK = "SWE2-21"
+TIM_HAL_LIFECYCLE_OPERATIONS = {f"HAL_TIM_Base_{operation}" for operation in (
+    "Init", "DeInit", "Start", "Stop", "Start_IT", "Stop_IT", "Start_DMA", "Stop_DMA",
+)}
+TIM_HAL_LIFECYCLE_EVIDENCE = (
+    " For HAL lifecycle statements, follow the delivered order of state assignments, callbacks and guards. "
+    "Distinguish a Lock field initialization from an __HAL_LOCK acquisition. Do not copy a proposed lock "
+    "or transition from an earlier finding unless the relevant operation actually supports it."
+)
 TIM_REGISTER_AUTHORITY = "inputs/RM0486-rev4-ch54-tim2-5.md"
 TIM_LL_COMMUTATION = ("LL_TIM_CC_EnablePreload", "LL_TIM_CC_DisablePreload", "LL_TIM_CC_IsEnabledPreload",
                       "LL_TIM_CC_SetUpdate")
@@ -894,6 +903,7 @@ def tim_compiler_repair(current, fix, failed_field):
 def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
     scope = fix["scope"]
     ll_trace = fix["id"] == TIM_LL_TRACE_CHECK and scope in {COMPONENTS[1], OVERALL}
+    hal_lifecycle = fix["id"] == TIM_HAL_LIFECYCLE_CHECK and scope == COMPONENTS[0]
     materials = evidence(ws, scope, manifest, ll_trace=True) if ll_trace else evidence(ws, scope, manifest)
     assumptions = UPSTREAM_FINDINGS_SOURCE
     is_validation = fix["id"] == "AUTHOR_VALIDATION"
@@ -941,6 +951,9 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
                                                     for section in sections}
         required.extend(source for source in materials[3:]
                         if source["path"].partition("#")[2].partition(":")[0] in trace_locators)
+    if hal_lifecycle:
+        required.extend(source for source in materials[3:] if source["path"].partition("#")[2].partition(":")[0]
+                        in TIM_HAL_LIFECYCLE_OPERATIONS)
     locators = set(re.findall(r"\b[\w]+_[\w]+\b|\b\d+(?:\.\d+){1,3}\b", query))
     required_paths = {source["path"] for source in required}
     optional = [source for source in materials[3:] if source["path"] not in required_paths]
@@ -972,6 +985,8 @@ def tim_scoped_repair(ws, manifest, current, fix, checks, scopes):
         instructions += (" Distinguish functions unavailable for TIM2 through TIM5 from applicable functions missing "
                          "requirements. Cite the register evidence and make each disposition explicit. Preserve the "
                          "sealed SWE.1 allocations. Record any applicable coverage gap for SWE.1 without creating an SWR ID.")
+    if hal_lifecycle:
+        instructions += TIM_HAL_LIFECYCLE_EVIDENCE
     if registered_assumption:
         instructions += (
             " Return the updated record for registered_assumption in the assumption object. "
@@ -1570,6 +1585,8 @@ def inspect(ws, scope, manifest, current, checks, assigned, *, schema_mode=None,
             "a register address. It supplies no evidence about the result of a forbidden access. "
             "Accept an explicit source limitation if the architecture avoids assuming the outcome."
         )
+    if MODULE == "tim" and scope == COMPONENTS[0] and TIM_HAL_LIFECYCLE_CHECK in assigned:
+        instructions += TIM_HAL_LIFECYCLE_EVIDENCE
     if ll_trace:
         instructions += (
             " For missing LL requirement links, check the exact applicable register and delivered implementation. "
@@ -1822,7 +1839,7 @@ def tim_state_evidence_finding(design):
     if not initial or not all(initial) or not {"RESET", "READY", "BUSY"} <= {row[1] for row in initial}:
         return []
     return [{
-        "id": "SWE2-21", "authority_id": "TIM_HAL_LIFECYCLE_TRANSITIONS",
+        "id": TIM_HAL_LIFECYCLE_CHECK, "authority_id": "TIM_HAL_LIFECYCLE_TRANSITIONS",
         "validation_code": "HAL_LIFECYCLE_TRANSITIONS_MISSING",
         "verdict": "FAIL", "editorial": False, "carry_forward": False,
         "evidence": "Every transition in the HAL state view originates at the PlantUML initial pseudostate.",
