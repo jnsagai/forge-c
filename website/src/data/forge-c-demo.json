@@ -1,0 +1,96 @@
+{
+  "slug": "forge-c-demo",
+  "duration": 97.94,
+  "cues": [
+    {
+      "start": 0.0,
+      "end": 4.16,
+      "chapter": "Plant floor",
+      "text": "Simulated run: a watchdog-driver order moves through the Forge-C factory."
+    },
+    {
+      "start": 4.16,
+      "end": 9.44,
+      "chapter": "Inspect",
+      "text": "One AI writes, another inspects. The inspector rejects three requirements: back to rework."
+    },
+    {
+      "start": 9.44,
+      "end": 19.52,
+      "chapter": "Six phases",
+      "text": "Each hall is one engineering phase. Work moves on only when its checks pass."
+    },
+    {
+      "start": 19.52,
+      "end": 23.84,
+      "chapter": "Rework",
+      "text": "Two findings in SWE.3: only those are fixed and checked again."
+    },
+    {
+      "start": 23.84,
+      "end": 34.72,
+      "chapter": "Verify",
+      "text": "Unit tests run next, then integration tests."
+    },
+    {
+      "start": 34.72,
+      "end": 38.72,
+      "chapter": "Verify",
+      "text": "One finding in SWE.5: fixed and checked again before work moves on."
+    },
+    {
+      "start": 38.72,
+      "end": 44.16,
+      "chapter": "Verify",
+      "text": "Last, the finished software is tested against its requirements."
+    },
+    {
+      "start": 44.16,
+      "end": 49.44,
+      "chapter": "Seal",
+      "text": "All six phases passed. The package is sealed for human review."
+    },
+    {
+      "start": 49.44,
+      "end": 58.04,
+      "chapter": "Real package",
+      "text": "Now a real sealed package. Its fingerprint matches, and all 238 files check out."
+    },
+    {
+      "start": 58.04,
+      "end": 67.24,
+      "chapter": "Re-check",
+      "text": "Re-run the checks, with no AI involved: 49 tests pass, with 100% line, branch and MC/DC coverage."
+    },
+    {
+      "start": 67.24,
+      "end": 74.14,
+      "chapter": "AI shortcut",
+      "text": "Plant a believable AI shortcut: remove a safety step and add an early return."
+    },
+    {
+      "start": 74.14,
+      "end": 80.34,
+      "chapter": "AI shortcut",
+      "text": "It compiles, but tests fail, MC/DC coverage drops to 90%, and a MISRA rule is broken."
+    },
+    {
+      "start": 80.34,
+      "end": 86.44,
+      "chapter": "AI shortcut",
+      "text": "The package would be blocked, and the work goes back to its author."
+    },
+    {
+      "start": 86.44,
+      "end": 92.14,
+      "chapter": "Tamper",
+      "text": "Edit the sealed evidence afterwards, and the seal no longer matches."
+    },
+    {
+      "start": 92.14,
+      "end": 97.94,
+      "chapter": "Limits",
+      "text": "A pass is evidence for a human reviewer. It is not a safety approval."
+    }
+  ]
+}

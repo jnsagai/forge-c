@@ -31,6 +31,8 @@ Do not copy MCU reference manuals, licensed standards, credentials, live state, 
 
 The homepage includes an interactive replay and a 45-second silent, captioned MP4 visualization of the **actual IWDG HAL rc4 gate events**, including rework and recorded author-output warnings. It is explicitly labeled as a time-compressed event visualization, not live footage or a screen recording. `public/media/recorded-run.json` selects safe metadata from the public source log and package; it excludes local archive paths and raw issue text. `video-provenance.json` binds the rendered video to that replay by SHA-256. Tests validate those hashes and the six recorded phase gate results.
 
+The homepage demo (`forge-c-demo.mp4`, with its legend in `src/data/forge-c-demo.json`) is an edited screen recording. It joins a scripted plant-floor simulation and a real, model-free re-check of the sealed IWDG package. The legend is burned into the video and repeated as text.
+
 The Control Room image is an unchanged copy of the public `CR-T044` evidence capture, labeled with its historical date. The architecture image is an authored SVG process map with text alternatives and full-size viewing. None of these assets establishes a new runtime or safety result.
 
 To deliberately update recorded media from its fixed source campaign:

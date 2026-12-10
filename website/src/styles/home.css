@@ -1058,3 +1058,16 @@ p {
     font-size: 26px;
   }
 }
+
+.demo-note {
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--muted);
+  margin: 18px 0 0;
+}
+.demo-note .text-link {
+  font-size: 14px;
+  gap: 8px;
+  margin: 0;
+  color: var(--accent);
+}
