@@ -1,0 +1,300 @@
+---
+/** A recorded demo: video with a burned-in legend, plus the same legend as clickable text. */
+interface Cue {
+  start: number;
+  end: number;
+  chapter: string;
+  text: string;
+}
+interface Props {
+  demo: { slug: string; duration: number; cues: Cue[] };
+  label: string;
+}
+const { demo, label } = Astro.props;
+const media = `${import.meta.env.BASE_URL}media/${demo.slug}`;
+const clock = (seconds: number) =>
+  `${Math.floor(Math.round(seconds) / 60)}:${String(Math.round(seconds) % 60).padStart(2, "0")}`;
+---
+
+<figure class="demo not-content" data-demo>
+  <div class="demo-screen">
+  <video
+    controls
+    playsinline
+    preload="none"
+    width="1920"
+    height="1080"
+    poster={`${media}-poster.jpg`}
+    aria-label={label}
+  >
+    <source src={`${media}.mp4`} type="video/mp4" />
+    <track kind="captions" src={`${media}.vtt`} srclang="en" label="English legend" />
+    <p><a href={`${media}.mp4`}>Download the video</a>.</p>
+  </video>
+  <button class="demo-start" type="button" data-demo-start hidden aria-label="Play the video"><span aria-hidden="true">▶</span></button>
+  </div>
+  <div class="demo-controls" data-demo-controls hidden>
+    <button type="button" data-demo-play aria-label="Play">▶</button>
+    <input type="range" min="0" max={demo.duration} step="0.1" value="0" aria-label="Position in the video" data-demo-seek />
+    <span class="demo-time" data-demo-clock>0:00 / {clock(demo.duration)}</span>
+    <button type="button" data-demo-full aria-label="Full screen">⛶</button>
+  </div>
+  <p class="demo-now" aria-hidden="true">
+    <span data-demo-chapter>{demo.cues[0].chapter}</span>
+    <span data-demo-text>{demo.cues[0].text}</span>
+  </p>
+  <details class="demo-legend">
+    <summary>Read the legend <span>{clock(demo.duration)} · no sound</span></summary>
+    <ol>
+      {
+        demo.cues.map((cue) => (
+          <li data-start={cue.start}>
+            <button type="button" aria-label={`Play from ${clock(cue.start)}: ${cue.text}`}>
+              <span class="demo-time">{clock(cue.start)}</span>
+              <strong>{cue.chapter}</strong>
+              <span>{cue.text}</span>
+            </button>
+          </li>
+        ))
+      }
+    </ol>
+  </details>
+</figure>
+<script>
+  document.querySelectorAll<HTMLElement>("[data-demo]").forEach((root) => {
+    const video = root.querySelector("video")!;
+    const items = [...root.querySelectorAll<HTMLElement>("li[data-start]")];
+    const starts = items.map((item) => Number(item.dataset.start));
+    let active = -1;
+    // Native controls cover the legend, so use a control bar below the picture. Full screen keeps the native ones.
+    const part = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-demo-${name}]`)!;
+    const start = part<HTMLButtonElement>("start");
+    const play = part<HTMLButtonElement>("play");
+    const seek = part<HTMLInputElement>("seek");
+    const time = part<HTMLElement>("clock");
+    const total = time.textContent!.split("/")[1].trim();
+    const clock = (value: number) => `${Math.floor(value / 60)}:${String(Math.floor(value % 60)).padStart(2, "0")}`;
+    video.controls = false;
+    start.hidden = false;
+    part("controls").hidden = false;
+    const toggle = () => (video.paused ? video.play().catch(() => {}) : video.pause());
+    const jump = (value: number) => {
+      if (video.readyState >= 1) video.currentTime = value;
+      else {
+        video.addEventListener("loadedmetadata", () => (video.currentTime = value), { once: true });
+        video.preload = "metadata";
+        video.load();
+      }
+    };
+    start.addEventListener("click", toggle);
+    play.addEventListener("click", toggle);
+    video.addEventListener("click", () => { if (!video.controls) toggle(); });
+    seek.addEventListener("input", () => jump(Number(seek.value)));
+    part("full").addEventListener("click", () => {
+      const ios = video as HTMLVideoElement & { webkitEnterFullscreen?: () => void };
+      if (video.requestFullscreen) video.requestFullscreen().catch(() => {});
+      else ios.webkitEnterFullscreen?.();
+    });
+    document.addEventListener("fullscreenchange", () => { video.controls = document.fullscreenElement === video; });
+    for (const name of ["play", "pause", "ended"]) video.addEventListener(name, () => {
+      play.textContent = video.paused ? "▶" : "❚❚";
+      play.setAttribute("aria-label", video.paused ? "Play" : "Pause");
+      if (!video.paused) start.hidden = true;
+    });
+    function sync() {
+      seek.value = String(video.currentTime);
+      seek.setAttribute("aria-valuetext", `${clock(video.currentTime)} of ${total}`);
+      time.textContent = `${clock(video.currentTime)} / ${total}`;
+      let next = 0;
+      while (next + 1 < starts.length && video.currentTime >= starts[next + 1]) next++;
+      if (next === active) return;
+      active = next;
+      items.forEach((item, index) => {
+        if (index === next) item.setAttribute("aria-current", "step");
+        else item.removeAttribute("aria-current");
+      });
+      root.querySelector("[data-demo-chapter]")!.textContent =
+        items[next].querySelector("strong")!.textContent;
+      root.querySelector("[data-demo-text]")!.textContent =
+        items[next].querySelector("button > span:last-child")!.textContent;
+    }
+    video.addEventListener("timeupdate", sync);
+    video.addEventListener("seeking", sync);
+    items.forEach((item, index) =>
+      item.querySelector("button")!.addEventListener("click", () => {
+        jump(starts[index] + 0.01);
+        video.play().catch(() => {});
+        video.scrollIntoView({ block: "nearest" });
+      }),
+    );
+  });
+</script>
+<style>
+  .demo {
+    --demo-accent: #f4a66b;
+    --demo-bg: #11171b;
+    --demo-line: #4b4f4d;
+    margin: 0;
+    border: 1px solid var(--demo-line);
+    border-radius: 8px;
+    background: var(--demo-bg);
+    color: #f0f1ed;
+    overflow: hidden;
+  }
+  .demo video {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 16 / 9;
+    background: #13171a;
+  }
+  .demo-screen {
+    position: relative;
+  }
+  .demo [hidden] {
+    display: none;
+  }
+  .demo-start {
+    position: absolute;
+    left: 50%;
+    top: 44%;
+    translate: -50% -50%;
+    width: 84px;
+    height: 84px;
+    border: 0;
+    border-radius: 50%;
+    background: var(--demo-accent);
+    color: #22180f;
+    font-size: 30px;
+    padding: 0 0 0 6px;
+    cursor: pointer;
+    box-shadow: 0 8px 30px #0008;
+  }
+  .demo-controls {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    padding: 8px 14px;
+    border-top: 1px solid var(--demo-line);
+  }
+  .demo-controls > button {
+    width: 40px;
+    height: 40px;
+    flex: none;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: inherit;
+    font-size: 16px;
+    cursor: pointer;
+  }
+  .demo-controls > button:hover {
+    background: #ffffff14;
+  }
+  .demo-controls > input {
+    flex: 1;
+    min-width: 0;
+    accent-color: var(--demo-accent);
+    cursor: pointer;
+  }
+  .demo-controls > .demo-time {
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  .demo button:focus-visible,
+  .demo input:focus-visible {
+    outline: 2px solid var(--demo-accent);
+    outline-offset: 2px;
+  }
+  .demo-now {
+    display: none;
+    margin: 0;
+    padding: 14px 16px;
+    min-height: 92px;
+    border-top: 1px solid var(--demo-line);
+    font-size: 15px;
+    line-height: 1.45;
+  }
+  .demo-now > span {
+    display: block;
+  }
+  .demo-now > [data-demo-chapter] {
+    color: var(--demo-accent);
+    font-size: 13px;
+    font-weight: 650;
+    margin-bottom: 3px;
+  }
+  .demo-legend {
+    border-top: 1px solid var(--demo-line);
+  }
+  .demo-legend > summary {
+    cursor: pointer;
+    padding: 15px 20px;
+    font-size: 14px;
+    color: var(--demo-accent);
+  }
+  .demo-legend > summary > span {
+    color: #a3b3be;
+    margin-left: 14px;
+    font-size: 13px;
+  }
+  .demo-legend ol {
+    list-style: none;
+    margin: 0;
+    padding: 0 10px 12px;
+  }
+  .demo-legend li {
+    margin: 0;
+  }
+  .demo-legend button {
+    display: grid;
+    grid-template-columns: 48px 110px 1fr;
+    gap: 12px;
+    width: 100%;
+    border: 0;
+    border-left: 2px solid transparent;
+    background: none;
+    color: #c3ced5;
+    font: inherit;
+    font-size: 14px;
+    line-height: 1.5;
+    text-align: left;
+    padding: 8px 10px;
+    cursor: pointer;
+  }
+  .demo-legend button:hover {
+    background: #ffffff0c;
+  }
+  .demo-legend strong {
+    font-weight: 600;
+    color: #f0f1ed;
+  }
+  .demo-time {
+    font-variant-numeric: tabular-nums;
+    color: #a3b3be;
+  }
+  .demo-legend li[aria-current] button {
+    border-left-color: var(--demo-accent);
+    background: #ffffff0c;
+    color: #fff;
+  }
+  @media (max-width: 700px) {
+    .demo-start {
+      width: 60px;
+      height: 60px;
+      font-size: 22px;
+    }
+    .demo-now {
+      display: block;
+    }
+    .demo-legend button {
+      grid-template-columns: 40px 1fr;
+    }
+    .demo-legend button > span:last-child {
+      grid-column: 2;
+    }
+  }
+  :global(.sl-markdown-content) .demo {
+    margin-block: 1.5rem;
+  }
+</style>

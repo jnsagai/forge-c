@@ -1,0 +1,61 @@
+WEBVTT
+
+1
+00:00:00.000 --> 00:00:04.160
+Simulated run: a watchdog-driver order moves through the Forge-C factory.
+
+2
+00:00:04.160 --> 00:00:09.440
+One AI writes, another inspects. The inspector rejects three requirements: back to rework.
+
+3
+00:00:09.440 --> 00:00:19.520
+Each hall is one engineering phase. Work moves on only when its checks pass.
+
+4
+00:00:19.520 --> 00:00:23.840
+Two findings in SWE.3: only those are fixed and checked again.
+
+5
+00:00:23.840 --> 00:00:34.720
+Unit tests run next, then integration tests.
+
+6
+00:00:34.720 --> 00:00:38.720
+One finding in SWE.5: fixed and checked again before work moves on.
+
+7
+00:00:38.720 --> 00:00:44.160
+Last, the finished software is tested against its requirements.
+
+8
+00:00:44.160 --> 00:00:49.440
+All six phases passed. The package is sealed for human review.
+
+9
+00:00:49.440 --> 00:00:58.040
+Now a real sealed package. Its fingerprint matches, and all 238 files check out.
+
+10
+00:00:58.040 --> 00:01:07.240
+Re-run the checks, with no AI involved: 49 tests pass, with 100% line, branch and MC/DC coverage.
+
+11
+00:01:07.240 --> 00:01:14.140
+Plant a believable AI shortcut: remove a safety step and add an early return.
+
+12
+00:01:14.140 --> 00:01:20.340
+It compiles, but tests fail, MC/DC coverage drops to 90%, and a MISRA rule is broken.
+
+13
+00:01:20.340 --> 00:01:26.440
+The package would be blocked, and the work goes back to its author.
+
+14
+00:01:26.440 --> 00:01:32.140
+Edit the sealed evidence afterwards, and the seal no longer matches.
+
+15
+00:01:32.140 --> 00:01:37.940
+A pass is evidence for a human reviewer. It is not a safety approval.
