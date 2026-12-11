@@ -1,0 +1,386 @@
+"""Model-authored operation design, PlantUML views, and EARS specifications, in dependency order."""
+
+import re
+import subprocess
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ..common import load_yaml
+from ..inspection import ears
+from ..inspection.views import plantuml_jar
+from . import swe3_diagrams as diagrams
+from . import swe3_tasks as tasks
+from .swe3_handoff import SCOPES
+from .swe3_sources import operation_sources
+
+T = tasks.TEXT
+PORT = tasks.obj(name=T, direction={"type": "string", "enum": ["in", "out", "inout"]}, domain=T, constraints=T)
+DESIGN = tasks.obj(
+    purpose=T,
+    parameters=tasks.array(PORT),
+    prerequisites=T,
+    ordered_behavior=tasks.array(T, 1),
+    returned=T,
+    failure_paths=T,
+    concurrency=T,
+    effects=T,
+    applicability=T,
+    verification_observations=tasks.array(T, 1),
+    implementation_difference=T,
+)
+EARS_FORMAT = (
+    "Choose the EARS form. Supply the precondition or trigger and one observable response as separate clauses. "
+    "For an unconditional item leave condition empty. For a complex item supply the complete Where/While/When/If "
+    "prefix in EARS order. The factory inserts the exact operation name, 'shall' and sentence punctuation. "
+    "Choose directly allocated parent IDs only from the allowed list. Write the oracle and authoritative locator yourself."
+)
+
+
+def spec_item_schema(direct):
+    parents = tasks.array({"type": "string", "enum": sorted(direct)}, 1) if direct else {**tasks.array(T), "maxItems": 0}
+    return tasks.obj(
+        form={"type": "string", "enum": ["unconditional", "when", "while", "where", "if", "complex"]},
+        condition={"type": "string"},
+        response=T,
+        oracle=T,
+        requirements=parents,
+        authority=T,
+    )
+
+
+def spec_item(operation, fields):
+    form, condition = fields["form"], fields["condition"].strip().rstrip(",").strip()
+    if (form == "unconditional") != (not condition):
+        raise ValueError("SWE3_USPEC_CONDITION:conditional forms need a condition; use an empty one for unconditional")
+    if form == "complex":
+        if condition.lower().endswith(", then"):
+            prefix = condition + " "
+        elif re.findall(r"(?:^|,\s*)(where|while|when|if)\b", condition.lower())[-1:] == ["if"]:
+            prefix = condition + ", then "
+        else:
+            prefix = condition + ", "
+    elif form == "unconditional":
+        prefix = ""
+    else:
+        prefix = f"{form.capitalize()} {condition}, " + ("then " if form == "if" else "")
+    actor = "the" if prefix else "The"
+    response = fields["response"].strip().rstrip(".").rstrip()
+    if not response:
+        raise ValueError("SWE3_USPEC_RESPONSE:give one observable action, value or state")
+    statement = f"{prefix}{actor} {operation} function shall {response}."
+    parsed = ears.match(statement)
+    aim = {
+        "unconditional": "UBIQUITOUS",
+        "when": "EVENT",
+        "while": "STATE",
+        "where": "OPTIONAL",
+        "if": "UNWANTED",
+        "complex": "COMPLEX",
+    }
+    if not parsed or parsed[0] != aim[form]:
+        raise ValueError(f"SWE3_USPEC_FORM:{form}:supply a condition matching this EARS form")
+    return {"statement": statement, **{k: fields[k] for k in ("oracle", "requirements", "authority")}}
+
+
+BASE_RULES = [
+    "DS and reference manual govern physical behavior and supported instances. Exact delivered C governs software "
+    "semantics when consistent. Preserve inherited assumptions, including the accepted TIM dual register-access design.",
+    "Document the actual source revision, error path, callback ownership and variant. Separate an expected contract "
+    "from any verified conflict. No timing, memory, or safety requirement originates in the test bench or tools.",
+    "This is an ASPICE_ONLY engineering order. Apply the ASIL B highly recommended practices and justify alternatives "
+    "against the allocated scope. No safety certification or production release.",
+]
+
+
+def rules():
+    return load_yaml(SCOPES.parent / "SWE.3-units.yaml")
+
+
+def op_material(bundle, unit, op):
+    mat = operation_sources(bundle, op)
+    row = mat["code"]
+    sources = [
+        tasks.source(
+            "unit-and-operation",
+            {
+                "unit": unit["id"],
+                "responsibility": unit["responsibility"],
+                "scenario": mat["scenario"],
+                "signature": mat["signature"],
+                "scope": bundle["manifest"]["target"],
+            },
+        ),
+        tasks.source(
+            "accepted-requirements", {"directly_allocated": mat["direct"], "scenario_context_only": mat["scenario_requirements"]}
+        ),
+        tasks.source(
+            "architecture-decisions",
+            {"assumptions_and_differences": mat["applicability"], "interfaces": bundle["handoff"]["design"]["interfaces"]},
+        ),
+        tasks.source(row["path"] + "#" + row["locator"], row["text"]),
+    ]
+    for e in mat["hardware"] + row.get("support", []):
+        sources.append(tasks.source(e["path"] + "#" + e["locator"], e["text"]))
+    return sources
+
+
+def design_operation(runner, bundle, unit, op, repair=None):
+    signature = bundle["functions"][op]
+
+    def verify(doc):
+        if Counter(p["name"] for p in doc["parameters"]) != Counter(p["name"] for p in signature["params"]):
+            return ["SWE3_PARAMETER_COVERAGE:use each parameter in the supplied declaration exactly once"]
+        return []
+
+    return runner.perform(
+        "author",
+        "design-" + op,
+        f"Write the detailed unit design for {op}. Describe its true signature, types, pointer directions, numeric "
+        "domains, units, valid enum values, initial state, observable effects and return paths. Cite register fields "
+        "and source locators where pertinent. Explain control and data ordering, risk of invalid calls, resource "
+        "ownership, concurrency and observable verification cues. For source disagreements identify the hardware "
+        "authority and scoped resolution. Use short implementation-level descriptions including each relevant branch.",
+        op_material(bundle, unit, op),
+        DESIGN,
+        verify,
+        criteria=BASE_RULES,
+        repair=repair,
+    )
+
+
+def specification_issues(op, direct, doc):
+    issues, allocated, observed = [], set(), set()
+    for i, item in enumerate(doc["items"], 1):
+        statement = item["statement"]
+        report = ears.check_statement(ears.Requirement(f"USPEC-{i}", statement, i))
+        issues.extend(report.findings)
+        match = ears.match(statement)
+        if not match or match[1]["system"] not in {op, op + " function"}:
+            issues.append(f"SWE3_USPEC_ACTOR:{i}:use 'the {op} function shall'")
+        if statement in observed or "\n" in statement:
+            issues.append(f"SWE3_USPEC_DUPLICATE_OR_MULTILINE:{i}")
+        observed.add(statement)
+        refs = set(item["requirements"])
+        if not refs <= direct or (direct and not refs):
+            issues.append(f"SWE3_USPEC_PARENT:{i}:choose from {sorted(direct)}")
+        allocated.update(refs)
+    if allocated != direct:
+        issues.append("SWE3_MISSING_DIRECT_REQUIREMENTS:" + ",".join(sorted(direct - allocated)))
+    return issues
+
+
+def spec_operation(runner, bundle, unit, op, design, repair=None):
+    mat = operation_sources(bundle, op)
+    direct = {r["id"] for r in mat["direct"]}
+
+    def verify(doc):
+        try:
+            items = [spec_item(op, row) for row in doc["items"]]
+        except ValueError as exc:
+            return [str(exc)]
+        return specification_issues(op, direct, {"items": items})
+
+    result = runner.perform(
+        "author",
+        "spec-" + op,
+        f"Specify {op} for the downstream unit-test author. Write atomic technical EARS statements with one "
+        f"shall, exact actor 'the {op} function', ending in a period. Use separate items for independently observable "
+        "behaviors, including normal, boundary, invalid-input and error paths when supported. Specify conditions and "
+        "expected register values/masks, status, state, ordering, unchanged outputs or callbacks as applicable. Give "
+        "each item an independent test oracle and locator. Refine every directly allocated SWR; never claim an "
+        "architecture-only operation was directly allocated an SWR. For such an operation use an empty requirements "
+        "list and cite its scenario, reviewed assumption and authoritative operation instead. Do not copy code into "
+        "the expected result. Distinguish invalid inputs that are outside the contract from implemented handling. " + EARS_FORMAT,
+        [*op_material(bundle, unit, op), tasks.source("approved-design-input", design["answer"])],
+        tasks.obj(items=tasks.array(spec_item_schema(direct), 1)),
+        verify,
+        criteria=BASE_RULES,
+        repair=repair,
+    )
+    combined = {k: v for k, v in result.items() if k != "receipt_sha256"}
+    combined.update(
+        authored_receipt=result["receipt_sha256"], answer={"items": [spec_item(op, row) for row in result["answer"]["items"]]}
+    )
+    return {**combined, "receipt_sha256": tasks.identity(combined)}
+
+
+def diagram_source(answer):
+    """Keep authored PlantUML statements intact, with transport-independent physical lines."""
+    if any(field in answer for field in ("elements", "participants", "states", "steps")):
+        return diagrams.to_plantuml(answer)
+    if "lines" not in answer:
+        return answer["plantuml"]  # Previously accepted diagram receipts.
+    lines = answer["lines"]
+    for number, line in enumerate(lines, 1):
+        prefix = f"SWE3_PLANTUML_LINE_{number}:"
+        if "\n" in line or "\r" in line:
+            raise ValueError(prefix + "place each physical PlantUML line in a separate array item")
+        if re.search(r"^\s*(?:```|@(?:start|end)\w+)", line, re.I):
+            raise ValueError(prefix + "supply body statements only; the publisher adds the diagram delimiters")
+        if re.search(r"^\s*!|\[\[|<img:|%[a-z_]+\(", line, re.I):
+            raise ValueError(prefix + "remove includes, preprocessing, images and hyperlinks; use a local declaration")
+    return "\n".join(["@startuml", *lines, "@enduml", ""])
+
+
+def render_diagram(text):
+    """Render a single self-contained diagram under PlantUML's secure profile."""
+    lines = text.strip().splitlines()
+    if (
+        len(lines) < 3
+        or lines[0].strip() != "@startuml"
+        or lines[-1].strip() != "@enduml"
+        or text.count("@startuml") != 1
+        or text.count("@enduml") != 1
+        or re.search(r"(?im)^\s*!|\[\[|<img:|%[a-z_]+\(", text)
+    ):
+        raise ValueError("SWE3_DIAGRAM_NEEDS_ONE_SELF_CONTAINED_VIEW")
+    jar = plantuml_jar()
+    if jar is None:
+        raise RuntimeError("PLANTUML_JAR_MISSING")
+    with TemporaryDirectory(prefix="forge-swe3-view-") as work:
+        path = Path(work) / "view.puml"
+        path.write_text(text)
+        tool = ["java", "-Djava.awt.headless=true", "-DPLANTUML_SECURITY_PROFILE=SECURE", "-Xmx384m", "-jar", str(jar)]
+        run = subprocess.run([*tool, "-failfast2", "-tsvg", str(path)], cwd=work, capture_output=True, timeout=100)
+        result = path.with_suffix(".svg")
+        if run.returncode or not result.is_file():
+            raise ValueError("SWE3_PLANTUML_RENDER_FAILED:" + run.stderr.decode(errors="replace").strip()[-320:])
+        svg = result.read_bytes()
+        if b"<svg" not in svg:
+            raise ValueError("SWE3_PLANTUML_NO_SVG")
+        return svg
+
+
+def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None):
+    def verify(doc):
+        try:
+            text = diagram_source({**elements, **doc})
+            if kind == "sequence" and not re.search(r"(?:->|-->)", text):
+                return ["SWE3_SEQUENCE_NO_INTERACTION:add a directed message between named participants"]
+            render_diagram(text)
+        except ValueError as exc:
+            return [str(exc)]
+        from ..inspection.swtrace import DESIGN_DIR
+        from . import tools
+
+        name = unit["id"] if unit["id"].startswith("SWU-") and kind == "static" else f"{unit['id']}-{kind}"
+        relative = f"{DESIGN_DIR}/{name}.puml"
+        path = runner.ws / relative
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        result = tools.call(
+            runner.ws,
+            "forge-docs-mcp",
+            "validate_artifact",
+            {"check": "unit_plantuml", "path": relative, "candidate": text},
+            "swe3-author",
+            "SWE.3",
+        )
+        return [] if result["status"] == "PASS" else ["SWE3_AUTHOR_DIAGRAM_CHECK:" + str(result["issues"])[:350]]
+
+    data = [tasks.source("scope", unit), tasks.source("operation-contracts", contracts)]
+    if architecture:
+        data.append(tasks.source("accepted-architecture", architecture))
+    schema = diagrams.SCHEMAS[kind]
+    elements = {}
+    declaration = None
+    step = f"{unit['id']}-{kind}"
+    if kind in diagrams.INVENTORY:
+        key = diagrams.INVENTORY[kind]
+
+        def verify_elements(doc):
+            try:
+                diagrams.element_names(kind, doc[key])
+            except ValueError as exc:
+                return [str(exc)]
+            return []
+
+        declaration = runner.perform(
+            "author",
+            "declare-" + step,
+            f"Select the named elements of the {kind} detailed-design view of {unit['id']}. "
+            "Use the supplied operations, real parameters, states and collaborators. Make each chosen name unique. "
+            "For a static view include real operations, signatures and data members in the relevant elements. "
+            "The subsequent task will connect exactly these elements. Return only the declarations.",
+            data,
+            tasks.obj(**{key: schema["properties"][key]}),
+            verify_elements,
+            criteria=BASE_RULES,
+            repair=repair,
+        )
+        elements = {key: declaration["answer"][key]}
+        names = diagrams.element_names(kind, elements[key])
+        schema = diagrams.links_schema(kind, names)
+        data.append(tasks.source("declared-elements", elements))
+    result = runner.perform(
+        "author",
+        f"view-{unit['id']}-{kind}",
+        f"Draw the {kind} detailed-design PlantUML for {unit['id']} ({unit['responsibility']}). Use only the "
+        "provided operations and real interactions; show boundary, responsible participants, relevant state/error "
+        "paths or types. For a component static view show its named software units and actual dependencies. For a "
+        "unit static view show its named operations, parameter and data relationships. "
+        + diagrams.GUIDANCE[kind]
+        + " Supply plain software names, guards and labels in the structured fields. "
+        "The factory serializes them into PlantUML and renders the actual model. Include a short source-based rationale.",
+        data,
+        schema,
+        verify,
+        criteria=BASE_RULES,
+        reserve=6500,
+        repair=repair,
+    )
+    if declaration is None:
+        return result
+    # Both immutable task receipts are inputs to the assembled authored view.
+    combined = {k: v for k, v in result.items() if k != "receipt_sha256"}
+    combined.update(
+        answer={**elements, **result["answer"]},
+        declaration_receipt=declaration["receipt_sha256"],
+        relationship_receipt=result["receipt_sha256"],
+    )
+    return {**combined, "receipt_sha256": tasks.identity(combined)}
+
+
+def decomposition(runner, bundle, units):
+    schema = tasks.obj(
+        units=tasks.array(
+            tasks.obj(
+                id=T,
+                rationale=T,
+                private_collaborators=T,
+                needs_state={"type": "boolean"},
+                needs_activity={"type": "boolean"},
+                view_selection=T,
+            ),
+            1,
+        )
+    )
+    ids = {u["id"] for u in units}
+
+    def verify(doc):
+        return (
+            []
+            if Counter(x["id"] for x in doc["units"]) == Counter(sorted(ids))
+            else ["SWE3_UNIT_INVENTORY:one entry for each supplied stable unit"]
+        )
+
+    return runner.perform(
+        "author",
+        "decomposition",
+        "Refine the accepted architecture into cohesive software units, using each existing component/scenario "
+        "boundary and the supplied stable IDs. Explain the responsibility and any privately owned helpers or calls. "
+        "Decide whether each unit needs a state and/or activity view in addition to its static and sequence "
+        "views. Justify applicability and any omitted views (especially IRQ, active channel, handle state, DMA). "
+        "If a boundary cannot be justified call it out explicitly for inspection.",
+        [
+            tasks.source("unit-inventory", units),
+            tasks.source("accepted-interfaces", bundle["handoff"]["design"]["interfaces"]),
+            tasks.source("accepted-decisions", bundle["handoff"]["design"]["deviations"]),
+        ],
+        schema,
+        verify,
+        criteria=BASE_RULES,
+        reserve=8000,
+    )

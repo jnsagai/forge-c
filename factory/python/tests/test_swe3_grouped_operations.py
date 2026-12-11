@@ -76,3 +76,45 @@ def test_swe4_case_and_test_body_use_the_exact_operation(tmp_path, monkeypatch):
     assert count == 2
     assert [f for f in findings if "DOES_NOT_CALL" in f] == [
         "TEST_DOES_NOT_CALL_UNIT_API:UT-001:USPEC-HAL-01-01:HAL_TIM_Base_Init"]
+
+
+def test_grouped_handoff_without_legacy_swe2_packets_preserves_independent_test_oracle(tmp_path):
+    import json
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe4
+    specifications(tmp_path, GROUP)
+    module = tmp_path / "workproducts/SWE.3"
+    parsed = swtrace.parse_units(GROUP)[0]
+    items = {s["id"]: {"statement":s["text"],"unit":parsed["id"],"operation":fn,"scenario":"SC_TIM_10",
+                       "oracle":"Check the returned HAL status.","authority":"vendor:tim.c"} for s,fn in zip(
+                           parsed["specs"],parsed["functions"],strict=True)}
+    catalog = {"schema":"forge-c/swe3-grouped-interfaces/1",
+               "spec_sha256":sha256_file(tmp_path/swtrace.UNITS_MD), "items":items,
+               "operations":{fn:{"id":parsed["id"],"function":{"name":fn,"params":[],"returns":"HAL_StatusTypeDef"}}
+                             for fn in parsed["functions"]}}
+    path=module/"operation_interfaces.json"
+    path.write_text(json.dumps(catalog))
+    cases=swe4.plan_cases(tmp_path,write=False)
+    assert cases[0]["oracle"] == "Check the returned HAL status."
+    assert "HAL_TIM_Base_Init" in swe4._oracle_artifacts(tmp_path,cases[0])[0]["text"]
+    items["USPEC-HAL-01-01"]["operation"]="HAL_TIM_Base_DeInit"
+    path.write_text(json.dumps(catalog))
+    with pytest.raises(uspec_plan.PlanError,match="SWE4_GROUPED_ORACLE_CHANGED"):
+        swe4.plan_cases(tmp_path,write=False)
+
+
+def test_architecture_only_operation_keeps_its_scenario_parent_in_reqif():
+    from xml.etree import ElementTree as ET
+    from forge_factory.inspection import swtrace
+
+    text = ("## SWU-HAL-10: TIM base\n- SWC: HAL_TIM\n- Functions: F\n"
+            "- **USPEC-HAL-10-01001** The F function shall return. Operation: F Traces: SC_TIM_10\n")
+    unit, = swtrace.parse_units(text)
+    assert unit["specs"][0]["swrs"] == []
+    root = ET.fromstring(swtrace.unit_reqif(unit, {}, {"SC_TIM_10": "Base control"}))
+    objects = {row.get("IDENTIFIER"): row.get("LONG-NAME") for row in root.findall(".//{*}SPEC-OBJECT")}
+    relation, = root.findall(".//{*}SPEC-RELATION")
+    assert objects[relation.findtext("{*}SOURCE/{*}SPEC-OBJECT-REF")] == "USPEC-HAL-10-01001"
+    assert objects[relation.findtext("{*}TARGET/{*}SPEC-OBJECT-REF")] == "SC_TIM_10"
+    types = {row.get("IDENTIFIER"): row.get("LONG-NAME") for row in root.findall(".//{*}SPEC-RELATION-TYPE")}
+    assert types[relation.findtext("{*}TYPE/{*}SPEC-RELATION-TYPE-REF")] == "refines architecture scenario"

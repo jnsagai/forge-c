@@ -1,0 +1,186 @@
+"""One real model task at a time, with a content-addressed, separately verifiable receipt."""
+
+import os
+import re
+from pathlib import Path
+from urllib.parse import urlparse
+
+from ..common import canonical_json, sha256_bytes, utc_now
+from . import profile, structured
+from .swe2_acceptance import identity, read, write
+
+PHASE = "SWE.3"
+TEXT = {"type": "string", "minLength": 1}
+
+
+def obj(**fields):
+    return {"type": "object", "additionalProperties": False, "required": list(fields), "properties": fields}
+
+
+def array(item, minimum=0):
+    return {"type": "array", "minItems": minimum, "items": item}
+
+
+def source(path, value):
+    data = value if isinstance(value, str) else canonical_json(value).decode()
+    return {"path": path, "sha256": sha256_bytes(data.encode()), "text": data}
+
+
+def save(path, value):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write(path, value)
+
+
+def checked_receipt(path, key, *, seal="receipt_sha256"):
+    if not path.is_file() or path.is_symlink():
+        return None
+    d = read(path)
+    body = {k: v for k, v in d.items() if k != seal}
+    if identity(body) != d.get(seal):
+        raise ValueError(f"SWE3_TASK_RECEIPT_CHANGED:{path.name}")
+    return d if d["key"] == key else None
+
+
+def previous_orders(current, previous):
+    """Follow only hash-bound orders in this series. A shorter interrupted run need not erase older work."""
+    from .swe3_order import load_order
+
+    yield current
+    seen = {current.resolve()}
+    if previous is None:
+        return
+    order = load_order(current)
+    if not order.get("previous") or Path(order["previous"]).resolve() != previous.resolve():
+        raise ValueError("SWE3_TASK_UNBOUND_PREVIOUS_ORDER")
+    while previous is not None:
+        previous = previous.resolve()
+        if previous in seen or previous.parent.parent != current.resolve().parent.parent or previous.name != current.name:
+            raise ValueError("SWE3_TASK_LINEAGE_CHANGED")
+        known = load_order(previous)
+        if (known["input_receipt"], known["profile_sha256"]) != (order["input_receipt"], order["profile_sha256"]):
+            raise ValueError("SWE3_TASK_LINEAGE_DIFFERENT_INPUT")
+        seen.add(previous)
+        yield previous
+        previous = Path(known["previous"]) if known.get("previous") else None
+
+
+class TaskRunner:
+    def __init__(self, ws: Path, run: Path, profile_id: str, criteria_sha: str, previous=None):
+        self.ws, self.run, self.previous = ws, run, previous
+        self.profile = profile.load(profile_id)
+        self.roles = profile.role_models(self.profile)
+        runtime = self.profile["runtime"]
+        if (
+            not self.profile["local_only"]
+            or set(self.roles) != {"author", "inspector"}
+            or self.roles["author"] == self.roles["inspector"]
+        ):
+            raise ValueError("SWE3_INDEPENDENT_LOCAL_ROLES_REQUIRED")
+        self.intake = {"criteria": criteria_sha, "profile": self.profile["_sha256"], "schema": "swe3-task/1"}
+        self.context = int(runtime["context_limit_tokens"])
+        self.gateway = os.environ.get("FORGE_LRTX_GATEWAY_URL", "")
+        address = urlparse(self.gateway)
+        if address.scheme != "http" or address.hostname not in {"localhost", "127.0.0.1", "::1"}:
+            raise ValueError("SWE3_LOCAL_GPU_GATEWAY_REQUIRED")
+
+    def perform(self, role, task, instructions, sources, schema, verify, *, criteria=(), reserve=6000, repair=None):
+        binding = structured.RECOVERY_WORKSPACE.set(self.ws)
+        try:
+            return self._perform(role, task, instructions, sources, schema, verify, criteria, reserve, repair)
+        finally:
+            structured.RECOVERY_WORKSPACE.reset(binding)
+
+    def _perform(self, role, task, instructions, sources, schema, verify, criteria, reserve, repair):
+        if not re.fullmatch(r"[a-zA-Z0-9._-]{1,180}", task):
+            raise ValueError("SWE3_INVALID_TASK_ID")
+        model = self.roles[role]
+        agent = "swe3-" + role
+        sk = structured.skill(agent)
+        task_criteria = list(criteria)
+        if repair:
+            task_criteria.append("Complete this finding's checklist before moving on: " + str(repair))
+
+        def packet(previous=None, issues=None):
+            return structured.packet(
+                phase=PHASE,
+                role=agent,
+                model=model,
+                task=task,
+                instructions=instructions,
+                criteria=task_criteria,
+                sources=sources,
+                output_schema=schema,
+                previous=previous,
+                findings=issues,
+                output_reserve=reserve,
+                sources_first=role == "inspector",
+            )
+
+        first = packet()
+        key = identity({**self.intake, "semantic_input": structured.semantic_key(first), "repair": repair})
+        path = self.run / "tasks" / task / (key + ".json")
+        draft_path = self.run / "unverified-tasks" / task / (key + ".json")
+        previous, issues = None, []
+        expected = {"key": key, "task": task, "role": agent, "model": model, "skill": sk["sha256"]}
+        for root in previous_orders(self.run, self.previous):
+            record = checked_receipt(root / "tasks" / task / (key + ".json"), key)
+            if (
+                record
+                and all(record.get(k) == v for k, v in expected.items())
+                and not structured.validate(record["answer"], schema)
+                and not verify(record["answer"])
+            ):
+                if root != self.run:
+                    save(path, record)
+                return record
+            if previous is not None:
+                continue
+            draft = checked_receipt(root / draft_path.relative_to(self.run), key, seal="proposal_sha256")
+            if draft and all(draft.get(k) == v for k, v in expected.items()):
+                proposed = draft["answer"]
+                if not structured.validate(proposed, schema):
+                    issues = verify(proposed)
+                    if not issues:
+                        body = {k: v for k, v in draft.items() if k != "proposal_sha256"}
+                        record = {**body, "receipt_sha256": identity(body)}
+                        save(path, record)
+                        return record
+                    previous = proposed
+        for n in range(1, 4):
+            p = first if n == 1 and previous is None else packet(previous, issues)
+            budget = p["accounting"]["estimated_prompt_tokens"] + reserve
+            if budget > self.context:
+                raise ValueError(f"SWE3_REPARTITION_REQUIRED:{task}:{budget}")
+            note = {"task": task, "role": agent, "model": model, "attempt": n, "at": utc_now(), "key": key}
+            save(self.run / "activity.json", {**note, "state": "IN_FLIGHT"})
+            # The configured factory gateway enforces local GPU residency and single-request admission.
+            url = self.gateway
+            if n > 1 and role == "inspector" and any("EMPTY" in x or "NOT_JSON" in x for x in issues):
+                answer_url = os.environ.get("FORGE_SWE3_INSPECTOR_OUTPUT_RECOVERY_URL")
+                if answer_url:
+                    if urlparse(answer_url).hostname != urlparse(self.gateway).hostname:
+                        raise ValueError("SWE3_RECOVERY_GATEWAY_CHANGED_HOST")
+                    url = answer_url
+            ans = structured.call(p, url=url, stream=False)
+            issues = list(ans["errors"])
+            previous = ans.get("doc")
+            if not issues:
+                body = {**expected, "packet": p["input_hash"], "at": utc_now(), "answer": previous}
+                # Only a final schema-valid work product is recoverable. This proposal conveys no verification credit.
+                save(draft_path, {**body, "proposal_sha256": identity(body)})
+                issues = verify(previous)
+            note.update(
+                wall_ms=ans.get("wall_ms"),
+                usage=ans.get("usage"),
+                packet=p["input_hash"],
+                result="REVISE" if issues else "VALID",
+                issues=[e.partition(":")[0] for e in issues[:8]],
+            )
+            save(path.parent / f"{key}.visit-{n}.json", note)
+            if not issues:
+                record = {**body, "receipt_sha256": identity(body)}
+                save(path, record)
+                return record
+            if any(e.startswith("CALL_REFUSED") and not any(x in e for x in ("EMPTY", "TIMEOUT")) for e in issues):
+                break
+        raise ValueError(f"SWE3_TASK_REQUIRES_MAINTENANCE:{task}:" + ",".join(i[:130] for i in issues[:4]))

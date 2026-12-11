@@ -1,0 +1,563 @@
+"""Conservation of reviewed unit ownership and dependency-bound SWE.3 checkpoints."""
+
+import pytest
+from forge_factory.lrtx import swe3_sources as sources
+
+
+def test_architectural_groups_conserve_operation_identity_and_synthetic_trace_is_rejected():
+    rows = [
+        {"component": "HAL_TIM", "element": "SC_TIM_10", "operation": op} for op in ["HAL_TIM_Base_DeInit", "HAL_TIM_Base_Init"]
+    ]
+    rows.append({"component": "LL_TIM", "element": "SC_TIM_14", "operation": "LL_TIM_EnableDMA"})
+    inventory = sources.group_inventory({"scenarios": rows})
+    assert [(u["id"], u["component"], [o["operation"] for o in u["operations"]]) for u in inventory] == [
+        ("SWU-HAL-10", "HAL_TIM", ["HAL_TIM_Base_DeInit", "HAL_TIM_Base_Init"]),
+        ("SWU-LL-14", "LL_TIM", ["LL_TIM_EnableDMA"]),
+    ]
+    assert sources.group_inventory({"scenarios": list(reversed(rows))}) == inventory
+    with pytest.raises(ValueError):
+        sources.group_inventory({"scenarios": rows + [rows[-1]]})
+
+
+def test_exact_signature_is_extracted_from_definition_and_not_a_comment():
+    code = "/* Call Foo_Init() first. */\n__weak HAL_StatusTypeDef Foo_Init(\n Device *dev, uint32_t mask)\n{\n}"
+    assert sources.signature("Foo_Init", code, 2) == {
+        "name": "Foo_Init",
+        "returns": "HAL_StatusTypeDef",
+        "params": [{"type": "Device *", "name": "dev"}, {"type": "uint32_t", "name": "mask"}],
+    }
+    with pytest.raises(ValueError, match="DEFINITION"):
+        sources.signature("Bar_Init", code, 2)
+
+
+@pytest.mark.parametrize(
+    ("form", "condition"),
+    [
+        ("unconditional", ""),
+        ("when", "the call starts"),
+        ("while", "the timer is disabled"),
+        ("where", "channel 1 is selected"),
+        ("if", "the argument is zero"),
+        ("complex", "Where channel 1 is selected, while the timer is disabled, if the argument is zero"),
+    ],
+)
+def test_operation_earns_ears_and_parent_checks_for_the_actual_authored_obligation(form, condition):
+    from forge_factory.lrtx import structured
+    from forge_factory.lrtx import swe3_design as design
+
+    fields = {
+        "form": form,
+        "condition": condition,
+        "response": "return HAL_ERROR",
+        "requirements": ["SWR-003"],
+        "oracle": "Observe the return value.",
+        "authority": "Test fixture.",
+    }
+    op = "HAL_TIM_Base_DeInit"
+    item = design.spec_item(op, fields)
+    assert not design.specification_issues(op, {"SWR-003"}, {"items": [item]})
+    assert "HAL_TIM_Base_DeInit function shall return HAL_ERROR." in item["statement"]
+    assert item["requirements"] == fields["requirements"] and item["oracle"] == fields["oracle"]
+    assert structured.validate({**fields, "requirements": ["SWR-099"]}, design.spec_item_schema({"SWR-003"}))
+    assert structured.validate(fields, design.spec_item_schema(set()))
+    assert not structured.validate({**fields, "requirements": []}, design.spec_item_schema(set()))
+    bad = design.spec_item(op, {**fields, "response": "return HAL_ERROR and shall reset the timer"})
+    assert any("NOT_ATOMIC" in e for e in design.specification_issues(op, {"SWR-003"}, {"items": [bad]}))
+
+
+def test_pilot_cannot_accept_a_whole_module_and_plan_rejects_the_wrong_provider(tmp_path):
+    from forge_factory.lrtx.swe3_order import STAGES, graph, selected_units
+
+    groups = sources.group_inventory(
+        {
+            "scenarios": [
+                {"component": "HAL_TIM", "element": "SC_TIM_10", "operation": "A"},
+                {"component": "LL_TIM", "element": "SC_TIM_11", "operation": "B"},
+                {"component": "LL_TIM", "element": "SC_TIM_11", "operation": "C"},
+            ]
+        }
+    )
+    assert sum(len(u["operations"]) for u in selected_units(groups, ["A", "B"])) == 2
+    with pytest.raises(ValueError):
+        selected_units(groups, ["A", "unavailable"])
+    dot, nodes = graph(tmp_path, "profile")
+    assert tuple(nodes) == STAGES
+    assert "detailed_design -> specification" in dot and "specification -> construction" in dot
+    assert list(graph(tmp_path, "profile", through="intake")[1]) == ["intake"]
+
+
+def test_receipt_reuse_requires_the_same_task_inputs_and_untampered_answer(tmp_path):
+    from forge_factory.lrtx.swe2_acceptance import identity
+    from forge_factory.lrtx.swe3_tasks import checked_receipt, save
+
+    path = tmp_path / "unit.json"
+    rec = {"key": "A", "answer": {"decision": "REWORK"}}
+    save(path, {**rec, "receipt_sha256": identity(rec)})
+    assert checked_receipt(path, "A")["answer"]["decision"] == "REWORK"
+    assert checked_receipt(path, "B") is None
+    save(path, {**rec, "answer": {"decision": "PASS"}, "receipt_sha256": identity(rec)})
+    with pytest.raises(ValueError, match="RECEIPT_CHANGED"):
+        checked_receipt(path, "A")
+
+
+def test_fabro_failed_stage_keeps_its_gap_and_cannot_run_a_successor(tmp_path):
+    from forge_factory.lrtx.swe3_order import STAGES, graph
+
+    dot, _ = graph(tmp_path, "local")
+    for pos, stage in enumerate(STAGES):
+        declaration = next(line for line in dot.splitlines() if line.startswith(f"  {stage} ["))
+        assert "goal_gate=true" in declaration
+        if pos + 1 < len(STAGES):
+            assert f'  {stage} -> {STAGES[pos + 1]} [condition="outcome=succeeded"]' in dot
+            assert f"  {stage} -> exit\n" in dot
+
+
+def test_author_plantuml_lines_have_safe_envelope_and_specific_repair_feedback():
+    from forge_factory.lrtx.swe3_design import diagram_source
+
+    assert diagram_source({"lines": ["class Handle", "class Timer", "Handle --> Timer"]}) == (
+        "@startuml\nclass Handle\nclass Timer\nHandle --> Timer\n@enduml\n"
+    )
+    assert diagram_source({"plantuml": "@startuml\nA -> B\n@enduml"}) == "@startuml\nA -> B\n@enduml"
+    with pytest.raises(ValueError, match=r"LINE_2.*include"):
+        diagram_source({"lines": ["class Timer", "!include another.puml"]})
+    with pytest.raises(ValueError, match="LINE_1"):
+        diagram_source({"lines": ["```plantuml", "class Timer"]})
+
+
+def test_accessed_register_with_no_manual_probe_cannot_pass_even_when_recorded(tmp_path, monkeypatch):
+    from forge_factory.brownfield import checks
+    from forge_factory.lrtx.swe3_tasks import save
+
+    finding = "REGISTER_NOT_IN_RM:TIM_CR1"
+    monkeypatch.setitem(
+        checks.RUN,
+        "delivered_register_definitions",
+        lambda ws, m: {"build": "NOT_RUN", "registers": ["CR1"], "probes": 0, "findings": [finding]},
+    )
+    save(tmp_path / checks.FINDINGS, {"code_checks": {"findings": [finding]}})
+    result = checks.item(tmp_path, "delivered_register_definitions")
+    assert result["verdict"] == "FAIL"
+    assert "ACCESSED_REGISTER_HAS_NO_COMPILED_PROBE" in result["major_findings"]
+
+
+def test_sealed_manual_sections_feed_the_existing_register_parser(tmp_path):
+    import json
+
+    from forge_factory.inspection import regmap
+
+    man = tmp_path / ".forge-run/manifest.json"
+    man.parent.mkdir()
+    man.write_text(json.dumps({"peripheral": "tim"}))
+    refs = {
+        "inputs/RM0486-rev4-ch54.md": b"#### 54.5.1 TIMx control register 1 (TIMx_CR1)(x = 2 to 5)\nAddress offset: 0x000\nBit 0 CEN: Counter enable\n"
+    }
+    for path, content in sources.manual_sections(refs).items():
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    assert regmap.rm_registers(tmp_path)["TIM_CR1"]["fields"]["CEN"] == (0, 0)
+
+
+def test_grouped_disposition_requires_real_full_scope_and_strict_threshold(tmp_path):
+    from forge_factory.lrtx import swe3_disposition as gate
+    from forge_factory.lrtx.swe3_handoff import review_profile
+
+    criteria = review_profile()
+    full = {"pilot_operations": [], "scope_count": 228, "total_operations": 228, "through": "handoff"}
+    evidence = {"total": 100, "passed": 100, "findings": [], "holds": [], "inspection_sha256": "independent"}
+    assert gate.disposition(tmp_path, full, criteria, evidence, None)[:2] == ("PASS", "REVIEW_CANDIDATE")
+    pilot = {**full, "pilot_operations": ["A", "B"], "scope_count": 2}
+    assert gate.disposition(tmp_path, pilot, criteria, evidence, None)[:2] == ("QUALIFICATION_COMPLETE", "QUALIFICATION_EVIDENCE")
+    stop = {"reason_code": "NO_VERIFIED_PROGRESS", "inspection_sha256": "independent", "completed": 3, "limit": 3}
+    gaps = {**evidence, "passed": 90, "findings": [{"finding_id": "presentation"}]}
+    assert gate.disposition(tmp_path, full, criteria, gaps, stop)[:2] == ("HOLD", "BLOCKED")
+    gaps["passed"] = 91
+    assert gate.disposition(tmp_path, full, criteria, gaps, stop)[:2] == ("PASS_WITH_OPEN_FINDINGS", "REVIEW_CANDIDATE")
+    assert gate.disposition(tmp_path, full, criteria, {**gaps, "holds": ["ISO-evidence"]}, stop)[:2] == ("HOLD", "BLOCKED")
+
+
+def test_correction_compares_product_content_and_protects_neighboring_duties():
+    from forge_factory.lrtx.swe3_rework import semantic_changes
+
+    old = {
+        "operations": {"Init": {"detailed_design": {"purpose": "init"}, "design_receipt": "a"}},
+        "items": {"X": {"statement": "a"}, "Y": {"statement": "y"}},
+        "views": {"S": {"sha256": "image1", "rationale": "before", "svg_sha256": "render1"}},
+    }
+    new = {
+        "operations": {"Init": {"detailed_design": {"purpose": "init"}, "design_receipt": "b"}},
+        "items": {"X": {"statement": "changed"}, "Y": {"statement": "y"}},
+        "views": {"S": {"sha256": "image1", "rationale": "before", "svg_sha256": "render2"}},
+    }
+    assert semantic_changes(old, new) == {"operations": [], "items": ["X"], "views": []}
+
+
+@pytest.mark.parametrize(
+    "view",
+    [
+        {
+            "elements": [
+                {"name": "HAL_TIM_Base_Init", "kind": "operation", "members": ["TIM_HandleTypeDef *htim", "mask < 4"]},
+                {"name": "TIM_TypeDef", "kind": "type", "members": ["CR1"]},
+            ],
+            "relationships": [
+                {"source": "HAL_TIM_Base_Init", "target": "TIM_TypeDef", "relationship": "initializes the selected timer"}
+            ],
+        },
+        {
+            "participants": [{"name": "Caller", "kind": "actor"}, {"name": "Timer HAL", "kind": "participant"}],
+            "messages": [
+                {
+                    "sender": "Caller",
+                    "receiver": "Timer HAL",
+                    "kind": "call",
+                    "condition": "",
+                    "message": "HAL_TIM_Base_Init(htim)",
+                },
+                {
+                    "sender": "Timer HAL",
+                    "receiver": "Caller",
+                    "kind": "return",
+                    "condition": "htim == NULL",
+                    "message": "HAL_ERROR",
+                },
+            ],
+        },
+        {
+            "states": ["RESET", "READY"],
+            "transitions": [
+                {"source": "INITIAL", "target": "RESET", "relationship": "constructed"},
+                {"source": "RESET", "target": "READY", "relationship": "init succeeds"},
+            ],
+        },
+        {
+            "steps": [
+                {
+                    "action": "Read the handle",
+                    "guard": "htim == NULL",
+                    "on_true": ["Return HAL_ERROR"],
+                    "on_false": ["Configure the selected timer"],
+                }
+            ]
+        },
+    ],
+)
+def test_qualified_renderer_compiles_every_supported_view(view):
+    from forge_factory.inspection.views import plantuml_jar
+    from forge_factory.lrtx.swe3_design import diagram_source, render_diagram
+
+    if not plantuml_jar():
+        pytest.skip("pinned PlantUML renderer is unavailable")
+    assert b"<svg" in render_diagram(diagram_source(view))
+
+
+def test_named_relationship_cannot_reference_an_undeclared_participant():
+    from forge_factory.lrtx.swe3_design import diagram_source
+
+    view = {
+        "participants": [{"name": "HAL", "kind": "participant"}],
+        "messages": [{"sender": "HAL", "receiver": "unallocated", "kind": "call", "condition": "", "message": "write"}],
+    }
+    with pytest.raises(ValueError, match="UNKNOWN_ENDPOINT:unallocated"):
+        diagram_source(view)
+
+
+def test_author_relationship_choices_bind_to_frozen_element_names():
+    from forge_factory.lrtx import swe3_diagrams as diagrams
+    from jsonschema import Draft202012Validator
+
+    schema = diagrams.links_schema("static", ["Timer HAL", "TIM_HandleTypeDef"])
+    validator = Draft202012Validator(schema)
+    relation = {"source": "Timer HAL", "target": "TIM_HandleTypeDef", "relationship": "accepts the handle"}
+    assert validator.is_valid({"relationships": [relation], "rationale": "public operation"})
+    assert not validator.is_valid({"relationships": [{**relation, "target": "unallocated"}], "rationale": "invented"})
+
+
+def test_frozen_handoff_rejects_relabelled_source_even_if_artifacts_match(tmp_path):
+    from forge_factory.common import sha256_bytes
+    from forge_factory.lrtx.swe2_acceptance import identity
+    from forge_factory.lrtx.swe3_disposition import verify_baseline
+    from forge_factory.lrtx.swe3_tasks import save
+
+    facts = {"files": {"detail.puml": sha256_bytes(b"unit")}, "source": "architecture", "criteria": "criteria"}
+    key = identity(facts)
+    base = tmp_path / key
+    base.mkdir()
+    (base / "detail.puml").write_bytes(b"unit")
+    save(base / "baseline.json", {**facts, "baseline": key})
+    order = {"input_receipt": "architecture", "criteria_sha256": "criteria"}
+    assert verify_baseline(base, order)["baseline"] == key
+    save(base / "baseline.json", {**facts, "source": "unreviewed", "baseline": key})
+    with pytest.raises(ValueError, match="SEALED_BASELINE_MISMATCH"):
+        verify_baseline(base, order)
+
+
+@pytest.fixture
+def completed_pilot(tmp_path):
+    """A synthetic receipt fixture exercises the consumer only. The actual engineering verdict comes from the live inspector."""
+    from forge_factory.lrtx import swe3_disposition as gate
+    from forge_factory.lrtx import swe3_vendor
+    from forge_factory.lrtx.swe2_acceptance import identity
+    from forge_factory.lrtx.swe3_handoff import review_profile
+    from forge_factory.lrtx.swe3_order import STAGES
+    from forge_factory.lrtx.swe3_rework import write_stage
+    from forge_factory.lrtx.swe3_tasks import save
+    from forge_factory.lrtx.swe3_verification import freeze
+
+    root = tmp_path / "lrtx/state/workorders/WO-FIXTURE/detailed-design"
+    ws = root.parent / "workspace"
+    profile = review_profile()
+    order = {
+        "work_order": "WO-FIXTURE",
+        "phase": "SWE.3",
+        "units": [{"id": "SWU-HAL-01"}, {"id": "SWU-LL-01"}],
+        "pilot_operations": ["A", "B"],
+        "scope_count": 2,
+        "total_operations": 228,
+        "through": "handoff",
+        "communication_version": 1,
+        "input_receipt": "accepted-architecture",
+        "upstream_order": "WO-ARCH",
+        "criteria_sha256": profile["sha256"],
+        "profile_sha256": "local-test",
+        "roles": {"author": "test-author", "inspector": "test-inspector"},
+    }
+    order["order_sha256"] = identity(order)
+    save(root / "order.json", order)
+    items = {"USPEC-HAL-01-01001": {}, "USPEC-LL-01-01001": {}}
+    save(ws / "workproducts/SWE.3/operation_interfaces.json", {"items": items})
+    save(ws / swe3_vendor.REPORT, {"open_divergence": False})
+    (ws / gate.REPORT).write_text("Fixture description for checking trace consumers.")
+    for name in STAGES[:4]:
+        write_stage(root, order, name, {})
+    write_stage(root, order, "construction", {"original_delivery_hashes": {}, "handoff_plan_sha256": "unit-test-facts"})
+    baseline = freeze(ws, root, order)
+    write_stage(root, order, "verification", {"baseline": baseline})
+    verdicts = {}
+    sample = {
+        "status": "PASS",
+        "reference": "E01",
+        "quotation": "Fixture description",
+        "evaluation": "Fixture",
+        "action": "",
+        "target": "",
+        "work_product": "NONE",
+        "classification": "NONE",
+    }
+    for group, scopes in gate.expected_checks(order, profile, items).items():
+        verdicts[group] = {}
+        for scope, checks in scopes.items():
+            tag = scope + {"sets": "-set", "methods": "-methods"}.get(group, "")
+            task = "inspect-" + tag + "-1"
+            body = {
+                "key": identity(task),
+                "task": task,
+                "role": "swe3-inspector",
+                "model": "test-inspector",
+                "answer": dict.fromkeys(checks, sample),
+            }
+            seal = identity(body)
+            save(root / "tasks" / task / (body["key"] + ".json"), {**body, "receipt_sha256": seal})
+            rows = {key: {**sample, "scope": tag, "check": key, "receipt": seal, "evidence_sha256": "fixture"} for key in checks}
+            if group in ("whole", "presentation"):
+                verdicts[group] = rows
+            else:
+                verdicts[group][scope] = rows
+    inspection = {"baseline": baseline, "verdicts": verdicts}
+    write_stage(root, order, "independent_review", inspection)
+    active = {"root": "", "assessment": identity(inspection), "baseline": baseline, "stop": None}
+    write_stage(root, order, "rework", active)
+    handoff = gate.finish(root, order, profile, active)
+    write_stage(root, order, "handoff", handoff)
+    return root
+
+
+def test_offline_consumer_rechecks_inspector_inventory_and_never_promotes_a_pilot(completed_pilot):
+    from forge_factory.lrtx import swe3_disposition as gate
+    from forge_factory.lrtx.swe2_acceptance import read
+    from forge_factory.lrtx.swe3_tasks import save
+
+    root = completed_pilot
+    handoff = read(root / gate.FINAL)
+    assert gate.accepted_handoff(root)["phase_outcome"] == "QUALIFICATION_COMPLETE"
+    assert handoff["passed"] == handoff["total"] == 2 * 16 + 8 + 1
+    assert set(handoff["communication"]) == {"release-manager"}
+    notice = root / handoff["communication"]["release-manager"]["path"]
+    original_notice = notice.read_bytes()
+    notice.write_bytes(original_notice + b"\n")
+    with pytest.raises(ValueError, match="COMMUNICATION_RECORD_CHANGED"):
+        gate.accepted_handoff(root)
+    notice.write_bytes(original_notice)
+    published = root.parent / "workspace/workproducts/SWE.3/operation_interfaces.json"
+    original = published.read_bytes()
+    published.write_bytes(original + b"\n")
+    with pytest.raises(ValueError, match="PUBLISHED_FILE_CHANGED"):
+        gate.accepted_handoff(root)
+    published.write_bytes(original)
+    first = next((root / "tasks").glob("inspect-*/*.json"))
+    changed = read(first)
+    changed["model"] = "test-author"
+    save(first, changed)
+    with pytest.raises(ValueError, match="RECEIPT_CHANGED"):
+        gate.accepted_handoff(root)
+
+
+def test_module_admission_waits_for_native_success_and_rechecks_inspection(completed_pilot, tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import runpy
+    import sqlite3
+    import sys
+    import time
+
+    from forge_factory.common import REPO_ROOT
+    from forge_factory.lrtx.swe3_tasks import save
+
+    tick = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["tick"]
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("FORGE_REPO_ROOT", str(REPO_ROOT))
+    lane, dep = tmp_path / "qualification/test", tmp_path / "deployer"
+    work = lane / "worker"
+    content = b"qualified"
+    manifest = (hashlib.sha256(content).hexdigest() + "  revision\n").encode()
+    key = hashlib.sha256(manifest).hexdigest()[:16]
+    source = lane / ("source-" + key)
+    source.mkdir(parents=True)
+    (source / "revision").write_bytes(content)
+    (lane / f"overlay-{key}.sha256").write_bytes(manifest)
+    entry = "01-pilot.json"
+    save(
+        work / "commands" / entry,
+        {"work_order": "WO-FIXTURE", "operations": ["A", "B"], "through": "handoff", "source": source.name},
+    )
+    save(work / "done" / entry, {"work_order": "WO-FIXTURE", "exit": 0, "fabro_run_id": "native-pilot"})
+    rid = completed_pilot.parent / "workspace/.forge-run/fabro_run_id"
+    rid.parent.mkdir(exist_ok=True, parents=True)
+    rid.write_text("native-pilot")
+    dbfile = work / "fabro/storage/db/fabro.sqlite3"
+    dbfile.parent.mkdir(parents=True)
+    with sqlite3.connect(dbfile) as db:
+        db.execute("CREATE TABLE runs (id TEXT, status TEXT)")
+        db.execute("INSERT INTO runs VALUES ('native-pilot','running')")
+    assert tick(lane, dep, "WO-MODULE") == "AWAITING_NATIVE_PILOT"
+    with sqlite3.connect(dbfile) as db:
+        db.execute("UPDATE runs SET status='succeeded'")
+    assert tick(lane, dep, "WO-MODULE") == "AWAITING_GPU_WINDOW"
+    window = {"STOP": "window-receipt", "deadline": time.time() + 3600}
+    save(dep / "WINDOW.json", window)
+    save(dep / "state.json", {"window": window})
+    save(lane / "worker-status.json", {"state": "READY"})
+    (source / "revision").write_bytes(b"modified")
+    with pytest.raises(ValueError, match="QUALIFIED_RUNTIME_CHANGED"):
+        tick(lane, dep, "WO-MODULE")
+    (source / "revision").write_bytes(content)
+    assert tick(lane, dep, "WO-MODULE") == "MODULE_QUEUED"
+    assert tick(lane, dep, "WO-MODULE") == "MODULE_QUEUED"
+    files = sorted((work / "commands").glob("*.json"))
+    assert len(files) == 2 and "operations" not in json.loads(files[-1].read_bytes())
+
+
+def test_final_proposal_survives_tool_failure_and_an_interrupted_successor_without_earning_early_credit(tmp_path, monkeypatch):
+    from forge_factory.lrtx import swe3_tasks as tasks
+    from forge_factory.lrtx.swe2_acceptance import identity
+
+    def order(name, prev):
+        root = tmp_path / name / "detailed-design"
+        data = {
+            "work_order": name,
+            "input_receipt": "architecture",
+            "profile_sha256": "profile",
+            "previous": str(prev) if prev else None,
+        }
+        tasks.save(root / "order.json", {**data, "order_sha256": identity(data)})
+        return root
+
+    first = order("WO-FIRST", None)
+    interrupted = order("WO-SECOND", first)
+    successor = order("WO-THIRD", interrupted)
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = first.parent, first, None
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    runner.roles, runner.intake = {"author": "fixture"}, {}
+    packet = {"accounting": {"estimated_prompt_tokens": 15}, "input_hash": "packet"}
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kwargs: packet)
+    calls = []
+
+    def model(*args, **kwargs):
+        calls.append(True)
+        return {"doc": {"design": "produced by the test double"}, "errors": []}
+
+    monkeypatch.setattr(tasks.structured, "call", model)
+    args = ("author", "one-operation", "describe it", [], tasks.obj(design=tasks.TEXT))
+
+    def broken(doc):
+        raise RuntimeError("installed tool does not support the request")
+
+    with pytest.raises(RuntimeError, match="installed tool"):
+        runner.perform(*args, broken)
+    assert not list((first / "tasks").glob("*/*.json"))
+    assert len(list((first / "unverified-tasks").glob("*/*.json"))) == 1
+    runner.run, runner.previous = successor, interrupted
+    validations = []
+
+    def restored(doc):
+        validations.append(doc["design"])
+        return []
+
+    result = runner.perform(*args, restored)
+    assert len(calls) == 1 and validations == ["produced by the test double"]
+    assert tasks.checked_receipt(successor / "tasks/one-operation" / (result["key"] + ".json"), result["key"]) == result
+
+    runner.run, runner.previous = interrupted, successor
+    with pytest.raises(ValueError, match="UNBOUND_PREVIOUS_ORDER"):
+        list(tasks.previous_orders(runner.run, runner.previous))
+
+
+def test_floor_reports_one_grouped_order_and_counts_contracts_separately_from_inspection(tmp_path, monkeypatch):
+    from forge_factory.common import utc_now
+    from forge_factory.lrtx import floor_api
+    from forge_factory.lrtx.swe2_acceptance import identity
+    from forge_factory.lrtx.swe3_tasks import save
+
+    monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path))
+    wo = "WO-TEST-SWE3-TIM-QUAL"
+    base = tmp_path / "workorders" / wo
+    (base / "workspace/.forge-run").mkdir(parents=True)
+    root = base / "detailed-design"
+    at = utc_now()
+    order = {
+        "work_order": wo,
+        "created_at": at,
+        "through": "handoff",
+        "phase": "SWE.3",
+        "pilot_operations": ["A", "B"],
+        "units": [{"component": "HAL_TIM"}, {"component": "LL_TIM"}],
+    }
+    save(root / "order.json", {**order, "order_sha256": identity(order)})
+    save(root / "stages/intake.json", {"stage": "intake"})
+    save(
+        root / "status.json",
+        {
+            "work_order": wo,
+            "stage": "detailed_design",
+            "state": "RUNNING",
+            "completed": 1,
+            "total": 2,
+            "operation": "B",
+            "unit": "SWU-LL-13",
+            "at": at,
+        },
+    )
+    result = floor_api.floor(focus=wo)
+    assert [row["wo"] for row in result["orders"]] == [wo]
+    hall = next(h for h in result["halls"] if h["id"] == "SWE.3")
+    assert hall["passed"] == hall["inspected"] == 0
+    assert len(hall["cells"]) == 9
+    (current,) = (c for c in hall["cells"] if c["current"])
+    assert current["bar"] == {"kind": "measured", "done": 1, "total": 2, "unit": "operation contracts", "running": True}
+    from forge_factory.lrtx import swe3_floor
+
+    save(root / "activity.json", {"task": "declare-HAL_TIM-static", "role": "swe3-author", "attempt": 1, "at": at})
+    cell = next(c for c in swe3_floor.view(root, 0, wo)["swe3_cells"] if c["current"])
+    assert "HAL_TIM · static diagram" in cell["job"] and "SWU-LL-13" not in cell["job"]

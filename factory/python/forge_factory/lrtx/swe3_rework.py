@@ -1,0 +1,507 @@
+"""Repair one independently reported finding at a time in a separate candidate workspace."""
+
+import shutil
+from uuid import uuid4
+
+from ..common import canonical_json, load_yaml, utc_now
+from ..inspection import native_process_acceptance as native
+from . import swe3_design as design
+from . import swe3_disposition as gate
+from . import swe3_review as review
+from . import swe3_tasks as tasks
+from . import swe3_verification as verify
+from .swe2_acceptance import identity, read
+from .swe3_handoff import SCOPES
+
+T = tasks.TEXT
+PLAN = tasks.obj(
+    action={"type": "string", "enum": ["USPEC", "ADD_USPEC", "CONTRACT", "VIEW", "UNIT", "DECISION", "CODE"]},
+    target=T,
+    source_evidence=T,
+    correction=T,
+    expected_check=T,
+    keep_fixed=T,
+)
+
+
+def inputs_for(ws, order, finding):
+    interfaces = read(ws / "workproducts/SWE.3/operation_interfaces.json")
+    key = finding["scope_id"]
+    scoped = set()
+    if finding["group"] == "items":
+        scoped.add(interfaces["items"][key]["unit"])
+    elif finding["group"] in ("methods", "sets", "units"):
+        scoped.add(key)
+    else:
+        scoped = {u["id"] for u in order["units"]}
+    data = {
+        "USPEC": {k for k, v in interfaces["items"].items() if v["unit"] in scoped},
+        "CONTRACT": {k for k, v in interfaces["operations"].items() if v["id"] in scoped},
+        "UNIT": scoped,
+    }
+    data["ADD_USPEC"] = data["CONTRACT"]
+    data["VIEW"] = {k for k in interfaces["views"] if any(k.startswith(uid + "-") for uid in scoped)}
+    if finding["group"] in ("whole", "presentation"):
+        data["VIEW"].update(k for k in interfaces["views"] if not k.startswith("SWU-"))
+    data["CODE"] = data["CONTRACT"]
+    data["DECISION"] = {gate.REPORT}
+    if finding["group"] == "items":
+        data["USPEC"] = {key}
+        op = interfaces["items"][key]["operation"]
+        for kind in ("CONTRACT", "ADD_USPEC", "CODE"):
+            data[kind] = {op}
+    if finding["group"] == "presentation":
+        data = {kind: (values if kind == "DECISION" else set()) for kind, values in data.items()}
+    return interfaces, data
+
+
+def write_stage(path, order, name, evidence):
+    tasks.save(
+        path / "stages" / (name + ".json"),
+        {"order": order["order_sha256"], "at": utc_now(), "stage": name, "evidence": evidence, "sha256": identity(evidence)},
+    )
+
+
+def copy_candidate(ws, root, active, number):
+    previous = root / active["root"] if active["root"] else root
+    original_ws = previous.parent / "workspace"
+    path = root / "revisions" / f"{number:05d}"
+    work = path / "workspace"
+    detail = path / "detailed-design"
+    if (
+        (detail / "editing.json").is_file()
+        and not (detail / "authored-candidate.json").is_file()
+        and not (detail / "validated-candidate.json").is_file()
+    ):
+        # A previous invocation stopped during mutation. Preserve the partial trial and replay from the same parent.
+        path.rename(path.with_name(path.name + "-interrupted-" + uuid4().hex))
+    if not (path / "copy-complete.json").is_file():
+        if path.exists():
+            # Only an unadmitted copy may be started again; retain any unexpected published or reviewed work.
+            if detail.exists() or (path / "baseline.json").exists():
+                raise ValueError("SWE3_INCOMPLETE_CANDIDATE_COPY_NEEDS_RECOVERY")
+            if work.exists():
+                shutil.rmtree(work)
+        path.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(original_ws, work, ignore=shutil.ignore_patterns(".git", "host-device", "*.lock"))
+        tasks.save(path / "copy-complete.json", {"source": str(original_ws), "baseline": active["baseline"]})
+    if read(path / "copy-complete.json")["baseline"] != active["baseline"]:
+        raise ValueError("SWE3_CANDIDATE_PARENT_CHANGED")
+    (detail / "stages").mkdir(parents=True, exist_ok=True)
+    for name in ("decomposition", "detailed_design", "specification"):
+        out = detail / "stages" / (name + ".json")
+        if not out.exists():
+            shutil.copyfile(previous / "stages" / (name + ".json"), out)
+    return work, detail
+
+
+def semantic_changes(before, after):
+    """Compare authored obligations, contracts and diagram source while ignoring receipt timestamps."""
+    groups = {}
+    for group in ("items", "operations", "views"):
+
+        def contents(row, group=group):
+            if group == "operations":
+                return row["detailed_design"]
+            if group == "views":
+                return row["sha256"], row["rationale"]
+            return row
+
+        left, right = before[group], after[group]
+        groups[group] = sorted(
+            k for k in set(left) | set(right) if k not in left or k not in right or contents(left[k]) != contents(right[k])
+        )
+    return groups
+
+
+def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
+    """Bind the author's checkoff to the actual change and the rerun before asking the inspector."""
+    after = read(ws / "workproducts/SWE.3/operation_interfaces.json")
+    changes = semantic_changes(before, after)
+    kind, target = plan["action"], plan["target"]
+    allowed = {"items": set(), "operations": set(), "views": set()}
+    if kind == "USPEC":
+        allowed["items"].add(target)
+    elif kind == "ADD_USPEC":
+        allowed["items"] = {k for k in after["items"].keys() - before["items"].keys() if after["items"][k]["operation"] == target}
+        if len(allowed["items"]) != 1:
+            raise ValueError("SWE3_ONE_NEW_OBLIGATION_REQUIRED")
+    elif kind == "CONTRACT":
+        allowed["operations"].add(target)
+    elif kind == "VIEW":
+        allowed["views"].add(target)
+    elif kind == "UNIT":
+        allowed["views"].update(target + "-" + k for k in ("activity", "state"))
+    if any(set(changes[g]) - allowed[g] for g in changes):
+        raise ValueError("SWE3_CORRECTION_CHANGED_PROTECTED_WORK")
+    if kind in {"USPEC", "ADD_USPEC", "CONTRACT", "VIEW"} and not any(changes.values()):
+        raise ValueError("SWE3_CORRECTION_DID_NOT_CHANGE_ITS_SUBJECT")
+    if kind in {"USPEC", "ADD_USPEC"}:
+        corrected = after["items"][changes["items"][0]]
+    elif kind == "CONTRACT":
+        corrected = after["operations"][target]["detailed_design"]
+    elif kind == "VIEW":
+        corrected = (ws / after["views"][target]["path"]).read_text()
+    elif kind == "UNIT":
+        definitions = read(root / "stages/decomposition.json")["evidence"]["answer"]["units"]
+        corrected = next(x for x in definitions if x["id"] == target)
+    elif kind == "DECISION":
+        corrected = read(ws / "workproducts/SWE.3/decision_edits.json")[-1]["after"]
+    else:
+        from . import swe3_vendor
+
+        corrected = read(ws / swe3_vendor.REPORT)
+    payload = corrected if isinstance(corrected, str) else canonical_json(corrected).decode()
+    build = evidence["summary"]["compile"]
+    tool_results = {
+        "build": build["status"],
+        "delivery_checks": evidence["summary"]["delivered_checks"],
+        "baseline": evidence["baseline"],
+    }
+
+    def checked(doc):
+        excerpt = " ".join(doc["corrected_excerpt"].split())
+        errors = []
+        if len(excerpt) < 8 or excerpt not in " ".join(payload.split()):
+            errors.append("SWE3_AUTHOR_CHECKLIST_EXCERPT:quote the actual corrected artifact")
+        if doc["verified_baseline"] != evidence["baseline"]:
+            errors.append("SWE3_AUTHOR_CHECKLIST_BASELINE:copy the verified candidate digest")
+        return errors
+
+    receipt = runner.perform(
+        "author",
+        "complete-checklist-" + identity(finding["finding_id"])[:16],
+        "Check off this single finding before inspection. Identify the source authority used, quote the corrected "
+        "artifact exactly, explain the observer or test that demonstrates the fix and reference the verified baseline. "
+        "Confirm which neighboring approvals were protected using the supplied comparison. State the actual "
+        "remaining limitation if the evidence supports only a partial correction.",
+        [
+            tasks.source("finding", finding),
+            tasks.source("planned-checks", plan),
+            tasks.source("corrected-artifact", payload),
+            tasks.source("verified-tools", tool_results),
+            tasks.source("scope-comparison", changes),
+        ],
+        tasks.obj(authority=T, corrected_excerpt=T, observed_result=T, verified_baseline=T, protected_evidence=T),
+        checked,
+        repair=stamp,
+    )
+    return receipt["receipt_sha256"]
+
+
+def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
+    scope, actions = inputs_for(ws, order, finding)
+    kind, target = plan["action"], plan["target"]
+    if target not in actions[kind]:
+        raise ValueError("SWE3_FIX_OUTSIDE_FINDING_SCOPE")
+    design_rows = read(root / "stages/detailed_design.json")["evidence"]
+    specification = read(root / "stages/specification.json")["evidence"]
+    decomposition = read(root / "stages/decomposition.json")["evidence"]
+    if kind == "USPEC":
+        op = scope["items"][target]["operation"]
+    elif kind in ("CONTRACT", "ADD_USPEC", "CODE"):
+        op = target
+    else:
+        op = None
+    unit = next(
+        (
+            u
+            for u in order["units"]
+            if op in {x["operation"] for x in u["operations"]} or u["id"] == target or target.startswith(u["id"] + "-")
+        ),
+        None,
+    )
+    if kind in ("USPEC", "ADD_USPEC"):
+        row = specification[op]
+        items = list(row["answer"]["items"])
+        keys = [key for key, v in scope["items"].items() if v["operation"] == op]
+        idx = sorted(keys).index(target) if kind == "USPEC" else len(items)
+        direct = {r["id"] for r in design.operation_sources(bundle, op)["direct"]}
+
+        def check(answer):
+            try:
+                amended = design.spec_item(op, answer)
+            except ValueError as exc:
+                return [str(exc)]
+            changed = list(items)
+            if idx < len(items):
+                changed[idx] = amended
+            else:
+                changed.append(amended)
+            return design.specification_issues(op, direct, {"items": changed})
+
+        doc = runner.perform(
+            "author",
+            f"repair-{op}-uspec",
+            "Complete exactly the assigned checklist. Write one technical EARS item and its test oracle against the "
+            "given hardware authority; retain the exact operation as its EARS subject and its directly allocated SWRs. "
+            + design.EARS_FORMAT,
+            [
+                *design.op_material(bundle, unit, op),
+                tasks.source("prior-item", items[idx] if idx < len(items) else {}),
+                tasks.source("current-contract", design_rows["operations"][op]["answer"]),
+            ],
+            design.spec_item_schema(direct),
+            check,
+            repair=stamp,
+        )
+        amended = design.spec_item(op, doc["answer"])
+        if idx < len(items):
+            items[idx] = amended
+        else:
+            items.append(amended)
+        new = {k: v for k, v in row.items() if k not in ("answer", "receipt_sha256")}
+        new.update(answer={"items": items}, revision_receipt=doc["receipt_sha256"], prior_receipt=row["receipt_sha256"])
+        specification[op] = {**new, "receipt_sha256": identity(new)}
+        write_stage(root, order, "specification", specification)
+    elif kind == "CONTRACT":
+        design_rows["operations"][op] = design.design_operation(
+            runner, bundle, unit, op, {**stamp, "prior": design_rows["operations"][op]["answer"]}
+        )
+        write_stage(root, order, "detailed_design", design_rows)
+    elif kind == "VIEW":
+        if unit is not None:
+            view = target[len(unit["id"]) + 1 :]
+            contracts = {r["operation"]: design_rows["operations"][r["operation"]]["answer"] for r in unit["operations"]}
+            doc = design.design_view(runner, unit, view, contracts, repair=stamp)
+        else:
+            component = target.removesuffix("-static")
+            members = [u for u in order["units"] if u["component"] == component]
+            doc = design.design_view(
+                runner,
+                {"id": component, "responsibility": "Component static relationships"},
+                "static",
+                members,
+                architecture=bundle["handoff"]["design"]["interfaces"],
+                repair=stamp,
+            )
+        design_rows["views"][target] = doc
+        write_stage(root, order, "detailed_design", design_rows)
+    elif kind == "UNIT":
+        definition = next(x for x in decomposition["answer"]["units"] if x["id"] == unit["id"])
+        schema = tasks.obj(
+            rationale=T,
+            private_collaborators=T,
+            view_selection=T,
+            needs_activity={"type": "boolean"},
+            needs_state={"type": "boolean"},
+        )
+        doc = runner.perform(
+            "author",
+            "repair-unit-" + unit["id"],
+            "Correct this unit's rationale or view applicability. "
+            "Preserve ownership of all allocated operations and justify the choices from the architecture.",
+            [
+                tasks.source("scope", unit),
+                tasks.source("current", definition),
+                tasks.source("interfaces", bundle["handoff"]["design"]["interfaces"]),
+            ],
+            schema,
+            lambda _: [],
+            repair=stamp,
+        )
+        definition.update(doc["answer"])
+        contracts = {r["operation"]: design_rows["operations"][r["operation"]]["answer"] for r in unit["operations"]}
+        for view in ("state", "activity"):
+            key = unit["id"] + "-" + view
+            if definition["needs_" + view] and key not in design_rows["views"]:
+                design_rows["views"][key] = design.design_view(runner, unit, view, contracts, repair=stamp)
+        write_stage(root, order, "detailed_design", design_rows)
+        revised = {k: v for k, v in decomposition.items() if k != "receipt_sha256"}
+        revised["revision_receipt"] = doc["receipt_sha256"]
+        write_stage(root, order, "decomposition", {**revised, "receipt_sha256": identity(revised)})
+    elif kind == "DECISION":
+        txt = (ws / gate.REPORT).read_text()
+
+        def checked(patch):
+            if txt.count(patch["before"]) != 1 or patch["before"] == patch["after"]:
+                return ["SWE3_EDIT_MUST_SELECT_ONE_CHANGED_EXCERPT"]
+            return []
+
+        doc = runner.perform(
+            "author",
+            "repair-decision",
+            "Provide one exact, minimal replacement in the decision record. "
+            "Keep source authorities, protected facts, trace identifiers, and every unrelated decision intact.",
+            [tasks.source(gate.REPORT, txt)],
+            tasks.obj(before=T, after=T),
+            checked,
+            repair=stamp,
+        )
+        edits = ws / "workproducts/SWE.3/decision_edits.json"
+        previous = read(edits) if edits.is_file() else []
+        tasks.save(edits, [*previous, {**doc["answer"], "finding": finding["finding_id"], "receipt": doc["receipt_sha256"]}])
+    else:
+        from . import swe3_vendor
+
+        swe3_vendor.repair(ws, root, order, bundle, runner, op, stamp)
+
+
+def run(ws, root, order, bundle, criteria, runner):
+    from ..common import REPO_ROOT
+    from .swe3_phase import publish
+
+    phase = load_yaml(SCOPES)
+    parent = load_yaml(REPO_ROOT / phase["base_checklist"])
+    limit = load_yaml(REPO_ROOT / parent["extends"]["path"])["policy"]["maximum_rework_cycles"]
+    if type(limit) is not int or limit < 1:
+        raise ValueError("SWE3_NO_PROGRESS_LIMIT_UNAVAILABLE")
+    original = read(root / "stages/independent_review.json")["evidence"]
+    ledger_path = root / "rework-progress.json"
+    initial = gate.assessment(ws, root, order, criteria, original)
+    if ledger_path.is_file():
+        state = read(ledger_path)
+        if (
+            state["order"] != order["order_sha256"]
+            or state["initial"] != initial["inspection_sha256"]
+            or identity({k: v for k, v in state.items() if k != "seal"}) != state["seal"]
+        ):
+            raise ValueError("SWE3_REWORK_CHECKPOINT_CHANGED")
+    else:
+        state = {
+            "order": order["order_sha256"],
+            "initial": initial["inspection_sha256"],
+            "history": [],
+            "root": "",
+            "baseline": original["baseline"],
+            "unproductive": 0,
+            "target": None,
+        }
+    while True:
+        base = root / state["root"] if state["root"] else root
+        current_ws = base.parent / "workspace"
+        inspected = read(base / "stages/independent_review.json")["evidence"]
+        gate.verify_baseline(base / "baselines" / state["baseline"], order)
+        current = gate.assessment(current_ws, root, order, criteria, inspected)
+        if not current["findings"] or state["unproductive"] >= limit:
+            stop = (
+                None
+                if not current["findings"]
+                else {
+                    "reason_code": "NO_VERIFIED_PROGRESS",
+                    "inspection_sha256": current["inspection_sha256"],
+                    "limit": limit,
+                    "completed": state["unproductive"],
+                    "comparisons": [r["decision_sha256"] for r in state["history"][-limit:]],
+                }
+            )
+            return {
+                "root": state["root"],
+                "baseline": state["baseline"],
+                "assessment": current["inspection_sha256"],
+                "stop": stop,
+                "attempts": len(state["history"]),
+                "closed": sum(len(r["closed"]) for r in state["history"] if r["accepted"]),
+            }
+        number = len(state["history"]) + 1
+        gaps = {x["finding_id"]: x for x in current["findings"]}
+        target = (
+            state.get("target") if state.get("target") in gaps else sorted(gaps, key=lambda k: (k not in current["holds"], k))[0]
+        )
+        finding = gaps[target]
+        publish(
+            root,
+            "rework",
+            "RUNNING",
+            len(initial["findings"]) - len(gaps),
+            len(initial["findings"]),
+            finding=target,
+            attempt=number,
+            baseline=state["baseline"],
+        )
+        effort, detail = copy_candidate(current_ws, root, state, number)
+        local = tasks.TaskRunner(effort, root, order["profile"], criteria["sha256"], runner.previous)
+        interfaces, permitted = inputs_for(current_ws, order, finding)
+        options = {k: sorted(v) for k, v in permitted.items() if v}
+
+        def verify_plan(answer, permitted=permitted):
+            if answer["target"] not in permitted.get(answer["action"], set()):
+                return ["SWE3_CHECKLIST_TARGET:select one supplied exact target for the chosen action"]
+            return []
+
+        plan = local.perform(
+            "author",
+            "finding-checklist-" + identity(target)[:16],
+            "Plan one localized correction for the inspector's finding. Give its exact unit, item, operation or view "
+            "from the inventory. Name the source authority, the smallest change, the observable verification to run, "
+            "and the neighboring approved evidence that must remain fixed. For an omitted requirement select ADD_USPEC; "
+            "for an existing obligation select USPEC. Source code may change only for a proven hardware disagreement.",
+            [
+                tasks.source("finding", finding),
+                tasks.source("valid-repair-targets", options),
+                tasks.source("previous-comparisons", [r["outcome"] for r in state["history"] if r["finding"] == target][-2:]),
+            ],
+            PLAN,
+            verify_plan,
+        )
+        stamp = {
+            "finding": finding,
+            "plan": plan["answer"],
+            "checklist_receipt": plan["receipt_sha256"],
+            "baseline": state["baseline"],
+            "attempt": number,
+        }
+        completed = detail / "validated-candidate.json"
+        if not completed.exists():
+            authored = detail / "authored-candidate.json"
+            if not authored.is_file():
+                tasks.save(detail / "editing.json", {"checklist": plan["receipt_sha256"]})
+                repair_one(effort, detail, order, bundle, local, finding, plan["answer"], stamp)
+                tasks.save(authored, {"checklist": plan["receipt_sha256"], "parent": state["baseline"]})
+            if read(authored) != {"checklist": plan["receipt_sha256"], "parent": state["baseline"]}:
+                raise ValueError("SWE3_AUTHORED_CANDIDATE_MISMATCH")
+            build = verify.construction(effort, detail, order, bundle)
+            write_stage(detail, order, "construction", build)
+            evidence = verify.verification(effort, detail, order, bundle)
+            evidence["baseline"] = verify.freeze(effort, detail, order)
+            if evidence["baseline"] == state["baseline"]:
+                raise ValueError("SWE3_CORRECTION_GENERATED_NO_CHANGED_BASELINE:" + target)
+            write_stage(detail, order, "verification", evidence)
+            tasks.save(completed, {"checklist": plan["receipt_sha256"], "baseline": evidence["baseline"]})
+        evidence = read(detail / "stages/verification.json")["evidence"]
+        seal = read(completed)
+        if seal != {"checklist": plan["receipt_sha256"], "baseline": evidence["baseline"]}:
+            raise ValueError("SWE3_CORRECTION_CHECKLIST_CHANGED")
+        gate.verify_baseline(detail / "baselines" / evidence["baseline"], order)
+        checkoff = self_check(local, plan["answer"], finding, interfaces, effort, detail, evidence, stamp)
+        judged = detail / "stages/independent_review.json"
+        if not judged.exists():
+
+            def progress(name, status, done, total, *, target=target, number=number, **metadata):
+                publish(root, "rework", status, done, total, finding=target, attempt=number, activity=name, **metadata)
+
+            rows = review.review_all(effort, detail, order, bundle, criteria, local, evidence, progress)
+            if verify.freeze(effort, detail, order) != evidence["baseline"]:
+                raise ValueError("SWE3_CANDIDATE_CHANGED_DURING_REINSPECTION")
+            write_stage(detail, order, "independent_review", {"baseline": evidence["baseline"], "verdicts": rows})
+        revised = gate.assessment(effort, root, order, criteria, read(judged)["evidence"])
+        improvement = native.progress(current, revised)
+        lost = set(current["approved"]) - set(revised["approved"])
+        old = set(gaps)
+        new = {r["finding_id"] for r in revised["findings"]}
+        accepted = improvement["progress"] and not lost
+        decision = {
+            "finding": target,
+            "parent": state["baseline"],
+            "trial": evidence["baseline"],
+            "outcome": improvement["why"],
+            "accepted": accepted,
+            "closed": sorted(old - new),
+            "introduced": sorted(new - old),
+            "lost_approvals": sorted(lost),
+            "checklist": plan["receipt_sha256"],
+            "author_checkoff": checkoff,
+            "inspected": revised["inspection_sha256"],
+            "target_closed": accepted and target not in new,
+        }
+        decision["decision_sha256"] = identity(decision)
+        tasks.save(detail / "finding-closure.json", decision)
+        state["history"].append(decision)
+        if accepted:
+            state.update(root=str(detail.relative_to(root)), baseline=evidence["baseline"], unproductive=0)
+        else:
+            state["unproductive"] += 1
+        state["target"] = None if decision["target_closed"] else target
+        state.pop("seal", None)
+        state["seal"] = identity(state)
+        tasks.save(ledger_path, state)

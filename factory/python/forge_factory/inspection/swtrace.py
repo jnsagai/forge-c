@@ -204,6 +204,10 @@ def parse_units(text: str) -> list[dict]:
             operation = re.search(r"\s+Operation\s*:\s*(.*)$", statement, re.I)
             spec = {"id": s.group(1), "text": (statement[:operation.start()] if operation else statement).strip(),
                     "swrs": sorted(set(SWR_RX.findall(tr.group(1)))) if tr else []}
+            if tr:
+                scenarios = sorted(set(re.findall(r"\bSC_[A-Z][A-Z0-9_]*_\d+\b", tr.group(1))))
+                if scenarios:
+                    spec["architecture_parents"] = scenarios
             if operation:
                 spec["operation"] = operation.group(1).strip().strip("`")
             cur["specs"].append(spec)
@@ -306,7 +310,7 @@ def _syntax_location(syntax_out: str, text: str) -> str:
     return out
 
 
-def unit_reqif(unit: dict, swr_text: dict[str, str]) -> str:
+def unit_reqif(unit: dict, swr_text: dict[str, str], architecture_text: dict[str, str] | None = None) -> str:
     """ReqIF 1.2 for ONE unit: USPEC objects, the SWR objects they refine, 'refines' relations."""
     def _id(*parts: str) -> str:
         return "_" + hashlib.sha256("|".join(parts).encode()).hexdigest()[:24]
@@ -314,7 +318,7 @@ def unit_reqif(unit: dict, swr_text: dict[str, str]) -> str:
     a, T = quoteattr, "2026-01-01T00:00:00Z"
     dt = _id("DT", "string")
     sot_u, sot_r, srt, st = _id("SOT", "uspec"), _id("SOT", "swr"), _id("SRT", "refines"), _id("ST", unit["id"])
-    ad = {k: _id("AD", k) for k in ("ForeignID", "Text", "Unit", "SWC", "Operation", "rForeignID", "rText")}
+    ad = {k: _id("AD", k) for k in ("ForeignID", "Text", "Unit", "SWC", "Operation", "rForeignID", "rText", "aForeignID", "aText")}
 
     def attr(k: str, name: str) -> str:
         return (f'<ATTRIBUTE-DEFINITION-STRING IDENTIFIER="{ad[k]}" LAST-CHANGE="{T}" LONG-NAME={a(name)}><TYPE>'
@@ -341,6 +345,25 @@ def unit_reqif(unit: dict, swr_text: dict[str, str]) -> str:
             f'{_id("SO", s["id"])}</SPEC-OBJECT-REF></SOURCE><TARGET><SPEC-OBJECT-REF>{_id("SWR", r)}</SPEC-OBJECT-REF>'
             f'</TARGET><TYPE><SPEC-RELATION-TYPE-REF>{srt}</SPEC-RELATION-TYPE-REF></TYPE></SPEC-RELATION>'
             for s in unit["specs"] for r in s["swrs"]]
+    scenarios = sorted({parent for spec in unit["specs"] for parent in spec.get("architecture_parents", [])})
+    scenario_type = _id("SOT", "architecture scenario")
+    scenario_relation = _id("SRT", "refines architecture scenario")
+    scenario_types = ""
+    if scenarios:
+        scenario_types = (f'<SPEC-OBJECT-TYPE IDENTIFIER="{scenario_type}" LAST-CHANGE="{T}" LONG-NAME="Architectural Scenario">'
+                          f'<SPEC-ATTRIBUTES>{attr("aForeignID", "ReqIF.ForeignID")}{attr("aText", "ReqIF.Text")}</SPEC-ATTRIBUTES>'
+                          f'</SPEC-OBJECT-TYPE><SPEC-RELATION-TYPE IDENTIFIER="{scenario_relation}" LAST-CHANGE="{T}" '
+                          'LONG-NAME="refines architecture scenario"/>')
+        for parent in scenarios:
+            objs.append(f'<SPEC-OBJECT IDENTIFIER="{_id("SC", parent)}" LAST-CHANGE="{T}" LONG-NAME={a(parent)}><VALUES>'
+                        f'{val("aForeignID", parent)}{val("aText", (architecture_text or {}).get(parent, parent))}</VALUES>'
+                        f'<TYPE><SPEC-OBJECT-TYPE-REF>{scenario_type}</SPEC-OBJECT-TYPE-REF></TYPE></SPEC-OBJECT>')
+        for spec in unit["specs"]:
+            for parent in spec.get("architecture_parents", []):
+                rels.append(f'<SPEC-RELATION IDENTIFIER="{_id("SR", spec["id"], parent)}" LAST-CHANGE="{T}">'
+                            f'<SOURCE><SPEC-OBJECT-REF>{_id("SO", spec["id"])}</SPEC-OBJECT-REF></SOURCE>'
+                            f'<TARGET><SPEC-OBJECT-REF>{_id("SC", parent)}</SPEC-OBJECT-REF></TARGET>'
+                            f'<TYPE><SPEC-RELATION-TYPE-REF>{scenario_relation}</SPEC-RELATION-TYPE-REF></TYPE></SPEC-RELATION>')
     hier = "".join(f'<SPEC-HIERARCHY IDENTIFIER="{_id("SH", s["id"])}" LAST-CHANGE="{T}"><OBJECT><SPEC-OBJECT-REF>'
                    f'{_id("SO", s["id"])}</SPEC-OBJECT-REF></OBJECT></SPEC-HIERARCHY>' for s in unit["specs"])
     title = f"Unit specification {unit['id']} {unit['name']}".strip()
@@ -360,7 +383,7 @@ def unit_reqif(unit: dict, swr_text: dict[str, str]) -> str:
             f'<SPEC-OBJECT-TYPE IDENTIFIER="{sot_r}" LAST-CHANGE="{T}" LONG-NAME="Software Requirement">'
             f'<SPEC-ATTRIBUTES>{attr("rForeignID", "ReqIF.ForeignID")}{attr("rText", "ReqIF.Text")}</SPEC-ATTRIBUTES>'
             f'</SPEC-OBJECT-TYPE>'
-            f'<SPEC-RELATION-TYPE IDENTIFIER="{srt}" LAST-CHANGE="{T}" LONG-NAME="refines"/>'
+            f'{scenario_types}<SPEC-RELATION-TYPE IDENTIFIER="{srt}" LAST-CHANGE="{T}" LONG-NAME="refines"/>'
             f'<SPECIFICATION-TYPE IDENTIFIER="{st}" LAST-CHANGE="{T}" LONG-NAME="Unit Specification"/></SPEC-TYPES>'
             f'<SPEC-OBJECTS>{"".join(objs)}</SPEC-OBJECTS>'
             + (f'<SPEC-RELATIONS>{"".join(rels)}</SPEC-RELATIONS>' if rels else "")

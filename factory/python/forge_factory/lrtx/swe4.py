@@ -80,16 +80,36 @@ def plan_cases(ws: Path, write: bool = True) -> list[dict]:
     plan = P.current(ws)
     if write:
         V.write_scoped(ws, P.files(plan), "swe4_test_author")
-    operations = {u["function"]["name"]: u for u in units(ws)}
+    catalog = ws / "workproducts/SWE.3/operation_interfaces.json"
+    if catalog.is_file():
+        from ..common import sha256_file
+        from ..inspection.swtrace import UNITS_MD
+
+        frozen = json.loads(catalog.read_bytes())
+        if frozen.get("schema") != "forge-c/swe3-grouped-interfaces/1" or frozen.get("spec_sha256") != sha256_file(ws / UNITS_MD):
+            raise P.PlanError("SWE4_GROUPED_INTERFACE_NOT_CURRENT")
+        operations = frozen["operations"]
+        oracles = frozen["items"]
+    else:
+        operations = {u["function"]["name"]: u for u in units(ws)}
+        oracles = None
     reqs = _requirements(ws)
-    eff = json.loads((ws / "workproducts/SWE.1/register_effects.json").read_text())["effects"]
+    effects = ws / "workproducts/SWE.1/register_effects.json"
+    eff = [] if oracles is not None and not effects.is_file() else json.loads(effects.read_text())["effects"]
     out = []
     for t in plan["tasks"]:
         operation, = t["functions"]
         if operation not in operations:
             raise P.PlanError(f"SWE4_OPERATION_INTERFACE_MISSING:{t['uspec']}:{operation}")
         u = {**operations[operation], "id": t["unit"]}
-        out.append({"ut": t["ut"], "uspec": t["uspec"], "behaviour": t["behaviour"], "plan": t, "swrs": t["swrs"],
+        extra = {}
+        if oracles is not None:
+            oracle = oracles.get(t["uspec"], {})
+            if (oracle.get("operation") != operation or oracle.get("statement") != t["behaviour"]
+                    or oracle.get("unit") != t["unit"] or operations[operation]["id"] != t["unit"]):
+                raise P.PlanError(f"SWE4_GROUPED_ORACLE_CHANGED:{t['uspec']}")
+            extra = {"oracle": oracle["oracle"], "authority": oracle["authority"], "scenario": oracle["scenario"]}
+        out.append({**extra, "ut": t["ut"], "uspec": t["uspec"], "behaviour": t["behaviour"], "plan": t, "swrs": t["swrs"],
                     "swr": ", ".join(t["swrs"]) or "-", "statement": " ".join(reqs.get(r, "") for r in t["swrs"]),
                     "statements": {r: reqs.get(r, "") for r in t["swrs"]},
                     "effects": [e for e in eff if e["swr"] in t["swrs"]], "unit": u})
@@ -132,6 +152,12 @@ def _oracle_artifacts(ws: Path, c: dict) -> list[dict]:
     oracle), and the generated defines - never the implementation."""
     from .swe3 import _defines
 
+    if c.get("oracle"):
+        reviewed = {"uspec":c["uspec"], "statement":c["behaviour"], "oracle":c["oracle"],
+                    "authority":c["authority"], "scenario":c["scenario"], "requirements":c["statements"],
+                    "function":c["unit"]["function"]}
+        text = json.dumps(reviewed, sort_keys=True)
+        return [{"path":"inspection/frozen-uspec-oracle", "sha256":sha256_bytes(text.encode()), "text":text}]
     specs = _unit_specs(ws, c["unit"])
     if c.get("uspec"):  # owner 2026-11-03: the USPEC item under test, its requirements and their cases
         u = c["unit"]

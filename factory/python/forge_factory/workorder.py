@@ -1356,7 +1356,7 @@ def run(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--example", type=Path, required=True)
+    ap.add_argument("--example", type=Path)
     ap.add_argument("--purpose", choices=("DEVELOPMENT", "FORMAL_REVIEW", "ASPICE_ONLY", "QM"), default="DEVELOPMENT",
                     help="development defers SSA/TAA signatures; QM selects owner-classified quality management; ASPICE_ONLY excludes safety assurance; "
                          "formal review retains strict policy")
@@ -1430,7 +1430,23 @@ def main(argv: list[str] | None = None) -> int:
                     help="full canonical upstream defect/review snapshot hash; requires --rework-source-phase")
     ap.add_argument("--target-proof-carry-promotion", type=Path,
                     help="explicit bounded JSON reference to an exact eligible creator-to-consumer CRE registry row; not a decision document")
+    ap.add_argument("--swe3-from", type=Path, help="sealed aligned SWE.2 architecture for a grouped vendor SWE.3 order")
+    ap.add_argument("--swe3-previous", type=Path, help="prior grouped SWE.3 detailed-design directory for verified reuse")
+    ap.add_argument("--swe3-pilot-operation", action="append", default=[], help="explicit qualification-only operation")
+    ap.add_argument("--swe3-through", default="handoff", help="last stage of a qualification-only order")
     a = ap.parse_args(argv)
+    if a.swe3_from:
+        from .lrtx.swe3_order import launch
+
+        if (a.purpose != "ASPICE_ONLY" or a.stop_after != "SWE.3" or not a.profile or a.resume_from or a.example
+                or a.durable_launch or a.rework_from or a.intake_only):
+            ap.error("--swe3-from requires --purpose ASPICE_ONLY, --stop-after SWE.3 and --profile")
+        rid = launch(a.wo, a.swe3_from, a.profile, pilot=a.swe3_pilot_operation, through=a.swe3_through,
+                     previous=a.swe3_previous)
+        print(json.dumps({"work_order": a.wo, "fabro_run_id": rid, "phase": "SWE.3", "status": "ADMITTED"}))
+        return 0
+    if not a.example or a.swe3_pilot_operation or a.swe3_previous or a.swe3_through != "handoff":
+        ap.error("select an --example or supply an explicit --swe3-from order")
     quality = json.loads(a.quality.read_text()) if a.quality else None
     from .afo.durable import Refused
     from .afo.line_liveness import ClaimUncertain

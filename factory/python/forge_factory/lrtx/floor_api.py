@@ -1297,6 +1297,18 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
 
     for w in glob.glob(str(state_root() / "workorders/*/workspace")):
         ws = Path(w)
+        grouped = ws.parent / "detailed-design"
+        if (grouped / "order.json").is_file():
+            from . import swe3_floor
+
+            try:
+                row = swe3_floor.view(grouped, start, focus)
+            except (OSError, ValueError, TypeError, KeyError):
+                row = {"wo": ws.parent.name, "state": "UNKNOWN", "note": "SWE.3 checkpoint unavailable",
+                       "phases": {}, "at": "SWE.3", "target": "SWE.3"}
+            if row:
+                orders.append(row)
+            continue
         # owner 2026-11-03 ("local is not in the floor monitor?"): a native-node order (HAL) writes no gate log and no
         # structured visit state until its first gate, so its launch (fabro_run_id) and tool progress count as activity
         marks = [ws / ".forge-run/gates/gate-log.jsonl", ws / ".forge-run/fabro_run_id",
@@ -1364,6 +1376,10 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
             aligned = next((row for row in reversed(running or here) if row.get("swe2_progress")), None)
             if aligned:
                 halls[-1]["swe2_progress"] = aligned["swe2_progress"]
+        if ph == "SWE.3" and state != "out":
+            latest = next(iter(reversed(running or here)), None)
+            if latest and latest.get("swe3_cells"):
+                halls[-1]["cells"] = latest["swe3_cells"]
     done = [o for o in orders if o["state"] == "DONE"]
     model_s = sum(p["model_s"] for o in orders for p in o["phases"].values())
     out_tokens = sum(p["out_tokens"] for o in orders for p in o["phases"].values())

@@ -1,0 +1,244 @@
+"""Reconcile immutable delivery, measure the target build and freeze the artifacts before independent inspection."""
+
+import re
+import shutil
+import subprocess
+from collections import Counter
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from ..brownfield import delivery
+from ..common import sha256_file
+from ..inspection import guideline
+from . import swe3_workproducts as products
+from . import tools
+from .swe2_acceptance import identity, read
+from .swe3_tasks import save
+
+
+def measurement(ws, settings):
+    """Object and GCC stack-use estimates for this build; no target latency or acceptance limit is inferred."""
+    cc = shutil.which("arm-none-eabi-gcc")
+    size = shutil.which("arm-none-eabi-size")
+    if not cc or not size:
+        raise ValueError("SWE3_TARGET_RESOURCE_TOOLS_MISSING")
+    includes = [ws / "inputs/vendor/include", ws / "software/hal", ws / "software/ll"]
+    flags = ["-mcpu=cortex-m55", "-mthumb", "-std=c11", "-Os", "-ffunction-sections", "-fdata-sections", "-fstack-usage"]
+    if settings.get("secure"):
+        flags.append("-mcmse")
+    flags += ["-D" + s for s in settings["defines"]] + ["-I" + str(p) for p in includes]
+    rows = []
+    with TemporaryDirectory(prefix="forge-swe3-estimate-") as work:
+        for path in sorted((ws / "software").glob("*/*.c")):
+            obj = Path(work) / (path.stem + ".o")
+            proc = subprocess.run([cc, *flags, "-c", str(path), "-o", str(obj)], capture_output=True, timeout=120)
+            if proc.returncode:
+                raise ValueError(f"SWE3_RESOURCE_BUILD_FAILED:{path.name}:" + proc.stderr.decode(errors="replace")[-200:])
+            columns = subprocess.check_output([size, str(obj)], text=True, timeout=8).splitlines()[-1].split()
+            functions = []
+            for line in obj.with_suffix(".su").read_text().splitlines():
+                parts = line.split("\t")
+                if len(parts) == 3:
+                    functions.append({"symbol": parts[0].rsplit(":", 1)[-1], "bytes": int(parts[1]), "basis": parts[2]})
+            rows.append(
+                {
+                    "file": str(path.relative_to(ws)),
+                    "source_sha256": sha256_file(path),
+                    "text": int(columns[0]),
+                    "data": int(columns[1]),
+                    "bss": int(columns[2]),
+                    "stack_usage": functions,
+                }
+            )
+    return {
+        "tool": subprocess.check_output([cc, "--version"], text=True).splitlines()[0],
+        "build": "Cortex-M55 -Os, per-translation-unit objects before final linking",
+        "units": rows,
+        "limits": "Per-frame estimates exclude callee stack; header inline functions depend on their callers. "
+        "Target execution time and linked-image footprint need integration evidence.",
+    }
+
+
+def construction(ws, root, order, bundle):
+    from . import swe3_vendor
+
+    observed = swe3_vendor.check(ws, order, bundle)
+    save(ws / swe3_vendor.REPORT, observed)
+    published = products.publish(ws, root, order, bundle)
+    from .swe4 import plan_cases
+
+    cases = plan_cases(ws, write=False)
+    if {c["uspec"] for c in cases} != set(read(ws / "workproducts/SWE.3/operation_interfaces.json")["items"]):
+        raise ValueError("SWE3_NATIVE_SWE4_ORACLE_INCOMPLETE")
+    return {
+        **published,
+        "hardware_case_open": bool(observed.get("open_divergence")),
+        "hardware_cases": len(observed.get("cases", [])),
+        "original_delivery_hashes": {r["path"]: r["sha256"] for r in bundle["delivery"]["files"]},
+        "native_test_tasks": len(cases),
+        "implementation": "independently reviewed against source in the following stage",
+    }
+
+
+def verification(ws, root, order, bundle):
+    from ..brownfield import checks, cmsis, gates
+
+    srcs = {r["path"]: (ws / r["path"]).read_bytes() for r in bundle["delivery"]["files"]}
+    settings = bundle["manifest"]["delivery"]["build"]
+    build = delivery.build_check(srcs, settings["style"], settings["defines"], bool(settings.get("secure")))
+    if build["status"] != "PASS":
+        raise ValueError("SWE3_COMPILATION_" + build["status"])
+    p = ws / "workproducts/SWE.3"
+    catalog = read(p / "operation_interfaces.json")
+    for v in catalog["views"].values():
+        file = ws / v["path"]
+        if sha256_file(file) != v["sha256"] or sha256_file(file.with_suffix(".svg")) != v["svg_sha256"]:
+            raise ValueError("SWE3_DIAGRAM_BYTES_CHANGED:" + v["path"])
+        verified = tools.call(
+            ws, "forge-docs-mcp", "validate_artifact", {"check": "unit_plantuml", "path": v["path"]}, "swe3-inspector", "SWE.3"
+        )
+        if verified["status"] != "PASS":
+            raise ValueError("SWE3_FROZEN_PLANTUML_FAILED:" + v["path"])
+    cfg = guideline.load_rules()
+    if sha256_file(ws / "inputs/hal_driver_guideline.md") != cfg["guideline"]["sha256"]:
+        raise ValueError("SWE3_ST_GUIDELINE_IDENTITY_CHANGED")
+    # Use the sealed work-order copy of the exact ST guideline, independent of the installed examples tree.
+    cfg["guideline_hash_ok"] = True
+    report = guideline.Checker(ws, cfg).run()
+    if not report["files_checked"]:
+        raise ValueError("SWE3_GUIDELINE_NO_C_INPUTS")
+    reviewed = gates.code_checks(ws)
+    save(ws / checks.FINDINGS, {"code_checks": reviewed})
+    native_checks = {name: checks.item(ws, name) for name in checks.CHECKS}
+    rejected = {key: row["major_findings"] for key, row in native_checks.items() if row["verdict"] != "PASS"}
+    save(p / "verification/vendor-checks.json", {"recorded": reviewed, "native": native_checks})
+    if rejected:
+        raise ValueError("SWE3_NATIVE_DELIVERY_GATE:" + str(rejected)[:330])
+    metrics = measurement(ws, settings)
+    if not cmsis.write_host_device(ws):
+        raise ValueError("SWE3_DEFENSIVE_C_HOST_INPUTS_UNAVAILABLE")
+    lint = {}
+    for path in sorted(srcs):
+        if path.startswith("software/") and path.endswith((".c", ".h")):
+            result = tools.call(
+                ws, "forge-docs-mcp", "validate_artifact", {"check": "defensive_c", "path": path}, "swe3-author", "SWE.3"
+            )
+            lint[path] = {
+                key: result[key] for key in ("status", "summary", "issues", "metrics", "artifact_refs") if key in result
+            }
+            empty_contract = result["status"] == "UNSUPPORTED" and result.get("issues") == [
+                "DEFENSIVE_C_NO_EXPLICIT_OUTPUT_CONTRACT"
+            ]
+            if result["status"] not in ("PASS", "FAIL") and not empty_contract:
+                raise ValueError("SWE3_DEFENSIVE_C_TOOL_INCOMPLETE:" + path + ":" + str(result.get("issues", []))[:180])
+    art = p / "verification"
+    save(art / "target-compilation.json", build)
+    save(art / "st-guideline.json", report)
+    save(art / "resource-estimates.json", metrics)
+    save(art / "defensive-c.json", lint)
+    by_unit = {}
+    all_requirements = set(bundle["requirements"])
+    items = catalog["items"]
+    traced = {r for item in items.values() for r in item["requirements"]}
+    if not order["pilot_operations"] and traced != all_requirements:
+        raise ValueError("SWE3_REQUIREMENT_TRACE_GAP:" + ",".join(sorted(all_requirements - traced)))
+    for u in order["units"]:
+        operations = {o["operation"] for o in u["operations"]}
+        files = set()
+        ranges = []
+        for op in operations:
+            c = bundle["catalog"][op]
+            location = re.search(r":L(\d+)-L(\d+)$", c["locator"])
+            if not location:
+                raise ValueError("SWE3_OPERATION_LOCATOR_UNSUPPORTED:" + op)
+            files.add(c["path"])
+            ranges.append((c["path"], int(location[1]), int(location[2])))
+        applicable = [v for v in report["violations"] if any(v["file"] == f and a <= v["line"] <= b for f, a, b in ranges)]
+        by_unit[u["id"]] = {
+            "build": build,
+            "defensive_c": {f: lint[f] for f in files},
+            "coding_rule_signals": applicable,
+            "coding_rules_applied": report["rules_applied"],
+            "source_files": {f: sha256_file(ws / f) for f in files},
+            "frame_estimates": [f for t in metrics["units"] for f in t["stack_usage"] if f["symbol"] in operations],
+        }
+    summary = {
+        "counts": read(root / "stages/construction.json")["evidence"],
+        "full_scope": not order["pilot_operations"],
+        "linked_requirements": sorted(traced),
+        "module_requirements": len(all_requirements),
+        "compile": build,
+        "delivered_checks": {k: v["verdict"] for k, v in native_checks.items()},
+        "recorded_vendor_observations": len(reviewed["findings"]),
+        "register_map": reviewed["register_map"],
+        "ST_rule_counts": dict(Counter(v["rule"] for v in report["violations"])),
+        "ST_rule_files": report["files_checked"],
+        "defensive_C_status": {k: v["status"] for k, v in lint.items()},
+        "resource_estimates": [{k: v for k, v in t.items() if k != "stack_usage"} for t in metrics["units"]],
+        "measurement_scope": metrics["limits"],
+        "findings_policy": "Unresolved technical lint must receive a source-cited independent disposition.",
+    }
+    return {"summary": summary, "by_unit": by_unit}
+
+
+def freeze(ws, root, order):
+    rels = {str(p.relative_to(ws)) for p in (ws / "workproducts/SWE.3").rglob("*") if p.is_file()}
+    rels.update(read(root / "stages/construction.json")["evidence"]["original_delivery_hashes"])
+    files = {rel: sha256_file(ws / rel) for rel in sorted(rels)}
+    key = identity({"files": files, "source": order["input_receipt"], "criteria": order["criteria_sha256"]})
+    path = root / "baselines" / key
+    if not path.exists():
+        path.parent.mkdir(exist_ok=True)
+        with TemporaryDirectory(prefix="freeze-", dir=path.parent) as temp:
+            payload = Path(temp) / "payload"
+            payload.mkdir()
+            for rel, sealed in files.items():
+                target = payload / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ws / rel, target)
+                if sha256_file(target) != sealed:
+                    raise ValueError("SWE3_FREEZE_INPUT_CHANGED:" + rel)
+            save(
+                payload / "baseline.json",
+                {"baseline": key, "files": files, "source": order["input_receipt"], "criteria": order["criteria_sha256"]},
+            )
+            payload.rename(path)
+    for rel, sealed in files.items():
+        target = path / rel
+        if target.is_symlink() or sha256_file(target) != sealed:
+            raise ValueError("SWE3_FROZEN_BYTES_CHANGED:" + rel)
+    return key
+
+
+def execute(stage, ws, root, order, bundle, criteria, runner):
+    from . import swe3_review
+    from .swe3_phase import publish
+
+    if stage == "construction":
+        return construction(ws, root, order, bundle)
+    if stage == "verification":
+        evidence = verification(ws, root, order, bundle)
+        evidence["baseline"] = freeze(ws, root, order)
+        return evidence
+    tools_receipt = read(root / "stages/verification.json")["evidence"]
+    if stage == "handoff":
+        from . import swe3_disposition
+
+        # A retry may resume midway through publishing an independently reviewed revision.
+        # Its original and selected frozen snapshots are both immutable.
+        swe3_disposition.verify_baseline(root / "baselines" / tools_receipt["baseline"], order)
+        return swe3_disposition.execute(stage, ws, root, order, bundle, criteria, runner)
+    if freeze(ws, root, order) != tools_receipt["baseline"]:
+        raise ValueError("SWE3_REVIEW_BASELINE_CHANGED")
+    if stage == "independent_review":
+
+        def progress(name, status, done, total, **metadata):
+            publish(root, name, status, done, total, **metadata)
+
+        verdicts = swe3_review.review_all(ws, root, order, bundle, criteria, runner, tools_receipt, progress)
+        if freeze(ws, root, order) != tools_receipt["baseline"]:
+            raise ValueError("SWE3_INSPECTED_BYTES_CHANGED")
+        return {"baseline": tools_receipt["baseline"], "verdicts": verdicts}
+    from . import swe3_disposition
+
+    return swe3_disposition.execute(stage, ws, root, order, bundle, criteria, runner)
