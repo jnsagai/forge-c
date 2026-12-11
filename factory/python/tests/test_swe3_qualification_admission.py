@@ -6,6 +6,7 @@ import runpy
 import sqlite3
 import time
 
+import pytest
 from forge_factory.common import REPO_ROOT
 from forge_factory.lrtx.swe3_tasks import save
 
@@ -25,6 +26,42 @@ def test_module_completion_requires_a_reviewed_full_handoff():
     assert not accept(order, {**sealed, "scope_count": 4})
     assert not accept(order, {**sealed, "package_status": "QUALIFICATION_EVIDENCE"})
     assert not accept(order, {**sealed, "holds": ["unresolved safety decision"]})
+
+
+def test_module_review_can_qualify_verification_evidence_without_allowing_driver_changes(tmp_path, monkeypatch):
+    runtime = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["module_review_runtime"]
+    lane, prior = tmp_path / "lane", tmp_path / "orders/WO-PILOT"
+    review = "factory/python/forge_factory/lrtx/swe3_review.py"
+    verification = "factory/python/forge_factory/lrtx/swe3_verification.py"
+    driver = "software/hal/tim.c"
+    original = {review: b"review", verification: b"report before", driver: b"exact code"}
+
+    def sealed(contents):
+        overlay = "".join(f"{hashlib.sha256(data).hexdigest()}  {path}\n" for path, data in contents.items()).encode()
+        tag = hashlib.sha256(overlay).hexdigest()[:16]
+        source = lane / f"source-{tag}"
+        for path, data in contents.items():
+            file = source / path
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(data)
+        (lane / f"overlay-{tag}.sha256").write_bytes(overlay)
+        return source
+
+    old = sealed(original)
+    candidate = sealed({**original, verification: b"report with resource scope"})
+    binding = lane / "qualified-module-review/WO-PILOT.json"
+    change = {"previous": prior.name, "previous_source": old.name, "fabro_run_id": "native-pilot",
+              "source": candidate.name, "corrections": {"LCAPA-EVIDENCE": "exact tested revision"}}
+    save(binding, change)
+    monkeypatch.setitem(runtime.__globals__, "qualified_capa", lambda *a: False)
+    with pytest.raises(ValueError, match="SWE3_MODULE_REVIEW_CORRECTION_UNQUALIFIED"):
+        runtime(lane, prior.parent, prior, "native-pilot", old)
+    monkeypatch.setitem(runtime.__globals__, "qualified_capa", lambda *a: True)
+    assert runtime(lane, prior.parent, prior, "native-pilot", old) == candidate
+    unauthorized = sealed({**original, verification: b"report with resource scope", driver: b"modified code"})
+    save(binding, {**change, "source": unauthorized.name})
+    with pytest.raises(ValueError, match="SWE3_MODULE_REVIEW_CORRECTION_SCOPE"):
+        runtime(lane, prior.parent, prior, "native-pilot", old)
 
 
 def test_verification_retry_is_bound_to_the_failed_tool_artifact_and_actual_header(tmp_path):
