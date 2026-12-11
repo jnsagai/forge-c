@@ -1,5 +1,6 @@
 """Evidence-linked item, unit and phase verdicts from the independent SWE.3 inspector."""
 
+import json
 import re
 from collections import Counter
 
@@ -321,6 +322,19 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
             for row in architecture["upstream_assumptions"]
         ],
     })
+    scope = json.loads(inventory["handoff"]["text"])
+    interface_scope = tasks.source("handoff", {k: v for k, v in scope.items() if k != "candidate_baseline"})
+    boundary_units = [
+        tasks.source(uid, {
+            **unit,
+            "verdicts": [
+                {k: v for k, v in row.items() if k != "evidence"}
+                for row in unit["verdicts"] if row["check"] not in {"S3-SP-01", "S3-RV-01"}
+            ],
+            "method_open": [{k: v for k, v in row.items() if k != "evidence"} for row in unit["method_open"]],
+        })
+        for uid, unit in unit_summaries.items()
+    ]
     interfaces = {op: facts for unit in unit_summaries.values() for op, facts in unit["public_interfaces"].items()}
     cited = set()
     for row in assumptions:
@@ -334,8 +348,7 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
             inherited_interfaces, *compact_units,
         ]),
         ({"S3-WH-01"}, [
-            inventory["handoff"], boundary, inventory["design-decisions"],
-            *(inventory[uid] for uid in unit_summaries),
+            interface_scope, boundary, inventory["design-decisions"], *boundary_units,
         ]),
         ({"S3-UN-02", "S3-SP-02", "S3-RV-02", "S3-WH-02", "S3-WH-03"}, [
             inventory[k] for k in (
@@ -418,6 +431,8 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
                 for sym, f in data["operations"].items()
             },
             "method_open": [r for r in normalized_verdicts(support_reviews[u["id"]]) if r["status"] == "FINDING"],
+            "view_fingerprints": {view: identity(content) for view, content in data["views"].items()},
+            "implementation_fingerprints": tools["by_unit"][u["id"]].get("source_files", {}),
         }
     architecture = bundle["handoff"]["design"]
     from .swe2_acceptance import settings
