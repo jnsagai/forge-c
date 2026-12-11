@@ -542,7 +542,10 @@ def test_module_admission_waits_for_native_success_and_rechecks_inspection(compl
             (lane / f"overlay-{candidate_key}.sha256").write_bytes(new_manifest)
             return output.name
 
-        chosen = candidate_file({"factory/python/forge_factory/lrtx/swe3_rework.py": b"qualified rework scope"})
+        chosen = candidate_file({
+            "factory/python/forge_factory/lrtx/swe3_rework.py": b"qualified rework scope",
+            "factory/python/forge_factory/lrtx/swe3_design.py": b"qualified source-attribution correction",
+        })
         outside = candidate_file({"config/factory/process-acceptance-policy.yaml": b"changed gate"})
         ticket = lane / "qualified-module-review" / "WO-FIXTURE.json"
         change = {"previous": "WO-FIXTURE", "previous_source": source.name, "fabro_run_id": "native-pilot",

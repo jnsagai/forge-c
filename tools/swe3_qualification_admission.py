@@ -191,7 +191,7 @@ def corrected_request(lane, orders, prior, request, rid, native=None):
 
 
 def module_review_runtime(lane, orders, prior, rid, selected):
-    """Apply qualified review corrections to the next order after the pilot's own handoff verifies."""
+    """Apply qualified engineering corrections after the pilot's own handoff verifies."""
     binding = lane / "qualified-module-review" / (prior.name + ".json")
     if not binding.exists():
         return selected
@@ -212,6 +212,7 @@ def module_review_runtime(lane, orders, prior, rid, selected):
     previous, updated = manifest(selected), manifest(candidate)
     changed = {path for path in previous.keys() | updated.keys() if previous.get(path) != updated.get(path)}
     review_files = {
+        "factory/python/forge_factory/lrtx/swe3_design.py",
         "factory/python/forge_factory/lrtx/swe3_review.py",
         "factory/python/forge_factory/lrtx/swe3_floor_items.py",
         "factory/python/forge_factory/lrtx/swe3_rework.py",

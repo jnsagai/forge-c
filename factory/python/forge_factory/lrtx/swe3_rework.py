@@ -232,7 +232,7 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                 changed[idx] = amended
             else:
                 changed.append(amended)
-            return design.specification_issues(op, direct, {"items": changed})
+            return design.specification_issues(op, direct, {"items": changed}) + design.authority_issues(amended)
 
         doc = runner.perform(
             "author",

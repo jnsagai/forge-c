@@ -177,6 +177,14 @@ def specification_issues(op, direct, doc):
     return issues
 
 
+def authority_issues(item):
+    authority = re.sub(r"[^a-z0-9]+", " ", item["authority"].lower()).strip()
+    placeholders = {"", "n a", "na", "none", "tbd", "todo", "unused", "unused removed", "unknown", "placeholder", "not available"}
+    if authority in placeholders:
+        return ["SWE3_USPEC_AUTHORITY_UNRESOLVED:give an exact supplied manual section, delivered source locator or reviewed architecture decision"]
+    return []
+
+
 def spec_operation(runner, bundle, unit, op, design, repair=None):
     mat = operation_sources(bundle, op)
     direct = {r["id"] for r in mat["direct"]}
@@ -213,13 +221,28 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             except ValueError as exc:
                 return [str(exc)]
             problems = specification_issues(op, expected_parents, {"items": rendered})
+            for item in rendered:
+                problems.extend(authority_issues(item))
             if any(item["statement"] in seen for item in rendered):
                 problems.append("SWE3_USPEC_DUPLICATE:specify a distinct supported observation")
             return problems
 
         proposed = {"items": [row]}
         problems = verify_rows(proposed)
-        if problems:
+        if problems and all(issue.startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:") for issue in problems):
+            fix = runner.perform(
+                "author",
+                f"attribute-uspec-{op}-{index}",
+                "Name the exact supplied source and locator that supports this USPEC's behavior. Return the authority field only.",
+                [*material, tasks.source("item-to-correct", row)],
+                tasks.obj(authority=T),
+                authority_issues,
+                criteria=BASE_RULES,
+                repair=repair,
+            )
+            proposed = {"items": [{**row, "authority": fix["answer"]["authority"]}]}
+            corrections.append(fix["receipt_sha256"])
+        elif problems:
             fix = runner.perform(
                 "author",
                 f"amend-uspec-{op}-{index}",
