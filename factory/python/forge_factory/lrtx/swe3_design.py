@@ -30,7 +30,9 @@ DESIGN = tasks.obj(
     implementation_difference=T,
 )
 EARS_FORMAT = (
-    "Choose the EARS form. Supply the precondition or trigger and one observable response as separate clauses. "
+    "Supply the EARS form, a condition clause, and a response beginning with one action verb. "
+    "For example, condition='the transfer is active', response='return HAL_BUSY'. Use the evidence for actual values. "
+    "Omit the operation subject and modal verb from the response. Give each separate obligation its own test oracle. "
     "For an unconditional item leave condition empty. For a complex item supply the complete Where/While/When/If "
     "prefix in EARS order. The factory inserts the exact operation name, 'shall' and sentence punctuation. "
     "Choose directly allocated parent IDs only from the allowed list. Write the oracle and authoritative locator yourself."
@@ -63,9 +65,14 @@ def spec_item(operation, fields):
     elif form == "unconditional":
         prefix = ""
     else:
+        condition = re.sub(rf"^{form}\s+", "", condition, count=1, flags=re.I)
+        if form == "if":
+            condition = re.sub(r",\s*then$", "", condition, flags=re.I)
         prefix = f"{form.capitalize()} {condition}, " + ("then " if form == "if" else "")
     actor = "the" if prefix else "The"
     response = fields["response"].strip().rstrip(".").rstrip()
+    # Remove only the identical structural wrapper. A different actor or second obligation still fails validation.
+    response = re.sub(rf"^(?i:the\s+){re.escape(operation)}(?i:\s+function\s+shall)\s+", "", response, count=1)
     if not response:
         raise ValueError("SWE3_USPEC_RESPONSE:give one observable action, value or state")
     statement = f"{prefix}{actor} {operation} function shall {response}."
@@ -174,35 +181,74 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
     mat = operation_sources(bundle, op)
     direct = {r["id"] for r in mat["direct"]}
 
-    def verify(doc):
-        try:
-            items = [spec_item(op, row) for row in doc["items"]]
-        except ValueError as exc:
-            return [str(exc)]
-        return specification_issues(op, direct, {"items": items})
+    def covers_parents(doc):
+        allocated = {parent for row in doc["items"] for parent in row["requirements"]}
+        return [] if allocated == direct else ["SWE3_DIRECT_REQUIREMENTS:cover exactly " + ", ".join(sorted(direct))]
 
+    material = [*op_material(bundle, unit, op), tasks.source("approved-design-input", design["answer"])]
     result = runner.perform(
         "author",
-        "spec-" + op,
-        f"Specify {op} for the downstream unit-test author. Write atomic technical EARS statements with one "
-        f"shall, exact actor 'the {op} function', ending in a period. Use separate items for independently observable "
+        "propose-uspec-" + op,
+        f"Specify {op} for the downstream unit-test author. Supply typed clauses for each technical obligation. "
+        "Use separate items for independently observable "
         "behaviors, including normal, boundary, invalid-input and error paths when supported. Specify conditions and "
         "expected register values/masks, status, state, ordering, unchanged outputs or callbacks as applicable. Give "
         "each item an independent test oracle and locator. Refine every directly allocated SWR; never claim an "
         "architecture-only operation was directly allocated an SWR. For such an operation use an empty requirements "
         "list and cite its scenario, reviewed assumption and authoritative operation instead. Do not copy code into "
         "the expected result. Distinguish invalid inputs that are outside the contract from implemented handling. " + EARS_FORMAT,
-        [*op_material(bundle, unit, op), tasks.source("approved-design-input", design["answer"])],
+        material,
         tasks.obj(items=tasks.array(spec_item_schema(direct), 1)),
-        verify,
+        covers_parents,
         criteria=BASE_RULES,
         repair=repair,
     )
-    combined = {k: v for k, v in result.items() if k != "receipt_sha256"}
+    items, corrections, seen = [], [], set()
+    for index, row in enumerate(result["answer"]["items"], 1):
+        parents = set(row["requirements"])
+
+        def verify_rows(doc, expected_parents=parents):
+            try:
+                rendered = [spec_item(op, fields) for fields in doc["items"]]
+            except ValueError as exc:
+                return [str(exc)]
+            problems = specification_issues(op, expected_parents, {"items": rendered})
+            if any(item["statement"] in seen for item in rendered):
+                problems.append("SWE3_USPEC_DUPLICATE:specify a distinct supported observation")
+            return problems
+
+        proposed = {"items": [row]}
+        problems = verify_rows(proposed)
+        if problems:
+            fix = runner.perform(
+                "author",
+                f"amend-uspec-{op}-{index}",
+                f"Correct only this proposed obligation for {op}. Preserve all its supported behavior and parents. "
+                "Split separate supported actions into independently testable items, each with its own oracle. "
+                "Check the actual vendor code and hardware authority for each action. " + EARS_FORMAT,
+                [*material, tasks.source("item-to-correct", row), tasks.source("failed-checks", problems)],
+                tasks.obj(items=tasks.array(spec_item_schema(parents), 1)),
+                verify_rows,
+                criteria=BASE_RULES,
+                repair=repair,
+            )
+            proposed = fix["answer"]
+            corrections.append(fix["receipt_sha256"])
+        rendered = [spec_item(op, fields) for fields in proposed["items"]]
+        items.extend(rendered)
+        seen.update(item["statement"] for item in rendered)
+
+    issues = specification_issues(op, direct, {"items": items})
+    if issues:
+        raise ValueError(f"SWE3_USPEC_ASSEMBLY:{op}:" + ",".join(issues[:4]))
+    combined = {k: v for k, v in result.items() if k not in ("answer", "receipt_sha256")}
     combined.update(
-        authored_receipt=result["receipt_sha256"], answer={"items": [spec_item(op, row) for row in result["answer"]["items"]]}
+        task="spec-" + op, authored_receipt=result["receipt_sha256"], correction_receipts=corrections, answer={"items": items}
     )
-    return {**combined, "receipt_sha256": tasks.identity(combined)}
+    combined["key"] = tasks.identity({"proposal": result["receipt_sha256"], "corrections": corrections, "items": items})
+    receipt = {**combined, "receipt_sha256": tasks.identity(combined)}
+    tasks.save(runner.run / "tasks" / combined["task"] / (combined["key"] + ".json"), receipt)
+    return receipt
 
 
 def diagram_source(answer):

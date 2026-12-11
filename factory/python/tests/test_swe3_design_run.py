@@ -65,6 +65,73 @@ def test_operation_earns_ears_and_parent_checks_for_the_actual_authored_obligati
     assert any("NOT_ATOMIC" in e for e in design.specification_issues(op, {"SWR-003"}, {"items": [bad]}))
 
 
+def test_typed_ears_preserves_the_authored_behavior_and_rejects_other_subjects():
+    from forge_factory.lrtx import swe3_design as design
+
+    op = "HAL_TIM_Base_DeInit"
+    fields = {
+        "form": "when",
+        "condition": "when the timer is stopped",
+        "response": "the HAL_TIM_Base_DeInit function shall return HAL_OK.",
+        "oracle": "Observe the return value.",
+        "requirements": ["SWR-003"],
+        "authority": "test fixture",
+    }
+    item = design.spec_item(op, fields)
+    assert item["statement"] == "When the timer is stopped, the HAL_TIM_Base_DeInit function shall return HAL_OK."
+    assert not design.specification_issues(op, {"SWR-003"}, {"items": [item]})
+    for bad in ["the other function shall return HAL_OK", fields["response"].rstrip(".") + " and shall reset the timer"]:
+        item = design.spec_item(op, {**fields, "response": bad})
+        assert any("NOT_ATOMIC" in v for v in design.specification_issues(op, {"SWR-003"}, {"items": [item]}))
+
+
+def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
+    from forge_factory.lrtx import structured
+    from forge_factory.lrtx import swe3_design as design
+    from forge_factory.lrtx import swe3_tasks as tasks
+
+    op = "HAL_TIM_Base_DeInit"
+    valid = {
+        "form": "when",
+        "condition": "when the driver exits",
+        "response": "the " + op + " function shall return HAL_OK.",
+        "oracle": "Read the returned status.",
+        "requirements": ["SWR-003"],
+        "authority": "reviewed fixture",
+    }
+    compound = {**valid, "response": "write HAL_TIM_STATE_BUSY and shall clear CEN", "oracle": "Observe the state and CR1."}
+    repaired = [
+        {**valid, "response": "write HAL_TIM_STATE_BUSY", "oracle": "Read State."},
+        {**valid, "response": "clear CEN", "oracle": "Read CR1.CEN."},
+    ]
+    calls = []
+
+    class Role:
+        run = tmp_path
+
+        def perform(self, role, task, instruction, sources, schema, verify, **kwargs):
+            calls.append(task)
+            answer = {"items": [valid, compound] if len(calls) == 1 else repaired}
+            if len(calls) == 2:
+                scope = next(x["text"] for x in sources if x["path"] == "item-to-correct")
+                assert "write HAL_TIM_STATE_BUSY and shall clear CEN" in scope
+                assert "Read the returned status" not in scope
+                assert verify({"items": [compound]})
+            assert role == "author" and not structured.validate(answer, schema) and not verify(answer)
+            body = {"task": task, "key": tasks.identity(task), "answer": answer}
+            return {**body, "receipt_sha256": tasks.identity(body)}
+
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}]})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    output = design.spec_operation(Role(), {}, {}, op, {"answer": {}})
+    assert len(calls) == 2 and len(output["correction_receipts"]) == 1
+    result = output["answer"]["items"]
+    assert result[0] == design.spec_item(op, valid)
+    assert [row["oracle"] for row in result] == ["Read the returned status.", "Read State.", "Read CR1.CEN."]
+    assert not design.specification_issues(op, {"SWR-003"}, {"items": result})
+    assert tasks.checked_receipt(tmp_path / "tasks" / ("spec-" + op) / (output["key"] + ".json"), output["key"]) == output
+
+
 def test_pilot_cannot_accept_a_whole_module_and_plan_rejects_the_wrong_provider(tmp_path):
     from forge_factory.lrtx.swe3_order import STAGES, graph, selected_units
 
