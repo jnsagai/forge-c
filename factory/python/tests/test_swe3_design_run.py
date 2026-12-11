@@ -283,6 +283,29 @@ def test_pilot_defers_only_assumptions_with_resolvable_out_of_scope_allocations(
     )
 
 
+def test_swe3_review_command_preserves_flags_and_results_but_ignores_build_scratch_names():
+    from forge_factory.lrtx.swe3_review import review_tool_facts
+
+    def evidence(scratch, defines):
+        return {
+            "build": {"status": "PASS", "exit_code": 0, "log_sha256": "sealed-compiler-log",
+                      "command": ["arm-none-eabi-gcc", "-mcpu=cortex-m55", f"-I{scratch}/inputs/vendor/include",
+                                  f"-I{scratch}/software/hal", "-I/opt/shared/include", f"-D{defines}"]},
+            "source_files": {"software/hal/stm32n6xx_hal_tim.c": "sealed-delivery"},
+        }
+
+    first = evidence("/tmp/forge-bf-build-ab123cd_", "STM32N657xx")
+    second = evidence("/var/tmp/forge-bf-build-55wqkm7x", "STM32N657xx")
+    measured = review_tool_facts(first, "build")
+    assert measured == review_tool_facts(second, "build")
+    assert measured != review_tool_facts(evidence("/tmp/forge-bf-build-55wqkm7x", "OTHER_VARIANT"), "build")
+    assert measured["build"]["command"][2:] == [
+        "-I<delivery>/inputs/vendor/include", "-I<delivery>/software/hal", "-I/opt/shared/include", "-DSTM32N657xx",
+    ]
+    assert measured["build"]["log_sha256"] == first["build"]["log_sha256"]
+    assert first["build"]["command"][2].startswith("-I/tmp/")
+
+
 def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_contract(monkeypatch):
     import json
     from copy import deepcopy

@@ -12,6 +12,7 @@ from .swe3_handoff import SCOPES
 from .swe3_workproducts import unit_evidence
 
 T = tasks.TEXT
+DELIVERY_SCRATCH_INCLUDE = re.compile(r"^-I/(?:[^/]+/)*forge-bf-build-[a-z0-9_]{8}(?=/|$)")
 DISPOSITION = tasks.obj(
     status={"type": "string", "enum": ["PASS", "JUSTIFIED", "FINDING"]},
     reference=T,
@@ -264,6 +265,15 @@ def check_lists(profile):
     return table
 
 
+def review_tool_facts(evidence, build_field):
+    """Keep the compiler command and result while naming its disposable input copy consistently."""
+    build = evidence.get(build_field)
+    if not build or not build.get("command"):
+        return evidence
+    command = [DELIVERY_SCRATCH_INCLUDE.sub("-I<delivery>", arg) for arg in build["command"]]
+    return {**evidence, build_field: {**build, "command": command}}
+
+
 def delivered_unit_source(bundle, operations):
     """Provide the original code and referenced definitions once per exact source range."""
     excerpts = {}
@@ -397,7 +407,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
             tasks.source("unit-contracts", data["operations"]),
             tasks.source("unit-specifications", data["items"]),
             tasks.source("rendered-design", data["views"]),
-            tasks.source("implementation-and-tools", tools["by_unit"][u["id"]]),
+            tasks.source("implementation-and-tools", review_tool_facts(tools["by_unit"][u["id"]], "build")),
             tasks.source(
                 "unit-IQ",
                 dict(
@@ -460,7 +470,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
             },
         ),
         tasks.source("agreed-architecture", architecture_inputs),
-        tasks.source("trace-and-tools", tools["summary"]),
+        tasks.source("trace-and-tools", review_tool_facts(tools["summary"], "compile")),
         tasks.source("design-decisions", (ws / "workproducts/SWE.3/detailed_design.md").read_text()),
     ]
     for uid, u in unit_summaries.items():
