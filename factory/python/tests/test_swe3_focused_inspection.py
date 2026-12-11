@@ -153,3 +153,21 @@ def test_unit_inspection_can_use_original_vendor_body_and_helper_without_reopeni
         order = {"units": [{"id": uid, "operations": [{"operation": op} for op in data["operations"]]}]}
         review.review_all(tmp_path, tmp_path, order, bundle, profile, None, {"by_unit": {uid: {}}}, lambda *a, **k: None)
     assert inspected == [spec, uid + "-methods", uid]
+
+
+def test_attribution_can_cite_the_exact_uspec_id_on_its_frozen_source_header():
+    scope = "USPEC-LL-13-01002"
+    sources = [tasks.source("other-evidence", "unrelated item"), tasks.source(scope, {"authority": "RM0486", "requirements": ["SWR-093"]})]
+    good = {"status": "PASS", "reference": "E02", "quotation": scope, "evaluation": "Exact identity with allocated parent and authority.",
+            "action": "", "target": "", "work_product": "NONE", "classification": "NONE"}
+
+    class Probe:
+        def perform(self, role, task, instructions, evidence, schema, verify, **kwargs):
+            assert role == "inspector" and evidence[1]["text"].startswith(scope + "\n")
+            assert not verify({"IQ-12": good})
+            assert verify({"IQ-12": {**good, "reference": "E01"}})
+            assert verify({"IQ-12": {**good, "quotation": "USPEC-LL-13-01003"}})
+            assert verify({"IQ-02": good})
+            return {"receipt_sha256": "independent-fixture", "answer": {"IQ-12": good}}
+
+    assert review.inspect(Probe(), scope, [("IQ-12", "Identifiable and attributable")], sources)["IQ-12"]["status"] == "PASS"

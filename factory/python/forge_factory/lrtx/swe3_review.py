@@ -184,6 +184,10 @@ def inspect(runner, scope, checks, inputs, *, batch=8):
     """Keep approved independent batches when every input to that batch still matches."""
     sources = [tasks.source(f"E{n:02d}", s["path"] + "\n" + s["text"]) for n, s in enumerate(inputs, 1)]
     refs = {f"E{n:02d}": " ".join(s["text"].split()) for n, s in enumerate(inputs, 1)}
+    item_labels = {
+        f"E{n:02d}" for n, source in enumerate(inputs, 1)
+        if source["path"] == scope and re.fullmatch(r"USPEC-[A-Z]+-[0-9]+-[0-9]+", scope)
+    }
     result = {}
     for start in range(0, len(checks), batch):
         section = checks[start : start + batch]
@@ -193,7 +197,9 @@ def inspect(runner, scope, checks, inputs, *, batch=8):
             errors = []
             for key, row in rows.items():
                 quote = " ".join(row["quotation"].split())
-                if row["reference"] not in refs or len(quote) < 8 or quote not in refs.get(row["reference"], ""):
+                body_quote = len(quote) >= 8 and quote in refs.get(row["reference"], "")
+                item_id = key == "IQ-12" and row["reference"] in item_labels and quote == scope
+                if not (body_quote or item_id):
                     errors.append(f"SWE3_REVIEW_CITATION:{key}:use supplied E label and exact source text")
                 finding = row["status"] == "FINDING"
                 if (
