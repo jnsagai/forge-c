@@ -173,6 +173,56 @@ def test_attribution_can_cite_the_exact_uspec_id_on_its_frozen_source_header():
     assert review.inspect(Probe(), scope, [("IQ-12", "Identifiable and attributable")], sources)["IQ-12"]["status"] == "PASS"
 
 
+def test_ll_unit_reinspection_receives_actual_resource_scope_and_only_current_unit_decisions(tmp_path, monkeypatch):
+    from forge_factory.lrtx.swe3_verification import unit_resource_measurement
+
+    class ObservedUnitScope(Exception):
+        pass
+
+    uid, op = "SWU-LL-13", "LL_TIM_EnableCounter"
+    check = "S3-VE-02"
+    path = "software/ll/stm32n6xx_ll_tim.h"
+    bundle = {
+        "catalog": {op: {"path": path, "locator": "L1747-L1750", "text": "static inline void LL_TIM_EnableCounter(void) {}"}},
+        "manifest": {"target": "TIM"}, "handoff": {"design": {"upstream_assumptions": []}},
+    }
+    data = {"operations": {op: {}}, "items": {op: {}}, "views": {}}
+    iso = {k: [] for k in ("design_properties", "notations", "implementation", "implementation_properties", "coding_guidelines")}
+    profile = {"asil_b_design_practices": iso, "per_unit": [check]}
+    monkeypatch.setattr(review, "unit_evidence", lambda *_: data)
+    monkeypatch.setattr(review, "check_lists", lambda _: {check: "Inspect the compile and static evidence."})
+    art = tmp_path / "workproducts/SWE.3"
+    decisions = [
+        {"finding": f"units/{uid}/{check}", "after": "TIMx follows a delivered vendor convention. Author requests independent evaluation.", "receipt": "candidate-receipt"},
+        {"finding": f"units/{uid}/{check}", "after": "Superseded earlier justification.", "receipt": "stale"},
+        {"finding": f"units/SWU-HAL-10/{check}", "after": "Other unit decision.", "receipt": "elsewhere"},
+    ]
+    tasks.save(art / "decision_edits.json", decisions)
+    (art / "detailed_design.md").write_text(decisions[0]["after"] + "\n" + decisions[2]["after"])
+    metrics = {"build": "ARM object build", "tool": "GCC", "limits": "Inline code is measured with its callers.",
+               "units": [{"file": "software/hal/tim.c", "text": 100, "stack_usage": []}]}
+    tools = {"by_unit": {uid: {"resource_measurement": unit_resource_measurement(metrics, {path}, {op: path})}}}
+
+    def inspect(_, scope, checks, inputs, **kwargs):
+        payload = {row["path"]: row["text"] for row in inputs}
+        if scope.endswith("-methods"):
+            assert "unit-resource-measurement" not in payload and "candidate-receipt" not in str(payload)
+            return {}
+        assert scope == uid
+        measurement = json.loads(payload["unit-resource-measurement"])
+        assert measurement["header_defined_operations"] == {op: path}
+        assert measurement["translation_units"] == [] and "no standalone object" in measurement["header_measurement_scope"]
+        assert json.loads(payload["author-unit-decisions-for-independent-evaluation"]) == [{
+            "finding": decisions[0]["finding"], "authored_decision": decisions[0]["after"], "author_receipt": decisions[0]["receipt"],
+        }]
+        raise ObservedUnitScope
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    order = {"units": [{"id": uid, "operations": [{"operation": op}]}]}
+    with pytest.raises(ObservedUnitScope):
+        review.review_all(tmp_path, tmp_path, order, bundle, profile, None, tools, lambda *a, **k: None)
+
+
 @pytest.mark.parametrize("wrong_reference", [False, True])
 def test_method_batch_resolves_exact_excerpt_ids_without_losing_independent_judgments(tmp_path, monkeypatch, wrong_reference):
     root = tmp_path / "detailed-design"

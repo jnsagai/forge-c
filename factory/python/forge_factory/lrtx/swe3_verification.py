@@ -59,6 +59,21 @@ def measurement(ws, settings):
     }
 
 
+def unit_resource_measurement(metrics, files, header_operations):
+    return {
+        "build": metrics["build"],
+        "tool": metrics["tool"],
+        "limits": metrics["limits"],
+        "translation_units": [
+            {key: value for key, value in row.items() if key != "stack_usage"}
+            for row in metrics["units"] if row["file"] in files
+        ],
+        "header_defined_operations": header_operations,
+        "header_measurement_scope": "Report executable size and stack in the compiled callers when available. "
+        "Header syntax validation alone produces no standalone object, size or frame measurement.",
+    }
+
+
 def construction(ws, root, order, bundle):
     from . import swe3_vendor
 
@@ -146,13 +161,16 @@ def verification(ws, root, order, bundle):
         operations = {o["operation"] for o in u["operations"]}
         files = set()
         ranges = []
-        for op in operations:
+        headers = {}
+        for op in sorted(operations):
             c = bundle["catalog"][op]
             location = re.search(r":L(\d+)-L(\d+)$", c["locator"])
             if not location:
                 raise ValueError("SWE3_OPERATION_LOCATOR_UNSUPPORTED:" + op)
             files.add(c["path"])
             ranges.append((c["path"], int(location[1]), int(location[2])))
+            if c["path"].endswith(".h"):
+                headers[op] = c["path"]
         applicable = [v for v in report["violations"] if any(v["file"] == f and a <= v["line"] <= b for f, a, b in ranges)]
         by_unit[u["id"]] = {
             "build": build,
@@ -161,6 +179,7 @@ def verification(ws, root, order, bundle):
             "coding_rules_applied": report["rules_applied"],
             "source_files": {f: sha256_file(ws / f) for f in files},
             "frame_estimates": [f for t in metrics["units"] for f in t["stack_usage"] if f["symbol"] in operations],
+            "resource_measurement": unit_resource_measurement(metrics, files, headers),
         }
     summary = {
         "counts": read(root / "stages/construction.json")["evidence"],

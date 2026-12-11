@@ -6,7 +6,7 @@ from collections import Counter
 
 from ..common import load_yaml
 from . import swe3_tasks as tasks
-from .swe2_acceptance import identity
+from .swe2_acceptance import identity, read
 from .swe3_design import op_material, rules
 from .swe3_handoff import SCOPES
 from .swe3_workproducts import unit_evidence
@@ -418,6 +418,19 @@ def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, cod
     return verdicts
 
 
+def unit_decision_evidence(ws, checks, uid):
+    edits_path = ws / "workproducts/SWE.3/decision_edits.json"
+    if not edits_path.is_file():
+        return []
+    scope = {f"units/{uid}/{key}" for key, _ in checks}
+    current = (edits_path.parent / "detailed_design.md").read_text()
+    return [
+        {"finding": row["finding"], "authored_decision": row["after"], "author_receipt": row["receipt"]}
+        for row in read(edits_path)
+        if row["finding"] in scope and row["after"] in current
+    ]
+
+
 def review_all(ws, root, order, bundle, profile, runner, tools, progress):
     table = check_lists(profile)
     iso = profile["asil_b_design_practices"]
@@ -443,11 +456,13 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
                     batch=12,
                 )
             done += 1
+        unit_tools = tools["by_unit"][u["id"]]
+        method_tools = {key: value for key, value in unit_tools.items() if key != "resource_measurement"}
         src = [
             tasks.source("unit-contracts", data["operations"]),
             tasks.source("unit-specifications", data["items"]),
             tasks.source("rendered-design", data["views"]),
-            tasks.source("implementation-and-tools", review_tool_facts(tools["by_unit"][u["id"]], "build")),
+            tasks.source("implementation-and-tools", review_tool_facts(method_tools, "build")),
             tasks.source(
                 "unit-IQ",
                 dict(
@@ -482,6 +497,11 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
              "original delivery. Use the verified construction evidence for any reconciled behavior.")
             for key in profile["per_unit"]
         ]
+        if "resource_measurement" in unit_tools:
+            src.append(tasks.source("unit-resource-measurement", unit_tools["resource_measurement"]))
+        decisions = unit_decision_evidence(ws, unit_checks, u["id"])
+        if decisions:
+            src.append(tasks.source("author-unit-decisions-for-independent-evaluation", decisions))
         unit_reviews[u["id"]] = inspect(runner, u["id"], unit_checks, src)
         unit_summaries[u["id"]] = {
             "unit": u,
