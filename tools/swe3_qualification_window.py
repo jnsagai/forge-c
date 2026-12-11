@@ -205,6 +205,10 @@ class Station:
             else:
                 api.window_release(self.cfg["window_id"], str(int(time.time()) + self.cfg["window_seconds"]))
             return "REQUESTED"
+        except FileExistsError as exc:
+            if exc.filename and Path(exc.filename) == getattr(api, "LOCK", None):
+                return "OWNER_BUSY"
+            raise
         finally:
             sys.path[:] = original_search_path
 
@@ -287,7 +291,11 @@ class Station:
                     return "AWAITING_OWNER_RESERVATION"
                 state["next_request"] = time.time() + 300
                 persist(self.marker, state)
-                return self.official("reserve")
+                result = self.official("reserve")
+                if result == "OWNER_BUSY":
+                    state.pop("next_request")
+                    persist(self.marker, state)
+                return result
             if w["id"] != self.cfg["window_id"] or w["revision"] == previous["revision"]:
                 return "AWAITING_NEW_APPROVED_WINDOW"
             state.update(phase="RESTORE", new_window=w)

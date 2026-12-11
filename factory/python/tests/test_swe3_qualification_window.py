@@ -10,7 +10,8 @@ from forge_factory.common import REPO_ROOT
 from forge_factory.lrtx.swe3_tasks import save
 
 
-def test_window_turnover_preserves_evidence_and_resumes_only_its_own_run(tmp_path, monkeypatch):
+@pytest.mark.parametrize("owner_busy", [False, True])
+def test_window_turnover_preserves_evidence_and_resumes_only_its_own_run(tmp_path, monkeypatch, owner_busy):
     monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
     mod = importlib.import_module("swe3_qualification_window")
     lane, owner = tmp_path / "qualification/tim", tmp_path / "deployer"
@@ -67,6 +68,8 @@ def test_window_turnover_preserves_evidence_and_resumes_only_its_own_run(tmp_pat
 
     def official(action):
         calls.append(action)
+        if action == "reserve" and owner_busy and calls.count("reserve") == 1:
+            return "OWNER_BUSY"
         owner_window(None if action == "restore" else {**window, "revision": "c" * 40, "deadline": time.time() + 21600})
         return "REQUESTED"
 
@@ -81,6 +84,9 @@ def test_window_turnover_preserves_evidence_and_resumes_only_its_own_run(tmp_pat
     marker["worker"] = False
     assert s.tick() == "RESTORING_OWNER"
     assert s.tick() == "RESERVE"
+    if owner_busy:
+        assert s.tick() == "OWNER_BUSY"
+        assert "next_request" not in mod.read(s.marker)
     assert s.tick() == "REQUESTED"
     status("failed")  # Observed native paused-run state after a real Fabro server restart.
     save(receipt, {"proof": "changed"})
@@ -91,7 +97,8 @@ def test_window_turnover_preserves_evidence_and_resumes_only_its_own_run(tmp_pat
     save(lane / "worker-status.json", {"state": "READY"})
     assert s.tick() == "RESUMING_CHECKPOINT"
     assert s.tick() == "RESUMED"
-    assert calls == ["pause", "restore", "reserve", "resume"]
+    expected = ["pause", "restore", "reserve", "reserve", "resume"] if owner_busy else ["pause", "restore", "reserve", "resume"]
+    assert calls == expected
     assert s.tick() == "IN_APPROVED_WINDOW"
 
 
@@ -175,7 +182,8 @@ def test_native_pause_waits_for_the_same_pending_action(tmp_path, monkeypatch, l
     assert calls == (["GET", "POST", "GET"] if race else ["GET"])
 
 
-def test_official_reservation_can_import_the_adjacent_helper_during_the_call(tmp_path, monkeypatch):
+@pytest.mark.parametrize("locks_raced", [False, True])
+def test_official_reservation_can_import_the_adjacent_helper_during_the_call(tmp_path, monkeypatch, locks_raced):
     monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
     mod = importlib.import_module("swe3_qualification_window")
     owner = tmp_path / "approved-owner"
@@ -188,6 +196,8 @@ def test_official_reservation_can_import_the_adjacent_helper_during_the_call(tmp
         "LOCK = Path(__file__).with_suffix('.lock')\n"
         "def window_release(wid, deadline):\n"
         "    from swe3_test_owner_helper import value\n"
+        f"    if {locks_raced!r}:\n"
+        "        raise FileExistsError(17, 'reservation lock is held', str(LOCK))\n"
         f"    Path({str(marker)!r}).write_text(wid + ' ' + value)\n"
     )
     config = tmp_path / "config.json"
@@ -196,6 +206,7 @@ def test_official_reservation_can_import_the_adjacent_helper_during_the_call(tmp
                   "window_id": "tim-case", "window_seconds": 21600})
     before = sys.path[:]
     monkeypatch.delitem(sys.modules, "swe3_test_owner_helper", raising=False)
-    assert mod.Station(config).official("reserve") == "REQUESTED"
-    assert marker.read_text() == "tim-case owner helper loaded"
+    assert mod.Station(config).official("reserve") == ("OWNER_BUSY" if locks_raced else "REQUESTED")
+    if not locks_raced:
+        assert marker.read_text() == "tim-case owner helper loaded"
     assert sys.path == before
