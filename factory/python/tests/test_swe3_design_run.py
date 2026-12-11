@@ -249,6 +249,40 @@ def test_grouped_disposition_requires_real_full_scope_and_strict_threshold(tmp_p
     assert gate.disposition(tmp_path, full, criteria, {**gaps, "holds": ["ISO-evidence"]}, stop)[:2] == ("HOLD", "BLOCKED")
 
 
+def test_pilot_defers_only_assumptions_with_resolvable_out_of_scope_allocations():
+    from forge_factory.lrtx.swe3_review import inherited_review_scope
+
+    requirements = {
+        "SWR-001": {"operations": ["HAL_TIM_Base_Init"]},
+        "SWR-002": {"operations": ["LL_TIM_SetEncoderMode"]},
+    }
+    origins = {
+        assumption: {"downstream_impact": {"requirements": refs}}
+        for assumption, refs in {"active": ["SWR-001"], "later": ["SWR-002"], "mixed": ["SWR-002", "unknown"]}.items()
+    }
+    assumptions = [{"id": name, "scope": "whole_architecture"} for name in [*origins, "unmapped"]]
+    bundle = {
+        "requirements": requirements,
+        "handoff": {
+            "source": {"assumption_sources": origins},
+            "design": {
+                "upstream_assumptions": assumptions,
+                "scenarios": [{"operation": operation} for row in requirements.values() for operation in row["operations"]],
+            },
+        },
+    }
+    rows = inherited_review_scope({"pilot_operations": ["HAL_TIM_Base_Init"]}, bundle)
+    assert [row["assumption"] for row in rows] == assumptions
+    assert [row["applicability"] for row in rows] == [
+        "INDEPENDENT_REVIEW_REQUIRED", "RETAIN_FOR_FULL_MODULE", "INDEPENDENT_REVIEW_REQUIRED", "INDEPENDENT_REVIEW_REQUIRED",
+    ]
+    assert rows[1]["original_finding"] == origins["later"] and rows[1]["affected_operations"] == ["LL_TIM_SetEncoderMode"]
+    assert all(
+        row["applicability"] == "INDEPENDENT_REVIEW_REQUIRED"
+        for row in inherited_review_scope({"pilot_operations": []}, bundle)
+    )
+
+
 def test_handoff_binds_rework_to_reviewed_revisions_and_rejects_altered_closure(tmp_path):
     from forge_factory.common import sha256_file
     from forge_factory.lrtx import swe3_disposition as gate

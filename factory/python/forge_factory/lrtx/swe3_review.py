@@ -278,6 +278,32 @@ def delivered_unit_source(bundle, operations):
     )
 
 
+def inherited_review_scope(order, bundle):
+    """Keep each accepted assumption and defer only a precisely allocated, out-of-pilot obligation."""
+    design = bundle["handoff"]["design"]
+    if not design["upstream_assumptions"]:
+        return []
+    source = bundle["handoff"]["source"].get("assumption_sources", {})
+    approved = {row["operation"] for row in design["scenarios"]}
+    pilot = set(order["pilot_operations"])
+    result = []
+    for assumption in design["upstream_assumptions"]:
+        origin = source.get(assumption["id"], {})
+        requirements = origin.get("downstream_impact", {}).get("requirements", [])
+        groups = [set(bundle["requirements"].get(key, {}).get("operations", [])) for key in requirements]
+        mapped = bool(groups) and all(operations and operations <= approved for operations in groups)
+        affected = set().union(*groups) if mapped else set()
+        deferred = bool(pilot and mapped and not affected & pilot)
+        result.append({
+            "assumption": assumption,
+            "original_finding": origin,
+            "allocated_requirements": requirements,
+            "affected_operations": sorted(affected),
+            "applicability": "RETAIN_FOR_FULL_MODULE" if deferred else "INDEPENDENT_REVIEW_REQUIRED",
+        })
+    return result
+
+
 def review_all(ws, root, order, bundle, profile, runner, tools, progress):
     table = check_lists(profile)
     iso = profile["asil_b_design_practices"]
@@ -346,6 +372,9 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
     from .swe2_acceptance import settings
     from .swe3_disposition import recipients, rework_history
 
+    architecture_inputs = {k: architecture[k] for k in ("interfaces", "upstream_assumptions", "deviations", "analyses")}
+    if order.get("acceptance_evidence_version") == 1:
+        architecture_inputs["upstream_assumptions"] = inherited_review_scope(order, bundle)
     global_sources = [
         tasks.source(
             "handoff",
@@ -364,9 +393,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
                 else "Read the sealed disposition of this order.",
             },
         ),
-        tasks.source(
-            "agreed-architecture", {k: architecture[k] for k in ("interfaces", "upstream_assumptions", "deviations", "analyses")}
-        ),
+        tasks.source("agreed-architecture", architecture_inputs),
         tasks.source("trace-and-tools", tools["summary"]),
         tasks.source("design-decisions", (ws / "workproducts/SWE.3/detailed_design.md").read_text()),
     ]
@@ -411,14 +438,20 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
                 },
             )
         )
+        acceptance_notes = {
+            "S3-IN-02": "Apply the inherited-assumption scope in the supplied agreed architecture. "
+            "Check every INDEPENDENT_REVIEW_REQUIRED item and any unresolved applicability. "
+            "For a limited pilot, keep each RETAIN_FOR_FULL_MODULE item linked to its original finding "
+            "and listed operations for the full order. Its product revalidation has no verdict yet.",
+            "S3-RV-02": "Evaluate the controls and evidence appropriate to this stage. Report missing or inconsistent "
+            "evidence that should already exist, or a gap in how findings or rework will reach the receiving party. "
+            "A later rework decision or final package cannot yet exist during its own inspection. Keep unresolved "
+            "technical findings on their individual checklist items and verify their final disposition at handoff.",
+        }
         whole_checks = [
             (
                 key,
-                detail + " Evaluate the controls and evidence appropriate to this stage. Report missing or inconsistent "
-                "evidence that should already exist, or a gap in how findings or rework will reach the receiving party. "
-                "A later rework decision or final package cannot yet exist during its own inspection. Keep unresolved "
-                "technical findings on their individual checklist items and verify their final disposition at handoff."
-                if key == "S3-RV-02" else detail,
+                detail + " " + acceptance_notes[key] if key in acceptance_notes else detail,
             )
             for key, detail in whole_checks
         ]
