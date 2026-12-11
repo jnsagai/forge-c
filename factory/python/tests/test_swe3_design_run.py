@@ -306,6 +306,46 @@ def test_swe3_review_command_preserves_flags_and_results_but_ignores_build_scrat
     assert first["build"]["command"][2].startswith("-I/tmp/")
 
 
+def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_uspec_rework(monkeypatch):
+    from forge_factory.lrtx import swe3_review as review, swe3_tasks as tasks
+    from forge_factory.lrtx.swe3_handoff import review_profile
+
+    iso = review_profile()["asil_b_design_practices"]
+    checks = [(row["id"], str(row)) for name in (
+        "design_properties", "notations", "implementation", "implementation_properties",
+    ) for row in iso[name]]
+    implementation = {row["id"] for row in iso["implementation"]}
+
+    def captured(spec, source):
+        requests = {}
+
+        def judge(runner, scope, assigned, evidence, *, first=1):
+            assert scope == "SWU-HAL-10-methods"
+            for key, _ in assigned:
+                requests[key] = (first, [(s["path"], s["sha256"]) for s in evidence])
+            return {key: {} for key, _ in assigned}
+
+        monkeypatch.setattr(review, "inspect", judge)
+        evidence = [
+            tasks.source("unit-contracts", "unchanged declarations and call order"),
+            tasks.source("unit-specifications", spec),
+            tasks.source("implementation-and-tools", "verified tool evidence"),
+            tasks.source("unit-IQ", spec),
+        ]
+        result = review.inspect_unit_methods(None, "SWU-HAL-10-methods", checks, evidence, implementation,
+                                             tasks.source("sealed-vendor-implementation", source))
+        assert set(result) == {key for key, _ in checks}
+        return requests
+
+    before = captured("original specification", "same delivered source")
+    after = captured("reworked specification", "same delivered source")
+    assert {key for key in before if before[key] == after[key]} == implementation
+    assert all(("sealed-vendor-implementation", tasks.source("sealed-vendor-implementation", "same delivered source")["sha256"])
+               in after[key][1] for key in implementation)
+    edited = captured("reworked specification", "changed source")
+    assert all(after[key] != edited[key] for key in implementation)
+
+
 def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_contract(monkeypatch):
     import json
     from copy import deepcopy

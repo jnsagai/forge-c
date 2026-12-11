@@ -378,6 +378,16 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
     return outcomes
 
 
+def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, code):
+    """Keep delivered C checks bound to their code, contracts and tool evidence."""
+    design_checks = [(key, detail) for key, detail in checks if key not in implementation_ids]
+    code_checks = [(key, detail) for key, detail in checks if key in implementation_ids]
+    verdicts = inspect(runner, scope, design_checks, sources)
+    stable_sources = [row for row in sources if row["path"] not in {"unit-specifications", "unit-IQ"}]
+    verdicts.update(inspect(runner, scope, code_checks, [*stable_sources, code], first=len(design_checks) + 1))
+    return verdicts
+
+
 def review_all(ws, root, order, bundle, profile, runner, tools, progress):
     table = check_lists(profile)
     iso = profile["asil_b_design_practices"]
@@ -419,9 +429,21 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
             tasks.source("safety-applicability", {"scope": bundle["manifest"]["target"], "principles": iso["coding_guidelines"]}),
             tasks.source("upstream-assumptions", bundle["handoff"]["design"]["upstream_assumptions"]),
         ]
-        support_reviews[u["id"]] = inspect(runner, u["id"] + "-methods", iso_checks, src)
+        code = delivered_unit_source(bundle, data["operations"])
+        verified_sources = tools["by_unit"][u["id"]].get("source_files", {})
+        original_implementation = bool(verified_sources and data["operations"]) and all(
+            verified_sources.get(bundle["catalog"][op]["path"]) == bundle["catalog"][op]["sha256"]
+            for op in data["operations"]
+        )
+        method_scope = u["id"] + "-methods"
+        if order.get("acceptance_evidence_version") == 1 and original_implementation:
+            support_reviews[u["id"]] = inspect_unit_methods(
+                runner, method_scope, iso_checks, src, {row["id"] for row in iso["implementation"]}, code
+            )
+        else:
+            support_reviews[u["id"]] = inspect(runner, method_scope, iso_checks, src)
         src.append(tasks.source("assessed-methods", normalized_verdicts(support_reviews[u["id"]])))
-        src.append(delivered_unit_source(bundle, data["operations"]))
+        src.append(code)
         unit_checks = [
             (key, table[key] + " For a code identifier or value in a corrective action, cite its exact spelling in "
              "the applicable supplied evidence. The sealed vendor implementation is the "
