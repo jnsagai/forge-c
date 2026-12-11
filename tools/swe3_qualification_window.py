@@ -15,7 +15,15 @@ from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from swe3_qualification_admission import adjacent, checked_source, module_accepted, read, reviewed_handoff
+from swe3_qualification_admission import (
+    adjacent,
+    checked_source,
+    module_accepted,
+    native_watchdog,
+    read,
+    record_native_gap,
+    reviewed_handoff,
+)
 
 
 def persist(path, value):
@@ -86,6 +94,36 @@ def native_status(lane, rid):
     if row is None:
         raise ValueError("SWE3_WINDOW_RUN_MISSING")
     return row[0]
+
+
+def failed_during_continuation(lane, work, rid, status):
+    detail = work / "detailed-design"
+    gap = detail / "offline_gap.json"
+    if gap.is_file():
+        return "offline_gap"
+    if status != "failed":
+        return None
+    handoff = detail / "offline_review.json"
+    stage = detail / "stages/handoff.json"
+    if handoff.is_file() and stage.is_file():
+        result = read(handoff)
+        receipt = read(stage)
+        if (
+            result.get("work_order") == work.name
+            and result.get("package_status") == "BLOCKED"
+            and receipt.get("stage") == "handoff"
+            and receipt.get("order") == read(detail / "order.json").get("order_sha256")
+            and receipt.get("evidence") == result
+        ):
+            return "blocked_handoff"
+    dbfile = lane / "worker/fabro/storage/db/fabro.sqlite3"
+    with sqlite3.connect(dbfile.as_uri() + "?mode=ro", uri=True) as db:
+        watchdog = native_watchdog(db, rid)
+    if watchdog:
+        record_native_gap(work, watchdog)
+        if gap.is_file():
+            return "native_watchdog"
+    return None
 
 
 def local_control(lane, config, action, rid):
@@ -304,7 +342,13 @@ class Station:
         if phase == "RESTORE":
             if w != state["new_window"] or time.time() >= w["deadline"] - self.cfg["drain_seconds"]:
                 raise ValueError("SWE3_WINDOW_CONTINUATION_LEASE_INVALID")
-            verify_checkpoint(detail, state["checkpoint"])
+            continuing = state["resume"] and status in ("failed", "paused")
+            failure = failed_during_continuation(self.lane, work, rid, status) if continuing else None
+            native_has_control = state["resume"] and (
+                state.get("resume_sent") or status in ("running", "succeeded") or failure
+            )
+            if not native_has_control:
+                verify_checkpoint(detail, state["checkpoint"])
             finish = self.worker / "finish"
             if finish.exists():
                 if read(finish) != {"window": previous["revision"], "run": rid}:
@@ -315,9 +359,9 @@ class Station:
                 return "STARTING_NATIVE_WORKER"
             if read(self.lane / "worker-status.json").get("state") != "READY":
                 return "AWAITING_NATIVE_GPU"
-            if state["resume"] and status in ("failed", "paused"):
-                if (detail / "offline_gap.json").is_file():
-                    # Preserve a separately diagnosed product failure for the normal CAPA admission path.
+            if continuing:
+                if failure:
+                    state["terminal_failure"] = failure
                     state["resume"] = False
                 elif not state.get("resume_sent"):
                     self.control("resume" if status == "failed" else "unpause", rid)
@@ -331,6 +375,8 @@ class Station:
             state["phase"] = "IDLE"
             persist(self.lane / ("window-resumed-" + previous["revision"] + ".json"), state)
             persist(self.marker, {"phase": "IDLE"})
+            if state.get("terminal_failure"):
+                return "TERMINAL_FAILURE_FOR_ADMISSION"
             return "RESUMED"
         raise ValueError("SWE3_UNKNOWN_WINDOW_PHASE")
 

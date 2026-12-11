@@ -10,8 +10,10 @@ from forge_factory.common import REPO_ROOT
 from forge_factory.lrtx.swe3_tasks import save
 
 
-@pytest.mark.parametrize("owner_busy", [False, True])
-def test_window_turnover_preserves_evidence_and_resumes_only_its_own_run(tmp_path, monkeypatch, owner_busy):
+@pytest.mark.parametrize("owner_busy,terminal", [
+    (False, None), (True, None), (False, "blocked_handoff"), (False, "native_watchdog"),
+])
+def test_window_turnover_preserves_evidence_and_resumes_only_its_own_run(tmp_path, monkeypatch, owner_busy, terminal):
     monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
     mod = importlib.import_module("swe3_qualification_window")
     lane, owner = tmp_path / "qualification/tim", tmp_path / "deployer"
@@ -51,6 +53,8 @@ def test_window_turnover_preserves_evidence_and_resumes_only_its_own_run(tmp_pat
         db.execute("INSERT INTO runs VALUES (?,?)", (rid, "running"))
     receipt = detail / "tasks/one" / ("b" * 64 + ".json")
     save(receipt, {"proof": "approved item"})
+    ledger = detail / "rework-progress.json"
+    save(ledger, {"root": "", "attempts": 2})
     marker = {"worker": True}
     calls = []
 
@@ -96,7 +100,34 @@ def test_window_turnover_preserves_evidence_and_resumes_only_its_own_run(tmp_pat
     marker["worker"] = True
     save(lane / "worker-status.json", {"state": "READY"})
     assert s.tick() == "RESUMING_CHECKPOINT"
-    assert s.tick() == "RESUMED"
+    save(ledger, {"root": "", "attempts": 3})
+    if terminal == "blocked_handoff":
+        status("failed")
+        report = {"work_order": work.name, "package_status": "BLOCKED"}
+        save(detail / "order.json", {"work_order": work.name, "order_sha256": "sealed-order"})
+        save(detail / "offline_review.json", report)
+        save(detail / "stages/handoff.json", {"stage": "handoff", "order": "sealed-order", "evidence": report})
+    elif terminal == "native_watchdog":
+        status("failed")
+        save(detail / "order.json", {"work_order": work.name, "input_receipt": "sealed"})
+        save(detail / "status.json", {"work_order": work.name, "stage": "rework", "state": "RUNNING", "completed": 2})
+        timed = {"run_id": rid, "id": "timeout", "node_id": "rework", "actor": {"system_kind": "watchdog"},
+                 "properties": {"idle_seconds": 10}}
+        failed = {"run_id": rid, "ts": "2026-01-01T00:00:00Z",
+                  "properties": {"failure": {"detail": {"message": 'stall watchdog: node "rework" had no activity for 10s'}}}}
+        with sqlite3.connect(database) as db:
+            db.execute("CREATE TABLE run_events (run_id TEXT,seq INTEGER,event_name TEXT,event_json TEXT)")
+            db.executemany("INSERT INTO run_events VALUES (?,?,?,?)", [
+                (rid, 1, "watchdog.timeout", json.dumps(timed)), (rid, 2, "run.failed", json.dumps(failed)),
+            ])
+    if terminal:
+        assert s.tick() == "TERMINAL_FAILURE_FOR_ADMISSION"
+        resumed = mod.read(lane / ("window-resumed-" + window["revision"] + ".json"))
+        assert resumed["terminal_failure"] == terminal and not resumed["resume"]
+        if terminal == "native_watchdog":
+            assert mod.read(detail / "offline_gap.json")["native_event"]["step"] == "rework"
+    else:
+        assert s.tick() == "RESUMED"
     expected = ["pause", "restore", "reserve", "reserve", "resume"] if owner_busy else ["pause", "restore", "reserve", "resume"]
     assert calls == expected
     assert s.tick() == "IN_APPROVED_WINDOW"
