@@ -1,0 +1,124 @@
+"""Read-only USPEC progress from the order's frozen inventory and sealed role decisions."""
+
+import re
+from functools import lru_cache
+
+from ..common import sha256_file
+from .swe2_acceptance import identity, read
+from .swe3_handoff import review_profile
+from .swe3_review import verify_independent_source
+from .swe3_tasks import checked_receipt
+
+CATALOG = "workproducts/SWE.3/operation_interfaces.json"
+ITEM_TASK = re.compile(r"(?:cite-)?inspect-(USPEC-.+?)-[0-9]+(?:-(?:retained|IQ-[0-9]+))?$")
+
+
+def stamp(path):
+    stat = path.stat()
+    return stat.st_ino, stat.st_size, stat.st_ctime_ns
+
+
+def stage_evidence(path, order_id):
+    rec = read(path)
+    if rec["stage"] != path.stem or rec["order"] != order_id or rec["sha256"] != identity(rec["evidence"]):
+        raise ValueError("SWE3_FLOOR_UNBOUND_STAGE")
+    return rec["evidence"]
+
+
+@lru_cache(maxsize=32)
+def authored_total(path, version, order_id):
+    return sum(len(receipt["answer"]["items"]) for receipt in stage_evidence(path, order_id).values())
+
+
+@lru_cache(maxsize=4096)
+def task_receipt(path, version):
+    rec = checked_receipt(path, path.stem)
+    if not rec or rec["task"] != path.parent.name:
+        raise ValueError("SWE3_FLOOR_UNBOUND_TASK")
+    return rec
+
+
+def authored_bar(root, order, working, row):
+    stage = root / "stages/specification.json"
+    if stage.is_file():
+        count = authored_total(stage, stamp(stage), order["order_sha256"])
+        return {"kind": "measured", "done": count, "total": count, "unit": "unit specifications authored", "running": False}
+    complete = {}
+    operations = {op["operation"] for unit in order["units"] for op in unit["operations"]}
+    for path in (root / "tasks").glob("spec-*/*.json"):
+        if ".visit-" in path.name or path.parent.name[5:] not in operations:
+            continue
+        rec = task_receipt(path, stamp(path))
+        if rec["role"] == "swe3-author" and rec["model"] == order["roles"]["author"]:
+            complete[rec["task"]] = len(rec["answer"]["items"])
+    return {
+        "kind": "step", "step": "checking" if working else "stopped", "action": "Author unit specifications",
+        "activity": f"{sum(complete.values())} unit specifications authored · {len(complete)}/{row.get('total') or len(operations)} operations specified",
+    }
+
+
+@lru_cache(maxsize=8)
+def item_checks(digest):
+    profile = review_profile()
+    if profile["sha256"] != digest:
+        raise ValueError("SWE3_FLOOR_UNKNOWN_CHECKLIST")
+    return frozenset(row["id"] for row in profile["uspec_quality"]["individual"])
+
+
+@lru_cache(maxsize=32)
+def frozen_items(path, version, manifest_version, baseline, source, criteria):
+    manifest = read(path.parents[2] / "baseline.json")
+    expected = {"files": manifest["files"], "source": source, "criteria": criteria}
+    if manifest != {**expected, "baseline": baseline} or identity(expected) != baseline or sha256_file(path) != manifest["files"][CATALOG]:
+        raise ValueError("SWE3_FLOOR_UNBOUND_INVENTORY")
+    return frozenset(read(path)["items"])
+
+
+@lru_cache(maxsize=4096)
+def decisions(root, path, version, origin_version):
+    rec = task_receipt(path, version)
+    verify_independent_source(root, rec)
+    return {key: row["status"] for key, row in rec["answer"].items() if row["status"] in ("PASS", "JUSTIFIED", "FINDING")}
+
+
+def item_review_bar(root, order, working, activity):
+    stage = root / "stages/verification.json"
+    if not stage.is_file():
+        return None
+    baseline = stage_evidence(stage, order["order_sha256"])["baseline"]
+    if not re.fullmatch(r"[a-f0-9]{64}", baseline):
+        raise ValueError("SWE3_FLOOR_UNBOUND_BASELINE")
+    base = root / "baselines" / baseline
+    catalog = base / CATALOG
+    items = frozen_items(catalog, stamp(catalog), stamp(base / "baseline.json"), baseline, order["input_receipt"], order["criteria_sha256"])
+    expected = item_checks(order["criteria_sha256"])
+    reviewed = {}
+    for path in (root / "tasks").glob("inspect-USPEC-*/*.json"):
+        match = ITEM_TASK.fullmatch(path.parent.name)
+        if ".visit-" in path.name or not match or match[1] not in items:
+            continue
+        version = stamp(path)
+        rec = task_receipt(path, version)
+        if rec["role"] != "swe3-inspector" or rec["model"] != order["roles"]["inspector"]:
+            continue
+        origin = rec.get("independent_source")
+        previous = None
+        if origin:
+            if not re.fullmatch(r"[a-zA-Z0-9._-]{1,180}", origin["task"]) or not re.fullmatch(r"[a-f0-9]{64}", origin["key"]):
+                raise ValueError("SWE3_FLOOR_UNBOUND_ORIGIN")
+            directory = "unverified-tasks" if origin["seal"] == "proposal_sha256" else "tasks"
+            previous = stamp(root / directory / origin["task"] / (origin["key"] + ".json"))
+        row = reviewed.setdefault(match[1], {})
+        for check, verdict in decisions(root, path, version, previous).items():
+            if check in expected and row.setdefault(check, verdict) != verdict:
+                raise ValueError("SWE3_FLOOR_CONFLICTING_INSPECTION")
+    bar = {"kind": "measured", "done": sum(row.keys() == expected for row in reviewed.values()),
+           "total": len(items), "unit": "unit specifications reviewed", "running": working}
+    task = activity.get("task", "")
+    current = ITEM_TASK.fullmatch(task)
+    if working and current and current[1] in items:
+        bar["sub"] = f"{current[1]} · {len(reviewed.get(current[1], {}))}/{len(expected)} checks judged"
+    elif working and task.startswith(("inspect-", "cite-inspect-")):
+        scope = re.sub(r"-[0-9]+(?:-[A-Z]+-[0-9]+)?$", "", task.removeprefix("cite-").removeprefix("inspect-"))
+        bar["sub"] = f"Inspecting {scope}"
+    return bar
