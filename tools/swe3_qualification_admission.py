@@ -238,6 +238,7 @@ def module_review_runtime(lane, orders, prior, rid, selected):
         "factory/python/forge_factory/lrtx/swe3_design.py",
         "factory/python/forge_factory/lrtx/swe3_disposition.py",
         "factory/python/forge_factory/lrtx/swe3_order.py",
+        "factory/python/forge_factory/lrtx/swe3_phase.py",
         "factory/python/forge_factory/lrtx/swe3_review.py",
         "factory/python/forge_factory/lrtx/swe3_floor_items.py",
         "factory/python/forge_factory/lrtx/swe3_rework.py",

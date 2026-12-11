@@ -103,12 +103,13 @@ def stage(root, name):
                 )
         elif name == "specification":
             designs = read(root / "stages/detailed_design.json")["evidence"]["operations"]
+            reused = design.inherited_reviewed_specs(root, order, bundle, designs, runner.previous)
             evidence = {}
             for unit in units:
                 for row in unit["operations"]:
                     op = row["operation"]
                     publish(root, name, "RUNNING", len(evidence), order["scope_count"], unit=unit["id"], operation=op)
-                    evidence[op] = design.spec_operation(runner, bundle, unit, op, designs[op])
+                    evidence[op] = reused.get(op) or design.spec_operation(runner, bundle, unit, op, designs[op])
         else:
             from . import swe3_verification
 

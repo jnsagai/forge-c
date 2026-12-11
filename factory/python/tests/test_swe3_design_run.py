@@ -283,6 +283,70 @@ def test_pilot_defers_only_assumptions_with_resolvable_out_of_scope_allocations(
     )
 
 
+@pytest.mark.parametrize("changed", [None, "contract", "code", "inspection", "author_receipt"])
+def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_dependencies(tmp_path, monkeypatch, changed):
+    from forge_factory.lrtx import swe3_design as design, swe3_disposition as gate, swe3_tasks as tasks
+    from forge_factory.lrtx.swe2_acceptance import identity
+
+    previous = tmp_path / "WO-PRIOR/detailed-design"
+    root = tmp_path / "WO-NEXT/detailed-design"
+    facts = {
+        "input_receipt": "same-frozen-input", "criteria_sha256": "same-checklist", "profile_sha256": "same-profile",
+        "roles": {"author": "ornith", "inspector": "qwen"},
+    }
+    older = dict(facts, work_order="WO-PRIOR", previous=None)
+    older["order_sha256"] = identity(older)
+    order = dict(facts, work_order="WO-NEXT", previous=str(previous))
+    order["order_sha256"] = identity(order)
+    tasks.save(previous / "order.json", older)
+    tasks.save(root / "order.json", order)
+    tasks.save(previous / gate.FINAL, {"fixture": "independent handoff checked elsewhere"})
+    active = previous / "revisions/00004/detailed-design"
+    archived = active / "baselines/frozen"
+    operation, uspec = "HAL_TIM_Base_Init", "USPEC-HAL-10-01001"
+    path = "software/hal/stm32n6xx_hal_tim.c"
+    current_contract = {"signature": "TIM_HandleTypeDef *htim", "effects": "leave the counter disabled"}
+    corrected = {"form": "when", "condition": "the timer base is initialized", "response": "return HAL_OK",
+                 "oracle": "Observe HAL_OK as the return value.", "requirements": ["SWR-005"],
+                 "authority": "HAL_TIM_Base_Init:L285-L324"}
+    item = design.spec_item(operation, corrected)
+    repair = {
+        "key": identity("repair"), "task": f"repair-{operation}-uspec",
+        "model": "other" if changed == "author_receipt" else facts["roles"]["author"], "role": "swe3-author",
+        "answer": corrected,
+    }
+    repair["receipt_sha256"] = identity(repair)
+    tasks.save(previous / "tasks" / repair["task"] / (repair["key"] + ".json"), repair)
+    spec = {"answer": {"items": [item]}, "revision_receipt": repair["receipt_sha256"]}
+    spec["receipt_sha256"] = identity(spec)
+    spec_stage = {"stage": "specification", "order": older["order_sha256"], "evidence": {operation: spec}}
+    tasks.save(active / "stages/specification.json", {**spec_stage, "sha256": identity(spec_stage["evidence"])})
+    catalog = {
+        "operations": {operation: {"path": path, "source_sha256": "original-code", "detailed_design": current_contract}},
+        "items": {uspec: {**item, "operation": operation, "unit": "SWU-HAL-10", "scenario": "SC_TIM_10",
+                          "relation": "SWR_REFINEMENT"}},
+    }
+    tasks.save(archived / "workproducts/SWE.3/operation_interfaces.json", catalog)
+    inspection = {"verdicts": {"items": {uspec: {"IQ-01": {"status": "FINDING" if changed == "inspection" else "PASS"}}}}}
+    tasks.save(active / "stages/independent_review.json", {"evidence": inspection})
+    handoff = {
+        "baseline_path": str(archived.relative_to(previous)), "baseline": "frozen",
+        "receipt_sha256": "sealed", "inspection_sha256": identity(inspection), "files": {path: "original-code"},
+    }
+    monkeypatch.setattr(gate, "verified_handoff", lambda predecessor: handoff)
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-005"}]})
+    bundle = {"catalog": {operation: {"path": path, "sha256": "new-code" if changed == "code" else "original-code"}}}
+    designs = {operation: {"answer": {} if changed == "contract" else current_contract}}
+    rows = design.inherited_reviewed_specs(root, order, bundle, designs, previous)
+    if changed:
+        assert not rows
+    else:
+        receipt = rows[operation]
+        assert receipt["answer"] == spec["answer"] and receipt["reused_from"]["baseline"] == "frozen"
+        assert receipt["reused_from"]["specification_receipt"] == spec["receipt_sha256"]
+        assert receipt["receipt_sha256"] == identity({k: v for k, v in receipt.items() if k != "receipt_sha256"})
+
+
 def test_handoff_binds_rework_to_reviewed_revisions_and_rejects_altered_closure(tmp_path):
     from forge_factory.common import sha256_file
     from forge_factory.lrtx import swe3_disposition as gate

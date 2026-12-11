@@ -11,6 +11,7 @@ from ..inspection import ears
 from ..inspection.views import plantuml_jar
 from . import swe3_diagrams as diagrams
 from . import swe3_tasks as tasks
+from .swe2_acceptance import identity, read
 from .swe3_handoff import SCOPES
 from .swe3_sources import operation_sources
 
@@ -183,6 +184,96 @@ def authority_issues(item):
     if authority in placeholders:
         return ["SWE3_USPEC_AUTHORITY_UNRESOLVED:give an exact supplied manual section, delivered source locator or reviewed architecture decision"]
     return []
+
+
+def inherited_reviewed_specs(root, order, bundle, designs, previous):
+    """Reuse independently accepted rework with the same operation contract and frozen inputs."""
+    from .swe3_disposition import FINAL, verified_handoff
+    from .swe3_order import load_order
+
+    reusable, reviewed = {}, set()
+    for ancestor in tasks.previous_orders(root, previous):
+        if ancestor == root or not (ancestor / FINAL).is_file():
+            continue
+        older = load_order(ancestor)
+        if older["criteria_sha256"] != order["criteria_sha256"] or older["roles"] != order["roles"]:
+            continue
+        try:
+            sealed = verified_handoff(ancestor)
+        except (OSError, KeyError, ValueError):
+            continue
+        baseline = ancestor / sealed["baseline_path"]
+        active = baseline.parent.parent
+        catalog = read(baseline / "workproducts/SWE.3/operation_interfaces.json")
+        current_scope = designs.keys() & catalog["operations"].keys()
+        newer = reviewed.copy()
+        reviewed.update(current_scope)
+        if active == ancestor:
+            continue
+        spec_path = active / "stages/specification.json"
+        if not spec_path.is_file():
+            continue
+        study = read(active / "stages/independent_review.json")["evidence"]
+        spec = read(spec_path)
+        if (
+            spec["stage"] != "specification"
+            or spec["order"] != older["order_sha256"]
+            or identity(spec["evidence"]) != spec["sha256"]
+            or identity(study) != sealed["inspection_sha256"]
+        ):
+            continue
+        grouped = {}
+        for key, item in catalog["items"].items():
+            grouped.setdefault(item["operation"], []).append((key, item))
+        for op in current_scope - newer:
+            revised = spec["evidence"].get(op, {})
+            contract = catalog["operations"][op]
+            source = contract["path"]
+            current = bundle["catalog"][op]
+            if (
+                not revised.get("revision_receipt")
+                or contract["detailed_design"] != designs[op]["answer"]
+                or current["path"] != source
+                or current["sha256"] != contract["source_sha256"]
+                or sealed["files"].get(source) != current["sha256"]
+            ):
+                continue
+            items = [
+                {k: v for k, v in item.items() if k not in ("unit", "operation", "scenario", "relation")}
+                for _, item in sorted(grouped[op])
+            ]
+            if items != revised["answer"]["items"] or identity(
+                {k: v for k, v in revised.items() if k != "receipt_sha256"}
+            ) != revised["receipt_sha256"]:
+                continue
+            if not all(
+                all(row["status"] in ("PASS", "JUSTIFIED") for row in study["verdicts"]["items"][key].values())
+                for key, _ in grouped[op]
+            ):
+                continue
+            direct = {r["id"] for r in operation_sources(bundle, op)["direct"]}
+            if specification_issues(op, direct, {"items": items}) or any(authority_issues(item) for item in items):
+                continue
+            repair_task = f"repair-{op}-uspec"
+            for path in (ancestor / "tasks" / repair_task).glob("*.json"):
+                edit = tasks.checked_receipt(path, path.stem)
+                if (
+                    edit and edit["task"] == repair_task and edit["receipt_sha256"] == revised["revision_receipt"]
+                    and edit["role"] == "swe3-author" and edit["model"] == older["roles"]["author"]
+                ):
+                    break
+            else:
+                continue
+            inherited = {k: v for k, v in revised.items() if k != "receipt_sha256"}
+            inherited["reused_from"] = {
+                "work_order": older["work_order"], "baseline": sealed["baseline"],
+                "handoff": sealed["receipt_sha256"], "specification_receipt": revised["receipt_sha256"],
+                "author_receipt": str(path.relative_to(ancestor)),
+            }
+            reusable[op] = {**inherited, "receipt_sha256": identity(inherited)}
+        if reviewed >= designs.keys():
+            break
+    return reusable
 
 
 def spec_operation(runner, bundle, unit, op, design, repair=None):
