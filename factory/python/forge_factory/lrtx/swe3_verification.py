@@ -9,11 +9,13 @@ from tempfile import TemporaryDirectory
 
 from ..brownfield import delivery
 from ..common import sha256_file
-from ..inspection import guideline
+from ..inspection import guideline, swtrace
 from . import swe3_workproducts as products
 from . import tools
 from .swe2_acceptance import identity, read
 from .swe3_tasks import save
+
+UNIT_SPEC_BASELINES = "workproducts/SWE.3/verification/unit-specification-baselines.json"
 
 
 def measurement(ws, settings):
@@ -72,6 +74,33 @@ def unit_resource_measurement(metrics, files, header_operations):
         "header_measurement_scope": "Report executable size and stack in the compiled callers when available. "
         "Header syntax validation alone produces no standalone object, size or frame measurement.",
     }
+
+
+def unit_specification_baselines(ws, order, catalog):
+    from .swe3_disposition import FINAL, recipients
+
+    by_unit = {unit["id"]: {} for unit in order["units"]}
+    for spec, row in catalog["items"].items():
+        by_unit[row["unit"]][spec] = row
+    sets = {}
+    for uid, items in by_unit.items():
+        document = f"{swtrace.UNITS_DIR}/{uid}.reqif"
+        sets[uid] = {
+            "document_id": f"{order['work_order']}/{uid}",
+            "document_path": document,
+            "document_sha256": sha256_file(ws / document),
+            "source_specification_revision": identity(items),
+            "work_order_created_at": order["created_at"],
+            "author_model": order["roles"]["author"],
+            "independent_inspector_model": order["roles"]["inspector"],
+            "architecture_order": order["upstream_order"],
+            "architecture_receipt": order["input_receipt"],
+            "status_at_freeze": "CANDIDATE_PENDING_INDEPENDENT_DISPOSITION",
+            "handoff_recipients": recipients(order),
+            "disposition_and_open_issues": FINAL,
+            "handoff_status_at_freeze": "PENDING_GATE_AND_RECEIVER_NOTICES",
+        }
+    return sets
 
 
 def construction(ws, root, order, bundle):
@@ -151,6 +180,7 @@ def verification(ws, root, order, bundle):
     save(art / "st-guideline.json", report)
     save(art / "resource-estimates.json", metrics)
     save(art / "defensive-c.json", lint)
+    save(ws / UNIT_SPEC_BASELINES, unit_specification_baselines(ws, order, catalog))
     by_unit = {}
     all_requirements = set(bundle["requirements"])
     items = catalog["items"]

@@ -347,6 +347,37 @@ def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_us
     assert all(after[key] != edited[key] for key in implementation)
 
 
+def test_swe3_unit_specification_configuration_binds_exact_revision_without_claiming_acceptance(tmp_path):
+    from hashlib import sha256
+    from forge_factory.inspection.swtrace import UNITS_DIR
+    from forge_factory.lrtx.swe3_verification import unit_specification_baselines
+
+    first, second = "SWU-HAL-10", "SWU-LL-13"
+    order = {"work_order": "WO-TIM", "units": [{"id": first}, {"id": second}],
+             "upstream_order": "WO-ARCH", "input_receipt": "sealed-architecture",
+             "roles": {"author": "ornith", "inspector": "qwen"},
+             "created_at": "2026-12-11T00:00:00Z", "pilot_operations": []}
+    catalog = {"items": {"USPEC-HAL-10-01001": {"unit": first, "statement": "Base initialization"},
+                         "USPEC-LL-13-01001": {"unit": second, "statement": "Enable counter"}}}
+    docs = tmp_path / UNITS_DIR
+    docs.mkdir(parents=True)
+    for uid in (first, second):
+        (docs / f"{uid}.reqif").write_bytes(uid.encode())
+    a = unit_specification_baselines(tmp_path, order, catalog)
+    assert a[first]["document_id"] == f"WO-TIM/{first}"
+    assert a[first]["document_sha256"] == sha256(first.encode()).hexdigest()
+    assert a[first]["status_at_freeze"] == "CANDIDATE_PENDING_INDEPENDENT_DISPOSITION"
+    assert a[first]["independent_inspector_model"] == "qwen"
+    assert a[first]["disposition_and_open_issues"] == "offline_review.json"
+    assert a[first]["handoff_recipients"] == ["release-manager", "swe4-author", "swe4-inspector"]
+    (docs / f"{first}.reqif").write_bytes(b"edited document")
+    catalog["items"]["USPEC-HAL-10-01001"]["statement"] = "Initialize the prescaler"
+    b = unit_specification_baselines(tmp_path, order, catalog)
+    assert b[second] == a[second]
+    assert b[first]["document_sha256"] != a[first]["document_sha256"]
+    assert b[first]["source_specification_revision"] != a[first]["source_specification_revision"]
+
+
 def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_contract(monkeypatch):
     import json
     from copy import deepcopy

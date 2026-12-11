@@ -9,6 +9,7 @@ from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
 from .swe3_design import op_material, rules
 from .swe3_handoff import SCOPES
+from .swe3_verification import UNIT_SPEC_BASELINES
 from .swe3_workproducts import unit_evidence
 
 T = tasks.TEXT
@@ -552,16 +553,21 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
     quality = [(q["id"], str(q)) for q in profile["uspec_quality"]["set"]]
     # Give the set inspector the actual statements, split by coherent unit to keep the workload bounded.
     per_set = {}
+    set_baselines_path = ws / UNIT_SPEC_BASELINES
+    set_baselines = read(set_baselines_path) if set_baselines_path.is_file() else {}
     for u in order["units"]:
+        set_sources = [
+            tasks.source("unit-specification-set", unit_evidence(ws, u)["items"]),
+            tasks.source("allocation", u),
+            tasks.source("scope", bundle["manifest"]["target"]),
+        ]
+        if u["id"] in set_baselines:
+            set_sources.append(tasks.source("unit-specification-configuration", set_baselines[u["id"]]))
         per_set[u["id"]] = inspect(
             runner,
             u["id"] + "-set",
             quality,
-            [
-                tasks.source("unit-specification-set", unit_evidence(ws, u)["items"]),
-                tasks.source("allocation", u),
-                tasks.source("scope", bundle["manifest"]["target"]),
-            ],
+            set_sources,
             batch=10,
         )
     global_sources.append(tasks.source("set-quality-assessment", {k: normalized_verdicts(v) for k, v in per_set.items()}))
