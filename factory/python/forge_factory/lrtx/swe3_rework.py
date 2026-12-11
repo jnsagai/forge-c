@@ -233,7 +233,9 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                 changed[idx] = amended
             else:
                 changed.append(amended)
-            return design.specification_issues(op, direct, {"items": changed}) + design.authority_issues(amended, source.get("code"))
+            return (design.specification_issues(op, direct, {"items": changed})
+                    + design.authority_issues(amended, source.get("code"))
+                    + design.specification_mask_issues(amended, source.get("code")))
 
         doc = runner.perform(
             "author",
@@ -477,7 +479,7 @@ def run(ws, root, order, bundle, criteria, runner):
             def progress(name, status, done, total, *, target=target, number=number, **metadata):
                 publish(root, "rework", status, done, total, finding=target, attempt=number, activity=name, **metadata)
 
-            rows = review.review_all(effort, detail, order, bundle, criteria, local, evidence, progress)
+            rows = review.review_all(effort, detail, order, bundle, criteria, local, evidence, progress, rework=stamp)
             if verify.freeze(effort, detail, order) != evidence["baseline"]:
                 raise ValueError("SWE3_CANDIDATE_CHANGED_DURING_REINSPECTION")
             write_stage(detail, order, "independent_review", {"baseline": evidence["baseline"], "verdicts": rows})

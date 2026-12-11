@@ -227,6 +227,60 @@ def test_ll_unit_reinspection_receives_actual_resource_scope_and_only_current_un
         review.review_all(tmp_path, tmp_path, order, bundle, profile, None, tools, lambda *a, **k: None)
 
 
+def test_local_item_correction_supplies_the_original_and_rechecked_same_criterion(tmp_path, monkeypatch):
+    class ObservedUnitScope(Exception):
+        pass
+
+    uid, op, item = "SWU-HAL-10", "HAL_TIM_Base_DeInit", "USPEC-HAL-10-01002"
+    original = {"group": "items", "scope_id": item, "check": "IQ-02", "status": "FINDING",
+                "receipt": "previous-independent-receipt", "evaluation": "NULL handling is unsupported.",
+                "finding_id": f"items/{item}/IQ-02"}
+    corrected = {"status": "PASS", "receipt": "rechecked-independent-receipt", "evaluation": "Matches the invalid Instance behavior."}
+    tools = {"baseline": "frozen-candidate", "by_unit": {uid: {}}}
+    rework = {"finding": original, "baseline": "frozen-parent", "plan": {"action": "USPEC", "target": item}}
+    data = {"operations": {op: {}}, "items": {op: {item: {}}}, "views": {}}
+    bundle = {"catalog": {op: {"path": "tim.c", "locator": "L328-L369", "text": "read the actual Instance"}},
+              "manifest": {"target": "TIM"}, "handoff": {"design": {"upstream_assumptions": []}}}
+    checks = {"S3-VE-03": "Check the local correction and regression evidence.", "S3-VE-04": "Check defensive C."}
+    iso = {key: [] for key in ("design_properties", "notations", "implementation", "implementation_properties", "coding_guidelines")}
+    profile = {"asil_b_design_practices": iso, "per_unit": list(checks), "uspec_quality": {"individual": [{"id": "IQ-02"}]}}
+    monkeypatch.setattr(review, "unit_evidence", lambda *_: data)
+    monkeypatch.setattr(review, "check_lists", lambda _: checks)
+    monkeypatch.setattr(review, "op_material", lambda *_: [])
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assigned = list(schema["properties"])[0]
+            source = next((row for row in evidence if "assigned-local-correction" in row["text"]), None)
+            if assigned == "S3-VE-03":
+                assert source is not None
+                proof = json.loads(source["text"].split("\n", 1)[1])
+                assert proof["assigned_finding"] == original["finding_id"]
+                assert proof["original_result"]["receipt"] == original["receipt"]
+                assert proof["candidate_result_for_same_check"] == corrected
+                assert proof["comparison_status"] == "PENDING_FINAL_REWORK_DISPOSITION"
+            else:
+                assert assigned == "S3-VE-04" and source is None
+                raise ObservedUnitScope
+            return {"receipt_sha256": "fixture-paired", "answer": {assigned: {"status": "PASS"}}}
+
+    real_inspect = review.inspect
+
+    def inspect(runner, scope, assigned, inputs, **kwargs):
+        if scope == item:
+            return {"IQ-02": corrected}
+        if scope.endswith("-methods"):
+            return {}
+        assert scope == uid
+        assert "currently assigned correction" in assigned[0][1]
+        return real_inspect(runner, scope, assigned, inputs, batch=1, **kwargs)
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    order = {"units": [{"id": uid, "operations": [{"operation": op}]}]}
+    with pytest.raises(ObservedUnitScope):
+        review.review_all(tmp_path, tmp_path, order, bundle, profile, Inspector(), tools, lambda *a, **k: None, rework=rework)
+
+
 @pytest.mark.parametrize("wrong_reference", [False, True])
 def test_method_batch_resolves_exact_excerpt_ids_without_losing_independent_judgments(tmp_path, monkeypatch, wrong_reference):
     root = tmp_path / "detailed-design"

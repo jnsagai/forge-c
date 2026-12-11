@@ -196,17 +196,18 @@ def recover_checks(runner, draft, section, sources, refs, verify, menus):
     return corrected
 
 
-def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False):
+def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, criterion_sources=None):
     """Keep approved independent batches when every input to that batch still matches."""
-    sources = [tasks.source(f"E{n:02d}", s["path"] + "\n" + s["text"]) for n, s in enumerate(inputs, 1)]
-    refs = {f"E{n:02d}": " ".join(s["text"].split()) for n, s in enumerate(inputs, 1)}
-    item_labels = {
-        f"E{n:02d}" for n, source in enumerate(inputs, 1)
-        if source["path"] == scope and re.fullmatch(r"USPEC-[A-Z]+-[0-9]+-[0-9]+", scope)
-    }
     result = {}
     for start in range(0, len(checks), batch):
         section = checks[start : start + batch]
+        evidence = [*inputs, *(s for key, _ in section for s in (criterion_sources or {}).get(key, []))]
+        sources = [tasks.source(f"E{n:02d}", s["path"] + "\n" + s["text"]) for n, s in enumerate(evidence, 1)]
+        refs = {f"E{n:02d}": " ".join(s["text"].split()) for n, s in enumerate(evidence, 1)}
+        item_labels = {
+            f"E{n:02d}" for n, source in enumerate(evidence, 1)
+            if source["path"] == scope and re.fullmatch(r"USPEC-[A-Z]+-[0-9]+-[0-9]+", scope)
+        }
         menus = {
             key: citation_options(refs, {"quotation": detail, "reference": ""}) for key, detail in section
         } if guided else {}
@@ -432,7 +433,27 @@ def unit_decision_evidence(ws, checks, uid):
     ]
 
 
-def review_all(ws, root, order, bundle, profile, runner, tools, progress):
+def unit_rework_evidence(rework, uid, items, methods, baseline):
+    if not rework:
+        return None
+    finding = rework["finding"]
+    group, scope, check = finding["group"], finding["scope_id"], finding["check"]
+    if not (group == "items" and scope in items or group in {"sets", "methods", "units"} and scope == uid):
+        return None
+    revised = items[scope][check] if group == "items" else methods.get(check) if group == "methods" else None
+    return {
+        "assigned_finding": finding["finding_id"],
+        "original_check": check,
+        "original_result": {k: finding[k] for k in ("status", "receipt", "evaluation")},
+        "parent_baseline": rework["baseline"],
+        "candidate_baseline": baseline,
+        "planned_scope": {k: rework["plan"][k] for k in ("action", "target")},
+        "candidate_result_for_same_check": revised,
+        "comparison_status": "PENDING_FINAL_REWORK_DISPOSITION",
+    }
+
+
+def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rework=None):
     table = check_lists(profile)
     iso = profile["asil_b_design_practices"]
     iso_checks = [
@@ -503,8 +524,21 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
         decisions = unit_decision_evidence(ws, unit_checks, u["id"])
         if decisions:
             src.append(tasks.source("author-unit-decisions-for-independent-evaluation", decisions))
+        verification_sources = None
+        if rework:
+            local_items = {spec: item_reviews[spec] for specs in data["items"].values() for spec in specs}
+            trial = unit_rework_evidence(rework, u["id"], local_items, support_reviews[u["id"]], tools["baseline"])
+            if trial:
+                verification_sources = {"S3-VE-03": [tasks.source("assigned-local-correction-and-regression-evidence", trial)]}
+                unit_checks = [(
+                    key, detail + " Evaluate verification of the currently assigned correction from the paired evidence. "
+                    "Other open issues keep their own findings. The phase gate verifies the complete regression comparison "
+                    "before accepting this change. Report missing or conflicting evidence for this correction."
+                    if key == "S3-VE-03" else detail
+                ) for key, detail in unit_checks]
         unit_reviews[u["id"]] = inspect(
-            runner, u["id"], unit_checks, src, guided=order.get("acceptance_evidence_version") == 1
+            runner, u["id"], unit_checks, src, guided=order.get("acceptance_evidence_version") == 1,
+            criterion_sources=verification_sources,
         )
         unit_summaries[u["id"]] = {
             "unit": u,

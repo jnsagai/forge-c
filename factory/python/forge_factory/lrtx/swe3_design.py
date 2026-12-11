@@ -20,6 +20,7 @@ from .swe3_sources import operation_sources
 T = tasks.TEXT
 PORT = tasks.obj(name=T, direction={"type": "string", "enum": ["in", "out", "inout"]}, domain=T, constraints=T)
 MEMBER_CONSTANT = re.compile(r"\b\w+\s*(?:->|\.)\s*(\w+)\s*=(?!=)\s*([A-Z][A-Z0-9]+(?:_[A-Za-z0-9]+)+)\b")
+REGISTER_MASK = re.compile(r"\b((?:[A-Z][A-Z0-9]+_){2})[A-Za-z0-9_]+_MASK\b")
 C_LOCATOR = re.compile(
     r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
     r"\s*[:#,]?\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b"
@@ -223,6 +224,24 @@ def authority_issues(item, operation_code=None):
     return issues
 
 
+def specification_mask_issues(item, operation_code):
+    if not operation_code:
+        return []
+    known = defaultdict(set)
+    for row in [operation_code, *operation_code.get("support", [])]:
+        for symbol in REGISTER_MASK.finditer(strip_comments(row.get("text", ""))):
+            known[symbol[1]].add(symbol[0])
+    issues = []
+    checked = set()
+    for symbol in REGISTER_MASK.finditer(item["statement"] + "\n" + item["oracle"]):
+        prefix, name = symbol[1], symbol[0]
+        if prefix in known and name not in checked and name not in known[prefix]:
+            issues.append(f"SWE3_USPEC_REGISTER_MASK:{name}:use the exact applicable vendor spelling from "
+                          + ", ".join(sorted(known[prefix])))
+        checked.add(name)
+    return issues
+
+
 def inherited_reviewed_specs(root, order, bundle, designs, previous):
     """Reuse independently accepted rework with the same operation contract and frozen inputs."""
     from .swe3_disposition import FINAL, verified_handoff
@@ -354,6 +373,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             problems = specification_issues(op, expected_parents, {"items": rendered})
             for item in rendered:
                 problems.extend(check_authority(item))
+                problems.extend(specification_mask_issues(item, mat.get("code")))
             if any(item["statement"] in seen for item in rendered):
                 problems.append("SWE3_USPEC_DUPLICATE:specify a distinct supported observation")
             return problems

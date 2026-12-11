@@ -54,3 +54,19 @@ def test_explicit_c_authority_must_resolve_in_the_exact_operation_or_its_helper(
     ]}
     issues = design.authority_issues({"authority": authority}, code)
     assert not issues if valid else issues[0].startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:")
+
+
+def test_uspec_c_register_mask_spelling_matches_the_scoped_vendor_helper():
+    actual = ["TIM_CCER_CCxE_MASK", "TIM_CCER_CCxNE_MASK"]
+    code = {"text": "__HAL_TIM_DISABLE(htim);", "support": [{
+        "text": "if (((htim)->Instance->CCER & TIM_CCER_CCxE_MASK) == 0UL) "
+        "if (((htim)->Instance->CCER & TIM_CCER_CCxNE_MASK) == 0UL) {} "
+        "/* TIM_CCER_CCNX_MASK is not an implemented name. */",
+    }]}
+    item = {"statement": "Check TIM_CCER_CCNX_MASK and TIM_CCER_CCXNE_MASK.",
+            "oracle": "Observe TIM_CCER_CCNX_MASK."}
+    issues = design.specification_mask_issues(item, code)
+    assert len(issues) == 2 and all(value in issues[0] for value in actual)
+    item = {"statement": "Check TIM_CCER_CCxE_MASK and TIM_CCER_CCxNE_MASK.",
+            "oracle": "Observe TIM_OTHER_ENABLED_MASK separately."}
+    assert not design.specification_mask_issues(item, code)
