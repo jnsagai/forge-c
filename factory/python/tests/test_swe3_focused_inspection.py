@@ -171,3 +171,53 @@ def test_attribution_can_cite_the_exact_uspec_id_on_its_frozen_source_header():
             return {"receipt_sha256": "independent-fixture", "answer": {"IQ-12": good}}
 
     assert review.inspect(Probe(), scope, [("IQ-12", "Identifiable and attributable")], sources)["IQ-12"]["status"] == "PASS"
+
+
+@pytest.mark.parametrize("wrong_reference", [False, True])
+def test_method_batch_resolves_exact_excerpt_ids_without_losing_independent_judgments(tmp_path, monkeypatch, wrong_reference):
+    root = tmp_path / "detailed-design"
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, root, None
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    runner.roles, runner.intake = {"inspector": "independent-fixture"}, {}
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "independent-skill"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 400},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda p: p["input_hash"])
+    calls = []
+
+    def inspector(p, **kwargs):
+        calls.append(p["task"])
+        if p["task"].startswith("cite-"):
+            assert list(p["output_schema"]["properties"]) == ["ISO6-T06-1D"]
+            return {"errors": [], "doc": {"ISO6-T06-1D": {
+                "decision": "FINDING/TECHNICAL/CODE", "evidence": "E01", "verbatim": "the Timer register",
+                "evaluation": "Names are ambiguous.", "action": "Disambiguate the variable.", "target": "HAL_TIM_Init",
+            }}}
+        menu = json.loads(next(s["text"] for s in p["sources"] if s["path"] == "exact-excerpt-menu-by-criterion"))
+        match = {key: next(k for k, v in refs.items() if v["reference"] == "E01") for key, refs in menu.items()}
+        passed = {"status": "PASS", "reference": "E01", "quotation": match["ISO6-T06-1A"],
+                  "evaluation": "There is one deliberate return.", "action": "", "target": "",
+                  "work_product": "NONE", "classification": "NONE"}
+        finding = {**passed, "status": "FINDING", "quotation": match["ISO6-T06-1D"],
+                   "reference": "E02" if wrong_reference else "E01", "target": "HAL_TIM_Init",
+                   "work_product": "CODE", "classification": "TECHNICAL", "evaluation": "Names are ambiguous.",
+                   "action": "Disambiguate the variable."}
+        return {"errors": [], "doc": {"ISO6-T06-1A": passed, "ISO6-T06-1D": finding}}
+
+    monkeypatch.setattr(tasks.structured, "call", inspector)
+    evidence = [
+        tasks.source("code", "Read the Timer register and then return."),
+        tasks.source("build", "The compiler analysed the declared arguments."),
+    ]
+    checks = [("ISO6-T06-1A", "check the return"), ("ISO6-T06-1D", "check the variable names")]
+    decisions = review.inspect(runner, "SWU-HAL-10-methods", checks, evidence, guided=True)
+    assert len(calls) == (2 if wrong_reference else 1)
+    assert decisions["ISO6-T06-1A"]["status"] == "PASS"
+    assert decisions["ISO6-T06-1D"]["status"] == "FINDING"
+    assert all(row["quotation"] in evidence[0]["text"] for row in decisions.values())
+    records = inspector_records(root, {"roles": runner.roles})
+    for key, row in decisions.items():
+        assert records[row["receipt"]]["answer"][key]["quotation"] == row["quotation"]
+        assert records[row["receipt"]]["independent_source"]

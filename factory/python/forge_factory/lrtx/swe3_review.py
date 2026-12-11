@@ -92,6 +92,18 @@ def resolved_quote(row, options):
     return row
 
 
+def resolve_batch_citations(rows, menus):
+    if not menus:
+        return rows, {}
+    normalized, selected = {}, {}
+    for key, row in rows.items():
+        options = menus.get(key, {})
+        normalized[key] = resolved_quote(row, options)
+        if normalized[key] != row:
+            selected[row["quotation"]] = options[row["quotation"]]
+    return normalized, selected
+
+
 def inspected_subset(runner, source, task, rows, selected=None):
     proposed = "proposal_sha256" in source
     seal = "proposal_sha256" if proposed else "receipt_sha256"
@@ -136,9 +148,10 @@ def verify_independent_source(root, record):
             raise ValueError("SWE3_REVIEW_DISPOSITION_CHANGED:" + check)
 
 
-def recover_checks(runner, draft, section, sources, refs, verify):
+def recover_checks(runner, draft, section, sources, refs, verify, menus):
     retained = {k: row for k, row in draft["answer"].items() if not verify({k: row})}
-    corrected = [inspected_subset(runner, draft, draft["task"] + "-retained", retained)] if retained else []
+    rows, selected = resolve_batch_citations(retained, menus)
+    corrected = [inspected_subset(runner, draft, draft["task"] + "-retained", rows, selected)] if retained else []
     for key, criterion in section:
         original = draft["answer"][key]
         if key in retained:
@@ -182,7 +195,7 @@ def recover_checks(runner, draft, section, sources, refs, verify):
     return corrected
 
 
-def inspect(runner, scope, checks, inputs, *, batch=8, first=1):
+def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False):
     """Keep approved independent batches when every input to that batch still matches."""
     sources = [tasks.source(f"E{n:02d}", s["path"] + "\n" + s["text"]) for n, s in enumerate(inputs, 1)]
     refs = {f"E{n:02d}": " ".join(s["text"].split()) for n, s in enumerate(inputs, 1)}
@@ -193,9 +206,21 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1):
     result = {}
     for start in range(0, len(checks), batch):
         section = checks[start : start + batch]
-        schema = tasks.obj(**{k: DISPOSITION for k, _ in section})
+        menus = {
+            key: citation_options(refs, {"quotation": detail, "reference": ""}) for key, detail in section
+        } if guided else {}
+        schema = tasks.obj(**{key: DISPOSITION for key, _ in section})
+        if guided:
+            citation_schema = tasks.obj(**{**DISPOSITION["properties"], "reference": {"type": "string", "enum": list(refs)}})
+            schema = tasks.obj(**{key: citation_schema for key, _ in section})
+        packet_sources = [*sources, tasks.source("exact-excerpt-menu-by-criterion", menus)] if menus else sources
+        guidance = (
+            "You may put an exact excerpt ID from this criterion's menu in quotation instead of copying its text. "
+            "Use an excerpt only when it supports your judgment. Use its E reference. For other passages copy the exact underlying text. "
+        ) if menus else ""
 
         def verify(rows):
+            rows, _ = resolve_batch_citations(rows, menus)
             errors = []
             for key, row in rows.items():
                 quote = " ".join(row["quotation"].split())
@@ -217,6 +242,7 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1):
             f"inspect-{scope}-{start + first}",
             "Independently judge each assigned check against the supplied frozen evidence. Give its exact reference "
             "label E01, E02 etc and a verbatim quotation from the underlying evidence, then the engineering judgement. "
+            f"{guidance}"
             "PASS requires demonstrated conformance. JUSTIFIED requires an applicable explicitly supported alternative "
             "or a genuinely inapplicable practice with rationale. A missing artifact, weak oracle, contradiction, "
             "unsupported timing or safety claim, or unresolved source divergence is a FINDING. State the smallest "
@@ -224,14 +250,18 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1):
             "narrative with its technical evidence intact. For each finding identify one real affected USPEC ID, "
             "operation, diagram key, unit ID or the exact narrative artifact in target. Choose the corresponding "
             "work_product. For PASS or JUSTIFIED use NONE and empty action and target. Complete all assigned checks.",
-            sources,
+            packet_sources,
             schema,
             verify,
             return_review_proposal=True,
             criteria=[key + " " + detail for key, detail in section],
             reserve=6500,
         )
-        documents = [doc] if "receipt_sha256" in doc else recover_checks(runner, doc, section, sources, refs, verify)
+        if "receipt_sha256" in doc:
+            rows, selected = resolve_batch_citations(doc["answer"], menus)
+            documents = [inspected_subset(runner, doc, doc["task"] + "-resolved", rows, selected)] if selected else [doc]
+        else:
+            documents = recover_checks(runner, doc, section, sources, refs, verify, menus)
         for checked in documents:
             for key, row in checked["answer"].items():
                 result[key] = {
@@ -382,9 +412,9 @@ def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, cod
     """Keep delivered C checks bound to their code, contracts and tool evidence."""
     design_checks = [(key, detail) for key, detail in checks if key not in implementation_ids]
     code_checks = [(key, detail) for key, detail in checks if key in implementation_ids]
-    verdicts = inspect(runner, scope, design_checks, sources)
+    verdicts = inspect(runner, scope, design_checks, sources, guided=True)
     stable_sources = [row for row in sources if row["path"] not in {"unit-specifications", "unit-IQ"}]
-    verdicts.update(inspect(runner, scope, code_checks, [*stable_sources, code], first=len(design_checks) + 1))
+    verdicts.update(inspect(runner, scope, code_checks, [*stable_sources, code], first=len(design_checks) + 1, guided=True))
     return verdicts
 
 
@@ -441,7 +471,9 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
                 runner, method_scope, iso_checks, src, {row["id"] for row in iso["implementation"]}, code
             )
         else:
-            support_reviews[u["id"]] = inspect(runner, method_scope, iso_checks, src)
+            support_reviews[u["id"]] = inspect(
+                runner, method_scope, iso_checks, src, guided=order.get("acceptance_evidence_version") == 1
+            )
         src.append(tasks.source("assessed-methods", normalized_verdicts(support_reviews[u["id"]])))
         src.append(code)
         unit_checks = [

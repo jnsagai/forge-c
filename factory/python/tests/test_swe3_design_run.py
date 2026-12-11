@@ -319,8 +319,9 @@ def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_us
     def captured(spec, source):
         requests = {}
 
-        def judge(runner, scope, assigned, evidence, *, first=1):
+        def judge(runner, scope, assigned, evidence, *, first=1, guided=False):
             assert scope == "SWU-HAL-10-methods"
+            assert guided
             for key, _ in assigned:
                 requests[key] = (first, [(s["path"], s["sha256"]) for s in evidence])
             return {key: {} for key, _ in assigned}
