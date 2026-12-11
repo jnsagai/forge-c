@@ -147,19 +147,25 @@ class Station:
         )
 
     def official(self, method):
-        path = Path(self.cfg["owner_adapter"])
+        path = Path(self.cfg["owner_adapter"]).resolve()
         if hashlib.sha256(path.read_bytes()).hexdigest() != self.cfg["owner_adapter_sha256"]:
             raise ValueError("SWE3_WINDOW_OWNER_ADAPTER_CHANGED")
         spec = importlib.util.spec_from_file_location("approved_qualification_window", path)
         api = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(api)
-        if api.LOCK.is_file():
-            return "OWNER_BUSY"
-        if method == "restore":
-            api.window_restore()
-        else:
-            api.window_release(self.cfg["window_id"], str(int(time.time()) + self.cfg["window_seconds"]))
-        return "REQUESTED"
+        # Match invocation as a script. The owner adapter lazily imports its adjacent helper during a release.
+        original_search_path = sys.path[:]
+        sys.path.insert(0, str(path.parent))
+        try:
+            spec.loader.exec_module(api)
+            if api.LOCK.is_file():
+                return "OWNER_BUSY"
+            if method == "restore":
+                api.window_restore()
+            else:
+                api.window_release(self.cfg["window_id"], str(int(time.time()) + self.cfg["window_seconds"]))
+            return "REQUESTED"
+        finally:
+            sys.path[:] = original_search_path
 
     def tick(self):
         with (self.worker / ".admission.lock").open("a") as lock:

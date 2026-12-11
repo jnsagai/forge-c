@@ -1,6 +1,8 @@
 import importlib
+import hashlib
 import json
 import sqlite3
+import sys
 import time
 
 import pytest
@@ -134,3 +136,29 @@ def test_native_pause_waits_for_the_same_pending_action(tmp_path, monkeypatch, l
     else:
         mod.local_control(tmp_path, {}, "pause", rid)
     assert calls == (["GET", "POST", "GET"] if race else ["GET"])
+
+
+def test_official_reservation_can_import_the_adjacent_helper_during_the_call(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    mod = importlib.import_module("swe3_qualification_window")
+    owner = tmp_path / "approved-owner"
+    owner.mkdir()
+    (owner / "swe3_test_owner_helper.py").write_text("value = 'owner helper loaded'\n")
+    adapter = owner / "approved_window.py"
+    marker = tmp_path / "receipt.txt"
+    adapter.write_text(
+        "from pathlib import Path\n"
+        "LOCK = Path(__file__).with_suffix('.lock')\n"
+        "def window_release(wid, deadline):\n"
+        "    from swe3_test_owner_helper import value\n"
+        f"    Path({str(marker)!r}).write_text(wid + ' ' + value)\n"
+    )
+    config = tmp_path / "config.json"
+    save(config, {"lane": str(tmp_path / "lane"), "deployer": str(owner), "owner_adapter": str(adapter),
+                  "owner_adapter_sha256": hashlib.sha256(adapter.read_bytes()).hexdigest(),
+                  "window_id": "tim-case", "window_seconds": 21600})
+    before = sys.path[:]
+    monkeypatch.delitem(sys.modules, "swe3_test_owner_helper", raising=False)
+    assert mod.Station(config).official("reserve") == "REQUESTED"
+    assert marker.read_text() == "tim-case owner helper loaded"
+    assert sys.path == before
