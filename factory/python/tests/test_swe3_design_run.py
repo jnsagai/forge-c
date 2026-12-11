@@ -446,6 +446,65 @@ def test_swe3_contract_rejects_input_only_for_a_directly_written_handle(monkeypa
     assert design.design_operation(Author(), bundle, {}, op)["answer"]["parameters"][0]["direction"] == "inout"
 
 
+def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requiring_c_spacing():
+    from forge_factory.lrtx import swe3_design as design
+
+    signature = {"returns": "void", "params": [{"name": "TIMx", "type": "TIM_TypeDef *"}]}
+    bundle = {"functions": {"LL_TIM_EnableCounter": signature, "LL_TIM_DisableCounter": signature}}
+    types = design.view_pointer_types(bundle, {"LL_TIM_EnableCounter": {}, "LL_TIM_DisableCounter": {}})
+    wrong = "N1 -> N2 : read Tim_TypeDef* and TimTypeDef*"
+    assert design.diagram_type_issues(wrong, types) == [
+        "SWE3_DIAGRAM_SOURCE_TYPE:TimTypeDef:use the delivered pointer type TIM_TypeDef",
+        "SWE3_DIAGRAM_SOURCE_TYPE:Tim_TypeDef:use the delivered pointer type TIM_TypeDef",
+    ]
+    assert not design.diagram_type_issues("N1 -> N2 : read TIM_TypeDef* and TIM_TypeDef const *", types)
+
+
+def test_swe3_whole_inspection_receives_inline_measurement_limits_without_fabricated_sizes(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from forge_factory.lrtx import swe2_acceptance, swe3_disposition, swe3_review as review
+
+    class ObservedPhaseScope(Exception):
+        pass
+
+    uid, op = "SWU-LL-13", "LL_TIM_EnableCounter"
+    key = "S3-WH-02"
+    unit = {"id": uid, "operations": [{"operation": op}]}
+    path = "software/ll/stm32n6xx_ll_tim.h"
+    bundle = {"catalog": {op: {"path": path, "locator": "L1741-L1750", "text": "inline C fixture"}},
+              "manifest": {"target": "TIM"}, "requirements": {},
+              "handoff": {"design": {"upstream_assumptions": [], "deviations": [], "interfaces": [], "analyses": []}}}
+    inventory = {op: {"function": "void LL_TIM_EnableCounter(TIM_TypeDef *TIMx)",
+                      "detailed_design": {"effects": "enable counting", "concurrency": "caller allocation"}}}
+    iso = {k: [] for k in ("design_properties", "notations", "implementation", "implementation_properties", "coding_guidelines")}
+    profile = {"asil_b_design_practices": iso, "per_unit": [], "settings": {},
+               "uspec_quality": {"individual": [], "set": []}, "whole_detailed_design": [key]}
+    facts = {"header_defined_operations": {op: path}, "translation_units": [], "limits": "Caller build required."}
+    order = {"units": [unit], "pilot_operations": [op], "scope_count": 1, "total_operations": 2, "upstream_order": "WO-ARCH",
+             "input_receipt": "sealed-architecture", "acceptance_evidence_version": 1}
+    art = tmp_path / "workproducts/SWE.3"
+    art.mkdir(parents=True)
+    (art / "detailed_design.md").write_text("Scope links to architecture.")
+    monkeypatch.setattr(review, "unit_evidence", lambda *_: {"operations": inventory, "items": {op: {}}, "views": {}})
+    monkeypatch.setattr(review, "check_lists", lambda _: {key: "Verify implementation resource evidence."})
+    monkeypatch.setattr(swe2_acceptance, "settings", lambda *_: {})
+    monkeypatch.setattr(swe3_disposition, "rework_history", lambda *_: [])
+
+    def inspect(_, scope, checks, inputs, **kwargs):
+        if scope != "whole":
+            return {}
+        resources = json.loads(next(s["text"] for s in inputs if s["path"] == "trace-and-tools"))
+        assert resources["unit_resource_measurement"] == {uid: facts}
+        assert checks[0][0] == key and "do not infer zero" in checks[0][1]
+        raise ObservedPhaseScope
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    tools = {"summary": {}, "baseline": "frozen-baseline", "by_unit": {uid: {"resource_measurement": facts}}}
+    with pytest.raises(ObservedPhaseScope):
+        review.review_all(tmp_path, tmp_path, order, bundle, profile, SimpleNamespace(run=tmp_path), tools, lambda *a, **k: None)
+
+
 def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_contract(monkeypatch):
     import json
     from copy import deepcopy

@@ -165,18 +165,15 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
 
     def checked(doc):
         excerpt = " ".join(doc["corrected_excerpt"].split())
-        errors = []
         if len(excerpt) < 8 or excerpt not in " ".join(payload.split()):
-            errors.append("SWE3_AUTHOR_CHECKLIST_EXCERPT:quote the actual corrected artifact")
-        if doc["verified_baseline"] != evidence["baseline"]:
-            errors.append("SWE3_AUTHOR_CHECKLIST_BASELINE:copy the verified candidate digest")
-        return errors
+            return ["SWE3_AUTHOR_CHECKLIST_EXCERPT:quote the actual corrected artifact"]
+        return []
 
     receipt = runner.perform(
         "author",
         "complete-checklist-" + identity(finding["finding_id"])[:16],
         "Check off this single finding before inspection. Identify the source authority used, quote the corrected "
-        "artifact exactly, explain the observer or test that demonstrates the fix and reference the verified baseline. "
+        "artifact exactly and explain the observer or test that demonstrates the fix on the supplied candidate. "
         "Confirm which neighboring approvals were protected using the supplied comparison. State the actual "
         "remaining limitation if the evidence supports only a partial correction.",
         [
@@ -186,9 +183,9 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
             tasks.source("verified-tools", tool_results),
             tasks.source("scope-comparison", changes),
         ],
-        tasks.obj(authority=T, corrected_excerpt=T, observed_result=T, verified_baseline=T, protected_evidence=T),
+        tasks.obj(authority=T, corrected_excerpt=T, observed_result=T, protected_evidence=T),
         checked,
-        repair=stamp,
+        repair={**stamp, "verified_candidate": evidence["baseline"]},
     )
     return receipt["receipt_sha256"]
 

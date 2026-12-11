@@ -21,6 +21,7 @@ T = tasks.TEXT
 PORT = tasks.obj(name=T, direction={"type": "string", "enum": ["in", "out", "inout"]}, domain=T, constraints=T)
 MEMBER_CONSTANT = re.compile(r"\b\w+\s*(?:->|\.)\s*(\w+)\s*=(?!=)\s*([A-Z][A-Z0-9]+(?:_[A-Za-z0-9]+)+)\b")
 REGISTER_MASK = re.compile(r"\b((?:[A-Z][A-Z0-9]+_){2})[A-Za-z0-9_]+_MASK\b")
+POINTER_TYPE = re.compile(r"\b([A-Za-z_]\w*)(?:\s+(?:const|volatile|restrict))*\s*\*")
 C_LOCATOR = re.compile(
     r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
     r"\s*[:#,]?\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b"
@@ -492,8 +493,29 @@ def diagram_constant_issues(plantuml, constants):
     return issues
 
 
+def view_pointer_types(bundle, contracts):
+    types = defaultdict(set)
+    for op in contracts:
+        sig = bundle["functions"][op]
+        declarations = [sig["returns"], *(row["type"] for row in sig["params"])]
+        for declaration in declarations:
+            for name in POINTER_TYPE.findall(declaration):
+                types[name.replace("_", "").casefold()].add(name)
+    return {key: next(iter(names)) for key, names in types.items() if len(names) == 1}
+
+
+def diagram_type_issues(plantuml, canonical):
+    issues = []
+    for name in sorted(set(POINTER_TYPE.findall(unescape(plantuml)))):
+        spelling = canonical.get(name.replace("_", "").casefold())
+        if spelling and spelling != name:
+            issues.append(f"SWE3_DIAGRAM_SOURCE_TYPE:{name}:use the delivered pointer type {spelling}")
+    return issues
+
+
 def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None, bundle=None):
     constants = view_member_constants(bundle, contracts) if bundle is not None and kind in ("activity", "state") else {}
+    types = view_pointer_types(bundle, contracts) if bundle is not None and kind in ("sequence", "static") else {}
 
     def verify(doc):
         try:
@@ -501,6 +523,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             if kind == "sequence" and not re.search(r"(?:->|-->)", text):
                 return ["SWE3_SEQUENCE_NO_INTERACTION:add a directed message between named participants"]
             if constants and (issues := diagram_constant_issues(text, constants)):
+                return issues
+            if types and (issues := diagram_type_issues(text, types)):
                 return issues
             render_diagram(text)
         except ValueError as exc:
@@ -527,6 +551,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
     data = [tasks.source("scope", unit), tasks.source("operation-contracts", contracts)]
     if constants:
         data.append(tasks.source("member-assignments-in-delivered-source", constants))
+    if types:
+        data.append(tasks.source("pointer-types-in-delivered-signatures", sorted(types.values())))
     if architecture:
         data.append(tasks.source("accepted-architecture", architecture))
     schema = diagrams.SCHEMAS[kind]

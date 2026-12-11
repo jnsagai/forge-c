@@ -563,6 +563,13 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
     architecture_inputs = {k: architecture[k] for k in ("interfaces", "upstream_assumptions", "deviations", "analyses")}
     if order.get("acceptance_evidence_version") == 1:
         architecture_inputs["upstream_assumptions"] = inherited_review_scope(order, bundle)
+    phase_tools = review_tool_facts(tools["summary"], "compile")
+    resources = {
+        uid: evidence["resource_measurement"] for uid, evidence in tools.get("by_unit", {}).items()
+        if "resource_measurement" in evidence
+    }
+    if resources:
+        phase_tools = {**phase_tools, "unit_resource_measurement": resources}
     global_sources = [
         tasks.source(
             "handoff",
@@ -582,7 +589,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             },
         ),
         tasks.source("agreed-architecture", architecture_inputs),
-        tasks.source("trace-and-tools", review_tool_facts(tools["summary"], "compile")),
+        tasks.source("trace-and-tools", phase_tools),
         tasks.source("design-decisions", (ws / "workproducts/SWE.3/detailed_design.md").read_text()),
     ]
     for uid, u in unit_summaries.items():
@@ -641,6 +648,10 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             "evidence that should already exist, or a gap in how findings or rework will reach the receiving party. "
             "A later rework decision or final package cannot yet exist during its own inspection. Keep unresolved "
             "technical findings on their individual checklist items and verify their final disposition at handoff.",
+            "S3-WH-02": "Use the supplied target measurements and unit-level analysis limits. "
+            "Report missing applicable evidence and its integration follow-up. For header-defined code, "
+            "syntax validation does not establish a numeric text size, data footprint or stack cost. "
+            "Use actual caller or target measurements for those quantities and do not infer zero.",
         }
         whole_checks = [
             (
