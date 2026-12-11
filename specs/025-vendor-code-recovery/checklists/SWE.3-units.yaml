@@ -4,6 +4,25 @@ phase: SWE.3
 status: draft
 phase_checklist: factory/checklists/v0.4-brownfield/SWE.3.yaml
 
+uspec_quality:
+  source: config/factory/swe1-requirements-quality.yaml
+  # Inherit the individual and set criteria. Their subjects here are USPEC items and the allocated unit contracts.
+  adaptations:
+    IQ-08:
+      property: Source-supported technical detail
+      criterion: Name the exact API, types, state, register effects or call ordering when they define the unit contract. Ground each prescribed implementation choice in the accepted sources or a reviewed design decision.
+    IQ-10:
+      property: Appropriate unit design detail
+      criterion: Give the inputs, preconditions and observable result at the unit boundary in sufficient detail to implement and independently verify the operation.
+    IQ-11:
+      criterion: Use EARS with one shall obligation, the named unit or operation, controlled API terms and a defined condition when applicable.
+    SQ-01:
+      criterion: Account for each allocated SWE.1 obligation and SWE.2 operation, scenario, interface or constraint. Explain derived unit obligations and any scope exceptions against the accepted sources.
+    SQ-06:
+      criterion: Resolve the links in both directions across SWE.1, SWE.2, the unit, its USPECs and the implementation symbols. Compare their meaning at each boundary.
+    SQ-10:
+      criterion: For each USPEC, SWE.4 can identify the exact operation, set the preconditions and inputs, and determine the expected outcome from the specification and its linked contract.
+
 review:
   record_fields:
     - order
@@ -34,8 +53,8 @@ stages:
     checks:
       - id: S3-IN-01
         phase_checks: [SWE3-01, SWE3-06]
-        verify: Verify the accepted SWE.1 and SWE.2 receipts, scoped target and all material hashes, including applicable hardware references, HAL guideline and original delivery.
-        evidence: Accepted receipt IDs and baseline manifests with source versions and applicability.
+        verify: Verify the accepted SWE.1 and SWE.2 receipts, scoped target and material hashes. Identify the development environment, applicable HSI, safety scope and allocated safety requirements, and applicable configuration or calibration data. Record the scope decision when ASIL B methods are applied to a QM order.
+        evidence: Accepted receipts, target and build manifests, device references, HAL guideline, original delivery and applicable safety input references.
       - id: S3-IN-02
         phase_checks: [SWE3-01, SWE3-06]
         verify: Keep upstream findings linked. Check inherited assumptions against current implementation evidence and retain any limits, affected behavior and revalidation steps.
@@ -82,20 +101,20 @@ stages:
     checks:
       - id: S3-SP-01
         phase_checks: [SWE3-01, SWE3-06, SWE3-10]
-        verify: Each USPEC item identifies one observable implementation behavior of an allocated operation with conditions and expected results. Include applicable edge and error behavior supported by the inputs.
-        evidence: Unit and operation ID, specification statement, accepted SWE.1 ID and applicable SWE.2 model references.
+        verify: Judge each individual USPEC against the adapted IQ criteria. Verify one EARS obligation, an exact operation, a reproducible precondition or trigger where applicable and one observable expected result. Identify the observation point and any referenced contract. Split independently failing outcomes.
+        evidence: Per-USPEC verdicts, operation and symbol, statement, linked SWE.1 and SWE.2 elements, and a SWE.4 verification objective with an independent expected result.
       - id: S3-SP-02
         phase_checks: [SWE3-06, SWE3-10]
-        verify: The links from accepted requirements through design, USPEC and source resolve in both directions. Each applicable requirement is refined, with shared constraints still owned by their component.
-        evidence: Stable object IDs, operation and symbol locators, and generated trace matrices.
+        verify: Apply the adapted SQ criteria to the complete set. Check semantic agreement and coverage of applicable nominal, boundary and error behavior across requirements, operations, USPECs and code. Check unique IDs and both trace directions, including each USPEC's own operation within a multi-operation unit.
+        evidence: Set-quality verdicts, variant and scenario coverage, operation and symbol locators, and generated trace matrices.
 
   - id: construction
     unit_types: [implementation_symbol, local_repair]
     checks:
       - id: S3-CO-01
         phase_checks: [SWE3-02, SWE3-04, SWE3-06, SWE3-07, SWE3-09]
-        verify: Bind each implementation symbol to its reviewed design and USPEC. Confirm the guideline revision and applicable rule IDs, and review relevant violations and justified alternatives.
-        evidence: Exact code locator and hash, code trace record, guideline findings and inspector disposition.
+        verify: Bind each symbol to its design and USPEC. Identify the applicable ST sections and automated rules for the pinned variant. Independently review their results and the remaining semantic rules, including HAL/LL layering, lifecycle, state, callback, interrupt and DMA behavior where applicable. Judge each deviation against the delivered code and the accepted design.
+        evidence: Exact symbol and hash, section or rule, tool result or inspection evidence, applicability and disposition of each difference.
       - id: S3-CO-02
         phase_checks: [SWE3-02, SWE3-08, SWE3-09]
         verify: The original delivery is intact. Any corrected copy changes only the authorized API behavior for a verified source divergence and carries a testable defect bound to a pinned authority.
@@ -142,10 +161,11 @@ stages:
         evidence: Acceptance settings and receipt, complete verdict inventory and downstream revalidation obligations.
 
 asil_b_design_practices:
-  authority: ISO 26262-6:2018 clauses 4.3, 8.4 and 8.5, Tables 5 and 6
+  authority: ISO 26262-6:2018 clauses 4.3, 5.4.3 and 8, Tables 1, 5 and 6
   source: https://www.iso.org/standard/68388.html
   applicability: Record the approved safety scope and applicable allocated software requirements, architecture and HSI. Have the inspector evaluate applicability and the evidence for any alternative.
   method_selection: Prefer higher-rated entries for ASIL B and justify how the selected method or combination meets the relevant objective under clause 4.3.
+  coding_guidelines: Map the six ASIL B highly recommended Table 1 topics to evidence for complexity control, the permitted language subset, strong typing, unambiguous graphical notation, style guides and naming conventions. Record applicable defensive and concurrency practices separately.
   design_properties:
     - {id: ISO6-8.4.3-A, property: Consistency, evidence: 'Agreement among design views, interfaces and trace records.'}
     - {id: ISO6-8.4.3-B, property: Comprehensibility, evidence: 'Defined terminology, legible behavior views and precise operation contracts.'}

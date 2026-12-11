@@ -32,7 +32,9 @@ The USART export contains distinct HAL and LL unit breakdown views. Its LL stati
 | Refine software requirements | One USPEC item | Named unit and operation, trigger and expected result, applicable branches and links to the accepted SWR and SWE.2 model elements. |
 | Construct or reconcile | One implementation symbol or verified defect | Exact source locator and fingerprint, code trace, construct or preserve decision, and any scoped local patch. |
 | Verify the candidate | One deterministic check result | Tool version, inputs, exact design and code hashes, result and bounded gaps. |
-| Inspect and accept | One independent verdict or phase acceptance record | Original inspector identity, checklist and evidence digests, findings and closure conditions, and final disposition. |
+| Inspect units, then the whole design | One independent USPEC, unit or whole-design verdict | Inspector identity, scope, source and checklist digests, verdict and closure condition. |
+| Rework an open finding | One inspector finding | Author checklist, affected artifacts and consumers, repeated checks and independent verdict on the revised baseline. |
+| Accept and communicate to SWE.4 | One phase receipt | Agreed design and code revisions, full verdict inventory, carried findings and assumptions, and a recorded handoff to the receiving parties. |
 
 Freeze every completed increment against its evidence and dependencies. Carry forward an independent PASS when the unit or item ID, inputs, checklist and inspector configuration are compatible and the evidence and its dependencies match. A change to a shared public contract, type, resource or timing assumption reopens its consumers. Preserve the source receipt of every reused verdict. On a finding, the author records the expected correction, the change, evidence of closure and adjacent checks before moving to the next item. The inspector independently closes findings. Continue rework when quality progress is verified.
 
@@ -44,7 +46,13 @@ The [SWE.3 review profile](checklists/SWE.3.yaml) assigns checks to individual u
 
 The pinned datasheet and reference manual govern documented device behavior. The delivered code supplies evidence of implementation and software behavior outside the coverage of those documents. Preserve the accepted SWE.1 and SWE.2 baselines. Carry justified upstream assumptions with their original finding IDs and revalidation steps. Record unresolved document applicability or contradictory authorities as engineering findings with the affected scope kept conditional.
 
+For TIM order `WO-F014-SWE2-TIMM-20261211-19`, decision D1 records direct register access by the delivered HAL and LL. Section 5 of ST's Cube2 HAL SAD v1.2 explicitly uses TIM as its HAL-on-LL example. The inspector must evaluate this difference against the exact STM32CubeN6 delivery, the accepted architecture and the scope of the guideline. Record the disposition and its downstream implications. A change to this component boundary requires upstream change control. [ST guideline](../../examples/0002-arm_55_rcc_st/hal_driver_guideline.md)
+
 Build an explicit chain from **SWE.1 SWR → SWE.2 component, operation, scenario or constraint → SWE.3 unit and USPEC → C file and symbol → SWE.4 verification input**. Each link resolves in both directions. Use Doxygen annotations where the trace profile applies. For frozen vendor files, use the existing [brownfield code trace map](../../factory/python/forge_factory/brownfield/trace.py) to bind exact external source locators and hashes. Build and simulation are verification sources. Carry approved allocations and record timing, CPU, stack, static RAM and flash estimates with their methods and configuration.
+
+Approved USPEC items are the primary source for SWE.4 unit tests. Derive each requirements-based test's setup, inputs and expected results from the linked USPEC and its referenced contract. Cover applicable nominal, boundary and error behavior. Link the test directly to the USPEC ID. Record a finding when the approved specification leaves the expected result ambiguous. Use the implementation to locate the code under test and assess coverage.
+
+Apply the 12 individual SWE.1 quality criteria to each USPEC and the 10 set criteria to the complete unit specifications using the adaptations in the [unit checklist](checklists/SWE.3-units.yaml). Each EARS statement expresses one independently observable obligation with one `shall`. Name the exact operation, types, states, register effects and ordering where they form part of the contract. In a grouped unit each USPEC identifies the particular operation it specifies. A SWE.4 author must be able to determine the expected result before reading the implementation.
 
 Keep the original delivery immutable. If the work order permits a local `FIX_ALLOWED` repair and conformance evidence verifies a document-to-code divergence, correct the affected behavior in an isolated copy. Bind the repair to the normative reference, accepted requirement, architecture element, unit and allowed code scope. Reproduce the original failure, verify the corrected copy with the same independent check and run applicable regressions. Use the inspected final code revision when freezing or rebuilding the as-built detail design.
 
@@ -60,6 +68,8 @@ The 4.0 base practices cover static design (`BP1`), dynamic design (`BP2`), unit
 
 ## ISO 26262 ASIL B methods and properties
 
+At intake, record the Part 6 clause 8.3 inputs, including the development environment, refined HSI, architecture, allocated software safety requirements and applicable configuration or calibration data. The accepted TIM order records QM scope with ASIL B methods used as engineering practices. For a safety-related unit, check that its design and implementation satisfy its actual allocations and agree with the architecture and applicable HSI under 8.4.2. Under 8.4.4, describe the internal design and behavior in enough detail to implement it. Assess the coding and modelling guidelines and development environment against the applicable Table 1 topics under 5.4.3. [ISO 26262-6:2018](https://www.iso.org/standard/68388.html)
+
 Under ISO 26262-6:2018 clause 8.4.3, the detailed design should demonstrate consistency, comprehensibility, maintainability and verifiability. Table 5 rates natural language and informal notation `++` for ASIL B. The proposal combines precise natural-language unit specifications with PlantUML, the selected UML notation. Semi-formal UML has a `+` rating in this table. [ISO 26262-6:2018](https://www.iso.org/standard/68388.html)
 
 Clause 8.4.5 checks whether the implementation preserves execution order, interface consistency, correct control and data flow, simplicity, readability, robustness, suitability for modification and verifiability. Table 6 gives eight ASIL B `++` ratings. They cover a single entry and exit, avoidance of dynamic objects or creation-time checks, initialization, avoiding reuse of variable names, limiting pointer use, avoiding implicit conversions, making control and data dependencies visible, and avoiding unconditional jumps. [Unit checklist](checklists/SWE.3-units.yaml)
@@ -68,17 +78,19 @@ Bind each applicable property to the allocated software requirements, architectu
 
 ## First implementation slice
 
-Use one bounded TIM responsibility with a small operation family and complete, accepted upstream trace. Configure the unit map and produce one static unit view, one behavior view where applicable, the unit specification and code bindings. Exercise the normal intake, tooling, independent inspection and checkpoint path. Demonstrate that a change to one unit leaves an unrelated unit reusable and reopens its actual consumers. Use the existing Feature 025 qualification for any local source correction.
+Qualify the normal work-order route on a bounded TIM slice with a multi-operation HAL unit and an LL unit. Declare the pilot scope and retain a disposition for the rest of the accepted operation inventory. Produce and render the unit designs, check their USPECs and then reconcile the vendor code. Obtain independent item, unit and whole-design verdicts on the frozen revisions. Rework one finding and verify that the affected unit and any dependent consumers reopen while an unrelated approved unit keeps its original receipt. Use the existing Feature 025 qualification for any local source correction.
 
-The [TIM base-lifecycle example](examples/TIM-base-lifecycle.puml) shows how two public functions can share one unit with separate USPEC items and C symbols. It uses `SWR-005`, `SWR-006` and `SWR-007` from `BL-SWE.1-003` and the delivered `HAL_TIM_Base_Init` and `HAL_TIM_Base_DeInit` bodies. Its SWE.2 references illustrate the proposed mapping and require confirmation against the accepted architecture receipt before reuse in a real order.
+Exercise the normal SWE.4 test planner on that handoff. An Init item and a DeInit item in the same unit must resolve to their respective C operations, with expected results from their own approved USPECs. The current planner assigns every function of the unit to each USPEC task. Qualifying this operation binding is part of the grouped profile's entry criteria. [SWE.4 test planner](../../factory/python/forge_factory/inspection/uspec_plan.py)
+
+The [TIM base-lifecycle example](examples/TIM-base-lifecycle.puml) shows how two public functions can share one unit with separate USPEC items and C symbols. TIM SWE.2 order 19 allocates `SWR-005`, `SWR-006`, `SWR-007` and both operations to `HAL_TIM / SC_TIM_10`. The three illustrative USPECs below each specify one outcome. The complete specification also needs separate sourced obligations for the other observable effects shown in the behavior view.
 
 ```markdown
 ## SWU-HAL-01: Base timer lifecycle
 - SWC: HAL_TIM
 - Functions: HAL_TIM_Base_Init, HAL_TIM_Base_DeInit
-- **USPEC-HAL-01-01** On a valid handle and base configuration, HAL_TIM_Base_Init invokes platform initialization only in RESET, configures the time base, sets the handle READY and returns HAL_OK. Traces: SWR-005
-- **USPEC-HAL-01-02** On a NULL handle, HAL_TIM_Base_Init returns HAL_ERROR before accessing the handle. Traces: SWR-006
-- **USPEC-HAL-01-03** On an initialized handle, HAL_TIM_Base_DeInit issues the peripheral disable, invokes the platform deinitialization callback, resets the channel and handle states, and returns HAL_OK. Traces: SWR-007
+- **USPEC-HAL-01-01** When initialization succeeds for a valid handle and base configuration, the HAL_TIM_Base_Init function shall set htim->State to HAL_TIM_STATE_READY before returning. Traces: SWR-005
+- **USPEC-HAL-01-02** If htim is NULL, then the HAL_TIM_Base_Init function shall return HAL_ERROR. Traces: SWR-006
+- **USPEC-HAL-01-03** When deinitialization succeeds for an initialized handle, the HAL_TIM_Base_DeInit function shall set htim->State to HAL_TIM_STATE_RESET before returning. Traces: SWR-007
 ```
 
 The current local LL author enumerates one unit per SWE.2 function and assembles code before rendering the detailed design. Keep that route available for previously issued work orders. The grouped vendor path will need an explicit profile and adapter to the accepted SWE.2 PlantUML evidence and trace inventory. The existing trace parser accepts multiple function names per unit and can be reused with the versioned grouped-unit mapping. See the [local LL author](../../factory/python/forge_factory/lrtx/swe3.py), [trace tooling](../../factory/python/forge_factory/inspection/swtrace.py) and [vendor recovery plan](plan.md).

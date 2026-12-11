@@ -19,6 +19,9 @@ def review_profile() -> dict:
     phase = load_yaml(SCOPES)
     units_path = SCOPES.parent / phase["unit_checklist"]
     units = load_yaml(units_path)
+    quality_spec = units["uspec_quality"]
+    quality_path = REPO_ROOT / quality_spec["source"]
+    quality = load_yaml(quality_path)
     base_path = REPO_ROOT / phase["base_checklist"]
     base = load_yaml(base_path)
     ancestor = REPO_ROOT / base["extends"]["path"]
@@ -42,10 +45,29 @@ def review_profile() -> dict:
             or any(not checks or not set(checks) <= set(assigned) for checks in aspice.values())
             or {key for row in unit_checks + cross_checks for key in row["phase_checks"]} != phase_checks):
         raise ValueError("SWE3_REVIEW_PROFILE_INVALID")
-    return {"sha256": swe2.identity([sha256_file(path) for path in (SCOPES, units_path, base_path, ancestor, policy_path)]),
+    profile_inputs = (SCOPES, units_path, base_path, ancestor, policy_path, quality_path)
+    uspec_quality = {level: [{**row, **quality_spec["adaptations"].get(row["id"], {})} for row in quality[level]]
+                     for level in ("individual", "set")}
+    return {"sha256": swe2.identity([sha256_file(path) for path in profile_inputs]),
             "per_unit": individual, "whole_detailed_design": assigned[len(individual):],
             "settings": policy["defaults"], "progress": phase["progress"],
-            "aspice_base_practices": aspice, "asil_b_design_practices": asil_b}
+            "aspice_base_practices": aspice, "asil_b_design_practices": asil_b, "uspec_quality": uspec_quality}
+
+
+def _inspection_matches(run: Path, baseline: str, summary: dict, reviews: dict) -> bool:
+    """Bind the producer's sealed summary to the archived inspection and its scoped verdicts."""
+    if "baseline" in summary:
+        return summary["baseline"] == baseline  # Previously supported self-contained summary.
+    expected = swe2.identity({**summary, "baseline": baseline, "by_scope": reviews})
+    for path in sorted(run.glob("inspection-[0-9]*.json"), reverse=True):
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            if swe2.identity(swe2.read(path)) == expected:
+                return True
+        except (OSError, ValueError):
+            continue  # Another cycle may hold the exact sealed inspection.
+    return False
 
 
 def accepted_architecture(run: Path) -> dict:
@@ -71,8 +93,8 @@ def accepted_architecture(run: Path) -> dict:
     inspection = receipt["inspection"]
     baseline = receipt["baseline"]
     checkpoint = swe2.read(run / "review-checkpoint.json")
-    if (baseline != inspection["baseline"] or baseline != checkpoint["baseline"]
-            or swe2.identity(inspection) != receipt["inspection_sha256"]):
+    if (baseline != checkpoint["baseline"] or swe2.identity(inspection) != receipt["inspection_sha256"]
+            or not _inspection_matches(run, baseline, inspection, checkpoint["reviews"])):
         raise ValueError("SWE3_SWE2_INSPECTION_CHANGED")
     design, _ = swe2.restore_checkpoint(run, order["inputs"], checkpoint["checklist"], policy)
     scopes, reviews = policy["checks"], checkpoint["reviews"]

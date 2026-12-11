@@ -4,6 +4,7 @@ import pytest
 
 from forge_factory.common import sha256_file
 from forge_factory.lrtx import swe2_acceptance as swe2
+from forge_factory.lrtx import swe2_aligned
 from forge_factory.lrtx.swe3_handoff import accepted_architecture, review_profile, unit_inventory
 
 
@@ -59,10 +60,43 @@ def upstream(tmp_path, *, with_finding=False):
 @pytest.mark.parametrize("with_finding", [False, True])
 def test_swe3_carries_the_accepted_swe2_result_and_original_findings(tmp_path, with_finding):
     run, frozen = upstream(tmp_path, with_finding=with_finding)
+    swe2.write(run / "inspection-000.json", {"baseline": "prior-rework-cycle"})
     handoff = accepted_architecture(run)
     assert handoff["baseline"] == frozen.name
     assert handoff["outcome"] == ("PASS_WITH_OPEN_FINDINGS" if with_finding else "PASS")
     assert len(handoff["open_findings"]) == with_finding
+
+
+@pytest.mark.parametrize("with_finding", [False, True])
+def test_swe3_reads_the_receipt_sealed_by_the_swe2_producer(tmp_path, with_finding):
+    run, frozen = upstream(tmp_path, with_finding=with_finding)
+    checkpoint_path = run / "review-checkpoint.json"
+    checkpoint = swe2.read(checkpoint_path)
+    review = checkpoint["reviews"]["HAL_TIM"]
+    review.update(inspected_baseline=frozen.name, inspector="swe2-inspector", reused=False,
+                  skill_sha256=swe2.identity("inspector-skill"))
+    checks = {row["id"]: {"severity_if_failed": "minor"} for row in review["items"]}
+    if with_finding:
+        finding = next(row for row in review["items"] if row["verdict"] == "FAIL")
+        finding.update(carry_forward=True, downstream_impact="Diagram caption only", closure_check="Compare labels",
+                       affected_element="Static view caption", correction="Correct label", evidence="architecture_static.puml")
+    seal(checkpoint_path, checkpoint, "sha256")
+    summary = swe2_aligned.score(checkpoint["reviews"], checks)
+    archived = {"baseline": frozen.name, "by_scope": checkpoint["reviews"], **summary}
+    inspection_path = run / "inspection-001.json"
+    swe2.write(inspection_path, archived)
+    (run / swe2.FINAL).unlink()
+    stop = swe2_aligned.quality_stop(summary, 1, "NO_VERIFIED_PROGRESS") if with_finding else None
+    assert swe2_aligned.finish(run, frozen.name, summary, stop=stop) == 0
+    assert accepted_architecture(run)["outcome"] == ("PASS_WITH_OPEN_FINDINGS" if with_finding else "PASS")
+
+    for changed in ({"baseline": "other"}, {"by_scope": {}}, {"passed": 0}):
+        swe2.write(inspection_path, {**archived, **changed})
+        with pytest.raises(ValueError, match="SWE3_SWE2_INSPECTION_CHANGED"):
+            accepted_architecture(run)
+    inspection_path.unlink()
+    with pytest.raises(ValueError, match="SWE3_SWE2_INSPECTION_CHANGED"):
+        accepted_architecture(run)
 
 
 def test_swe3_refuses_a_blocked_unsealed_or_modified_swe2_baseline(tmp_path):
@@ -113,6 +147,21 @@ def test_swe3_review_profile_binds_disjoint_scopes_and_shared_acceptance():
     assert {"S3-DD-05", "S3-CO-03", "S3-CO-04", "S3-VE-04"} <= set(profile["per_unit"])
     assert "S3-WH-01" in profile["whole_detailed_design"]
     assert [row["id"] for row in profile["progress"]][-2:] == ["rework", "handoff"]
+
+
+def test_swe3_uspec_review_preserves_swe1_quality_at_unit_design_level():
+    from forge_factory.common import REPO_ROOT, load_yaml
+
+    profile = review_profile()["uspec_quality"]
+    source = load_yaml(REPO_ROOT / "config/factory/swe1-requirements-quality.yaml")
+    for level in ("individual", "set"):
+        assert [row["id"] for row in profile[level]] == [row["id"] for row in source[level]]
+    individual = {row["id"]: row for row in profile["individual"]}
+    assert individual["IQ-05"] == source["individual"][4]
+    assert "API" in individual["IQ-08"]["criterion"]
+    assert "unit" in individual["IQ-10"]["criterion"]
+    assert "EARS" in individual["IQ-11"]["criterion"]
+    assert "SWE.4" in profile["set"][-1]["criterion"]
 
 
 def test_swe3_profile_binds_the_aspice_practices_and_asil_b_methods_and_properties():

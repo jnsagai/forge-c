@@ -2,7 +2,7 @@
 # Existing brownfield criteria and shared acceptance controls supply the phase gate.
 schema: forge-c/swe3-review-scopes/1
 phase: SWE.3
-version: 2
+version: 3
 status: draft
 base_checklist: factory/checklists/v0.4-brownfield/SWE.3.yaml
 unit_checklist: SWE.3-units.yaml
@@ -30,7 +30,8 @@ review_scopes:
     instructions: >-
       Inspect one software unit at a time. Use the applicable unit checklist and review its
       ownership, interface contract, behavior, specification items, implementation and tool evidence.
-      Record one verdict for each applicable check. Judge the applicable ASIL B methods, principles
+      Record individual USPEC quality verdicts before completing their unit. Record one verdict for
+      each applicable check. Judge the applicable ASIL B methods, principles
       and properties separately and cite evidence for their disposition, including justified alternatives.
   whole_detailed_design:
     key: SWE.3 baseline ID and check ID
@@ -50,7 +51,7 @@ review_scopes:
         evidence: Resource and safety analyses, revision-bound tool reports and inspected dispositions.
       - id: S3-WH-03
         phase_checks: [SWE3-06, SWE3-09, SWE3-10]
-        verify: Verify all required design, source, trace and review artifacts on one baseline. Include remaining findings, assumptions and independent closure conditions in the SWE.4 handoff. Record communication of the agreed design and developed units to affected parties.
+        verify: Verify all required design, source, trace and review artifacts on one baseline. Verify SWE.4 can resolve each approved USPEC to its own operation and expected result, including units with several operations. Include remaining findings, assumptions and independent closure conditions. Record communication of the agreed design and developed units to affected parties.
         evidence: Baseline receipt, forward and reverse trace matrices, unit verdict inventory, and versioned handoff and communication records.
 
 automotive_spice:

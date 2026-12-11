@@ -23,9 +23,10 @@ BaseLifecycle ..|> Lifecycle : implements
 BaseLifecycle --> Handle : configures handle and instance
 
 note right of BaseLifecycle
-  USPEC-HAL-01-01 / SWR-005 — initialize a valid handle
-  USPEC-HAL-01-02 / SWR-006 — reject a null Init handle
-  USPEC-HAL-01-03 / SWR-007 — deinitialize an initialized handle
+  Accepted architecture scenario SC_TIM_10
+  USPEC-HAL-01-01 / SWR-005 — READY state on successful Init
+  USPEC-HAL-01-02 / SWR-006 — HAL_ERROR for a null Init handle
+  USPEC-HAL-01-03 / SWR-007 — RESET state on successful DeInit
 
   Delivered source
   software/hal/stm32n6xx_hal_tim.c
