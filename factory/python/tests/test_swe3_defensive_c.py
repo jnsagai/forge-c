@@ -70,3 +70,27 @@ def test_defensive_lint_reports_limits_and_rejects_out_of_scope_sources(tmp_path
     stray.write_text("int stray;\n")
     with pytest.raises(ToolDenied, match="SWE3_DEFENSIVE_C_SCOPE"):
         validate_artifact(ctx, ValidateIn(path=stray.name, check="defensive_c"))
+
+
+@pytest.mark.skipif(not shutil.which("clang"), reason="requires the existing host Clang tool")
+def test_st_hal_header_uses_umbrella_and_attributes_real_output_reads(tmp_path):
+    from forge_factory.inspection.defensive_c import inspect_source
+
+    hal = tmp_path / "software/hal"
+    vendor = tmp_path / "inputs/vendor/include"
+    hal.mkdir(parents=True)
+    vendor.mkdir(parents=True)
+    source = hal / "tim.h"
+    source.write_text("#pragma once\n/** @param[out] result status */\n"
+                      "static inline void read_status(DMA_HandleTypeDef *result) { (*result)++; }\n")
+    (vendor / "other.h").write_text("static inline void dependency(void) {}\n")
+    (vendor / "stm32n6xx_hal.h").write_text('#pragma once\ntypedef unsigned DMA_HandleTypeDef;\n'
+                                             '#include "other.h"\n#include "tim.h"\n')
+    flags = ["-std=c11", "-I" + str(vendor), "-I" + str(hal)]
+    result = inspect_source(tmp_path, source, flags)
+    assert result["status"] == "FAIL" and result["definitions_checked"] == 1
+    assert result["findings"] == [{"rule": "SVP-I-OUTPUT_READ", "line": 3, "function": "read_status", "parameter": "result"}]
+    source.write_text(source.read_text().replace("(*result)++;", "*result = 0;"))
+    assert inspect_source(tmp_path, source, flags)["status"] == "PASS"
+    source.write_text(source.read_text().replace("*result = 0;", "*result = ;"))
+    assert inspect_source(tmp_path, source, flags)["issue"] == "DEFENSIVE_C_AST_COMPILE_FAILED"

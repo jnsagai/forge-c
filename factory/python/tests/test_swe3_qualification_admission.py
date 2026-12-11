@@ -10,6 +10,52 @@ from forge_factory.common import REPO_ROOT
 from forge_factory.lrtx.swe3_tasks import save
 
 
+def test_module_completion_requires_a_reviewed_full_handoff():
+    accept = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["module_accepted"]
+    order = {"pilot_operations": [], "through": "handoff", "scope_count": 228, "total_operations": 228}
+    sealed = {
+        "scope_count": 228,
+        "package_status": "REVIEW_CANDIDATE",
+        "phase_outcome": "PASS_WITH_OPEN_FINDINGS",
+        "handoff_to": "SWE.4",
+        "holds": [],
+    }
+    assert accept(order, sealed)
+    assert not accept({**order, "pilot_operations": ["A"]}, sealed)
+    assert not accept(order, {**sealed, "scope_count": 4})
+    assert not accept(order, {**sealed, "package_status": "QUALIFICATION_EVIDENCE"})
+    assert not accept(order, {**sealed, "holds": ["unresolved safety decision"]})
+
+
+def test_verification_retry_is_bound_to_the_failed_tool_artifact_and_actual_header(tmp_path):
+    match = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["matches_failure"]
+    root = tmp_path / "detailed-design"
+    ws = tmp_path / "workspace"
+    source = "software/hal/tim.h"
+    target = ws / source
+    target.parent.mkdir(parents=True)
+    target.write_bytes(b"/* original header */")
+    issue = "DEFENSIVE_C_AST_COMPILE_FAILED"
+    artifact = json.dumps(
+        {"path": source, "status": "BLOCKED", "issue": issue, "source_sha256": hashlib.sha256(target.read_bytes()).hexdigest()}
+    ).encode()
+    digest = hashlib.sha256(artifact).hexdigest()
+    raw = ws / "evidence/raw" / (digest + ".json")
+    raw.parent.mkdir(parents=True)
+    change = {"step": "verification", "issue": issue, "tool_evidence": {"path": source, "sha256": digest}}
+    reason = f"SWE3_DEFENSIVE_C_TOOL_INCOMPLETE:{source}:{[issue]}"
+    assert not match(root, change, reason)
+    raw.write_bytes(artifact)
+    assert match(root, change, reason)
+    assert not match(root, change, "SWE3_OTHER_FAILURE")
+    assert not match(root, {**change, "step": "construction"}, reason)
+    target.write_bytes(b"/* changed */")
+    assert not match(root, change, reason)
+    target.write_bytes(b"/* original header */")
+    raw.write_bytes(b"{}")
+    assert not match(root, change, reason)
+
+
 def test_native_failure_only_gets_a_new_order_for_its_verified_prevention(tmp_path):
     tick = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["tick"]
     lane, dep, orders = tmp_path / "qualification/test", tmp_path / "deployer", tmp_path / "lrtx/state/workorders"

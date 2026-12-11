@@ -22,6 +22,14 @@ from . import scope as S
 CONTRACT = REPO_ROOT / "specs/008-brownfield-work-orders/contracts/brownfield-workorder.schema.json"
 INTAKE_SCHEMA = "forge-c/delivery-intake/0.1"
 CODE_DIRS = ("software/ll/", "software/hal/", "software/src/")
+ST_HAL_UMBRELLA = "inputs/vendor/include/stm32n6xx_hal.h"
+
+
+def header_umbrella(relative: str, supplied: bool) -> str | None:
+    """ST HAL headers use the delivered umbrella to establish types and extension include order."""
+    if supplied and relative.startswith("software/hal/") and relative.endswith(".h"):
+        return Path(ST_HAL_UMBRELLA).name
+    return None
 
 
 class DeliveryBlocked(ValueError):
@@ -115,8 +123,8 @@ def build_check(files: dict[str, bytes], style: str, defines: list[str], secure:
                 tu = root / f"_check_{Path(rel).stem}.c"
                 # F015 (ST HAL): a delivered HAL header is used through the delivered umbrella stm32n6xx_hal.h (ST's
                 # documented usage; stm32n6xx_hal_crc_ex.h needs the types of stm32n6xx_hal_crc.h)
-                umbrella = '#include "stm32n6xx_hal.h"\n' if "inputs/vendor/include/stm32n6xx_hal.h" in files and \
-                    rel.startswith("software/hal/") else ""
+                required = header_umbrella(rel, ST_HAL_UMBRELLA in files)
+                umbrella = f'#include "{required}"\n' if required else ""
                 tu.write_text(f'{umbrella}#include "{Path(rel).name}"\n')
                 units.append(tu)
         log, rc, warnings = [], 0, 0

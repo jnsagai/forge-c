@@ -1,0 +1,92 @@
+import importlib
+import sqlite3
+import time
+
+import pytest
+from forge_factory.common import REPO_ROOT
+from forge_factory.lrtx.swe3_tasks import save
+
+
+def test_window_turnover_preserves_evidence_and_resumes_only_its_own_run(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    mod = importlib.import_module("swe3_qualification_window")
+    lane, owner = tmp_path / "qualification/tim", tmp_path / "deployer"
+    worker = lane / "worker"
+    work = tmp_path / "lrtx/state/workorders/WO-TIM"
+    detail = work / "detailed-design"
+    rid = "01M9JSNE526QVQD00P3CY4551M"
+    cfg = {
+        "lane": str(lane),
+        "deployer": str(owner),
+        "window_id": "tim",
+        "window_seconds": 21600,
+        "drain_seconds": 900,
+        "worker_units": ["standby"],
+    }
+    config = tmp_path / "config.json"
+    save(config, cfg)
+    window = {"id": "tim", "revision": "a" * 40, "STOP": "owner-receipt", "deadline": time.time() + 3600}
+
+    def owner_window(value):
+        save(owner / "state.json", {"window": value})
+        if value is None:
+            (owner / "WINDOW.json").unlink()
+        else:
+            save(owner / "WINDOW.json", value)
+
+    owner_window(window)
+    save(worker / "commands/01-pilot.json", {"work_order": work.name, "operations": ["A", "B"]})
+    save(worker / "done/01-pilot.json", {"work_order": work.name, "exit": 0, "fabro_run_id": rid})
+    native = work / "workspace/.forge-run/fabro_run_id"
+    native.parent.mkdir(parents=True)
+    native.write_text(rid)
+    database = worker / "fabro/storage/db/fabro.sqlite3"
+    database.parent.mkdir(parents=True)
+    with sqlite3.connect(database) as db:
+        db.execute("CREATE TABLE runs(id,status)")
+        db.execute("INSERT INTO runs VALUES (?,?)", (rid, "running"))
+    receipt = detail / "tasks/one" / ("b" * 64 + ".json")
+    save(receipt, {"proof": "approved item"})
+    marker = {"worker": True}
+    calls = []
+
+    def status(value):
+        with sqlite3.connect(database) as db:
+            db.execute("UPDATE runs SET status=?", (value,))
+
+    s = mod.Station(config)
+    monkeypatch.setattr(s, "native_pid", lambda: "31415" if marker["worker"] else None)
+
+    def control(action, received):
+        assert received == rid
+        calls.append(action)
+        status("paused" if action == "pause" else "running")
+
+    def official(action):
+        calls.append(action)
+        owner_window(None if action == "restore" else {**window, "revision": "c" * 40, "deadline": time.time() + 21600})
+        return "REQUESTED"
+
+    monkeypatch.setattr(s, "control", control)
+    monkeypatch.setattr(s, "official", official)
+    assert s.tick() == "IN_APPROVED_WINDOW" and not calls and not s.marker.exists()
+    owner_window({**window, "deadline": time.time() + 800})
+    assert s.tick() == "NATIVE_PAUSE_REQUESTED"
+    assert s.tick() == "RELEASING_NATIVE_WORKER"
+    assert mod.read(worker / "finish")["run"] == rid
+    assert mod.read(s.marker)["checkpoint"]
+    marker["worker"] = False
+    assert s.tick() == "RESTORING_OWNER"
+    assert s.tick() == "RESERVE"
+    assert s.tick() == "REQUESTED"
+    status("failed")  # Observed native paused-run state after a real Fabro server restart.
+    save(receipt, {"proof": "changed"})
+    with pytest.raises(ValueError, match="CHECKPOINT_CHANGED"):
+        s.tick()
+    save(receipt, {"proof": "approved item"})
+    marker["worker"] = True
+    save(lane / "worker-status.json", {"state": "READY"})
+    assert s.tick() == "RESUMING_CHECKPOINT"
+    assert s.tick() == "RESUMED"
+    assert calls == ["pause", "restore", "reserve", "resume"]
+    assert s.tick() == "IN_APPROVED_WINDOW"

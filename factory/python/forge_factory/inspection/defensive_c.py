@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
+from ..brownfield.delivery import ST_HAL_UMBRELLA, header_umbrella
 from ..common import sha256_bytes, sha256_file
 from ..mcp.sdk import run_argv, tool_version
 
@@ -90,7 +92,7 @@ def _inspect_ast(ast: dict, workspace: Path, path: Path, source: bytes) -> dict:
         directions = _directions(fn, active_file, declarations.get(fn.get("previousDecl"), {}))
         if fn.get("id"):
             declarations[fn["id"]] = directions
-        if active_file != path or loc.get("includedFrom") or not loc.get("tokLen"):
+        if active_file != path or not loc.get("tokLen"):
             continue
         body = next((child for child in fn.get("inner", []) if child.get("kind") == "CompoundStmt"), None)
         if body is None:
@@ -134,7 +136,9 @@ def inspect_source(workspace: Path, path: Path, flags: list[str]) -> dict:
                       "Alias analysis, guard ordering, ranges and safety reactions require other evidence."}
     if not shutil.which("clang"):
         return {**facts, "status": "UNAVAILABLE", "issue": "DEFENSIVE_C_CLANG_UNAVAILABLE"}
-    argv = ["clang", *flags, "-fsyntax-only", "-fparse-all-comments", "-Xclang", "-ast-dump=json", "-x", "c", str(path)]
+    umbrella = header_umbrella(path.relative_to(workspace).as_posix(), (workspace / ST_HAL_UMBRELLA).is_file())
+    inputs = ["-include", umbrella, "-include", str(path), "-x", "c", os.devnull] if umbrella else ["-x", "c", str(path)]
+    argv = ["clang", *flags, "-fsyntax-only", "-fparse-all-comments", "-Xclang", "-ast-dump=json", *inputs]
     result = run_argv(argv, workspace, 40, {"clang"})
     facts["tool_version"] = tool_version("clang")
     if result.exit_code:

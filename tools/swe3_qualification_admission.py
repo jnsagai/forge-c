@@ -56,6 +56,38 @@ def checked_source(lane, name):
     return selected
 
 
+def matches_failure(detail, change, reason):
+    evidence = change.get("tool_evidence")
+    if evidence:
+        digest, source, issue = evidence["sha256"], evidence["path"], change["issue"]
+        if not re.fullmatch(r"[a-f0-9]{64}", digest) or not re.fullmatch(r"software/(hal|ll|src)/[A-Za-z0-9_.-]+\.[ch]", source):
+            return False
+        ws = detail.parent / "workspace"
+        path, target = ws / "evidence/raw" / (digest + ".json"), ws / source
+        if not all(p.is_file() and not p.is_symlink() and p.resolve().is_relative_to(ws.resolve()) for p in (path, target)):
+            return False
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            return False
+        observed = read(path)
+        return (
+            change["step"] == "verification"
+            and reason == f"SWE3_DEFENSIVE_C_TOOL_INCOMPLETE:{source}:{[issue]}"
+            and observed.get("status") == "BLOCKED"
+            and observed.get("issue") == issue
+            and observed.get("path") == source
+            and observed.get("source_sha256") == hashlib.sha256(target.read_bytes()).hexdigest()
+        )
+    if not (detail / "activity.json").is_file():
+        return False
+    active = read(detail / "activity.json")
+    task = active.get("task")
+    if task not in change["tasks"] or f":{task}:" not in reason:
+        return False
+    visits = adjacent(detail / "tasks", task).glob("*.visit-*.json")
+    rejected = [r for p in visits if (r := read(p)).get("key") == active.get("key") and r.get("result") == "REVISE"]
+    return bool(rejected and change["issue"] in max(rejected, key=lambda r: r["attempt"]).get("issues", []))
+
+
 def corrected_request(lane, orders, prior, request, rid):
     """Consume only a correction linked by CRE to its qualified source, previous order and actual terminal symptom."""
     binding = lane / "qualified-corrections" / (prior.name + ".json")
@@ -63,10 +95,9 @@ def corrected_request(lane, orders, prior, request, rid):
         return None
     change = read(binding)
     detail = prior / "detailed-design"
-    if not (detail / "offline_gap.json").is_file() or not (detail / "activity.json").is_file():
+    if not (detail / "offline_gap.json").is_file():
         return None
     gap = read(detail / "offline_gap.json")
-    active = read(detail / "activity.json")
     if (
         gap.get("work_order") != prior.name
         or gap.get("package_status") != "BLOCKED"
@@ -80,12 +111,7 @@ def corrected_request(lane, orders, prior, request, rid):
         return None
     if change["source"] == request["source"] or adjacent(orders, change["work_order"]).exists():
         raise ValueError("SWE3_REPAIR_SOURCE_OR_ORDER_ALREADY_USED")
-    task = active.get("task")
-    if task not in change["tasks"] or f":{task}:" not in gap["reason"]:
-        return None
-    visits = adjacent(detail / "tasks", task).glob("*.visit-*.json")
-    rejected = [r for p in visits if (r := read(p)).get("key") == active.get("key") and r.get("result") == "REVISE"]
-    if not rejected or change["issue"] not in max(rejected, key=lambda r: r["attempt"]).get("issues", []):
+    if not matches_failure(detail, change, gap["reason"]):
         return None
     dbfile = orders.parent / "supervisor/incidents.sqlite3"
     with sqlite3.connect(dbfile.as_uri() + "?mode=ro", uri=True) as db:
@@ -112,8 +138,35 @@ def tick(lane, supervisor, product):
         return intake(lane, supervisor, product)
 
 
+def reviewed_handoff(selected, prior):
+    import sys
+
+    os.environ["FORGE_REPO_ROOT"] = str(selected)
+    sys.path.insert(0, str(selected / "factory/python"))
+    from forge_factory.lrtx.swe3_disposition import accepted_handoff
+    from forge_factory.lrtx.swe3_order import load_order
+
+    detail = prior / "detailed-design"
+    return load_order(detail), accepted_handoff(detail)
+
+
+def module_accepted(order, verdict):
+    return (
+        not order["pilot_operations"]
+        and order["through"] == "handoff"
+        and verdict["scope_count"] == order["scope_count"] == order["total_operations"] > 0
+        and verdict["package_status"] == "REVIEW_CANDIDATE"
+        and verdict["phase_outcome"] in ("PASS", "PASS_WITH_OPEN_FINDINGS")
+        and verdict["handoff_to"] == "SWE.4"
+        and not verdict["holds"]
+    )
+
+
 def intake(lane, supervisor, product):
     lane, supervisor = lane.resolve(), supervisor.resolve()
+    continuation = lane / "window-continuation.json"
+    if continuation.is_file() and read(continuation)["phase"] in ("DRAIN", "RELEASE", "RESERVE", "RESTORE"):
+        return "AWAITING_APPROVED_WINDOW_CONTINUATION"
     worker = lane / "worker"
     orders = lane.parent.parent / "lrtx/state/workorders"
     commands = sorted((worker / "commands").glob("*.json"))
@@ -141,7 +194,10 @@ def intake(lane, supervisor, product):
         if not row or row[0] not in ("failed", "succeeded"):
             return "AWAITING_NATIVE_MODULE" if module else "AWAITING_NATIVE_PILOT"
         if module and row[0] == "succeeded":
-            return "MODULE_NATIVE_COMPLETE"
+            order, verdict = reviewed_handoff(checked_source(lane, request["source"]), prior)
+            if not module_accepted(order, verdict):
+                raise ValueError("SWE3_MODULE_WITHOUT_REVIEWED_FULL_HANDOFF")
+            return "MODULE_ACCEPTED"
         if db.execute("SELECT 1 FROM runs WHERE status NOT IN ('succeeded','failed','archived') LIMIT 1").fetchone():
             return "GPU_ORDER_ACTIVE"
     window_path = supervisor / "WINDOW.json"
@@ -162,17 +218,7 @@ def intake(lane, supervisor, product):
         enqueue(last.parent / f"{seq:02d}-verified-correction.json", replacement)
         return "QUALIFIED_RETRY_QUEUED"
     selected = checked_source(lane, request["source"])
-    # Each controller invocation handles one admission. Import the same implementation that produced the evidence.
-    import sys
-
-    os.environ["FORGE_REPO_ROOT"] = str(selected)
-    sys.path.insert(0, str(selected / "factory/python"))
-    from forge_factory.lrtx.swe3_disposition import accepted_handoff
-    from forge_factory.lrtx.swe3_order import load_order
-
-    detail = prior / "detailed-design"
-    order = load_order(detail)
-    verdict = accepted_handoff(detail)
+    order, verdict = reviewed_handoff(selected, prior)
     if (
         order["pilot_operations"] != sorted(request["operations"])
         or order["through"] != "handoff"

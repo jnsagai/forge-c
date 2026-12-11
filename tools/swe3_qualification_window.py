@@ -1,0 +1,275 @@
+"""Drain and resume a native SWE.3 qualification at the boundary of its approved GPU reservation."""
+
+import argparse
+import fcntl
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+from http.client import HTTPConnection
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+from swe3_qualification_admission import adjacent, checked_source, module_accepted, read, reviewed_handoff
+
+
+def persist(path, value):
+    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+        json.dump(value, out, sort_keys=True)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, path)
+
+
+def verified_files(detail):
+    files = list((detail / "stages").glob("*.json")) + list((detail / "baselines").glob("*/baseline.json"))
+    files.extend(p for p in (detail / "tasks").glob("*/*.json") if re.fullmatch(r"[a-f0-9]{64}", p.stem))
+    return {str(p.relative_to(detail)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+
+
+def verify_checkpoint(detail, snapshot):
+    current = verified_files(detail)
+    if any(current.get(name) != sha for name, sha in snapshot.items()):
+        raise ValueError("SWE3_WINDOW_CHECKPOINT_CHANGED")
+
+
+def native_status(lane, rid):
+    database = lane / "worker/fabro/storage/db/fabro.sqlite3"
+    with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
+        row = db.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()
+    if row is None:
+        raise ValueError("SWE3_WINDOW_RUN_MISSING")
+    return row[0]
+
+
+def local_control(lane, config, action, rid):
+    if not re.fullmatch(r"[0-9A-HJKMNP-TV-Z]{26}", rid):
+        raise ValueError("SWE3_WINDOW_RUN_ID")
+    if action == "resume":
+        env = {**os.environ, "FABRO_HOME": str(lane / "worker/fabro/home/.fabro"), "FABRO_NO_UPGRADE_CHECK": "1"}
+        subprocess.run([config["fabro"], "resume", rid, "--detach"], env=env, check=True, timeout=60, stdout=subprocess.DEVNULL)
+        return
+    if action not in ("pause", "unpause"):
+        raise ValueError("SWE3_WINDOW_CONTROL_INVALID")
+    from forge_factory.fabro.client import load_token
+
+    token = load_token(str(lane / "worker/fabro/storage"))
+    if not token:
+        raise ValueError("SWE3_WINDOW_NATIVE_AUTH_MISSING")
+    connection = HTTPConnection("127.0.0.1", 32431, timeout=10)
+    try:
+        connection.request("POST", f"/api/v1/runs/{rid}/{action}", headers={"Authorization": "Bearer " + token})
+        response = connection.getresponse()
+        if response.status not in (200, 202, 204):
+            raise ValueError("SWE3_WINDOW_CONTROL_REFUSED")
+    finally:
+        connection.close()
+
+
+class Station:
+    def __init__(self, config_file):
+        self.file = config_file.resolve()
+        self.cfg = read(self.file)
+        self.lane = Path(self.cfg["lane"]).resolve()
+        self.supervisor = Path(self.cfg["deployer"]).resolve()
+        self.worker = self.lane / "worker"
+        self.marker = self.lane / "window-continuation.json"
+
+    def window(self):
+        path = self.supervisor / "WINDOW.json"
+        if not path.is_file():
+            return None
+        w = read(path)
+        if (
+            w != read(self.supervisor / "state.json").get("window")
+            or not w.get("STOP")
+            or not re.fullmatch(r"[a-f0-9]{40,64}", w.get("revision", ""))
+        ):
+            raise ValueError("SWE3_WINDOW_OWNER_STATE_UNBOUND")
+        return w
+
+    def native_pid(self):
+        for unit in self.cfg["worker_units"]:
+            check = subprocess.run(
+                ["systemctl", "--user", "show", unit, "-p", "MainPID", "--value"], text=True, capture_output=True, timeout=8
+            )
+            if check.returncode and "not found" not in check.stderr.lower():
+                raise RuntimeError("SWE3_WINDOW_SERVICE_STATUS_UNAVAILABLE")
+            value = check.stdout.strip()
+            if value.isdigit() and int(value):
+                return value
+        return None
+
+    def control(self, action, rid):
+        pid = self.native_pid()
+        if not pid:
+            raise ValueError("SWE3_WINDOW_NATIVE_SERVICE_MISSING")
+        subprocess.run(
+            [
+                "nsenter",
+                "--preserve-credentials",
+                "--target",
+                pid,
+                "--user",
+                "--net",
+                sys.executable,
+                "-B",
+                __file__,
+                str(self.file),
+                action,
+                rid,
+            ],
+            check=True,
+            timeout=70,
+        )
+
+    def official(self, method):
+        path = Path(self.cfg["owner_adapter"])
+        if hashlib.sha256(path.read_bytes()).hexdigest() != self.cfg["owner_adapter_sha256"]:
+            raise ValueError("SWE3_WINDOW_OWNER_ADAPTER_CHANGED")
+        spec = importlib.util.spec_from_file_location("approved_qualification_window", path)
+        api = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(api)
+        if api.LOCK.is_file():
+            return "OWNER_BUSY"
+        if method == "restore":
+            api.window_restore()
+        else:
+            api.window_release(self.cfg["window_id"], str(int(time.time()) + self.cfg["window_seconds"]))
+        return "REQUESTED"
+
+    def tick(self):
+        with (self.worker / ".admission.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            return self.advance()
+
+    def advance(self):
+        w = self.window()
+        state = read(self.marker) if self.marker.is_file() else {}
+        phase = state.get("phase", "IDLE")
+        if phase == "FINISHED":
+            return phase
+        command = max((self.worker / "commands").glob("*.json"), default=None)
+        if not command or not (self.worker / "done" / command.name).is_file():
+            return "AWAITING_NATIVE_ADMISSION"
+        request = read(command)
+        work = adjacent(self.lane.parent.parent / "lrtx/state/workorders", request["work_order"])
+        admission = read(self.worker / "done" / command.name)
+        rid = admission.get("fabro_run_id")
+        if admission.get("exit") or not rid:
+            return "NATIVE_ADMISSION_REQUIRES_MAINTENANCE"
+        if admission["work_order"] != work.name or rid != (work / "workspace/.forge-run/fabro_run_id").read_text().strip():
+            raise ValueError("SWE3_WINDOW_UNBOUND_NATIVE_RUN")
+        detail = work / "detailed-design"
+        status = native_status(self.lane, rid)
+        if phase == "IDLE":
+            if not w or w["id"] != self.cfg["window_id"]:
+                return "OWNER_HAS_GPU"
+            accepted = False
+            if status == "succeeded" and not request.get("operations"):
+                accepted = module_accepted(*reviewed_handoff(checked_source(self.lane, request["source"]), work))
+            if not accepted and time.time() < w["deadline"] - self.cfg["drain_seconds"]:
+                return "IN_APPROVED_WINDOW"
+            if status not in ("running", "succeeded", "failed"):
+                return "AWAITING_SAFE_NATIVE_CHECKPOINT"
+            state = {
+                "phase": "DRAIN",
+                "previous_window": w,
+                "order": work.name,
+                "run": rid,
+                "complete": accepted,
+                "requested_pause": status == "running",
+            }
+            persist(self.marker, state)
+            phase = "DRAIN"
+        if (state["order"], state["run"]) != (work.name, rid):
+            raise ValueError("SWE3_WINDOW_SELECTED_ORDER_CHANGED")
+        previous = state["previous_window"]
+        if phase == "DRAIN":
+            if w != previous:
+                raise ValueError("SWE3_WINDOW_CHANGED_DURING_DRAIN")
+            if status == "running" and state["requested_pause"]:
+                self.control("pause", rid)
+                return "NATIVE_PAUSE_REQUESTED"
+            if status not in ("paused", "failed", "succeeded"):
+                return "AWAITING_NATIVE_PAUSE"
+            state.update(
+                phase="RELEASE", resume=status == "paused" and state["requested_pause"], checkpoint=verified_files(detail)
+            )
+            persist(self.marker, state)
+            phase = "RELEASE"
+        if phase == "RELEASE":
+            if w and w != previous:
+                raise ValueError("SWE3_WINDOW_REPLACED_BEFORE_RELEASE")
+            if self.native_pid():
+                persist(self.worker / "finish", {"window": previous["revision"], "run": rid})
+                return "RELEASING_NATIVE_WORKER"
+            if w:
+                if self.official("restore") == "OWNER_BUSY":
+                    return "OWNER_BUSY"
+                return "RESTORING_OWNER"
+            state["phase"] = "FINISHED" if state["complete"] else "RESERVE"
+            persist(self.marker, state)
+            return state["phase"]
+        if phase == "RESERVE":
+            if not w:
+                if time.time() < state.get("next_request", 0):
+                    return "AWAITING_OWNER_RESERVATION"
+                state["next_request"] = time.time() + 300
+                persist(self.marker, state)
+                return self.official("reserve")
+            if w["id"] != self.cfg["window_id"] or w["revision"] == previous["revision"]:
+                return "AWAITING_NEW_APPROVED_WINDOW"
+            state.update(phase="RESTORE", new_window=w)
+            persist(self.marker, state)
+            phase = "RESTORE"
+        if phase == "RESTORE":
+            if w != state["new_window"] or time.time() >= w["deadline"] - self.cfg["drain_seconds"]:
+                raise ValueError("SWE3_WINDOW_CONTINUATION_LEASE_INVALID")
+            verify_checkpoint(detail, state["checkpoint"])
+            finish = self.worker / "finish"
+            if finish.exists():
+                if read(finish) != {"window": previous["revision"], "run": rid}:
+                    raise ValueError("SWE3_WINDOW_WORKER_TERMINATION_UNBOUND")
+                finish.unlink()
+            if not self.native_pid():
+                subprocess.run(["systemctl", "--user", "start", self.cfg["worker_units"][-1]], check=True, timeout=20)
+                return "STARTING_NATIVE_WORKER"
+            if read(self.lane / "worker-status.json").get("state") != "READY":
+                return "AWAITING_NATIVE_GPU"
+            if state["resume"] and status in ("failed", "paused"):
+                if (detail / "offline_gap.json").is_file():
+                    # Preserve a separately diagnosed product failure for the normal CAPA admission path.
+                    state["resume"] = False
+                elif not state.get("resume_sent"):
+                    self.control("resume" if status == "failed" else "unpause", rid)
+                    state["resume_sent"] = time.time()
+                    persist(self.marker, state)
+                    return "RESUMING_CHECKPOINT"
+                else:
+                    return "AWAITING_NATIVE_CONTINUATION"
+            if state["resume"] and status != "running" and status != "succeeded":
+                return "AWAITING_NATIVE_CONTINUATION"
+            state["phase"] = "IDLE"
+            persist(self.lane / ("window-resumed-" + previous["revision"] + ".json"), state)
+            persist(self.marker, {"phase": "IDLE"})
+            return "RESUMED"
+        raise ValueError("SWE3_UNKNOWN_WINDOW_PHASE")
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("config", type=Path)
+    cli.add_argument("action", nargs="?", choices=("pause", "unpause", "resume"))
+    cli.add_argument("run", nargs="?")
+    args = cli.parse_args()
+    station = Station(args.config)
+    if args.action:
+        local_control(station.lane, station.cfg, args.action, args.run)
+    else:
+        print(station.tick())
