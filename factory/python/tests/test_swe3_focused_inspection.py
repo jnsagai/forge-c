@@ -110,7 +110,8 @@ def test_focused_decision_binds_evidence_and_finding_fields_without_changing_the
     assert review.resolved_quote(custom, menu)["quotation"] in refs["E10"]
 
 
-def test_unit_inspection_can_use_original_vendor_body_and_helper_without_reopening_items(tmp_path, monkeypatch):
+@pytest.mark.parametrize("native_evidence", [False, True])
+def test_unit_inspection_can_use_original_vendor_body_and_helper_without_reopening_items(tmp_path, monkeypatch, native_evidence):
     class ObservedUnitScope(Exception):
         pass
 
@@ -146,11 +147,14 @@ def test_unit_inspection_can_use_original_vendor_body_and_helper_without_reopeni
         assert vendor[0].count(helper["text"]) == 1
         assert all(row["text"] in vendor[0] for row in bundle["catalog"].values())
         assert "exact spelling" in checks[0][1]
+        assert kwargs["guided"] is native_evidence
         raise ObservedUnitScope
 
     monkeypatch.setattr(review, "inspect", inspect)
     with pytest.raises(ObservedUnitScope):
         order = {"units": [{"id": uid, "operations": [{"operation": op} for op in data["operations"]]}]}
+        if native_evidence:
+            order["acceptance_evidence_version"] = 1
         review.review_all(tmp_path, tmp_path, order, bundle, profile, None, {"by_unit": {uid: {}}}, lambda *a, **k: None)
     assert inspected == [spec, uid + "-methods", uid]
 

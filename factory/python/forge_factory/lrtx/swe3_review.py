@@ -503,7 +503,9 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
         decisions = unit_decision_evidence(ws, unit_checks, u["id"])
         if decisions:
             src.append(tasks.source("author-unit-decisions-for-independent-evaluation", decisions))
-        unit_reviews[u["id"]] = inspect(runner, u["id"], unit_checks, src)
+        unit_reviews[u["id"]] = inspect(
+            runner, u["id"], unit_checks, src, guided=order.get("acceptance_evidence_version") == 1
+        )
         unit_summaries[u["id"]] = {
             "unit": u,
             "verdicts": normalized_verdicts(unit_reviews[u["id"]]),
