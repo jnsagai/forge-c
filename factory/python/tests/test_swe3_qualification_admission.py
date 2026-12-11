@@ -28,11 +28,12 @@ def test_module_completion_requires_a_reviewed_full_handoff():
     assert not accept(order, {**sealed, "holds": ["unresolved safety decision"]})
 
 
-def test_module_review_can_qualify_verification_evidence_without_allowing_driver_changes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("evidence_file", ["swe3_verification.py", "swe3_tasks.py"])
+def test_module_review_can_qualify_evidence_infrastructure_without_allowing_driver_changes(tmp_path, monkeypatch, evidence_file):
     runtime = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["module_review_runtime"]
     lane, prior = tmp_path / "lane", tmp_path / "orders/WO-PILOT"
     review = "factory/python/forge_factory/lrtx/swe3_review.py"
-    verification = "factory/python/forge_factory/lrtx/swe3_verification.py"
+    verification = f"factory/python/forge_factory/lrtx/{evidence_file}"
     driver = "software/hal/tim.c"
     original = {review: b"review", verification: b"report before", driver: b"exact code"}
 

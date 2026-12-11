@@ -120,18 +120,21 @@ class TaskRunner:
         reserve=6000,
         repair=None,
         return_review_proposal=False,
+        receipt_only=False,
     ):
         if return_review_proposal and role != "inspector":
             raise ValueError("SWE3_ONLY_INSPECTOR_MAY_PARTITION_CHECKS")
         binding = structured.RECOVERY_WORKSPACE.set(self.ws)
         try:
             return self._perform(
-                role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal
+                role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal,
+                receipt_only,
             )
         finally:
             structured.RECOVERY_WORKSPACE.reset(binding)
 
-    def _perform(self, role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal):
+    def _perform(self, role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal,
+                 receipt_only):
         if not re.fullmatch(r"[a-zA-Z0-9._-]{1,180}", task):
             raise ValueError("SWE3_INVALID_TASK_ID")
         model = self.roles[role]
@@ -191,6 +194,8 @@ class TaskRunner:
                             save(draft_path, draft)
                         return draft
                     previous = proposed
+        if receipt_only:
+            return None
         batch = NATIVE_BATCH.get()
         if batch and batch.receipt and time.monotonic() >= batch.deadline:
             raise ContinueStage(batch.receipt)

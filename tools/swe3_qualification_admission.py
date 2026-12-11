@@ -242,6 +242,7 @@ def module_review_runtime(lane, orders, prior, rid, selected):
         "factory/python/forge_factory/lrtx/swe3_review.py",
         "factory/python/forge_factory/lrtx/swe3_floor_items.py",
         "factory/python/forge_factory/lrtx/swe3_rework.py",
+        "factory/python/forge_factory/lrtx/swe3_tasks.py",
         "factory/python/forge_factory/lrtx/swe3_verification.py",
     }
     if not changed.intersection(review_files) or any(

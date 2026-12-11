@@ -149,7 +149,7 @@ def verify_independent_source(root, record):
             raise ValueError("SWE3_REVIEW_DISPOSITION_CHANGED:" + check)
 
 
-def recover_checks(runner, draft, section, sources, refs, verify, menus):
+def recover_checks(runner, draft, section, sources, refs, verify, menus, *, receipt_only=False):
     retained = {k: row for k, row in draft["answer"].items() if not verify({k: row})}
     rows, selected = resolve_batch_citations(retained, menus)
     corrected = [inspected_subset(runner, draft, draft["task"] + "-retained", rows, selected)] if retained else []
@@ -185,7 +185,10 @@ def recover_checks(runner, draft, section, sources, refs, verify, menus):
             tasks.obj(**{key: focused_schema(refs, menu)}),
             verify_one,
             criteria=[f"{key}: {criterion}"],
+            **({"receipt_only": True} if receipt_only else {}),
         )
+        if doc is None:
+            return None
         raw = doc["answer"][key]
         selected = raw["evidence"]
         chosen = {selected: menu[selected]} if selected in menu else {}
@@ -196,7 +199,7 @@ def recover_checks(runner, draft, section, sources, refs, verify, menus):
     return corrected
 
 
-def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, criterion_sources=None):
+def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, criterion_sources=None, receipt_only=False):
     """Keep approved independent batches when every input to that batch still matches."""
     result = {}
     for start in range(0, len(checks), batch):
@@ -211,6 +214,9 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
         menus = {
             key: citation_options(refs, {"quotation": detail, "reference": ""}) for key, detail in section
         } if guided else {}
+        if "IQ-12" in menus:
+            for label in sorted(item_labels):
+                menus["IQ-12"][f"{label}#{identity(scope)[:12]}"] = {"reference": label, "quotation": scope}
         schema = tasks.obj(**{key: DISPOSITION for key, _ in section})
         if guided:
             citation_schema = tasks.obj(**{**DISPOSITION["properties"], "reference": {"type": "string", "enum": list(refs)}})
@@ -258,12 +264,17 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
             return_review_proposal=True,
             criteria=[key + " " + detail for key, detail in section],
             reserve=6500,
+            **({"receipt_only": True} if receipt_only else {}),
         )
+        if doc is None:
+            return None
         if "receipt_sha256" in doc:
             rows, selected = resolve_batch_citations(doc["answer"], menus)
             documents = [inspected_subset(runner, doc, doc["task"] + "-resolved", rows, selected)] if selected else [doc]
         else:
-            documents = recover_checks(runner, doc, section, sources, refs, verify, menus)
+            documents = recover_checks(runner, doc, section, sources, refs, verify, menus, receipt_only=receipt_only)
+            if documents is None:
+                return None
         for checked in documents:
             for key, row in checked["answer"].items():
                 result[key] = {
@@ -274,6 +285,14 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     "evidence_sha256": identity([(s["path"], s["sha256"]) for s in inputs]),
                 }
     return result
+
+
+def inspect_specification(runner, scope, checks, sources, *, guided):
+    if guided:
+        retained = inspect(runner, scope, checks, sources, batch=12, receipt_only=True)
+        if retained is not None:
+            return retained
+    return inspect(runner, scope, checks, sources, batch=12, guided=guided)
 
 
 def normalized_verdicts(rows):
@@ -471,12 +490,12 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             progress("independent_review", "RUNNING", done, total, unit=u["id"], operation=op)
             for spec, item in items.items():
                 quality = [(q["id"], str(q)) for q in profile["uspec_quality"]["individual"]]
-                item_reviews[spec] = inspect(
+                item_reviews[spec] = inspect_specification(
                     runner,
                     spec,
                     quality,
                     [*op_material(bundle, u, op), tasks.source("unit-design", data["operations"][op]), tasks.source(spec, item)],
-                    batch=12,
+                    guided=order.get("acceptance_evidence_version") == 1,
                 )
             done += 1
         unit_tools = tools["by_unit"][u["id"]]

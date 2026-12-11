@@ -76,7 +76,8 @@ def test_focused_inspection_retains_valid_checks_and_independent_findings_across
     assert decisions["IQ-01"]["evaluation"] == good["evaluation"]
     assert decisions["IQ-02"]["status"] == "FINDING" and decisions["IQ-02"]["quotation"] == source["text"]
     runner.run, runner.previous = order("WO-NEXT", first), first
-    assert review.inspect(runner, *args) == decisions and inspector_records(runner.run, roles) == records and len(calls) == 2
+    assert review.inspect_specification(runner, *args, guided=True) == decisions
+    assert inspector_records(runner.run, roles) == records and len(calls) == 2
     raw = next((runner.run / "unverified-tasks/inspect-USPEC-X-1").glob("*.json"))
     changed = json.loads(raw.read_bytes())
     changed["answer"]["IQ-01"]["evaluation"] = "altered"
@@ -175,6 +176,36 @@ def test_attribution_can_cite_the_exact_uspec_id_on_its_frozen_source_header():
             return {"receipt_sha256": "independent-fixture", "answer": {"IQ-12": good}}
 
     assert review.inspect(Probe(), scope, [("IQ-12", "Identifiable and attributable")], sources)["IQ-12"]["status"] == "PASS"
+
+
+def test_changed_specification_first_inspection_offers_exact_id_without_a_citation_retry(tmp_path, monkeypatch):
+    root = tmp_path / "detailed-design"
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, root, None
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    runner.roles, runner.intake = {"inspector": "independent-fixture"}, {}
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "independent-skill"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 400},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    scope = "USPEC-HAL-10-01005"
+    calls = []
+
+    def inspector(packet, **kwargs):
+        calls.append(packet["task"])
+        menus = json.loads(next(s["text"] for s in packet["sources"] if s["path"] == "exact-excerpt-menu-by-criterion"))
+        match = next(k for k, v in menus["IQ-12"].items() if v == {"reference": "E01", "quotation": scope})
+        return {"errors": [], "doc": {"IQ-12": {"status": "PASS", "reference": "E01", "quotation": match,
+            "evaluation": "The artifact preserves its attributable identity.", "action": "", "target": "",
+            "classification": "NONE", "work_product": "NONE"}}}
+
+    monkeypatch.setattr(tasks.structured, "call", inspector)
+    check = [("IQ-12", "Identifiable and attributable")]
+    sources = [tasks.source(scope, {"authority": "RM0486", "requirements": ["SWR-007"]})]
+    answer = review.inspect_specification(runner, scope, check, sources, guided=True)["IQ-12"]
+    assert calls == [f"inspect-{scope}-1"] and answer["status"] == "PASS" and answer["quotation"] == scope
+    assert inspector_records(root, {"roles": runner.roles})[answer["receipt"]]["answer"]["IQ-12"]["quotation"] == scope
 
 
 def test_ll_unit_reinspection_receives_actual_resource_scope_and_only_current_unit_decisions(tmp_path, monkeypatch):
