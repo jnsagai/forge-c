@@ -9,6 +9,7 @@ from . import swe3_design as design
 from . import swe3_disposition as gate
 from . import swe3_review as review
 from . import swe3_tasks as tasks
+from . import swe3_vendor as vendor
 from . import swe3_verification as verify
 from .swe2_acceptance import identity, read
 from .swe3_handoff import SCOPES
@@ -24,7 +25,7 @@ PLAN = tasks.obj(
 )
 
 
-def inputs_for(ws, order, finding):
+def inputs_for(ws, order, finding, bundle):
     interfaces = read(ws / "workproducts/SWE.3/operation_interfaces.json")
     key = finding["scope_id"]
     scoped = set()
@@ -43,13 +44,16 @@ def inputs_for(ws, order, finding):
     data["VIEW"] = {k for k in interfaces["views"] if any(k.startswith(uid + "-") for uid in scoped)}
     if finding["group"] in ("whole", "presentation"):
         data["VIEW"].update(k for k in interfaces["views"] if not k.startswith("SWU-"))
-    data["CODE"] = data["CONTRACT"]
+    hardware_report = read(ws / vendor.REPORT)
+    qualified = bundle["manifest"].get("code_mode") == "FIX_ALLOWED" and hardware_report.get("open_divergence") is True
+    data["CODE"] = data["CONTRACT"] & ({vendor.OPERATION} if qualified else set())
     data["DECISION"] = {gate.REPORT}
     if finding["group"] == "items":
         data["USPEC"] = {key}
         op = interfaces["items"][key]["operation"]
-        for kind in ("CONTRACT", "ADD_USPEC", "CODE"):
+        for kind in ("CONTRACT", "ADD_USPEC"):
             data[kind] = {op}
+        data["CODE"] &= {op}
     if finding["group"] == "presentation":
         data = {kind: (values if kind == "DECISION" else set()) for kind, values in data.items()}
     return interfaces, data
@@ -190,7 +194,7 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
 
 
 def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
-    scope, actions = inputs_for(ws, order, finding)
+    scope, actions = inputs_for(ws, order, finding, bundle)
     kind, target = plan["action"], plan["target"]
     if target not in actions[kind]:
         raise ValueError("SWE3_FIX_OUTSIDE_FINDING_SCOPE")
@@ -411,7 +415,7 @@ def run(ws, root, order, bundle, criteria, runner):
         )
         effort, detail = copy_candidate(current_ws, root, state, number)
         local = tasks.TaskRunner(effort, root, order["profile"], criteria["sha256"], runner.previous)
-        interfaces, permitted = inputs_for(current_ws, order, finding)
+        interfaces, permitted = inputs_for(current_ws, order, finding, bundle)
         options = {k: sorted(v) for k, v in permitted.items() if v}
 
         def verify_plan(answer, permitted=permitted):
@@ -425,7 +429,9 @@ def run(ws, root, order, bundle, criteria, runner):
             "Plan one localized correction for the inspector's finding. Give its exact unit, item, operation or view "
             "from the inventory. Name the source authority, the smallest change, the observable verification to run, "
             "and the neighboring approved evidence that must remain fixed. For an omitted requirement select ADD_USPEC; "
-            "for an existing obligation select USPEC. Source code may change only for a proven hardware disagreement.",
+            "for an existing obligation select USPEC. If the requested correction documents a vendor coding-rule "
+            "deviation or a tool limitation, select DECISION and cite the observed evidence without inventing a waiver. "
+            "Source code may change only for a proven hardware disagreement with a permitted CODE target.",
             [
                 tasks.source("finding", finding),
                 tasks.source("valid-repair-targets", options),
