@@ -283,6 +283,45 @@ def test_pilot_defers_only_assumptions_with_resolvable_out_of_scope_allocations(
     )
 
 
+def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_contract(monkeypatch):
+    from forge_factory.lrtx import swe3_review as review, swe3_tasks as tasks
+    from forge_factory.lrtx.swe3_handoff import review_profile
+
+    checks = [(key, key) for key in review_profile()["whole_detailed_design"]]
+    units = {
+        "SWU-HAL-10": {"public_interfaces": {"HAL_TIM_Base_Init": {"signature": "HAL_StatusTypeDef",
+                        "effects": "program the shared counter", "concurrency": "no concurrent register writes"}}},
+        "SWU-LL-13": {"public_interfaces": {"LL_TIM_EnableCounter": {"signature": "void",
+                        "effects": "enable the shared counter", "concurrency": "caller excludes concurrent access"}}},
+    }
+    inputs = [tasks.source(path, path) for path in (
+        "handoff", "agreed-architecture", "trace-and-tools", "design-decisions",
+        "set-quality-assessment", "rework-and-handoff-controls",
+    )] + [tasks.source(uid, record) for uid, record in units.items()]
+    architecture = {"interfaces": ["shared counter"], "analyses": "ownership", "deviations": [], "upstream_assumptions": []}
+    constraints = [{"affected_operations": ["HAL_TIM_Base_Init"]}]
+    seen = []
+
+    def inspector(runner, scope, assigned, evidence, *, first):
+        assert scope == "whole"
+        ids = [key for key, _ in assigned]
+        indexed = {row["path"]: row["text"] for row in evidence}
+        seen.append((first, ids, indexed))
+        return {key: {"scope": scope, "check": key} for key in ids}
+
+    monkeypatch.setattr(review, "inspect", inspector)
+    verdicts = review.inspect_full_design(None, checks, inputs, units, architecture, constraints)
+    assert set(verdicts) == {key for key, _ in checks}
+    assert [first for first, _, _ in seen] == [1, 3, 4]
+    assert seen[1][1] == ["S3-WH-01"]
+    for uid in units:
+        assert seen[1][2][uid] == tasks.source(uid, units[uid])["text"]
+        assert "concurrency" not in seen[2][2][uid]
+    assert "HAL_TIM_Base_Init" in seen[0][2]["inherited-assumption-implementation"]
+    assert "LL_TIM_EnableCounter" not in seen[0][2]["inherited-assumption-implementation"]
+    assert "set-quality-assessment" in seen[2][2] and "rework-and-handoff-controls" in seen[2][2]
+
+
 @pytest.mark.parametrize("changed", [None, "contract", "code", "inspection", "author_receipt"])
 def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_dependencies(tmp_path, monkeypatch, changed):
     from forge_factory.lrtx import swe3_design as design, swe3_disposition as gate, swe3_tasks as tasks

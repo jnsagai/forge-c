@@ -180,7 +180,7 @@ def recover_checks(runner, draft, section, sources, refs, verify):
     return corrected
 
 
-def inspect(runner, scope, checks, inputs, *, batch=8):
+def inspect(runner, scope, checks, inputs, *, batch=8, first=1):
     """Keep approved independent batches when every input to that batch still matches."""
     sources = [tasks.source(f"E{n:02d}", s["path"] + "\n" + s["text"]) for n, s in enumerate(inputs, 1)]
     refs = {f"E{n:02d}": " ".join(s["text"].split()) for n, s in enumerate(inputs, 1)}
@@ -212,7 +212,7 @@ def inspect(runner, scope, checks, inputs, *, batch=8):
 
         doc = runner.perform(
             "inspector",
-            f"inspect-{scope}-{start + 1}",
+            f"inspect-{scope}-{start + first}",
             "Independently judge each assigned check against the supplied frozen evidence. Give its exact reference "
             "label E01, E02 etc and a verbatim quotation from the underlying evidence, then the engineering judgement. "
             "PASS requires demonstrated conformance. JUSTIFIED requires an applicable explicitly supported alternative "
@@ -302,6 +302,57 @@ def inherited_review_scope(order, bundle):
             "applicability": "RETAIN_FOR_FULL_MODULE" if deferred else "INDEPENDENT_REVIEW_REQUIRED",
         })
     return result
+
+
+def inspect_full_design(runner, checks, sources, unit_summaries, architecture, assumptions):
+    """Keep the complete cross-unit interface data out of packets for unrelated whole-design checks."""
+    inventory = {row["path"]: row for row in sources}
+    compact_units = [
+        tasks.source(uid, {**unit, "public_interfaces": {
+            op: facts["signature"] for op, facts in unit["public_interfaces"].items()
+        }})
+        for uid, unit in unit_summaries.items()
+    ]
+    boundary = tasks.source("agreed-architecture", {
+        "interfaces": architecture["interfaces"], "shared_resources_and_safety": architecture["analyses"],
+        "deviations": architecture["deviations"],
+        "assumption_limits": [
+            {k: row[k] for k in ("id", "scope", "downstream_impact", "revalidation")}
+            for row in architecture["upstream_assumptions"]
+        ],
+    })
+    interfaces = {op: facts for unit in unit_summaries.values() for op, facts in unit["public_interfaces"].items()}
+    cited = set()
+    for row in assumptions:
+        if "affected_operations" in row:
+            cited.update(row["affected_operations"])
+        cited.update(set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", str(row))) & interfaces.keys())
+    inherited_interfaces = tasks.source("inherited-assumption-implementation", {op: interfaces[op] for op in sorted(cited)})
+    batches = (
+        ({"S3-IN-01", "S3-IN-02"}, [
+            *(inventory[k] for k in ("handoff", "agreed-architecture", "trace-and-tools", "design-decisions")),
+            inherited_interfaces, *compact_units,
+        ]),
+        ({"S3-WH-01"}, [
+            inventory["handoff"], boundary, inventory["design-decisions"],
+            *(inventory[uid] for uid in unit_summaries),
+        ]),
+        ({"S3-UN-02", "S3-SP-02", "S3-RV-02", "S3-WH-02", "S3-WH-03"}, [
+            inventory[k] for k in (
+                "handoff", "agreed-architecture", "trace-and-tools", "design-decisions",
+                "set-quality-assessment", "rework-and-handoff-controls",
+            ) if k in inventory
+        ] + compact_units),
+    )
+    if set().union(*(ids for ids, _ in batches)) != {key for key, _ in checks}:
+        raise ValueError("SWE3_WHOLE_REVIEW_PACKET_SCOPE_CHANGED")
+    outcomes = {}
+    first = 1
+    for ids, evidence in batches:
+        assigned = [(key, detail) for key, detail in checks if key in ids]
+        outcomes.update(inspect(runner, "whole", assigned, evidence, first=first))
+        first += len(assigned)
+    return outcomes
 
 
 def review_all(ws, root, order, bundle, profile, runner, tools, progress):
@@ -455,7 +506,12 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
             )
             for key, detail in whole_checks
         ]
-    whole = inspect(runner, "whole", whole_checks, global_sources)
+    if order["pilot_operations"]:
+        whole = inspect(runner, "whole", whole_checks, global_sources)
+    else:
+        whole = inspect_full_design(
+            runner, whole_checks, global_sources, unit_summaries, architecture, architecture_inputs["upstream_assumptions"]
+        )
     from ..common import CONFIG_DIR
     from ..inspection import native_process_acceptance as native
 
