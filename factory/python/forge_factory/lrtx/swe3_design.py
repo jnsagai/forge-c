@@ -225,22 +225,31 @@ def authority_issues(item, operation_code=None):
     return issues
 
 
-def specification_mask_issues(item, operation_code):
+def specification_mask_choices(item, operation_code):
     if not operation_code:
-        return []
+        return {}
     known = defaultdict(set)
     for row in [operation_code, *operation_code.get("support", [])]:
         for symbol in REGISTER_MASK.finditer(strip_comments(row.get("text", ""))):
             known[symbol[1]].add(symbol[0])
-    issues = []
-    checked = set()
+    choices = {}
     for symbol in REGISTER_MASK.finditer(item["statement"] + "\n" + item["oracle"]):
         prefix, name = symbol[1], symbol[0]
-        if prefix in known and name not in checked and name not in known[prefix]:
-            issues.append(f"SWE3_USPEC_REGISTER_MASK:{name}:use the exact applicable vendor spelling from "
-                          + ", ".join(sorted(known[prefix])))
-        checked.add(name)
-    return issues
+        if prefix in known and name not in known[prefix]:
+            choices[name] = sorted(known[prefix])
+    return choices
+
+
+def specification_mask_issues(item, operation_code):
+    return [f"SWE3_USPEC_REGISTER_MASK:{name}:use the exact applicable vendor spelling from {', '.join(choices)}"
+            for name, choices in specification_mask_choices(item, operation_code).items()]
+
+
+def apply_specification_masks(row, replacements):
+    def update(field):
+        return REGISTER_MASK.sub(lambda match: replacements.get(match[0], match[0]), row[field])
+
+    return {**row, **{key: update(key) for key in ("condition", "response", "oracle")}}
 
 
 def inherited_reviewed_specs(root, order, bundle, designs, previous):
@@ -393,6 +402,28 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 repair=repair,
             )
             proposed = {"items": [{**row, "authority": fix["answer"]["authority"]}]}
+            corrections.append(fix["receipt_sha256"])
+        elif problems and all(issue.startswith("SWE3_USPEC_REGISTER_MASK:") for issue in problems):
+            choices = specification_mask_choices(spec_item(op, row), mat.get("code"))
+            schema = tasks.obj(**{name: {"type": "string", "enum": known} for name, known in choices.items()})
+
+            def verify_masks(replacements):
+                return verify_rows({"items": [apply_specification_masks(row, replacements)]})
+
+            fix = runner.perform(
+                "author",
+                f"bind-uspec-masks-{op}-{index}",
+                "Select the exact vendor symbol corresponding to each misspelled mask in this single obligation. "
+                "Use the supplied C excerpt, the meaning of each condition and its test oracle. "
+                "The factory applies the selected symbols without rewriting the obligation.",
+                [*material, tasks.source("item-to-correct", row), tasks.source("permitted-register-masks", choices)],
+                schema,
+                verify_masks,
+                criteria=BASE_RULES,
+                reserve=1500,
+                repair=repair,
+            )
+            proposed = {"items": [apply_specification_masks(row, fix["answer"])]}
             corrections.append(fix["receipt_sha256"])
         elif problems:
             fix = runner.perform(

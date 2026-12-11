@@ -70,3 +70,39 @@ def test_uspec_c_register_mask_spelling_matches_the_scoped_vendor_helper():
     item = {"statement": "Check TIM_CCER_CCxE_MASK and TIM_CCER_CCxNE_MASK.",
             "oracle": "Observe TIM_OTHER_ENABLED_MASK separately."}
     assert not design.specification_mask_issues(item, code)
+
+
+def test_mask_only_repair_does_not_rewrite_the_unit_specification(tmp_path, monkeypatch):
+    op = "HAL_TIM_Base_DeInit"
+    wrong, exact = "TIM_CCER_CCNX_MASK", "TIM_CCER_CCxE_MASK"
+    original = {"form": "when", "condition": f"{wrong} reads zero", "response": "clear CR1.CEN",
+                "oracle": "Observe CR1.CEN after the call.", "authority": "RM0486 section 54.4.3", "requirements": ["SWR-007"]}
+    source = {"direct": [{"id": "SWR-007"}], "code": {
+        "path": "stm32n6xx_hal_tim.c", "locator": f"{op}:L328-L369", "text": "__HAL_TIM_DISABLE(htim);",
+        "support": [{"path": "stm32n6xx_hal_tim.h", "locator": "__HAL_TIM_DISABLE:L1283-L1292",
+                     "text": "CCER & TIM_CCER_CCxE_MASK; CCER & TIM_CCER_CCxNE_MASK;"}],
+    }}
+    visits = []
+    monkeypatch.setattr(design, "operation_sources", lambda *_: source)
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            visits.append(task)
+            if task.startswith("propose-"):
+                answer = {"items": [original]}
+            else:
+                assert task == f"bind-uspec-masks-{op}-1"
+                assert schema["required"] == [wrong]
+                assert schema["properties"][wrong]["enum"] == [exact, "TIM_CCER_CCxNE_MASK"]
+                answer = {wrong: exact}
+            assert not verify(answer)
+            receipt = {"task": task, "key": tasks.identity(task), "answer": answer}
+            return {**receipt, "receipt_sha256": tasks.identity(receipt)}
+
+    result = design.spec_operation(Author(), {}, {}, op, {"answer": {}})
+    fixed = {**original, "condition": original["condition"].replace(wrong, exact)}
+    assert result["answer"]["items"] == [design.spec_item(op, fixed)]
+    assert visits == [f"propose-uspec-{op}", f"bind-uspec-masks-{op}-1"]
