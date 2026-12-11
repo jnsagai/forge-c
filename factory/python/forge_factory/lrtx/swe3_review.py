@@ -43,7 +43,47 @@ def citation_options(refs, prior):
     }
 
 
+def focused_schema(refs, options):
+    dispositions = DISPOSITION["properties"]
+    decisions = ["PASS", "JUSTIFIED"] + [
+        f"FINDING/{kind}/{product}"
+        for kind in dispositions["classification"]["enum"] if kind != "NONE"
+        for product in dispositions["work_product"]["enum"] if product != "NONE"
+    ]
+    return tasks.obj(
+        decision={"type": "string", "enum": decisions},
+        evidence={"type": "string", "enum": [*options, *refs]},
+        verbatim={"type": "string"},
+        evaluation=T,
+        action={"type": "string"},
+        target={"type": "string"},
+    )
+
+
 def resolved_quote(row, options):
+    if "decision" in row:
+        selection = row["evidence"]
+        if selection in options:
+            if row["verbatim"] and " ".join(row["verbatim"].split()) != options[selection]["quotation"]:
+                raise ValueError("SWE3_REVIEW_CITATION:leave verbatim empty when selecting an excerpt ID")
+            citation = options[selection]
+        else:
+            if not re.fullmatch(r"E[0-9]+", selection):
+                raise ValueError("SWE3_REVIEW_CITATION:unknown evidence selection")
+            citation = {"reference": selection, "quotation": row["verbatim"]}
+        choice = row["decision"].split("/")
+        if choice == ["PASS"] or choice == ["JUSTIFIED"]:
+            if row["action"].strip() or row["target"].strip():
+                raise ValueError("SWE3_REVIEW_FINDING_INCOMPLETE:only a finding has an action and target")
+            status, kind, product = choice[0], "NONE", "NONE"
+        elif len(choice) == 3 and choice[0] == "FINDING":
+            status, kind, product = choice
+        else:
+            raise ValueError("SWE3_REVIEW_DECISION_INVALID")
+        return {
+            **citation, "status": status, "classification": kind, "work_product": product,
+            "evaluation": row["evaluation"], "action": row["action"], "target": row["target"],
+        }
     option = options.get(row["quotation"])
     if option and row["reference"] == option["reference"]:
         return {**row, "quotation": option["quotation"]}
@@ -105,27 +145,34 @@ def recover_checks(runner, draft, section, sources, refs, verify):
         menu = citation_options(refs, original)
 
         def verify_one(doc, check=key, choices=menu):
-            return verify({check: resolved_quote(doc[check], choices)})
+            try:
+                row = resolved_quote(doc[check], choices)
+            except ValueError as exc:
+                return [str(exc)]
+            return verify({check: row})
 
         doc = runner.perform(
             "inspector",
             f"cite-{draft['task']}-{key}",
-            "Independently recheck only the named criterion against the frozen evidence. Give its disposition, "
-            "evaluation and finding fields. Choose evidence that supports the judgment. For quotation you can "
-            "return an exact excerpt ID from the menu and its E reference, or copy a short verbatim phrase "
-            "from any supplied source with its E reference. Report missing evidence as a finding.",
+            "Independently judge this one criterion using the frozen evidence. Select one decision. When it "
+            "is a finding, select its classification and work product together in that decision, then give "
+            "the exact target and corrective action. For PASS or JUSTIFIED leave target and action empty. "
+            "Select an evidence identifier in the evidence field. An excerpt identifier supplies its complete "
+            "citation: leave verbatim empty. To cite another passage, choose its bare E source label and copy "
+            "a short exact passage into verbatim. Give your engineering evaluation. Report missing evidence as a finding.",
             [
                 *sources,
                 tasks.source("previous-inspector-check", original),
                 tasks.source("failed-conditions", errors),
                 tasks.source("verbatim-excerpt-menu", menu),
             ],
-            tasks.obj(**{key: DISPOSITION}),
+            tasks.obj(**{key: focused_schema(refs, menu)}),
             verify_one,
             criteria=[f"{key}: {criterion}"],
         )
         raw = doc["answer"][key]
-        chosen = {raw["quotation"]: menu[raw["quotation"]]} if raw["quotation"] in menu else {}
+        selected = raw["evidence"]
+        chosen = {selected: menu[selected]} if selected in menu else {}
         rows = {key: resolved_quote(raw, chosen)}
         if verify(rows):
             raise ValueError("SWE3_UNVERIFIED_FOCUSED_INSPECTION:" + key)

@@ -61,7 +61,10 @@ def test_focused_inspection_retains_valid_checks_and_independent_findings_across
         menu = json.loads(next(s["text"] for s in p["sources"] if s["path"] == "verbatim-excerpt-menu"))
         selected = next(iter(menu))
         assert menu[selected]["quotation"] == "Observe the actual return value during the alternate branch."
-        return {"errors": [], "doc": {"IQ-02": {**bad, "reference": menu[selected]["reference"], "quotation": selected}}}
+        return {"errors": [], "doc": {"IQ-02": {
+            "decision": "FINDING/TECHNICAL/USPEC", "evidence": selected, "verbatim": "",
+            "evaluation": bad["evaluation"], "action": bad["action"], "target": bad["target"],
+        }}}
 
     monkeypatch.setattr(tasks.structured, "call", inspector)
     source = tasks.source("contract", "Observe the actual return value during the alternate branch.")
@@ -80,3 +83,28 @@ def test_focused_inspection_retains_valid_checks_and_independent_findings_across
     tasks.save(raw, changed)
     with pytest.raises(ValueError, match="CHANGED"):
         inspector_records(runner.run, roles)
+
+
+def test_focused_decision_binds_evidence_and_finding_fields_without_changing_the_judgment():
+    excerpt = "USPEC-X refines the requirement SWR-007."
+    refs = {"E10": excerpt}
+    token = f"E10#{tasks.identity(excerpt)[:12]}"
+    menu = {token: {"reference": "E10", "quotation": excerpt}}
+    schema = review.focused_schema(refs, menu)
+    passing = {"decision": "PASS", "evidence": token, "verbatim": "", "evaluation": "Trace confirmed.", "action": "", "target": ""}
+    assert not tasks.structured.validate(passing, schema)
+    assert review.resolved_quote(passing, menu) == {
+        **menu[token], "status": "PASS", "classification": "NONE", "work_product": "NONE",
+        "evaluation": "Trace confirmed.", "action": "", "target": "",
+    }
+    decorated = {**passing, "evidence": f"{excerpt} ({token})"}
+    assert tasks.structured.validate(decorated, schema)
+    with pytest.raises(ValueError, match="unknown evidence"):
+        review.resolved_quote(decorated, menu)
+    with pytest.raises(ValueError, match="verbatim"):
+        review.resolved_quote({**passing, "verbatim": "different text"}, menu)
+    with pytest.raises(ValueError, match="action and target"):
+        review.resolved_quote({**passing, "action": "Repair a missing trace."}, menu)
+    assert tasks.structured.validate({**passing, "decision": "PASS/TECHNICAL/USPEC"}, schema)
+    custom = {**passing, "evidence": "E10", "verbatim": "refines the requirement"}
+    assert review.resolved_quote(custom, menu)["quotation"] in refs["E10"]
