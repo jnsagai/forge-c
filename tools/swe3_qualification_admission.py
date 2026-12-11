@@ -142,6 +142,23 @@ def matches_failure(detail, change, reason, native=None):
     return bool(rejected and change["issue"] in max(rejected, key=lambda r: r["attempt"]).get("issues", []))
 
 
+def qualified_capa(orders, work_order, capa_id, fix_revision, source):
+    dbfile = orders.parent / "supervisor/incidents.sqlite3"
+    with sqlite3.connect(dbfile.as_uri() + "?mode=ro", uri=True) as db:
+        row = db.execute("SELECT record FROM cre_capa WHERE capa_id=?", (capa_id,)).fetchone()
+        if not row:
+            return False
+        capa = json.loads(row[0])
+        links = set(db.execute("SELECT kind,ref FROM cre_capa_links WHERE capa_id=?", (capa_id,)))
+    required = {("WORK_ORDER", work_order), ("FIX_REVISION", fix_revision), ("QUALIFIED_RUNTIME", source)}
+    return (
+        capa.get("state") in {"EFFECTIVENESS_OBSERVING", "EFFECTIVE"}
+        and capa.get("root_cause_status") == "VERIFIED"
+        and bool(capa.get("prevention_test_id"))
+        and required <= links
+    )
+
+
 def corrected_request(lane, orders, prior, request, rid, native=None):
     """Consume only a correction linked by CRE to its qualified source, previous order and actual terminal symptom."""
     binding = lane / "qualified-corrections" / (prior.name + ".json")
@@ -167,23 +184,42 @@ def corrected_request(lane, orders, prior, request, rid, native=None):
         raise ValueError("SWE3_REPAIR_SOURCE_OR_ORDER_ALREADY_USED")
     if not matches_failure(detail, change, gap["reason"], native):
         return None
-    dbfile = orders.parent / "supervisor/incidents.sqlite3"
-    with sqlite3.connect(dbfile.as_uri() + "?mode=ro", uri=True) as db:
-        row = db.execute("SELECT record FROM cre_capa WHERE capa_id=?", (change["capa_id"],)).fetchone()
-        if not row:
-            return None
-        capa = json.loads(row[0])
-        links = set(db.execute("SELECT kind,ref FROM cre_capa_links WHERE capa_id=?", (change["capa_id"],)))
-        required = {("WORK_ORDER", prior.name), ("FIX_REVISION", change["fix_revision"]), ("QUALIFIED_RUNTIME", change["source"])}
-        if (
-            capa.get("state") not in {"EFFECTIVENESS_OBSERVING", "EFFECTIVE"}
-            or capa.get("root_cause_status") != "VERIFIED"
-            or not capa.get("prevention_test_id")
-            or not required <= links
-        ):
-            return None
+    if not qualified_capa(orders, prior.name, change["capa_id"], change["fix_revision"], change["source"]):
+        return None
     checked_source(lane, change["source"])
     return {**request, "work_order": change["work_order"], "previous": prior.name, "source": change["source"]}
+
+
+def module_review_runtime(lane, orders, prior, rid, selected):
+    """Apply qualified review corrections to the next order after the pilot's own handoff verifies."""
+    binding = lane / "qualified-module-review" / (prior.name + ".json")
+    if not binding.exists():
+        return selected
+    change = read(binding)
+    if change["previous"] != prior.name or change["previous_source"] != selected.name or change["fabro_run_id"] != rid:
+        raise ValueError("SWE3_MODULE_REVIEW_CORRECTION_UNBOUND")
+    candidate = checked_source(lane, change["source"])
+    if candidate == selected or not change["corrections"] or not all(
+        qualified_capa(orders, prior.name, capa, revision, candidate.name) for capa, revision in change["corrections"].items()
+    ):
+        raise ValueError("SWE3_MODULE_REVIEW_CORRECTION_UNQUALIFIED")
+
+    def manifest(source):
+        return {relative: digest for digest, relative in (
+            row.split("  ", 1) for row in (lane / f"overlay-{source.name.removeprefix('source-')}.sha256").read_text().splitlines()
+        )}
+
+    previous, updated = manifest(selected), manifest(candidate)
+    changed = {path for path in previous.keys() | updated.keys() if previous.get(path) != updated.get(path)}
+    review_files = {
+        "factory/python/forge_factory/lrtx/swe3_review.py",
+        "factory/python/forge_factory/lrtx/swe3_floor_items.py",
+    }
+    if not changed.intersection(review_files) or any(
+        path not in review_files and not path.startswith("factory/python/tests/") for path in changed
+    ):
+        raise ValueError("SWE3_MODULE_REVIEW_CORRECTION_SCOPE")
+    return candidate
 
 
 def tick(lane, supervisor, product):
@@ -289,7 +325,8 @@ def intake(lane, supervisor, product):
     if next_order.exists():
         raise ValueError("SWE3_MODULE_ORDER_ALREADY_EXISTS")
     path = last.parent / f"{seq:02d}-qualified-full-module.json"
-    enqueue(path, {"work_order": product, "previous": prior.name, "through": "handoff", "source": selected.name})
+    chosen = module_review_runtime(lane, orders, prior, rid, selected)
+    enqueue(path, {"work_order": product, "previous": prior.name, "through": "handoff", "source": chosen.name})
     return "MODULE_QUEUED"
 
 

@@ -475,7 +475,8 @@ def test_offline_consumer_rechecks_inspector_inventory_and_never_promotes_a_pilo
         gate.accepted_handoff(root)
 
 
-def test_module_admission_waits_for_native_success_and_rechecks_inspection(completed_pilot, tmp_path, monkeypatch):
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_module_admission_waits_for_native_success_and_rechecks_inspection(completed_pilot, tmp_path, monkeypatch, upgrade):
     import hashlib
     import json
     import runpy
@@ -524,10 +525,57 @@ def test_module_admission_waits_for_native_success_and_rechecks_inspection(compl
     with pytest.raises(ValueError, match="QUALIFIED_RUNTIME_CHANGED"):
         tick(lane, dep, "WO-MODULE")
     (source / "revision").write_bytes(content)
+    chosen = source.name
+    if upgrade:
+        review_file = "factory/python/forge_factory/lrtx/swe3_review.py"
+
+        def candidate_file(extra):
+            manifest_rows = {"revision": content, review_file: b"qualified reviewer", **extra}
+            new_manifest = "".join(f"{hashlib.sha256(data).hexdigest()}  {name}\n"
+                                   for name, data in manifest_rows.items()).encode()
+            candidate_key = hashlib.sha256(new_manifest).hexdigest()[:16]
+            output = lane / ("source-" + candidate_key)
+            for name, data in manifest_rows.items():
+                member = output / name
+                member.parent.mkdir(parents=True, exist_ok=True)
+                member.write_bytes(data)
+            (lane / f"overlay-{candidate_key}.sha256").write_bytes(new_manifest)
+            return output.name
+
+        chosen = candidate_file({})
+        outside = candidate_file({"config/factory/process-acceptance-policy.yaml": b"changed gate"})
+        ticket = lane / "qualified-module-review" / "WO-FIXTURE.json"
+        change = {"previous": "WO-FIXTURE", "previous_source": source.name, "fabro_run_id": "native-pilot",
+                  "source": chosen, "corrections": {"LCAPA-TEST": "review-fix"}}
+        save(ticket, {**change, "fabro_run_id": "different-run"})
+        with pytest.raises(ValueError, match="MODULE_REVIEW_CORRECTION_UNBOUND"):
+            tick(lane, dep, "WO-MODULE")
+        db = completed_pilot.parent.parent.parent / "supervisor/incidents.sqlite3"
+        db.parent.mkdir(exist_ok=True)
+        with sqlite3.connect(db) as store:
+            store.execute("CREATE TABLE cre_capa (capa_id TEXT, record TEXT)")
+            store.execute("CREATE TABLE cre_capa_links (capa_id TEXT, kind TEXT, ref TEXT)")
+            store.execute("INSERT INTO cre_capa VALUES ('LCAPA-TEST', ?)", (json.dumps({
+                "state": "EFFECTIVENESS_OBSERVING", "root_cause_status": "VERIFIED", "prevention_test_id": "test",
+            }),))
+            store.executemany("INSERT INTO cre_capa_links VALUES ('LCAPA-TEST', ?, ?)",
+                              [("WORK_ORDER", "WO-FIXTURE"), ("FIX_REVISION", "review-fix"), ("QUALIFIED_RUNTIME", outside)])
+        save(ticket, change)
+        with pytest.raises(ValueError, match="MODULE_REVIEW_CORRECTION_UNQUALIFIED"):
+            tick(lane, dep, "WO-MODULE")
+        save(ticket, {**change, "source": outside})
+        with pytest.raises(ValueError, match="MODULE_REVIEW_CORRECTION_SCOPE"):
+            tick(lane, dep, "WO-MODULE")
+        with sqlite3.connect(db) as store:
+            store.execute("INSERT INTO cre_capa_links VALUES ('LCAPA-TEST','QUALIFIED_RUNTIME',?)", (chosen,))
+        save(ticket, change)
     assert tick(lane, dep, "WO-MODULE") == "MODULE_QUEUED"
     assert tick(lane, dep, "WO-MODULE") == "MODULE_QUEUED"
     files = sorted((work / "commands").glob("*.json"))
-    assert len(files) == 2 and "operations" not in json.loads(files[-1].read_bytes())
+    assert len(files) == 2
+    assert json.loads(files[-1].read_bytes()) == {
+        "work_order": "WO-MODULE", "previous": "WO-FIXTURE", "through": "handoff", "source": chosen,
+    }
 
 
 def test_final_proposal_survives_tool_failure_and_an_interrupted_successor_without_earning_early_credit(tmp_path, monkeypatch):
