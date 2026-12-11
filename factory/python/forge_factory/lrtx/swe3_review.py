@@ -257,6 +257,21 @@ def check_lists(profile):
     return table
 
 
+def delivered_unit_source(bundle, operations):
+    """Provide the original code and referenced definitions once per exact source range."""
+    excerpts = {}
+    for operation in operations:
+        code = bundle["catalog"][operation]
+        for excerpt in (code, *code.get("support", ())):
+            locator = f"{excerpt['path']}#{excerpt['locator']}"
+            if excerpts.setdefault(locator, excerpt["text"]) != excerpt["text"]:
+                raise ValueError("SWE3_CONFLICTING_VENDOR_EXCERPT:" + locator)
+    return tasks.source(
+        "sealed-vendor-implementation",
+        "\n\n".join(f"{locator}\n{text}" for locator, text in excerpts.items()),
+    )
+
+
 def review_all(ws, root, order, bundle, profile, runner, tools, progress):
     table = check_lists(profile)
     iso = profile["asil_b_design_practices"]
@@ -300,7 +315,14 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
         ]
         support_reviews[u["id"]] = inspect(runner, u["id"] + "-methods", iso_checks, src)
         src.append(tasks.source("assessed-methods", normalized_verdicts(support_reviews[u["id"]])))
-        unit_reviews[u["id"]] = inspect(runner, u["id"], [(k, table[k]) for k in profile["per_unit"]], src)
+        src.append(delivered_unit_source(bundle, data["operations"]))
+        unit_checks = [
+            (key, table[key] + " For a code identifier or value in a corrective action, cite its exact spelling in "
+             "the applicable supplied evidence. The sealed vendor implementation is the "
+             "original delivery. Use the verified construction evidence for any reconciled behavior.")
+            for key in profile["per_unit"]
+        ]
+        unit_reviews[u["id"]] = inspect(runner, u["id"], unit_checks, src)
         unit_summaries[u["id"]] = {
             "unit": u,
             "verdicts": normalized_verdicts(unit_reviews[u["id"]]),

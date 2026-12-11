@@ -108,3 +108,48 @@ def test_focused_decision_binds_evidence_and_finding_fields_without_changing_the
     assert tasks.structured.validate({**passing, "decision": "PASS/TECHNICAL/USPEC"}, schema)
     custom = {**passing, "evidence": "E10", "verbatim": "refines the requirement"}
     assert review.resolved_quote(custom, menu)["quotation"] in refs["E10"]
+
+
+def test_unit_inspection_can_use_original_vendor_body_and_helper_without_reopening_items(tmp_path, monkeypatch):
+    class ObservedUnitScope(Exception):
+        pass
+
+    uid, spec = "SWU-HAL-10", "USPEC-HAL-10-01004"
+    helper = {"path": "hal_tim.h", "locator": "__HAL_TIM_DISABLE:L1283-L1292", "text": "CCER & TIM_CCER_CCxE_MASK"}
+    bundle = {
+        "catalog": {
+            "Init": {"path": "tim.c", "locator": "Init:L1-L2", "text": "void Init(void) { __HAL_TIM_DISABLE(); }", "support": [helper]},
+            "DeInit": {"path": "tim.c", "locator": "DeInit:L8-L9", "text": "void DeInit(void) { __HAL_TIM_DISABLE(); }", "support": [helper]},
+        },
+        "manifest": {"target": "TIM"},
+        "handoff": {"design": {"upstream_assumptions": []}},
+    }
+    data = {"operations": {"Init": {}, "DeInit": {}}, "items": {"Init": {spec: {}}}, "views": {}}
+    profile = {
+        "asil_b_design_practices": {k: [] for k in ("design_properties", "notations", "implementation", "implementation_properties")},
+        "per_unit": ["S3-SP-01"], "uspec_quality": {"individual": []},
+    }
+    profile["asil_b_design_practices"]["coding_guidelines"] = []
+    monkeypatch.setattr(review, "unit_evidence", lambda *_: data)
+    monkeypatch.setattr(review, "check_lists", lambda _: {"S3-SP-01": "Check the specification."})
+    monkeypatch.setattr(review, "op_material", lambda *_: [])
+    inspected = []
+
+    def inspect(_, scope, checks, inputs, **kwargs):
+        inspected.append(scope)
+        vendor = [item["text"] for item in inputs if item["path"] == "sealed-vendor-implementation"]
+        if scope != uid:
+            assert not vendor
+            return {}
+        assert len(vendor) == 1
+        assert vendor[0].count(helper["locator"]) == 1
+        assert vendor[0].count(helper["text"]) == 1
+        assert all(row["text"] in vendor[0] for row in bundle["catalog"].values())
+        assert "exact spelling" in checks[0][1]
+        raise ObservedUnitScope
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    with pytest.raises(ObservedUnitScope):
+        order = {"units": [{"id": uid, "operations": [{"operation": op} for op in data["operations"]]}]}
+        review.review_all(tmp_path, tmp_path, order, bundle, profile, None, {"by_unit": {uid: {}}}, lambda *a, **k: None)
+    assert inspected == [spec, uid + "-methods", uid]
