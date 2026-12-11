@@ -475,15 +475,16 @@ def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_
     constraints = [{"affected_operations": ["HAL_TIM_Base_Init"]}]
     seen = []
 
-    def inspector(runner, scope, assigned, evidence, *, first):
+    def inspector(runner, scope, assigned, evidence, *, first, guided):
         assert scope == "whole"
+        assert guided
         ids = [key for key, _ in assigned]
         indexed = {row["path"]: row["text"] for row in evidence}
         seen.append((first, ids, indexed))
         return {key: {"scope": scope, "check": key} for key in ids}
 
     monkeypatch.setattr(review, "inspect", inspector)
-    verdicts = review.inspect_full_design(None, checks, sources("original", units), units, architecture, constraints)
+    verdicts = review.inspect_full_design(None, checks, sources("original", units), units, architecture, constraints, guided=True)
     assert set(verdicts) == {key for key, _ in checks}
     assert [first for first, _, _ in seen] == [1, 3, 4]
     assert seen[1][1] == ["S3-WH-01"]
@@ -501,12 +502,12 @@ def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_
     changed["verdicts"][0]["evidence"] = "new-receipt-for-the-same-interface"
     changed["verdicts"][1].update(status="PASS", evidence="fixed-unit-specification")
     seen.clear()
-    review.inspect_full_design(None, checks, sources("new-specification-baseline", corrected), corrected, architecture, constraints)
+    review.inspect_full_design(None, checks, sources("new-specification-baseline", corrected), corrected, architecture, constraints, guided=True)
     assert seen[1] == original[1]
     assert seen[2] != original[2]
     changed["view_fingerprints"]["sequence"] = "fixed-view"
     seen.clear()
-    review.inspect_full_design(None, checks, sources("new-view-baseline", corrected), corrected, architecture, constraints)
+    review.inspect_full_design(None, checks, sources("new-view-baseline", corrected), corrected, architecture, constraints, guided=True)
     assert seen[1] != original[1]
 
 

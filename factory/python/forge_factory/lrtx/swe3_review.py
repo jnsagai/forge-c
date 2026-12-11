@@ -347,7 +347,7 @@ def inherited_review_scope(order, bundle):
     return result
 
 
-def inspect_full_design(runner, checks, sources, unit_summaries, architecture, assumptions):
+def inspect_full_design(runner, checks, sources, unit_summaries, architecture, assumptions, *, guided=False):
     """Keep the complete cross-unit interface data out of packets for unrelated whole-design checks."""
     inventory = {row["path"]: row for row in sources}
     compact_units = [
@@ -403,9 +403,10 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
         raise ValueError("SWE3_WHOLE_REVIEW_PACKET_SCOPE_CHANGED")
     outcomes = {}
     first = 1
+    options = {"guided": True} if guided else {}
     for ids, evidence in batches:
         assigned = [(key, detail) for key, detail in checks if key in ids]
-        outcomes.update(inspect(runner, "whole", assigned, evidence, first=first))
+        outcomes.update(inspect(runner, "whole", assigned, evidence, first=first, **options))
         first += len(assigned)
     return outcomes
 
@@ -605,6 +606,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             quality,
             set_sources,
             batch=10,
+            guided=order.get("acceptance_evidence_version") == 1,
         )
     global_sources.append(tasks.source("set-quality-assessment", {k: normalized_verdicts(v) for k, v in per_set.items()}))
     whole_checks = [(k, table[k]) for k in profile["whole_detailed_design"]]
@@ -648,10 +650,11 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             for key, detail in whole_checks
         ]
     if order["pilot_operations"]:
-        whole = inspect(runner, "whole", whole_checks, global_sources)
+        whole = inspect(runner, "whole", whole_checks, global_sources, guided=order.get("acceptance_evidence_version") == 1)
     else:
         whole = inspect_full_design(
-            runner, whole_checks, global_sources, unit_summaries, architecture, architecture_inputs["upstream_assumptions"]
+            runner, whole_checks, global_sources, unit_summaries, architecture,
+            architecture_inputs["upstream_assumptions"], guided=order.get("acceptance_evidence_version") == 1,
         )
     from ..common import CONFIG_DIR
     from ..inspection import native_process_acceptance as native
