@@ -220,7 +220,8 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         items = list(row["answer"]["items"])
         keys = [key for key, v in scope["items"].items() if v["operation"] == op]
         idx = sorted(keys).index(target) if kind == "USPEC" else len(items)
-        direct = {r["id"] for r in design.operation_sources(bundle, op)["direct"]}
+        source = design.operation_sources(bundle, op)
+        direct = {r["id"] for r in source["direct"]}
 
         def check(answer):
             try:
@@ -232,7 +233,7 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                 changed[idx] = amended
             else:
                 changed.append(amended)
-            return design.specification_issues(op, direct, {"items": changed}) + design.authority_issues(amended)
+            return design.specification_issues(op, direct, {"items": changed}) + design.authority_issues(amended, source.get("code"))
 
         doc = runner.perform(
             "author",
@@ -267,7 +268,7 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         if unit is not None:
             view = target[len(unit["id"]) + 1 :]
             contracts = {r["operation"]: design_rows["operations"][r["operation"]]["answer"] for r in unit["operations"]}
-            doc = design.design_view(runner, unit, view, contracts, repair=stamp)
+            doc = design.design_view(runner, unit, view, contracts, repair=stamp, bundle=bundle)
         else:
             component = target.removesuffix("-static")
             members = [u for u in order["units"] if u["component"] == component]
@@ -309,7 +310,7 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         for view in ("state", "activity"):
             key = unit["id"] + "-" + view
             if definition["needs_" + view] and key not in design_rows["views"]:
-                design_rows["views"][key] = design.design_view(runner, unit, view, contracts, repair=stamp)
+                design_rows["views"][key] = design.design_view(runner, unit, view, contracts, repair=stamp, bundle=bundle)
         write_stage(root, order, "detailed_design", design_rows)
         revised = {k: v for k, v in decomposition.items() if k != "receipt_sha256"}
         revised["revision_receipt"] = doc["receipt_sha256"]

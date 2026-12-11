@@ -378,6 +378,74 @@ def test_swe3_unit_specification_configuration_binds_exact_revision_without_clai
     assert b[first]["source_specification_revision"] != a[first]["source_specification_revision"]
 
 
+def test_swe3_activity_rejects_garbled_vendor_constant_before_rendering(tmp_path, monkeypatch):
+    from forge_factory.lrtx import swe3_design as design, tools
+
+    op = "HAL_TIM_Base_DeInit"
+    unit = {"id": "SWU-HAL-10", "responsibility": "Time base"}
+    member = "htim->DMABurstState"
+    exact = "HAL_DMA_BURST_STATE_RESET"
+    broken = "HAL_DMA_BUR1:128;CLOCK/NVIC teardown"
+    bundle = {"catalog": {op: {"text": f"{member} = {exact};"}, "Another_Unit": {
+        "text": f"{member} = HAL_DMA_BUR1;",
+    }}}
+    rendered = []
+
+    def renderer(plantuml):
+        rendered.append(plantuml)
+        return b"<svg></svg>"
+
+    monkeypatch.setattr(design, "render_diagram", renderer)
+    monkeypatch.setattr(tools, "call", lambda *a, **k: {"status": "PASS"})
+
+    class Author:
+        ws = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author" and task == "view-SWU-HAL-10-activity"
+            exact_source = next(row["text"] for row in evidence if row["path"] == "member-assignments-in-delivered-source")
+            assert exact in exact_source and "HAL_DMA_BUR1" not in exact_source
+            fixed = {"steps": [{"action": f"{member} = {exact}", "guard": "", "on_true": [], "on_false": []}],
+                     "rationale": "Tracks reset."}
+            damaged = {**fixed, "steps": [{**fixed["steps"][0], "action": f"{member} = {broken}"}]}
+            issues = verify(damaged)
+            assert issues == [f"SWE3_DIAGRAM_SOURCE_CONSTANT:DMABurstState:HAL_DMA_BUR1:use the exact applicable value from {exact}"]
+            assert not rendered
+            assert not verify(fixed)
+            return {"answer": fixed}
+
+    output = design.design_view(Author(), unit, "activity", {op: {}}, bundle=bundle)
+    assert exact in output["answer"]["steps"][0]["action"]
+    assert len(rendered) == 1 and exact in rendered[0]
+
+
+def test_swe3_contract_rejects_input_only_for_a_directly_written_handle(monkeypatch):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = "HAL_TIM_Base_Init"
+    bundle = {"functions": {op: {"params": [
+        {"name": "htim", "type": "TIM_HandleTypeDef *"}, {"name": "config", "type": "const Config *"}
+    ]}}, "catalog": {op: {"text": """
+    if (htim->State == HAL_TIM_STATE_READY) {
+        htim->Lock = HAL_UNLOCKED;
+        htim->Init.Flags |= config->Flags;
+    }
+    /* config->Flags = 0; is not actual code. */
+    """}}}
+    monkeypatch.setattr(design, "op_material", lambda *a: [])
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            inputs = {"parameters": [{"name": "htim", "direction": "in"}, {"name": "config", "direction": "in"}]}
+            findings = verify(inputs)
+            assert len(findings) == 1 and findings[0].startswith("SWE3_PARAMETER_DIRECTION:htim:")
+            inputs["parameters"][0]["direction"] = "inout"
+            assert not verify(inputs)
+            return {"answer": inputs}
+
+    assert design.design_operation(Author(), bundle, {}, op)["answer"]["parameters"][0]["direction"] == "inout"
+
+
 def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_contract(monkeypatch):
     import json
     from copy import deepcopy

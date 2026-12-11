@@ -2,10 +2,12 @@
 
 import re
 import subprocess
-from collections import Counter
+from collections import Counter, defaultdict
+from html import unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ..brownfield.scope import strip_comments
 from ..common import load_yaml
 from ..inspection import ears
 from ..inspection.views import plantuml_jar
@@ -17,6 +19,11 @@ from .swe3_sources import operation_sources
 
 T = tasks.TEXT
 PORT = tasks.obj(name=T, direction={"type": "string", "enum": ["in", "out", "inout"]}, domain=T, constraints=T)
+MEMBER_CONSTANT = re.compile(r"\b\w+\s*(?:->|\.)\s*(\w+)\s*=(?!=)\s*([A-Z][A-Z0-9]+(?:_[A-Za-z0-9]+)+)\b")
+C_LOCATOR = re.compile(
+    r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
+    r"\s*[:#,]?\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b"
+)
 DESIGN = tasks.obj(
     purpose=T,
     parameters=tasks.array(PORT),
@@ -135,11 +142,22 @@ def op_material(bundle, unit, op):
 
 def design_operation(runner, bundle, unit, op, repair=None):
     signature = bundle["functions"][op]
+    code = strip_comments(bundle["catalog"][op]["text"])
+    directly_written = {
+        param["name"] for param in signature["params"]
+        if "*" in param["type"] and re.search(
+            rf"\b{re.escape(param['name'])}\s*->\s*\w+(?:\s*\.\s*\w+)*\s*(?:=(?!=)|[+\-*/%|&^]=|[<>]{{2}}=)", code
+        )
+    }
 
     def verify(doc):
         if Counter(p["name"] for p in doc["parameters"]) != Counter(p["name"] for p in signature["params"]):
             return ["SWE3_PARAMETER_COVERAGE:use each parameter in the supplied declaration exactly once"]
-        return []
+        return [
+            f"SWE3_PARAMETER_DIRECTION:{p['name']}:the delivered operation writes fields of this parameter. "
+            "Use inout if the operation also reads its incoming fields, otherwise use out."
+            for p in doc["parameters"] if p["name"] in directly_written and p["direction"] == "in"
+        ]
 
     return runner.perform(
         "author",
@@ -178,12 +196,31 @@ def specification_issues(op, direct, doc):
     return issues
 
 
-def authority_issues(item):
+def authority_issues(item, operation_code=None):
     authority = re.sub(r"[^a-z0-9]+", " ", item["authority"].lower()).strip()
     placeholders = {"", "n a", "na", "none", "tbd", "todo", "unused", "unused removed", "unknown", "placeholder", "not available"}
     if authority in placeholders:
         return ["SWE3_USPEC_AUTHORITY_UNRESOLVED:give an exact supplied manual section, delivered source locator or reviewed architecture decision"]
-    return []
+    if not operation_code:
+        return []
+    locations = []
+    for row in [operation_code, *operation_code.get("support", [])]:
+        bounds = re.fullmatch(r"([^:]+):L(\d+)-L(\d+)", row["locator"])
+        if bounds:
+            locations.append((Path(row["path"]), bounds[1], int(bounds[2]), int(bounds[3])))
+    issues = []
+    for cite in C_LOCATOR.finditer(item["authority"]):
+        file, symbol = cite["file"], cite["symbol"]
+        start, end = int(cite["start"]), int(cite["end"] or cite["start"])
+        if any(
+            (path.as_posix() == file or path.name == file or ("/" not in file and path.name.endswith("_" + file)))
+            and (symbol is None or symbol == name) and first <= start <= end <= last
+            for path, name, first, last in locations
+        ):
+            continue
+        available = ", ".join(f"{path}#{name}:L{first}-L{last}" for path, name, first, last in locations)
+        issues.append(f"SWE3_USPEC_AUTHORITY_UNRESOLVED:{cite[0]} does not resolve in the supplied C excerpts. Use {available}")
+    return issues
 
 
 def inherited_reviewed_specs(root, order, bundle, designs, previous):
@@ -280,6 +317,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
     mat = operation_sources(bundle, op)
     direct = {r["id"] for r in mat["direct"]}
 
+    def check_authority(item):
+        return authority_issues(item, mat.get("code"))
+
     def covers_parents(doc):
         allocated = {parent for row in doc["items"] for parent in row["requirements"]}
         return [] if allocated == direct else ["SWE3_DIRECT_REQUIREMENTS:cover exactly " + ", ".join(sorted(direct))]
@@ -313,7 +353,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 return [str(exc)]
             problems = specification_issues(op, expected_parents, {"items": rendered})
             for item in rendered:
-                problems.extend(authority_issues(item))
+                problems.extend(check_authority(item))
             if any(item["statement"] in seen for item in rendered):
                 problems.append("SWE3_USPEC_DUPLICATE:specify a distinct supported observation")
             return problems
@@ -325,9 +365,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 "author",
                 f"attribute-uspec-{op}-{index}",
                 "Name the exact supplied source and locator that supports this USPEC's behavior. Return the authority field only.",
-                [*material, tasks.source("item-to-correct", row)],
+                [*material, tasks.source("item-to-correct", row), tasks.source("failed-authority-check", problems)],
                 tasks.obj(authority=T),
-                authority_issues,
+                check_authority,
                 criteria=BASE_RULES,
                 repair=repair,
             )
@@ -412,12 +452,36 @@ def render_diagram(text):
         return svg
 
 
-def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None):
+def view_member_constants(bundle, contracts):
+    values = defaultdict(set)
+    for op in contracts:
+        code = bundle["catalog"][op]
+        for row in [code, *code.get("support", [])]:
+            for member, value in MEMBER_CONSTANT.findall(strip_comments(row["text"])):
+                values[member].add(value)
+    return {member: sorted(choices) for member, choices in sorted(values.items())}
+
+
+def diagram_constant_issues(plantuml, constants):
+    issues = []
+    for member, value in sorted(set(MEMBER_CONSTANT.findall(unescape(plantuml)))):
+        family = value.split("_", 2)[:2]
+        applicable = [choice for choice in constants.get(member, []) if choice.split("_", 2)[:2] == family]
+        if applicable and value not in applicable:
+            issues.append(f"SWE3_DIAGRAM_SOURCE_CONSTANT:{member}:{value}:use the exact applicable value from {', '.join(applicable)}")
+    return issues
+
+
+def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None, bundle=None):
+    constants = view_member_constants(bundle, contracts) if bundle is not None and kind in ("activity", "state") else {}
+
     def verify(doc):
         try:
             text = diagram_source({**elements, **doc})
             if kind == "sequence" and not re.search(r"(?:->|-->)", text):
                 return ["SWE3_SEQUENCE_NO_INTERACTION:add a directed message between named participants"]
+            if constants and (issues := diagram_constant_issues(text, constants)):
+                return issues
             render_diagram(text)
         except ValueError as exc:
             return [str(exc)]
@@ -441,6 +505,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         return [] if result["status"] == "PASS" else ["SWE3_AUTHOR_DIAGRAM_CHECK:" + str(result["issues"])[:350]]
 
     data = [tasks.source("scope", unit), tasks.source("operation-contracts", contracts)]
+    if constants:
+        data.append(tasks.source("member-assignments-in-delivered-source", constants))
     if architecture:
         data.append(tasks.source("accepted-architecture", architecture))
     schema = diagrams.SCHEMAS[kind]

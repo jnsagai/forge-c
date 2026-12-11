@@ -92,7 +92,7 @@ def stage(root, name):
                 kinds = ["static", "sequence"] + [k for k in ("activity", "state") if definition["needs_" + k]]
                 for kind in kinds:
                     publish(root, name, "RUNNING", len(evidence["operations"]), total, unit=unit["id"], view=kind)
-                    receipt = design.design_view(runner, unit, kind, contracts)
+                    receipt = design.design_view(runner, unit, kind, contracts, bundle=bundle)
                     evidence["views"][unit["id"] + "-" + kind] = receipt
             for component in sorted({u["component"] for u in units}):
                 members = [u for u in units if u["component"] == component]
