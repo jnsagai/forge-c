@@ -413,7 +413,7 @@ def test_frozen_handoff_rejects_relabelled_source_even_if_artifacts_match(tmp_pa
 
 
 @pytest.fixture
-def completed_pilot(tmp_path):
+def completed_pilot(tmp_path, request):
     """A synthetic receipt fixture exercises the consumer only. The actual engineering verdict comes from the live inspector."""
     from forge_factory.lrtx import swe3_disposition as gate
     from forge_factory.lrtx import swe3_vendor
@@ -464,21 +464,31 @@ def completed_pilot(tmp_path):
         "work_product": "NONE",
         "classification": "NONE",
     }
+    hold = getattr(request, "param", False)
     for group, scopes in gate.expected_checks(order, profile, items).items():
         verdicts[group] = {}
         for scope, checks in scopes.items():
             tag = scope + {"sets": "-set", "methods": "-methods"}.get(group, "")
             task = "inspect-" + tag + "-1"
+            replies = dict.fromkeys(checks, sample)
+            if group == "whole" and hold:
+                replies["S3-RV-02"] = {
+                    **sample, "status": "FINDING", "classification": "MISSING_EVIDENCE", "work_product": "UNIT",
+                    "target": "SWU-HAL-01", "action": "Provide the stage-bound rework evidence.",
+                }
             body = {
                 "key": identity(task),
                 "task": task,
                 "role": "swe3-inspector",
                 "model": "test-inspector",
-                "answer": dict.fromkeys(checks, sample),
+                "answer": replies,
             }
             seal = identity(body)
             save(root / "tasks" / task / (body["key"] + ".json"), {**body, "receipt_sha256": seal})
-            rows = {key: {**sample, "scope": tag, "check": key, "receipt": seal, "evidence_sha256": "fixture"} for key in checks}
+            rows = {
+                key: {**reply, "scope": tag, "check": key, "receipt": seal, "evidence_sha256": "fixture"}
+                for key, reply in replies.items()
+            }
             if group in ("whole", "presentation"):
                 verdicts[group] = rows
             else:
@@ -520,6 +530,88 @@ def test_offline_consumer_rechecks_inspector_inventory_and_never_promotes_a_pilo
     save(first, changed)
     with pytest.raises(ValueError, match="RECEIPT_CHANGED"):
         gate.accepted_handoff(root)
+
+
+@pytest.mark.parametrize("completed_pilot", [True], indirect=True)
+def test_only_a_qualified_exact_blocked_handoff_can_trigger_retry(completed_pilot, tmp_path, monkeypatch):
+    import hashlib
+    import json
+    import runpy
+    import sqlite3
+    import sys
+    import time
+
+    from forge_factory.common import REPO_ROOT
+    from forge_factory.lrtx import swe3_disposition as gate
+    from forge_factory.lrtx.swe3_tasks import save
+
+    root = completed_pilot
+    final = gate.verified_handoff(root)
+    assert final["package_status"] == "BLOCKED" and final["holds"] == ["whole/whole/S3-RV-02"]
+    assert "communication" not in final and not (root / "offline_gap.json").exists()
+    with pytest.raises(ValueError, match="HANDOFF_ACCEPTANCE_NOT_VERIFIED"):
+        gate.accepted_handoff(root)
+    tick = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["tick"]
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setenv("FORGE_REPO_ROOT", str(REPO_ROOT))
+    lane, dep = tmp_path / "qualification/test", tmp_path / "deployer"
+    worker = lane / "worker"
+
+    def runtime(content):
+        manifest = (hashlib.sha256(content).hexdigest() + "  revision\n").encode()
+        key = hashlib.sha256(manifest).hexdigest()[:16]
+        source = lane / f"source-{key}"
+        source.mkdir(parents=True)
+        (source / "revision").write_bytes(content)
+        (lane / f"overlay-{key}.sha256").write_bytes(manifest)
+        return source.name
+
+    old, fixed = runtime(b"prior"), runtime(b"qualified correction")
+    request = {"work_order": "WO-FIXTURE", "source": old, "operations": ["A", "B"], "through": "handoff"}
+    save(worker / "commands/01-pilot.json", request)
+    save(worker / "done/01-pilot.json", {"work_order": "WO-FIXTURE", "exit": 0, "fabro_run_id": "native-pilot"})
+    save(lane / "worker-status.json", {"state": "READY"})
+    window = {"STOP": "test-window", "deadline": time.time() + 3600}
+    save(dep / "WINDOW.json", window)
+    save(dep / "state.json", {"window": window})
+    rid = root.parent / "workspace/.forge-run/fabro_run_id"
+    rid.parent.mkdir(parents=True)
+    rid.write_text("native-pilot")
+    database = worker / "fabro/storage/db/fabro.sqlite3"
+    database.parent.mkdir(parents=True)
+    with sqlite3.connect(database) as db:
+        db.execute("CREATE TABLE runs (id TEXT, status TEXT)")
+        db.execute("INSERT INTO runs VALUES ('native-pilot','failed')")
+    cre = tmp_path / "lrtx/state/supervisor/incidents.sqlite3"
+    cre.parent.mkdir()
+    with sqlite3.connect(cre) as db:
+        db.execute("CREATE TABLE cre_capa (capa_id TEXT,record TEXT)")
+        db.execute("CREATE TABLE cre_capa_links (capa_id TEXT,kind TEXT,ref TEXT)")
+        case = {"state": "EFFECTIVENESS_OBSERVING", "root_cause_status": "VERIFIED", "prevention_test_id": "prevention:fixture"}
+        db.execute("INSERT INTO cre_capa VALUES ('LCAPA-TEST',?)", (json.dumps(case),))
+        db.executemany("INSERT INTO cre_capa_links VALUES ('LCAPA-TEST',?,?)", [
+            ("WORK_ORDER", "WO-FIXTURE"), ("FIX_REVISION", "review-fix"), ("QUALIFIED_RUNTIME", fixed),
+        ])
+    handoff_evidence = {
+        "receipt_sha256": final["receipt_sha256"],
+        "finding_id": final["holds"][0],
+        "inspector_receipt": final["open_findings"][0]["receipt"],
+    }
+    ticket = lane / "qualified-corrections/WO-FIXTURE.json"
+    fix = {
+        "previous": "WO-FIXTURE", "previous_source": old, "work_order": "WO-RETRY",
+        "source": fixed, "step": "handoff", "capa_id": "LCAPA-TEST", "fix_revision": "review-fix",
+        "fabro_run_id": "native-pilot",
+    }
+    save(ticket, {**fix, "handoff_evidence": {**handoff_evidence, "inspector_receipt": "wrong-finding"}})
+    assert tick(lane, dep, "WO-MODULE") == "QUALIFIED_CORRECTION_REQUIRED"
+    assert not list((worker / "commands").glob("*-verified-correction.json"))
+    save(ticket, {**fix, "handoff_evidence": handoff_evidence})
+    assert tick(lane, dep, "WO-MODULE") == "QUALIFIED_RETRY_QUEUED"
+    assert json.loads((worker / "commands/02-verified-correction.json").read_text()) == {
+        **request, "source": fixed, "previous": "WO-FIXTURE", "work_order": "WO-RETRY",
+    }
+    assert tick(lane, dep, "WO-MODULE") == "AWAITING_FABRO_ADMISSION"
 
 
 @pytest.mark.parametrize("upgrade", [False, True])

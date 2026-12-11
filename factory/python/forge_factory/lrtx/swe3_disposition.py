@@ -100,8 +100,8 @@ def publish_communication(root, order, package, baseline, snapshot, *, verify_on
     return messages
 
 
-def accepted_handoff(root):
-    """Recheck the sealed work order through independent inspection before consuming the handoff."""
+def verified_handoff(root):
+    """Recheck the sealed terminal disposition and the independent review it was based on."""
     from .swe3_handoff import review_profile
     from .swe3_order import STAGES, load_order
 
@@ -144,8 +144,31 @@ def accepted_handoff(root):
         raise ValueError("SWE3_HANDOFF_FILE_INVENTORY_CHANGED")
     if order.get("acceptance_evidence_version") == 1 and rework_handoff(root, order, trial) != result.get("rework_evidence"):
         raise ValueError("SWE3_HANDOFF_REWORK_EVIDENCE_CHANGED")
+    inspection = read(active / "stages/independent_review.json")
+    if (
+        inspection["order"] != order["order_sha256"]
+        or identity(inspection["evidence"]) != inspection["sha256"]
+        or inspection["evidence"]["baseline"] != trial["baseline"]
+    ):
+        raise ValueError("SWE3_HANDOFF_INSPECTION_CHANGED")
+    assessed = assessment(snapshot, root, order, criteria, inspection["evidence"])
+    outcome, package, opts, reason = disposition(root, order, criteria, assessed, trial["stop"])
+    if (
+        (outcome, package, opts, reason) != (result["phase_outcome"], result["package_status"], result["settings"], result["reason"])
+        or (assessed["passed"], assessed["total"], assessed["inspection_sha256"])
+        != (result["passed"], result["total"], result["inspection_sha256"])
+        or assessed["inspection_sha256"] != trial["assessment"]
+        or assessed["findings"] != result["open_findings"]
+        or assessed["holds"] != result["holds"]
+        or result["handoff_to"] != ("SWE.4" if package == "REVIEW_CANDIDATE" else None)
+    ):
+        raise ValueError("SWE3_HANDOFF_ACCEPTANCE_NOT_VERIFIED")
+    if package == "BLOCKED":
+        if "communication" in result:
+            raise ValueError("SWE3_BLOCKED_HANDOFF_HAS_COMMUNICATION")
+        return result
     if order.get("communication_version") == 1 and publish_communication(
-        root, order, result["package_status"], result["baseline"], snapshot, verify_only=True
+        root, order, package, result["baseline"], snapshot, verify_only=True
     ) != result.get("communication"):
         raise ValueError("SWE3_HANDOFF_COMMUNICATION_RECORD_CHANGED")
     workspace = root.parent / "workspace"
@@ -158,24 +181,13 @@ def accepted_handoff(root):
             or sha256_file(published) != checksum
         ):
             raise ValueError("SWE3_HANDOFF_PUBLISHED_FILE_CHANGED:" + relative)
-    inspection = read(active / "stages/independent_review.json")
-    if (
-        inspection["order"] != order["order_sha256"]
-        or identity(inspection["evidence"]) != inspection["sha256"]
-        or inspection["evidence"]["baseline"] != trial["baseline"]
-    ):
-        raise ValueError("SWE3_HANDOFF_INSPECTION_CHANGED")
-    assessed = assessment(snapshot, root, order, criteria, inspection["evidence"])
-    outcome, package, opts, _ = disposition(root, order, criteria, assessed, trial["stop"])
-    if (
-        package not in ("QUALIFICATION_EVIDENCE", "REVIEW_CANDIDATE")
-        or assessed["holds"]
-        or (outcome, package, opts) != (result["phase_outcome"], result["package_status"], result["settings"])
-        or (assessed["passed"], assessed["total"], assessed["inspection_sha256"])
-        != (result["passed"], result["total"], result["inspection_sha256"])
-        or assessed["inspection_sha256"] != trial["assessment"]
-        or assessed["findings"] != result["open_findings"]
-    ):
+    return result
+
+
+def accepted_handoff(root):
+    """Consume only a verified accepted package."""
+    result = verified_handoff(root)
+    if result["package_status"] not in ("QUALIFICATION_EVIDENCE", "REVIEW_CANDIDATE") or result["holds"]:
         raise ValueError("SWE3_HANDOFF_ACCEPTANCE_NOT_VERIFIED")
     return result
 

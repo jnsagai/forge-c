@@ -166,27 +166,50 @@ def corrected_request(lane, orders, prior, request, rid, native=None):
         return None
     change = read(binding)
     detail = prior / "detailed-design"
-    if not (detail / "offline_gap.json").is_file():
-        return None
-    gap = read(detail / "offline_gap.json")
     if (
-        gap.get("work_order") != prior.name
-        or gap.get("package_status") != "BLOCKED"
-        or gap.get("step") != change["step"]
-        or change["previous"] != prior.name
+        change["previous"] != prior.name
         or change["fabro_run_id"] != rid
         or change["previous_source"] != request["source"]
-        or not gap.get("reason", "").startswith(change["terminal_prefix"])
-        or not change["terminal_prefix"]
     ):
         return None
+    observed_handoff = change.get("handoff_evidence")
+    if observed_handoff:
+        if change["step"] != "handoff" or not (detail / "offline_review.json").is_file():
+            return None
+    elif not (detail / "offline_gap.json").is_file():
+        return None
+    else:
+        gap = read(detail / "offline_gap.json")
+        if (
+            gap.get("work_order") != prior.name
+            or gap.get("package_status") != "BLOCKED"
+            or gap.get("step") != change["step"]
+            or not change["terminal_prefix"]
+            or not gap.get("reason", "").startswith(change["terminal_prefix"])
+            or not matches_failure(detail, change, gap["reason"], native)
+        ):
+            return None
     if change["source"] == request["source"] or adjacent(orders, change["work_order"]).exists():
         raise ValueError("SWE3_REPAIR_SOURCE_OR_ORDER_ALREADY_USED")
-    if not matches_failure(detail, change, gap["reason"], native):
-        return None
     if not qualified_capa(orders, prior.name, change["capa_id"], change["fix_revision"], change["source"]):
         return None
-    checked_source(lane, change["source"])
+    candidate = checked_source(lane, change["source"])
+    if observed_handoff:
+        checked_source(lane, request["source"])
+        order, terminal = reviewed_handoff(candidate, prior, allow_blocked=True)
+        if (
+            order["through"] != request["through"]
+            or order["pilot_operations"] != sorted(request.get("operations", []))
+            or terminal["package_status"] != "BLOCKED"
+            or terminal["settings"]["manual_rework"]
+            or terminal["receipt_sha256"] != observed_handoff["receipt_sha256"]
+            or observed_handoff["finding_id"] not in terminal["holds"]
+            or not any(
+                row["finding_id"] == observed_handoff["finding_id"] and row["receipt"] == observed_handoff["inspector_receipt"]
+                for row in terminal["open_findings"]
+            )
+        ):
+            return None
     return {**request, "work_order": change["work_order"], "previous": prior.name, "source": change["source"]}
 
 
@@ -232,16 +255,17 @@ def tick(lane, supervisor, product):
         return intake(lane, supervisor, product)
 
 
-def reviewed_handoff(selected, prior):
+def reviewed_handoff(selected, prior, *, allow_blocked=False):
     import sys
 
     os.environ["FORGE_REPO_ROOT"] = str(selected)
     sys.path.insert(0, str(selected / "factory/python"))
-    from forge_factory.lrtx.swe3_disposition import accepted_handoff
+    from forge_factory.lrtx import swe3_disposition
     from forge_factory.lrtx.swe3_order import load_order
 
     detail = prior / "detailed-design"
-    return load_order(detail), accepted_handoff(detail)
+    verifier = swe3_disposition.verified_handoff if allow_blocked else swe3_disposition.accepted_handoff
+    return load_order(detail), verifier(detail)
 
 
 def module_accepted(order, verdict):
