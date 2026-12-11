@@ -83,7 +83,7 @@ def suite_name(unit: str) -> str:
 
 
 def build(ws: Path) -> dict:
-    from .swtrace import UNITS_MD, component_constraints, parse_units, swr_texts
+    from .swtrace import UNITS_MD, component_constraints, parse_units, specification_operation, swr_texts
 
     ws = Path(ws)
     md = ws / UNITS_MD
@@ -104,9 +104,13 @@ def build(ws: Path) -> dict:
                 raise PlanError(f"SWE4_UT_ID_SPACE_EXHAUSTED (first {first}, {sum(len(x['specs']) for x in units)} "
                                 "USPEC items)")
             oracle = [r for r in s["swrs"] if r not in constraints]
+            try:
+                target = specification_operation(u, s)
+            except ValueError as exc:
+                raise PlanError(str(exc)) from exc
             tasks.append({"ut": f"UT-{n:03d}", "kind": "requirement", "test_kind": uspec_kind(s["text"]),
                           "uspec": s["id"], "unit": u["id"],
-                          "functions": u["functions"], "behaviour": s["text"], "swrs": oracle,
+                          "functions": [target], "behaviour": s["text"], "swrs": oracle,
                           "constraints_verified_at_swe6": sorted(r for r in s["swrs"] if r in constraints),
                           "unknown_swrs": sorted(r for r in oracle if r not in texts)})
             n += 1
@@ -124,14 +128,12 @@ def load(ws: Path) -> dict | None:
 def current(ws: Path) -> dict:
     """The plan of this SWE.4 visit: the written plan while the frozen unit specification and SWE.1 trace it was made
     from are unchanged (closure tasks kept), else a new plan."""
-    from .swtrace import UNITS_MD
-
     old = load(ws)
-    md = Path(ws) / UNITS_MD
-    if old and md.is_file() and old.get("unit_specification", {}).get("sha256") == sha256_bytes(md.read_bytes()) \
-            and old.get("swe1_trace_sha256") == _trace_sha(ws):
+    fresh = build(ws)
+    if (old and old.get("unit_specification") == fresh["unit_specification"]
+            and old.get("swe1_trace_sha256") == fresh["swe1_trace_sha256"] and old.get("tasks") == fresh["tasks"]):
         return old
-    return build(ws)
+    return fresh
 
 
 def render_md(plan: dict) -> str:

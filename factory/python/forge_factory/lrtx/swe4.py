@@ -80,12 +80,15 @@ def plan_cases(ws: Path, write: bool = True) -> list[dict]:
     plan = P.current(ws)
     if write:
         V.write_scoped(ws, P.files(plan), "swe4_test_author")
-    us = {u["id"]: u for u in units(ws)}
+    operations = {u["function"]["name"]: u for u in units(ws)}
     reqs = _requirements(ws)
     eff = json.loads((ws / "workproducts/SWE.1/register_effects.json").read_text())["effects"]
     out = []
     for t in plan["tasks"]:
-        u = us.get(t["unit"])
+        operation, = t["functions"]
+        if operation not in operations:
+            raise P.PlanError(f"SWE4_OPERATION_INTERFACE_MISSING:{t['uspec']}:{operation}")
+        u = {**operations[operation], "id": t["unit"]}
         out.append({"ut": t["ut"], "uspec": t["uspec"], "behaviour": t["behaviour"], "plan": t, "swrs": t["swrs"],
                     "swr": ", ".join(t["swrs"]) or "-", "statement": " ".join(reqs.get(r, "") for r in t["swrs"]),
                     "statements": {r: reqs.get(r, "") for r in t["swrs"]},

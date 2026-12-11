@@ -200,9 +200,34 @@ def parse_units(text: str) -> list[dict]:
         if s:
             body = s.group(2)
             tr = re.search(r"Traces?\s*:\s*(.*)$", body, re.I)
-            cur["specs"].append({"id": s.group(1), "text": re.sub(r"\s*Traces?\s*:.*$", "", body, flags=re.I).strip(),
-                                 "swrs": sorted(set(SWR_RX.findall(tr.group(1)))) if tr else []})
+            statement = (body[:tr.start()] if tr else body).strip()
+            operation = re.search(r"\s+Operation\s*:\s*(.*)$", statement, re.I)
+            spec = {"id": s.group(1), "text": (statement[:operation.start()] if operation else statement).strip(),
+                    "swrs": sorted(set(SWR_RX.findall(tr.group(1)))) if tr else []}
+            if operation:
+                spec["operation"] = operation.group(1).strip().strip("`")
+            cur["specs"].append(spec)
     return units
+
+
+def specification_operation(unit: dict, spec: dict) -> str:
+    """Resolve the reviewed obligation's operation without using implementation or test behavior."""
+    from . import ears
+
+    owned = unit["functions"]
+    matched = ears.match(spec["text"])
+    subject = matched[1]["system"].strip() if matched else ""
+    actor = re.sub(r"^(?:function|operation|API)\s+|\s+(?:function|operation|API)$", "", subject, flags=re.I)
+    if "operation" in spec:
+        target = spec["operation"]
+        if target not in owned or (actor in owned and target != actor):
+            raise ValueError(f"UNIT:SPEC_OPERATION_CONFLICT:{spec['id']}:{target}")
+        return target
+    if actor in owned:
+        return actor
+    if len(owned) == 1:
+        return owned[0]
+    raise ValueError(f"UNIT:SPEC_OPERATION_REQUIRED:{spec['id']} (name its API as the EARS subject or add Operation: <API>)")
 
 
 def _plantuml_jar() -> Path | None:
@@ -289,7 +314,7 @@ def unit_reqif(unit: dict, swr_text: dict[str, str]) -> str:
     a, T = quoteattr, "2026-01-01T00:00:00Z"
     dt = _id("DT", "string")
     sot_u, sot_r, srt, st = _id("SOT", "uspec"), _id("SOT", "swr"), _id("SRT", "refines"), _id("ST", unit["id"])
-    ad = {k: _id("AD", k) for k in ("ForeignID", "Text", "Unit", "SWC", "rForeignID", "rText")}
+    ad = {k: _id("AD", k) for k in ("ForeignID", "Text", "Unit", "SWC", "Operation", "rForeignID", "rText")}
 
     def attr(k: str, name: str) -> str:
         return (f'<ATTRIBUTE-DEFINITION-STRING IDENTIFIER="{ad[k]}" LAST-CHANGE="{T}" LONG-NAME={a(name)}><TYPE>'
@@ -300,10 +325,14 @@ def unit_reqif(unit: dict, swr_text: dict[str, str]) -> str:
         return (f'<ATTRIBUTE-VALUE-STRING THE-VALUE={a(v)}><DEFINITION><ATTRIBUTE-DEFINITION-STRING-REF>{ad[k]}'
                 f'</ATTRIBUTE-DEFINITION-STRING-REF></DEFINITION></ATTRIBUTE-VALUE-STRING>')
 
+    explicit = any(s.get("operation") for s in unit["specs"])
+    def operation_attr(spec):
+        return val("Operation", spec["operation"]) if spec.get("operation") else ""
+
     swrs = sorted({r for s in unit["specs"] for r in s["swrs"]})
     objs = [f'<SPEC-OBJECT IDENTIFIER="{_id("SO", s["id"])}" LAST-CHANGE="{T}" LONG-NAME={a(s["id"])}><VALUES>'
             f'{val("ForeignID", s["id"])}{val("Text", s["text"])}{val("Unit", unit["id"])}{val("SWC", unit["swc"] or "")}'
-            f'</VALUES><TYPE><SPEC-OBJECT-TYPE-REF>{sot_u}</SPEC-OBJECT-TYPE-REF></TYPE></SPEC-OBJECT>'
+            f'{operation_attr(s)}</VALUES><TYPE><SPEC-OBJECT-TYPE-REF>{sot_u}</SPEC-OBJECT-TYPE-REF></TYPE></SPEC-OBJECT>'
             for s in unit["specs"]]
     objs += [f'<SPEC-OBJECT IDENTIFIER="{_id("SWR", r)}" LAST-CHANGE="{T}" LONG-NAME={a(r)}><VALUES>'
              f'{val("rForeignID", r)}{val("rText", swr_text.get(r, ""))}</VALUES><TYPE><SPEC-OBJECT-TYPE-REF>{sot_r}'
@@ -327,7 +356,7 @@ def unit_reqif(unit: dict, swr_text: dict[str, str]) -> str:
             'MAX-LENGTH="4096"/></DATATYPES><SPEC-TYPES>'
             f'<SPEC-OBJECT-TYPE IDENTIFIER="{sot_u}" LAST-CHANGE="{T}" LONG-NAME="Unit Specification Item">'
             f'<SPEC-ATTRIBUTES>{attr("ForeignID", "ReqIF.ForeignID")}{attr("Text", "ReqIF.Text")}{attr("Unit", "Unit")}'
-            f'{attr("SWC", "SWC")}</SPEC-ATTRIBUTES></SPEC-OBJECT-TYPE>'
+            f'{attr("SWC", "SWC")}{attr("Operation", "Operation") if explicit else ""}</SPEC-ATTRIBUTES></SPEC-OBJECT-TYPE>'
             f'<SPEC-OBJECT-TYPE IDENTIFIER="{sot_r}" LAST-CHANGE="{T}" LONG-NAME="Software Requirement">'
             f'<SPEC-ATTRIBUTES>{attr("rForeignID", "ReqIF.ForeignID")}{attr("rText", "ReqIF.Text")}</SPEC-ATTRIBUTES>'
             f'</SPEC-OBJECT-TYPE>'
