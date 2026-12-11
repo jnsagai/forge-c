@@ -18,6 +18,61 @@ def recipients(order):
     return ["release-manager"] if order["pilot_operations"] else ["release-manager", "swe4-author", "swe4-inspector"]
 
 
+def rework_history(root, order):
+    path = root / "rework-progress.json"
+    if not path.is_file():
+        return []
+    ledger = read(path)
+    initial = read(root / "stages/independent_review.json")
+    if (
+        ledger["order"] != order["order_sha256"]
+        or ledger["initial"] != initial["sha256"]
+        or initial["stage"] != "independent_review"
+        or initial["order"] != order["order_sha256"]
+        or identity(initial["evidence"]) != initial["sha256"]
+        or identity({k: v for k, v in ledger.items() if k != "seal"}) != ledger["seal"]
+    ):
+        raise ValueError("SWE3_HANDOFF_REWORK_LEDGER_UNBOUND")
+    return ledger["history"]
+
+
+def rework_handoff(root, order, active):
+    """Bind the final package to each attempted correction and its independent reinspection."""
+    history = rework_history(root, order)
+    initial = read(root / "stages/independent_review.json")["evidence"]
+    baseline = initial["baseline"]
+    active_revision = ""
+    attempts, closed = [], 0
+    for number, decision in enumerate(history, 1):
+        trial = root / "revisions" / f"{number:05d}" / "detailed-design"
+        closure = trial / "finding-closure.json"
+        proof = trial / "stages/independent_review.json"
+        if any(path.is_symlink() or not path.resolve().is_relative_to(root.resolve()) for path in (closure, proof)):
+            raise ValueError("SWE3_HANDOFF_REWORK_PATH_INVALID:" + str(number))
+        inspection = read(proof)
+        if (
+            decision != read(closure)
+            or decision["parent"] != baseline
+            or identity({k: v for k, v in decision.items() if k != "decision_sha256"}) != decision["decision_sha256"]
+            or inspection["stage"] != "independent_review"
+            or inspection["order"] != order["order_sha256"]
+            or inspection["evidence"]["baseline"] != decision["trial"]
+            or identity(inspection["evidence"]) != inspection["sha256"]
+            or inspection["sha256"] != decision["inspected"]
+        ):
+            raise ValueError("SWE3_HANDOFF_REWORK_ATTEMPT_UNVERIFIED:" + str(number))
+        attempts.append({"path": str(closure.relative_to(root)), "sha256": sha256_file(closure)})
+        if decision["accepted"]:
+            baseline = decision["trial"]
+            active_revision = str(trial.relative_to(root))
+            closed += len(decision["closed"])
+    if (len(attempts), closed, baseline, active_revision) != (
+        active["attempts"], active["closed"], active["baseline"], active["root"]
+    ):
+        raise ValueError("SWE3_HANDOFF_REWORK_SUMMARY_CHANGED")
+    return {"initial_inspection": identity(initial), "attempts": attempts}
+
+
 def publish_communication(root, order, package, baseline, snapshot, *, verify_only=False):
     """Deliver versioned offline references to the receiving factory roles and verify each inbox copy."""
     messages = {}
@@ -87,6 +142,8 @@ def accepted_handoff(root):
         raise ValueError("SWE3_HANDOFF_BASELINE_CHANGED")
     if verify_baseline(snapshot, order)["files"] != result["files"]:
         raise ValueError("SWE3_HANDOFF_FILE_INVENTORY_CHANGED")
+    if order.get("acceptance_evidence_version") == 1 and rework_handoff(root, order, trial) != result.get("rework_evidence"):
+        raise ValueError("SWE3_HANDOFF_REWORK_EVIDENCE_CHANGED")
     if order.get("communication_version") == 1 and publish_communication(
         root, order, result["package_status"], result["baseline"], snapshot, verify_only=True
     ) != result.get("communication"):
@@ -318,6 +375,8 @@ def finish(root, order, criteria, active):
         "unit_test_plan_sha256": read(checkpoint / "stages/construction.json")["evidence"]["handoff_plan_sha256"],
         "package_purpose": "offline engineering review",
     }
+    if order.get("acceptance_evidence_version") == 1:
+        decision["rework_evidence"] = rework_handoff(root, order, active)
     # Install into the conventional handoff workspace only after the isolated revision passes every gate.
     # Consumers require the sealed receipt, which is published after all copies and hashes are complete.
     acceptance_ws = root.parent / "workspace"

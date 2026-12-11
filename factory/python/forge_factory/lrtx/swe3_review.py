@@ -343,7 +343,8 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
             "method_open": [r for r in normalized_verdicts(support_reviews[u["id"]]) if r["status"] == "FINDING"],
         }
     architecture = bundle["handoff"]["design"]
-    from .swe3_disposition import recipients
+    from .swe2_acceptance import settings
+    from .swe3_disposition import recipients, rework_history
 
     global_sources = [
         tasks.source(
@@ -387,7 +388,41 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress):
             batch=10,
         )
     global_sources.append(tasks.source("set-quality-assessment", {k: normalized_verdicts(v) for k, v in per_set.items()}))
-    whole = inspect(runner, "whole", [(k, table[k]) for k in profile["whole_detailed_design"]], global_sources)
+    whole_checks = [(k, table[k]) for k in profile["whole_detailed_design"]]
+    if order.get("acceptance_evidence_version") == 1:
+        history = rework_history(runner.run, order)
+        global_sources.append(
+            tasks.source(
+                "rework-and-handoff-controls",
+                {
+                    "stage": "initial independent review" if root == runner.run else "independent reinspection",
+                    "settings": settings(runner.run, profile["settings"]),
+                    "prior_attempts": [
+                        {k: row[k] for k in ("finding", "accepted", "closed", "inspected", "decision_sha256")}
+                        for row in history
+                    ],
+                    "handoff_evidence": {
+                        "independent_review": "Each finding remains tracked under its original check and scope.",
+                        "rework": "Every attempt records the correction, author checkoff, independent reinspection, "
+                        "and disposition. The current attempt is undecided while its independent review is underway.",
+                        "handoff": "After rework, the factory verifies the closure history and publishes its receipt links, "
+                        "the exact outstanding findings, gate settings, and receiving-role notices with the final package.",
+                    },
+                },
+            )
+        )
+        whole_checks = [
+            (
+                key,
+                detail + " Evaluate the controls and evidence appropriate to this stage. Report missing or inconsistent "
+                "evidence that should already exist, or a gap in how findings or rework will reach the receiving party. "
+                "A later rework decision or final package cannot yet exist during its own inspection. Keep unresolved "
+                "technical findings on their individual checklist items and verify their final disposition at handoff."
+                if key == "S3-RV-02" else detail,
+            )
+            for key, detail in whole_checks
+        ]
+    whole = inspect(runner, "whole", whole_checks, global_sources)
     from ..common import CONFIG_DIR
     from ..inspection import native_process_acceptance as native
 

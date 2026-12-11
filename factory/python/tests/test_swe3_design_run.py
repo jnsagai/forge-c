@@ -249,6 +249,53 @@ def test_grouped_disposition_requires_real_full_scope_and_strict_threshold(tmp_p
     assert gate.disposition(tmp_path, full, criteria, {**gaps, "holds": ["ISO-evidence"]}, stop)[:2] == ("HOLD", "BLOCKED")
 
 
+def test_handoff_binds_rework_to_reviewed_revisions_and_rejects_altered_closure(tmp_path):
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_disposition as gate
+    from forge_factory.lrtx.swe2_acceptance import identity
+    from forge_factory.lrtx.swe3_tasks import save
+
+    order = {"order_sha256": "order"}
+
+    def inspection(root, baseline):
+        evidence = {"baseline": baseline, "verdicts": {}}
+        digest = identity(evidence)
+        save(root / "stages/independent_review.json", {
+            "stage": "independent_review", "order": order["order_sha256"], "evidence": evidence, "sha256": digest,
+        })
+        return digest
+
+    original = inspection(tmp_path, "original")
+    no_rework = {"attempts": 0, "closed": 0, "baseline": "original", "root": ""}
+    assert gate.rework_history(tmp_path, order) == []
+    assert gate.rework_handoff(tmp_path, order, no_rework) == {"initial_inspection": original, "attempts": []}
+
+    dispositions = []
+    for number, (trial, accepted) in enumerate((("rejected", False), ("corrected", True)), 1):
+        revision = tmp_path / "revisions" / f"{number:05d}" / "detailed-design"
+        decision = {
+            "parent": "original", "trial": trial, "inspected": inspection(revision, trial), "accepted": accepted,
+            "closed": ["items/USPEC-HAL-10-01001/IQ-12"] if accepted else [],
+        }
+        decision["decision_sha256"] = identity(decision)
+        save(revision / "finding-closure.json", decision)
+        dispositions.append(decision)
+    ledger = {"order": order["order_sha256"], "initial": original, "history": dispositions}
+    save(tmp_path / "rework-progress.json", {**ledger, "seal": identity(ledger)})
+    active = {"attempts": 2, "closed": 1, "baseline": "corrected", "root": "revisions/00002/detailed-design"}
+    evidence = gate.rework_handoff(tmp_path, order, active)
+    assert evidence["initial_inspection"] == original
+    assert evidence["attempts"] == [
+        {"path": path, "sha256": sha256_file(tmp_path / path)}
+        for path in ("revisions/00001/detailed-design/finding-closure.json", "revisions/00002/detailed-design/finding-closure.json")
+    ]
+    with pytest.raises(ValueError, match="REWORK_SUMMARY_CHANGED"):
+        gate.rework_handoff(tmp_path, order, {**active, "closed": 2})
+    save(tmp_path / evidence["attempts"][1]["path"], {**dispositions[1], "accepted": False})
+    with pytest.raises(ValueError, match="REWORK_ATTEMPT_UNVERIFIED"):
+        gate.rework_handoff(tmp_path, order, active)
+
+
 def test_correction_compares_product_content_and_protects_neighboring_duties():
     from forge_factory.lrtx.swe3_rework import semantic_changes
 
