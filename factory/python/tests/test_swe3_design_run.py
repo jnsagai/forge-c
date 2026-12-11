@@ -460,6 +460,40 @@ def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requir
     assert not design.diagram_type_issues("N1 -> N2 : read TIM_TypeDef* and TIM_TypeDef const *", types)
 
 
+def test_swe3_static_relationship_task_gets_frozen_members_with_exact_vendor_type_spelling(tmp_path, monkeypatch):
+    import json
+    from forge_factory.lrtx import swe3_design as design, tools
+
+    op = "LL_TIM_EnableCounter"
+    unit = {"id": "SWU-LL-13", "responsibility": "Counter enable"}
+    bundle = {"functions": {op: {"returns": "void", "params": [{"name": "TIMx", "type": "TIM_TypeDef *"}]}}}
+    declaration = {"elements": [
+        {"name": op, "kind": "operation", "members": ["real parameter TIMx: Tim_TypeDef *"]},
+        {"name": "TIM_TypeDef", "kind": "type", "members": ["TIM peripheral"]},
+    ]}
+    relationships = {"rationale": "Uses the TIM peripheral.", "relationships": [
+        {"source": op, "target": "TIM_TypeDef", "relationship": "Accesses the selected timer."},
+    ]}
+    monkeypatch.setattr(design, "render_diagram", lambda _: b"<svg></svg>")
+    monkeypatch.setattr(tools, "call", lambda *a, **k: {"status": "PASS"})
+
+    class Author:
+        ws = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            if task.startswith("declare-"):
+                return {"answer": declaration, "receipt_sha256": "original-declaration"}
+            fixed = json.loads(next(s["text"] for s in evidence if s["path"] == "declared-elements"))
+            assert fixed["elements"][0]["members"] == ["real parameter TIMx: TIM_TypeDef *"]
+            assert not verify(relationships)
+            return {"answer": relationships, "receipt_sha256": "relationships"}
+
+    answer = design.design_view(Author(), unit, "static", {op: {}}, bundle=bundle)
+    assert declaration["elements"][0]["members"] == ["real parameter TIMx: Tim_TypeDef *"]
+    assert answer["declaration_receipt"] == "original-declaration"
+    assert answer["answer"]["elements"][0]["members"] == ["real parameter TIMx: TIM_TypeDef *"]
+
+
 def test_swe3_whole_inspection_receives_inline_measurement_limits_without_fabricated_sizes(tmp_path, monkeypatch):
     import json
     from types import SimpleNamespace

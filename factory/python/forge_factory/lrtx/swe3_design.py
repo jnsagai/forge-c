@@ -513,6 +513,17 @@ def diagram_type_issues(plantuml, canonical):
     return issues
 
 
+def bind_declared_pointer_types(elements, canonical):
+    """Resolve unambiguous spelling variants in fixed static members before authoring relationships."""
+    def bind(match):
+        name = match[1]
+        spelling = canonical.get(name.replace("_", "").casefold(), name)
+        return spelling + match[0][len(name):]
+
+    return [{**element, "members": [POINTER_TYPE.sub(bind, member) for member in element["members"]]}
+            for element in elements]
+
+
 def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None, bundle=None):
     constants = view_member_constants(bundle, contracts) if bundle is not None and kind in ("activity", "state") else {}
     types = view_pointer_types(bundle, contracts) if bundle is not None and kind in ("sequence", "static") else {}
@@ -583,6 +594,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             repair=repair,
         )
         elements = {key: declaration["answer"][key]}
+        if kind == "static" and types:
+            elements = {key: bind_declared_pointer_types(elements[key], types)}
         names = diagrams.element_names(kind, elements[key])
         schema = diagrams.links_schema(kind, names)
         data.append(tasks.source("declared-elements", elements))
