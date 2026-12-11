@@ -143,6 +143,8 @@ def expected_checks(order, criteria, items):
 
 
 def inspector_records(root, order):
+    from .swe3_review import verify_independent_source
+
     records = {}
     for path in (root / "tasks").glob("inspect-*/*.json"):
         if ".visit-" in path.name:
@@ -155,6 +157,7 @@ def inspector_records(root, order):
             or row["model"] != order["roles"]["inspector"]
         ):
             raise ValueError("SWE3_INVALID_INDEPENDENT_RECEIPT:" + str(path.name))
+        verify_independent_source(root, row)
         records[row["receipt_sha256"]] = row
     return records
 

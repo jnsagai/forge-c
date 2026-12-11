@@ -83,14 +83,31 @@ class TaskRunner:
         if address.scheme != "http" or address.hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("SWE3_LOCAL_GPU_GATEWAY_REQUIRED")
 
-    def perform(self, role, task, instructions, sources, schema, verify, *, criteria=(), reserve=6000, repair=None):
+    def perform(
+        self,
+        role,
+        task,
+        instructions,
+        sources,
+        schema,
+        verify,
+        *,
+        criteria=(),
+        reserve=6000,
+        repair=None,
+        return_review_proposal=False,
+    ):
+        if return_review_proposal and role != "inspector":
+            raise ValueError("SWE3_ONLY_INSPECTOR_MAY_PARTITION_CHECKS")
         binding = structured.RECOVERY_WORKSPACE.set(self.ws)
         try:
-            return self._perform(role, task, instructions, sources, schema, verify, criteria, reserve, repair)
+            return self._perform(
+                role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal
+            )
         finally:
             structured.RECOVERY_WORKSPACE.reset(binding)
 
-    def _perform(self, role, task, instructions, sources, schema, verify, criteria, reserve, repair):
+    def _perform(self, role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal):
         if not re.fullmatch(r"[a-zA-Z0-9._-]{1,180}", task):
             raise ValueError("SWE3_INVALID_TASK_ID")
         model = self.roles[role]
@@ -145,6 +162,10 @@ class TaskRunner:
                         record = {**body, "receipt_sha256": identity(body)}
                         save(path, record)
                         return record
+                    if return_review_proposal:
+                        if root != self.run:
+                            save(draft_path, draft)
+                        return draft
                     previous = proposed
         for n in range(1, 4):
             p = first if n == 1 and previous is None else packet(previous, issues)
@@ -181,6 +202,8 @@ class TaskRunner:
                 record = {**body, "receipt_sha256": identity(body)}
                 save(path, record)
                 return record
+            if return_review_proposal and not ans["errors"]:
+                return {**body, "proposal_sha256": identity(body)}
             if any(e.startswith("CALL_REFUSED") and not any(x in e for x in ("EMPTY", "TIMEOUT")) for e in issues):
                 break
         raise ValueError(f"SWE3_TASK_REQUIRES_MAINTENANCE:{task}:" + ",".join(i[:130] for i in issues[:4]))

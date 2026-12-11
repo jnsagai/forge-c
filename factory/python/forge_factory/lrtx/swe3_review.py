@@ -1,5 +1,6 @@
 """Evidence-linked item, unit and phase verdicts from the independent SWE.3 inspector."""
 
+import re
 from collections import Counter
 
 from ..common import load_yaml
@@ -20,6 +21,116 @@ DISPOSITION = tasks.obj(
     work_product={"type": "string", "enum": ["NONE", "USPEC", "CONTRACT", "VIEW", "UNIT", "DECISION", "CODE"]},
     classification={"type": "string", "enum": ["NONE", "PRESENTATION", "TECHNICAL", "MISSING_EVIDENCE", "SAFETY"]},
 )
+
+
+def citation_options(refs, prior):
+    """Offer short excerpts of the original evidence. The inspector can also supply any exact quotation."""
+    wanted = set(re.findall(r"\w+", prior["quotation"].lower()))
+    candidates = []
+    for label, text in refs.items():
+        words = text.split()
+        options = []
+        for start in range(0, len(words), 8):
+            quote = " ".join(words[start : start + 16])[:240]
+            if len(quote) < 8:
+                continue
+            matches = len(wanted.intersection(re.findall(r"\w+", quote.lower())))
+            options.append((matches, label == prior["reference"], label, quote))
+        candidates.extend(sorted(options, reverse=True)[:2])
+    return {
+        f"{label}#{identity(quote)[:12]}": {"reference": label, "quotation": quote}
+        for _, _, label, quote in sorted(candidates, reverse=True)[:8]
+    }
+
+
+def resolved_quote(row, options):
+    option = options.get(row["quotation"])
+    if option and row["reference"] == option["reference"]:
+        return {**row, "quotation": option["quotation"]}
+    return row
+
+
+def inspected_subset(runner, source, task, rows, selected=None):
+    proposed = "proposal_sha256" in source
+    seal = "proposal_sha256" if proposed else "receipt_sha256"
+    origin = {"task": source["task"], "key": source["key"], "seal": seal, "sha256": source[seal], "selected": selected or {}}
+    body = {k: source[k] for k in ("role", "model", "skill", "at", "packet")}
+    body.update(
+        task=task,
+        key=identity({"task": task, "independent_source": origin, "checks": sorted(rows)}),
+        answer=rows,
+        independent_source=origin,
+    )
+    record = {**body, "receipt_sha256": identity(body)}
+    tasks.save(runner.run / "tasks" / task / (body["key"] + ".json"), record)
+    return record
+
+
+def verify_independent_source(root, record):
+    origin = record.get("independent_source")
+    if not origin:
+        return
+    seal = origin["seal"]
+    if (
+        seal not in ("proposal_sha256", "receipt_sha256")
+        or not re.fullmatch(r"[a-zA-Z0-9._-]{1,180}", origin["task"])
+        or not re.fullmatch(r"[a-f0-9]{64}", origin["key"])
+    ):
+        raise ValueError("SWE3_REVIEW_ORIGIN_INVALID")
+    folder = "unverified-tasks" if seal == "proposal_sha256" else "tasks"
+    path = root / folder / origin["task"] / (origin["key"] + ".json")
+    source = tasks.checked_receipt(path, origin["key"], seal=seal)
+    if (
+        not source
+        or source[seal] != origin["sha256"]
+        or any(source[k] != record[k] for k in ("role", "model", "skill", "at", "packet"))
+    ):
+        raise ValueError("SWE3_REVIEW_ORIGIN_CHANGED")
+    for token, choice in origin["selected"].items():
+        if token != f"{choice['reference']}#{identity(choice['quotation'])[:12]}":
+            raise ValueError("SWE3_REVIEW_EXCERPT_CHANGED")
+    for check, row in record["answer"].items():
+        if check not in source["answer"] or resolved_quote(source["answer"][check], origin["selected"]) != row:
+            raise ValueError("SWE3_REVIEW_DISPOSITION_CHANGED:" + check)
+
+
+def recover_checks(runner, draft, section, sources, refs, verify):
+    retained = {k: row for k, row in draft["answer"].items() if not verify({k: row})}
+    corrected = [inspected_subset(runner, draft, draft["task"] + "-retained", retained)] if retained else []
+    for key, criterion in section:
+        original = draft["answer"][key]
+        if key in retained:
+            continue
+        errors = verify({key: original})
+        menu = citation_options(refs, original)
+
+        def verify_one(doc, check=key, choices=menu):
+            return verify({check: resolved_quote(doc[check], choices)})
+
+        doc = runner.perform(
+            "inspector",
+            f"cite-{draft['task']}-{key}",
+            "Independently recheck only the named criterion against the frozen evidence. Give its disposition, "
+            "evaluation and finding fields. Choose evidence that supports the judgment. For quotation you can "
+            "return an exact excerpt ID from the menu and its E reference, or copy a short verbatim phrase "
+            "from any supplied source with its E reference. Report missing evidence as a finding.",
+            [
+                *sources,
+                tasks.source("previous-inspector-check", original),
+                tasks.source("failed-conditions", errors),
+                tasks.source("verbatim-excerpt-menu", menu),
+            ],
+            tasks.obj(**{key: DISPOSITION}),
+            verify_one,
+            criteria=[f"{key}: {criterion}"],
+        )
+        raw = doc["answer"][key]
+        chosen = {raw["quotation"]: menu[raw["quotation"]]} if raw["quotation"] in menu else {}
+        rows = {key: resolved_quote(raw, chosen)}
+        if verify(rows):
+            raise ValueError("SWE3_UNVERIFIED_FOCUSED_INSPECTION:" + key)
+        corrected.append(inspected_subset(runner, doc, draft["task"] + "-" + key, rows, chosen))
+    return corrected
 
 
 def inspect(runner, scope, checks, inputs, *, batch=8):
@@ -61,17 +172,20 @@ def inspect(runner, scope, checks, inputs, *, batch=8):
             sources,
             schema,
             verify,
+            return_review_proposal=True,
             criteria=[key + " " + detail for key, detail in section],
             reserve=6500,
         )
-        for key, row in doc["answer"].items():
-            result[key] = {
-                **row,
-                "scope": scope,
-                "check": key,
-                "receipt": doc["receipt_sha256"],
-                "evidence_sha256": identity([(s["path"], s["sha256"]) for s in inputs]),
-            }
+        documents = [doc] if "receipt_sha256" in doc else recover_checks(runner, doc, section, sources, refs, verify)
+        for checked in documents:
+            for key, row in checked["answer"].items():
+                result[key] = {
+                    **row,
+                    "scope": scope,
+                    "check": key,
+                    "receipt": checked["receipt_sha256"],
+                    "evidence_sha256": identity([(s["path"], s["sha256"]) for s in inputs]),
+                }
     return result
 
 
