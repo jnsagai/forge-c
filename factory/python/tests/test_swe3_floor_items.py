@@ -38,6 +38,16 @@ def test_review_counts_distinct_complete_uspecs_including_findings_and_visible_p
         "kind": "measured", "done": 2, "total": 2, "unit": "unit specifications reviewed",
         "running": True, "sub": "Inspecting whole",
     }
+    # Rework shares the task store. Its new judgment belongs to a different baseline.
+    initial = {spec: {key: {"scope": spec, "check": key, "status": "FINDING", "receipt": identity(spec + key)}
+                      for key in ("IQ-01", "IQ-02")} for spec in ids}
+    sealed = {"baseline": baseline, "verdicts": {"items": initial}}
+    save(root / "stages/independent_review.json",
+         {"stage": "independent_review", "order": "order", "evidence": sealed, "sha256": identity(sealed)})
+    receipt(ids[0], {"IQ-02": "PASS"}, "-IQ-02")
+    assert floor.item_review_bar(root, order, False, {}) == {
+        "kind": "measured", "done": 2, "total": 2, "unit": "unit specifications reviewed", "running": False,
+    }
 
 
 def test_authoring_uses_known_item_count_and_only_sets_total_after_the_stage_is_sealed(tmp_path):

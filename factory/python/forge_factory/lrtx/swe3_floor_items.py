@@ -81,6 +81,21 @@ def decisions(root, path, version, origin_version):
     return {key: row["status"] for key, row in rec["answer"].items() if row["status"] in ("PASS", "JUSTIFIED", "FINDING")}
 
 
+@lru_cache(maxsize=32)
+def sealed_review_count(path, version, order_id, baseline, items, checks):
+    evidence = stage_evidence(path, order_id)
+    verdicts = evidence["verdicts"]["items"]
+    if evidence["baseline"] != baseline or verdicts.keys() != items:
+        raise ValueError("SWE3_FLOOR_UNBOUND_INSPECTION")
+    for spec, verdict in verdicts.items():
+        if verdict.keys() != checks or not all(
+            row["scope"] == spec and row["check"] == check and row["status"] in ("PASS", "JUSTIFIED", "FINDING")
+            and re.fullmatch(r"[a-f0-9]{64}", row["receipt"]) for check, row in verdict.items()
+        ):
+            raise ValueError("SWE3_FLOOR_INCOMPLETE_INSPECTION")
+    return len(verdicts)
+
+
 def item_review_bar(root, order, working, activity):
     stage = root / "stages/verification.json"
     if not stage.is_file():
@@ -91,7 +106,11 @@ def item_review_bar(root, order, working, activity):
     base = root / "baselines" / baseline
     catalog = base / CATALOG
     items = frozen_items(catalog, stamp(catalog), stamp(base / "baseline.json"), baseline, order["input_receipt"], order["criteria_sha256"])
-    expected = item_checks(order["criteria_sha256"])
+    expected = frozenset(item_checks(order["criteria_sha256"]))
+    complete = root / "stages/independent_review.json"
+    if complete.is_file():
+        done = sealed_review_count(complete, stamp(complete), order["order_sha256"], baseline, items, expected)
+        return {"kind": "measured", "done": done, "total": len(items), "unit": "unit specifications reviewed", "running": False}
     reviewed = {}
     for path in (root / "tasks").glob("inspect-USPEC-*/*.json"):
         match = ITEM_TASK.fullmatch(path.parent.name)
