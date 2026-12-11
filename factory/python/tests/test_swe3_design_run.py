@@ -168,14 +168,19 @@ def test_receipt_reuse_requires_the_same_task_inputs_and_untampered_answer(tmp_p
 
 
 def test_fabro_failed_stage_keeps_its_gap_and_cannot_run_a_successor(tmp_path):
-    from forge_factory.lrtx.swe3_order import STAGES, graph
+    from forge_factory.lrtx.swe3_order import NATIVE_BATCH_STAGES, STAGES, graph
 
     dot, _ = graph(tmp_path, "local")
     for pos, stage in enumerate(STAGES):
         declaration = next(line for line in dot.splitlines() if line.startswith(f"  {stage} ["))
         assert "goal_gate=true" in declaration
         if pos + 1 < len(STAGES):
-            assert f'  {stage} -> {STAGES[pos + 1]} [condition="outcome=succeeded"]' in dot
+            completed = "outcome=succeeded"
+            if stage in NATIVE_BATCH_STAGES:
+                completed += " && context.swe3_pending=false"
+                assert f'  {stage} -> {stage} [condition="outcome=succeeded && context.swe3_pending=true"]' in dot
+                assert 'output_schema="routing"' in declaration
+            assert f'  {stage} -> {STAGES[pos + 1]} [condition="{completed}"]' in dot
             assert f"  {stage} -> exit\n" in dot
 
 

@@ -56,7 +56,61 @@ def checked_source(lane, name):
     return selected
 
 
-def matches_failure(detail, change, reason):
+def native_watchdog(db, rid):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='run_events'").fetchone():
+        return None
+    pair = db.execute(
+        "SELECT seq,event_name,event_json FROM run_events WHERE run_id=? AND event_name IN ('watchdog.timeout','run.failed') ORDER BY seq DESC LIMIT 2",
+        (rid,),
+    ).fetchall()
+    if len(pair) != 2 or [r[1] for r in pair] != ["run.failed", "watchdog.timeout"]:
+        return None
+    failed, event = [json.loads(row[2]) for row in pair]
+    step = event.get("node_id")
+    idle = event.get("properties", {}).get("idle_seconds")
+    if (failed.get("run_id") != rid or event.get("run_id") != rid or event.get("actor", {}).get("system_kind") != "watchdog"
+            or not isinstance(idle, int) or idle <= 0 or not isinstance(step, str) or not re.fullmatch(r"[a-z_]+", step)):
+        return None
+    message = f'stall watchdog: node "{step}" had no activity for {idle}s'
+    if failed.get("properties", {}).get("failure", {}).get("detail", {}).get("message") != message:
+        return None
+    return {"run": rid, "step": step, "idle_seconds": idle, "id": event["id"], "at": failed["ts"],
+            "event_sha256": hashlib.sha256(pair[1][2].encode()).hexdigest()}
+
+
+def record_native_gap(prior, fault):
+    detail = prior / "detailed-design"
+    gap = detail / "offline_gap.json"
+    if not fault or (detail / "offline_review.json").is_file() or not (detail / "status.json").is_file():
+        return
+    order, status = read(detail / "order.json"), read(detail / "status.json")
+    if order["work_order"] != prior.name or status.get("work_order") != prior.name or status.get("stage") != fault["step"]:
+        return
+    reason = "SWE3_NATIVE_WATCHDOG:" + fault["step"] + ":" + str(fault["idle_seconds"])
+    if gap.exists():
+        if read(gap).get("native_event") != fault:
+            return
+    else:
+        enqueue(gap, {
+            "work_order": prior.name, "phase": "SWE.3", "package_status": "BLOCKED", "step": fault["step"],
+            "reason": reason, "native_event": fault, "source_receipt": order["input_receipt"], "at": fault["at"],
+            "completed_stage_receipts": {p.stem: read(p)["sha256"] for p in (detail / "stages").glob("*.json")},
+            "frozen_baselines": sorted(p.name for p in (detail / "baselines").glob("*") if (p / "baseline.json").is_file()),
+        })
+    if status.get("state") == "RUNNING":
+        with NamedTemporaryFile(mode="w", dir=detail, delete=False) as out:
+            json.dump({**status, "state": "BLOCKED", "reason": reason, "at": fault["at"]}, out)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(out.name, detail / "status.json")
+
+
+def matches_failure(detail, change, reason, native=None):
+    if change.get("native_event"):
+        return bool(native and change["native_event"] == native and change["fabro_run_id"] == native["run"]
+                    and change["step"] == native["step"] and change["issue"] == "SWE3_NATIVE_WATCHDOG"
+                    and reason == f"SWE3_NATIVE_WATCHDOG:{native['step']}:{native['idle_seconds']}"
+                    and read(detail / "offline_gap.json").get("native_event") == native)
     evidence = change.get("tool_evidence")
     if evidence:
         digest, source, issue = evidence["sha256"], evidence["path"], change["issue"]
@@ -88,7 +142,7 @@ def matches_failure(detail, change, reason):
     return bool(rejected and change["issue"] in max(rejected, key=lambda r: r["attempt"]).get("issues", []))
 
 
-def corrected_request(lane, orders, prior, request, rid):
+def corrected_request(lane, orders, prior, request, rid, native=None):
     """Consume only a correction linked by CRE to its qualified source, previous order and actual terminal symptom."""
     binding = lane / "qualified-corrections" / (prior.name + ".json")
     if not binding.exists():
@@ -111,7 +165,7 @@ def corrected_request(lane, orders, prior, request, rid):
         return None
     if change["source"] == request["source"] or adjacent(orders, change["work_order"]).exists():
         raise ValueError("SWE3_REPAIR_SOURCE_OR_ORDER_ALREADY_USED")
-    if not matches_failure(detail, change, gap["reason"]):
+    if not matches_failure(detail, change, gap["reason"], native):
         return None
     dbfile = orders.parent / "supervisor/incidents.sqlite3"
     with sqlite3.connect(dbfile.as_uri() + "?mode=ro", uri=True) as db:
@@ -189,10 +243,14 @@ def intake(lane, supervisor, product):
     if rid != admitted["fabro_run_id"]:
         raise ValueError("SWE3_PILOT_FABRO_ID_CHANGED")
     native_db = worker / "fabro/storage/db/fabro.sqlite3"
+    native = None
     with sqlite3.connect(native_db.as_uri() + "?mode=ro", uri=True) as db:
         row = db.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()
         if not row or row[0] not in ("failed", "succeeded"):
             return "AWAITING_NATIVE_MODULE" if module else "AWAITING_NATIVE_PILOT"
+        if row[0] == "failed":
+            native = native_watchdog(db, rid)
+            record_native_gap(prior, native)
         if module and row[0] == "succeeded":
             order, verdict = reviewed_handoff(checked_source(lane, request["source"]), prior)
             if not module_accepted(order, verdict):
@@ -212,7 +270,7 @@ def intake(lane, supervisor, product):
         return "AWAITING_GPU_WINDOW"
     seq = int(last.stem.split("-", 1)[0]) + 1
     if row[0] == "failed":
-        replacement = corrected_request(lane, orders, prior, request, rid)
+        replacement = corrected_request(lane, orders, prior, request, rid, native)
         if not replacement:
             return "QUALIFIED_CORRECTION_REQUIRED"
         enqueue(last.parent / f"{seq:02d}-verified-correction.json", replacement)

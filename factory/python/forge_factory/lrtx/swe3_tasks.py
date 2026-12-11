@@ -2,6 +2,10 @@
 
 import os
 import re
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -11,6 +15,26 @@ from .swe2_acceptance import identity, read, write
 
 PHASE = "SWE.3"
 TEXT = {"type": "string", "minLength": 1}
+NATIVE_BATCH = ContextVar("swe3_native_batch", default=None)
+
+
+class ContinueStage(Exception):
+    """Return control to Fabro between model tasks after recording independently verifiable work."""
+
+
+@dataclass
+class NativeBatch:
+    deadline: float
+    receipt: str | None = None
+
+
+@contextmanager
+def native_batch(seconds=480):
+    token = NATIVE_BATCH.set(NativeBatch(time.monotonic() + seconds))
+    try:
+        yield
+    finally:
+        NATIVE_BATCH.reset(token)
 
 
 def obj(**fields):
@@ -167,6 +191,9 @@ class TaskRunner:
                             save(draft_path, draft)
                         return draft
                     previous = proposed
+        batch = NATIVE_BATCH.get()
+        if batch and batch.receipt and time.monotonic() >= batch.deadline:
+            raise ContinueStage(batch.receipt)
         for n in range(1, 4):
             p = first if n == 1 and previous is None else packet(previous, issues)
             budget = p["accounting"]["estimated_prompt_tokens"] + reserve
@@ -201,6 +228,8 @@ class TaskRunner:
             if not issues:
                 record = {**body, "receipt_sha256": identity(body)}
                 save(path, record)
+                if batch is not None:
+                    batch.receipt = record["receipt_sha256"]
                 return record
             if return_review_proposal and not ans["errors"]:
                 return {**body, "proposal_sha256": identity(body)}

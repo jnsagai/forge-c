@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from contextlib import nullcontext
 from pathlib import Path
 
 from ..common import utc_now
@@ -10,7 +11,7 @@ from . import swe3_order as orders
 from .swe2_acceptance import identity, lock, read
 from .swe3_handoff import review_profile
 from .swe3_sources import open_sources
-from .swe3_tasks import TaskRunner, save
+from .swe3_tasks import ContinueStage, TaskRunner, native_batch, save
 
 
 def publish(root, name, state, completed=0, total=1, **fields):
@@ -134,10 +135,16 @@ def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("order", type=Path)
     cli.add_argument("stage", choices=orders.STAGES)
+    cli.add_argument("--native-batches", action="store_true")
     args = cli.parse_args(argv)
     try:
-        with lock(args.order):
+        with lock(args.order), native_batch() if args.native_batches else nullcontext():
             result = stage(args.order, args.stage)
+    except ContinueStage as checkpoint:
+        if not args.native_batches:
+            raise
+        print(json.dumps({"context_updates": {"swe3_pending": True, "swe3_receipt": str(checkpoint)}}), flush=True)
+        return 0
     except Exception as exc:
         previous = read(args.order / "status.json") if (args.order / "status.json").exists() else {}
         publish(
@@ -169,7 +176,10 @@ def main(argv=None):
             )
         print(json.dumps({"phase": "SWE.3", "stage": args.stage, "state": "BLOCKED", "reason": str(exc)[:220]}), flush=True)
         return 2
-    print(json.dumps(result), flush=True)
+    if args.native_batches and result.get("package") != "BLOCKED":
+        print(json.dumps({"context_updates": {"swe3_pending": False}}), flush=True)
+    else:
+        print(json.dumps(result), flush=True)
     return 2 if result.get("package") == "BLOCKED" else 0
 
 

@@ -43,6 +43,9 @@ def selected_units(units, pilot):
     return selected
 
 
+NATIVE_BATCH_STAGES = {"decomposition", "detailed_design", "specification", "independent_review", "rework"}
+
+
 def graph(order_dir, profile_id, through="handoff"):
     nodes, edges = {}, ["  start [shape=Mdiamond]", "  exit [shape=Msquare]"]
     prior = "start"
@@ -59,13 +62,23 @@ def graph(order_dir, profile_id, through="handoff"):
             env[key] = os.environ[key]
     prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
     for name in STAGES[: STAGES.index(through) + 1]:
-        cmd = f"{prefix} {shlex.join([sys.executable, '-Bm', 'forge_factory.lrtx.swe3_phase', str(order_dir), name])}"
+        command = [sys.executable, "-Bm", "forge_factory.lrtx.swe3_phase", str(order_dir), name]
+        routing = ""
+        if name in NATIVE_BATCH_STAGES:
+            command.append("--native-batches")
+            routing = ', output_schema="routing"'
+        cmd = f"{prefix} {shlex.join(command)}"
         escaped = cmd.replace("\\", "\\\\").replace('"', '\\"')
-        edges.append(f'  {name} [shape=parallelogram, goal_gate=true, label="SWE.3 {name}", timeout="72h", script="{escaped}"]')
+        edges.append(f'  {name} [shape=parallelogram, goal_gate=true, label="SWE.3 {name}", timeout="72h"{routing}, script="{escaped}"]')
+        if name in NATIVE_BATCH_STAGES:
+            edges.append(f'  {name} -> {name} [condition="outcome=succeeded && context.swe3_pending=true"]')
         if prior == "start":
             edges.append(f"  start -> {name}")
         else:
-            edges.extend([f'  {prior} -> {name} [condition="outcome=succeeded"]', f"  {prior} -> exit"])
+            completed = "outcome=succeeded"
+            if prior in NATIVE_BATCH_STAGES:
+                completed += " && context.swe3_pending=false"
+            edges.extend([f'  {prior} -> {name} [condition="{completed}"]', f"  {prior} -> exit"])
         nodes[name] = {"role": "swe3-inspector" if name == "independent_review" else "swe3-author", "phase": "SWE.3"}
         prior = name
     edges.append(f"  {prior} -> exit")
