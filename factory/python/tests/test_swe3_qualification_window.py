@@ -95,6 +95,43 @@ def test_window_turnover_preserves_evidence_and_resumes_only_its_own_run(tmp_pat
     assert s.tick() == "IN_APPROVED_WINDOW"
 
 
+def test_window_checkpoint_covers_rework_ledger_and_current_revision_artifacts(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    mod = importlib.import_module("swe3_qualification_window")
+    detail = tmp_path / "detailed-design"
+    accepted = detail / "revisions/00001/detailed-design"
+    pending = detail / "revisions/00002/detailed-design"
+    closure = accepted / "finding-closure.json"
+    save(closure, {"accepted": True, "inspected": "verified-inspection"})
+    save(detail / "rework-progress.json", {"root": str(accepted.relative_to(detail))})
+
+    def frozen(root, content):
+        baseline = root / "baselines/frozen"
+        baseline.mkdir(parents=True)
+        name = "design.puml"
+        save(baseline / "baseline.json", {"files": {name: hashlib.sha256(content).hexdigest()}})
+        p = baseline / name
+        p.write_bytes(content)
+        return p
+
+    product = frozen(accepted, b"independently accepted revision")
+    trial = frozen(pending, b"candidate pending independent review")
+    save(pending / "validated-candidate.json", {"baseline": "frozen"})
+    snapshot = mod.verified_files(detail)
+    assert str(closure.relative_to(detail)) in snapshot
+    assert str(product.relative_to(detail)) in snapshot and str(trial.relative_to(detail)) in snapshot
+    assert "rework-progress.json" in snapshot
+    mod.verify_checkpoint(detail, snapshot)
+    original = product.read_bytes()
+    product.write_bytes(b"changed while the reservation was closed")
+    with pytest.raises(ValueError, match="CHECKPOINT_CHANGED"):
+        mod.verify_checkpoint(detail, snapshot)
+    product.write_bytes(original)
+    save(closure, {"accepted": True, "inspected": "replaced-inspection"})
+    with pytest.raises(ValueError, match="CHECKPOINT_CHANGED"):
+        mod.verify_checkpoint(detail, snapshot)
+
+
 @pytest.mark.parametrize("lookup,after,race", [("pause", None, False), (None, "pause", True), (None, "cancel", True)])
 def test_native_pause_waits_for_the_same_pending_action(tmp_path, monkeypatch, lookup, after, race):
     from forge_factory.fabro import client

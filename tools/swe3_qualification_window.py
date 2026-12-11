@@ -27,13 +27,54 @@ def persist(path, value):
 
 
 def verified_files(detail):
-    files = list((detail / "stages").glob("*.json")) + list((detail / "baselines").glob("*/baseline.json"))
+    revisions = sorted(
+        (p for p in (detail / "revisions").iterdir() if re.fullmatch(r"[0-9]{5,}", p.name) and p.is_dir()),
+        key=lambda p: int(p.name),
+    ) if (detail / "revisions").is_dir() else []
+    roots = [detail, *(p / "detailed-design" for p in revisions)]
+    files = [p for root in roots for p in (root / "stages").glob("*.json")]
+    manifests = {root: list((root / "baselines").glob("*/baseline.json")) for root in roots}
+    files.extend(p for group in manifests.values() for p in group)
     files.extend(p for p in (detail / "tasks").glob("*/*.json") if re.fullmatch(r"[a-f0-9]{64}", p.stem))
-    return {str(p.relative_to(detail)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
+    files.extend(
+        p for root in roots[1:] for name in ("authored-candidate.json", "validated-candidate.json", "finding-closure.json")
+        if (p := root / name).is_file()
+    )
+    files.extend(p for revision in revisions if (p := revision / "copy-complete.json").is_file())
+    ledger = detail / "rework-progress.json"
+    protected_roots = {detail, roots[-1]}
+    if ledger.is_file():
+        files.append(ledger)
+        active = detail / read(ledger)["root"]
+        if active not in manifests:
+            raise ValueError("SWE3_WINDOW_REWORK_REVISION_UNBOUND")
+        protected_roots.add(active)
+    members = {}
+    for root in protected_roots:
+        for manifest in manifests[root]:
+            for name, digest in read(manifest)["files"].items():
+                member = manifest.parent / name
+                if not member.resolve().is_relative_to(manifest.parent.resolve()):
+                    raise ValueError("SWE3_WINDOW_CHECKPOINT_PATH_INVALID")
+                members[member] = digest
+    context = detail.resolve()
+    result = {}
+    for path in (*files, *members):
+        if path.is_symlink() or not path.resolve().is_relative_to(context):
+            raise ValueError("SWE3_WINDOW_CHECKPOINT_PATH_INVALID")
+        with path.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        if path in members and digest != members[path]:
+            raise ValueError("SWE3_WINDOW_CHECKPOINT_CHANGED")
+        result[str(path.relative_to(detail))] = digest
+    return result
 
 
 def verify_checkpoint(detail, snapshot):
-    current = verified_files(detail)
+    try:
+        current = verified_files(detail)
+    except FileNotFoundError as exc:
+        raise ValueError("SWE3_WINDOW_CHECKPOINT_CHANGED") from exc
     if any(current.get(name) != sha for name, sha in snapshot.items()):
         raise ValueError("SWE3_WINDOW_CHECKPOINT_CHANGED")
 
