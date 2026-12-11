@@ -62,11 +62,29 @@ def local_control(lane, config, action, rid):
     if not token:
         raise ValueError("SWE3_WINDOW_NATIVE_AUTH_MISSING")
     connection = HTTPConnection("127.0.0.1", 32431, timeout=10)
-    try:
-        connection.request("POST", f"/api/v1/runs/{rid}/{action}", headers={"Authorization": "Bearer " + token})
+    endpoint = f"/api/v1/runs/{rid}"
+    headers = {"Authorization": "Bearer " + token}
+
+    def pause_pending():
+        connection.request("GET", endpoint, headers=headers)
         response = connection.getresponse()
-        if response.status not in (200, 202, 204):
-            raise ValueError("SWE3_WINDOW_CONTROL_REFUSED")
+        if response.status != 200:
+            raise ValueError(f"SWE3_WINDOW_CONTROL_READ_REFUSED:{response.status}")
+        run = json.loads(response.read())
+        if run["id"] != rid:
+            raise ValueError("SWE3_WINDOW_CONTROL_READ_WRONG_RUN")
+        lifecycle = run["lifecycle"]
+        return lifecycle.get("pending_control") == "pause" or lifecycle["status"]["kind"] == "paused"
+
+    try:
+        if action == "pause" and pause_pending():
+            return
+        connection.request("POST", f"{endpoint}/{action}", headers=headers)
+        response = connection.getresponse()
+        response.read()
+        if response.status in (200, 202, 204) or (action == "pause" and response.status == 409 and pause_pending()):
+            return
+        raise ValueError(f"SWE3_WINDOW_CONTROL_REFUSED:{action}:{response.status}")
     finally:
         connection.close()
 

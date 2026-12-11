@@ -1,4 +1,5 @@
 import importlib
+import json
 import sqlite3
 import time
 
@@ -90,3 +91,46 @@ def test_window_turnover_preserves_evidence_and_resumes_only_its_own_run(tmp_pat
     assert s.tick() == "RESUMED"
     assert calls == ["pause", "restore", "reserve", "resume"]
     assert s.tick() == "IN_APPROVED_WINDOW"
+
+
+@pytest.mark.parametrize("lookup,after,race", [("pause", None, False), (None, "pause", True), (None, "cancel", True)])
+def test_native_pause_waits_for_the_same_pending_action(tmp_path, monkeypatch, lookup, after, race):
+    from forge_factory.fabro import client
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    mod = importlib.import_module("swe3_qualification_window")
+    rid = "01M9JSNE526QVQD00P3CY4551M"
+    monkeypatch.setattr(client, "load_token", lambda _: "qualified-fixture")
+    calls = []
+
+    class Response:
+        def __init__(self, status, body):
+            self.status, self.body = status, body
+
+        def read(self):
+            return json.dumps(self.body).encode()
+
+    class Connection:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def request(self, method, path, headers):
+            assert path == f"/api/v1/runs/{rid}" + ("/pause" if method == "POST" else "")
+            calls.append(method)
+
+        def getresponse(self):
+            if calls[-1] == "POST":
+                return Response(409, {})
+            pending = after if len(calls) > 1 else lookup
+            return Response(200, {"id": rid, "lifecycle": {"status": {"kind": "running"}, "pending_control": pending}})
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(mod, "HTTPConnection", Connection)
+    if after == "cancel":
+        with pytest.raises(ValueError, match="CONTROL_REFUSED:pause:409"):
+            mod.local_control(tmp_path, {}, "pause", rid)
+    else:
+        mod.local_control(tmp_path, {}, "pause", rid)
+    assert calls == (["GET", "POST", "GET"] if race else ["GET"])
