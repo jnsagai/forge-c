@@ -5,6 +5,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from ..common import sha256_file
+from . import swe3_module
 from .swe2_acceptance import identity, read
 from .swe2_aligned import input_file
 from .swe3_handoff import accepted_architecture, unit_inventory
@@ -25,6 +26,17 @@ def group_inventory(design, names=None):
             {"id": unit, "component": component, "operations": operations, "responsibility": (names or {}).get(element, element)}
         )
     return unit_inventory(design, result)
+
+
+def module_identity(units, upstream):
+    components = {unit["component"] for unit in units}
+    modules = {component.partition("_")[2].lower() for component in components}
+    if len(modules) != 1 or any(not re.fullmatch(r"(?:HAL|LL)_[A-Z][A-Z0-9_]*", component) for component in components):
+        raise ValueError("SWE3_UNBOUND_MODULE_COMPONENTS")
+    module, = modules
+    if upstream and upstream.casefold() != module:
+        raise ValueError("SWE3_UPSTREAM_MODULE_MISMATCH")
+    return module
 
 
 def signature(name, source, line):
@@ -109,6 +121,7 @@ def open_sources(architecture: Path, source: Path):
     dynamic = (architecture / "baselines" / handoff["baseline"] / "architecture_dynamic.puml").read_text()
     names = dict(re.findall(r"^group (SC_[A-Z0-9_]+) +(.+)$", dynamic, re.M))
     units = group_inventory(design, names)
+    module = module_identity(units, cut.get("module"))
     code_files = {rel: input_file(source, rel).read_text() for rel in {r["path"] for r in catalog.values()}}
     functions = {}
     for unit in units:
@@ -126,6 +139,7 @@ def open_sources(architecture: Path, source: Path):
     return {
         "handoff": handoff,
         "manifest": manifest,
+        "module": module,
         "delivery": delivered,
         "files": files,
         "units": units,
@@ -149,10 +163,13 @@ def operation_sources(bundle, operation):
     source_refs = [e for e in bundle["authorities"] if e["kind"] == "datasheet" or (e["input_id"], e["locator"]) in links]
     if not direct:
         # Refer to the accepted architectural rationale for this symbol, including feature restrictions.
+        configured = swe3_module.rules(bundle).get("architecture_only_authorities", [])
+        sections = {section for row in configured if operation.startswith(tuple(row["operation_prefixes"]))
+                    for section in row["sections"]}
         source_refs.extend(
             e
             for e in bundle["authorities"]
-            if e["locator"] in {"54.5.2", "54.5.8", "54.5.10"} and operation.startswith(("LL_TIM_CC_", "LL_TIM_OC_"))
+            if e["locator"] in sections
         )
     return {
         "scenario": scenario,

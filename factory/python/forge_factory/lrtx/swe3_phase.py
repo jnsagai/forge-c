@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ..common import utc_now
 from . import swe3_design as design
+from . import swe3_module
 from . import swe3_order as orders
 from .swe2_acceptance import identity, lock, read
 from .swe3_handoff import review_profile
@@ -218,6 +219,10 @@ def stage(root, name):
     bundle = open_sources(Path(order["architecture"]), Path(order["source"]))
     if bundle["handoff"]["receipt_sha256"] != order["input_receipt"]:
         raise ValueError("SWE3_INPUT_RECEIPT_CHANGED")
+    if "module_rules_sha256" in order:
+        if (order["module"] != swe3_module.module(bundle)
+                or order["module_rules_sha256"] != swe3_module.binding(bundle)):
+            raise ValueError("SWE3_MODULE_RULES_CHANGED")
     units = orders.selected_units(bundle["units"], order["pilot_operations"])
     if units != order["units"]:
         raise ValueError("SWE3_APPROVED_SCOPE_CHANGED")

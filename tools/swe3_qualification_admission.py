@@ -235,6 +235,7 @@ def module_review_runtime(lane, orders, prior, rid, selected):
     previous, updated = manifest(selected), manifest(candidate)
     changed = {path for path in previous.keys() | updated.keys() if previous.get(path) != updated.get(path)}
     review_files = {
+        "config/factory/swe3-module-rules.yaml",
         "factory/python/forge_factory/lrtx/swe3_design.py",
         "factory/python/forge_factory/lrtx/swe3_disposition.py",
         "factory/python/forge_factory/lrtx/swe3_order.py",
@@ -242,9 +243,12 @@ def module_review_runtime(lane, orders, prior, rid, selected):
         "factory/python/forge_factory/lrtx/swe3_review.py",
         "factory/python/forge_factory/lrtx/swe3_floor.py",
         "factory/python/forge_factory/lrtx/swe3_floor_items.py",
+        "factory/python/forge_factory/lrtx/swe3_module.py",
         "factory/python/forge_factory/lrtx/swe3_rework.py",
+        "factory/python/forge_factory/lrtx/swe3_sources.py",
         "factory/python/forge_factory/lrtx/swe3_tasks.py",
         "factory/python/forge_factory/lrtx/swe3_verification.py",
+        "factory/python/forge_factory/lrtx/swe3_vendor.py",
         "factory/python/forge_factory/lrtx/swe3_workproducts.py",
     }
     if not changed.intersection(review_files) or any(

@@ -59,26 +59,46 @@ def test_external_gap_binds_both_native_events_and_preserves_partial_counts(tmp_
     assert not control["matches_failure"](root, change, gap["reason"], {**fault, "id": "other-run"})
 
 
-def test_staged_order_checkpoints_each_units_work_and_publishes_separate_cells(tmp_path, monkeypatch):
+def test_native_stage_rejects_a_module_profile_substitution(tmp_path, monkeypatch):
+    from forge_factory.lrtx import swe3_module, swe3_order as orders, swe3_phase as phase
+
+    tim = {"manifest": {"peripheral": "tim"}}
+    spi = {"manifest": {"peripheral": "spi"}, "handoff": {"receipt_sha256": "sealed"}}
+    body = {"through": "handoff", "criteria_sha256": "checklist", "source": str(tmp_path),
+            "architecture": str(tmp_path), "input_receipt": "sealed", "module": "spi"}
+    monkeypatch.setattr(phase, "open_sources", lambda *_: spi)
+    monkeypatch.setattr(phase, "review_profile", lambda: {"sha256": "checklist"})
+
+    for changed in (
+        {**body, "module_rules_sha256": swe3_module.binding(tim)},
+        {**body, "module": "tim", "module_rules_sha256": swe3_module.binding(spi)},
+    ):
+        monkeypatch.setattr(orders, "load_order", lambda _: changed)
+        with pytest.raises(ValueError, match="SWE3_MODULE_RULES_CHANGED"):
+            phase.stage(tmp_path, "intake")
+
+
+@pytest.mark.parametrize("module", ["tim", "spi"])
+def test_staged_order_checkpoints_each_units_work_and_publishes_separate_cells(tmp_path, monkeypatch, module):
     from types import SimpleNamespace
 
     from forge_factory.lrtx import swe3_floor as floor, swe3_order as orders, swe3_phase as phase, swe3_review as review
     from forge_factory.lrtx.swe3_handoff import review_profile
 
-    work_order = "WO-F014-SWE3-TIMM-QUAL-20261211-24"
+    work_order = f"WO-F014-SWE3-{module.upper()}M-QUAL-20261211-24"
     root = tmp_path / work_order / "detailed-design"
     units = [
-        {"id": "SWU-HAL-10", "component": "HAL_TIM", "operations": [
+        {"id": "SWU-HAL-10", "component": f"HAL_{module.upper()}", "operations": [
             {"operation": "Init", "scenario": "SC-INIT"}, {"operation": "DeInit", "scenario": "SC-DEINIT"},
         ]},
-        {"id": "SWU-LL-13", "component": "LL_TIM", "operations": [{"operation": "Enable", "scenario": "SC-ENABLE"}]},
+        {"id": "SWU-LL-13", "component": f"LL_{module.upper()}", "operations": [{"operation": "Enable", "scenario": "SC-ENABLE"}]},
     ]
     profile = review_profile()
     body = {
         "work_order": work_order, "phase": "SWE.3", "through": "handoff", "scope_count": 3,
         "staged_review_version": orders.STAGED_REVIEW_VERSION, "pilot_operations": ["Init", "DeInit", "Enable"],
         "units": units, "progress_steps": orders.staged_progress(profile["progress"]),
-        "display_title": orders.display_title(work_order, True, True),
+        "module": module, "display_title": orders.display_title(work_order, True, True, module=module),
     }
     order = {**body, "order_sha256": tasks.identity(body)}
     tasks.save(root / "order.json", order)
@@ -87,7 +107,7 @@ def test_staged_order_checkpoints_each_units_work_and_publishes_separate_cells(t
     ]}}})
     bundle = {
         "units": units, "functions": {op: {} for op in body["pilot_operations"]},
-        "catalog": {op: {"path": "tim.c", "locator": op, "sha256": "source"} for op in body["pilot_operations"]},
+        "catalog": {op: {"path": f"{module}.c", "locator": op, "sha256": "source"} for op in body["pilot_operations"]},
         "handoff": {"design": {"interfaces": {}}},
     }
     calls = []
@@ -134,7 +154,7 @@ def test_staged_order_checkpoints_each_units_work_and_publishes_separate_cells(t
     assert calls == first_calls
 
     board = floor.view(root, 0, work_order)
-    assert board["part"] == "TIM SWE.3 · Qualification 24 · Staged unit review"
+    assert board["part"] == f"{module.upper()} SWE.3 · Qualification 24 · Staged unit review"
     cells = {cell["id"]: cell for cell in board["swe3_cells"]}
     assert cells["swe3-specification"]["bar"] == {
         "kind": "measured", "done": 3, "total": 3, "unit": "unit specifications reviewed",

@@ -53,9 +53,10 @@ def publish(ws, root, order, bundle):
             "svg_sha256": sha256_file(path.with_suffix(".svg")),
             "rationale": receipt["answer"]["rationale"],
         }
-    markdown = ["# TIM software unit specifications", ""]
+    module = bundle["module"].upper()
+    markdown = [f"# {module} software unit specifications", ""]
     document = [
-        "# TIM detailed design decisions",
+        f"# {module} detailed design decisions",
         "",
         f"Accepted architecture {order['upstream_order']} ({order['input_receipt']}).",
         "",

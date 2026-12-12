@@ -8,6 +8,7 @@ from ..common import canonical_json, load_yaml, utc_now
 from ..inspection import native_process_acceptance as native
 from . import swe3_design as design
 from . import swe3_disposition as gate
+from . import swe3_module
 from . import swe3_review as review
 from . import swe3_tasks as tasks
 from . import swe3_vendor as vendor
@@ -48,7 +49,9 @@ def inputs_for(ws, order, finding, bundle):
         data["VIEW"].update(k for k in interfaces["views"] if not k.startswith("SWU-"))
     hardware_report = read(ws / vendor.REPORT)
     qualified = bundle["manifest"].get("code_mode") == "FIX_ALLOWED" and hardware_report.get("open_divergence") is True
-    data["CODE"] = data["CONTRACT"] & ({vendor.OPERATION} if qualified else set())
+    observed_faults = {row["operation"] for row in hardware_report.get("current", []) if row["status"] == "DIVERGENCE"}
+    configured = swe3_module.rules(bundle).get("conformance", {})
+    data["CODE"] = data["CONTRACT"] & configured.keys() & observed_faults if qualified else set()
     data["DECISION"] = {gate.REPORT}
     if finding["group"] == "items":
         data["USPEC"] = {key}
@@ -257,10 +260,11 @@ def terminology_repair(finding, item, *, registers=()):
         if 0 < end - begin <= 16:
             cited.update(f"{stem}{index}" for index in range(begin, end + 1))
     choices = set()
+    scoped_families = {re.sub(r"\d+$", "", register) for register in registers}
     for term in match.groups()[1:]:
         if term and term != match[1] and set(term.split("/")) <= cited:
             scoped = "/".join(part for part in term.split("/")
-                              if not registers or not re.fullmatch(r"CCMR\d+", part) or part in registers)
+                              if re.sub(r"\d+$", "", part) not in scoped_families or part in registers)
             if scoped:
                 choices.add(scoped)
     return (match[1], sorted(choices)) if choices else None
@@ -299,7 +303,11 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         split = kind == "SPLIT_USPEC"
         single_item = kind == "USPEC" and finding["group"] == "items"
         oracle_edit = oracle_locator_repair(finding, items[idx]) if single_item else None
-        registers = design.compare_mode_register_scope(bundle, op) if single_item and "CCMR" in finding.get("action", "") else ()
+        rule = swe3_module.rules(bundle).get("register_scope")
+        registers = (
+            design.register_scope(bundle, op, rule)
+            if single_item and rule and re.search(rule["mention_pattern"], finding.get("action", "")) else ()
+        )
         terminology = terminology_repair(finding, items[idx], registers=registers) if single_item and oracle_edit is None else None
 
         def revision(answer):
@@ -355,7 +363,7 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                       "that term in its statement and test oracle. Preserve the technical obligation and parent allocation.")
             terms = {"prior": token, "choices": choices, "evidence": finding["quotation"]}
             if registers:
-                terms["applicable_register_definitions"] = {"path": design.TIM2_TO_5_MANUAL, "section": "54.5",
+                terms["applicable_register_definitions"] = {"path": rule["manual"], "section": rule["section"],
                                                              "registers": sorted(registers)}
             sources.append(tasks.source("requested-terminology-replacement", terms))
             schema = tasks.obj(replacement={"type": "string", "enum": choices})

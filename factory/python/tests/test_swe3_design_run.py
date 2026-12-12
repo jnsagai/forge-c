@@ -30,6 +30,20 @@ def test_exact_signature_is_extracted_from_definition_and_not_a_comment():
         sources.signature("Bar_Init", code, 2)
 
 
+def test_module_identity_comes_from_the_accepted_components_and_upstream_receipt():
+    from forge_factory.lrtx import swe3_module
+
+    units = [{"component": "HAL_SPI"}, {"component": "LL_SPI"}]
+    module = sources.module_identity(units, "SPI")
+    bundle = {"module": module, "manifest": {"peripheral": "onboarded:0011m-spi-hal"}}
+    assert module == "spi"
+    assert swe3_module.rules(bundle) == {}
+    with pytest.raises(ValueError, match="SWE3_UPSTREAM_MODULE_MISMATCH"):
+        sources.module_identity(units, "TIM")
+    with pytest.raises(ValueError, match="SWE3_UNBOUND_MODULE_COMPONENTS"):
+        sources.module_identity([units[0], {"component": "LL_TIM"}], "SPI")
+
+
 @pytest.mark.parametrize(
     ("form", "condition"),
     [
@@ -604,9 +618,10 @@ def test_swe3_activity_rejects_split_vendor_api_name_before_rendering(tmp_path, 
 
 def test_swe3_compare_mode_register_correction_respects_the_sealed_timer_scope(tmp_path):
     from forge_factory.common import sha256_file
-    from forge_factory.lrtx import swe3_design as design, swe3_rework as rework
+    from forge_factory.lrtx import swe3_design as design, swe3_module, swe3_rework as rework
 
-    relative = design.TIM2_TO_5_MANUAL
+    rules = swe3_module.rules_for("tim")["register_scope"]
+    relative = rules["manual"]
     manual = tmp_path / relative
     manual.parent.mkdir()
     manual.write_text(
@@ -614,37 +629,38 @@ def test_swe3_compare_mode_register_correction_respects_the_sealed_timer_scope(t
         "#### 54.5.9 TIMx capture/compare mode register 2 (TIMx_CCMR2)(x = 2 to 5)\n"
         "An unrelated sentence mentions the TIMx_CCMR3 register.\n"
     )
-    bundle = {"source": tmp_path, "files": {relative: sha256_file(manual)}}
+    bundle = {"manifest": {"peripheral": "tim"}, "source": tmp_path, "files": {relative: sha256_file(manual)}}
     operation = "HAL_TIM_Base_DeInit"
     authored = {"statement": "The driver shall preserve CMCRRx.", "oracle": "Read back CMCRRx."}
     finding = {"classification": "PRESENTATION",
                "action": "Replace 'CMCRRx' with 'CCMR1/CCMR2/CCMR3' in both the statement and the oracle.",
                "quotation": "The inspector cited CCMR1-3 here."}
-    registers = design.compare_mode_register_scope(bundle, operation)
+    registers = design.register_scope(bundle, operation, rules)
     assert registers == {"CCMR1", "CCMR2"}
     assert rework.terminology_repair(finding, authored, registers=registers) == ("CMCRRx", ["CCMR1/CCMR2"])
     third = {"statement": "Preserve CCMR1-3.", "oracle": "Read TIMx_CCMR1/CCMR2/CCMR3."}
-    issues = design.compare_mode_register_scope_issues(bundle, operation, third)
+    issues = design.register_scope_issues(bundle, operation, third)
     assert len(issues) == 1 and issues[0].startswith("SWE3_USPEC_REGISTER_SCOPE:CCMR3:")
     accepted = {"statement": "Preserve CCMR1-2.", "oracle": "Read TIMx_CCMR1/CCMR2."}
-    assert not design.compare_mode_register_scope_issues(bundle, operation, accepted)
+    assert not design.register_scope_issues(bundle, operation, accepted)
 
 
 def test_swe3_oracle_uses_registers_from_the_supported_timer_under_test():
-    from forge_factory.lrtx import swe3_design as design
+    from forge_factory.lrtx import swe3_design as design, swe3_module
 
-    scope = {"files": {design.TIM2_TO_5_MANUAL: "sealed-approval"}}
+    manual = swe3_module.rules_for("tim")["oracle_instances"]["manual"]
+    scope = {"manifest": {"peripheral": "tim"}, "files": {manual: "sealed-approval"}}
     operation = "HAL_TIM_Base_DeInit"
     item = {
         "statement": "The driver shall clear TIMx_CR1.CEN.",
         "oracle": "Call on an initialised TIM2 handle with zero in TIM1_CCER, then observe TIM1_CR1.CEN.",
     }
-    findings = design.timer_oracle_instance_issues(scope, operation, item)
+    findings = design.oracle_instance_issues(scope, operation, item)
     assert {issue.split(":")[1] for issue in findings} == {"TIM1_CCER", "TIM1_CR1"}
     fixed = {**item, "oracle": "Call on a TIM2 handle with zero in TIM2_CCER. Observe TIM2_CR1.CEN. Locator: TIM1_CR1."}
-    assert not design.timer_oracle_instance_issues(scope, operation, fixed)
+    assert not design.oracle_instance_issues(scope, operation, fixed)
     unsupported = {**item, "oracle": "Call on an unsupported TIM1 handle and observe no change in TIM1_CR1."}
-    assert not design.timer_oracle_instance_issues(scope, operation, unsupported)
+    assert not design.oracle_instance_issues(scope, operation, unsupported)
 
 
 def test_swe3_contract_rejects_input_only_for_a_directly_written_handle(monkeypatch):
@@ -723,13 +739,16 @@ def test_swe3_assertion_evidence_keeps_build_flags_and_both_verbatim_guard_defin
     assert not design.assertion_return_issues(bundle, draft, operation)
 
 
-def test_swe3_rejects_a_guaranteed_status_when_its_only_parents_precondition_is_false():
+@pytest.mark.parametrize(("op", "handle"), [("HAL_TIM_Base_DeInit", "htim"), ("HAL_SPI_DeInit", "hspi")])
+def test_swe3_rejects_a_guaranteed_status_when_its_only_parents_precondition_is_false(op, handle):
     from forge_factory.lrtx import swe3_design as design
 
-    op, parent = "HAL_TIM_Base_DeInit", "SWR-007"
+    parent = "SWR-007"
     requirement = {"operations": [op], "precondition": "the handle is initialised and no transfer is ongoing",
-                   "statement": f"When {op} is called on an initialised handle, the TIM HAL driver shall return the OK status."}
-    bundle = {"requirements": {parent: requirement}}
+                   "statement": f"When {op} is called on an initialised handle, the HAL driver shall return the OK status."}
+    bundle = {"requirements": {parent: requirement}, "functions": {op: {"params": [
+        {"name": handle, "type": f"{handle[1:].upper()}_HandleTypeDef *"},
+    ]}}}
     item = {"statement": f"When the precondition holds as false, the {op} function shall still return HAL_OK.",
             "oracle": f"Call {op} with a supported initialized handle and check HAL_OK on normal completion.",
             "requirements": [parent]}
@@ -742,10 +761,10 @@ def test_swe3_rejects_a_guaranteed_status_when_its_only_parents_precondition_is_
         "oracle": f"Unit test: call {op} while a transfer is ongoing and assert it still returns HAL_OK.",
     })[0].startswith(f"SWE3_USPEC_PRECONDITION_STATUS:{parent}")
     for outcome in ("return HAL_OK", "raise a HardFault"):
-        invalid = {**item, "statement": f"When htim is NULL or htim->Instance is NULL, the {op} function shall {outcome}."}
+        invalid = {**item, "statement": f"When {handle} is NULL or {handle}->Instance is NULL, the {op} function shall {outcome}."}
         assert design.precondition_status_issues(bundle, op, invalid)[0].startswith(f"SWE3_USPEC_PRECONDITION_STATUS:{parent}")
     assert not design.precondition_status_issues(bundle, op, {
-        **item, "statement": f"When htim is NULL, the {op} function shall return HAL_OK if the function returns.",
+        **item, "statement": f"When {handle} is NULL, the {op} function shall return HAL_OK if the function returns.",
     })
     requirement["statement"] = f"If the handle is null, the {op} function shall return HAL_ERROR."
     assert not design.precondition_status_issues(bundle, op, item)
@@ -940,9 +959,10 @@ def test_swe3_mode_independent_counter_oracle_keeps_all_authoritative_count_dire
 
 
 def test_swe3_records_unsupported_invocations_as_applicability_evidence():
-    from forge_factory.lrtx import swe3_design as design
+    from forge_factory.lrtx import swe3_design as design, swe3_module
 
     op = "HAL_TIM_Base_DeInit"
+    rule = swe3_module.rules_for("tim")["unsupported_invocations"][op]
     code = {"path": "tim.c", "locator": "HAL_TIM_Base_DeInit:L1-L7",
             "text": "HAL_StatusTypeDef HAL_TIM_Base_DeInit(TIM_HandleTypeDef *htim) {\n"
                     "assert_param(IS_TIM_INSTANCE(htim->Instance));\nhtim->State = HAL_TIM_STATE_BUSY;\n"
@@ -952,13 +972,13 @@ def test_swe3_records_unsupported_invocations_as_applicability_evidence():
     row = {"form": "complex", "requirements": ["SWR-007"],
            "condition": "when htim is NULL, or htim->Instance is NULL, or htim->Instance addresses across the "
                         "TrustZone secure/nonsecure domain boundary"}
-    scope = design.unsupported_specification_scope(row, op, material)
+    scope = design.unsupported_specification_scope(row, op, material, rule)
     assert scope["parent"] == "SWR-007" and scope["source"] == "tim.c#HAL_TIM_Base_DeInit:L1-L7"
     for condition in ("when htim->Base_MspDeInitCallback is NULL", "when htim is NULL or a valid channel is active",
                       "when htim is NULL and the DMA transfer is active"):
-        assert not design.unsupported_specification_scope({**row, "condition": condition}, op, material)
+        assert not design.unsupported_specification_scope({**row, "condition": condition}, op, material, rule)
     guarded = {**code, "text": code["text"].replace("assert_param", "if (htim == NULL) return HAL_ERROR;\nassert_param")}
-    assert not design.unsupported_specification_scope(row, op, {**material, "code": guarded})
+    assert not design.unsupported_specification_scope(row, op, {**material, "code": guarded}, rule)
 
 
 def test_swe3_dedicated_editorial_review_binds_findings_to_the_exact_narrative():
@@ -998,7 +1018,7 @@ def test_swe3_sequence_checks_delivered_timer_disable_and_lock_order():
         "htim->State = HAL_TIM_STATE_RESET;",
         "__HAL_UNLOCK(htim);",
     ))
-    bundle = {"catalog": {op: {"text": code}}}
+    bundle = {"manifest": {"peripheral": "tim"}, "catalog": {op: {"text": code}}}
     sealed = design.sealed_sequence_order(bundle, [op])
 
     def messages(texts):
@@ -1011,6 +1031,7 @@ def test_swe3_sequence_checks_delivered_timer_disable_and_lock_order():
     assert len(issues) == 2
     assert all(row.startswith(f"SWE3_SEQUENCE_SOURCE_ORDER:{op}:") for row in issues)
     assert not design.sealed_sequence_order(bundle, ["HAL_TIM_Base_Init"])
+    assert design.sealed_sequence_order({**bundle, "manifest": {"peripheral": "spi"}}, [op]) == {}
     assert not design.sealed_sequence_order(None, [op])
 
 

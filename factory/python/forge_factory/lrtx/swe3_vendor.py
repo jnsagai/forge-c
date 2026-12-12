@@ -5,16 +5,15 @@ from ..brownfield import recovery_conformance as conformance
 from ..brownfield import verify as delivered
 from ..common import sha256_bytes
 from ..layer import register_prefix
-from . import swe3_tasks as tasks
+from . import swe3_module, swe3_tasks as tasks
 from .swe3_sources import operation_sources
 
-OPERATION = "LL_TIM_SetCounter"
 REPORT = "workproducts/SWE.3/verification/hardware-conformance.json"
 
 
-def counter_cases(bundle):
-    info = operation_sources(bundle, OPERATION)
-    source = next((x for x in info["hardware"] if x.get("locator") == "54.5.12"), None)
+def probe_cases(bundle, operation, rule):
+    info = operation_sources(bundle, operation)
+    source = next((x for x in info["hardware"] if x.get("locator") == rule["source_section"]), None)
     requirement = next(
         (
             r
@@ -23,31 +22,31 @@ def counter_cases(bundle):
         ),
         None,
     )
-    quote = "The register holds the counter value."
+    quote = rule["required_excerpt"]
     if (
         not requirement
         or not source
         or quote not in source["text"]
-        or not all(v in source["text"] for v in ("If UIFREMAP = 0", "DITHEN = 0"))
+        or not all(value in source["text"] for value in rule["required_conditions"])
     ):
-        raise ValueError("SWE3_COUNTER_AUTHORITY_UNAVAILABLE")
+        raise ValueError("SWE3_CONFORMANCE_AUTHORITY_UNAVAILABLE:" + operation)
     code = info["code"]
     cases = []
-    for val in (0x1234ABCD, 0, 1, 0x55555555, 0xAAAAAAAA, 0xFFFFFFFF):
+    for val in rule["values"]:
         row = {
-            "id": f"TIM2_COUNTER_{val:08X}",
+            "id": f"{rule['case_prefix']}_{val:08X}",
             "requirement": requirement["id"],
-            "operation": OPERATION,
+            "operation": operation,
             "source": {**{k: source[k] for k in ("path", "locator", "sha256", "input_id", "revision")}, "quote": quote},
             "delivery": {k: code[k] for k in ("path", "locator", "sha256", "revision")},
-            "register": "TIM_CNT",
-            "configuration": "TIM2 UIFREMAP=0 DITHEN=0",
-            "mask": 0xFFFFFFFF,
-            "args": ["TIM2", f"0x{val:08X}U"],
+            "register": rule["register"],
+            "configuration": rule["configuration"],
+            "mask": rule["mask"],
+            "args": [rule["instance"], f"0x{val:08X}U"],
             "expected": val,
         }
         if not conformance.qualified(row, bundle["manifest"]):
-            raise ValueError("SWE3_COUNTER_CASE_UNQUALIFIED")
+            raise ValueError("SWE3_CONFORMANCE_CASE_UNQUALIFIED:" + operation)
         cases.append(row)
     return cases
 
@@ -65,11 +64,12 @@ def check(ws, order, bundle):
     current = {rel: (ws / rel).read_bytes() for rel in before}
     changed = [rel for rel in before if before[rel] != current[rel]]
     applied = {r["operation"] for u in order["units"] for r in u["operations"]}
-    if OPERATION not in applied:
+    probes = swe3_module.rules(bundle).get("conformance", {})
+    cases = [case for operation, rule in probes.items() if operation in applied for case in probe_cases(bundle, operation, rule)]
+    if not cases:
         if changed:
             raise ValueError("SWE3_LOCAL_CHANGE_WITHOUT_QUALIFIED_CASE")
-        return {"applicable": False, "reason": "The qualified counter case is outside this pilot's operation inventory."}
-    cases = counter_cases(bundle)
+        return {"applicable": False, "reason": "No qualified hardware observation case covers the selected operations."}
     old = conformance.observe(cases, before, register_prefix(ws))
     new = conformance.observe(cases, current, register_prefix(ws))
     if any(r["status"] == "UNVERIFIED" for r in old + new):
@@ -84,10 +84,11 @@ def check(ws, order, bundle):
         "open_divergence": any(r["status"] != "MATCH" for r in new),
     }
     if changed:
-        case_path = cases[0]["delivery"]["path"]
+        defect_paths = {case["delivery"]["path"] for case, _ in defects}
         if (
             not defects
-            or changed != [case_path]
+            or len(changed) != 1
+            or changed[0] not in defect_paths
             or report["open_divergence"]
             or delivered.verify(ws, "swe3_scoped_correction")["status"] != "CHANGED_BY_FIX"
         ):
@@ -103,10 +104,11 @@ def check(ws, order, bundle):
 def repair(ws, root, order, bundle, runner, operation, checklist):
     from ..inspection import defects
 
-    if operation != OPERATION or bundle["manifest"].get("code_mode") != "FIX_ALLOWED":
+    rule = swe3_module.rules(bundle).get("conformance", {}).get(operation)
+    if not rule or bundle["manifest"].get("code_mode") != "FIX_ALLOWED":
         raise ValueError("SWE3_NEEDS_QUALIFIED_DOCUMENT_DERIVED_CODE_CASE:" + operation)
     before = original_files(bundle)
-    cases = counter_cases(bundle)
+    cases = probe_cases(bundle, operation, rule)
     results = conformance.observe(cases, before, register_prefix(ws))
     failing = next(((c, r) for c, r in zip(cases, results, strict=True) if r["status"] == "DIVERGENCE"), None)
     if not failing or any(r["status"] == "UNVERIFIED" for r in results):

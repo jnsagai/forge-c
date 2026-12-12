@@ -28,14 +28,22 @@ def test_module_completion_requires_a_reviewed_full_handoff():
     assert not accept(order, {**sealed, "holds": ["unresolved safety decision"]})
 
 
-@pytest.mark.parametrize("evidence_file", ["swe3_verification.py", "swe3_tasks.py", "swe3_floor.py", "swe3_workproducts.py"])
+@pytest.mark.parametrize("evidence_file", [
+    "factory/python/forge_factory/lrtx/swe3_verification.py",
+    "factory/python/forge_factory/lrtx/swe3_tasks.py",
+    "factory/python/forge_factory/lrtx/swe3_floor.py",
+    "factory/python/forge_factory/lrtx/swe3_workproducts.py",
+    "factory/python/forge_factory/lrtx/swe3_module.py",
+    "factory/python/forge_factory/lrtx/swe3_sources.py",
+    "factory/python/forge_factory/lrtx/swe3_vendor.py",
+    "config/factory/swe3-module-rules.yaml",
+])
 def test_module_review_can_qualify_evidence_infrastructure_without_allowing_driver_changes(tmp_path, monkeypatch, evidence_file):
     runtime = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["module_review_runtime"]
     lane, prior = tmp_path / "lane", tmp_path / "orders/WO-PILOT"
     review = "factory/python/forge_factory/lrtx/swe3_review.py"
-    verification = f"factory/python/forge_factory/lrtx/{evidence_file}"
     driver = "software/hal/tim.c"
-    original = {review: b"review", verification: b"report before", driver: b"exact code"}
+    original = {review: b"review", evidence_file: b"report before", driver: b"exact code"}
 
     def sealed(contents):
         overlay = "".join(f"{hashlib.sha256(data).hexdigest()}  {path}\n" for path, data in contents.items()).encode()
@@ -49,7 +57,7 @@ def test_module_review_can_qualify_evidence_infrastructure_without_allowing_driv
         return source
 
     old = sealed(original)
-    candidate = sealed({**original, verification: b"report with resource scope"})
+    candidate = sealed({**original, evidence_file: b"report with resource scope"})
     binding = lane / "qualified-module-review/WO-PILOT.json"
     change = {"previous": prior.name, "previous_source": old.name, "fabro_run_id": "native-pilot",
               "source": candidate.name, "corrections": {"LCAPA-EVIDENCE": "exact tested revision"}}
@@ -59,7 +67,7 @@ def test_module_review_can_qualify_evidence_infrastructure_without_allowing_driv
         runtime(lane, prior.parent, prior, "native-pilot", old)
     monkeypatch.setitem(runtime.__globals__, "qualified_capa", lambda *a: True)
     assert runtime(lane, prior.parent, prior, "native-pilot", old) == candidate
-    unauthorized = sealed({**original, verification: b"report with resource scope", driver: b"modified code"})
+    unauthorized = sealed({**original, evidence_file: b"report with resource scope", driver: b"modified code"})
     save(binding, {**change, "source": unauthorized.name})
     with pytest.raises(ValueError, match="SWE3_MODULE_REVIEW_CORRECTION_SCOPE"):
         runtime(lane, prior.parent, prior, "native-pilot", old)

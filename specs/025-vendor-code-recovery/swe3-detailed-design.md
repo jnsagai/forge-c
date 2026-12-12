@@ -24,6 +24,8 @@ The USART export contains distinct HAL and LL unit breakdown views. Its LL stati
 
 ## Work sequence
 
+The staged workflow uses the module identity from the accepted SWE.2 components and checks it against the upstream receipt. The order seals the selected peripheral rules. Common stages, checklists, progress reporting and handoff apply across modules. Peripheral-specific checks use the accepted documentation and delivered code for that module. A local C correction requires a qualified conformance case that demonstrates the divergence. [Peripheral rules](../../config/factory/swe3-module-rules.yaml)
+
 | Step | Smallest reviewable increment | Evidence to save |
 | --- | --- | --- |
 | Verify intake | One accepted baseline or one inherited finding | Original SWE.1 and SWE.2 receipts, exact input hashes and the source or assumption record. |

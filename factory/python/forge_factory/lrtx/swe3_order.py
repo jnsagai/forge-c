@@ -9,7 +9,7 @@ from pathlib import Path
 from ..common import REPO_ROOT, state_dir, utc_now
 from ..fabro.runconfig import create_workspace, write_run
 from ..workflow.builder import binding_for
-from . import profile
+from . import profile, swe3_module
 from .swe2_acceptance import identity, read
 from .swe3_handoff import accepted_architecture, review_profile
 from .swe3_sources import open_sources
@@ -30,11 +30,12 @@ STAGES = (
 STAGED_REVIEW_VERSION = 1
 
 
-def display_title(work_order, pilot, staged):
+def display_title(work_order, pilot, staged, *, module):
     match = re.search(r"-[0-9]{8}-([0-9]+)$", work_order)
     serial = str(int(match[1])) if match else work_order
     scope = f"Qualification {serial}" if pilot else f"Module run {serial}"
-    return f"TIM SWE.3 · {scope} · Staged unit review" if staged else f"TIM SWE.3 · {scope}"
+    title = f"{module.upper()} SWE.3 · {scope}"
+    return f"{title} · Staged unit review" if staged else title
 
 
 def staged_progress(existing):
@@ -128,7 +129,8 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
     criteria = review_profile()
     units = selected_units(bundle["units"], pilot)
     staged = through == "handoff"
-    title = display_title(wo, bool(pilot), staged)
+    module = swe3_module.module(bundle)
+    title = display_title(wo, bool(pilot), staged, module=module)
     previous = Path(previous).resolve() if previous else None
     if previous:
         po = load_order(previous)
@@ -224,6 +226,8 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         "schema": "forge-c/swe3-grouped-order/1",
         "work_order": wo,
         "phase": "SWE.3",
+        "module": module,
+        "module_rules_sha256": swe3_module.binding(bundle),
         "created_at": utc_now(),
         "upstream_order": upstream["work_order"],
         "architecture": str(arch),

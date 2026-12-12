@@ -14,6 +14,7 @@ from ..common import load_yaml, sha256_bytes
 from ..inspection import ears
 from ..inspection.views import plantuml_jar
 from . import swe3_diagrams as diagrams
+from . import swe3_module
 from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
 from .swe2_aligned import input_file
@@ -125,13 +126,20 @@ def spec_item(operation, fields):
 
 
 BASE_RULES = [
-    "DS and reference manual govern physical behavior and supported instances. Exact delivered C governs software "
-    "semantics when consistent. Preserve inherited assumptions, including the accepted TIM dual register-access design.",
     "Document the actual source revision, error path, callback ownership and variant. Separate an expected contract "
     "from any verified conflict. No timing, memory, or safety requirement originates in the test bench or tools.",
     "This is an ASPICE_ONLY engineering order. Apply the ASIL B highly recommended practices and justify alternatives "
     "against the allocated scope. No safety certification or production release.",
 ]
+
+
+def author_rules(bundle):
+    guidance = swe3_module.rules(bundle or {}).get("assumption_guidance", "Preserve inherited assumptions.")
+    return [
+        "DS and reference manual govern physical behavior and supported instances. Exact delivered C governs software "
+        "semantics when consistent. " + guidance,
+        *BASE_RULES,
+    ]
 
 
 def rules():
@@ -320,7 +328,7 @@ def design_operation(runner, bundle, unit, op, repair=None):
         op_material(bundle, unit, op),
         DESIGN,
         verify,
-        criteria=BASE_RULES,
+        criteria=author_rules(bundle),
         repair=repair,
     )
 
@@ -515,62 +523,62 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     behavior = (assertion_return_issues(bundle, item, operation_code)
                 + precondition_status_issues(bundle, op, item)
                 + counter_direction_issues(bundle, op, item)
-                + compare_mode_register_scope_issues(bundle, op, item)
-                + timer_oracle_instance_issues(bundle, op, item))
+                + register_scope_issues(bundle, op, item)
+                + oracle_instance_issues(bundle, op, item))
     return masks + oracle + behavior + [
         issue for issue in names if issue.split(":", 2)[1] not in mask_names
     ]
 
 
-TIM2_TO_5_MANUAL = "inputs/RM0486-rev4-ch54-tim2-5.md"
-
-
 @lru_cache(maxsize=8)
-def documented_compare_mode_registers(source, digest):
-    raw = input_file(source, TIM2_TO_5_MANUAL).read_bytes()
+def documented_registers(source, path, digest, heading_pattern):
+    raw = input_file(source, path).read_bytes()
     if sha256_bytes(raw) != digest:
-        raise ValueError(f"SWE3_HARDWARE_AUTHORITY_CHANGED:{TIM2_TO_5_MANUAL}")
-    return frozenset(re.findall(
-        r"(?m)^#{2,6}\s+54\.5\.\d+[^\n]*\bTIMx_(CCMR\d+)\b", raw.decode("utf-8"),
-    ))
+        raise ValueError(f"SWE3_HARDWARE_AUTHORITY_CHANGED:{path}")
+    return frozenset(re.findall(heading_pattern, raw.decode("utf-8")))
 
 
-def compare_mode_register_scope(bundle, op):
-    if not op.startswith(("HAL_TIM_", "LL_TIM_")):
+def register_scope(bundle, op, rule):
+    if not rule or not op.startswith(tuple(rule["operation_prefixes"])):
         return frozenset()
-    manual = bundle.get("files", {}).get(TIM2_TO_5_MANUAL)
-    if not manual or "source" not in bundle:
+    digest = bundle.get("files", {}).get(rule["manual"])
+    if not digest or "source" not in bundle:
         return frozenset()
-    return documented_compare_mode_registers(bundle["source"], manual)
+    return documented_registers(bundle["source"], rule["manual"], digest, rule["heading_pattern"])
 
 
-def compare_mode_register_scope_issues(bundle, op, item):
-    mentions = re.findall(r"\b(?:TIMx_)?CCMR(\d{1,3})(?:\s*[-–]\s*(?:CCMR)?(\d{1,3}))?\b",
-                          item["statement"] + "\n" + item["oracle"])
-    registers = compare_mode_register_scope(bundle, op) if mentions else frozenset()
-    references = {f"CCMR{part}" for first, last in mentions for part in (first, last) if part}
+def register_scope_issues(bundle, op, item):
+    rule = swe3_module.rules(bundle).get("register_scope")
+    if not rule:
+        return []
+    mentions = re.findall(rule["mention_pattern"], item["statement"] + "\n" + item["oracle"])
+    registers = register_scope(bundle, op, rule) if mentions else frozenset()
+    references = {f"{rule['register_stem']}{part}" for first, last in mentions for part in (first, last) if part}
     unsupported = sorted(references - registers)
     if not registers or not unsupported:
         return []
-    return [f"SWE3_USPEC_REGISTER_SCOPE:{','.join(unsupported)}:RM0486 Rev4 chapter 54 register definitions "
-            f"for TIM2–TIM5 specify {' and '.join(sorted(registers))}."]
+    return [f"SWE3_USPEC_REGISTER_SCOPE:{','.join(unsupported)}:{rule['authority_label']} "
+            f"specify {' and '.join(sorted(registers))}."]
 
 
-def timer_oracle_instance_issues(bundle, op, item):
-    if not op.startswith(("HAL_TIM_", "LL_TIM_")) or not bundle.get("files", {}).get(TIM2_TO_5_MANUAL):
+def oracle_instance_issues(bundle, op, item):
+    rule = swe3_module.rules(bundle).get("oracle_instances")
+    if (not rule or not op.startswith(tuple(rule["operation_prefixes"]))
+            or not bundle.get("files", {}).get(rule["manual"])):
         return []
     procedure = re.split(r"\bLocator\s*:", item["oracle"], maxsplit=1, flags=re.IGNORECASE)[0]
-    supported = {"2", "3", "4", "5"}
-    instances = set(re.findall(r"\bTIM(\d{1,2})\s+(?:handle|instance|peripheral)\b",
+    supported = set(rule["valid_numbers"])
+    prefix = re.escape(rule["prefix"])
+    instances = set(re.findall(rf"\b{prefix}(\d{{1,2}})\s+(?:handle|instance|peripheral)\b",
                                item["statement"] + "\n" + procedure, flags=re.IGNORECASE))
     if len(instances) != 1 or not instances <= supported:
         return []
     instance, = instances
-    names = {match[0] for match in re.finditer(r"\bTIM(\d{1,2})_[A-Z][A-Z0-9]*\b", procedure)
+    names = {match[0] for match in re.finditer(rf"\b{prefix}(\d{{1,2}})_[A-Z][A-Z0-9]*\b", procedure)
              if match[1] not in supported}
     return [
-        f"SWE3_USPEC_ORACLE_TIMER_INSTANCE:{register}:the procedure uses a TIM{instance} handle in the approved "
-        "TIM2–TIM5 scope. Observe that instance's registers."
+        f"{rule['issue']}:{register}:the procedure uses a {rule['prefix']}{instance} handle in the approved "
+        f"{rule['scope_label']} scope. Observe that instance's registers."
         for register in sorted(names)
     ]
 
@@ -602,7 +610,13 @@ def precondition_status_issues(bundle, op, item):
     if not requirement.get("statement", "").casefold().startswith(f"when {op.casefold()} is called "):
         return []
     status = r"\breturns?\s+[A-Z][A-Z0-9_]+\b"
-    null_handle = re.search(r"\b(?:htim(?:->Instance)?|handle(?: instance)?)\s+is\s+NULL\b", condition, re.I)
+    declared_handles = [
+        rf"{re.escape(param['name'])}(?:->Instance)?"
+        for param in bundle.get("functions", {}).get(op, {}).get("params", [])
+        if "*" in param["type"] and re.search(r"HandleTypeDef\b", param["type"])
+    ]
+    handles = "|".join([r"handle(?: instance)?", *declared_handles])
+    null_handle = re.search(rf"\b(?:{handles})\s+is\s+NULL\b", condition, re.I)
     if null_handle and re.search(r"\bhandle is initiali[sz]ed\b", requirement["precondition"], re.I):
         certain_outcome = re.match(status, response) or re.match(
             r"(?:raise|trigger|enter|produce)\s+(?:a\s+|an\s+)?(?:HardFault|BusFault|MemManage)\b", response, re.I,
@@ -665,8 +679,10 @@ def apply_specification_masks(row, replacements):
     return {**row, **{key: update(key) for key in ("condition", "response", "oracle")}}
 
 
-def unsupported_specification_scope(row, operation, material):
+def unsupported_specification_scope(row, operation, material, rule):
     """Keep wholly unsupported caller scenarios as applicability evidence."""
+    if not rule:
+        return None
     parents = row["requirements"]
     if len(parents) != 1 or row["form"] not in ("when", "if", "complex"):
         return None
@@ -677,17 +693,16 @@ def unsupported_specification_scope(row, operation, material):
         return None
     condition = re.sub(r"^(?:when|if)\s+", "", row["condition"].strip(), flags=re.I)
     alternatives = re.split(r"\s*,?\s+or\s+", condition, flags=re.I)
-    invalid = r"htim(?:->Instance)? is NULL|htim->Instance addresses across the TrustZone secure/nonsecure domain boundary"
-    if not all(re.fullmatch(invalid, case, re.I) for case in alternatives):
+    if not all(re.fullmatch(rule["condition"], case, re.I) for case in alternatives):
         return None
     code = material.get("code")
     if not code:
         return None
     body = strip_comments(code["text"]).partition("{")[2]
     returns = set(re.findall(r"\breturn\s+([A-Za-z_]\w*)\s*;", body))
-    if returns != {"HAL_OK"} or len(re.findall(r"\breturn\b", body)) != 1:
+    if returns != {rule["normal_status"]} or len(re.findall(r"\breturn\b", body)) != 1:
         return None
-    if not re.match(r"\s*assert_param\(IS_TIM_INSTANCE\(htim->Instance\)\);\s*htim->\w+\s*=", body):
+    if not re.match(rule["body_prefix"], body):
         return None
     return {
         "parent": parent["id"],
@@ -709,6 +724,8 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
             continue
         older = load_order(ancestor)
         if older["criteria_sha256"] != order["criteria_sha256"] or older["roles"] != order["roles"]:
+            continue
+        if older.get("module_rules_sha256") and older["module_rules_sha256"] != order.get("module_rules_sha256"):
             continue
         try:
             sealed = verified_handoff(ancestor)
@@ -799,6 +816,7 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
 def spec_operation(runner, bundle, unit, op, design, repair=None):
     mat = operation_sources(bundle, op)
     direct = {r["id"] for r in mat["direct"]}
+    unsupported_invocation = swe3_module.rules(bundle).get("unsupported_invocations", {}).get(op)
 
     def check_authority(item):
         return specification_authority_issues(bundle, op, item, mat.get("code"))
@@ -822,12 +840,12 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         material,
         tasks.obj(items=tasks.array(spec_item_schema(direct), 1)),
         covers_parents,
-        criteria=BASE_RULES,
+        criteria=author_rules(bundle),
         repair=repair,
     )
     items, corrections, excluded, seen = [], [], [], set()
     for index, row in enumerate(result["answer"]["items"], 1):
-        if scope := unsupported_specification_scope(row, op, mat):
+        if scope := unsupported_specification_scope(row, op, mat, unsupported_invocation):
             excluded.append({"entry": index, "proposal": identity(row), **scope})
             continue
         parents = set(row["requirements"])
@@ -888,7 +906,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 "author", f"bind-uspec-citations-{op}-{index}", prompt,
                 [*material, tasks.source("item-to-correct", row), binding],
                 tasks.obj(**fields), verify_citations,
-                criteria=BASE_RULES, repair=repair,
+                criteria=author_rules(bundle), repair=repair,
             )
             proposed = {"items": [bound_row(fix["answer"])]}
             corrections.append(fix["receipt_sha256"])
@@ -907,7 +925,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 [*material, tasks.source("item-to-correct", row), tasks.source("failed-citation-checks", problems)],
                 tasks.obj(authority=T, oracle=T),
                 verify_citation_fields,
-                criteria=BASE_RULES,
+                criteria=author_rules(bundle),
                 reserve=1500,
                 repair=repair,
             )
@@ -921,7 +939,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 [*material, tasks.source("item-to-correct", row), tasks.source("failed-authority-check", problems)],
                 tasks.obj(authority=T),
                 check_authority,
-                criteria=BASE_RULES,
+                criteria=author_rules(bundle),
                 repair=repair,
             )
             proposed = {"items": [{**row, "authority": fix["answer"]["authority"]}]}
@@ -955,7 +973,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 [*material, tasks.source("oracle-to-correct", row["oracle"]), tasks.source("failed-oracle-check", problems)],
                 tasks.obj(oracle=T),
                 verify_oracle,
-                criteria=BASE_RULES,
+                criteria=author_rules(bundle),
                 repair=repair,
             )
             proposed = {"items": [{**row, "oracle": fix["answer"]["oracle"]}]}
@@ -976,7 +994,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 [*material, tasks.source("item-to-correct", row), tasks.source("permitted-register-masks", choices)],
                 schema,
                 verify_masks,
-                criteria=BASE_RULES,
+                criteria=author_rules(bundle),
                 reserve=1500,
                 repair=repair,
             )
@@ -992,7 +1010,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 [*material, tasks.source("item-to-correct", row), tasks.source("failed-checks", problems)],
                 tasks.obj(items=tasks.array(spec_item_schema(parents), 1)),
                 verify_rows,
-                criteria=BASE_RULES,
+                criteria=author_rules(bundle),
                 repair=repair,
             )
             proposed = fix["answer"]
@@ -1275,47 +1293,39 @@ def diagram_api_spelling_issues(bundle, operations, text):
     ]
 
 
-TIM_DEINIT = "HAL_TIM_Base_DeInit"
-TIM_DEINIT_SEQUENCE = (
-    ("set the handle state to BUSY", r"htim->State\s*=\s*HAL_TIM_STATE_BUSY\b"),
-    ("disable the timer when the channel gates allow it", r"\b__HAL_TIM_DISABLE\b"),
-    ("invoke the selected MSP de-integration callback",
-     r"\b(?:htim->Base_MspDeInitCallback|HAL_TIM_Base_MspDeInit)\s*\("),
-    ("reset DMA burst state", r"htim->DMABurstState\s*=\s*HAL_DMA_BURST_STATE_RESET\b"),
-    ("reset the channel states", r"\bTIM_CHANNEL_STATE_SET_ALL\s*\("),
-    ("reset the complementary channel states", r"\bTIM_CHANNEL_N_STATE_SET_ALL\s*\("),
-    ("set the handle state to RESET", r"htim->State\s*=\s*HAL_TIM_STATE_RESET\b"),
-    ("release the handle lock", r"\b__HAL_UNLOCK\b"),
-)
-
-
 def sealed_sequence_order(bundle, operations):
-    """Derive the delivered DeInit order only when the pinned C contains each step."""
-    if not bundle or TIM_DEINIT not in operations:
-        return []
-    entry = bundle.get("catalog", {}).get(TIM_DEINIT)
-    if not entry:
-        return []
-    code = strip_comments(entry["text"])
-    anchored = [(re.search(pattern, code), label, pattern) for label, pattern in TIM_DEINIT_SEQUENCE]
-    if any(match is None for match, _, _ in anchored):
-        return []
-    return [(label, pattern) for _, label, pattern in sorted(anchored, key=lambda row: row[0].start())]
+    """Derive configured effect order from the corresponding delivered operation."""
+    if not bundle:
+        return {}
+    configured = swe3_module.rules(bundle).get("sequence_checks", {})
+    orders = {}
+    for operation in sorted(configured.keys() & set(operations)):
+        entry = bundle.get("catalog", {}).get(operation)
+        if not entry:
+            continue
+        code = strip_comments(entry["text"])
+        anchored = [(re.search(rule["anchor"], code), rule) for rule in configured[operation]]
+        if all(match is not None for match, _ in anchored):
+            orders[operation] = [rule for _, rule in sorted(anchored, key=lambda row: row[0].start())]
+    return orders
 
 
-def sequence_source_order_issues(messages, order):
-    locations = []
-    calls = [(n, row["message"]) for n, row in enumerate(messages)
-             if row["kind"] == "call" and row["sender"] == TIM_DEINIT]
-    for label, pattern in order:
-        matching = [n for n, message in calls if re.search(pattern, message)]
-        if matching:
-            locations.append((label, min(matching), max(matching)))
-    return [
-        f"SWE3_SEQUENCE_SOURCE_ORDER:{TIM_DEINIT}:{first} before {second} in the sealed source"
-        for (first, _, finish), (second, start, _) in zip(locations, locations[1:])
-        if finish > start
-    ]
+def sequence_source_order_issues(messages, orders):
+    issues = []
+    for operation, order in orders.items():
+        locations = []
+        calls = [(n, row["message"]) for n, row in enumerate(messages)
+                 if row["kind"] == "call" and row["sender"] == operation]
+        for rule in order:
+            matching = [n for n, message in calls if re.search(rule["anchor"], message)]
+            if matching:
+                locations.append((rule["description"], min(matching), max(matching)))
+        issues.extend(
+            f"SWE3_SEQUENCE_SOURCE_ORDER:{operation}:{first} before {second} in the sealed source"
+            for (first, _, finish), (second, start, _) in zip(locations, locations[1:])
+            if finish > start
+        )
+    return issues
 
 
 @lru_cache(maxsize=8)
@@ -1377,7 +1387,7 @@ def diagram_bit_state_conflicts(elements, effects):
                 yield element_index, member_index, op, field, macro, unchanged
 
 
-def correct_static_bit_members(runner, step, elements, effects, contracts, repair):
+def correct_static_bit_members(runner, step, elements, effects, contracts, repair, criteria):
     """Resolve each conflicting note before any relationship or PlantUML publication."""
     conflicts = list(diagram_bit_state_conflicts(elements, effects))
     if not conflicts:
@@ -1400,7 +1410,7 @@ def correct_static_bit_members(runner, step, elements, effects, contracts, repai
             [tasks.source("prior-static-member", elements[node]["members"][member]),
              tasks.source("operation-contract", contracts[op]), tasks.source("verified-bit-state-note", replacement)],
             tasks.obj(member={"type": "string", "enum": [replacement]}), verify_note,
-            criteria=BASE_RULES, reserve=1500, repair=repair,
+            criteria=criteria, reserve=1500, repair=repair,
         )
         revised[node]["members"][member] = result["answer"]["member"]
         receipts.append(result["receipt_sha256"])
@@ -1436,7 +1446,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
     typedefs, type_evidence = static_type_evidence(bundle, signatures) if kind == "static" and signatures else (None, {})
     static_identifiers = static_identifier_bindings(bundle, signatures, typedefs)
     source_elements = source_static_elements(unit, signatures, type_evidence)
-    sequence_order = sealed_sequence_order(bundle, contracts) if kind == "sequence" else []
+    sequence_order = sealed_sequence_order(bundle, contracts) if kind == "sequence" else {}
 
     def verify(doc):
         try:
@@ -1492,7 +1502,9 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
     if source_elements:
         data.append(tasks.source("sealed-structural-elements", source_elements))
     if sequence_order:
-        data.append(tasks.source("sealed-DeInit-effect-order", [label for label, _ in sequence_order]))
+        data.append(tasks.source("sealed-operation-effect-order", {
+            op: [rule["description"] for rule in shape] for op, shape in sequence_order.items()
+        }))
     if architecture:
         data.append(tasks.source("accepted-architecture", architecture))
     schema = diagrams.SCHEMAS[kind]
@@ -1548,14 +1560,16 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             data,
             tasks.obj(**{key: inventory_schema}),
             verify_elements,
-            criteria=BASE_RULES,
+            criteria=author_rules(bundle),
             repair=repair,
         )
         elements = {key: declaration["answer"][key]}
         if kind == "static":
             elements = {key: bind_static_elements(elements[key], types, static_identifiers, source_elements)}
         if bit_effects:
-            elements[key], declaration_repairs = correct_static_bit_members(runner, step, elements[key], bit_effects, contracts, repair)
+            elements[key], declaration_repairs = correct_static_bit_members(
+                runner, step, elements[key], bit_effects, contracts, repair, author_rules(bundle),
+            )
             if next(diagram_bit_state_conflicts(elements[key], bit_effects), None):
                 raise ValueError("SWE3_DIAGRAM_SINGLE_BIT_STATE_UNRESOLVED")
         names = diagrams.element_names(kind, elements[key])
@@ -1574,7 +1588,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         data,
         schema,
         verify,
-        criteria=BASE_RULES,
+        criteria=author_rules(bundle),
         reserve=6500,
         repair=repair,
     )
@@ -1631,6 +1645,6 @@ def decomposition(runner, bundle, units):
         ],
         schema,
         verify,
-        criteria=BASE_RULES,
+        criteria=author_rules(bundle),
         reserve=8000,
     )

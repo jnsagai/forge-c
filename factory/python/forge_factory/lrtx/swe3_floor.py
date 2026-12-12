@@ -55,6 +55,9 @@ def view(root, shift_start, focus):
     ):
         raise ValueError("SWE3_FLOOR_UNBOUND_HANDOFF")
     pilot = bool(order.get("pilot_operations"))
+    display_title = order.get("display_title", "")
+    legacy_module, _, _ = display_title.partition(" SWE.3")
+    module = order.get("module", legacy_module if " SWE.3" in display_title else "SWE.3").upper()
     staged = order.get("staged_review_version") == 1
     stages = {p.stem for p in (root / "stages").glob("*.json")}
     units = order.get("units", [])
@@ -224,7 +227,7 @@ def view(root, shift_start, focus):
                 "current": working,
                 "bar": bar,
                 "job": note,
-                "tag": "Qualification" if pilot else "TIM",
+                "tag": "Qualification" if pilot else module,
                 "why": latest.get("reason") if current and stopped else None,
                 "what": row.get("at"),
                 "counters": counters,
@@ -246,7 +249,7 @@ def view(root, shift_start, focus):
     }
     return {
         "wo": wo,
-        "part": order.get("display_title") or ("TIM HAL + LL " + ("GPU qualification" if pilot else "detailed design")),
+        "part": display_title or (f"{module} HAL + LL " + ("GPU qualification" if pilot else "detailed design")),
         "target": PHASE,
         "at": PHASE,
         "created": _ts(order.get("created_at")),

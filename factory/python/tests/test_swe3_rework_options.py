@@ -64,21 +64,23 @@ def test_exact_uspec_repair_preserves_unrelated_fields(tmp_path, monkeypatch, te
 
 def test_documentation_findings_cannot_offer_unqualified_vendor_edits(tmp_path):
     uid, item = "SWU-LL-13", "USPEC-LL-13-02001"
-    counter_case, inline = vendor.OPERATION, "LL_TIM_EnableCounter"
+    counter_case, inline = "LL_TIM_SetCounter", "LL_TIM_EnableCounter"
     save(tmp_path / "workproducts/SWE.3/operation_interfaces.json", {
         "operations": {counter_case: {"id": uid}, inline: {"id": uid}},
         "items": {item: {"unit": uid, "operation": inline}}, "views": {},
     })
     order = {"units": [{"id": uid}]}
     finding = {"scope_id": uid, "group": "units", "work_product": "CODE"}
-    bundle = {"manifest": {"code_mode": "FIX_ALLOWED"}}
+    bundle = {"manifest": {"peripheral": "tim", "code_mode": "FIX_ALLOWED"}}
     hardware = tmp_path / vendor.REPORT
     save(hardware, {"applicable": False})
     _, allowed = rework.inputs_for(tmp_path, order, finding, bundle)
     assert allowed["CODE"] == set() and allowed["DECISION"] == {rework.gate.REPORT}
-    save(hardware, {"applicable": True, "open_divergence": True})
+    save(hardware, {"applicable": True, "open_divergence": True,
+                    "current": [{"operation": counter_case, "status": "DIVERGENCE"}]})
     assert rework.inputs_for(tmp_path, order, finding, bundle)[1]["CODE"] == {counter_case}
     assert rework.inputs_for(tmp_path, order, {**finding, "scope_id": item, "group": "items"}, bundle)[1]["CODE"] == set()
+    assert rework.inputs_for(tmp_path, order, finding, {"manifest": {"peripheral": "spi", "code_mode": "FIX_ALLOWED"}})[1]["CODE"] == set()
     assert rework.inputs_for(tmp_path, order, finding, {"manifest": {"code_mode": "READ_ONLY"}})[1]["CODE"] == set()
 
 
