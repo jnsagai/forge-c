@@ -85,6 +85,41 @@ def test_typed_ears_preserves_the_authored_behavior_and_rejects_other_subjects()
         assert any("NOT_ATOMIC" in v for v in design.specification_issues(op, {"SWR-003"}, {"items": [item]}))
 
 
+def test_uspec_transport_artifacts_get_a_field_scoped_author_correction(tmp_path, monkeypatch):
+    from forge_factory.lrtx import swe3_design as design
+
+    op, parent = "HAL_TIM_Base_Init", "SWR-003"
+    clean = {"form": "unconditional", "condition": "", "response": "copy the configuration to the time-base unit",
+             "requirements": [parent], "oracle": "Observe the configuration.", "authority": "RM0486 §54.5.1"}
+    row1 = {**clean, "response": clean["response"] + "},{"}
+    row2 = {**clean, "response": "return HAL_OK", "authority": clean["authority"] + "</br>authority-fragment-"}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": parent}]})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    attempts = []
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            attempts.append(task)
+            if task == f"propose-uspec-{op}":
+                answer = {"items": [row1, row2]}
+            elif task == f"correct-uspec-response-{op}-1":
+                assert set(schema["properties"]) == {"response"}
+                assert verify({"response": row1["response"]})
+                answer = {"response": clean["response"]}
+            else:
+                assert task == f"attribute-uspec-{op}-2" and set(schema["properties"]) == {"authority"}
+                assert verify({"authority": row2["authority"]})
+                answer = {"authority": clean["authority"]}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    rows = design.spec_operation(Author(), {}, {}, op, {"answer": {}})["answer"]["items"]
+    assert attempts == [f"propose-uspec-{op}", f"correct-uspec-response-{op}-1", f"attribute-uspec-{op}-2"]
+    assert rows == [design.spec_item(op, clean), design.spec_item(op, {**row2, "authority": clean["authority"]})]
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design

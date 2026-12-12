@@ -194,6 +194,8 @@ def specification_issues(op, direct, doc):
             issues.append(f"SWE3_USPEC_ACTOR:{i}:use 'the {op} function shall'")
         if statement in observed or "\n" in statement:
             issues.append(f"SWE3_USPEC_DUPLICATE_OR_MULTILINE:{i}")
+        if re.search(r"(?<=\w)\s*\}\s*,\s*\{\s*\.\s*$", statement):
+            issues.append(f"SWE3_USPEC_RESPONSE_DELIMITER:{i}:remove the stray JSON delimiters after the obligation")
         observed.add(statement)
         refs = set(item["requirements"])
         if not refs <= direct or (direct and not refs):
@@ -205,6 +207,8 @@ def specification_issues(op, direct, doc):
 
 
 def authority_issues(item, operation_code=None):
+    if re.search(r"</?br\s*/?>", item["authority"], flags=re.I):
+        return ["SWE3_USPEC_AUTHORITY_UNRESOLVED:remove the markup and give the exact supplied authority and locator"]
     authority = re.sub(r"[^a-z0-9]+", " ", item["authority"].lower()).strip()
     placeholders = {"", "n a", "na", "none", "tbd", "todo", "unused", "unused removed", "unknown", "placeholder", "not available"}
     if authority in placeholders:
@@ -408,6 +412,22 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 repair=repair,
             )
             proposed = {"items": [{**row, "authority": fix["answer"]["authority"]}]}
+            corrections.append(fix["receipt_sha256"])
+        elif problems and all(issue.startswith("SWE3_USPEC_RESPONSE_DELIMITER:") for issue in problems):
+            def verify_response(answer):
+                return verify_rows({"items": [{**row, "response": answer["response"]}]})
+
+            fix = runner.perform(
+                "author",
+                f"correct-uspec-response-{op}-{index}",
+                "Return only the response of this obligation with the trailing stray JSON delimiters removed. "
+                "Preserve the authored behavior and exact identifiers.",
+                [tasks.source("response-to-correct", row["response"]), tasks.source("failed-response-check", problems)],
+                tasks.obj(response=T),
+                verify_response,
+                repair=repair,
+            )
+            proposed = {"items": [{**row, "response": fix["answer"]["response"]}]}
             corrections.append(fix["receipt_sha256"])
         elif problems and all(issue.startswith("SWE3_USPEC_REGISTER_MASK:") for issue in problems):
             choices = specification_mask_choices(spec_item(op, row), mat.get("code"))
