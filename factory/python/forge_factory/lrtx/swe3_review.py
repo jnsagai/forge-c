@@ -253,15 +253,18 @@ def recover_checks(runner, draft, section, sources, refs, verify, menus, *, rece
             raise ValueError("SWE3_UNVERIFIED_FOCUSED_INSPECTION:" + key)
         return inspected_subset(runner, doc, draft["task"] + "-" + key, rows, chosen)
 
-    if 2 <= len(citations) <= 4:
-        for key, criterion in citations:
+    for offset in range(0, len(citations), 4):
+        batch = citations[offset:offset + 4]
+        if len(batch) < 2:
+            continue
+        for key, criterion in batch:
             if existing := recover_one(key, criterion, True):
                 corrected.append(existing)
                 recovered.add(key)
-        reused = recover_citations(runner, draft, citations, sources, refs, verify, receipt_only=True, skip=recovered)
+        reused = recover_citations(runner, draft, batch, sources, refs, verify, receipt_only=True, skip=recovered)
         corrected.extend(reused)
         recovered.update(key for receipt in reused for key in receipt["answer"])
-        pending = [(key, criterion) for key, criterion in citations if key not in recovered]
+        pending = [(key, criterion) for key, criterion in batch if key not in recovered]
         if len(pending) >= 2:
             saved = recover_citations(runner, draft, pending, sources, refs, verify, receipt_only=receipt_only)
             corrected.extend(saved)

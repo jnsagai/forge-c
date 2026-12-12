@@ -56,8 +56,8 @@ def test_staged_unit_control_keeps_unrelated_verdict_packets_after_a_correction_
         original = dict(observed)
 
 
-@pytest.mark.parametrize("batch", [False, True])
-def test_focused_inspection_retains_valid_checks_and_independent_findings_across_orders(tmp_path, monkeypatch, batch):
+@pytest.mark.parametrize("invalid", [1, 3, 7])
+def test_focused_inspection_retains_valid_checks_and_independent_findings_across_orders(tmp_path, monkeypatch, invalid):
     def order(name, prev):
         root = tmp_path / name / "detailed-design"
         data = {
@@ -102,26 +102,27 @@ def test_focused_inspection_retains_valid_checks_and_independent_findings_across
         "classification": "TECHNICAL",
     }
     calls = []
+    missing = [f"IQ-{n:02d}" for n in range(2, 2 + invalid)]
+    groups = [missing[offset:offset + 4] for offset in range(0, invalid, 4)] if invalid > 1 else []
+    grouped = []
 
     def inspector(p, **kwargs):
         calls.append(p["task"])
         assert p["role"] == "swe3-inspector"
         if p["task"] == "inspect-USPEC-X-1":
-            initial = {"IQ-01": good, "IQ-02": bad}
-            if batch:
-                initial.update({"IQ-03": bad, "IQ-04": bad})
-            return {"errors": [], "doc": initial}
+            return {"errors": [], "doc": {"IQ-01": good, **dict.fromkeys(missing, bad)}}
         keys = list(p["output_schema"]["properties"])
         if p["task"].endswith("-citations"):
-            assert batch and keys == ["IQ-02", "IQ-03", "IQ-04"]
+            grouped.append(keys)
+            assert keys in groups
             menus = json.loads(next(s["text"] for s in p["sources"] if s["path"] == "verbatim-excerpt-menus"))
             return {"errors": [], "doc": {
                 key: {"decision": "FINDING/TECHNICAL/USPEC", "evidence": next(iter(menus[key])),
-                      "verbatim": "altered" if key == "IQ-04" else "", "evaluation": bad["evaluation"],
+                      "verbatim": "altered" if invalid == 3 and key == "IQ-04" else "", "evaluation": bad["evaluation"],
                       "action": bad["action"], "target": bad["target"]}
                 for key in keys
             }}
-        assert keys == ["IQ-04" if batch else "IQ-02"]
+        assert keys == ["IQ-04" if invalid == 3 else "IQ-02"] and invalid < 7
         menu = json.loads(next(s["text"] for s in p["sources"] if s["path"] == "verbatim-excerpt-menu"))
         selected = next(iter(menu))
         assert menu[selected]["quotation"] == "Observe the actual return value during the alternate branch."
@@ -132,16 +133,17 @@ def test_focused_inspection_retains_valid_checks_and_independent_findings_across
 
     monkeypatch.setattr(tasks.structured, "call", inspector)
     source = tasks.source("contract", "Observe the actual return value during the alternate branch.")
-    criteria = [("IQ-01", "observable"), ("IQ-02", "complete")]
-    if batch:
-        criteria.extend([("IQ-03", "construction"), ("IQ-04", "traceability")])
+    criteria = [("IQ-01", "observable"), *((key, "Verify this source-backed criterion") for key in missing)]
     args = ("USPEC-X", criteria, [source])
     decisions = review.inspect(runner, *args)
     roles = {"roles": runner.roles}
     records = inspector_records(first, roles)
-    expected_calls = ["inspect-USPEC-X-1", "cite-inspect-USPEC-X-1-IQ-02"]
-    if batch:
-        expected_calls = ["inspect-USPEC-X-1", "cite-inspect-USPEC-X-1-citations", "cite-inspect-USPEC-X-1-IQ-04"]
+    expected_calls = ["inspect-USPEC-X-1", *(["cite-inspect-USPEC-X-1-citations"] * len(groups))]
+    if invalid == 1:
+        expected_calls.append("cite-inspect-USPEC-X-1-IQ-02")
+    elif invalid == 3:
+        expected_calls.append("cite-inspect-USPEC-X-1-IQ-04")
+    assert grouped == groups
     assert calls == expected_calls and len(records) == len(criteria)
     assert decisions["IQ-01"]["evaluation"] == good["evaluation"]
     assert decisions["IQ-02"]["status"] == "FINDING" and decisions["IQ-02"]["quotation"] == source["text"]
