@@ -1,5 +1,6 @@
 """Model-authored operation design, PlantUML views, and EARS specifications, in dependency order."""
 
+import json
 import re
 import subprocess
 from collections import Counter, defaultdict
@@ -234,6 +235,34 @@ def op_material(bundle, unit, op):
     return sources
 
 
+@lru_cache(maxsize=8)
+def sealed_vendor_identifiers(source, delivery, family):
+    names = re.compile(rf"\b_*[A-Z][A-Z0-9_]*_{re.escape(family)}_[A-Za-z0-9_]+\b")
+    found = set()
+    for path, digest in delivery:
+        raw = input_file(source, path).read_bytes()
+        if sha256_bytes(raw) != digest:
+            raise ValueError(f"SWE3_VENDOR_SOURCE_CHANGED:{path}")
+        found.update(names.findall(strip_comments(raw.decode("utf-8"))))
+    return names, frozenset(found)
+
+
+def vendor_identifier_issues(bundle, op, contract):
+    family = re.match(r"(?:HAL|LL)_([A-Z0-9]+)_", op)
+    if not family or "source" not in bundle:
+        return []
+    delivery = tuple(sorted(
+        (row["path"], row["sha256"]) for row in bundle["delivery"]["files"] if row["path"].endswith((".c", ".h"))
+    ))
+    names, vendor = sealed_vendor_identifiers(bundle["source"], delivery, family[1])
+    architecture = set(names.findall(json.dumps(bundle["handoff"]["design"])))
+    cited = set(names.findall(json.dumps(contract)))
+    return [
+        f"SWE3_VENDOR_IDENTIFIER:{name}:use the exact sealed C or architecture identifier"
+        for name in sorted(cited - vendor - architecture)
+    ]
+
+
 def design_operation(runner, bundle, unit, op, repair=None):
     signature = bundle["functions"][op]
     code = strip_comments(bundle["catalog"][op]["text"])
@@ -257,7 +286,7 @@ def design_operation(runner, bundle, unit, op, repair=None):
             for index, step in enumerate(doc.get("ordered_behavior", ()), 1)
             if not any(character.isalpha() for character in step)
         )
-        return issues
+        return issues + vendor_identifier_issues(bundle, op, doc)
 
     return runner.perform(
         "author",

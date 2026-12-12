@@ -556,6 +556,34 @@ def test_swe3_contract_rejects_punctuation_in_place_of_ordered_behavior(monkeypa
     assert design.design_operation(Author(), bundle, {}, op)["answer"] == corrected
 
 
+def test_swe3_contract_checks_vendor_symbols_without_rejecting_architecture_ids(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    from forge_factory.lrtx import swe3_design as design
+
+    op, rel = "HAL_TIM_Base_DeInit", "stm32n6xx_hal_tim.c"
+    code = "void HAL_TIM_Base_DeInit(void) { __HAL_TIM_DISABLE(htim); }"
+    (tmp_path / rel).write_text(code)
+    bundle = {
+        "source": tmp_path, "delivery": {"files": [{"path": rel, "sha256": sha256(code.encode()).hexdigest()}]},
+        "functions": {op: {"params": []}}, "catalog": {op: {"text": code}},
+        "handoff": {"design": {"interfaces": [{"id": "IF_TIM_HANDLE"}]}},
+    }
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    corrected = {"parameters": [], "ordered_behavior": ["Call __HAL_TIM_DISABLE(htim) under IF_TIM_HANDLE."]}
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            invented = {**corrected, "ordered_behavior": ["Call HE_TIM_QTimer_DISABLE(htim) under IF_TIM_HANDLE."]}
+            assert verify(invented) == [
+                "SWE3_VENDOR_IDENTIFIER:HE_TIM_QTimer_DISABLE:use the exact sealed C or architecture identifier",
+            ]
+            assert not verify(corrected)
+            return {"answer": corrected}
+
+    assert design.design_operation(Author(), bundle, {}, op)["answer"] == corrected
+
+
 def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requiring_c_spacing():
     from forge_factory.lrtx import swe3_design as design
 
