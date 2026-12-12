@@ -283,6 +283,26 @@ def test_pilot_defers_only_assumptions_with_resolvable_out_of_scope_allocations(
     )
 
 
+def test_full_unit_inspection_keeps_global_and_unresolved_assumptions():
+    from forge_factory.lrtx.swe3_review import unit_assumptions
+
+    def row(name, scope, operations):
+        return {"assumption": {"id": name, "scope": scope, "revalidation": "Check the inherited constraint."},
+                "affected_operations": operations}
+
+    active = row("unit", "HAL_TIM", ["HAL_TIM_Base_Init"])
+    elsewhere = row("other-unit", "LL_TIM", ["LL_TIM_SetEncoderMode"])
+    cross = row("global", "whole_architecture", ["LL_TIM_SetEncoderMode"])
+    unresolved = row("unmapped", "LL_TIM", [])
+    unknown_scope = row("unrecognized-scope", "system", ["LL_TIM_SetEncoderMode"])
+    inventory = [active, elsewhere, cross, unresolved, unknown_scope]
+    target = {"HAL_TIM_Base_Init"}
+    assert unit_assumptions(inventory, target, {"HAL_TIM", "LL_TIM"}) == [
+        r["assumption"] for r in (active, cross, unresolved, unknown_scope)
+    ]
+    assert len(inventory) == 5
+
+
 def test_swe3_review_command_preserves_flags_and_results_but_ignores_build_scratch_names():
     from forge_factory.lrtx.swe3_review import review_tool_facts
 

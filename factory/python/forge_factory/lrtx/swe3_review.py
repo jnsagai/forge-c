@@ -367,6 +367,16 @@ def inherited_review_scope(order, bundle):
     return result
 
 
+def unit_assumptions(inventory, operations, component_scopes):
+    """Keep global or unresolved assumptions with every unit and scope explicitly allocated component notes."""
+    return [
+        row["assumption"] for row in inventory
+        if row["assumption"].get("scope") not in component_scopes
+        or not row["affected_operations"]
+        or not operations.isdisjoint(row["affected_operations"])
+    ]
+
+
 def inspect_full_design(runner, checks, sources, unit_summaries, architecture, assumptions, *, guided=False):
     """Keep the complete cross-unit interface data out of packets for unrelated whole-design checks."""
     inventory = {row["path"]: row for row in sources}
@@ -476,6 +486,11 @@ def unit_rework_evidence(rework, uid, items, methods, baseline):
 
 def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rework=None):
     table = check_lists(profile)
+    architecture = bundle["handoff"]["design"]
+    assumptions = architecture["upstream_assumptions"]
+    full_evidence = order.get("acceptance_evidence_version") == 1 and order.get("pilot_operations") == []
+    inherited = inherited_review_scope(order, bundle) if full_evidence else None
+    component_scopes = {u["component"] for u in order["units"]} if full_evidence else set()
     iso = profile["asil_b_design_practices"]
     iso_checks = [
         (r["id"], "ASIL B engineering practice. " + str(r))
@@ -501,6 +516,9 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             done += 1
         unit_tools = tools["by_unit"][u["id"]]
         method_tools = {key: value for key, value in unit_tools.items() if key != "resource_measurement"}
+        relevant_assumptions = (
+            unit_assumptions(inherited, data["operations"].keys(), component_scopes) if full_evidence else assumptions
+        )
         src = [
             tasks.source("unit-contracts", data["operations"]),
             tasks.source("unit-specifications", data["items"]),
@@ -515,7 +533,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
                 ),
             ),
             tasks.source("safety-applicability", {"scope": bundle["manifest"]["target"], "principles": iso["coding_guidelines"]}),
-            tasks.source("upstream-assumptions", bundle["handoff"]["design"]["upstream_assumptions"]),
+            tasks.source("upstream-assumptions", relevant_assumptions),
         ]
         code = delivered_unit_source(bundle, data["operations"])
         verified_sources = tools["by_unit"][u["id"]].get("source_files", {})
@@ -576,13 +594,12 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             "view_fingerprints": {view: identity(content) for view, content in data["views"].items()},
             "implementation_fingerprints": tools["by_unit"][u["id"]].get("source_files", {}),
         }
-    architecture = bundle["handoff"]["design"]
     from .swe2_acceptance import settings
     from .swe3_disposition import recipients, rework_history
 
     architecture_inputs = {k: architecture[k] for k in ("interfaces", "upstream_assumptions", "deviations", "analyses")}
     if order.get("acceptance_evidence_version") == 1:
-        architecture_inputs["upstream_assumptions"] = inherited_review_scope(order, bundle)
+        architecture_inputs["upstream_assumptions"] = inherited if full_evidence else inherited_review_scope(order, bundle)
     phase_tools = review_tool_facts(tools["summary"], "compile")
     resources = {
         uid: evidence["resource_measurement"] for uid, evidence in tools.get("by_unit", {}).items()
