@@ -56,6 +56,36 @@ def test_staged_unit_control_keeps_unrelated_verdict_packets_after_a_correction_
         original = dict(observed)
 
 
+def test_staged_build_verdict_reuse_depends_on_actual_verification_evidence(monkeypatch):
+    observed = {}
+
+    def inspect(_, uid, checks, inputs, *, first, guided, criterion_sources):
+        for key, _ in checks:
+            observed[key] = (first, inputs, criterion_sources.get(key, []))
+        return {key: key for key, _ in checks}
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    criteria = [(key, key) for key in ("S3-RV-01", "S3-VE-02", "S3-VE-03", "S3-VE-04")]
+    register = {"S3-VE-02": [tasks.source("verified-register-map", "The source-bound register probes passed.")]}
+
+    def inspect_candidate(build, requirements):
+        inputs = [tasks.source(path, value) for path, value in {
+            "unit-contracts": "Exact delivered unit ABI", "implementation-and-tools": build,
+            "unit-resource-measurement": "Header syntax checked. Caller stack evidence planned.",
+            "upstream-assumptions": [], "unit-specifications": requirements,
+        }.items()]
+        verdicts = review.inspect_unit_controls(None, "SWU-LL-08", criteria, inputs, register, guided=True, staged=True)
+        assert set(verdicts) == {key for key, _ in criteria}
+        return dict(observed)
+
+    original = inspect_candidate("verified compiler A", "one specification")
+    corrected = inspect_candidate("verified compiler A", "two separately testable specifications")
+    changed = inspect_candidate("verified compiler B", "two separately testable specifications")
+    assert original["S3-VE-02"] == corrected["S3-VE-02"] != changed["S3-VE-02"]
+    assert original["S3-VE-02"][0] == 92 and original["S3-VE-02"][2] == register["S3-VE-02"]
+    assert original["S3-RV-01"] != corrected["S3-RV-01"]
+
+
 @pytest.mark.parametrize("invalid", [1, 3, 7])
 def test_focused_inspection_retains_valid_checks_and_independent_findings_across_orders(tmp_path, monkeypatch, invalid):
     def order(name, prev):

@@ -781,16 +781,26 @@ def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, cod
 
 
 def inspect_unit_controls(runner, uid, checks, sources, criterion_sources, *, guided, staged):
-    if not staged or not any(key == "S3-VE-03" for key, _ in checks):
+    if not staged:
+        return inspect(runner, uid, checks, sources, guided=guided, criterion_sources=criterion_sources)
+    static_tool_paths = {"unit-contracts", "implementation-and-tools", "unit-resource-measurement", "upstream-assumptions"}
+    tool_inputs = [source for source in sources if source["path"] in static_tool_paths]
+    independent_checks = {"S3-VE-03": (91, sources)}
+    if {source["path"] for source in tool_inputs} == static_tool_paths:
+        independent_checks["S3-VE-02"] = (92, tool_inputs)
+    if not any(key in independent_checks for key, _ in checks):
         return inspect(runner, uid, checks, sources, guided=guided, criterion_sources=criterion_sources)
     verdicts = {}
     for offset in range(0, len(checks), 8):
-        ordinary = [row for row in checks[offset:offset + 8] if row[0] != "S3-VE-03"]
+        ordinary = [row for row in checks[offset:offset + 8] if row[0] not in independent_checks]
         if ordinary:
             verdicts.update(inspect(runner, uid, ordinary, sources, first=offset + 1, guided=guided,
                                    criterion_sources=criterion_sources))
-    correction = [row for row in checks if row[0] == "S3-VE-03"]
-    verdicts.update(inspect(runner, uid, correction, sources, first=91, guided=guided, criterion_sources=criterion_sources))
+    for key, detail in checks:
+        if key in independent_checks:
+            first, inputs = independent_checks[key]
+            verdicts.update(inspect(runner, uid, [(key, detail)], inputs, first=first, guided=guided,
+                                    criterion_sources=criterion_sources))
     return verdicts
 
 
@@ -1003,6 +1013,19 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             src.append(tasks.source("author-unit-decisions-for-independent-evaluation", decisions))
         local_items = {spec: item_reviews[spec] for specs in data["items"].values() for spec in specs}
         verification_sources = {}
+        if staged and "S3-VE-02" in profile["per_unit"]:
+            register_map = tools.get("summary", {}).get("register_map_evidence")
+            tool_decisions = [row for row in decisions if row["finding"] == f"units/{u['id']}/S3-VE-02"]
+            if register_map:
+                verification_sources["S3-VE-02"] = [tasks.source("verified-register-map", register_map)]
+            if tool_decisions:
+                verification_sources.setdefault("S3-VE-02", []).append(tasks.source("author-tool-evidence-decisions", tool_decisions))
+            unit_checks = [(
+                key, detail + " Use the recorded compiler identity for the actual target syntax check. "
+                "For operations defined in headers, evaluate any actual caller measurements and the documented "
+                "coverage limit and follow-up. A syntax-only check does not measure object size or stack."
+                if key == "S3-VE-02" else detail
+            ) for key, detail in unit_checks]
         if "S3-RV-01" in profile["per_unit"]:
             recorded_findings = [
                 {"unit_specification": spec, **row}
