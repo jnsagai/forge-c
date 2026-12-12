@@ -34,6 +34,8 @@ def test_review_counts_distinct_complete_uspecs_including_findings_and_visible_p
     bar = floor.item_review_bar(root, order, True, active)
     assert (bar["done"], bar["total"], bar["unit"]) == (1, 2, "unit specifications reviewed")
     assert bar["sub"] == ids[1] + " · 1/2 checks judged"
+    assert floor.current_item_checks(root, order, ids[1], active) == (1, 2)
+    assert floor.current_item_checks(root, order, ids[0], active) is None
     assert floor.item_review_bar(root, order, True, {"task": f"cite-inspect-{ids[1]}-1-citations"}) == bar
     receipt(ids[1], {"IQ-02": "FINDING"}, "-IQ-02")
     assert floor.item_review_bar(root, order, True, {"task": "inspect-whole-1"}) == {

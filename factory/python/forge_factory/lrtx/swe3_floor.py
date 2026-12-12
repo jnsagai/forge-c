@@ -170,6 +170,15 @@ def view(root, shift_start, focus):
             units = order["units"]
             checked_sets = sum(f"unit-{unit['id']}-specification-review" in stages for unit in units)
             counters.append(["Unit specification sets reviewed", f"{checked_sets}/{len(units)}"])
+            if working and row.get("specification"):
+                from .swe3_floor_items import current_item_checks
+
+                try:
+                    checked = current_item_checks(root, order, row["specification"], active)
+                    if checked:
+                        counters.append(["Current USPEC checks judged", f"{checked[0]}/{checked[1]}"])
+                except (OSError, ValueError, TypeError, KeyError):
+                    pass
         cells.append(
             {
                 "id": "swe3-" + key,

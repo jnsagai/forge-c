@@ -81,6 +81,40 @@ def decisions(root, path, version, origin_version):
     return {key: row["status"] for key, row in rec["answer"].items() if row["status"] in ("PASS", "JUSTIFIED", "FINDING")}
 
 
+def item_decision_rows(root, path, order):
+    version = stamp(path)
+    rec = task_receipt(path, version)
+    if rec["role"] != "swe3-inspector" or rec["model"] != order["roles"]["inspector"]:
+        return {}
+    origin = rec.get("independent_source")
+    previous = None
+    if origin:
+        if not re.fullmatch(r"[a-zA-Z0-9._-]{1,180}", origin["task"]) or not re.fullmatch(r"[a-f0-9]{64}", origin["key"]):
+            raise ValueError("SWE3_FLOOR_UNBOUND_ORIGIN")
+        directory = "unverified-tasks" if origin["seal"] == "proposal_sha256" else "tasks"
+        previous = stamp(root / directory / origin["task"] / (origin["key"] + ".json"))
+    return decisions(root, path, version, previous)
+
+
+def add_item_decisions(row, received, expected):
+    for check, verdict in received.items():
+        if check in expected and row.setdefault(check, verdict) != verdict:
+            raise ValueError("SWE3_FLOOR_CONFLICTING_INSPECTION")
+
+
+def current_item_checks(root, order, specification, activity):
+    current = ITEM_TASK.fullmatch(activity.get("task", ""))
+    if not current or current[1] != specification or not re.fullmatch(r"USPEC-[A-Z]+-\d+-\d+", specification):
+        return None
+    expected = item_checks(order["criteria_sha256"])
+    row = {}
+    for path in (root / "tasks").glob(f"inspect-{specification}-*/*.json"):
+        owner = ITEM_TASK.fullmatch(path.parent.name)
+        if owner and owner[1] == specification and ".visit-" not in path.name:
+            add_item_decisions(row, item_decision_rows(root, path, order), expected)
+    return len(row), len(expected)
+
+
 @lru_cache(maxsize=32)
 def sealed_review_count(path, version, order_id, baseline, items, checks):
     evidence = stage_evidence(path, order_id)
@@ -116,21 +150,7 @@ def item_review_bar(root, order, working, activity):
         match = ITEM_TASK.fullmatch(path.parent.name)
         if ".visit-" in path.name or not match or match[1] not in items:
             continue
-        version = stamp(path)
-        rec = task_receipt(path, version)
-        if rec["role"] != "swe3-inspector" or rec["model"] != order["roles"]["inspector"]:
-            continue
-        origin = rec.get("independent_source")
-        previous = None
-        if origin:
-            if not re.fullmatch(r"[a-zA-Z0-9._-]{1,180}", origin["task"]) or not re.fullmatch(r"[a-f0-9]{64}", origin["key"]):
-                raise ValueError("SWE3_FLOOR_UNBOUND_ORIGIN")
-            directory = "unverified-tasks" if origin["seal"] == "proposal_sha256" else "tasks"
-            previous = stamp(root / directory / origin["task"] / (origin["key"] + ".json"))
-        row = reviewed.setdefault(match[1], {})
-        for check, verdict in decisions(root, path, version, previous).items():
-            if check in expected and row.setdefault(check, verdict) != verdict:
-                raise ValueError("SWE3_FLOOR_CONFLICTING_INSPECTION")
+        add_item_decisions(reviewed.setdefault(match[1], {}), item_decision_rows(root, path, order), expected)
     bar = {"kind": "measured", "done": sum(row.keys() == expected for row in reviewed.values()),
            "total": len(items), "unit": "unit specifications reviewed", "running": working}
     task = activity.get("task", "")
