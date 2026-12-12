@@ -786,6 +786,12 @@ def test_swe3_rejects_a_guaranteed_status_when_its_only_parents_precondition_is_
     assert not design.precondition_status_issues(bundle, op, {
         **item, "statement": f"When {handle} is NULL, the {op} function shall return HAL_OK if the function returns.",
     })
+    nominal = {**item, "statement": f"The {op} function shall return HAL_OK on normal completion."}
+    null_test = {**nominal, "oracle": f"Invoke {op} with a NULL Instance and assert the call reaches return HAL_OK."}
+    assert design.precondition_status_issues(bundle, op, null_test)[0].startswith(f"SWE3_USPEC_PRECONDITION_STATUS:{parent}")
+    assert not design.precondition_status_issues(bundle, op, {
+        **nominal, "oracle": f"Invoke {op} with an initialised handle and assert the call returns HAL_OK.",
+    })
     requirement["statement"] = f"If the handle is null, the {op} function shall return HAL_ERROR."
     assert not design.precondition_status_issues(bundle, op, item)
 
