@@ -30,6 +30,26 @@ def test_exact_signature_is_extracted_from_definition_and_not_a_comment():
         sources.signature("Bar_Init", code, 2)
 
 
+def test_authority_digest_preserves_the_difference_between_an_excerpt_and_its_file():
+    from forge_factory.common import sha256_bytes
+    from forge_factory.lrtx import swe3_design as design
+
+    text = "void Init(void) { }"
+    excerpt = sha256_bytes(text.encode())
+    whole_file = sha256_bytes(("#include <spi.h>\n" + text).encode())
+    source = {"path": "software/hal/spi.c", "locator": "Init:L12-L12", "text": text, "sha256": whole_file}
+    label = source["path"] + "#" + source["locator"]
+    assert design.bind_authority_digests(f"{label} (sha256 {excerpt[:12]})", source) == (
+        f"{label} (source excerpt SHA-256 {excerpt})"
+    )
+    assert design.bind_authority_digests(f"{label} (sha256 {whole_file[:12]})", source) == (
+        f"{label} (delivered file SHA-256 {whole_file})"
+    )
+    assert design.bind_authority_digests(label, source) == label
+    with pytest.raises(ValueError, match="SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED"):
+        design.bind_authority_digests(f"{label} (sha256 123456789abc)", source)
+
+
 def test_module_identity_comes_from_the_accepted_components_and_upstream_receipt():
     from forge_factory.lrtx import swe3_module
 

@@ -42,6 +42,10 @@ C_LOCATOR = re.compile(
     r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
     r"\s*[:#,]?\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b"
 )
+C_LOCATOR_DIGEST = re.compile(
+    C_LOCATOR.pattern + r"(?P<digest_note>\s*\(\s*sha[- ]?256\s*[:=]?\s*(?P<digest>[0-9a-f]{8,64})\s*\))",
+    re.IGNORECASE,
+)
 C_SYMBOL_REFERENCE = re.compile(
     r"(?P<file>[\w./-]+\.[ch])\b`?(?:\s*#\s*`?(?P<marked>(?!L\d+\b)[A-Za-z_]\w*)"
     r"|\s+`?(?P<bare>_[A-Za-z_]\w*|[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+))\b"
@@ -86,7 +90,7 @@ def spec_item_schema(direct):
     )
 
 
-def spec_item(operation, fields):
+def spec_item(operation, fields, operation_code=None):
     form, condition = fields["form"], fields["condition"].strip().rstrip(",").strip()
     if (form == "unconditional") != (not condition):
         raise ValueError("SWE3_USPEC_CONDITION:conditional forms need a condition; use an empty one for unconditional")
@@ -122,7 +126,8 @@ def spec_item(operation, fields):
     }
     if not parsed or parsed[0] != aim[form]:
         raise ValueError(f"SWE3_USPEC_FORM:{form}:supply a condition matching this EARS form")
-    return {"statement": statement, **{k: fields[k] for k in ("oracle", "requirements", "authority")}}
+    return {"statement": statement, "oracle": fields["oracle"], "requirements": fields["requirements"],
+            "authority": bind_authority_digests(fields["authority"], operation_code)}
 
 
 BASE_RULES = [
@@ -404,6 +409,37 @@ def authority_issues(item, operation_code=None):
         available = ", ".join(f"{path}#{name}:L{first}-L{last}" for path, name, first, last in locations)
         issues.append(f"SWE3_USPEC_AUTHORITY_UNRESOLVED:{cite[0]} does not resolve in the supplied C excerpts. Use {available}")
     return issues
+
+
+def bind_authority_digests(authority, operation_code):
+    """Distinguish a verified excerpt fingerprint from its delivered-file fingerprint."""
+    if not operation_code:
+        return authority
+
+    def resolve(cite):
+        prefix = cite["digest"].lower()
+        start, end = int(cite["start"]), int(cite["end"] or cite["start"])
+        known = set()
+        for source in (operation_code, *operation_code.get("support", [])):
+            location = re.fullmatch(r"([^:]+):L(\d+)-L(\d+)", source["locator"])
+            if not location or not matches_c_file(Path(source["path"]), cite["file"]):
+                continue
+            first, last = map(int, location.groups()[1:])
+            if not (first <= start <= end <= last) or cite["symbol"] not in (None, location[1]):
+                continue
+            if (start, end) == (first, last):
+                text = source["text"]
+            else:
+                text = "\n".join(source["text"].splitlines()[start - first:end - first + 1])
+            known.update((kind, digest) for kind, digest in (
+                ("delivered file", source["sha256"]), ("source excerpt", sha256_bytes(text.encode())),
+            ) if digest.startswith(prefix))
+        if len(known) != 1:
+            raise ValueError("SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED:use the exact code locator and omit the unverified digest")
+        kind, digest = known.pop()
+        return authority[cite.start():cite.start("digest_note")] + f" ({kind} SHA-256 {digest})"
+
+    return C_LOCATOR_DIGEST.sub(resolve, authority)
 
 
 def specification_mask_choices(item, operation_code):
@@ -852,7 +888,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
 
         def verify_rows(doc, expected_parents=parents):
             try:
-                rendered = [spec_item(op, fields) for fields in doc["items"]]
+                rendered = [spec_item(op, fields, mat.get("code")) for fields in doc["items"]]
             except ValueError as exc:
                 return [str(exc)]
             problems = specification_issues(op, expected_parents, {"items": rendered})
@@ -1015,7 +1051,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             )
             proposed = fix["answer"]
             corrections.append(fix["receipt_sha256"])
-        rendered = [spec_item(op, fields) for fields in proposed["items"]]
+        rendered = [spec_item(op, fields, mat.get("code")) for fields in proposed["items"]]
         items.extend(rendered)
         seen.update(item["statement"] for item in rendered)
 

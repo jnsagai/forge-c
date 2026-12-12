@@ -323,9 +323,9 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                 amended = [{**items[idx], **{field: re.sub(rf"\b{re.escape(token)}\b", replacement, items[idx][field])
                                              for field in ("statement", "oracle")}}]
             elif split:
-                amended = [design.spec_item(op, answer[k]) for k in ("first", "second")]
+                amended = [design.spec_item(op, answer[k], source.get("code")) for k in ("first", "second")]
             else:
-                amended = [design.spec_item(op, answer)]
+                amended = [design.spec_item(op, answer, source.get("code"))]
             changed = list(items)
             changed[idx:idx + 1] = amended[:1]
             if split:
