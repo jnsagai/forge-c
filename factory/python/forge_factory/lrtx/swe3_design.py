@@ -1233,6 +1233,29 @@ def source_static_elements(unit, signatures, evidence):
     return nodes
 
 
+def bind_relationship_pointer_types(doc, signatures):
+    """Keep each named C parameter's type consistent with its sealed signature."""
+    relationships = []
+    for row in doc["relationships"]:
+        operations = {key for key in (row["source"], row["target"]) if key in signatures}
+        if len(operations) != 1:
+            relationships.append(row)
+            continue
+        operation, = operations
+        label = row["relationship"]
+        for param in signatures[operation]["params"]:
+            typename = POINTER_TYPE.search(param["type"])
+            if not typename:
+                continue
+            name = re.escape(param["name"])
+            qualifiers = r"(?:\s+(?:const|volatile|restrict))*\s*\*+"
+            exact = typename[1]
+            label = re.sub(rf"\b[A-Za-z_]\w*(?={qualifiers}\s*{name}\b)", exact, label)
+            label = re.sub(rf"(\b{name}\s+of\s+type\s+)[A-Za-z_]\w*(?={qualifiers})", rf"\g<1>{exact}", label)
+        relationships.append({**row, "relationship": label})
+    return {**doc, "relationships": relationships}
+
+
 def diagram_api_spelling_issues(bundle, operations, text):
     """Detect split spellings that resolve to an exact vendor identifier."""
     if not bundle or "source" not in bundle:
@@ -1417,6 +1440,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
 
     def verify(doc):
         try:
+            if source_elements:
+                doc = bind_relationship_pointer_types(doc, signatures)
             text = diagram_source({**elements, **doc})
             # PlantUML serializes adjacent note members with a literal backslash-n.
             # Treat its separator as whitespace when checking C identifiers.
@@ -1557,8 +1582,9 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         return result
     # Both immutable task receipts are inputs to the assembled authored view.
     combined = {k: v for k, v in result.items() if k != "receipt_sha256"}
+    relationships = bind_relationship_pointer_types(result["answer"], signatures) if source_elements else result["answer"]
     combined.update(
-        answer={**elements, **result["answer"]},
+        answer={**elements, **relationships},
         declaration_receipt=declaration["receipt_sha256"],
         relationship_receipt=result["receipt_sha256"],
     )

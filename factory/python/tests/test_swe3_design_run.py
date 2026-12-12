@@ -1028,7 +1028,8 @@ def test_swe3_static_declaration_anchors_operations_and_types_to_the_delivered_s
     extra = {"kind": "helper", "name": "Counter mode", "members": ["Counter configuration", "HALTIM_COUNTERMODE_UP"]}
     normalized_extra = {**extra, "members": ["Counter configuration", "TIM_COUNTERMODE_UP"]}
     authored_unit = {"kind": "unit", "name": "SWU-HAL-10", "members": ["Timer lifecycle"]}
-    links = {"relationships": [{"source": op, "target": "HAL_TIM_StateTypeDef", "relationship": "Reset handle state"}],
+    links = {"relationships": [{"source": op, "target": "HAL_TIM_StateTypeDef",
+                               "relationship": "Reset state through htim of type HALLHandle *"}],
              "rationale": "Matches the documented handle type."}
     monkeypatch.setattr(design, "render_diagram", lambda _: b"<svg></svg>")
     monkeypatch.setattr(tools, "call", lambda *a, **k: {"status": "PASS"})
@@ -1070,6 +1071,8 @@ def test_swe3_static_declaration_anchors_operations_and_types_to_the_delivered_s
     assert bound["TIM_HandleTypeDef"] == ["HAL_TIM_StateTypeDef State"]
     assert result["answer"]["elements"][0] == authored_unit
     assert result["answer"]["elements"][-1] == normalized_extra
+    assert result["answer"]["relationships"][0]["relationship"] == "Reset state through htim of type TIM_HandleTypeDef *"
+    assert links["relationships"][0]["relationship"].endswith("HALLHandle *")
 
 
 def test_swe3_static_declaration_rejects_an_inverted_single_bit_idempotence_note(tmp_path, monkeypatch):
