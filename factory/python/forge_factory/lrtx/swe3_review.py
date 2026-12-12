@@ -296,6 +296,7 @@ def inspect_specification(runner, scope, checks, sources, *, guided):
 
 
 def normalized_verdicts(rows):
+    """Keep summary inputs identical before and after the canonical checkpoint round trip."""
     return [
         {
             "check": key,
@@ -303,7 +304,7 @@ def normalized_verdicts(rows):
             "evidence": r["receipt"],
             **({"action": r["action"], "classification": r["classification"]} if r["status"] == "FINDING" else {}),
         }
-        for key, r in rows.items()
+        for key, r in sorted(rows.items())
     ]
 
 

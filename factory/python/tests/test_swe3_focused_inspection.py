@@ -6,6 +6,27 @@ from forge_factory.lrtx import swe3_tasks as tasks
 from forge_factory.lrtx.swe3_disposition import inspector_records
 
 
+def test_aggregate_inspection_keeps_the_same_evidence_after_a_native_checkpoint(tmp_path):
+    observed = {
+        "ISO6-8.4.5-H": {"status": "PASS", "receipt": "assessed-state-limit"},
+        "ISO6-8.4.4-A": {
+            "status": "FINDING", "receipt": "assessed-interface", "action": "State the bound.",
+            "classification": "TECHNICAL",
+        },
+    }
+    fresh = tasks.source("assessed-methods", review.normalized_verdicts(observed))
+    path = tmp_path / "independent-receipt.json"
+    tasks.save(path, {"answer": observed})
+    checkpointed = json.loads(path.read_bytes())["answer"]
+    assert tuple(checkpointed) != tuple(observed)
+    resumed = tasks.source("assessed-methods", review.normalized_verdicts(checkpointed))
+    assert resumed == fresh
+    assert next(row for row in json.loads(resumed["text"]) if row["status"] == "FINDING") == {
+        "check": "ISO6-8.4.4-A", "status": "FINDING", "evidence": "assessed-interface",
+        "action": "State the bound.", "classification": "TECHNICAL",
+    }
+
+
 def test_focused_inspection_retains_valid_checks_and_independent_findings_across_orders(tmp_path, monkeypatch):
     def order(name, prev):
         root = tmp_path / name / "detailed-design"
