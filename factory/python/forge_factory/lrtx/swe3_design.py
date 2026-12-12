@@ -1524,7 +1524,7 @@ def static_signature_type_issues(elements, signatures):
 
 
 def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None, bundle=None):
-    constants = view_member_constants(bundle, contracts) if bundle is not None and kind in ("activity", "state") else {}
+    constants = view_member_constants(bundle, contracts) if bundle is not None and kind in ("activity", "sequence", "state") else {}
     types = view_pointer_types(bundle, contracts) if bundle is not None and kind in ("sequence", "static") else {}
     source_bits = direct_bit_effects(bundle, contracts) if kind in ("static", "sequence") else {}
     bit_effects = source_bits if kind == "static" else {}

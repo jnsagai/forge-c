@@ -598,6 +598,40 @@ def test_swe3_activity_rejects_garbled_vendor_constant_before_rendering(tmp_path
     assert len(rendered) == 1 and exact in rendered[0]
 
 
+def test_sequence_rejects_source_constant_spelling_before_rendering(tmp_path, monkeypatch):
+    from forge_factory.lrtx import swe3_design as design, tools
+
+    op = "SPI_Enable"
+    unit = {"id": "SWU-LL-08", "responsibility": "SPI control"}
+    bundle = {"catalog": {op: {"text": "ctl->Mode = SPI_MODE_ACTIVE;"}},
+              "functions": {op: {"returns": "void", "params": []}}}
+    rendered = []
+    monkeypatch.setattr(design, "render_diagram", lambda diagram: rendered.append(diagram) or b"<svg></svg>")
+    monkeypatch.setattr(tools, "call", lambda *args, **kwargs: {"status": "PASS"})
+
+    class Author:
+        ws = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            if task.startswith("declare-"):
+                return {"answer": {"participants": [{"name": "Caller", "kind": "actor"},
+                                                     {"name": "SPI", "kind": "participant"}]},
+                        "receipt_sha256": "declaration"}
+            message = {"sender": "Caller", "receiver": "SPI", "kind": "call", "condition": "",
+                       "message": "set ctl->Mode = SPI_MODE_ACTVE"}
+            assert verify({"messages": [message], "rationale": "Set the delivered mode."}) == [
+                "SWE3_DIAGRAM_SOURCE_CONSTANT:Mode:SPI_MODE_ACTVE:use the exact applicable value from SPI_MODE_ACTIVE"
+            ]
+            assert not rendered
+            message["message"] = "set ctl->Mode = SPI_MODE_ACTIVE"
+            fixed = {"messages": [message], "rationale": "Set the delivered mode."}
+            assert not verify(fixed)
+            return {"answer": fixed, "receipt_sha256": "connections"}
+
+    design.design_view(Author(), unit, "sequence", {op: {}}, bundle=bundle)
+    assert len(rendered) == 1 and "SPI_MODE_ACTIVE" in rendered[0]
+
+
 def test_swe3_activity_rejects_split_vendor_api_name_before_rendering(tmp_path, monkeypatch):
     from forge_factory.common import sha256_file
     from forge_factory.lrtx import swe3_design as design, tools
