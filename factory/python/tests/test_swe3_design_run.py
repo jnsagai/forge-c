@@ -534,9 +534,20 @@ def test_swe3_assertion_evidence_keeps_build_flags_and_both_verbatim_guard_defin
     assert [row["locator"] for row in macros] == ["IS_TIM_INSTANCE:L1-L2", "assert_param:L3-L3", "assert_param:L5-L5"]
     assert "TIM1_NS" in macros[0]["text"] and "TIM2_NS" in macros[0]["text"]
     assert design.assertion_evidence(bundle, "/* assert_param(IS_TIM_INSTANCE(htim->Instance)); */ return HAL_OK;") == ({}, [])
+    operation = {"text": code + "\nreturn HAL_OK;"}
+    draft = {"statement": "When assert_param compiles to a no-op, the HAL_TIM_Base_DeInit function shall dereference "
+                          "htim->Instance without asserting or returning a status."}
+    assert design.assertion_return_issues(bundle, draft, operation) == [
+        "SWE3_USPEC_ASSERTION_RETURN:assert_param has no early return in this build. The delivered operation returns HAL_OK "
+        "on normal completion. Do not prescribe a return outcome for an unsupported instance.",
+    ]
+    corrected = {"statement": "Where assert_param compiles to a no-op, the HAL_TIM_Base_DeInit function shall continue "
+                              "without an early status from the assertion."}
+    assert not design.assertion_return_issues(bundle, corrected, operation)
     build["defines"].append("USE_FULL_ASSERT=1")
     enabled, _ = design.assertion_evidence(bundle, code)
     assert enabled["full_assert_flag"] is True and enabled["assert_param_effect"] == "CHECK_SELECTED_DEFINITION"
+    assert not design.assertion_return_issues(bundle, draft, operation)
 
 
 def test_swe3_contract_rejects_punctuation_in_place_of_ordered_behavior(monkeypatch):

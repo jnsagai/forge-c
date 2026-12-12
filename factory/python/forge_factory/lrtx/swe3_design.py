@@ -422,7 +422,23 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     oracle = c_symbol_reference_issues(item["oracle"], operation_code, "SWE3_USPEC_ORACLE_REFERENCE")
     oracle.extend(single_bit_oracle_issues(bundle, op, item))
     names = vendor_identifier_issues(bundle, op, (item["statement"], "" if oracle else item["oracle"]))
-    return masks + oracle + [issue for issue in names if issue.split(":", 2)[1] not in mask_names]
+    return masks + oracle + assertion_return_issues(bundle, item, operation_code) + [
+        issue for issue in names if issue.split(":", 2)[1] not in mask_names
+    ]
+
+
+def assertion_return_issues(bundle, item, operation_code):
+    if not operation_code or not re.search(r"\bwithout asserting or returning (?:a|any) status\.?$", item["statement"], re.I):
+        return []
+    code = strip_comments(operation_code["text"])
+    returns = {result.strip() for result in re.findall(r"\breturn\s*([^;]*);", code)}
+    if len(returns) != 1 or not re.fullmatch(r"[A-Z][A-Z0-9_]+", result := next(iter(returns))):
+        return []
+    facts, _ = assertion_evidence(bundle, code)
+    if facts.get("assert_param_effect") != "NO_OP":
+        return []
+    return [f"SWE3_USPEC_ASSERTION_RETURN:assert_param has no early return in this build. The delivered operation returns {result} "
+            "on normal completion. Do not prescribe a return outcome for an unsupported instance."]
 
 
 def single_bit_oracle_issues(bundle, op, item):
