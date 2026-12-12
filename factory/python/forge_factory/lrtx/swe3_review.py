@@ -275,6 +275,12 @@ def recover_checks(runner, draft, section, sources, refs, verify, menus, *, rece
 def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, criterion_sources=None, receipt_only=False):
     """Keep approved independent batches when every input to that batch still matches."""
     result = {}
+    presentation_source = inputs[0] if scope == "presentation" and len(inputs) == 1 else None
+    presentation_guidance = (
+        f"For an editorial finding use classification PRESENTATION and work product DECISION. Use "
+        f"{presentation_source['path']} as the target and copy a contiguous excerpt from that document exactly. "
+        if presentation_source else ""
+    )
     for start in range(0, len(checks), batch):
         section = checks[start : start + batch]
         evidence = [*inputs, *(s for key, _ in section for s in (criterion_sources or {}).get(key, []))]
@@ -317,6 +323,11 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     or (finding and not (row["action"].strip() and row["target"].strip()))
                 ):
                     errors.append("SWE3_REVIEW_FINDING_INCOMPLETE:" + key)
+                if presentation_source and finding and (
+                    row["classification"] != "PRESENTATION" or row["work_product"] != "DECISION"
+                    or row["target"] != presentation_source["path"] or row["quotation"] not in presentation_source["text"]
+                ):
+                    errors.append("SWE3_REVIEW_PRESENTATION_BINDING:" + key + ":" + presentation_guidance)
                 if paired_correction and key == "S3-VE-03" and finding and row["classification"] == "MISSING_EVIDENCE":
                     if re.match(
                         r"\s*(?:complete|perform|record|provide|produce)\s+(?:the\s+)?"
@@ -332,7 +343,7 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
             f"inspect-{scope}-{start + first}",
             "Independently judge each assigned check against the supplied frozen evidence. Give its exact reference "
             "label E01, E02 etc and a verbatim quotation from the underlying evidence, then the engineering judgement. "
-            f"{guidance}"
+            f"{guidance}{presentation_guidance}"
             "PASS requires demonstrated conformance. JUSTIFIED requires an applicable explicitly supported alternative "
             "or a genuinely inapplicable practice with rationale. A missing artifact, weak oracle, contradiction, "
             "unsupported timing or safety claim, or unresolved source divergence is a FINDING. State the smallest "

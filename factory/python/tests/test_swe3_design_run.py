@@ -961,6 +961,29 @@ def test_swe3_records_unsupported_invocations_as_applicability_evidence():
     assert not design.unsupported_specification_scope(row, op, {**material, "code": guarded})
 
 
+def test_swe3_dedicated_editorial_review_binds_findings_to_the_exact_narrative():
+    from forge_factory.lrtx import swe3_review as review, swe3_tasks as tasks
+
+    path = "workproducts/SWE.3/detailed_design.md"
+    text = "The handle is initialized.\nUse the selected spelling convention."
+    key = "SWE3-90"
+    correct = {"status": "FINDING", "classification": "PRESENTATION", "work_product": "DECISION",
+               "reference": "E01", "quotation": "The handle is initialized.", "target": path,
+               "action": "Use initialised", "evaluation": "This changes presentation only."}
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "inspector" and path in prompt
+            for change in ({"work_product": "USPEC"}, {"target": "other.md"},
+                           {"quotation": "The handle is initialized. Use the selected spelling convention."}):
+                assert verify({key: {**correct, **change}})[0].startswith(f"SWE3_REVIEW_PRESENTATION_BINDING:{key}:")
+            assert not verify({key: correct})
+            return {"answer": {key: correct}, "receipt_sha256": "independent-receipt"}
+
+    evidence = review.inspect(Inspector(), "presentation", [(key, "Review the narrative")], [tasks.source(path, text)])
+    assert evidence[key]["work_product"] == "DECISION"
+
+
 def test_swe3_sequence_checks_delivered_timer_disable_and_lock_order():
     from forge_factory.lrtx import swe3_design as design
 
