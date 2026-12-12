@@ -361,7 +361,7 @@ def test_swe3_review_command_preserves_flags_and_results_but_ignores_build_scrat
     assert first["build"]["command"][2].startswith("-I/tmp/")
 
 
-def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_uspec_rework(monkeypatch):
+def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_uspec_rework(tmp_path, monkeypatch):
     from forge_factory.lrtx import swe3_review as review, swe3_tasks as tasks
     from forge_factory.lrtx.swe3_handoff import review_profile
 
@@ -371,7 +371,7 @@ def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_us
     ) for row in iso[name]]
     implementation = {row["id"] for row in iso["implementation"]}
 
-    def captured(spec, source):
+    def captured(spec, source, decisions=None):
         requests = {}
 
         def judge(runner, scope, assigned, evidence, *, first=1, guided=False):
@@ -389,7 +389,7 @@ def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_us
             tasks.source("unit-IQ", spec),
         ]
         result = review.inspect_unit_methods(None, "SWU-HAL-10-methods", checks, evidence, implementation,
-                                             tasks.source("sealed-vendor-implementation", source))
+                                             tasks.source("sealed-vendor-implementation", source), decisions=decisions)
         assert set(result) == {key for key, _ in checks}
         return requests
 
@@ -404,6 +404,20 @@ def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_us
     assert all(any(path == "unit-specifications" for path, _ in after[key][1]) for key in code_and_specs)
     edited = captured("reworked specification", "changed source")
     assert all(after[key] != edited[key] for key in with_code)
+    target = "ISO6-T06-1F"
+    decision = {
+        "finding": f"methods/SWU-HAL-10/{target}", "after": "The caller must supply a supported initialized handle.",
+        "receipt": "author-method-decision",
+    }
+    workproducts = tmp_path / "workproducts" / "SWE.3"
+    tasks.save(workproducts / "decision_edits.json", [decision, {**decision, "after": "Removed decision."}])
+    (workproducts / "detailed_design.md").write_text(decision["after"])
+    accepted_evidence, = review.unit_decision_evidence(tmp_path, checks, "SWU-HAL-10", group="methods")
+    assert accepted_evidence["author_receipt"] == decision["receipt"]
+    source = tasks.source("author-method-decision-for-independent-evaluation", accepted_evidence)
+    rescoped = captured("reworked specification", "same delivered source", {target: source})
+    assert {key for key in after if after[key] != rescoped[key]} == {target}
+    assert rescoped[target][1] == [*after[target][1], (source["path"], source["sha256"])]
 
 
 def test_swe3_unit_specification_configuration_binds_exact_revision_without_claiming_acceptance(tmp_path):

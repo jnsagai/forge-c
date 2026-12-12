@@ -521,7 +521,7 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
     return outcomes
 
 
-def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, code):
+def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, code, *, decisions=None):
     """Give implementation properties the sealed C and retain unchanged design and code evidence."""
     code_and_design = {"ISO6-8.4.3-B", *(f"ISO6-8.4.5-{key}" for key in "ABCDE")}
     code_and_specs = {f"ISO6-8.4.5-{key}" for key in "FGH"}
@@ -542,14 +542,19 @@ def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, cod
     for first, assigned, evidence in packets:
         if assigned:
             verdicts.update(inspect(runner, scope, assigned, evidence, first=first, guided=True))
+            for index, (check, detail) in enumerate(assigned, first):
+                if check in (decisions or {}):
+                    # Preserve the original packet and all neighboring verdicts.
+                    verdicts.update(inspect(runner, scope, [(check, detail)], [*evidence, decisions[check]],
+                                            first=2 * len(checks) + index, guided=True))
     return verdicts
 
 
-def unit_decision_evidence(ws, checks, uid):
+def unit_decision_evidence(ws, checks, uid, *, group="units"):
     edits_path = ws / "workproducts/SWE.3/decision_edits.json"
     if not edits_path.is_file():
         return []
-    scope = {f"units/{uid}/{key}" for key, _ in checks}
+    scope = {f"{group}/{uid}/{key}" for key, _ in checks}
     current = (edits_path.parent / "detailed_design.md").read_text()
     return [
         {"finding": row["finding"], "authored_decision": row["after"], "author_receipt": row["receipt"]}
@@ -636,13 +641,20 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             for op in data["operations"]
         )
         method_scope = u["id"] + "-methods"
+        method_decisions = {
+            row["finding"].rsplit("/", 1)[-1]: tasks.source("author-method-decision-for-independent-evaluation", row)
+            for row in unit_decision_evidence(ws, iso_checks, u["id"], group="methods")
+        }
         if order.get("acceptance_evidence_version") == 1 and original_implementation:
             support_reviews[u["id"]] = inspect_unit_methods(
-                runner, method_scope, iso_checks, src, {row["id"] for row in iso["implementation"]}, code
+                runner, method_scope, iso_checks, src, {row["id"] for row in iso["implementation"]}, code,
+                **({"decisions": method_decisions} if method_decisions else {}),
             )
         else:
             support_reviews[u["id"]] = inspect(
-                runner, method_scope, iso_checks, src, guided=order.get("acceptance_evidence_version") == 1
+                runner, method_scope, iso_checks, src, guided=order.get("acceptance_evidence_version") == 1,
+                **({"criterion_sources": {key: [source] for key, source in method_decisions.items()}}
+                   if method_decisions else {}),
             )
         src.append(tasks.source("assessed-methods", normalized_verdicts(support_reviews[u["id"]])))
         src.append(code)
