@@ -685,11 +685,16 @@ def test_swe3_static_declaration_rejects_an_inverted_single_bit_idempotence_note
     )
     (tmp_path / "device.h").write_text(header)
     signature = {"returns": "void", "params": [{"name": "TIMx", "type": "TIM_TypeDef *"}]}
+    code = {op: {"text": f"void {op}(TIM_TypeDef *TIMx) {{ {macro}(TIMx->CR1, TIM_CR1_CEN); }}"}
+            for op, macro in ((enable, "SET_BIT"), (disable, "CLEAR_BIT"))}
+    api = "\n".join(v["text"] for v in code.values())
+    (tmp_path / "api.h").write_text(api)
     bundle = {
-        "source": tmp_path, "delivery": {"files": [{"path": "device.h", "sha256": sha256(header.encode()).hexdigest()}]},
+        "source": tmp_path, "delivery": {"files": [{"path": name, "sha256": sha256(text.encode()).hexdigest()}
+                                                  for name, text in (("device.h", header), ("api.h", api))]},
+        "handoff": {"design": {}},
         "functions": {enable: signature, disable: signature},
-        "catalog": {op: {"text": f"void {op}(TIM_TypeDef *TIMx) {{ {macro}(TIMx->CR1, TIM_CR1_CEN); }}"}
-                    for op, macro in ((enable, "SET_BIT"), (disable, "CLEAR_BIT"))},
+        "catalog": code,
     }
     note = "real precondition CR1.CEN==1 (counter enabled); idempotent no-op when already 0"
     nodes = [{"name": name, "kind": "operation", "members": [note]} for name in ("EnableCounter", disable)]
@@ -717,6 +722,15 @@ def test_swe3_static_declaration_rejects_an_inverted_single_bit_idempotence_note
     answer = design.design_view(Author(), {"id": "SWU-LL-13", "responsibility": "Counter lifecycle"}, "static",
                                 {enable: {}, disable: {}}, bundle=bundle)
     assert answer["answer"]["elements"] == [corrected, nodes[1]]
+    oracle = {"statement": f"When the configured timer is passed, the {enable} function shall set CR1.CEN.",
+              "oracle": "Only the mask-aligned bit differs from the pre-read value."}
+    assert design.specification_behavior_issues(bundle, enable, oracle, None) == [
+        "SWE3_USPEC_ORACLE_BIT_CHANGE:CR1.CEN:SET_BIT preserves the bit value when it is already 1. Allow zero bits to differ.",
+    ]
+    fixed_oracle = {**oracle, "oracle": "At most the mask-aligned bit differs from the pre-read value."}
+    assert not design.specification_behavior_issues(bundle, enable, fixed_oracle, None)
+    conditional = {**oracle, "statement": f"When CR1.CEN == 0, the {enable} function shall set CR1.CEN."}
+    assert not design.specification_behavior_issues(bundle, enable, conditional, None)
 
 
 def test_swe3_static_relationship_task_gets_frozen_members_with_exact_vendor_type_spelling(tmp_path, monkeypatch):

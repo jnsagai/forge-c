@@ -420,8 +420,22 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
     oracle = c_symbol_reference_issues(item["oracle"], operation_code, "SWE3_USPEC_ORACLE_REFERENCE")
+    oracle.extend(single_bit_oracle_issues(bundle, op, item))
     names = vendor_identifier_issues(bundle, op, (item["statement"], "" if oracle else item["oracle"]))
     return masks + oracle + [issue for issue in names if issue.split(":", 2)[1] not in mask_names]
+
+
+def single_bit_oracle_issues(bundle, op, item):
+    if not re.search(r"\bonly\s+the\s+mask[- ]aligned\s+bit\s+differs\b", item["oracle"], re.I):
+        return []
+    effect = direct_bit_effects(bundle, (op,)).get(op)
+    if not effect:
+        return []
+    field, macro, unchanged = effect
+    condition = item["statement"].partition(f" {op} function shall ")[0]
+    if re.search(rf"\b{re.escape(field.split('.', 1)[1])}\b", condition, re.I):
+        return []
+    return [f"SWE3_USPEC_ORACLE_BIT_CHANGE:{field}:{macro} preserves the bit value when it is already {unchanged}. Allow zero bits to differ."]
 
 
 def apply_specification_masks(row, replacements):
@@ -606,14 +620,16 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             )
             proposed = {"items": [{**row, "response": fix["answer"]["response"]}]}
             corrections.append(fix["receipt_sha256"])
-        elif problems and all(issue.startswith("SWE3_USPEC_ORACLE_REFERENCE:") for issue in problems):
+        elif problems and all(issue.startswith(("SWE3_USPEC_ORACLE_REFERENCE:", "SWE3_USPEC_ORACLE_BIT_CHANGE:"))
+                              for issue in problems):
             def verify_oracle(answer):
                 return verify_rows({"items": [{**row, "oracle": answer["oracle"]}]})
 
             fix = runner.perform(
                 "author",
                 f"correct-uspec-oracle-{op}-{index}",
-                "Correct the exact source locator in this test oracle. Preserve its observation and expected result.",
+                "Correct the cited source or expected bit outcome in this test oracle using the supplied evidence. "
+                "Preserve the observation point and all supported expected results.",
                 [*material, tasks.source("oracle-to-correct", row["oracle"]), tasks.source("failed-oracle-check", problems)],
                 tasks.obj(oracle=T),
                 verify_oracle,
