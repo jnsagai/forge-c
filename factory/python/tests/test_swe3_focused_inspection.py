@@ -315,6 +315,44 @@ def test_changed_specification_first_inspection_offers_exact_id_without_a_citati
     assert inspector_records(root, {"roles": runner.roles})[answer["receipt"]]["answer"]["IQ-12"]["quotation"] == scope
 
 
+def test_typed_source_digests_are_verified_and_reinspect_only_the_affected_trace_check(monkeypatch):
+    from forge_factory.common import sha256_bytes
+
+    text = "void SPI_Start(void) {}"
+    excerpt = sha256_bytes(text.encode())
+    whole_file = sha256_bytes(('#include "spi.h"\n' + text).encode())
+    path, locator, op = "software/hal/spi.c", "SPI_Start:L6-L6", "SPI_Start"
+    code = {"path": path, "locator": locator, "text": text, "sha256": whole_file}
+    operation = {"path": path, "locator": locator, "source_sha256": whole_file}
+    item = {"authority": f"{path}#{locator} (source excerpt SHA-256 {excerpt})"}
+    bundle = {"catalog": {op: code}}
+    proof = review.specification_digest_evidence(bundle, op, operation, item)
+    declared = json.loads(proof["text"])
+    assert declared["unit_design.source_sha256"] == {"scope": "complete delivered file", "sha256": whole_file}
+    assert declared["operation_excerpt"] == {"scope": "exact operation excerpt", "sha256": excerpt}
+    assert review.specification_digest_evidence(bundle, op, operation, {
+        "authority": item["authority"].replace(excerpt, whole_file),
+    }) is None
+    assert review.specification_digest_evidence(bundle, op, {**operation, "source_sha256": excerpt}, item) is None
+
+    sources = [tasks.source("unit-design", operation)]
+    checks = [("IQ-05", "One independent obligation"), ("IQ-12", "Verified traceability")]
+    previous = {"IQ-05": {"status": "PASS", "receipt": "accepted-atomicity"},
+                "IQ-12": {"status": "FINDING", "evaluation": "Unexplained SHA-256 mismatch"}}
+    calls = []
+
+    def inspect(_runner, _scope, assigned, evidence, **kwargs):
+        calls.append((assigned, evidence, kwargs))
+        if kwargs.get("receipt_only"):
+            return dict(previous)
+        return {"IQ-12": {"status": "PASS", "receipt": "independent-new-trace"}}
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    result = review.inspect_specification(None, "USPEC-HAL-10-01001", checks, sources, guided=True, digests=proof)
+    assert result["IQ-05"] == previous["IQ-05"] and result["IQ-12"]["receipt"] == "independent-new-trace"
+    assert [row[0] for row in calls[1][0]] == ["IQ-12"] and calls[1][1][-1] == proof
+
+
 def test_ll_unit_reinspection_receives_actual_resource_scope_and_only_current_unit_decisions(tmp_path, monkeypatch):
     from forge_factory.lrtx.swe3_verification import unit_resource_measurement
 

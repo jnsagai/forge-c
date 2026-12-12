@@ -4,10 +4,10 @@ import json
 import re
 from collections import Counter
 
-from ..common import load_yaml
+from ..common import load_yaml, sha256_bytes
 from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
-from .swe3_design import assertion_evidence, op_material, rules
+from .swe3_design import assertion_evidence, bind_authority_digests, op_material, rules
 from .swe3_handoff import SCOPES
 from .swe3_verification import UNIT_SPEC_BASELINES
 from .swe3_workproducts import unit_evidence
@@ -404,12 +404,42 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
     return result
 
 
-def inspect_specification(runner, scope, checks, sources, *, guided):
+def specification_digest_evidence(bundle, op, operation, item):
+    """Explain the independently typed file and excerpt fingerprints when both are source-bound."""
+    authority = item.get("authority", "")
+    code = bundle.get("catalog", {}).get(op)
+    if "source excerpt SHA-256 " not in authority or not code:
+        return None
+    if any(operation.get(field) != code[key] for field, key in
+           (("path", "path"), ("locator", "locator"), ("source_sha256", "sha256"))):
+        return None
+    untyped = re.sub(r"\((?:source excerpt|delivered file) SHA-256 ", "(SHA-256 ", authority)
+    try:
+        if bind_authority_digests(untyped, code) != authority:
+            return None
+    except ValueError:
+        return None
+    return tasks.source("verified-C-fingerprint-scopes", {
+        "operation": op, "file": code["path"], "operation_locator": code["locator"],
+        "unit_design.source_sha256": {"scope": "complete delivered file", "sha256": code["sha256"]},
+        "operation_excerpt": {"scope": "exact operation excerpt", "sha256": sha256_bytes(code["text"].encode())},
+        "verified_specification_authority": authority,
+    })
+
+
+def inspect_specification(runner, scope, checks, sources, *, guided, digests=None):
+    trace = [(key, detail + " Compare digests only against their declared scope in the verified C fingerprint evidence."
+              if key == "IQ-12" and digests else detail) for key, detail in checks]
     if guided:
         retained = inspect(runner, scope, checks, sources, batch=12, receipt_only=True)
         if retained is not None:
+            prior_trace = retained.get("IQ-12", {})
+            feedback = " ".join(prior_trace.get(key, "") for key in ("evaluation", "action"))
+            if digests and prior_trace.get("status") == "FINDING" and re.search(r"\b(?:sha[- ]?256|hash)\b", feedback, re.I):
+                retained.update(inspect(runner, scope, [row for row in trace if row[0] == "IQ-12"],
+                                        [*sources, digests], first=91, guided=True))
             return retained
-    return inspect(runner, scope, checks, sources, batch=12, guided=guided)
+    return inspect(runner, scope, trace, [*sources, digests] if digests else sources, batch=12, guided=guided)
 
 
 def inspect_operation_items(runner, unit, op, operation, items, bundle, profile, *, guided):
@@ -418,7 +448,10 @@ def inspect_operation_items(runner, unit, op, operation, items, bundle, profile,
     checks = [(row["id"], str(row)) for row in profile["uspec_quality"]["individual"]]
     sources = [*op_material(bundle, unit, op), tasks.source("unit-design", operation)]
     return {
-        spec: inspect_specification(runner, spec, checks, [*sources, tasks.source(spec, item)], guided=guided)
+        spec: inspect_specification(
+            runner, spec, checks, [*sources, tasks.source(spec, item)], guided=guided,
+            digests=specification_digest_evidence(bundle, op, operation, item),
+        )
         for spec, item in items.items()
     }
 
