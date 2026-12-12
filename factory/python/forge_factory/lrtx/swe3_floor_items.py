@@ -12,6 +12,7 @@ from .swe3_tasks import checked_receipt
 CATALOG = "workproducts/SWE.3/operation_interfaces.json"
 ITEM_TASK = re.compile(r"(?:cite-)?inspect-(USPEC-.+?)-[0-9]+(?:-(?:retained|citations|IQ-[0-9]+))?$")
 SET_TASK = re.compile(r"(?:cite-)?inspect-(SWU-[A-Z]+-\d+-set)-\d+(?:-(?:retained|citations|SQ-\d+))?$")
+METHOD_TASK = re.compile(r"(?:cite-)?inspect-(SWU-[A-Z]+-\d+-methods)-\d+(?:-(?:retained|citations|ISO6-[A-Z0-9.-]+))?$")
 STAGED_SET_DEFERRED_CHECK = "SQ-09"  # Staged review v1 judges configuration at the final gate.
 DRAFT_TASK = re.compile(
     r"(?:amend-uspec|attribute-uspec|bind-uspec-(?:citations|masks)"
@@ -69,6 +70,18 @@ def item_checks(digest, level="individual"):
     if profile["sha256"] != digest:
         raise ValueError("SWE3_FLOOR_UNKNOWN_CHECKLIST")
     return frozenset(row["id"] for row in profile["uspec_quality"][level])
+
+
+@lru_cache(maxsize=8)
+def method_checks(digest):
+    profile = review_profile()
+    if profile["sha256"] != digest:
+        raise ValueError("SWE3_FLOOR_UNKNOWN_CHECKLIST")
+    methods = profile["asil_b_design_practices"]
+    return frozenset(
+        row["id"] for section in ("design_properties", "notations", "implementation", "implementation_properties")
+        for row in methods[section]
+    )
 
 
 @lru_cache(maxsize=32)
@@ -131,6 +144,14 @@ def current_set_checks(root, order, unit, activity):
         return None
     expected = item_checks(order["criteria_sha256"], "set") - {STAGED_SET_DEFERRED_CHECK}
     return current_check_count(root, order, task[1], SET_TASK, expected)
+
+
+def current_method_checks(root, order, unit, activity):
+    task = METHOD_TASK.fullmatch(activity.get("task", ""))
+    if not task or task[1] != f"{unit}-methods":
+        return None
+    expected = method_checks(order["criteria_sha256"])
+    return current_check_count(root, order, task[1], METHOD_TASK, expected)
 
 
 def current_draft_entry(root, order, operation, activity):

@@ -207,6 +207,15 @@ def view(root, shift_start, focus):
                     counters.append(["Current unit views rendered", f"{rendered[0]}/{rendered[1]}"])
             except (OSError, ValueError, TypeError, KeyError):
                 pass
+        if staged and live_activity and key == "independent_review" and row.get("review_scope") == "ASIL B methods":
+            from .swe3_floor_items import current_method_checks
+
+            try:
+                methods = current_method_checks(root, order, row.get("unit"), active)
+                if methods:
+                    counters.append(["Current unit ASIL B checks judged", f"{methods[0]}/{methods[1]}"])
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
         cells.append(
             {
                 "id": "swe3-" + key,

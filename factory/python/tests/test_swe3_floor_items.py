@@ -151,6 +151,26 @@ def test_staged_diagram_progress_counts_rendered_views_separately_from_independe
     assert swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][2]["state"] == "done"
 
 
+def test_staged_final_review_shows_active_method_checks_before_unit_review_completes(tmp_path, monkeypatch):
+    root = tmp_path / "WO-TIM" / "detailed-design"
+    unit = "SWU-HAL-10"
+    order = {"work_order": "WO-TIM", "phase": "SWE.3", "through": "independent_review", "staged_review_version": 1,
+             "criteria_sha256": "profile", "roles": {"author": "ornith", "inspector": "qwen"},
+             "progress_steps": [{"id": "independent_review", "name": "Inspect implementation and consistency", "unit": "check"}]}
+    save(root / "order.json", {**order, "order_sha256": identity(order)})
+    save(root / "status.json", {"work_order": "WO-TIM", "stage": "independent_review", "state": "RUNNING",
+                                "unit": unit, "review_scope": "ASIL B methods", "final_checks": True, "completed": 0, "total": 81})
+    monkeypatch.setattr(floor, "method_checks", lambda digest: {"ISO6-T05-1A", "ISO6-8.4.5-F"})
+    task = f"inspect-{unit}-methods-1-retained"
+    rec = {"task": task, "role": "swe3-inspector", "model": "qwen", "key": identity(task),
+           "answer": {"ISO6-T05-1A": {"status": "JUSTIFIED"}}}
+    save(root / "tasks" / task / (rec["key"] + ".json"), {**rec, "receipt_sha256": identity(rec)})
+    save(root / "activity.json", {"task": f"cite-inspect-{unit}-methods-16-ISO6-8.4.5-F", "role": "swe3-inspector"})
+    cell = swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][0]
+    assert (cell["bar"]["done"], cell["bar"]["total"]) == (0, 81)
+    assert cell["counters"] == [["Current unit ASIL B checks judged", "1/2"]]
+
+
 def test_rework_bar_tracks_only_independently_accepted_finding_closures(tmp_path):
     root = tmp_path / "WO-TIM" / "detailed-design"
     order = {"work_order": "WO-TIM", "phase": "SWE.3", "through": "rework", "progress_steps": [
