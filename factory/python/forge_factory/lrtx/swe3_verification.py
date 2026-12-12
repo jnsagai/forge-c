@@ -63,7 +63,7 @@ def measurement(ws, settings):
 
 
 def unit_resource_measurement(metrics, files, header_operations):
-    return {
+    result = {
         "build": metrics["build"],
         "tool": metrics["tool"],
         "limits": metrics["limits"],
@@ -75,6 +75,15 @@ def unit_resource_measurement(metrics, files, header_operations):
         "header_measurement_scope": "Report executable size and stack in the compiled callers when available. "
         "Header syntax validation alone produces no standalone object, size or frame measurement.",
     }
+    if header_operations:
+        result["caller_follow_up"] = {
+            "phase": "SWE.5",
+            "status": "PLANNED",
+            "operations": sorted(header_operations),
+            "method": "Compile the integrated callers with the agreed target build and collect their object size, "
+            "data and stack evidence against any accepted allocations.",
+        }
+    return result
 
 
 def register_observation_evidence(native):
@@ -191,7 +200,6 @@ def verification(ws, root, order, bundle):
     art = p / "verification"
     save(art / "target-compilation.json", build)
     save(art / "st-guideline.json", report)
-    save(art / "resource-estimates.json", metrics)
     save(art / "defensive-c.json", lint)
     save(ws / UNIT_SPEC_BASELINES, unit_specification_baselines(ws, order, catalog))
     by_unit = {}
@@ -224,6 +232,11 @@ def verification(ws, root, order, bundle):
             "frame_estimates": [f for t in metrics["units"] for f in t["stack_usage"] if f["symbol"] in operations],
             "resource_measurement": unit_resource_measurement(metrics, files, headers),
         }
+    caller_follow_up = {
+        unit: report["resource_measurement"]["caller_follow_up"] for unit, report in by_unit.items()
+        if "caller_follow_up" in report["resource_measurement"]
+    }
+    save(art / "resource-estimates.json", {**metrics, "caller_follow_up": caller_follow_up})
     summary = {
         "counts": read(root / "stages/construction.json")["evidence"],
         "full_scope": not order["pilot_operations"],

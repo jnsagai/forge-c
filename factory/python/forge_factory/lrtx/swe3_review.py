@@ -1010,7 +1010,8 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             "Assess each relevant observation against the approved scope and source; report any unresolved technical gap. "
             "Report missing applicable evidence and its integration follow-up. For header-defined code, "
             "syntax validation does not establish a numeric text size, data footprint or stack cost. "
-            "Use actual caller or target measurements for those quantities and do not infer zero.",
+            "Use actual caller or target measurements for those quantities and do not infer zero. Evaluate the "
+            "recorded caller follow-up as a plan, with measurements credited when they exist.",
         }
         whole_checks = [
             (

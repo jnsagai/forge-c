@@ -325,6 +325,9 @@ def test_ll_unit_reinspection_receives_actual_resource_scope_and_only_current_un
         measurement = json.loads(payload["unit-resource-measurement"])
         assert measurement["header_defined_operations"] == {op: path}
         assert measurement["translation_units"] == [] and "no standalone object" in measurement["header_measurement_scope"]
+        assert measurement["caller_follow_up"]["phase"] == "SWE.5"
+        assert measurement["caller_follow_up"]["status"] == "PLANNED"
+        assert measurement["caller_follow_up"]["operations"] == [op]
         assert json.loads(payload["author-unit-decisions-for-independent-evaluation"]) == [{
             "finding": decisions[0]["finding"], "authored_decision": decisions[0]["after"], "author_receipt": decisions[0]["receipt"],
         }]
