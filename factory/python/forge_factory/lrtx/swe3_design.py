@@ -1115,6 +1115,52 @@ def static_vendor_issues(bundle, operations, text):
                    if not TYPEDEF_NAME.fullmatch(issue.split(":", 2)[1])})
 
 
+@lru_cache(maxsize=8)
+def sealed_family_macros(source, delivery, family):
+    directive = re.compile(rf"(?m)^[ \t]*#[ \t]*define[ \t]+({re.escape(family)}_[A-Za-z0-9_]+)\b")
+    names = set()
+    for path, digest in delivery:
+        raw = input_file(source, path).read_bytes()
+        if sha256_bytes(raw) != digest:
+            raise ValueError(f"SWE3_VENDOR_SOURCE_CHANGED:{path}")
+        names.update(directive.findall(strip_comments(raw.decode("utf-8"))))
+    return frozenset(names)
+
+
+def static_identifier_bindings(bundle, operations, typedefs):
+    """Resolve only unambiguous orthographic forms of sealed C identifiers."""
+    if typedefs is None:
+        return {}
+    delivery = tuple(sorted((f["path"], f["sha256"]) for f in bundle["delivery"]["files"]
+                            if f["path"].endswith((".h", ".c"))))
+    layers = {match.groups() for op in operations if (match := re.match(r"(HAL|LL)_([A-Z0-9]+)_", op))}
+    names = set(typedefs)
+    layer_aliases = defaultdict(set)
+    for layer, family in sorted(layers):
+        names.update(sealed_vendor_identifiers(bundle["source"], delivery, family)[1])
+        macros = sealed_family_macros(bundle["source"], delivery, family)
+        names.update(macros)
+        for name in macros | {name for name in typedefs if name.startswith(f"{family}_")}:
+            layer_aliases[(layer + name).replace("_", "").casefold()].add(name)
+    groups = defaultdict(set)
+    for name in names:
+        groups[name.replace("_", "").casefold()].add(name)
+    for key, names in layer_aliases.items():
+        if key not in groups:
+            groups[key] = names
+    return {key: next(iter(names)) for key, names in groups.items() if len(names) == 1}
+
+
+def bind_static_elements(elements, types, identifiers):
+    def bind(text):
+        return re.sub(r"\b[A-Za-z_]\w*\b", lambda m: identifiers.get(m[0].replace("_", "").casefold(), m[0]), text)
+
+    return [
+        {**node, "name": bind(node["name"]), "members": [bind(member) for member in node["members"]]}
+        for node in bind_declared_pointer_types(elements, types)
+    ]
+
+
 def diagram_api_spelling_issues(bundle, operations, text):
     """Detect split spellings that resolve to an exact vendor identifier."""
     if not bundle or "source" not in bundle:
@@ -1250,21 +1296,25 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
     bit_effects = direct_bit_effects(bundle, contracts) if kind == "static" else {}
     signatures = {op: bundle["functions"][op] for op in contracts} if bundle is not None and kind == "static" else {}
     typedefs, type_evidence = static_type_evidence(bundle, signatures) if kind == "static" and signatures else (None, {})
+    static_identifiers = static_identifier_bindings(bundle, signatures, typedefs)
 
     def verify(doc):
         try:
             text = diagram_source({**elements, **doc})
+            # PlantUML serializes adjacent note members with a literal backslash-n.
+            # Treat its separator as whitespace when checking C identifiers.
+            source_text = text.replace(r"\n", "\n")
             if kind == "sequence" and not re.search(r"(?:->|-->)", text):
                 return ["SWE3_SEQUENCE_NO_INTERACTION:add a directed message between named participants"]
-            if constants and (issues := diagram_constant_issues(text, constants)):
+            if constants and (issues := diagram_constant_issues(source_text, constants)):
                 return issues
-            if types and (issues := diagram_type_issues(text, types)):
+            if types and (issues := diagram_type_issues(source_text, types)):
                 return issues
-            if typedefs is not None and (issues := static_typedef_issues(text, typedefs)):
+            if typedefs is not None and (issues := static_typedef_issues(source_text, typedefs)):
                 return issues
-            if signatures and (issues := static_vendor_issues(bundle, signatures, unescape(text))):
+            if signatures and (issues := static_vendor_issues(bundle, signatures, unescape(source_text))):
                 return issues
-            if issues := diagram_api_spelling_issues(bundle, contracts, text):
+            if issues := diagram_api_spelling_issues(bundle, contracts, source_text):
                 return issues
             render_diagram(text)
         except ValueError as exc:
@@ -1306,13 +1356,15 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         key = diagrams.INVENTORY[kind]
 
         def verify_elements(doc):
+            members = doc[key]
+            if kind == "static":
+                members = bind_static_elements(members, types, static_identifiers)
             try:
-                diagrams.element_names(kind, doc[key])
+                diagrams.element_names(kind, members)
             except ValueError as exc:
                 return [str(exc)]
             if kind != "static":
                 return []
-            members = bind_declared_pointer_types(doc[key], types) if types else doc[key]
             issues = static_signature_type_issues(members, signatures)
             text = json.dumps(members)
             if typedefs is not None:
@@ -1321,13 +1373,19 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
                 issues.extend(static_vendor_issues(bundle, signatures, text))
             return issues
 
+        instructions = (
+            "For a static view include exact C operation names, signatures, typed fields and structural collaborators "
+            "from the sealed source evidence. Keep member lists compact. Leave control-flow, error-path and test-oracle "
+            "prose to the corresponding detailed-design views and USPECs. "
+            if kind == "static" else ""
+        )
         declaration = runner.perform(
             "author",
             "declare-" + step,
             f"Select the named elements of the {kind} detailed-design view of {unit['id']}. "
             "Use the supplied operations, real parameters, states and collaborators. Make each chosen name unique. "
-            "For a static view include real operations, signatures and data members in the relevant elements. "
-            "The subsequent task will connect exactly these elements. Return only the declarations.",
+            + instructions
+            + "The subsequent task will connect exactly these elements. Return only the declarations.",
             data,
             tasks.obj(**{key: schema["properties"][key]}),
             verify_elements,
@@ -1335,8 +1393,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             repair=repair,
         )
         elements = {key: declaration["answer"][key]}
-        if kind == "static" and types:
-            elements = {key: bind_declared_pointer_types(elements[key], types)}
+        if kind == "static":
+            elements = {key: bind_static_elements(elements[key], types, static_identifiers)}
         if bit_effects:
             elements[key], declaration_repairs = correct_static_bit_members(runner, step, elements[key], bit_effects, contracts, repair)
             if next(diagram_bit_state_conflicts(elements[key], bit_effects), None):

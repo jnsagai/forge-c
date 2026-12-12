@@ -964,6 +964,8 @@ def test_swe3_static_declaration_rejects_invented_nonpointer_typedefs(tmp_path, 
         "typedef enum {\n HAL_TIM_STATE_RESET = 0,\n HAL_TIM_STATE_READY = 1\n} HAL_TIM_StateTypeDef;\n"
         "typedef struct { HAL_TIM_StateTypeDef State; } TIM_HandleTypeDef;\n"
         "typedef enum {\n HAL_OK = 0\n} HAL_StatusTypeDef;\n"
+        "#define TIM_COUNTERMODE_UP 0U\n"
+        "HAL_StatusTypeDef HAL_TIM_Base_DeInit(TIM_HandleTypeDef *htim);\n"
     )
     (tmp_path / "tim.h").write_text(source)
     bundle = {
@@ -972,7 +974,8 @@ def test_swe3_static_declaration_rejects_invented_nonpointer_typedefs(tmp_path, 
         "functions": {op: {"returns": "HAL_StatusTypeDef", "params": [{"name": "htim", "type": "TIM_HandleTypeDef *"}]}},
     }
     nodes = [
-        {"kind": "type", "name": "HAL_TIM_StateTypeDef", "members": ["HAL_TIM_STATE_RESET", "HAL_TIM_STATE_READY"]},
+        {"kind": "type", "name": "HAL_TIM_StateTypeDef",
+         "members": ["HAL_TIM_STATE_RESET", "HAL_TIM_STATE_READY", "TIM_COUNTERMODE_UP", "TIM_HandleTypeDef handle"]},
         {"kind": "operation", "name": op, "members": [f"signature HAL_StatusTypeDef {op}(TIM_HandleTypeDef *htim)"]},
     ]
     links = {"relationships": [{"source": op, "target": "HAL_TIM_StateTypeDef", "relationship": "Reset handle state"}],
@@ -993,7 +996,15 @@ def test_swe3_static_declaration_rejects_invented_nonpointer_typedefs(tmp_path, 
                     {**nodes[1], "members": [nodes[1]["members"][0].replace("HAL_StatusTypeDef", "HAS_StatusTypeDef")]},
                 ]
                 assert [issue.split(":")[1] for issue in verify({"elements": invented})] == ["HAS_StateTypeDef", "HAS_StatusTypeDef"]
-                answer = {"elements": nodes}
+                aliases = [
+                    {"kind": "type", "name": "HALTIM_StateTypeDef",
+                     "members": ["HALTIM_STATE_RESET", "HAL_TIM_STATE_READY", "HALTIM_COUNTERMODE_UP",
+                                 "HALTIM_HandleTypeDef handle"]},
+                    {"kind": "operation", "name": "HALTIM_Base_DeInit",
+                     "members": ["signature HALStatusTypeDef HALTIM_Base_DeInit(HALTIM_HandleTypeDef *htim)"]},
+                ]
+                assert verify({"elements": [*aliases, nodes[0]]})[0].startswith("SWE3_DIAGRAM_DUPLICATE_ELEMENT")
+                answer = {"elements": aliases}
             else:
                 assert verify({**links, "relationships": [{**links["relationships"][0], "relationship": "uses HAS_StateTypeDef"}]})
                 rejected = verify({**links, "relationships": [{**links["relationships"][0], "relationship": "writes HAS_STATE_RESET"}]})
