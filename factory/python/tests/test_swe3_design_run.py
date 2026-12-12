@@ -626,6 +626,33 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
     assert tasks_seen == [f"propose-uspec-{op}", f"amend-uspec-{op}-1", f"attribute-uspec-{op}-2"]
 
 
+def test_swe3_citation_without_line_numbers_resolves_in_the_named_c_file():
+    from forge_factory.lrtx import swe3_design as design
+
+    op = "HAL_TIM_Base_DeInit"
+    source = {
+        "path": "software/hal/stm32n6xx_hal_tim.c", "locator": f"{op}:L328-L369",
+        "text": f"void {op}(void) {{ __HAL_TIM_DISABLE(htim); }}",
+        "support": [{"path": "software/hal/stm32n6xx_hal_tim.h", "locator": "__HAL_TIM_DISABLE:L1283-L1292",
+                     "text": "#define __HAL_TIM_DISABLE(htim) /* delivered body */"}],
+    }
+    item = {"statement": "The HAL_TIM_Base_DeInit function shall stop the counter.",
+            "oracle": "Read CEN. Locator STM32N657xx.h __HERQ_TIMER_DISABLE (CCER gate).",
+            "authority": "STM32N657xx.h __HERQ_TIMER_DISABLE (CCER gate); RM0486 section 54.4.3"}
+    assert design.specification_authority_issues({}, op, item, source)[0].startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:")
+    assert design.specification_behavior_issues({}, op, item, source)[0].startswith("SWE3_USPEC_ORACLE_REFERENCE:")
+    actual = "software/hal/stm32n6xx_hal_tim.h#__HAL_TIM_DISABLE:L1283-L1292"
+    corrected = {**item, "authority": actual, "oracle": "Read CEN. Locator " + actual}
+    assert not design.specification_authority_issues({}, op, corrected, source)
+    assert not design.specification_behavior_issues({}, op, corrected, source)
+    line_only = {**corrected, "authority": "stm32n6xx_hal_tim.c#L332"}
+    assert not design.specification_authority_issues({}, op, line_only, source)
+    wrong_file = {**corrected, "oracle": "Read CEN. Locator another_header.h __HAL_TIM_DISABLE"}
+    assert design.specification_behavior_issues({}, op, wrong_file, source)
+    prose = {**corrected, "oracle": "Use stm32n6xx_hal_tim.c to identify the relevant register access."}
+    assert not design.specification_behavior_issues({}, op, prose, source)
+
+
 def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requiring_c_spacing():
     from forge_factory.lrtx import swe3_design as design
 

@@ -29,6 +29,10 @@ C_LOCATOR = re.compile(
     r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
     r"\s*[:#,]?\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b"
 )
+C_SYMBOL_REFERENCE = re.compile(
+    r"(?P<file>[\w./-]+\.[ch])\b`?(?:\s*#\s*`?(?P<marked>(?!L\d+\b)[A-Za-z_]\w*)"
+    r"|\s+`?(?P<bare>_[A-Za-z_]\w*|[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+))\b"
+)
 ASSERT_CALL = re.compile(r"\bassert_param\s*\(")
 ASSERT_PREDICATE = re.compile(r"\bassert_param\s*\(\s*\(*\s*(IS_[A-Za-z0-9_]+)\s*\(")
 ASSERT_MACRO = re.compile(r"^\s*#\s*define\s+(assert_param|IS_[A-Za-z0-9_]+)\(")
@@ -327,6 +331,27 @@ def specification_issues(op, direct, doc):
     return issues
 
 
+def matches_c_file(path, name):
+    return path.as_posix() == name or path.name == name or ("/" not in name and path.name.endswith("_" + name))
+
+
+def c_symbol_reference_issues(text, operation_code, reason):
+    if not operation_code:
+        return []
+    excerpts = [operation_code, *operation_code.get("support", [])]
+    issues = []
+    for reference in C_SYMBOL_REFERENCE.finditer(text):
+        symbol = reference["marked"] or reference["bare"]
+        pattern = rf"\b{re.escape(symbol)}\b"
+        if not any(
+            matches_c_file(Path(row["path"]), reference["file"])
+            and (row["locator"].partition(":")[0] == symbol or re.search(pattern, strip_comments(row.get("text", ""))))
+            for row in excerpts
+        ):
+            issues.append(f"{reason}:{reference[0]} does not resolve in the named supplied C file. Use the exact source locator.")
+    return issues
+
+
 def authority_issues(item, operation_code=None):
     if re.search(r"</?br\s*/?>", item["authority"], flags=re.I):
         return ["SWE3_USPEC_AUTHORITY_UNRESOLVED:remove the markup and give the exact supplied authority and locator"]
@@ -346,7 +371,7 @@ def authority_issues(item, operation_code=None):
         file, symbol = cite["file"], cite["symbol"]
         start, end = int(cite["start"]), int(cite["end"] or cite["start"])
         if any(
-            (path.as_posix() == file or path.name == file or ("/" not in file and path.name.endswith("_" + file)))
+            matches_c_file(path, file)
             and (symbol is None or symbol == name) and first <= start <= end <= last
             for path, name, first, last in locations
         ):
@@ -377,7 +402,9 @@ def specification_mask_issues(item, operation_code):
 
 
 def specification_authority_issues(bundle, op, item, operation_code):
-    return authority_issues(item, operation_code) or [
+    return authority_issues(item, operation_code) or c_symbol_reference_issues(
+        item["authority"], operation_code, "SWE3_USPEC_AUTHORITY_UNRESOLVED"
+    ) or [
         issue.replace("SWE3_VENDOR_IDENTIFIER:", "SWE3_USPEC_AUTHORITY_UNRESOLVED:", 1)
         for issue in vendor_identifier_issues(bundle, op, item["authority"])
     ]
@@ -386,8 +413,9 @@ def specification_authority_issues(bundle, op, item, operation_code):
 def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
-    names = vendor_identifier_issues(bundle, op, (item["statement"], item["oracle"]))
-    return masks + [issue for issue in names if issue.split(":", 2)[1] not in mask_names]
+    oracle = c_symbol_reference_issues(item["oracle"], operation_code, "SWE3_USPEC_ORACLE_REFERENCE")
+    names = vendor_identifier_issues(bundle, op, (item["statement"], "" if oracle else item["oracle"]))
+    return masks + oracle + [issue for issue in names if issue.split(":", 2)[1] not in mask_names]
 
 
 def apply_specification_masks(row, replacements):
@@ -462,11 +490,15 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
                 for key, _ in grouped[op]
             ):
                 continue
-            direct = {r["id"] for r in operation_sources(bundle, op)["direct"]}
+            material = operation_sources(bundle, op)
+            direct = {r["id"] for r in material["direct"]}
             if (
                 specification_issues(op, direct, {"items": items})
-                or any(authority_issues(item) for item in items)
-                or vendor_identifier_issues(bundle, op, items)
+                or any(
+                    specification_authority_issues(bundle, op, item, material.get("code"))
+                    or specification_behavior_issues(bundle, op, item, material.get("code"))
+                    for item in items
+                )
             ):
                 continue
             repair_task = f"repair-{op}-uspec"
@@ -567,6 +599,22 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 repair=repair,
             )
             proposed = {"items": [{**row, "response": fix["answer"]["response"]}]}
+            corrections.append(fix["receipt_sha256"])
+        elif problems and all(issue.startswith("SWE3_USPEC_ORACLE_REFERENCE:") for issue in problems):
+            def verify_oracle(answer):
+                return verify_rows({"items": [{**row, "oracle": answer["oracle"]}]})
+
+            fix = runner.perform(
+                "author",
+                f"correct-uspec-oracle-{op}-{index}",
+                "Correct the exact source locator in this test oracle. Preserve its observation and expected result.",
+                [*material, tasks.source("oracle-to-correct", row["oracle"]), tasks.source("failed-oracle-check", problems)],
+                tasks.obj(oracle=T),
+                verify_oracle,
+                criteria=BASE_RULES,
+                repair=repair,
+            )
+            proposed = {"items": [{**row, "oracle": fix["answer"]["oracle"]}]}
             corrections.append(fix["receipt_sha256"])
         elif problems and all(issue.startswith("SWE3_USPEC_REGISTER_MASK:") for issue in problems):
             choices = specification_mask_choices(spec_item(op, row), mat.get("code"))
