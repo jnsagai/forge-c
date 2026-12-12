@@ -273,8 +273,8 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                 return [str(exc)]
             issues = design.specification_issues(op, direct, {"items": changed})
             for item in amended:
-                issues.extend(design.authority_issues(item, source.get("code")))
-                issues.extend(design.specification_mask_issues(item, source.get("code")))
+                issues.extend(design.specification_authority_issues(bundle, op, item, source.get("code")))
+                issues.extend(design.specification_behavior_issues(bundle, op, item, source.get("code")))
             return issues
 
         doc = runner.perform(

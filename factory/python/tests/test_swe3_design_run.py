@@ -584,6 +584,44 @@ def test_swe3_contract_checks_vendor_symbols_without_rejecting_architecture_ids(
     assert design.design_operation(Author(), bundle, {}, op)["answer"] == corrected
 
 
+def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    from forge_factory.lrtx import swe3_design as design
+
+    op, rel = "HAL_TIM_Base_DeInit", "stm32n6xx_hal_tim.c"
+    code = "void HAL_TIM_Base_DeInit(void) { HAL_TIM_Base_MspDeInit(htim); }"
+    (tmp_path / rel).write_text(code)
+    bundle = {
+        "source": tmp_path, "delivery": {"files": [{"path": rel, "sha256": sha256(code.encode()).hexdigest()}]},
+        "handoff": {"design": {"interfaces": [{"id": "IF_TIM_HANDLE"}]}},
+    }
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": []})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    first = {"form": "unconditional", "condition": "", "oracle": "observe the callback invocation",
+             "requirements": [], "response": "invoke HAL_TIM_Base_MspDeInit", "authority": op}
+    second = {**first, "response": "release IF_TIM_HANDLE", "oracle": "observe the released handle"}
+    draft = [{**first, "response": "invoke HAL_TIM_BASE_MspDeInit"}, {**second, "authority": "STMR_TIM_Base_DeInit"}]
+    tasks_seen = []
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            tasks_seen.append(task)
+            responses = {
+                f"propose-uspec-{op}": {"items": draft},
+                f"amend-uspec-{op}-1": {"items": [first]},
+                f"attribute-uspec-{op}-2": {"authority": op},
+            }
+            assert not verify(responses[task])
+            return {"answer": responses[task], "receipt_sha256": task}
+
+    result = design.spec_operation(Author(), bundle, {}, op, {"answer": {}})
+    assert result["answer"]["items"] == [design.spec_item(op, row) for row in (first, second)]
+    assert tasks_seen == [f"propose-uspec-{op}", f"amend-uspec-{op}-1", f"attribute-uspec-{op}-2"]
+
+
 def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requiring_c_spacing():
     from forge_factory.lrtx import swe3_design as design
 

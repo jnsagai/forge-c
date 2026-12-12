@@ -376,6 +376,20 @@ def specification_mask_issues(item, operation_code):
             for name, choices in specification_mask_choices(item, operation_code).items()]
 
 
+def specification_authority_issues(bundle, op, item, operation_code):
+    return authority_issues(item, operation_code) or [
+        issue.replace("SWE3_VENDOR_IDENTIFIER:", "SWE3_USPEC_AUTHORITY_UNRESOLVED:", 1)
+        for issue in vendor_identifier_issues(bundle, op, item["authority"])
+    ]
+
+
+def specification_behavior_issues(bundle, op, item, operation_code):
+    masks = specification_mask_issues(item, operation_code)
+    mask_names = {issue.split(":", 2)[1] for issue in masks}
+    names = vendor_identifier_issues(bundle, op, (item["statement"], item["oracle"]))
+    return masks + [issue for issue in names if issue.split(":", 2)[1] not in mask_names]
+
+
 def apply_specification_masks(row, replacements):
     def update(field):
         return REGISTER_MASK.sub(lambda match: replacements.get(match[0], match[0]), row[field])
@@ -449,7 +463,11 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
             ):
                 continue
             direct = {r["id"] for r in operation_sources(bundle, op)["direct"]}
-            if specification_issues(op, direct, {"items": items}) or any(authority_issues(item) for item in items):
+            if (
+                specification_issues(op, direct, {"items": items})
+                or any(authority_issues(item) for item in items)
+                or vendor_identifier_issues(bundle, op, items)
+            ):
                 continue
             repair_task = f"repair-{op}-uspec"
             for path in (ancestor / "tasks" / repair_task).glob("*.json"):
@@ -478,7 +496,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
     direct = {r["id"] for r in mat["direct"]}
 
     def check_authority(item):
-        return authority_issues(item, mat.get("code"))
+        return specification_authority_issues(bundle, op, item, mat.get("code"))
 
     def covers_parents(doc):
         allocated = {parent for row in doc["items"] for parent in row["requirements"]}
@@ -514,7 +532,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             problems = specification_issues(op, expected_parents, {"items": rendered})
             for item in rendered:
                 problems.extend(check_authority(item))
-                problems.extend(specification_mask_issues(item, mat.get("code")))
+                problems.extend(specification_behavior_issues(bundle, op, item, mat.get("code")))
             if any(item["statement"] in seen for item in rendered):
                 problems.append("SWE3_USPEC_DUPLICATE:specify a distinct supported observation")
             return problems
