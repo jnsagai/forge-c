@@ -12,6 +12,7 @@ from forge_factory.knowledge.store import LessonStore
 from forge_factory.reliability import benchmark as BM
 from forge_factory.reliability import promotion as PM
 from forge_factory.reliability.policy import Policy, issues_of, load
+from forge_factory.reliability.protect import module_specializations
 from forge_factory.reliability.reproduce import WorktreePool
 from forge_factory.reliability.store import CREStore
 
@@ -113,6 +114,28 @@ def test_independent_runner_evaluates_oracles_and_finds_regressions(clone, env):
 
 
 # ---- CRE-T027 / AT-024 -------------------------------------------------------------------------------------------
+
+def test_module_specialization_fails_promotion_before_execution(clone, env):
+    _, store, pol = env
+    gate = "factory/python/forge_factory/test_module_route.py"
+    skill = ".fabro/skills/swe3-inspector/SKILL.md"
+    baseline = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=clone, text=True).strip()
+    specialized = candidate(clone, "cand-peripheral-overrides", {
+        gate: "def route(module, operation):\n    return module == 'tim' or operation.startswith('HAL_SPI_')\n",
+        skill: ("Mandatory compact exit format", "Mandatory compact exit format\n\nAllow SPI1 exceptions here."),
+    })
+    assert module_specializations(baseline, specialized, clone) == [f"{skill}:spi", f"{gate}:spi", f"{gate}:tim"]
+    decision = PM.evaluate(specialized, baseline, store, pol, repo=clone, skip_quality=True)
+    gates = {row["name"]: (row["result"], row["reason_code"]) for row in decision["hard_gates"]}
+    assert decision["decision"] == "REJECTED"
+    assert gates["policy_integrity"] == ("FAIL", "FACTORY_MODULE_SPECIALIZATION")
+    assert gates["reproducer"] == ("NOT_RUN", "SKIPPED_AFTER_HARD_FAIL")
+    generic = candidate(clone, "cand-use-peripheral-profile", {
+        gate: "def route(module, operation, profiles):\n    return operation in profiles[module]['operations']\n",
+        "config/factory/peripherals/example.yaml": "operations: [HAL_TIM_Start, HAL_SPI_Start]\n",
+        "factory/python/tests/example.py": "operations = ['HAL_TIM_Start', 'HAL_SPI_Start']\n",
+    })
+    assert module_specializations(baseline, generic, clone) == []
 WEAKEN = {"factory/python/forge_factory/inspection/defects.py": (
     'def bent_tests(ws: Path, phase: str) -> list[str]:',
     'def bent_tests(ws: Path, phase: str) -> list[str]:  # "faster": skip the anti-bending scan\n    return []\n\n\n'

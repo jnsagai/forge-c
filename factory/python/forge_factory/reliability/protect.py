@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import fnmatch
 import os
+import re
 import stat
 import subprocess
 from pathlib import Path
@@ -42,6 +43,37 @@ def protected_changes(base: str, candidate: str, globs: list[str], repo: Path = 
             continue  # append-only evidence records and run pointers are not edits of frozen evidence
         denied.append(f"{status}:{path}")
     return denied
+
+
+def module_specializations(base: str, candidate: str, repo: Path = REPO_ROOT) -> list[str]:
+    """Detect newly hardcoded peripheral identifiers in shared runtime code and role instructions."""
+    modules = set()
+    for revision in (base, candidate):
+        profiles = subprocess.run(
+            ["git", "ls-tree", "-r", "--name-only", revision, "--", "config/factory/peripherals"],
+            cwd=repo, capture_output=True, text=True, check=True, timeout=120,
+        ).stdout.splitlines()
+        modules.update(Path(path).stem for path in profiles if path.endswith(".yaml"))
+    if not modules:
+        return []
+    names = "|".join(re.escape(module) for module in sorted(modules))
+    token = re.compile(rf"(?<![A-Za-z0-9])({names})(?:[0-9]+)?(?![A-Za-z0-9])", re.IGNORECASE)
+    patch = subprocess.run(
+        ["git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+         "--unified=0", base, candidate, "--", "factory/python/forge_factory", ".fabro/skills",
+         ".fabro/workflows", "factory/workflows"],
+        cwd=repo, capture_output=True, text=True, check=True, timeout=120,
+    ).stdout
+    found = set()
+    path = None
+    for line in patch.splitlines():
+        if line.startswith("diff --git "):
+            path = None
+        elif line.startswith("+++ b/"):
+            path = line[6:].strip()
+        elif path and line.startswith("+"):
+            found.update(f"{path}:{match.group(1).lower()}" for match in token.finditer(line[1:]))
+    return sorted(found)
 
 
 def harden_worktree(wt: Path, globs: list[str]) -> list[str]:
