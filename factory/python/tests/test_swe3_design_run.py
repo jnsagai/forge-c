@@ -609,7 +609,7 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
     from forge_factory.lrtx import swe3_design as design
 
     op, rel = "HAL_TIM_Base_DeInit", "stm32n6xx_hal_tim.c"
-    code = "void HAL_TIM_Base_DeInit(void) { HAL_TIM_Base_MspDeInit(htim); }"
+    code = "void HAL_TIM_Base_DeInit(void) { if (USE_HAL_TIM_REGISTER_CALLBACKS) HAL_TIM_Base_MspDeInit(htim); }"
     (tmp_path / rel).write_text(code)
     bundle = {
         "source": tmp_path, "delivery": {"files": [{"path": rel, "sha256": sha256(code.encode()).hexdigest()}]},
@@ -623,10 +623,12 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
     second = {**first, "response": "release IF_TIM_HANDLE", "oracle": "observe the released handle"}
     canonical = f"{rel}#{op}:L328-L369"
     damaged = "stm32n6 xx_hal_tim.c#HALTIM_Base_DeInit L328-L369"
-    third = {**first, "response": "set the handle state", "authority": canonical,
-             "oracle": f"Observe the transition. Locator: {canonical}."}
+    third = {**first, "response": "install HAL_TIM_Base_MspDeInit", "authority": canonical,
+             "oracle": f"Observe the callback with USE_HAL_TIM_REGISTER_CALLBACKS. Locator: {canonical} and IF_TIM_HANDLE."}
     draft = [{**first, "response": "invoke HAL_TIM_BASE_MspDeInit"}, {**second, "authority": "STMR_TIM_Base_DeInit"},
-             {**third, "oracle": f"Observe the transition. Locator: {damaged}.", "authority": "Delivered C" + damaged}]
+             {**third, "response": "install HALTIM<Base>_MspDeInit",
+              "oracle": f"Observe the callback with USE_TIM_TIM_REGISTER_CALLBACKS. Locator: {damaged} and IF_TIM_HANDLE.",
+              "authority": "Delivered C" + damaged}]
     tasks_seen = []
 
     class Author:
@@ -638,7 +640,8 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
                 f"propose-uspec-{op}": {"items": draft},
                 f"amend-uspec-{op}-1": {"items": [first]},
                 f"attribute-uspec-{op}-2": {"authority": op},
-                f"bind-uspec-citations-{op}-3": {"authority": canonical, "oracle_locator": canonical},
+                f"bind-uspec-citations-{op}-3": {"authority": canonical, "oracle_locator": canonical,
+                    "symbols": {"symbol_1": "HAL_TIM_Base_MspDeInit", "symbol_2": "USE_HAL_TIM_REGISTER_CALLBACKS"}},
             }
             assert not verify(responses[task])
             return {"answer": responses[task], "receipt_sha256": task}

@@ -425,21 +425,48 @@ def bound_specification_citations(row, operation_code):
         return None
     authority_refs = list(C_LOCATOR.finditer(row["authority"]))
     oracle_refs = list(C_LOCATOR.finditer(oracle[1]))
-    if len(authority_refs) != 1 or len(oracle_refs) != 1 or oracle[1][oracle_refs[0].end():].strip(" ."):
+    if len(authority_refs) != 1 or len(oracle_refs) != 1:
         return None
-    path = Path(operation_code["path"])
-    locator = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", operation_code["locator"])
-    if not locator:
+    authority_ref, oracle_ref = authority_refs[0], oracle_refs[0]
+    oracle_path = "".join((oracle[1][:oracle_ref.start()] + oracle_ref["file"]).split())
+
+    def path_alias(path, name):
+        return matches_c_file(path, name) or ("/" not in name and (path.name.endswith(name) or name == "C" + path.name))
+
+    candidates = set()
+    for source in [operation_code, *operation_code.get("support", [])]:
+        path = Path(source["path"])
+        locator = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", source["locator"])
+        if not locator or not path_alias(path, oracle_path) or not path_alias(path, authority_ref["file"]):
+            continue
+        symbol = locator[1].replace("_", "").casefold()
+        if all(ref["symbol"] and ref["symbol"].replace("_", "").casefold() == symbol
+               and int(locator[2]) <= int(ref["start"]) <= int(ref["end"] or ref["start"]) <= int(locator[3])
+               for ref in (authority_ref, oracle_ref)):
+            candidates.add(f"{path.as_posix()}#{source['locator']}")
+    if len(candidates) != 1:
         return None
-    symbol = locator[1].replace("_", "").casefold()
-    for ref in (authority_refs[0], oracle_refs[0]):
-        if (
-            not ref["symbol"] or ref["symbol"].replace("_", "").casefold() != symbol
-            or (not matches_c_file(path, ref["file"]) and ("/" in ref["file"] or not path.name.endswith(ref["file"])))
-            or not int(locator[2]) <= int(ref["start"]) <= int(ref["end"] or ref["start"]) <= int(locator[3])
-        ):
-            return None
-    return f"{path.as_posix()}#{operation_code['locator']}", row["oracle"][:oracle.start(1)]
+    return next(iter(candidates)), row["oracle"][:oracle.start(1)], oracle[1][oracle_ref.end():]
+
+
+def bound_citation_symbols(row, operation_code):
+    code = strip_comments(operation_code["text"])
+    text = row["response"] + "\n" + row["oracle"]
+    names = set(re.findall(r"\b[A-Za-z_]\w*\b", code))
+    related = {}
+    for symbol in re.findall(r"\b[A-Za-z_]\w*<[A-Za-z0-9_]+>\w+\b", text):
+        spelling = re.sub(r"[_<>]", "", symbol).casefold()
+        choices = {name for name in names if name.replace("_", "").casefold() == spelling}
+        if len(choices) == 1:
+            related[symbol] = next(iter(choices))
+    for macro in sorted(names):
+        defined = re.fullmatch(r"USE_HAL_([A-Z0-9]+)_REGISTER_CALLBACKS", macro)
+        if defined:
+            family = defined[1]
+            repeated = f"USE_{family}_{family}_REGISTER_CALLBACKS"
+            if repeated not in names and re.search(rf"\b{repeated}\b", text):
+                related[repeated] = macro
+    return sorted(related.items())
 
 
 def specification_behavior_issues(bundle, op, item, operation_code):
@@ -660,23 +687,38 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             if issue_types == {"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_USPEC_ORACLE_REFERENCE"} else None
         )
         if bound:
-            locator, oracle_prefix = bound
+            locator, oracle_prefix, oracle_suffix = bound
+            names = bound_citation_symbols(row, mat["code"])
+            symbol_fields = {f"symbol_{i}": exact for i, (_, exact) in enumerate(names, 1)}
 
             def bound_row(answer):
-                return {**row, "authority": answer["authority"], "oracle": oracle_prefix + answer["oracle_locator"] + "."}
+                result = {**row, "authority": answer["authority"],
+                          "oracle": oracle_prefix + answer["oracle_locator"] + oracle_suffix}
+                for i, (wrong, _) in enumerate(names, 1):
+                    for field in ("response", "oracle"):
+                        result[field] = re.sub(rf"\b{re.escape(wrong)}\b", answer["symbols"][f"symbol_{i}"], result[field])
+                return result
 
             def verify_citations(answer):
-                if set(answer.values()) != {locator}:
+                if (any(answer[key] != locator for key in ("authority", "oracle_locator"))
+                        or answer.get("symbols", {}) != symbol_fields):
                     return ["SWE3_USPEC_CITATION_BINDING:use the verified operation excerpt in both fields"]
                 return verify_rows({"items": [bound_row(answer)]})
 
             choice = {"type": "string", "enum": [locator]}
+            fields = {"authority": choice, "oracle_locator": choice}
+            binding = tasks.source("exact-operation-locator", locator)
+            prompt = ("Bind the authority and oracle citation to the exact supplied operation excerpt. "
+                      "The obligation, parent allocation and oracle observation text stay fixed.")
+            if names:
+                fields["symbols"] = tasks.obj(**{key: {"type": "string", "enum": [value]} for key, value in symbol_fields.items()})
+                symbols = {key: {"prior": wrong, "exact": exact} for key, (wrong, exact) in zip(symbol_fields, names)}
+                binding = tasks.source("exact-source-binding", {"locator": locator, "symbols": symbols})
+                prompt += " Bind each listed spelling to its exact delivered name."
             fix = runner.perform(
-                "author", f"bind-uspec-citations-{op}-{index}",
-                "Bind the authority and oracle citation to the exact supplied operation excerpt. "
-                "The obligation, parent allocation and oracle observation text stay fixed.",
-                [*material, tasks.source("item-to-correct", row), tasks.source("exact-operation-locator", locator)],
-                tasks.obj(authority=choice, oracle_locator=choice), verify_citations,
+                "author", f"bind-uspec-citations-{op}-{index}", prompt,
+                [*material, tasks.source("item-to-correct", row), binding],
+                tasks.obj(**fields), verify_citations,
                 criteria=BASE_RULES, repair=repair,
             )
             proposed = {"items": [bound_row(fix["answer"])]}
