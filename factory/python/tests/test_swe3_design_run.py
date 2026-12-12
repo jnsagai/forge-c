@@ -1363,14 +1363,17 @@ def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_
         record.update(verdicts=[
             {"check": "S3-DD-02", "status": "PASS", "evidence": "original-boundary-review"},
             {"check": "S3-SP-01", "status": "FINDING", "evidence": "original-uspec-review"},
+            {"check": "S3-VE-03", "status": "JUSTIFIED", "evidence": "original-correction-scope"},
         ], method_open=[], view_fingerprints={"sequence": "sealed-view"}, implementation_fingerprints={"code": "sealed-code"})
 
     def sources(baseline, model_units, pilot=()):
         return [tasks.source("handoff", {
             "candidate_baseline": baseline, "input_receipt": "same-architecture-receipt", "pilot": pilot,
+        }), tasks.source("trace-and-tools", {
+            "counts": {"operations": 2, "interface_sha256": baseline, "handoff_plan_sha256": baseline},
         })] + [
             tasks.source(path, path) for path in (
-                "agreed-architecture", "trace-and-tools", "design-decisions", "set-quality-assessment", "rework-and-handoff-controls",
+                "agreed-architecture", "design-decisions", "set-quality-assessment", "rework-and-handoff-controls",
             )
         ] + [tasks.source(uid, record) for uid, record in model_units.items()]
     architecture = {"interfaces": ["shared counter"], "analyses": "ownership", "deviations": [], "upstream_assumptions": []}
@@ -1388,30 +1391,49 @@ def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_
     monkeypatch.setattr(review, "inspect", inspector)
     verdicts = review.inspect_full_design(None, checks, sources("original", units), units, architecture, constraints, guided=True)
     assert set(verdicts) == {key for key, _ in checks}
-    assert [first for first, _, _ in seen] == [1, 3, 4]
+    assert [first for first, _, _ in seen] == [1, 3, 92, 4]
     assert seen[1][1] == ["S3-WH-01"]
     for uid in units:
         record = json.loads(seen[1][2][uid])
         assert record["public_interfaces"] == units[uid]["public_interfaces"]
         assert record["implementation_fingerprints"] == units[uid]["implementation_fingerprints"]
-        assert "concurrency" not in seen[2][2][uid]
+        assert "concurrency" not in seen[3][2][uid]
     assert "HAL_TIM_Base_Init" in seen[0][2]["inherited-assumption-implementation"]
     assert "LL_TIM_EnableCounter" not in seen[0][2]["inherited-assumption-implementation"]
     assert "LL_TIM_SetEncoderMode" not in seen[0][2]["inherited-assumption-implementation"]
-    assert "set-quality-assessment" in seen[2][2] and "rework-and-handoff-controls" in seen[2][2]
+    assert "set-quality-assessment" in seen[3][2] and "rework-and-handoff-controls" in seen[3][2]
     original = list(seen)
     corrected = deepcopy(units)
     changed = corrected["SWU-HAL-10"]
     changed["verdicts"][0]["evidence"] = "new-receipt-for-the-same-interface"
     changed["verdicts"][1].update(status="PASS", evidence="fixed-unit-specification")
+    changed["verdicts"][2].update(status="PASS", evidence="new-correction-scope")
     seen.clear()
     review.inspect_full_design(None, checks, sources("new-specification-baseline", corrected), corrected, architecture, constraints, guided=True)
+    assert seen[0] == original[0]
     assert seen[1] == original[1]
-    assert seen[2] != original[2]
+    assert seen[2] == original[2]
+    assert seen[3] != original[3]
+    ownership = [("S3-UN-02", "Verify operation ownership"), ("S3-RV-02", "Verify current rework disposition")]
+    scoped = []
+    for baseline, model_units in (("original", units), ("corrected", corrected)):
+        seen.clear()
+        review.inspect_full_design(None, ownership, sources(baseline, model_units), model_units, architecture, constraints, guided=True)
+        assert seen[0][0:2] == (92, ["S3-UN-02"]) and seen[1][1] == ["S3-RV-02"]
+        scoped.append(list(seen))
+    assert scoped[0][0] == scoped[1][0] and scoped[0][1] != scoped[1][1]
+    changed_source = sources("corrected", corrected)
+    changed_source[1] = tasks.source("trace-and-tools", {"counts": {"operations": 3}})
+    seen.clear()
+    review.inspect_full_design(None, checks, changed_source, corrected, architecture, constraints, guided=True)
+    assert seen[0] != original[0]
     changed["view_fingerprints"]["sequence"] = "fixed-view"
     seen.clear()
     review.inspect_full_design(None, checks, sources("new-view-baseline", corrected), corrected, architecture, constraints, guided=True)
-    assert seen[1] != original[1]
+    assert all(seen[n] != original[n] for n in (0, 1, 2))
+    seen.clear()
+    review.inspect_full_design(None, ownership, sources("new-view-baseline", corrected), corrected, architecture, constraints, guided=True)
+    assert seen[0] != scoped[0][0]
     seen.clear()
     pilot = ["HAL_TIM_Base_Init", "LL_TIM_EnableCounter"]
     off_pilot = [{"affected_operations": ["HAL_TIM_Base_Init", "LL_TIM_SetEncoderMode"]}]
@@ -1427,7 +1449,7 @@ def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_
             None, checks, [*sources(baseline, model_units), intake], model_units, architecture, constraints, guided=True,
         )
         assert set(verdicts) == {key for key, _ in checks}
-        assert [first for first, _, _ in seen] == [91, 1, 3, 4]
+        assert [first for first, _, _ in seen] == [91, 1, 3, 92, 4]
         assert seen[1][1] == ["S3-IN-02"]
         isolated.append(seen[0])
     assert isolated[0] == isolated[1] == (91, ["S3-IN-01"], {"sealed-source-intake": intake["text"]})

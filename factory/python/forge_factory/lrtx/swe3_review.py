@@ -367,7 +367,7 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
         if guided or receipt_only:
             doc = runner.perform("inspector", task, opening + legacy_citation + judgment, packet_sources, schema, verify,
                                  receipt_only=True, **arguments)
-        if doc is None and not receipt_only:
+        if doc is None and (guided or not receipt_only):
             citation = legacy_citation
             if guided:
                 # The selected excerpt carries both the source label and the exact quotation.
@@ -382,7 +382,8 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     "quotation empty. Otherwise select its bare E label and copy a single short contiguous passage "
                     "verbatim. Do not join passages or add ellipses. "
                 )
-            doc = runner.perform("inspector", task, opening + citation + judgment, packet_sources, schema, verify, **arguments)
+            doc = runner.perform("inspector", task, opening + citation + judgment, packet_sources, schema, verify,
+                                 **({"receipt_only": True} if receipt_only else {}), **arguments)
         if doc is None:
             return None
         if "receipt_sha256" in doc:
@@ -408,7 +409,7 @@ def specification_digest_evidence(bundle, op, operation, item):
     """Explain the independently typed file and excerpt fingerprints when both are source-bound."""
     authority = item.get("authority", "")
     code = bundle.get("catalog", {}).get(op)
-    if "source excerpt SHA-256 " not in authority or not code:
+    if not code or not re.search(r"\(source excerpt SHA-256 [0-9a-f]{64}\)", authority):
         return None
     if any(operation.get(field) != code[key] for field, key in
            (("path", "path"), ("locator", "locator"), ("source_sha256", "sha256"))):
@@ -427,16 +428,26 @@ def specification_digest_evidence(bundle, op, operation, item):
     })
 
 
-def inspect_specification(runner, scope, checks, sources, *, guided, digests=None):
+def inspect_specification(runner, scope, checks, sources, *, guided, digests=None, prior_scope=None):
     trace = [(key, detail + " Compare digests only against their declared scope in the verified C fingerprint evidence."
               if key == "IQ-12" and digests else detail) for key, detail in checks]
+    trace_check = [row for row in trace if row[0] == "IQ-12"]
     if guided:
+        if prior_scope and trace_check:
+            prior_sources, prior_digests = prior_scope
+            previous = inspect(runner, scope, checks, prior_sources, batch=12, receipt_only=True)
+            if previous is None:
+                previous = inspect(runner, scope, trace, [*prior_sources, prior_digests], batch=12,
+                                   guided=True, receipt_only=True)
+            if previous is not None:
+                # Only the independently reviewed digest annotation changed. Preserve every other criterion.
+                return {**previous, **inspect(runner, scope, trace_check, [*sources, digests], first=91, guided=True)}
         retained = inspect(runner, scope, checks, sources, batch=12, receipt_only=True)
         if retained is not None:
             prior_trace = retained.get("IQ-12", {})
             feedback = " ".join(prior_trace.get(key, "") for key in ("evaluation", "action"))
             if digests and prior_trace.get("status") == "FINDING" and re.search(r"\b(?:sha[- ]?256|hash)\b", feedback, re.I):
-                retained.update(inspect(runner, scope, [row for row in trace if row[0] == "IQ-12"],
+                retained.update(inspect(runner, scope, trace_check,
                                         [*sources, digests], first=91, guided=True))
             return retained
     return inspect(runner, scope, trace, [*sources, digests] if digests else sources, batch=12, guided=guided)
@@ -447,13 +458,21 @@ def inspect_operation_items(runner, unit, op, operation, items, bundle, profile,
         return {}
     checks = [(row["id"], str(row)) for row in profile["uspec_quality"]["individual"]]
     sources = [*op_material(bundle, unit, op), tasks.source("unit-design", operation)]
-    return {
-        spec: inspect_specification(
-            runner, spec, checks, [*sources, tasks.source(spec, item)], guided=guided,
-            digests=specification_digest_evidence(bundle, op, operation, item),
-        )
-        for spec, item in items.items()
-    }
+    verdicts = {}
+    for spec, item in items.items():
+        digests = specification_digest_evidence(bundle, op, operation, item)
+        prior_scope = None
+        if digests:
+            note = f". The complete delivered file SHA-256 is {operation['source_sha256']}."
+            authority = item["authority"]
+            if authority.endswith(note):
+                prior = {**item, "authority": authority.removesuffix(note)}
+                prior_digests = specification_digest_evidence(bundle, op, operation, prior)
+                if prior_digests:
+                    prior_scope = ([*sources, tasks.source(spec, prior)], prior_digests)
+        verdicts[spec] = inspect_specification(runner, spec, checks, [*sources, tasks.source(spec, item)],
+                                              guided=guided, digests=digests, prior_scope=prior_scope)
+    return verdicts
 
 
 def inspect_specification_set(runner, unit, items, bundle, profile, *, guided, staged=False, configuration=None, decisions=()):
@@ -636,7 +655,7 @@ def source_intake_evidence(runner, order, bundle):
     })
 
 
-def inspect_full_design(runner, checks, sources, unit_summaries, architecture, assumptions, *, guided=False):
+def inspect_full_design(runner, checks, sources, unit_summaries, architecture, assumptions, *, guided=False, ownership=None):
     """Keep dependency-specific whole-design checks stable when unrelated evidence changes."""
     inventory = {row["path"]: row for row in sources}
     compact_units = [
@@ -660,7 +679,7 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
             **unit,
             "verdicts": [
                 {k: v for k, v in row.items() if k != "evidence"}
-                for row in unit["verdicts"] if row["check"] not in {"S3-SP-01", "S3-RV-01"}
+                for row in unit["verdicts"] if row["check"] not in {"S3-SP-01", "S3-RV-01", "S3-VE-03"}
             ],
             "method_open": [{k: v for k, v in row.items() if k != "evidence"} for row in unit["method_open"]],
         })
@@ -676,10 +695,24 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
         # Full allocation remains in the inherited-assumption evidence. The pilot has signatures only for its units.
         cited.intersection_update(interfaces)
     inherited_interfaces = tasks.source("inherited-assumption-implementation", {op: interfaces[op] for op in sorted(cited)})
+    trace_tools = json.loads(inventory["trace-and-tools"]["text"])
+    # These hashes identify the aggregate trace and handoff documents. Their checks remain bound to the full baseline.
+    if "counts" in trace_tools:
+        trace_tools["counts"] = {
+            key: value for key, value in trace_tools["counts"].items()
+            if key not in {"handoff_plan_sha256", "interface_sha256"}
+        }
+    ownership_sources = [
+        interface_scope, inventory["agreed-architecture"], inventory["design-decisions"],
+        *([tasks.source("operation-and-helper-ownership", ownership)] if ownership else []),
+        *(tasks.source(uid, {key: unit.get(key) for key in
+                         ("unit", "public_interfaces", "view_fingerprints", "implementation_fingerprints")})
+          for uid, unit in unit_summaries.items()),
+    ]
     batches = (
         ({"S3-IN-01", "S3-IN-02"}, [
-            *(inventory[k] for k in ("handoff", "agreed-architecture", "trace-and-tools", "design-decisions")),
-            inherited_interfaces, *compact_units,
+            interface_scope, inventory["agreed-architecture"], tasks.source("trace-and-tools", trace_tools), inventory["design-decisions"],
+            inherited_interfaces, *boundary_units,
         ]),
         ({"S3-WH-01"}, [
             interface_scope, boundary, inventory["design-decisions"], *boundary_units,
@@ -702,7 +735,10 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
         scoped = [(key, detail) for key, detail in assigned if key == "S3-IN-01" and isolated_intake]
         if scoped:
             outcomes.update(inspect(runner, "whole", scoped, [isolated_intake], first=91, **options))
-        shared = [row for row in assigned if row not in scoped]
+        ownership_checks = [row for row in assigned if row[0] == "S3-UN-02"]
+        if ownership_checks:
+            outcomes.update(inspect(runner, "whole", ownership_checks, ownership_sources, first=92, **options))
+        shared = [row for row in assigned if row not in scoped and row not in ownership_checks]
         if shared:
             outcomes.update(inspect(runner, "whole", shared, evidence, first=first, **options))
         first += len(assigned)
@@ -865,6 +901,8 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
     unit_reviews, item_reviews, support_reviews, unit_summaries = {}, {}, {}, {}
     staged = order.get("staged_review_version") == 1
     allocations = {row["id"]: row for row in read(root / "stages/decomposition.json")["evidence"]["answer"]["units"]} if staged else {}
+    ownership = {}
+    check_ownership = "S3-UN-02" in profile.get("whole_detailed_design", ())
     total = sum(len(u["operations"]) for u in order["units"])
     done = 0
     scoped_views = set(STATIC_VIEW_CHECKS + DYNAMIC_VIEW_CHECKS)
@@ -883,6 +921,16 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
 
     for u in order["units"]:
         data = unit_evidence(ws, u)
+        if check_ownership:
+            ownership[u["id"]] = {
+                "allocation": allocations.get(u["id"], u),
+                "operation_paths_and_calls": {
+                    op: {"path": record["path"], "locator": record["locator"],
+                         "ordered_behavior": record["detailed_design"]["ordered_behavior"],
+                         "failure_paths": record["detailed_design"]["failure_paths"]}
+                    for op, record in data["operations"].items()
+                },
+            }
         for op, items in data["items"].items():
             if not staged:
                 progress("independent_review", "RUNNING", done, total, unit=u["id"], operation=op)
@@ -1119,6 +1167,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
         whole = inspect_full_design(
             runner, whole_checks, global_sources, unit_summaries, architecture,
             architecture_inputs["upstream_assumptions"], guided=order.get("acceptance_evidence_version") == 1,
+            ownership=ownership,
         )
     from ..common import CONFIG_DIR
     from ..inspection import native_process_acceptance as native

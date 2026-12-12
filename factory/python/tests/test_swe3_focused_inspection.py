@@ -353,6 +353,60 @@ def test_typed_source_digests_are_verified_and_reinspect_only_the_affected_trace
     assert [row[0] for row in calls[1][0]] == ["IQ-12"] and calls[1][1][-1] == proof
 
 
+@pytest.mark.parametrize("peripheral", ["TIM", "SPI"])
+def test_digest_annotation_reuses_only_independently_reviewed_unchanged_criteria(tmp_path, monkeypatch, peripheral):
+    from forge_factory.common import sha256_bytes
+
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path / "detailed-design", None
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    runner.roles, runner.intake = {"inspector": "independent-fixture"}, {}
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "independent-skill"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 400},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    monkeypatch.setattr(review, "op_material", lambda *_: [])
+    op = f"HAL_{peripheral}_Start"
+    path, locator, scope = f"software/{peripheral.lower()}.c", f"{op}:L2-L2", "USPEC-HAL-10-01001"
+    body = f"void {op}(void) {{}}"
+    whole_file = sha256_bytes(("/* Delivered source */\n" + body).encode())
+    operation = {"path": path, "locator": locator, "source_sha256": whole_file}
+    bundle = {"catalog": {op: {"path": path, "locator": locator, "sha256": whole_file, "text": body}}}
+    profile = {"uspec_quality": {"individual": [{"id": "IQ-05"}, {"id": "IQ-12"}]}}
+    item = {"statement": "The function shall start the operation.", "requirements": ["SWR-009"],
+            "authority": f"{path}#{locator} (source excerpt SHA-256 {sha256_bytes(body.encode())})"}
+    calls = []
+
+    def inspector(packet, **kwargs):
+        criteria = list(packet["output_schema"]["properties"])
+        calls.append(criteria)
+        menus = json.loads(next(s["text"] for s in packet["sources"] if s["path"] == "exact-excerpt-menu-by-criterion"))
+        return {"errors": [], "doc": {check: {
+            "status": "PASS", "reference": next(iter(menus[check])), "quotation": "",
+            "evaluation": "Verified against the supplied source.", "action": "", "target": "",
+            "classification": "NONE", "work_product": "NONE",
+        } for check in criteria}}
+
+    monkeypatch.setattr(tasks.structured, "call", inspector)
+
+    def review_item(candidate):
+        return review.inspect_operation_items(runner, {}, op, operation, {scope: candidate}, bundle, profile, guided=True)[scope]
+
+    initial = review_item(item)
+    corrected = {**item, "authority": item["authority"] + f". The complete delivered file SHA-256 is {whole_file}."}
+    refreshed = review_item(corrected)
+    assert calls == [["IQ-05", "IQ-12"], ["IQ-12"]]
+    assert refreshed["IQ-05"] == initial["IQ-05"] and refreshed["IQ-12"]["receipt"] != initial["IQ-12"]["receipt"]
+    assert review_item(corrected) == refreshed and len(calls) == 2
+    for changed in ({**corrected, "statement": "The function shall return without starting."},
+                    {**corrected, "requirements": ["SWR-010"]},
+                    {**corrected, "authority": corrected["authority"].replace(whole_file, "0" * 64)}):
+        changed_verdict = review_item(changed)
+        assert calls[-1] == ["IQ-05", "IQ-12"] and changed_verdict["IQ-05"]["receipt"] != initial["IQ-05"]["receipt"]
+    assert len(calls) == 5
+
+
 def test_unannotated_vendor_output_review_keeps_the_tool_limit_and_scoped_oracle():
     path = "software/hal/spi.c"
     output = {"name": "status", "direction": "out", "domain": "SPI_Status", "constraints": "valid output pointer"}
