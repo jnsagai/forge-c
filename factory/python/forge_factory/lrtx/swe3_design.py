@@ -1161,6 +1161,40 @@ def diagram_constant_issues(plantuml, constants):
     return issues
 
 
+def sequence_constant_repair(prior, target, action, constants):
+    """Resolve an exact label-only request against the sealed assignments for this sequence."""
+    identifier = r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"
+    pair = rf"['\"]({identifier})['\"] (?:to|with) ['\"]({identifier})['\"]"
+    if not re.fullmatch(rf"(?:Correct|Replace|Change) {pair}(?:(?:, | and ){pair})* "
+                        rf"in the {re.escape(target)} PlantUML message labels\.?", action):
+        return None
+    requested = re.findall(pair, action)
+    replacements = dict(requested)
+    if len(replacements) != len(requested) or "messages" not in prior or "participants" not in prior:
+        return None
+    labels = []
+    resolved = set()
+    ids = re.compile(r"\b(?:" + "|".join(map(re.escape, replacements)) + r")\b")
+    for row in prior["messages"]:
+        message = row["message"]
+        sites = []
+        for match in MEMBER_CONSTANT.finditer(message):
+            member, old = match.groups()
+            if old not in replacements:
+                continue
+            choices = constants.get(member, ())
+            if old in choices or replacements[old] not in choices:
+                return None
+            sites.append(match.span(2))
+            resolved.add(old)
+        if sites != [match.span() for match in ids.finditer(message)]:
+            return None
+        labels.append({**row, "message": ids.sub(lambda match: replacements[match[0]], message)})
+    if resolved != set(replacements):
+        return None
+    return {**prior, "messages": labels}, replacements
+
+
 def view_pointer_types(bundle, contracts):
     types = defaultdict(set)
     for op in contracts:
@@ -1523,7 +1557,7 @@ def static_signature_type_issues(elements, signatures):
     return list(dict.fromkeys(issues))
 
 
-def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None, bundle=None):
+def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None, bundle=None, prior_spelling=None):
     constants = view_member_constants(bundle, contracts) if bundle is not None and kind in ("activity", "sequence", "state") else {}
     types = view_pointer_types(bundle, contracts) if bundle is not None and kind in ("sequence", "static") else {}
     source_bits = direct_bit_effects(bundle, contracts) if kind in ("static", "sequence") else {}
@@ -1601,6 +1635,34 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
     declaration = None
     declaration_repairs = []
     step = f"{unit['id']}-{kind}"
+    if kind == "sequence" and prior_spelling is not None:
+        prior, action = prior_spelling
+        correction = sequence_constant_repair(prior["answer"], step, action, constants)
+        if correction and not verify(correction[0]):
+            amended, replacements = correction
+
+            def verify_spelling(answer):
+                return [] if answer["replacements"] == replacements else [
+                    "SWE3_SEQUENCE_LABEL_ONLY:use the exact source-backed replacements"
+                ]
+
+            result = runner.perform(
+                "author", "correct-" + step + "-labels",
+                "Complete the assigned checklist by returning the verified identifier replacements. "
+                "The factory applies them to the frozen labels and validates the whole rendered diagram.",
+                [tasks.source("prior-view-receipt", prior["receipt_sha256"]),
+                 tasks.source("member-assignments-in-delivered-source", constants),
+                 tasks.source("verified-label-replacements", replacements)],
+                tasks.obj(replacements=tasks.obj(**{old: {"type": "string", "enum": [new]}
+                                                   for old, new in replacements.items()})),
+                verify_spelling, criteria=author_rules(bundle), reserve=1500, repair=repair,
+            )
+            combined = {k: v for k, v in result.items() if k != "receipt_sha256"}
+            if "declaration_receipt" in prior:
+                combined["declaration_receipt"] = prior["declaration_receipt"]
+            combined.update(answer=amended, prior_receipt=prior["receipt_sha256"],
+                            relationship_receipt=result["receipt_sha256"])
+            return {**combined, "receipt_sha256": tasks.identity(combined)}
     if kind in diagrams.INVENTORY:
         key = diagrams.INVENTORY[kind]
 

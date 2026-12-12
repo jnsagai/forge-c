@@ -632,6 +632,54 @@ def test_sequence_rejects_source_constant_spelling_before_rendering(tmp_path, mo
     assert len(rendered) == 1 and "SPI_MODE_ACTIVE" in rendered[0]
 
 
+@pytest.mark.parametrize("peripheral", ["TIM", "SPI"])
+def test_source_bound_sequence_label_repair_preserves_interactions(tmp_path, monkeypatch, peripheral):
+    from forge_factory.lrtx import swe3_design as design, tools
+
+    op = f"{peripheral}_Enable"
+    unit = {"id": "SWU-LL-08", "responsibility": "Control"}
+    target = unit["id"] + "-sequence"
+    typo, exact = f"{peripheral}_MODE_ACTVE", f"{peripheral}_MODE_ACTIVE"
+    other_typo, other_exact = f"{peripheral}_MODE_IDEL", f"{peripheral}_MODE_IDLE"
+    bundle = {"catalog": {op: {"text": f"ctl->Mode = {exact};\nctl->Mode = {other_exact};"}},
+              "functions": {op: {"returns": "void", "params": []}}}
+    participants = [{"name": "Caller", "kind": "actor"}, {"name": "Controller", "kind": "participant"}]
+    first = {"sender": "Caller", "receiver": "Controller", "kind": "call", "condition": "Input accepted",
+             "message": f"Set ctl->Mode = {typo}"}
+    second = {**first, "condition": "When released", "message": f"Set ctl->Mode = {other_typo}"}
+    untouched = {**first, "message": f"Return using {op}"}
+    contents = {"participants": participants, "messages": [first, second, untouched], "rationale": "Tracks the delivered sequence."}
+    prior = {"answer": contents, "receipt_sha256": "original-view", "declaration_receipt": "original-participants"}
+    action = f"Correct '{typo}' to '{exact}' and '{other_typo}' to '{other_exact}' in the {target} PlantUML message labels."
+    rendered = []
+    monkeypatch.setattr(design, "render_diagram", lambda diagram: rendered.append(diagram) or b"<svg></svg>")
+    monkeypatch.setattr(tools, "call", lambda *args, **kwargs: {"status": "PASS"})
+
+    class Author:
+        ws = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author" and task == f"correct-{target}-labels" and kwargs["repair"] == {"checklist": ["Use exact labels"]}
+            answer = {"replacements": {typo: exact, other_typo: other_exact}}
+            assert verify({"replacements": {typo: other_exact}})
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": "label-correction"}
+
+    revised = design.design_view(Author(), unit, "sequence", {op: {}}, bundle=bundle,
+                                 repair={"checklist": ["Use exact labels"]}, prior_spelling=(prior, action))
+    assert revised["answer"] == {**contents, "messages": [
+        {**first, "message": first["message"].replace(typo, exact)},
+        {**second, "message": second["message"].replace(other_typo, other_exact)}, untouched,
+    ]}
+    assert revised["declaration_receipt"] == "original-participants" and revised["relationship_receipt"] == "label-correction"
+    assert len(rendered) == 1 and all(token in rendered[0] for token in (exact, other_exact))
+    constants = design.view_member_constants(bundle, {op: {}})
+    assert design.sequence_constant_repair(contents, target, action.replace(other_exact, "OTHER_MODE_IDLE"), constants) is None
+    assert design.sequence_constant_repair(contents, target, action + " Remove the callback.", constants) is None
+    unsafe = {**contents, "messages": [first, second, {**untouched, "message": f"Return {typo}"}]}
+    assert design.sequence_constant_repair(unsafe, target, action, constants) is None
+
+
 def test_swe3_activity_rejects_split_vendor_api_name_before_rendering(tmp_path, monkeypatch):
     from forge_factory.common import sha256_file
     from forge_factory.lrtx import swe3_design as design, tools

@@ -419,7 +419,9 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         if unit is not None:
             view = target[len(unit["id"]) + 1 :]
             contracts = {r["operation"]: design_rows["operations"][r["operation"]]["answer"] for r in unit["operations"]}
-            doc = design.design_view(runner, unit, view, contracts, repair=stamp, bundle=bundle)
+            spelling = (design_rows["views"][target], finding.get("action", "")) if view == "sequence" else None
+            doc = design.design_view(runner, unit, view, contracts, repair=stamp, bundle=bundle,
+                                     **({"prior_spelling": spelling} if spelling else {}))
         else:
             component = target.removesuffix("-static")
             members = [u for u in order["units"] if u["component"] == component]
