@@ -82,7 +82,10 @@ def view(root, shift_start, focus):
         row = timeline.get(key, {})
         current = key == latest["stage"]
         working = current and production_state == "RUNNING" and state != "STAGE_COMPLETE"
-        completed = key in stages or (staged and row.get("state") == "STAGE_COMPLETE")
+        scoped_contracts_complete = (
+            staged and key == "detailed_design" and row.get("total", 0) > 0 and row.get("completed") == row["total"]
+        )
+        completed = key in stages or (staged and row.get("state") == "STAGE_COMPLETE") or scoped_contracts_complete
         out_of_scope = pos > next(i for i, s in enumerate(outline) if s["id"] == order["through"])
         cell_state = (
             "stopped"
