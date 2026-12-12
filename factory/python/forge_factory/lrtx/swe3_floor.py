@@ -170,7 +170,7 @@ def view(root, shift_start, focus):
                 elif key == "independent_review":
                     bar = items.item_review_bar(root, order, working, active if current else {}) or bar
                 else:
-                    bar = items.rework_bar(root, order, working, row, active if current else {}) or bar
+                    bar = items.rework_bar(root, order, working, row, active if live_activity else {}) or bar
             except (OSError, ValueError, TypeError, KeyError):
                 bar = {"kind": "step", "step": "checking" if working else "stopped" if stopped else "complete",
                        "action": entry["name"],

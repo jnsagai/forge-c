@@ -279,10 +279,22 @@ def rework_bar(root, order, working, row, active):
         return {"kind": "step", "step": "complete", "action": "Rework individual findings", "decision": "No findings to rework"}
     bar = {"kind": "measured", "done": done, "total": total, "unit": "findings closed", "running": working}
     if working and row.get("attempt"):
+        task = active.get("task", "")
+        inspector = active.get("role") == "swe3-inspector" and active.get("model") == order.get("roles", {}).get("inspector")
         label = "Author correction"
-        if row.get("activity") == "independent_review":
+        if inspector and task.startswith("cite-inspect-"):
+            label = "Inspector verifying evidence citations"
+        elif inspector and (item := ITEM_TASK.fullmatch(task)):
+            label = f"Reinspecting {item[1]}"
+        elif inspector and METHOD_TASK.fullmatch(task):
+            label = "Reinspecting unit ASIL B methods"
+        elif inspector and SET_TASK.fullmatch(task):
+            label = "Reinspecting unit specification set"
+        elif inspector and task.startswith("inspect-whole-"):
+            label = "Whole-design reinspection"
+        elif inspector or row.get("activity") == "independent_review":
             label = "Independent reinspection"
-        elif active.get("task", "").startswith("complete-checklist-"):
+        elif task.startswith("complete-checklist-"):
             label = "Author checklist"
         bar["sub"] = f"{label} · attempt {row['attempt']}"
     return bar

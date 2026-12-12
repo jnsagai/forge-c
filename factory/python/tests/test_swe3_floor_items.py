@@ -172,8 +172,9 @@ def test_staged_final_review_shows_active_method_checks_before_unit_review_compl
 
 
 def test_rework_bar_tracks_only_independently_accepted_finding_closures(tmp_path):
-    root = tmp_path / "WO-TIM" / "detailed-design"
-    order = {"work_order": "WO-TIM", "phase": "SWE.3", "through": "rework", "progress_steps": [
+    root = tmp_path / "WO-SPI" / "detailed-design"
+    order = {"work_order": "WO-SPI", "module": "spi", "roles": {"inspector": "qwen"},
+             "phase": "SWE.3", "through": "rework", "progress_steps": [
         {"id": "rework", "name": "Rework individual findings", "unit": "Finding with independent closure evidence"},
     ]}
     order_id = identity(order)
@@ -188,14 +189,21 @@ def test_rework_bar_tracks_only_independently_accepted_finding_closures(tmp_path
     save(root / "stages/independent_review.json", {"stage": "independent_review", "order": order_id,
                                                  "sha256": initial_id, "evidence": initial})
     # While an attempt is inspected, the stage publishes operation progress in these fields.
-    save(root / "status.json", {"work_order": "WO-TIM", "stage": "rework", "state": "RUNNING",
-                                "completed": 3, "total": 4, "attempt": 1, "activity": "independent_review"})
+    save(root / "status.json", {"work_order": "WO-SPI", "stage": "rework", "state": "RUNNING",
+                                "completed": 3, "total": 4, "attempt": 1, "activity": "independent_review",
+                                "at": "2026-12-12T10:00:00Z"})
 
     def bar():
-        return swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][0]["bar"]
+        return swe3_floor.view(root, 0, "WO-SPI")["swe3_cells"][0]["bar"]
 
     assert bar() == {"kind": "measured", "done": 0, "total": 2, "unit": "findings closed",
                      "running": True, "sub": "Independent reinspection · attempt 1"}
+    activity = {"task": "cite-inspect-SWU-LL-13-1-S3-DD-04", "role": "swe3-inspector", "model": "qwen"}
+    save(root / "activity.json", {**activity, "at": "2026-12-12T09:59:59Z"})
+    assert bar()["sub"] == "Independent reinspection · attempt 1"
+    save(root / "activity.json", {**activity, "at": "2026-12-12T10:00:01Z"})
+    assert bar()["sub"] == "Inspector verifying evidence citations · attempt 1"
+    assert (bar()["done"], bar()["total"]) == (0, 2)
     ledger = {"order": order_id, "initial": initial_id, "history": [
         {"closed": [a], "accepted": True, "introduced": []},
         {"closed": [b], "accepted": False, "introduced": []},
