@@ -501,6 +501,40 @@ def test_swe3_contract_rejects_input_only_for_a_directly_written_handle(monkeypa
     assert design.design_operation(Author(), bundle, {}, op)["answer"]["parameters"][0]["direction"] == "inout"
 
 
+def test_swe3_assertion_evidence_keeps_build_flags_and_both_verbatim_guard_definitions(tmp_path):
+    from hashlib import sha256
+
+    from forge_factory.lrtx import swe3_design as design
+
+    conf = "inputs/vendor/include/stm32n6xx_hal_conf.h"
+    device = "inputs/vendor/include/stm32n657xx.h"
+    files = {
+        conf: "/* #define USE_FULL_ASSERT 1U */\n#ifdef USE_FULL_ASSERT\n"
+              "#define assert_param(expr) ((expr) ? (void)0U : assert_failed(__FILE__, __LINE__))\n"
+              "#else\n#define assert_param(expr) ((void)0U)\n#endif\n",
+        device: "#define IS_TIM_INSTANCE(x) ((x)==TIM1_NS || \\\n (x)==TIM2_NS)\n"
+                "#define IS_UNRELATED_INSTANCE(x) ((x)==DEV_A)\n",
+    }
+    for path, contents in files.items():
+        file = tmp_path / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(contents)
+    build = {"defines": ["STM32N657xx"], "secure": True, "style": "cmsis"}
+    bundle = {"source": tmp_path, "delivery": {"files": [
+        {"path": path, "sha256": sha256(contents.encode()).hexdigest()} for path, contents in files.items()
+    ]}, "manifest": {"delivery": {"build": build}}}
+    code = "assert_param(IS_TIM_INSTANCE(htim->Instance));"
+    facts, macros = design.assertion_evidence(bundle, code)
+    assert facts["full_assert_flag"] is False and facts["sealed_full_assert_definitions"] == []
+    assert facts["assert_param_effect"] == "NO_OP"
+    assert [row["locator"] for row in macros] == ["IS_TIM_INSTANCE:L1-L2", "assert_param:L3-L3", "assert_param:L5-L5"]
+    assert "TIM1_NS" in macros[0]["text"] and "TIM2_NS" in macros[0]["text"]
+    assert design.assertion_evidence(bundle, "/* assert_param(IS_TIM_INSTANCE(htim->Instance)); */ return HAL_OK;") == ({}, [])
+    build["defines"].append("USE_FULL_ASSERT=1")
+    enabled, _ = design.assertion_evidence(bundle, code)
+    assert enabled["full_assert_flag"] is True and enabled["assert_param_effect"] == "CHECK_SELECTED_DEFINITION"
+
+
 def test_swe3_contract_rejects_punctuation_in_place_of_ordered_behavior(monkeypatch):
     from forge_factory.lrtx import swe3_design as design
 

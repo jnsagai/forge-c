@@ -7,7 +7,7 @@ from collections import Counter
 from ..common import load_yaml
 from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
-from .swe3_design import op_material, rules
+from .swe3_design import assertion_evidence, op_material, rules
 from .swe3_handoff import SCOPES
 from .swe3_verification import UNIT_SPEC_BASELINES
 from .swe3_workproducts import unit_evidence
@@ -329,12 +329,18 @@ def review_tool_facts(evidence, build_field):
 def delivered_unit_source(bundle, operations):
     """Provide the original code and referenced definitions once per exact source range."""
     excerpts = {}
+    assertions = {}
     for operation in operations:
         code = bundle["catalog"][operation]
-        for excerpt in (code, *code.get("support", ())):
+        config, macros = assertion_evidence(bundle, code["text"])
+        if config:
+            assertions.setdefault(identity(config), config)
+        for excerpt in (code, *code.get("support", ()), *macros):
             locator = f"{excerpt['path']}#{excerpt['locator']}"
             if excerpts.setdefault(locator, excerpt["text"]) != excerpt["text"]:
                 raise ValueError("SWE3_CONFLICTING_VENDOR_EXCERPT:" + locator)
+    if assertions:
+        excerpts["Approved assertion configuration"] = json.dumps(list(assertions.values()), sort_keys=True)
     return tasks.source(
         "sealed-vendor-implementation",
         "\n\n".join(f"{locator}\n{text}" for locator, text in excerpts.items()),

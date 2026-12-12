@@ -3,19 +3,21 @@
 import re
 import subprocess
 from collections import Counter, defaultdict
+from functools import lru_cache
 from html import unescape
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ..brownfield.scope import strip_comments
-from ..common import load_yaml
+from ..common import load_yaml, sha256_bytes
 from ..inspection import ears
 from ..inspection.views import plantuml_jar
 from . import swe3_diagrams as diagrams
 from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
+from .swe2_aligned import input_file
 from .swe3_handoff import SCOPES
-from .swe3_sources import operation_sources
+from .swe3_sources import operation_sources as bound_operation_sources
 
 T = tasks.TEXT
 PORT = tasks.obj(name=T, direction={"type": "string", "enum": ["in", "out", "inout"]}, domain=T, constraints=T)
@@ -26,6 +28,11 @@ C_LOCATOR = re.compile(
     r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
     r"\s*[:#,]?\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b"
 )
+ASSERT_CALL = re.compile(r"\bassert_param\s*\(")
+ASSERT_PREDICATE = re.compile(r"\bassert_param\s*\(\s*\(*\s*(IS_[A-Za-z0-9_]+)\s*\(")
+ASSERT_MACRO = re.compile(r"^\s*#\s*define\s+(assert_param|IS_[A-Za-z0-9_]+)\(")
+FULL_ASSERT_DEFINE = re.compile(r"^\s*#\s*define\s+USE_FULL_ASSERT\b")
+CONDITIONAL_DIRECTIVE = re.compile(r"^\s*#\s*(ifdef|ifndef|if|else|elif|endif)\b(.*)$")
 DESIGN = tasks.obj(
     purpose=T,
     parameters=tasks.array(PORT),
@@ -114,6 +121,89 @@ def rules():
     return load_yaml(SCOPES.parent / "SWE.3-units.yaml")
 
 
+@lru_cache(maxsize=8)
+def sealed_assertion_inputs(source, delivery):
+    macros, enabled_definitions = defaultdict(list), []
+    for path, digest in delivery:
+        raw = input_file(source, path).read_bytes()
+        if not any(marker in raw for marker in (b"assert_param", b"USE_FULL_ASSERT", b"IS_")):
+            continue
+        if sha256_bytes(raw) != digest:
+            raise ValueError(f"SWE3_ASSERTION_SOURCE_CHANGED:{path}")
+        text = raw.decode("utf-8")
+        lines, clean = text.splitlines(), strip_comments(text).splitlines()
+        stack = []
+        for i, line in enumerate(clean, 1):
+            directive = CONDITIONAL_DIRECTIVE.match(line)
+            if directive:
+                token, arg = directive[1], directive[2].strip()
+                if token in {"if", "ifdef", "ifndef"}:
+                    stack.append((token, arg, "then"))
+                elif stack:
+                    if token == "endif":
+                        stack.pop()
+                    else:
+                        stack[-1] = (*stack[-1][:2], token)
+            if FULL_ASSERT_DEFINE.match(line):
+                enabled_definitions.append(f"{path}:L{i}")
+            match = ASSERT_MACRO.match(line)
+            if not match:
+                continue
+            end = i
+            while end < len(lines) and lines[end - 1].rstrip().endswith("\\"):
+                end += 1
+            macros[match[1]].append({
+                "path": path, "sha256": digest, "locator": f"{match[1]}:L{i}-L{end}",
+                "text": "\n".join(lines[i - 1 : end]), "conditional": list(stack),
+            })
+    return macros, enabled_definitions
+
+
+def assertion_evidence(bundle, code):
+    clean = strip_comments(code)
+    if "source" not in bundle or not ASSERT_CALL.search(clean):
+        return {}, []
+    files = tuple(sorted(
+        (row["path"], row["sha256"]) for row in bundle["delivery"]["files"] if row["path"].endswith((".c", ".h"))
+    ))
+    definitions, flags_in_source = sealed_assertion_inputs(bundle["source"], files)
+    assertion_macros = definitions.get("assert_param", [])
+    if not assertion_macros:
+        return {}, []
+    known = {"assert_param", *ASSERT_PREDICATE.findall(clean)}
+    excerpts = sorted((row for name in known for row in definitions.get(name, [])),
+                      key=lambda row: (row["path"], row["locator"]))
+    build = bundle["manifest"]["delivery"]["build"]
+    flag = any(name.split("=", 1)[0] == "USE_FULL_ASSERT" for name in build["defines"])
+    no_op = len(assertion_macros) == 2 and len({row["path"] for row in assertion_macros}) == 1 and any(
+        ("ifdef", "USE_FULL_ASSERT", "else") in row["conditional"]
+        and re.fullmatch(r"\s*#\s*define\s+assert_param\([^)]*\)\s+\(\(void\)0U?\)\s*", row["text"])
+        for row in assertion_macros
+    )
+    effect = "NO_OP" if no_op and not flag and not flags_in_source else "CHECK_SELECTED_DEFINITION"
+    return {
+        "build": build, "full_assert_flag": flag, "sealed_full_assert_definitions": flags_in_source,
+        "assert_param_effect": effect,
+        "definition_conditions": {f"{row['path']}#{row['locator']}": row["conditional"] for row in excerpts},
+        "instruction": "Keep the approved register-interface scope separate from the C validator's accepted instances. "
+        "When assert_param compiles to a no-op, its argument is not evaluated and it cannot call assert_failed. "
+        "Describe assertion-enabled behavior only for an explicitly selected applicable variant.",
+    }, excerpts
+
+
+def operation_sources(bundle, operation):
+    material = bound_operation_sources(bundle, operation)
+    code = material["code"]
+    facts, excerpts = assertion_evidence(bundle, code["text"])
+    if excerpts:
+        original = code.get("support", [])
+        seen = {(row["path"], row["locator"]) for row in original}
+        support = [*original, *(row for row in excerpts if (row["path"], row["locator"]) not in seen)]
+        material["code"] = {**code, "support": support}
+        material["assertions"] = facts
+    return material
+
+
 def op_material(bundle, unit, op):
     mat = operation_sources(bundle, op)
     row = mat["code"]
@@ -139,6 +229,8 @@ def op_material(bundle, unit, op):
     ]
     for e in mat["hardware"] + row.get("support", []):
         sources.append(tasks.source(e["path"] + "#" + e["locator"], e["text"]))
+    if mat.get("assertions"):
+        sources.append(tasks.source("approved-assertion-configuration", mat["assertions"]))
     return sources
 
 
