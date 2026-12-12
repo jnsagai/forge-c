@@ -551,6 +551,34 @@ def unit_assumptions(inventory, operations, component_scopes):
     ]
 
 
+def source_intake_evidence(runner, order, bundle):
+    row = read(runner.run / "stages/intake.json")
+    evidence = row["evidence"]
+    if (
+        row["order"] != order["order_sha256"]
+        or row["stage"] != "intake"
+        or row["sha256"] != identity(evidence)
+        or evidence["swe2"] != order["input_receipt"]
+        or evidence["source_files"] != bundle["files"]
+    ):
+        raise ValueError("SWE3_REVIEW_UNBOUND_SOURCE_INTAKE")
+    manifest = bundle["manifest"]
+    source = bundle["handoff"]["source"]
+    return tasks.source("sealed-source-intake", {
+        "accepted_swe1": {key: source[key] for key in ("order", "baseline", "baseline_sha256", "receipt_sha256")},
+        "accepted_swe2": {"order": order["upstream_order"], "receipt_sha256": evidence["swe2"]},
+        "runtime": evidence["runtime_preflight"],
+        "scope": {"units": [unit["id"] for unit in evidence["scope"]],
+                  "operations": sum(len(unit["operations"]) for unit in evidence["scope"]),
+                  "module_operations": evidence["module_operations"]},
+        "target": manifest["target"],
+        "build": manifest["delivery"]["build"],
+        "safety_scope": manifest.get("safety_scope", manifest.get("historical_safety_scope")),
+        "authorities": manifest["inputs"],
+        "sealed_files": evidence["source_files"],
+    })
+
+
 def inspect_full_design(runner, checks, sources, unit_summaries, architecture, assumptions, *, guided=False):
     """Keep dependency-specific whole-design checks stable when unrelated evidence changes."""
     inventory = {row["path"]: row for row in sources}
@@ -611,11 +639,16 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
     outcomes = {}
     first = 1
     options = {"guided": True} if guided else {}
+    isolated_intake = inventory.get("sealed-source-intake")
     for ids, evidence in batches:
         assigned = [(key, detail) for key, detail in checks if key in ids]
-        if assigned:
-            outcomes.update(inspect(runner, "whole", assigned, evidence, first=first, **options))
-            first += len(assigned)
+        scoped = [(key, detail) for key, detail in assigned if key == "S3-IN-01" and isolated_intake]
+        if scoped:
+            outcomes.update(inspect(runner, "whole", scoped, [isolated_intake], first=91, **options))
+        shared = [row for row in assigned if row not in scoped]
+        if shared:
+            outcomes.update(inspect(runner, "whole", shared, evidence, first=first, **options))
+        first += len(assigned)
     return outcomes
 
 
@@ -916,6 +949,8 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
     global_sources.append(tasks.source("set-quality-assessment", {k: normalized_verdicts(v) for k, v in per_set.items()}))
     whole_checks = [(k, table[k]) for k in profile["whole_detailed_design"]]
     if order.get("acceptance_evidence_version") == 1:
+        if "S3-IN-01" in profile["whole_detailed_design"]:
+            global_sources.append(source_intake_evidence(runner, order, bundle))
         history = rework_history(runner.run, order)
         global_sources.append(
             tasks.source(

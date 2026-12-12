@@ -1348,6 +1348,19 @@ def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_
     assert set(json.loads(seen[0][2]["inherited-assumption-implementation"])) == {"HAL_TIM_Base_Init"}
     assert set(check for _, ids, _ in seen for check in ids) == {key for key, _ in checks}
 
+    intake = tasks.source("sealed-source-intake", {"accepted_swe2": "unchanged"})
+    isolated = []
+    for baseline, model_units in (("original", units), ("corrected", corrected)):
+        seen.clear()
+        verdicts = review.inspect_full_design(
+            None, checks, [*sources(baseline, model_units), intake], model_units, architecture, constraints, guided=True,
+        )
+        assert set(verdicts) == {key for key, _ in checks}
+        assert [first for first, _, _ in seen] == [91, 1, 3, 4]
+        assert seen[1][1] == ["S3-IN-02"]
+        isolated.append(seen[0])
+    assert isolated[0] == isolated[1] == (91, ["S3-IN-01"], {"sealed-source-intake": intake["text"]})
+
 
 @pytest.mark.parametrize("changed", [None, "contract", "code", "inspection", "author_receipt"])
 def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_dependencies(tmp_path, monkeypatch, changed):
