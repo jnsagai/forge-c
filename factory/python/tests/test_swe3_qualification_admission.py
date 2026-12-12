@@ -41,6 +41,7 @@ def test_module_completion_requires_a_reviewed_full_handoff():
 
 
 @pytest.mark.parametrize("evidence_file", [
+    "factory/python/forge_factory/brownfield/delivery.py",
     "factory/python/forge_factory/lrtx/swe3_verification.py",
     "factory/python/forge_factory/lrtx/swe3_tasks.py",
     "factory/python/forge_factory/lrtx/swe3_floor.py",

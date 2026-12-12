@@ -256,6 +256,7 @@ def module_review_runtime(lane, orders, prior, rid, selected):
     changed = runtime_changes(lane, selected, candidate)
     review_files = {
         "config/factory/swe3-module-rules.yaml",
+        "factory/python/forge_factory/brownfield/delivery.py",
         "factory/python/forge_factory/lrtx/swe3_design.py",
         "factory/python/forge_factory/lrtx/swe3_disposition.py",
         "factory/python/forge_factory/lrtx/swe3_order.py",
