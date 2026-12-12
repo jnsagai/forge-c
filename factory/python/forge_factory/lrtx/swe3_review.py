@@ -611,6 +611,20 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
                     "before accepting this change. Report missing or conflicting evidence for this correction."
                     if key == "S3-VE-03" else detail
                 ) for key, detail in unit_checks]
+        elif original_implementation and "S3-VE-03" in profile["per_unit"]:
+            verification_sources["S3-VE-03"] = [tasks.source("initial-unit-correction-scope", {
+                "stage": "INITIAL_INDEPENDENT_REVIEW",
+                "unit": u["id"],
+                "formal_correction": "NOT_SUBMITTED",
+                "implementation_matches_original_delivery": True,
+                "verified_source_files": verified_sources,
+            })]
+            unit_checks = [(
+                key, detail + " This is the initial independent review of the unchanged delivery. A newly discovered "
+                "defect belongs to its affected check. Review the current conformance evidence. Require paired closure "
+                "and regression evidence when a correction for the defect is submitted."
+                if key == "S3-VE-03" else detail
+            ) for key, detail in unit_checks]
         unit_reviews[u["id"]] = inspect(
             runner, u["id"], unit_checks, src, guided=order.get("acceptance_evidence_version") == 1,
             criterion_sources=verification_sources,

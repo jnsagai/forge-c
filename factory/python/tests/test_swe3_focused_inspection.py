@@ -368,6 +368,41 @@ def test_unit_review_evidence_identifies_existing_item_findings(tmp_path, monkey
         review.review_all(tmp_path, tmp_path, order, bundle, profile, None, {"by_unit": {uid: {}}}, lambda *a, **k: None)
 
 
+@pytest.mark.parametrize("original", [True, False])
+def test_initial_unit_review_distinguishes_unmodified_delivery_from_a_corrected_copy(tmp_path, monkeypatch, original):
+    class ObservedVerification(Exception):
+        pass
+
+    uid, op, check = "SWU-LL-13", "LL_TIM_EnableCounter", "S3-VE-03"
+    path = "software/ll/tim.h"
+    unit = {"id": uid, "operations": [{"operation": op}]}
+    method_sections = ("design_properties", "notations", "implementation", "implementation_properties", "coding_guidelines")
+    profile = {"asil_b_design_practices": {k: [] for k in method_sections}, "per_unit": [check]}
+    bundle = {"catalog": {op: {"path": path, "locator": "L1-L5", "text": "SET_BIT(TIMx->CR1, TIM_CR1_CEN);",
+                               "sha256": "original-delivery"}},
+              "manifest": {"target": "TIM"}, "handoff": {"design": {"upstream_assumptions": []}}}
+    tools = {"by_unit": {uid: {"source_files": {path: "original-delivery" if original else "corrected-delivery"}}}}
+    monkeypatch.setattr(review, "unit_evidence", lambda *_: {"operations": {op: {}}, "items": {op: {}}, "views": {}})
+    monkeypatch.setattr(review, "check_lists", lambda _: {check: "Verify applicable local corrections."})
+
+    def inspect(_, scope, checks, inputs, **kwargs):
+        if scope.endswith("-methods"):
+            return {}
+        assert scope == uid
+        evidence = kwargs["criterion_sources"] or {}
+        if original:
+            assert "initial independent review" in checks[0][1]
+            assert evidence[check][0]["path"] == "initial-unit-correction-scope"
+            assert json.loads(evidence[check][0]["text"])["formal_correction"] == "NOT_SUBMITTED"
+        else:
+            assert check not in evidence
+        raise ObservedVerification
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    with pytest.raises(ObservedVerification):
+        review.review_all(tmp_path, tmp_path, {"units": [unit]}, bundle, profile, None, tools, lambda *a, **k: None)
+
+
 @pytest.mark.parametrize("wrong_reference", [False, True])
 def test_method_batch_resolves_exact_excerpt_ids_without_losing_independent_judgments(tmp_path, monkeypatch, wrong_reference):
     root = tmp_path / "detailed-design"
