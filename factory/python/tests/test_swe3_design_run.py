@@ -527,6 +527,44 @@ def test_swe3_activity_rejects_garbled_vendor_constant_before_rendering(tmp_path
     assert len(rendered) == 1 and exact in rendered[0]
 
 
+def test_swe3_activity_rejects_split_vendor_api_name_before_rendering(tmp_path, monkeypatch):
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_design as design, tools
+
+    op = "HAL_TIM_Base_Init"
+    exact = "HAL_TIM_Base_MspInit"
+    path = "software/hal/tim.c"
+    delivered = tmp_path / "delivered"
+    source = delivered / path
+    source.parent.mkdir(parents=True)
+    source.write_text(f"void {exact}(void) {{}}")
+    bundle = {"source": delivered, "delivery": {"files": [{"path": path, "sha256": sha256_file(source)}]},
+              "catalog": {op: {"text": "Initialize the timer."}}}
+    rendered = []
+
+    def render(text):
+        rendered.append(text)
+        return b"<svg></svg>"
+
+    monkeypatch.setattr(design, "render_diagram", render)
+    monkeypatch.setattr(tools, "call", lambda *args, **kwargs: {"status": "PASS"})
+
+    class Author:
+        ws = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            step = {"guard": "", "on_true": [], "on_false": []}
+            split = {"steps": [{**step, "action": "Call HAL TIM Base_MspInit"}], "rationale": "Initialize the timer"}
+            assert verify(split) == [f"SWE3_DIAGRAM_API_SPELLING:HAL TIM Base_MspInit:use the delivered {exact} identifier"]
+            assert not rendered
+            fixed = {**split, "steps": [{**step, "action": f"Call {exact} after HAL TIM preparation"}]}
+            assert not verify(fixed)
+            return {"answer": fixed}
+
+    design.design_view(Author(), {"id": "SWU-HAL-10", "responsibility": "Time base"}, "activity", {op: {}}, bundle=bundle)
+    assert len(rendered) == 1
+
+
 def test_swe3_contract_rejects_input_only_for_a_directly_written_handle(monkeypatch):
     from forge_factory.lrtx import swe3_design as design
 

@@ -1049,6 +1049,25 @@ def static_vendor_issues(bundle, operations, text):
                    if not TYPEDEF_NAME.fullmatch(issue.split(":", 2)[1])})
 
 
+def diagram_api_spelling_issues(bundle, operations, text):
+    """Detect split spellings that resolve to an exact vendor identifier."""
+    if not bundle or "source" not in bundle:
+        return []
+    families = {match[1] for op in operations if (match := re.match(r"(?:HAL|LL)_([A-Z0-9]+)_", op))}
+    split_names = re.finditer(r"\b(?:HAL|LL)(?:_|[ \t]+)([A-Z0-9]+)(?:_|[ \t]+)[A-Za-z]\w*\b", unescape(text))
+    aliases = {(match[1], match[0], re.sub(r"[ \t]+", "_", match[0])) for match in split_names
+               if match[1] in families and re.search(r"[ \t]", match[0])}
+    if not aliases:
+        return []
+    delivery = tuple(sorted((f["path"], f["sha256"]) for f in bundle["delivery"]["files"]
+                            if f["path"].endswith((".h", ".c"))))
+    return [
+        f"SWE3_DIAGRAM_API_SPELLING:{alias}:use the delivered {exact} identifier"
+        for family, alias, exact in sorted(aliases)
+        if exact in sealed_vendor_identifiers(bundle["source"], delivery, family)[1]
+    ]
+
+
 @lru_cache(maxsize=8)
 def sealed_bit_definitions(source, headers):
     definitions = defaultdict(set)
@@ -1178,6 +1197,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             if typedefs is not None and (issues := static_typedef_issues(text, typedefs)):
                 return issues
             if signatures and (issues := static_vendor_issues(bundle, signatures, unescape(text))):
+                return issues
+            if issues := diagram_api_spelling_issues(bundle, contracts, text):
                 return issues
             render_diagram(text)
         except ValueError as exc:
