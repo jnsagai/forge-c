@@ -84,13 +84,14 @@ def view(root, shift_start, focus):
         row = timeline.get(key, {})
         current = key == latest["stage"]
         working = current and production_state == "RUNNING" and state != "STAGE_COMPLETE"
-        scoped_contracts_complete = (
-            staged and key == "detailed_design" and row.get("total", 0) > 0 and row.get("completed") == row["total"]
+        scoped_design_complete = (
+            staged and key in ("detailed_design", "static_design", "dynamic_design")
+            and row.get("total", 0) > 0 and row.get("completed") == row["total"]
         )
         scoped_specification_complete = staged and key == "specification" and bool(units) and checked_sets == len(units)
         completed = (
             key in stages or (staged and row.get("state") == "STAGE_COMPLETE")
-            or scoped_contracts_complete or scoped_specification_complete
+            or scoped_design_complete or scoped_specification_complete
         )
         out_of_scope = pos > next(i for i, s in enumerate(outline) if s["id"] == order["through"])
         cell_state = (
