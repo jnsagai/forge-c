@@ -25,6 +25,9 @@ PORT = tasks.obj(name=T, direction={"type": "string", "enum": ["in", "out", "ino
 MEMBER_CONSTANT = re.compile(r"\b\w+\s*(?:->|\.)\s*(\w+)\s*=(?!=)\s*([A-Z][A-Z0-9]+(?:_[A-Za-z0-9]+)+)\b")
 REGISTER_MASK = re.compile(r"\b((?:[A-Z][A-Z0-9]+_){2})[A-Za-z0-9_]+_MASK\b")
 POINTER_TYPE = re.compile(r"\b([A-Za-z_]\w*)(?:\s+(?:const|volatile|restrict))*\s*\*")
+TYPEDEF_NAME = re.compile(r"\b[A-Za-z_]\w*TypeDef\b")
+TYPEDEF_BODY = re.compile(r"\btypedef\s+(?:enum|struct)\b[^;{}]*\{([^{}]*)\}\s+([A-Za-z_]\w*TypeDef)\s*;")
+TYPEDEF_FIELD = re.compile(r"\b([A-Za-z_]\w*TypeDef)(?:\s*\*+\s*|\s+)([A-Za-z_]\w*)\s*(?:\[[^\]\n]+\])?\s*;")
 DIRECT_BIT_WRITE = re.compile(
     r"\{\s*(SET_BIT|CLEAR_BIT)\s*\(\s*\w+\s*->\s*(\w+)\s*,\s*([A-Z][A-Z0-9_]+)\s*\)\s*;\s*\}\s*$"
 )
@@ -1000,6 +1003,44 @@ def bind_declared_pointer_types(elements, canonical):
 
 
 @lru_cache(maxsize=8)
+def sealed_typedef_facts(source, files):
+    names, definitions = set(), {}
+    for path, digest in files:
+        raw = input_file(source, path).read_bytes()
+        if sha256_bytes(raw) != digest:
+            raise ValueError(f"SWE3_VENDOR_SOURCE_CHANGED:{path}")
+        code = strip_comments(raw.decode("utf-8"))
+        names.update(TYPEDEF_NAME.findall(code))
+        for body, name in TYPEDEF_BODY.findall(code):
+            fields = sorted(set(TYPEDEF_FIELD.findall(body)))
+            enumerators = sorted(set(re.findall(r"^\s*([A-Z][A-Z0-9_]+)\s*=", body, re.M)))
+            if fields or enumerators:
+                definitions.setdefault(name, []).append({"path": path, "fields": fields, "enumerators": enumerators})
+    return frozenset(names), definitions
+
+
+def static_type_evidence(bundle, signatures):
+    if not bundle or "source" not in bundle:
+        return None, {}
+    files = tuple(sorted((f["path"], f["sha256"]) for f in bundle["delivery"]["files"]
+                         if f["path"].endswith((".h", ".c"))))
+    known, declarations = sealed_typedef_facts(bundle["source"], files)
+    roots = {name for signature in signatures.values()
+             for part in [signature["returns"], *(param["type"] for param in signature["params"])]
+             for name in TYPEDEF_NAME.findall(part)}
+    fields = {field_type for name in roots for definition in declarations.get(name, [])
+              for field_type, _ in definition["fields"]}
+    return known, {name: declarations.get(name, []) for name in sorted(roots | fields)}
+
+
+def static_typedef_issues(text, known):
+    return [
+        f"SWE3_DIAGRAM_UNDECLARED_TYPE:{name}:use the exact typedef in the sealed source"
+        for name in sorted(set(TYPEDEF_NAME.findall(unescape(text))) - known)
+    ]
+
+
+@lru_cache(maxsize=8)
 def sealed_bit_definitions(source, headers):
     definitions = defaultdict(set)
     directive = re.compile(r"(?m)^\s*#\s*define[ \t]+([A-Za-z_]\w*)([^\n]*)")
@@ -1114,6 +1155,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
     types = view_pointer_types(bundle, contracts) if bundle is not None and kind in ("sequence", "static") else {}
     bit_effects = direct_bit_effects(bundle, contracts) if kind == "static" else {}
     signatures = {op: bundle["functions"][op] for op in contracts} if bundle is not None and kind == "static" else {}
+    typedefs, type_evidence = static_type_evidence(bundle, signatures) if kind == "static" and signatures else (None, {})
 
     def verify(doc):
         try:
@@ -1123,6 +1165,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             if constants and (issues := diagram_constant_issues(text, constants)):
                 return issues
             if types and (issues := diagram_type_issues(text, types)):
+                return issues
+            if typedefs is not None and (issues := static_typedef_issues(text, typedefs)):
                 return issues
             render_diagram(text)
         except ValueError as exc:
@@ -1151,6 +1195,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         data.append(tasks.source("member-assignments-in-delivered-source", constants))
     if types:
         data.append(tasks.source("pointer-types-in-delivered-signatures", sorted(types.values())))
+    if type_evidence:
+        data.append(tasks.source("typedefs-and-fields-in-delivered-source", type_evidence))
     if architecture:
         data.append(tasks.source("accepted-architecture", architecture))
     schema = diagrams.SCHEMAS[kind]
@@ -1169,7 +1215,10 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             if kind != "static":
                 return []
             members = bind_declared_pointer_types(doc[key], types) if types else doc[key]
-            return static_signature_type_issues(members, signatures)
+            issues = static_signature_type_issues(members, signatures)
+            if typedefs is not None:
+                issues.extend(static_typedef_issues(json.dumps(members), typedefs))
+            return issues
 
         declaration = runner.perform(
             "author",

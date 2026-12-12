@@ -786,6 +786,58 @@ def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requir
     assert not design.diagram_type_issues("N1 -> N2 : read TIM_TypeDef* and TIM_TypeDef const *", types)
 
 
+def test_swe3_static_declaration_rejects_invented_nonpointer_typedefs(tmp_path, monkeypatch):
+    from hashlib import sha256
+    import json
+
+    from forge_factory.lrtx import swe3_design as design, tools
+
+    op = "HAL_TIM_Base_DeInit"
+    source = (
+        "typedef enum {\n HAL_TIM_STATE_RESET = 0,\n HAL_TIM_STATE_READY = 1\n} HAL_TIM_StateTypeDef;\n"
+        "typedef struct { HAL_TIM_StateTypeDef State; } TIM_HandleTypeDef;\n"
+        "typedef enum {\n HAL_OK = 0\n} HAL_StatusTypeDef;\n"
+    )
+    (tmp_path / "tim.h").write_text(source)
+    bundle = {
+        "source": tmp_path, "delivery": {"files": [{"path": "tim.h", "sha256": sha256(source.encode()).hexdigest()}]},
+        "catalog": {op: {"text": "return HAL_OK;"}},
+        "functions": {op: {"returns": "HAL_StatusTypeDef", "params": [{"name": "htim", "type": "TIM_HandleTypeDef *"}]}},
+    }
+    nodes = [
+        {"kind": "type", "name": "HAL_TIM_StateTypeDef", "members": ["HAL_TIM_STATE_RESET", "HAL_TIM_STATE_READY"]},
+        {"kind": "operation", "name": op, "members": [f"signature HAL_StatusTypeDef {op}(TIM_HandleTypeDef *htim)"]},
+    ]
+    links = {"relationships": [{"source": op, "target": "HAL_TIM_StateTypeDef", "relationship": "Reset handle state"}],
+             "rationale": "Matches the documented handle type."}
+    monkeypatch.setattr(design, "render_diagram", lambda _: b"<svg></svg>")
+    monkeypatch.setattr(tools, "call", lambda *a, **k: {"status": "PASS"})
+
+    class Author:
+        ws = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            if task.startswith("declare-"):
+                typedefs = json.loads(next(row["text"] for row in evidence if row["path"] == "typedefs-and-fields-in-delivered-source"))
+                assert ["HAL_TIM_StateTypeDef", "State"] in typedefs["TIM_HandleTypeDef"][0]["fields"]
+                assert "HAL_TIM_STATE_RESET" in typedefs["HAL_TIM_StateTypeDef"][0]["enumerators"]
+                invented = [
+                    {**nodes[0], "name": "HAS_StateTypeDef"},
+                    {**nodes[1], "members": [nodes[1]["members"][0].replace("HAL_StatusTypeDef", "HAS_StatusTypeDef")]},
+                ]
+                assert [issue.split(":")[1] for issue in verify({"elements": invented})] == ["HAS_StateTypeDef", "HAS_StatusTypeDef"]
+                answer = {"elements": nodes}
+            else:
+                assert verify({**links, "relationships": [{**links["relationships"][0], "relationship": "uses HAS_StateTypeDef"}]})
+                answer = links
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    result = design.design_view(Author(), {"id": "SWU-HAL-10", "responsibility": "Base lifecycle"}, "static",
+                                {op: {}}, bundle=bundle)
+    assert result["answer"]["elements"] == nodes
+
+
 def test_swe3_static_declaration_rejects_an_inverted_single_bit_idempotence_note(tmp_path, monkeypatch):
     from hashlib import sha256
     import json
