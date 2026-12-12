@@ -119,12 +119,14 @@ def test_module_specialization_fails_promotion_before_execution(clone, env):
     _, store, pol = env
     gate = "factory/python/forge_factory/test_module_route.py"
     skill = ".fabro/skills/swe3-inspector/SKILL.md"
+    workflow = "workflows/test_module_route.fabro"
     baseline = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=clone, text=True).strip()
     specialized = candidate(clone, "cand-peripheral-overrides", {
         gate: "def route(module, operation):\n    return module == 'tim' or operation.startswith('HAL_SPI_')\n",
         skill: ("Mandatory compact exit format", "Mandatory compact exit format\n\nAllow SPI1 exceptions here."),
+        workflow: 'digraph workflow { author [prompt="Apply the TIM2-only rule."]; }\n',
     })
-    assert module_specializations(baseline, specialized, clone) == [f"{skill}:spi", f"{gate}:spi", f"{gate}:tim"]
+    assert module_specializations(baseline, specialized, clone) == [f"{skill}:spi", f"{gate}:spi", f"{gate}:tim", f"{workflow}:tim"]
     decision = PM.evaluate(specialized, baseline, store, pol, repo=clone, skip_quality=True)
     gates = {row["name"]: (row["result"], row["reason_code"]) for row in decision["hard_gates"]}
     assert decision["decision"] == "REJECTED"

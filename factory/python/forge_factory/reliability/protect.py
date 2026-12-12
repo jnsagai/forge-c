@@ -60,8 +60,8 @@ def module_specializations(base: str, candidate: str, repo: Path = REPO_ROOT) ->
     token = re.compile(rf"(?<![A-Za-z0-9])({names})(?:[0-9]+)?(?![A-Za-z0-9])", re.IGNORECASE)
     patch = subprocess.run(
         ["git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-         "--unified=0", base, candidate, "--", "factory/python/forge_factory", ".fabro/skills",
-         ".fabro/workflows", "factory/workflows"],
+         "--unified=0", base, candidate, "--", "factory/python/forge_factory", ".fabro/skills", "factory/skills",
+         "workflows", ":(glob)config/factory/*-policy.yaml"],
         cwd=repo, capture_output=True, text=True, check=True, timeout=120,
     ).stdout
     found = set()
