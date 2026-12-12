@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from forge_factory.lrtx import swe3_rework as rework, swe3_vendor as vendor
 from forge_factory.lrtx.swe3_tasks import save
 
@@ -57,3 +59,64 @@ def test_author_checkoff_binds_the_candidate_and_selects_an_exact_changed_excerp
             return {"receipt_sha256": "bound-checkoff-receipt"}
 
     assert rework.self_check(Author(), plan, finding, before, tmp_path, tmp_path, evidence, stamp) == "bound-checkoff-receipt"
+
+
+def test_atomicity_repair_replaces_only_the_named_item_and_appends_its_second_obligation(tmp_path, monkeypatch):
+    uid, op = "SWU-LL-13", "LL_TIM_EnableCounter"
+    item, protected, added = "USPEC-LL-13-02001", "USPEC-LL-13-02002", "USPEC-LL-13-02003"
+    parent = "SWR-092"
+    candidate = {
+        "first": {"form": "unconditional", "condition": "", "response": "return no value", "oracle": "Check the void signature.",
+                  "requirements": [parent], "authority": "Delivered LL implementation"},
+        "second": {"form": "unconditional", "condition": "", "response": "invoke no callback", "oracle": "Observe no callback invocation.",
+                   "requirements": [parent], "authority": "Delivered LL implementation"},
+    }
+    initial = {"statement": f"The {op} function shall return no value and invoke no callback.", "requirements": [parent],
+               "oracle": "Check both behaviours.", "authority": "Delivered LL implementation"}
+    sibling = {**initial, "statement": f"The {op} function shall set the counter enable bit."}
+    meta = {"unit": uid, "operation": op}
+    before = {"operations": {op: {"id": uid, "detailed_design": {}}}, "views": {},
+              "items": {item: {**initial, **meta}, protected: {**sibling, **meta}}}
+    interfaces = tmp_path / "workproducts/SWE.3/operation_interfaces.json"
+    save(interfaces, before)
+    save(tmp_path / vendor.REPORT, {"applicable": False})
+    for stage, evidence in {
+        "detailed_design": {"operations": {op: {"answer": {}}}},
+        "decomposition": {},
+        "specification": {op: {"answer": {"items": [initial, sibling]}, "receipt_sha256": "prior-spec"}},
+    }.items():
+        save(tmp_path / f"stages/{stage}.json", {"evidence": evidence})
+    order = {"order_sha256": "bound-order", "units": [{"id": uid, "operations": [{"operation": op}]}]}
+    finding = {"group": "items", "check": "IQ-05", "scope_id": item, "finding_id": f"items/{item}/IQ-05"}
+    bundle = {"manifest": {"code_mode": "READ_ONLY"}}
+    assert rework.inputs_for(tmp_path, order, finding, bundle)[1]["SPLIT_USPEC"] == {item}
+    assert not rework.inputs_for(tmp_path, order, {**finding, "check": "IQ-02"}, bundle)[1].get("SPLIT_USPEC")
+    monkeypatch.setattr(rework.design, "operation_sources", lambda *_: {"direct": [{"id": parent}]})
+    monkeypatch.setattr(rework.design, "op_material", lambda *_: [])
+
+    class Author:
+        def perform(self, role, task, prompt, sources, schema, verify, **kwargs):
+            if task.startswith("complete-checklist-"):
+                assert schema["properties"]["corrected_excerpt_ref"]["enum"] == ["both_statements"]
+                proof = json.loads(next(s["text"] for s in sources if s["path"] == "exact-corrected-excerpts"))
+                assert set(proof["both_statements"]) == {item, added}
+                answer = {"corrected_excerpt_ref": "both_statements"}
+            else:
+                assert verify({**candidate, "second": candidate["first"]})
+                assert verify({**candidate, "second": {**candidate["second"], "requirements": []}})
+                answer = candidate
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": "author-evidence"}
+
+    runner, plan, stamp = Author(), {"action": "SPLIT_USPEC", "target": item}, {"baseline": "prior"}
+    rework.repair_one(tmp_path, tmp_path, order, bundle, runner, finding, plan, stamp)
+    written = json.loads((tmp_path / "stages/specification.json").read_bytes())["evidence"][op]["answer"]["items"]
+    assert len(written) == 3 and written[1] == sibling
+    after = {**before, "items": {key: {**row, **meta} for key, row in zip((item, protected, added), written)}}
+    save(interfaces, after)
+    evidence = {"baseline": "revised", "summary": {"compile": {"status": "PASS"}, "delivered_checks": {}}}
+    assert rework.self_check(runner, plan, finding, before, tmp_path, tmp_path, evidence, stamp) == "author-evidence"
+    after["items"][protected]["statement"] = "Unrelated approved statement was changed."
+    save(interfaces, after)
+    with pytest.raises(ValueError, match="SWE3_CORRECTION_CHANGED_PROTECTED_WORK"):
+        rework.self_check(runner, plan, finding, before, tmp_path, tmp_path, evidence, stamp)

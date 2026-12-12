@@ -15,6 +15,7 @@ from .swe2_acceptance import identity, read
 from .swe3_handoff import SCOPES
 
 T = tasks.TEXT
+SPEC_ACTIONS = {"USPEC", "ADD_USPEC", "SPLIT_USPEC"}
 PLAN = tasks.obj(
     action={"type": "string", "enum": ["USPEC", "ADD_USPEC", "CONTRACT", "VIEW", "UNIT", "DECISION", "CODE"]},
     target=T,
@@ -50,6 +51,8 @@ def inputs_for(ws, order, finding, bundle):
     data["DECISION"] = {gate.REPORT}
     if finding["group"] == "items":
         data["USPEC"] = {key}
+        if finding.get("check") == "IQ-05":
+            data["SPLIT_USPEC"] = {key}
         op = interfaces["items"][key]["operation"]
         for kind in ("CONTRACT", "ADD_USPEC"):
             data[kind] = {op}
@@ -126,10 +129,16 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
     allowed = {"items": set(), "operations": set(), "views": set()}
     if kind == "USPEC":
         allowed["items"].add(target)
-    elif kind == "ADD_USPEC":
-        allowed["items"] = {k for k in after["items"].keys() - before["items"].keys() if after["items"][k]["operation"] == target}
-        if len(allowed["items"]) != 1:
+    elif kind in {"ADD_USPEC", "SPLIT_USPEC"}:
+        op = before["items"][target]["operation"] if kind == "SPLIT_USPEC" else target
+        added = {k for k in after["items"].keys() - before["items"].keys() if after["items"][k]["operation"] == op}
+        if len(added) != 1:
             raise ValueError("SWE3_ONE_NEW_OBLIGATION_REQUIRED")
+        allowed["items"] = added | ({target} if kind == "SPLIT_USPEC" else set())
+        if kind == "SPLIT_USPEC" and (
+            target not in after["items"] or after["items"][target]["statement"] == before["items"][target]["statement"]
+        ):
+            raise ValueError("SWE3_SPLIT_REQUIRES_TWO_ATOMIC_STATEMENTS")
     elif kind == "CONTRACT":
         allowed["operations"].add(target)
     elif kind == "VIEW":
@@ -138,10 +147,13 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
         allowed["views"].update(target + "-" + k for k in ("activity", "state"))
     if any(set(changes[g]) - allowed[g] for g in changes):
         raise ValueError("SWE3_CORRECTION_CHANGED_PROTECTED_WORK")
-    if kind in {"USPEC", "ADD_USPEC", "CONTRACT", "VIEW"} and not any(changes.values()):
+    if kind in SPEC_ACTIONS | {"CONTRACT", "VIEW"} and not any(changes.values()):
         raise ValueError("SWE3_CORRECTION_DID_NOT_CHANGE_ITS_SUBJECT")
     excerpts = {}
-    if kind in {"USPEC", "ADD_USPEC"}:
+    if kind == "SPLIT_USPEC":
+        corrected = {key: after["items"][key] for key in changes["items"]}
+        excerpts = {"both_statements": {key: row["statement"] for key, row in corrected.items()}}
+    elif kind in {"USPEC", "ADD_USPEC"}:
         item = changes["items"][0]
         corrected = after["items"][item]
         previous = before["items"].get(item, {})
@@ -176,7 +188,11 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
         tasks.source("scope-comparison", changes),
     ]
     if excerpts:
-        instruction = "Select the exact changed field from exact-corrected-excerpts that proves the fix."
+        instruction = (
+            "Select both_statements from exact-corrected-excerpts and explain how both original obligations are covered."
+            if kind == "SPLIT_USPEC"
+            else "Select the exact changed field from exact-corrected-excerpts that proves the fix."
+        )
         fields = {"corrected_excerpt_ref": {"type": "string", "enum": sorted(excerpts)}}
         sources.append(tasks.source("exact-corrected-excerpts", excerpts))
 
@@ -213,7 +229,7 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
     design_rows = read(root / "stages/detailed_design.json")["evidence"]
     specification = read(root / "stages/specification.json")["evidence"]
     decomposition = read(root / "stages/decomposition.json")["evidence"]
-    if kind == "USPEC":
+    if kind in {"USPEC", "SPLIT_USPEC"}:
         op = scope["items"][target]["operation"]
     elif kind in ("CONTRACT", "ADD_USPEC", "CODE"):
         op = target
@@ -227,48 +243,59 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         ),
         None,
     )
-    if kind in ("USPEC", "ADD_USPEC"):
+    if kind in SPEC_ACTIONS:
         row = specification[op]
         items = list(row["answer"]["items"])
         keys = [key for key, v in scope["items"].items() if v["operation"] == op]
-        idx = sorted(keys).index(target) if kind == "USPEC" else len(items)
+        idx = len(items) if kind == "ADD_USPEC" else sorted(keys).index(target)
         source = design.operation_sources(bundle, op)
         direct = {r["id"] for r in source["direct"]}
+        item_schema = design.spec_item_schema(direct)
+        split = kind == "SPLIT_USPEC"
+
+        def revision(answer):
+            amended = [design.spec_item(op, answer[k]) for k in ("first", "second")] if split else [design.spec_item(op, answer)]
+            changed = list(items)
+            changed[idx:idx + 1] = amended[:1]
+            if split:
+                parents = set(items[idx]["requirements"])
+                if amended[0]["statement"] == items[idx]["statement"] or set().union(
+                    *(item["requirements"] for item in amended)
+                ) != parents:
+                    raise ValueError("SWE3_SPLIT_REQUIRES_TWO_ATOMIC_STATEMENTS:retain the exact set of allocated parents")
+                changed.append(amended[1])
+            return amended, changed
 
         def check(answer):
             try:
-                amended = design.spec_item(op, answer)
+                amended, changed = revision(answer)
             except ValueError as exc:
                 return [str(exc)]
-            changed = list(items)
-            if idx < len(items):
-                changed[idx] = amended
-            else:
-                changed.append(amended)
-            return (design.specification_issues(op, direct, {"items": changed})
-                    + design.authority_issues(amended, source.get("code"))
-                    + design.specification_mask_issues(amended, source.get("code")))
+            issues = design.specification_issues(op, direct, {"items": changed})
+            for item in amended:
+                issues.extend(design.authority_issues(item, source.get("code")))
+                issues.extend(design.specification_mask_issues(item, source.get("code")))
+            return issues
 
         doc = runner.perform(
             "author",
             f"repair-{op}-uspec",
-            "Complete exactly the assigned checklist. Write one technical EARS item and its test oracle against the "
-            "given hardware authority; retain the exact operation as its EARS subject and its directly allocated SWRs. "
+            ("Complete this atomicity finding by giving the two separate EARS obligations already in the assigned USPEC. "
+             "The first keeps the original ID. The second receives a new ID at the end of the same operation. Give each "
+             "its test oracle and retain their original parent allocation across both items. " if split else
+             "Complete exactly the assigned checklist. Write one technical EARS item and its test oracle against the "
+             "given hardware authority; retain the exact operation as its EARS subject and its directly allocated SWRs. ")
             + design.EARS_FORMAT,
             [
                 *design.op_material(bundle, unit, op),
                 tasks.source("prior-item", items[idx] if idx < len(items) else {}),
                 tasks.source("current-contract", design_rows["operations"][op]["answer"]),
             ],
-            design.spec_item_schema(direct),
+            tasks.obj(first=item_schema, second=item_schema) if split else item_schema,
             check,
             repair=stamp,
         )
-        amended = design.spec_item(op, doc["answer"])
-        if idx < len(items):
-            items[idx] = amended
-        else:
-            items.append(amended)
+        _, items = revision(doc["answer"])
         new = {k: v for k, v in row.items() if k not in ("answer", "receipt_sha256")}
         new.update(answer={"items": items}, revision_receipt=doc["receipt_sha256"], prior_receipt=row["receipt_sha256"])
         specification[op] = {**new, "receipt_sha256": identity(new)}
@@ -432,6 +459,13 @@ def run(ws, root, order, bundle, criteria, runner):
         local = tasks.TaskRunner(effort, root, order["profile"], criteria["sha256"], runner.previous)
         interfaces, permitted = inputs_for(current_ws, order, finding, bundle)
         options = {k: sorted(v) for k, v in permitted.items() if v}
+        split = "SPLIT_USPEC" in options
+        plan_schema = PLAN
+        if split:
+            action = PLAN["properties"]["action"]
+            plan_schema = tasks.obj(**{
+                **PLAN["properties"], "action": {**action, "enum": [*action["enum"], "SPLIT_USPEC"]},
+            })
 
         def verify_plan(answer, permitted=permitted):
             if answer["target"] not in permitted.get(answer["action"], set()):
@@ -446,13 +480,15 @@ def run(ws, root, order, bundle, criteria, runner):
             "and the neighboring approved evidence that must remain fixed. For an omitted requirement select ADD_USPEC; "
             "for an existing obligation select USPEC. If the requested correction documents a vendor coding-rule "
             "deviation or a tool limitation, select DECISION and cite the observed evidence without inventing a waiver. "
-            "Source code may change only for a proven hardware disagreement with a permitted CODE target.",
+            "Source code may change only for a proven hardware disagreement with a permitted CODE target."
+            + (" To split the assigned compound item into two atomic obligations, select SPLIT_USPEC and its exact ID."
+               if split else ""),
             [
                 tasks.source("finding", finding),
                 tasks.source("valid-repair-targets", options),
                 tasks.source("previous-comparisons", [r["outcome"] for r in state["history"] if r["finding"] == target][-2:]),
             ],
-            PLAN,
+            plan_schema,
             verify_plan,
         )
         stamp = {
