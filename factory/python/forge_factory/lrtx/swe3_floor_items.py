@@ -11,6 +11,8 @@ from .swe3_tasks import checked_receipt
 
 CATALOG = "workproducts/SWE.3/operation_interfaces.json"
 ITEM_TASK = re.compile(r"(?:cite-)?inspect-(USPEC-.+?)-[0-9]+(?:-(?:retained|citations|IQ-[0-9]+))?$")
+SET_TASK = re.compile(r"(?:cite-)?inspect-(SWU-[A-Z]+-\d+-set)-\d+(?:-(?:retained|citations|SQ-\d+))?$")
+STAGED_SET_DEFERRED_CHECK = "SQ-09"  # Staged review v1 judges configuration at the final gate.
 DRAFT_TASK = re.compile(
     r"(?:amend-uspec|attribute-uspec|bind-uspec-(?:citations|masks)"
     r"|correct-uspec-(?:citation-fields|oracle|response))-([A-Za-z_]\w*)-([1-9]\d*)"
@@ -62,11 +64,11 @@ def authored_bar(root, order, working, row):
 
 
 @lru_cache(maxsize=8)
-def item_checks(digest):
+def item_checks(digest, level="individual"):
     profile = review_profile()
     if profile["sha256"] != digest:
         raise ValueError("SWE3_FLOOR_UNKNOWN_CHECKLIST")
-    return frozenset(row["id"] for row in profile["uspec_quality"]["individual"])
+    return frozenset(row["id"] for row in profile["uspec_quality"][level])
 
 
 @lru_cache(maxsize=32)
@@ -106,17 +108,29 @@ def add_item_decisions(row, received, expected):
             raise ValueError("SWE3_FLOOR_CONFLICTING_INSPECTION")
 
 
-def current_item_checks(root, order, specification, activity):
-    current = ITEM_TASK.fullmatch(activity.get("task", ""))
-    if not current or current[1] != specification or not re.fullmatch(r"USPEC-[A-Z]+-\d+-\d+", specification):
-        return None
-    expected = item_checks(order["criteria_sha256"])
+def current_check_count(root, order, scope, task_pattern, expected):
     row = {}
-    for path in (root / "tasks").glob(f"inspect-{specification}-*/*.json"):
-        owner = ITEM_TASK.fullmatch(path.parent.name)
-        if owner and owner[1] == specification and ".visit-" not in path.name:
+    for path in (root / "tasks").glob(f"inspect-{scope}-*/*.json"):
+        owner = task_pattern.fullmatch(path.parent.name)
+        if owner and owner[1] == scope and ".visit-" not in path.name:
             add_item_decisions(row, item_decision_rows(root, path, order), expected)
     return len(row), len(expected)
+
+
+def current_item_checks(root, order, specification, activity):
+    task = ITEM_TASK.fullmatch(activity.get("task", ""))
+    if not task or task[1] != specification or not re.fullmatch(r"USPEC-[A-Z]+-\d+-\d+", specification):
+        return None
+    expected = item_checks(order["criteria_sha256"])
+    return current_check_count(root, order, specification, ITEM_TASK, expected)
+
+
+def current_set_checks(root, order, unit, activity):
+    task = SET_TASK.fullmatch(activity.get("task", ""))
+    if not task or task[1] != f"{unit}-set":
+        return None
+    expected = item_checks(order["criteria_sha256"], "set") - {STAGED_SET_DEFERRED_CHECK}
+    return current_check_count(root, order, task[1], SET_TASK, expected)
 
 
 def current_draft_entry(root, order, operation, activity):

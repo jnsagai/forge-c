@@ -172,12 +172,16 @@ def view(root, shift_start, focus):
             checked_sets = sum(f"unit-{unit['id']}-specification-review" in stages for unit in units)
             counters.append(["Unit specification sets reviewed", f"{checked_sets}/{len(units)}"])
             if live_activity:
-                from .swe3_floor_items import current_draft_entry, current_item_checks
+                from .swe3_floor_items import current_draft_entry, current_item_checks, current_set_checks
 
                 try:
                     checked = current_item_checks(root, order, row.get("specification"), active)
                     if checked:
                         counters.append(["Current USPEC checks judged", f"{checked[0]}/{checked[1]}"])
+                    if row.get("review_scope") == "Specification set":
+                        set_checks = current_set_checks(root, order, row.get("unit"), active)
+                        if set_checks:
+                            counters.append(["Current USPEC set checks judged", f"{set_checks[0]}/{set_checks[1]}"])
                     draft = current_draft_entry(root, order, row.get("operation"), active)
                     if draft:
                         counters.append(["Draft USPEC being corrected", f"{draft[0]} of {draft[1]}"])

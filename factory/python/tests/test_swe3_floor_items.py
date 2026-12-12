@@ -92,6 +92,31 @@ def test_staged_authoring_shows_current_proposal_entry_without_counting_it_as_re
     assert swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][0]["counters"] == [["Unit specification sets reviewed", "0/1"]]
 
 
+def test_staged_specification_set_counts_independent_criteria_and_defers_configuration(tmp_path, monkeypatch):
+    root = tmp_path / "WO-TIM" / "detailed-design"
+    order = {"work_order": "WO-TIM", "phase": "SWE.3", "through": "specification", "staged_review_version": 1,
+             "criteria_sha256": "profile", "roles": {"author": "ornith", "inspector": "qwen"},
+             "units": [{"id": "SWU-HAL-10"}],
+             "progress_steps": [{"id": "specification", "name": "Author and inspect USPECs", "unit": "USPEC"}]}
+    save(root / "order.json", {**order, "order_sha256": identity(order)})
+    status = {"work_order": "WO-TIM", "stage": "specification", "state": "RUNNING", "unit": "SWU-HAL-10",
+              "review_scope": "Specification set", "authored": 7, "reviewed": 7, "approved": 7, "findings": 0,
+              "at": "2026-12-12T10:00:00Z"}
+    save(root / "status.json", status)
+    monkeypatch.setattr(floor, "item_checks", lambda key, level: {"SQ-01", "SQ-05", floor.STAGED_SET_DEFERRED_CHECK})
+    for suffix, key, role in (("-21-retained", "SQ-01", "swe3-inspector"),
+                              ("-21-SQ-05", "SQ-05", "swe3-author"),
+                              ("-30", floor.STAGED_SET_DEFERRED_CHECK, "swe3-inspector")):
+        task = f"inspect-SWU-HAL-10-set{suffix}"
+        rec = {"task": task, "role": role, "model": "qwen", "key": identity(task), "answer": {key: {"status": "FINDING"}}}
+        save(root / "tasks" / task / (rec["key"] + ".json"), {**rec, "receipt_sha256": identity(rec)})
+    save(root / "activity.json", {"task": "cite-inspect-SWU-HAL-10-set-21-citations", "role": "swe3-inspector", "model": "qwen",
+                                  "at": "2026-12-12T10:00:01Z"})
+    assert swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][0]["counters"] == [
+        ["Unit specification sets reviewed", "0/1"], ["Current USPEC set checks judged", "1/2"],
+    ]
+
+
 def test_rework_bar_tracks_only_independently_accepted_finding_closures(tmp_path):
     root = tmp_path / "WO-TIM" / "detailed-design"
     order = {"work_order": "WO-TIM", "phase": "SWE.3", "through": "rework", "progress_steps": [
