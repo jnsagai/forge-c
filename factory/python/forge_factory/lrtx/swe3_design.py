@@ -425,6 +425,10 @@ def bound_specification_citations(row, operation_code):
         return None
     authority_refs = list(C_LOCATOR.finditer(row["authority"]))
     oracle_refs = list(C_LOCATOR.finditer(oracle[1]))
+    with_lines = bool(authority_refs or oracle_refs)
+    if not with_lines:
+        authority_refs = list(C_SYMBOL_REFERENCE.finditer(row["authority"]))
+        oracle_refs = list(C_SYMBOL_REFERENCE.finditer(oracle[1]))
     if len(authority_refs) != 1 or len(oracle_refs) != 1:
         return None
     authority_ref, oracle_ref = authority_refs[0], oracle_refs[0]
@@ -439,10 +443,17 @@ def bound_specification_citations(row, operation_code):
         locator = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", source["locator"])
         if not locator or not path_alias(path, oracle_path) or not path_alias(path, authority_ref["file"]):
             continue
-        symbol = locator[1].replace("_", "").casefold()
-        if all(ref["symbol"] and ref["symbol"].replace("_", "").casefold() == symbol
-               and int(locator[2]) <= int(ref["start"]) <= int(ref["end"] or ref["start"]) <= int(locator[3])
-               for ref in (authority_ref, oracle_ref)):
+        if with_lines:
+            symbol = locator[1].replace("_", "").casefold()
+            supported = all(ref["symbol"] and ref["symbol"].replace("_", "").casefold() == symbol
+                            and int(locator[2]) <= int(ref["start"]) <= int(ref["end"] or ref["start"]) <= int(locator[3])
+                            for ref in (authority_ref, oracle_ref))
+        else:
+            symbol = authority_ref["marked"] or authority_ref["bare"]
+            supported = symbol == (oracle_ref["marked"] or oracle_ref["bare"]) and re.search(
+                rf"\b{re.escape(symbol)}\b", strip_comments(source["text"])
+            )
+        if supported:
             candidates.add(f"{path.as_posix()}#{source['locator']}")
     if len(candidates) != 1:
         return None

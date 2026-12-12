@@ -609,7 +609,7 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
     from forge_factory.lrtx import swe3_design as design
 
     op, rel = "HAL_TIM_Base_DeInit", "stm32n6xx_hal_tim.c"
-    code = "void HAL_TIM_Base_DeInit(void) { if (USE_HAL_TIM_REGISTER_CALLBACKS) HAL_TIM_Base_MspDeInit(htim); }"
+    code = "void HAL_TIM_Base_DeInit(void) { if (USE_HAL_TIM_REGISTER_CALLBACKS) HAL_TIM_Base_MspDeInit(htim); __HAL_UNLOCK(htim); }"
     (tmp_path / rel).write_text(code)
     bundle = {
         "source": tmp_path, "delivery": {"files": [{"path": rel, "sha256": sha256(code.encode()).hexdigest()}]},
@@ -625,10 +625,14 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
     damaged = "stm32n6 xx_hal_tim.c#HALTIM_Base_DeInit L328-L369"
     third = {**first, "response": "install HAL_TIM_Base_MspDeInit", "authority": canonical,
              "oracle": f"Observe the callback with USE_HAL_TIM_REGISTER_CALLBACKS. Locator: {canonical} and IF_TIM_HANDLE."}
+    fourth = {**first, "response": "release the handle lock", "authority": canonical,
+              "oracle": f"Observe the released lock. Locator: {canonical} (and IF_TIM_HANDLE)."}
     draft = [{**first, "response": "invoke HAL_TIM_BASE_MspDeInit"}, {**second, "authority": "STMR_TIM_Base_DeInit"},
              {**third, "response": "install HALTIM<Base>_MspDeInit",
               "oracle": f"Observe the callback with USE_TIM_TIM_REGISTER_CALLBACKS. Locator: {damaged} and IF_TIM_HANDLE.",
-              "authority": "Delivered C" + damaged}]
+              "authority": "Delivered C" + damaged},
+             {**fourth, "oracle": "Observe the released lock. Locator: stm32n6 xx_hal_tim.c#__HAL_UNLOCK (and IF_TIM_HANDLE).",
+              "authority": "Delivered Cstm32n6 xx_hal_tim.c#__HAL_UNLOCK."}]
     tasks_seen = []
 
     class Author:
@@ -642,13 +646,15 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
                 f"attribute-uspec-{op}-2": {"authority": op},
                 f"bind-uspec-citations-{op}-3": {"authority": canonical, "oracle_locator": canonical,
                     "symbols": {"symbol_1": "HAL_TIM_Base_MspDeInit", "symbol_2": "USE_HAL_TIM_REGISTER_CALLBACKS"}},
+                f"bind-uspec-citations-{op}-4": {"authority": canonical, "oracle_locator": canonical},
             }
             assert not verify(responses[task])
             return {"answer": responses[task], "receipt_sha256": task}
 
     result = design.spec_operation(Author(), bundle, {}, op, {"answer": {}})
-    assert result["answer"]["items"] == [design.spec_item(op, row) for row in (first, second, third)]
-    assert tasks_seen == [f"propose-uspec-{op}", f"amend-uspec-{op}-1", f"attribute-uspec-{op}-2", f"bind-uspec-citations-{op}-3"]
+    assert result["answer"]["items"] == [design.spec_item(op, row) for row in (first, second, third, fourth)]
+    assert tasks_seen == [f"propose-uspec-{op}", f"amend-uspec-{op}-1", f"attribute-uspec-{op}-2",
+                          f"bind-uspec-citations-{op}-3", f"bind-uspec-citations-{op}-4"]
 
 
 def test_swe3_citation_without_line_numbers_resolves_in_the_named_c_file():
