@@ -371,7 +371,7 @@ def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_us
     ) for row in iso[name]]
     implementation = {row["id"] for row in iso["implementation"]}
 
-    def captured(spec, source, decisions=None):
+    def captured(spec, source, decisions=None, *, staged=False, diagram="unchanged PlantUML"):
         requests = {}
 
         def judge(runner, scope, assigned, evidence, *, first=1, guided=False):
@@ -385,11 +385,13 @@ def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_us
         evidence = [
             tasks.source("unit-contracts", "unchanged declarations and call order"),
             tasks.source("unit-specifications", spec),
+            tasks.source("rendered-design", diagram),
             tasks.source("implementation-and-tools", "verified tool evidence"),
             tasks.source("unit-IQ", spec),
         ]
         result = review.inspect_unit_methods(None, "SWU-HAL-10-methods", checks, evidence, implementation,
-                                             tasks.source("sealed-vendor-implementation", source), decisions=decisions)
+                                             tasks.source("sealed-vendor-implementation", source),
+                                             decisions=decisions, staged=staged)
         assert set(result) == {key for key, _ in checks}
         return requests
 
@@ -418,6 +420,13 @@ def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_us
     rescoped = captured("reworked specification", "same delivered source", {target: source})
     assert {key for key in after if after[key] != rescoped[key]} == {target}
     assert rescoped[target][1] == [*after[target][1], (source["path"], source["sha256"])]
+    notation = "ISO6-T05-1C"
+    original = captured("original specification", "same delivered source", staged=True)
+    repaired = captured("reworked specification", "same delivered source", staged=True)
+    assert {key for key in original if original[key] == repaired[key]} == implementation | code_and_design | {notation}
+    assert ("rendered-design", tasks.source("rendered-design", "unchanged PlantUML")["sha256"]) in repaired[notation][1]
+    changed_view = captured("reworked specification", "same delivered source", staged=True, diagram="edited PlantUML")
+    assert repaired[notation] != changed_view[notation]
 
 
 def test_swe3_unit_specification_configuration_binds_exact_revision_without_claiming_acceptance(tmp_path):

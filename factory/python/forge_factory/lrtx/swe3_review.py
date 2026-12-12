@@ -591,9 +591,12 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
     return outcomes
 
 
-def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, code, *, decisions=None):
+def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, code, *, decisions=None, staged=False):
     """Give implementation properties the sealed C and retain unchanged design and code evidence."""
     code_and_design = {"ISO6-8.4.3-B", *(f"ISO6-8.4.5-{key}" for key in "ABCDE")}
+    if staged:
+        # PlantUML notation depends on the rendered design and its validation.
+        code_and_design.add("ISO6-T05-1C")
     code_and_specs = {f"ISO6-8.4.5-{key}" for key in "FGH"}
     covered_by_code = implementation_ids | code_and_design | code_and_specs
     design_checks = [(key, detail) for key, detail in checks if key not in covered_by_code]
@@ -731,6 +734,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
         if order.get("acceptance_evidence_version") == 1 and original_implementation:
             support_reviews[u["id"]] = inspect_unit_methods(
                 runner, method_scope, iso_checks, src, {row["id"] for row in iso["implementation"]}, code,
+                staged=staged,
                 **({"decisions": method_decisions} if method_decisions else {}),
             )
         else:
