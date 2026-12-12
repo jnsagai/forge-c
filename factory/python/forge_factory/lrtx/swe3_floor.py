@@ -165,6 +165,11 @@ def view(root, shift_start, focus):
         )
         if key == "handoff" and final:
             note = f"{final['phase_outcome']} · {final['passed']}/{final['total']} checks"
+        counters = []
+        if staged and key == "specification":
+            units = order["units"]
+            checked_sets = sum(f"unit-{unit['id']}-specification-review" in stages for unit in units)
+            counters.append(["Unit specification sets reviewed", f"{checked_sets}/{len(units)}"])
         cells.append(
             {
                 "id": "swe3-" + key,
@@ -176,7 +181,7 @@ def view(root, shift_start, focus):
                 "tag": "Qualification" if pilot else "TIM",
                 "why": latest.get("reason") if current and stopped else None,
                 "what": row.get("at"),
-                "counters": [],
+                "counters": counters,
             }
         )
     phase = {

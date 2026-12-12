@@ -140,6 +140,7 @@ def test_staged_order_checkpoints_each_units_work_and_publishes_separate_cells(t
         "kind": "measured", "done": 3, "total": 3, "unit": "unit specifications reviewed",
         "running": False, "sub": "2 approved · 1 finding",
     }
+    assert cells["swe3-specification"]["counters"] == [["Unit specification sets reviewed", "2/2"]]
     assert cells["swe3-static_design"]["bar"]["total"] == 4
     assert cells["swe3-dynamic_design"]["bar"]["total"] == 3
     assert cells["swe3-static_design"]["state"] == "done"
