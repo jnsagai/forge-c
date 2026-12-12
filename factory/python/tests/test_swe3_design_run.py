@@ -615,12 +615,18 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
         "source": tmp_path, "delivery": {"files": [{"path": rel, "sha256": sha256(code.encode()).hexdigest()}]},
         "handoff": {"design": {"interfaces": [{"id": "IF_TIM_HANDLE"}]}},
     }
-    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": []})
+    code_authority = {"path": rel, "locator": f"{op}:L328-L369", "text": code}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [], "code": code_authority})
     monkeypatch.setattr(design, "op_material", lambda *_: [])
     first = {"form": "unconditional", "condition": "", "oracle": "observe the callback invocation",
              "requirements": [], "response": "invoke HAL_TIM_Base_MspDeInit", "authority": op}
     second = {**first, "response": "release IF_TIM_HANDLE", "oracle": "observe the released handle"}
-    draft = [{**first, "response": "invoke HAL_TIM_BASE_MspDeInit"}, {**second, "authority": "STMR_TIM_Base_DeInit"}]
+    canonical = f"{rel}#{op}:L328-L369"
+    damaged = "stm32n6 xx_hal_tim.c#HALTIM_Base_DeInit L328-L369"
+    third = {**first, "response": "set the handle state", "authority": canonical,
+             "oracle": f"Observe the transition. Locator: {canonical}."}
+    draft = [{**first, "response": "invoke HAL_TIM_BASE_MspDeInit"}, {**second, "authority": "STMR_TIM_Base_DeInit"},
+             {**third, "oracle": f"Observe the transition. Locator: {damaged}.", "authority": "Delivered C" + damaged}]
     tasks_seen = []
 
     class Author:
@@ -632,13 +638,14 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
                 f"propose-uspec-{op}": {"items": draft},
                 f"amend-uspec-{op}-1": {"items": [first]},
                 f"attribute-uspec-{op}-2": {"authority": op},
+                f"bind-uspec-citations-{op}-3": {"authority": canonical, "oracle_locator": canonical},
             }
             assert not verify(responses[task])
             return {"answer": responses[task], "receipt_sha256": task}
 
     result = design.spec_operation(Author(), bundle, {}, op, {"answer": {}})
-    assert result["answer"]["items"] == [design.spec_item(op, row) for row in (first, second)]
-    assert tasks_seen == [f"propose-uspec-{op}", f"amend-uspec-{op}-1", f"attribute-uspec-{op}-2"]
+    assert result["answer"]["items"] == [design.spec_item(op, row) for row in (first, second, third)]
+    assert tasks_seen == [f"propose-uspec-{op}", f"amend-uspec-{op}-1", f"attribute-uspec-{op}-2", f"bind-uspec-citations-{op}-3"]
 
 
 def test_swe3_citation_without_line_numbers_resolves_in_the_named_c_file():

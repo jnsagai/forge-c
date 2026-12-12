@@ -416,6 +416,32 @@ def specification_authority_issues(bundle, op, item, operation_code):
     ]
 
 
+def bound_specification_citations(row, operation_code):
+    """Find one sealed source excerpt for two damaged citations to the same operation."""
+    if not operation_code:
+        return None
+    oracle = re.search(r"\bLocator\s*:\s*([^\n]+)$", row["oracle"], re.I)
+    if not oracle:
+        return None
+    authority_refs = list(C_LOCATOR.finditer(row["authority"]))
+    oracle_refs = list(C_LOCATOR.finditer(oracle[1]))
+    if len(authority_refs) != 1 or len(oracle_refs) != 1 or oracle[1][oracle_refs[0].end():].strip(" ."):
+        return None
+    path = Path(operation_code["path"])
+    locator = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", operation_code["locator"])
+    if not locator:
+        return None
+    symbol = locator[1].replace("_", "").casefold()
+    for ref in (authority_refs[0], oracle_refs[0]):
+        if (
+            not ref["symbol"] or ref["symbol"].replace("_", "").casefold() != symbol
+            or (not matches_c_file(path, ref["file"]) and ("/" in ref["file"] or not path.name.endswith(ref["file"])))
+            or not int(locator[2]) <= int(ref["start"]) <= int(ref["end"] or ref["start"]) <= int(locator[3])
+        ):
+            return None
+    return f"{path.as_posix()}#{operation_code['locator']}", row["oracle"][:oracle.start(1)]
+
+
 def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
@@ -628,7 +654,34 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
 
         proposed = {"items": [row]}
         problems = verify_rows(proposed)
-        if problems and all(issue.startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:") for issue in problems):
+        issue_types = {issue.partition(":")[0] for issue in problems}
+        bound = (
+            bound_specification_citations(row, mat.get("code"))
+            if issue_types == {"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_USPEC_ORACLE_REFERENCE"} else None
+        )
+        if bound:
+            locator, oracle_prefix = bound
+
+            def bound_row(answer):
+                return {**row, "authority": answer["authority"], "oracle": oracle_prefix + answer["oracle_locator"] + "."}
+
+            def verify_citations(answer):
+                if set(answer.values()) != {locator}:
+                    return ["SWE3_USPEC_CITATION_BINDING:use the verified operation excerpt in both fields"]
+                return verify_rows({"items": [bound_row(answer)]})
+
+            choice = {"type": "string", "enum": [locator]}
+            fix = runner.perform(
+                "author", f"bind-uspec-citations-{op}-{index}",
+                "Bind the authority and oracle citation to the exact supplied operation excerpt. "
+                "The obligation, parent allocation and oracle observation text stay fixed.",
+                [*material, tasks.source("item-to-correct", row), tasks.source("exact-operation-locator", locator)],
+                tasks.obj(authority=choice, oracle_locator=choice), verify_citations,
+                criteria=BASE_RULES, repair=repair,
+            )
+            proposed = {"items": [bound_row(fix["answer"])]}
+            corrections.append(fix["receipt_sha256"])
+        elif problems and all(issue.startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:") for issue in problems):
             fix = runner.perform(
                 "author",
                 f"attribute-uspec-{op}-{index}",
