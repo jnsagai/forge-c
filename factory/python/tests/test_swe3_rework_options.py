@@ -6,7 +6,8 @@ from forge_factory.lrtx import swe3_rework as rework, swe3_vendor as vendor
 from forge_factory.lrtx.swe3_tasks import save
 
 
-def test_exact_oracle_locator_repair_preserves_the_approved_statement_and_authority(tmp_path, monkeypatch):
+@pytest.mark.parametrize("terminology", [False, True])
+def test_exact_uspec_repair_preserves_unrelated_fields(tmp_path, monkeypatch, terminology):
     uid, op, sid = "SWU-HAL-10", "HAL_TIM_Base_DeInit", "USPEC-HAL-10-01001"
     parent = "SWR-007"
     old, new = "STM32N657xx.h __HERQ_TIMER_DISABLE", "stm32n6xx_hal_tim.h __HAL_TIM_DISABLE (L1283-L1292)"
@@ -26,14 +27,34 @@ def test_exact_oracle_locator_repair_preserves_the_approved_statement_and_author
     monkeypatch.setattr(rework.design, "operation_sources", lambda *_: {"direct": [{"id": parent}]})
     monkeypatch.setattr(rework.design, "op_material", lambda *_: [])
     corrected = {"oracle": item["oracle"].replace(old, new)}
+    answer = corrected
+
+    if terminology:
+        old, new = "CMCRRx", "CCMR1/CCMR2/CCMR3"
+        item.update(statement=f"The {op} function shall leave {old} unchanged.",
+                    oracle=f"Compare the {old} values before and after the call.")
+        before["items"][sid].update(item)
+        save(tmp_path / "workproducts/SWE.3/operation_interfaces.json", before)
+        save(tmp_path / "stages/specification.json",
+             {"evidence": {op: {"answer": {"items": [item]}, "receipt_sha256": "original-spec"}}})
+        finding.update(classification="PRESENTATION", quotation="TIMx_CR1/CCMR1-3/CCER",
+                       action="Replace 'CMCRRx' with 'CCMR1/CCMR2/CCMR3' (per E03) or 'CCMRx' "
+                              "(per E14) in both the statement and the oracle to use the source-defined name.")
+        assert rework.terminology_repair({**finding, "quotation": "CCER and DMAR"}, item) is None
+        corrected = {key: item[key].replace(old, new) for key in ("statement", "oracle")}
+        answer = {"replacement": new}
 
     class Author:
         def perform(self, role, task, prompt, sources, schema, verify, **kwargs):
             assert task == f"repair-{op}-uspec"
-            assert set(schema["properties"]) == {"oracle"}
-            assert verify({"oracle": corrected["oracle"] + " Unrelated change."})
-            assert not verify(corrected)
-            return {"answer": corrected, "receipt_sha256": "oracle-author-receipt"}
+            assert schema["required"] == list(answer)
+            if terminology:
+                assert schema["properties"]["replacement"]["enum"] == [new]
+                assert verify({"replacement": "CCMRx"})
+            else:
+                assert verify({"oracle": corrected["oracle"] + " Unrelated change."})
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": "author-receipt"}
 
     rework.repair_one(tmp_path, tmp_path, order, {"manifest": {"code_mode": "READ_ONLY"}}, Author(), finding,
                       {"action": "USPEC", "target": sid}, {"baseline": "parent"})

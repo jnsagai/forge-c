@@ -233,6 +233,34 @@ def oracle_locator_repair(finding, item):
     return item["oracle"].replace(match[1], match[2], 1)
 
 
+def terminology_repair(finding, item):
+    if finding.get("classification") != "PRESENTATION":
+        return None
+    action = finding.get("required_action", finding.get("action", "")).strip()
+    name = r"[A-Za-z][A-Za-z0-9_]*"
+    sequence = rf"{name}(?:/{name})*"
+    note = r"(?: \([^'()\n]*\))?"
+    match = re.fullmatch(
+        rf"Replace '({name})' with '({sequence})'{note}(?: or '({sequence})'{note})?"
+        r" in both the statement and the oracle(?: to [^.;\n]+)?\.?",
+        action, re.I,
+    )
+    if not match:
+        return None
+    prior = re.compile(rf"\b{re.escape(match[1])}\b")
+    if any(len(prior.findall(item[field])) != 1 for field in ("statement", "oracle")):
+        return None
+    quote = finding.get("quotation", "")
+    cited = set(re.findall(rf"\b{name}\b", quote))
+    for stem, first, last in re.findall(r"\b([A-Z][A-Z0-9_]*?)([0-9]{1,3})-([0-9]{1,3})\b", quote):
+        begin, end = int(first), int(last)
+        if 0 < end - begin <= 16:
+            cited.update(f"{stem}{index}" for index in range(begin, end + 1))
+    choices = sorted({term for term in match.groups()[1:] if term and term != match[1]
+                      and set(term.split("/")) <= cited})
+    return (match[1], choices) if choices else None
+
+
 def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
     scope, actions = inputs_for(ws, order, finding, bundle)
     kind, target = plan["action"], plan["target"]
@@ -264,13 +292,22 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         direct = {r["id"] for r in source["direct"]}
         item_schema = design.spec_item_schema(direct)
         split = kind == "SPLIT_USPEC"
-        oracle_edit = oracle_locator_repair(finding, items[idx]) if kind == "USPEC" and finding["group"] == "items" else None
+        single_item = kind == "USPEC" and finding["group"] == "items"
+        oracle_edit = oracle_locator_repair(finding, items[idx]) if single_item else None
+        terminology = terminology_repair(finding, items[idx]) if single_item and oracle_edit is None else None
 
         def revision(answer):
             if oracle_edit is not None:
                 if answer["oracle"] != oracle_edit:
                     raise ValueError("SWE3_ORACLE_LOCATOR_ONLY:replace only the assigned locator and preserve all other text")
                 amended = [{**items[idx], "oracle": answer["oracle"]}]
+            elif terminology:
+                token, choices = terminology
+                replacement = answer["replacement"]
+                if replacement not in choices:
+                    raise ValueError("SWE3_USPEC_TERMINOLOGY:select a spelling supported by the inspector's cited evidence")
+                amended = [{**items[idx], **{field: re.sub(rf"\b{re.escape(token)}\b", replacement, items[idx][field])
+                                             for field in ("statement", "oracle")}}]
             elif split:
                 amended = [design.spec_item(op, answer[k]) for k in ("first", "second")]
             else:
@@ -306,6 +343,14 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
             prompt = "Apply only the assigned locator replacement. Return the complete oracle with its observation and expected result unchanged."
             sources.append(tasks.source("requested-oracle-locator-replacement", oracle_edit))
             schema = tasks.obj(oracle=T)
+        elif terminology:
+            token, choices = terminology
+            prompt = ("Select the source-defined register terminology for the assigned item. The factory changes only "
+                      "that term in its statement and test oracle. Preserve the technical obligation and parent allocation.")
+            sources.append(tasks.source("requested-terminology-replacement", {
+                "prior": token, "choices": choices, "evidence": finding["quotation"],
+            }))
+            schema = tasks.obj(replacement={"type": "string", "enum": choices})
         else:
             prompt = (
                 "Complete this atomicity finding by giving the two separate EARS obligations already in the assigned USPEC. "
