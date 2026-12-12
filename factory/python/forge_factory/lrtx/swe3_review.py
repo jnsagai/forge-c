@@ -13,6 +13,9 @@ from .swe3_verification import UNIT_SPEC_BASELINES
 from .swe3_workproducts import unit_evidence
 
 T = tasks.TEXT
+STATIC_VIEW_CHECKS = ("S3-UN-01", "S3-DD-01")
+DYNAMIC_VIEW_CHECKS = ("S3-DD-02", "S3-DD-05")
+SET_CONFIGURATION_CHECK = "SQ-09"
 DELIVERY_SCRATCH_INCLUDE = re.compile(r"^-I/(?:[^/]+/)*forge-bf-build-[a-z0-9_]{8}(?=/|$)")
 DISPOSITION = tasks.obj(
     status={"type": "string", "enum": ["PASS", "JUSTIFIED", "FINDING"]},
@@ -365,6 +368,73 @@ def inspect_specification(runner, scope, checks, sources, *, guided):
     return inspect(runner, scope, checks, sources, batch=12, guided=guided)
 
 
+def inspect_operation_items(runner, unit, op, operation, items, bundle, profile, *, guided):
+    if not items:
+        return {}
+    checks = [(row["id"], str(row)) for row in profile["uspec_quality"]["individual"]]
+    sources = [*op_material(bundle, unit, op), tasks.source("unit-design", operation)]
+    return {
+        spec: inspect_specification(runner, spec, checks, [*sources, tasks.source(spec, item)], guided=guided)
+        for spec, item in items.items()
+    }
+
+
+def inspect_specification_set(runner, unit, items, bundle, profile, *, guided, staged=False, configuration=None):
+    checks = [(row["id"], str(row)) for row in profile["uspec_quality"]["set"]]
+    sources = [
+        tasks.source("unit-specification-set", items),
+        tasks.source("allocation", unit),
+        tasks.source("scope", bundle["manifest"]["target"]),
+    ]
+    scope = unit["id"] + "-set"
+    if not staged:
+        if configuration is not None:
+            sources.append(tasks.source("unit-specification-configuration", configuration))
+        return inspect(runner, scope, checks, sources, batch=10, guided=guided)
+    findings = inspect(runner, scope, [(key, detail) for key, detail in checks if key != SET_CONFIGURATION_CHECK],
+                       sources, batch=10, guided=guided, first=21)
+    if configuration is not None:
+        findings.update(inspect(
+            runner, scope, [(key, detail) for key, detail in checks if key == SET_CONFIGURATION_CHECK],
+            [*sources, tasks.source("unit-specification-configuration", configuration)],
+            batch=1, guided=guided, first=30,
+        ))
+    return findings
+
+
+def inspect_design_views(runner, unit, allocation, data, bundle, profile, *, static, decisions=()):
+    identifiers = STATIC_VIEW_CHECKS if static else DYNAMIC_VIEW_CHECKS
+    table = check_lists(profile)
+    static_views = {key: view for key, view in data["views"].items() if key.endswith("-static")}
+    operations = {op: {key: value for key, value in operation.items() if key != "design_receipt"}
+                  for op, operation in data["operations"].items()}
+    sources = [
+        tasks.source("unit-allocation-and-view-selection", {"unit": unit, "selection": allocation}),
+        tasks.source("unit-operation-contracts", operations),
+        tasks.source("unit-static-views", static_views),
+        delivered_unit_source(bundle, operations),
+    ]
+    if static:
+        sources.append(tasks.source("unit-specification-trace", {
+            spec: {key: item[key] for key in ("operation", "requirements", "scenario", "relation")}
+            for entries in data["items"].values() for spec, item in entries.items()
+        }))
+    else:
+        sources.append(tasks.source("unit-specifications", data["items"]))
+        sources.append(tasks.source("unit-dynamic-views", {
+            key: view for key, view in data["views"].items() if key not in static_views
+        }))
+    verdicts = inspect(runner, unit["id"], [(key, table[key]) for key in identifiers], sources,
+                       batch=len(identifiers), first=41 if static else 51, guided=True)
+    for index, key in enumerate(identifiers):
+        matching = [row for row in decisions if row["finding"].endswith("/" + key)]
+        if matching:
+            verdicts.update(inspect(runner, unit["id"], [(key, table[key])],
+                                    [*sources, tasks.source("author-local-design-decisions", matching)],
+                                    batch=1, first=(61 if static else 71) + index, guided=True))
+    return verdicts
+
+
 def normalized_verdicts(rows):
     """Keep summary inputs identical before and after the canonical checkpoint round trip."""
     return [
@@ -597,21 +667,33 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
         for r in iso[section]
     ]
     unit_reviews, item_reviews, support_reviews, unit_summaries = {}, {}, {}, {}
+    staged = order.get("staged_review_version") == 1
+    allocations = {row["id"]: row for row in read(root / "stages/decomposition.json")["evidence"]["answer"]["units"]} if staged else {}
     total = sum(len(u["operations"]) for u in order["units"])
     done = 0
+    scoped_views = set(STATIC_VIEW_CHECKS + DYNAMIC_VIEW_CHECKS)
+    remaining_per_unit = len(set(profile["per_unit"]) - scoped_views) + len(iso_checks) + 1
+    final_total = remaining_per_unit * len(order["units"]) + len(profile["whole_detailed_design"]) + 1 if staged else 0
+    final_checks = []
+
+    def report_final(stage, rows=None, **context):
+        if not staged or rework:
+            return
+        if rows:
+            final_checks.extend(row["status"] for row in rows.values())
+        progress("independent_review", stage, len(final_checks), final_total, final_checks=True,
+                 approved=sum(status in ("PASS", "JUSTIFIED") for status in final_checks),
+                 findings=final_checks.count("FINDING"), **context)
+
     for u in order["units"]:
         data = unit_evidence(ws, u)
         for op, items in data["items"].items():
-            progress("independent_review", "RUNNING", done, total, unit=u["id"], operation=op)
-            for spec, item in items.items():
-                quality = [(q["id"], str(q)) for q in profile["uspec_quality"]["individual"]]
-                item_reviews[spec] = inspect_specification(
-                    runner,
-                    spec,
-                    quality,
-                    [*op_material(bundle, u, op), tasks.source("unit-design", data["operations"][op]), tasks.source(spec, item)],
-                    guided=order.get("acceptance_evidence_version") == 1,
-                )
+            if not staged:
+                progress("independent_review", "RUNNING", done, total, unit=u["id"], operation=op)
+            item_reviews.update(inspect_operation_items(
+                runner, u, op, data["operations"][op], items, bundle, profile,
+                guided=order.get("acceptance_evidence_version") == 1,
+            ))
             done += 1
         unit_tools = tools["by_unit"][u["id"]]
         method_tools = {key: value for key, value in unit_tools.items() if key != "resource_measurement"}
@@ -641,6 +723,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             for op in data["operations"]
         )
         method_scope = u["id"] + "-methods"
+        report_final("RUNNING", unit=u["id"], review_scope="ASIL B methods")
         method_decisions = {
             row["finding"].rsplit("/", 1)[-1]: tasks.source("author-method-decision-for-independent-evaluation", row)
             for row in unit_decision_evidence(ws, iso_checks, u["id"], group="methods")
@@ -657,12 +740,13 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
                    if method_decisions else {}),
             )
         src.append(tasks.source("assessed-methods", normalized_verdicts(support_reviews[u["id"]])))
+        report_final("RUNNING", support_reviews[u["id"]], unit=u["id"], review_scope="Unit and implementation")
         src.append(code)
         unit_checks = [
             (key, table[key] + " For a code identifier or value in a corrective action, cite its exact spelling in "
              "the applicable supplied evidence. The sealed vendor implementation is the "
              "original delivery. Use the verified construction evidence for any reconciled behavior.")
-            for key in profile["per_unit"]
+            for key in profile["per_unit"] if not staged or key not in STATIC_VIEW_CHECKS + DYNAMIC_VIEW_CHECKS
         ]
         if "resource_measurement" in unit_tools:
             src.append(tasks.source("unit-resource-measurement", unit_tools["resource_measurement"]))
@@ -711,6 +795,13 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             runner, u["id"], unit_checks, src, guided=order.get("acceptance_evidence_version") == 1,
             criterion_sources=verification_sources,
         )
+        report_final("RUNNING", unit_reviews[u["id"]], unit=u["id"], review_scope="Design consistency")
+        if staged:
+            view_decisions = unit_decision_evidence(ws, [(key, table[key]) for key in scoped_views], u["id"])
+            for static in (True, False):
+                unit_reviews[u["id"]].update(inspect_design_views(
+                    runner, u, allocations[u["id"]], data, bundle, profile, static=static, decisions=view_decisions
+                ))
         unit_summaries[u["id"]] = {
             "unit": u,
             "verdicts": normalized_verdicts(unit_reviews[u["id"]]),
@@ -763,27 +854,20 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
     ]
     for uid, u in unit_summaries.items():
         global_sources.append(tasks.source(uid, u))
-    quality = [(q["id"], str(q)) for q in profile["uspec_quality"]["set"]]
     # Give the set inspector the actual statements, split by coherent unit to keep the workload bounded.
     per_set = {}
     set_baselines_path = ws / UNIT_SPEC_BASELINES
     set_baselines = read(set_baselines_path) if set_baselines_path.is_file() else {}
     for u in order["units"]:
-        set_sources = [
-            tasks.source("unit-specification-set", unit_evidence(ws, u)["items"]),
-            tasks.source("allocation", u),
-            tasks.source("scope", bundle["manifest"]["target"]),
-        ]
-        if u["id"] in set_baselines:
-            set_sources.append(tasks.source("unit-specification-configuration", set_baselines[u["id"]]))
-        per_set[u["id"]] = inspect(
-            runner,
-            u["id"] + "-set",
-            quality,
-            set_sources,
-            batch=10,
-            guided=order.get("acceptance_evidence_version") == 1,
+        report_final("RUNNING", unit=u["id"], review_scope="USPEC configuration")
+        per_set[u["id"]] = inspect_specification_set(
+            runner, u, unit_evidence(ws, u)["items"], bundle, profile,
+            guided=order.get("acceptance_evidence_version") == 1, staged=staged,
+            configuration=set_baselines.get(u["id"]),
         )
+        if staged:
+            report_final("RUNNING", {SET_CONFIGURATION_CHECK: per_set[u["id"]][SET_CONFIGURATION_CHECK]},
+                         unit=u["id"], review_scope="USPEC configuration")
     global_sources.append(tasks.source("set-quality-assessment", {k: normalized_verdicts(v) for k, v in per_set.items()}))
     whole_checks = [(k, table[k]) for k in profile["whole_detailed_design"]]
     if order.get("acceptance_evidence_version") == 1:
@@ -829,6 +913,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             )
             for key, detail in whole_checks
         ]
+    report_final("RUNNING", review_scope="Whole-design consistency")
     if order["pilot_operations"] and order.get("acceptance_evidence_version") != 1:
         whole = inspect(runner, "whole", whole_checks, global_sources)
     else:
@@ -843,6 +928,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
     policy = load_yaml(CONFIG_DIR / "process-acceptance-policy.yaml")["native_processes"][phase]
     artifact = policy["documentation"]
     criterion = native.overlay({"phase": phase, "checks": [], "sha256": profile["sha256"]}, policy)["checks"][0]
+    report_final("RUNNING", whole, review_scope="Handoff documentation")
     presentation = inspect(
         runner,
         "presentation",
@@ -857,6 +943,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
         ],
         [tasks.source(artifact, (ws / artifact).read_text())],
     )
+    report_final("RUNNING", presentation)
     return {
         "items": item_reviews,
         "methods": support_reviews,

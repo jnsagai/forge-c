@@ -57,3 +57,95 @@ def test_external_gap_binds_both_native_events_and_preserves_partial_counts(tmp_
     change = {"native_event": fault, "step": "independent_review", "fabro_run_id": "R", "issue": "SWE3_NATIVE_WATCHDOG"}
     assert control["matches_failure"](root, change, gap["reason"], fault)
     assert not control["matches_failure"](root, change, gap["reason"], {**fault, "id": "other-run"})
+
+
+def test_staged_order_checkpoints_each_units_work_and_publishes_separate_cells(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from forge_factory.lrtx import swe3_floor as floor, swe3_order as orders, swe3_phase as phase, swe3_review as review
+    from forge_factory.lrtx.swe3_handoff import review_profile
+
+    work_order = "WO-F014-SWE3-TIMM-QUAL-20261211-24"
+    root = tmp_path / work_order / "detailed-design"
+    units = [
+        {"id": "SWU-HAL-10", "component": "HAL_TIM", "operations": [
+            {"operation": "Init", "scenario": "SC-INIT"}, {"operation": "DeInit", "scenario": "SC-DEINIT"},
+        ]},
+        {"id": "SWU-LL-13", "component": "LL_TIM", "operations": [{"operation": "Enable", "scenario": "SC-ENABLE"}]},
+    ]
+    profile = review_profile()
+    body = {
+        "work_order": work_order, "phase": "SWE.3", "through": "handoff", "scope_count": 3,
+        "staged_review_version": orders.STAGED_REVIEW_VERSION, "pilot_operations": ["Init", "DeInit", "Enable"],
+        "units": units, "progress_steps": orders.staged_progress(profile["progress"]),
+        "display_title": orders.display_title(work_order, True, True),
+    }
+    order = {**body, "order_sha256": tasks.identity(body)}
+    tasks.save(root / "order.json", order)
+    tasks.save(root / "stages/decomposition.json", {"evidence": {"answer": {"units": [
+        {"id": unit["id"], "needs_activity": index == 0, "needs_state": False} for index, unit in enumerate(units)
+    ]}}})
+    bundle = {
+        "units": units, "functions": {op: {} for op in body["pilot_operations"]},
+        "catalog": {op: {"path": "tim.c", "locator": op, "sha256": "source"} for op in body["pilot_operations"]},
+        "handoff": {"design": {"interfaces": {}}},
+    }
+    calls = []
+
+    def author(operation, work):
+        calls.append((work, operation))
+        answer = {"items": [{"statement": operation, "requirements": [], "authority": "C", "oracle": "Observe."}]}
+        return {"receipt_sha256": operation, "answer": answer}
+
+    def view(_, unit, kind, contracts, **kwargs):
+        calls.append((kind, unit["id"]))
+        return {"answer": {"plantuml": "@startuml\n@enduml\n", "rationale": unit["id"]}}
+
+    def item_review(_, unit, operation, record, items, *args, **kwargs):
+        calls.append(("item review", operation))
+        status = "FINDING" if operation == "DeInit" else "PASS"
+        return {key: {"IQ-01": {"status": status}} for key in items}
+
+    def set_review(_, unit, items, *args, **kwargs):
+        calls.append(("set review", unit["id"]))
+        return {"SQ-01": {"status": "PASS"}}
+
+    def view_review(_, unit, allocation, data, *args, static):
+        calls.append(("static review" if static else "dynamic review", unit["id"]))
+        return {"view": {"status": "PASS"}}
+
+    monkeypatch.setattr(phase.design, "design_operation", lambda r, b, u, op: author(op, "contract"))
+    monkeypatch.setattr(phase.design, "spec_operation", lambda r, b, u, op, receipt: author(op, "spec"))
+    monkeypatch.setattr(phase.design, "inherited_reviewed_specs", lambda *a: {})
+    monkeypatch.setattr(phase.design, "design_view", view)
+    monkeypatch.setattr(review, "inspect_operation_items", item_review)
+    monkeypatch.setattr(review, "inspect_specification_set", set_review)
+    monkeypatch.setattr(review, "inspect_design_views", view_review)
+    runner = SimpleNamespace(previous=None)
+
+    result = phase.staged_design(root, order, bundle, profile, runner)
+    assert calls.index(("item review", "DeInit")) < calls.index(("static", "SWU-HAL-10"))
+    assert calls.index(("static review", "SWU-HAL-10")) < calls.index(("sequence", "SWU-HAL-10"))
+    assert calls.index(("dynamic review", "SWU-HAL-10")) < calls.index(("contract", "Enable"))
+    assert set(result["operations"]) == {"Init", "DeInit", "Enable"}
+    assert len(result["views"]) == 7
+    first_calls = calls.copy()
+    assert phase.staged_design(root, order, bundle, profile, runner) == result
+    assert calls == first_calls
+
+    board = floor.view(root, 0, work_order)
+    assert board["part"] == "TIM SWE.3 · Qualification 24 · Staged unit review"
+    cells = {cell["id"]: cell for cell in board["swe3_cells"]}
+    assert cells["swe3-specification"]["bar"] == {
+        "kind": "measured", "done": 3, "total": 3, "unit": "unit specifications reviewed",
+        "running": False, "sub": "2 approved · 1 finding",
+    }
+    assert cells["swe3-static_design"]["bar"]["total"] == 4
+    assert cells["swe3-dynamic_design"]["bar"]["total"] == 3
+    assert cells["swe3-static_design"]["state"] == "done"
+    seal = root / "stages/unit-SWU-HAL-10-specifications.json"
+    tampered = tasks.read(seal)
+    tampered["evidence"]["Init"]["answer"]["items"][0]["statement"] = "alien obligation"
+    tasks.save(seal, tampered)
+    with pytest.raises(ValueError, match="SWE3_UNIT_CHECKPOINT_CHANGED"):
+        phase.staged_design(root, order, bundle, profile, runner)

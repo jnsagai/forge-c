@@ -240,10 +240,12 @@ def module_review_runtime(lane, orders, prior, rid, selected):
         "factory/python/forge_factory/lrtx/swe3_order.py",
         "factory/python/forge_factory/lrtx/swe3_phase.py",
         "factory/python/forge_factory/lrtx/swe3_review.py",
+        "factory/python/forge_factory/lrtx/swe3_floor.py",
         "factory/python/forge_factory/lrtx/swe3_floor_items.py",
         "factory/python/forge_factory/lrtx/swe3_rework.py",
         "factory/python/forge_factory/lrtx/swe3_tasks.py",
         "factory/python/forge_factory/lrtx/swe3_verification.py",
+        "factory/python/forge_factory/lrtx/swe3_workproducts.py",
     }
     if not changed.intersection(review_files) or any(
         path not in review_files and not path.startswith("factory/python/tests/") for path in changed

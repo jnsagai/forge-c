@@ -14,7 +14,15 @@ from .swe3_sources import open_sources
 from .swe3_tasks import ContinueStage, TaskRunner, native_batch, save
 
 
-def publish(root, name, state, completed=0, total=1, **fields):
+def publish(root, name, state, completed=0, total=1, *, keep_counts=False, **fields):
+    history = root / "floor-progress.json"
+    counts = read(history) if history.is_file() else {}
+    prior = counts.get(name, {})
+    if keep_counts and (prior.get("completed", 0), prior.get("total", 0)) > (completed, total):
+        completed, total = prior["completed"], max(total, prior["total"])
+        for key in ("authored", "reviewed", "approved", "findings"):
+            if key in prior:
+                fields[key] = prior[key]
     value = {
         "work_order": root.parent.name,
         "phase": "SWE.3",
@@ -26,10 +34,175 @@ def publish(root, name, state, completed=0, total=1, **fields):
         **fields,
     }
     save(root / "status.json", value)
-    history = root / "floor-progress.json"
-    counts = read(history) if history.is_file() else {}
     counts[name] = value
     save(history, counts)
+
+
+def checkpoint(root, order, scope, name, produce=None):
+    path = root / "stages" / f"unit-{scope}-{name}.json"
+    binding = {"order": order["order_sha256"], "scope": scope, "step": name}
+    if path.is_file():
+        record = read(path)
+        body = {**binding, "evidence": record["evidence"]}
+        if path.is_symlink() or record != {**body, "sha256": identity(body)}:
+            raise ValueError(f"SWE3_UNIT_CHECKPOINT_CHANGED:{scope}:{name}")
+        return record["evidence"]
+    if produce is None:
+        raise ValueError(f"SWE3_UNIT_CHECKPOINT_MISSING:{scope}:{name}")
+    result = produce()
+    body = {**binding, "evidence": result}
+    save(path, {**body, "sha256": identity(body)})
+    return result
+
+
+def staged_design(root, order, bundle, criteria, runner):
+    from . import swe3_review as review
+    from .swe3_workproducts import operation_items, operation_record
+
+    layout = read(root / "stages/decomposition.json")["evidence"]["answer"]["units"]
+    selections = {row["id"]: row for row in layout}
+    original_units = {unit["id"]: unit for unit in bundle["units"]}
+    units = order["units"]
+    components = sorted({unit["component"] for unit in units})
+    planned_dynamic = {
+        unit["id"]: ["sequence", *(kind for kind in ("activity", "state") if selections[unit["id"]]["needs_" + kind])]
+        for unit in units
+    }
+    static_total, dynamic_total = len(units) + len(components), sum(map(len, planned_dynamic.values()))
+    designs, views = {}, {}
+    static_done = dynamic_done = reviewed = authored = approved = 0
+    spec_findings = static_findings = dynamic_findings = 0
+    accepted_static = accepted_dynamic = 0
+
+    def findings(decisions):
+        return sum(row["status"] == "FINDING" for row in decisions.values())
+
+    for unit in units:
+        uid = unit["id"]
+        rows = unit["operations"]
+        operation_ids = [row["operation"] for row in rows]
+        progress = {"unit": uid}
+
+        def author_contracts():
+            result = {}
+            for op in operation_ids:
+                publish(root, "detailed_design", "RUNNING", len(designs) + len(result), order["scope_count"], keep_counts=True,
+                        **progress, operation=op)
+                result[op] = design.design_operation(runner, bundle, unit, op)
+            return result
+
+        unit_designs = checkpoint(root, order, uid, "contracts", author_contracts)
+        designs.update(unit_designs)
+        scoped_progress(root, "detailed_design", len(designs), order["scope_count"], unit=uid)
+        contracts = {op: receipt["answer"] for op, receipt in unit_designs.items()}
+        records = {row["operation"]: operation_record(bundle, unit, row, unit_designs[row["operation"]]) for row in rows}
+
+        def author_specs():
+            retained = design.inherited_reviewed_specs(root, order, bundle, unit_designs, runner.previous)
+            result = {}
+            for op in operation_ids:
+                drafted = authored + sum(len(r["answer"]["items"]) for r in result.values())
+                publish(root, "specification", "RUNNING", reviewed, drafted, keep_counts=True, **progress, operation=op,
+                        authored=drafted, reviewed=reviewed, approved=approved, findings=spec_findings)
+                result[op] = retained.get(op) or design.spec_operation(runner, bundle, unit, op, unit_designs[op])
+            return result
+
+        specifications = checkpoint(root, order, uid, "specifications", author_specs)
+        items = {
+            row["operation"]: operation_items(unit, row, specifications[row["operation"]], original_units[uid])
+            for row in rows
+        }
+        authored += sum(map(len, items.values()))
+
+        def review_specs():
+            checked = {}
+            for op in operation_ids:
+                for spec, item in items[op].items():
+                    publish(root, "specification", "RUNNING", reviewed + len(checked), authored,
+                            keep_counts=True, **progress, operation=op,
+                            specification=spec, authored=authored, reviewed=reviewed + len(checked),
+                            approved=approved + sum(not findings(rows) for rows in checked.values()),
+                            findings=spec_findings + sum(findings(rows) for rows in checked.values()))
+                    checked.update(review.inspect_operation_items(
+                        runner, unit, op, records[op], {spec: item}, bundle, criteria, guided=True
+                    ))
+            publish(root, "specification", "RUNNING", reviewed + len(checked), authored, keep_counts=True,
+                    **progress, review_scope="Specification set", authored=authored, reviewed=reviewed + len(checked),
+                    approved=approved + sum(not findings(rows) for rows in checked.values()),
+                    findings=spec_findings + sum(findings(rows) for rows in checked.values()))
+            set_verdict = review.inspect_specification_set(runner, unit, items, bundle, criteria, guided=True, staged=True)
+            return {"items": checked, "set": set_verdict}
+
+        uspec_review = checkpoint(root, order, uid, "specification-review", review_specs)
+        reviewed += len(uspec_review["items"])
+        approved += sum(not findings(rows) for rows in uspec_review["items"].values())
+        spec_findings += sum(findings(rows) for rows in uspec_review["items"].values()) + findings(uspec_review["set"])
+        publish(root, "specification", "RUNNING", reviewed, authored, keep_counts=True,
+                authored=authored, reviewed=reviewed, approved=approved, findings=spec_findings, **progress)
+
+        def author_views(kinds, key, done, total, approved, unresolved):
+            output = {}
+            for kind in kinds:
+                publish(root, key, "RUNNING", done, total, keep_counts=True, **progress, view=kind,
+                        approved=approved, findings=unresolved)
+                output[uid + "-" + kind] = design.design_view(runner, unit, kind, contracts, bundle=bundle)
+            return output
+
+        def check_views(current_views, static):
+            evidence = {
+                key: {"rationale": value["answer"]["rationale"],
+                      "plantuml": design.diagram_source(value["answer"]).strip() + "\n"}
+                for key, value in current_views.items()
+            }
+            return review.inspect_design_views(
+                runner, unit, selections[uid], {"operations": records, "items": items, "views": evidence},
+                bundle, criteria, static=static,
+            )
+
+        static = checkpoint(root, order, uid, "static", lambda: author_views(
+            ("static",), "static_design", static_done, static_total, accepted_static, static_findings,
+        ))
+        static_result = checkpoint(root, order, uid, "static-review", lambda: check_views(static, True))
+        static_done += len(static)
+        static_findings += findings(static_result)
+        accepted_static += int(not findings(static_result))
+        scoped_progress(root, "static_design", static_done, static_total, unit=uid, view="static",
+                        approved=accepted_static, findings=static_findings)
+        dynamic = checkpoint(root, order, uid, "dynamic", lambda: author_views(
+            planned_dynamic[uid], "dynamic_design", dynamic_done, dynamic_total, accepted_dynamic, dynamic_findings,
+        ))
+        dynamic_result = checkpoint(root, order, uid, "dynamic-review", lambda: check_views({**static, **dynamic}, False))
+        dynamic_done += len(dynamic)
+        dynamic_findings += findings(dynamic_result)
+        if not findings(dynamic_result):
+            accepted_dynamic += len(dynamic)
+        scoped_progress(root, "dynamic_design", dynamic_done, dynamic_total, unit=uid,
+                        approved=accepted_dynamic, findings=dynamic_findings)
+        views.update({**static, **dynamic})
+
+    for component in components:
+        members = [unit for unit in units if unit["component"] == component]
+        comp = {"id": component, "responsibility": "Static component, unit and type relationships"}
+        publish(root, "static_design", "RUNNING", static_done, static_total, keep_counts=True, component=component, view="static",
+                approved=accepted_static, findings=static_findings)
+        views[component + "-static"] = checkpoint(root, order, component, "static", lambda: design.design_view(
+            runner, comp, "static", members, architecture=bundle["handoff"]["design"]["interfaces"],
+        ))
+        static_done += 1
+    publish(root, "static_design", "STAGE_COMPLETE", static_done, static_total,
+            approved=accepted_static, findings=static_findings)
+    publish(root, "dynamic_design", "STAGE_COMPLETE", dynamic_done, dynamic_total,
+            approved=accepted_dynamic, findings=dynamic_findings)
+    publish(root, "specification", "STAGE_COMPLETE", reviewed, authored, authored=authored, reviewed=reviewed,
+            approved=approved, findings=spec_findings)
+    return {"operations": designs, "views": views}
+
+
+def scoped_progress(root, name, completed, total, **fields):
+    history = root / "floor-progress.json"
+    saved = read(history).get(name, {}) if history.is_file() else {}
+    if saved.get("completed", 0) < completed:
+        publish(root, name, "RUNNING", completed, total, **fields)
 
 
 def stage(root, name):
@@ -52,7 +225,10 @@ def stage(root, name):
         prior = read(root / "stages" / (previous + ".json"))
         if prior["order"] != order["order_sha256"] or identity(prior["evidence"]) != prior["sha256"]:
             raise ValueError(f"SWE3_PRECEDING_STAGE_CHANGED:{previous}")
-    publish(root, name, "RUNNING")
+    staged_specification = name == "specification" and order.get("staged_review_version") == orders.STAGED_REVIEW_VERSION
+    staged_review = order.get("staged_review_version") == orders.STAGED_REVIEW_VERSION
+    if not staged_specification and not (staged_review and name in ("detailed_design", "independent_review")):
+        publish(root, name, "RUNNING")
     if name == "intake":
         from .swe3_runtime import check_runtime
 
@@ -76,6 +252,8 @@ def stage(root, name):
         )
         if name == "decomposition":
             evidence = design.decomposition(runner, bundle, units)
+        elif name == "detailed_design" and order.get("staged_review_version") == orders.STAGED_REVIEW_VERSION:
+            evidence = staged_design(root, order, bundle, criteria, runner)
         elif name == "detailed_design":
             selection = read(root / "stages/decomposition.json")["evidence"]["answer"]["units"]
             evidence = {"operations": {}, "views": {}}
@@ -101,6 +279,9 @@ def stage(root, name):
                 evidence["views"][component + "-static"] = design.design_view(
                     runner, comp, "static", members, architecture=bundle["handoff"]["design"]["interfaces"]
                 )
+        elif staged_specification:
+            evidence = {op: receipt for unit in units
+                        for op, receipt in checkpoint(root, order, unit["id"], "specifications").items()}
         elif name == "specification":
             designs = read(root / "stages/detailed_design.json")["evidence"]["operations"]
             reused = design.inherited_reviewed_specs(root, order, bundle, designs, runner.previous)
@@ -128,7 +309,12 @@ def stage(root, name):
         "detailed_design": order["scope_count"],
         "specification": order["scope_count"],
     }.get(name, 1)
-    publish(root, name, "STAGE_COMPLETE", complete, complete)
+    if staged_review and name == "independent_review":
+        final = read(root / "floor-progress.json")[name]
+        fields = {key: final[key] for key in ("final_checks", "approved", "findings")}
+        publish(root, name, "STAGE_COMPLETE", final["completed"], final["total"], **fields)
+    elif not staged_specification:
+        publish(root, name, "STAGE_COMPLETE", complete, complete)
     return {"phase": "SWE.3", "stage": name, "state": "STAGE_COMPLETE"}
 
 
@@ -148,14 +334,23 @@ def main(argv=None):
         return 0
     except Exception as exc:
         previous = read(args.order / "status.json") if (args.order / "status.json").exists() else {}
+        visible_step = args.stage
+        if args.stage == "detailed_design" and previous.get("stage") in ("specification", "static_design", "dynamic_design"):
+            visible_step = previous["stage"]
+        counts = previous if previous.get("stage") == visible_step else {}
+        context = {key: counts[key] for key in (
+            "component", "unit", "operation", "specification", "view", "review_scope",
+            "authored", "reviewed", "approved", "findings", "final_checks",
+        ) if key in counts}
         publish(
             args.order,
-            args.stage,
+            visible_step,
             "BLOCKED",
-            previous.get("completed", 0),
-            previous.get("total", 1),
+            counts.get("completed", 0),
+            counts.get("total", 1),
             reason=str(exc)[:360],
             error_type=type(exc).__name__,
+            **context,
         )
         root = Path(args.order)
         source = root / "order.json"

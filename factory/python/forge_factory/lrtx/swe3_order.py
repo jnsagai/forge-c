@@ -27,6 +27,32 @@ STAGES = (
     "handoff",
 )
 
+STAGED_REVIEW_VERSION = 1
+
+
+def display_title(work_order, pilot, staged):
+    match = re.search(r"-[0-9]{8}-([0-9]+)$", work_order)
+    serial = str(int(match[1])) if match else work_order
+    scope = f"Qualification {serial}" if pilot else f"Module run {serial}"
+    return f"TIM SWE.3 · {scope} · Staged unit review" if staged else f"TIM SWE.3 · {scope}"
+
+
+def staged_progress(existing):
+    by_id = {row["id"]: row for row in existing}
+    return [
+        by_id["intake"],
+        by_id["decomposition"],
+        {"id": "detailed_design", "name": "Design operation contracts", "unit": "Operation contract"},
+        {"id": "specification", "name": "Author and inspect USPECs", "unit": "Unit specification"},
+        {"id": "static_design", "name": "Verify static PlantUML", "unit": "Static view"},
+        {"id": "dynamic_design", "name": "Verify dynamic PlantUML", "unit": "Dynamic view"},
+        by_id["construction"],
+        by_id["verification"],
+        {"id": "independent_review", "name": "Inspect implementation and consistency", "unit": "Unit or whole-design verdict"},
+        by_id["rework"],
+        by_id["handoff"],
+    ]
+
 
 def selected_units(units, pilot):
     if not pilot:
@@ -101,6 +127,8 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         raise ValueError("SWE3_INDEPENDENT_LOCAL_ROLES_REQUIRED")
     criteria = review_profile()
     units = selected_units(bundle["units"], pilot)
+    staged = through == "handoff"
+    title = display_title(wo, bool(pilot), staged)
     previous = Path(previous).resolve() if previous else None
     if previous:
         po = load_order(previous)
@@ -208,20 +236,23 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         "through": through,
         "communication_version": 1,
         "acceptance_evidence_version": 1,
-        "progress_steps": criteria["progress"],
+        "progress_steps": staged_progress(criteria["progress"]) if staged else criteria["progress"],
+        "display_title": title,
         "pilot_operations": sorted(pilot),
         "previous": str(previous) if previous else None,
         "units": units,
         "total_operations": len(bundle["functions"]),
         "scope_count": sum(len(u["operations"]) for u in units),
     }
+    if staged:
+        body["staged_review_version"] = STAGED_REVIEW_VERSION
     save(output / "order.json", {**body, "order_sha256": identity(body)})
     save(output / "status.json", {"work_order": wo, "phase": "SWE.3", "stage": "intake", "state": "QUEUED", "at": utc_now()})
     dot, nodes = graph(output, profile_id, through)
     toml = write_run(
         ws,
         dot,
-        f"TIM SWE.3 {'qualification' if pilot else 'module'} {wo}",
+        title,
         binding_for(wo, str(ws), nodes),
         model=roles["author"],
     )

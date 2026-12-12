@@ -10,6 +10,28 @@ from .swe3_design import diagram_source, render_diagram
 from .swe3_tasks import save
 
 
+def operation_record(bundle, unit, row, receipt):
+    op = row["operation"]
+    entry = bundle["catalog"][op]
+    return {
+        "id": unit["id"], "function": bundle["functions"][op], "scenario": row["scenario"],
+        "path": entry["path"], "locator": entry["locator"], "source_sha256": entry["sha256"],
+        "detailed_design": receipt["answer"], "design_receipt": receipt["receipt_sha256"],
+    }
+
+
+def operation_items(unit, row, receipt, original_unit):
+    uid, op = unit["id"], row["operation"]
+    operation_index = [entry["operation"] for entry in original_unit["operations"]].index(op) + 1
+    result = {}
+    for number, item in enumerate(receipt["answer"]["items"], 1):
+        # Reserve the operation's prefix so that edits to its siblings preserve its IDs.
+        spec = f"{uid.replace('SWU', 'USPEC')}-{operation_index:02d}{number:03d}"
+        relation = "SWR_REFINEMENT" if item["requirements"] else "ARCHITECTURE_REFINEMENT"
+        result[spec] = {**item, "unit": uid, "operation": op, "scenario": row["scenario"], "relation": relation}
+    return result
+
+
 def publish(ws, root, order, bundle):
     p = ws / "workproducts/SWE.3"
     p.mkdir(parents=True, exist_ok=True)
@@ -57,7 +79,6 @@ def publish(ws, root, order, bundle):
             "",
         ]
         ops = [r["operation"] for r in unit["operations"]]
-        index = [r["operation"] for r in original_units[uid]["operations"]]
         markdown += [
             f"## {uid}: {unit['responsibility']}",
             f"- SWC: {unit['component']}",
@@ -67,22 +88,11 @@ def publish(ws, root, order, bundle):
         for row in unit["operations"]:
             op = row["operation"]
             entry = bundle["catalog"][op]
-            receipt = designs["operations"][op]
-            operations[op] = {
-                "id": uid,
-                "function": bundle["functions"][op],
-                "scenario": row["scenario"],
-                "path": entry["path"],
-                "locator": entry["locator"],
-                "source_sha256": entry["sha256"],
-                "detailed_design": receipt["answer"],
-                "design_receipt": receipt["receipt_sha256"],
-            }
-            for n, item in enumerate(specifications[op]["answer"]["items"], 1):
-                # An operation's reserved prefix survives edits to items belonging to its siblings.
-                spec = f"{uid.replace('SWU', 'USPEC')}-{index.index(op) + 1:02d}{n:03d}"
-                relation = "SWR_REFINEMENT" if item["requirements"] else "ARCHITECTURE_REFINEMENT"
-                items[spec] = {**item, "unit": uid, "operation": op, "scenario": row["scenario"], "relation": relation}
+            operations[op] = operation_record(bundle, unit, row, designs["operations"][op])
+            op_items = operation_items(unit, row, specifications[op], original_units[uid])
+            items.update(op_items)
+            for spec, item in op_items.items():
+                relation = item["relation"]
                 refs = ", ".join(item["requirements"] or [row["scenario"]])
                 markdown.append(f"- **{spec}** {item['statement']} Operation: {op} Traces: {refs}")
                 markdown.append(f"  Verification oracle — {item['oracle']} Authority — {item['authority']}")

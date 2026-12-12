@@ -13,6 +13,12 @@ MEASURES = {
     "decomposition": "software units",
     "detailed_design": "operation contracts",
 }
+STAGED_MEASURES = {
+    "detailed_design": "operation contracts",
+    "static_design": "static views checked",
+    "dynamic_design": "dynamic views checked",
+    "independent_review": "final checks judged",
+}
 
 
 @lru_cache(maxsize=1)
@@ -22,6 +28,10 @@ def steps():
 
 def optional(path):
     return read(path) if path.is_file() else {}
+
+
+def finding_label(count):
+    return f"{count} finding" if count == 1 else f"{count} findings"
 
 
 def view(root, shift_start, focus):
@@ -45,6 +55,7 @@ def view(root, shift_start, focus):
     ):
         raise ValueError("SWE3_FLOOR_UNBOUND_HANDOFF")
     pilot = bool(order.get("pilot_operations"))
+    staged = order.get("staged_review_version") == 1
     stages = {p.stem for p in (root / "stages").glob("*.json")}
     timeline = optional(root / "floor-progress.json")
     timeline[latest["stage"]] = latest
@@ -71,7 +82,7 @@ def view(root, shift_start, focus):
         row = timeline.get(key, {})
         current = key == latest["stage"]
         working = current and production_state == "RUNNING" and state != "STAGE_COMPLETE"
-        completed = key in stages
+        completed = key in stages or (staged and row.get("state") == "STAGE_COMPLETE")
         out_of_scope = pos > next(i for i, s in enumerate(outline) if s["id"] == order["through"])
         cell_state = (
             "stopped"
@@ -84,7 +95,8 @@ def view(root, shift_start, focus):
             if out_of_scope or finished
             else "waiting"
         )
-        context = [str(row[k]) for k in ("component", "unit", "operation", "view", "finding") if row.get(k)]
+        context = [str(row[k]) for k in ("component", "unit", "operation", "specification", "view", "review_scope", "finding")
+                   if row.get(k)]
         if current and working and active.get("role") and (_ts(active.get("at")) or 0) >= (_ts(row.get("at")) or 0):
             task = active.get("task", "")
             if key == "detailed_design" and task in {
@@ -103,7 +115,25 @@ def view(root, shift_start, focus):
                 and ("operation" in row or "view" in row)
             )
         )
-        if measured:
+        if staged and key in STAGED_MEASURES and row.get("total", 0) > 0 and (
+            key != "independent_review" or row.get("final_checks")
+        ):
+            bar = {"kind": "measured", "done": row["completed"], "total": row["total"], "unit": STAGED_MEASURES[key],
+                   "running": working}
+            if "approved" in row:
+                approval = "unit views approved" if key == "static_design" else "approved"
+                bar["sub"] = f"{row['approved']} {approval} · {finding_label(row.get('findings', 0))}"
+        elif staged and key == "specification" and "authored" in row:
+            authored, reviewed = row["authored"], row["reviewed"]
+            detail = f"{row['approved']} approved · {finding_label(row['findings'])}"
+            if authored:
+                label = "unit specifications reviewed" if completed else "authored specifications reviewed"
+                bar = {"kind": "measured", "done": reviewed, "total": authored, "unit": label,
+                       "running": working, "sub": detail}
+            else:
+                bar = {"kind": "step", "step": "checking" if working else "stopped" if stopped else "complete",
+                       "action": "Author unit specifications", "activity": "Authoring the first operation"}
+        elif measured:
             bar = {"kind": "measured", "done": row["completed"], "total": row["total"], "unit": MEASURES[key], "running": working}
         elif cell_state in ("done", "working", "stopped"):
             bar = {
@@ -114,7 +144,7 @@ def view(root, shift_start, focus):
             }
         else:
             bar = {"kind": "waiting" if cell_state == "waiting" else "idle"}
-        if key in ("specification", "independent_review", "rework") and cell_state in ("working", "done", "stopped"):
+        if (key == "rework" or (not staged and key in ("specification", "independent_review"))) and cell_state in ("working", "done", "stopped"):
             from . import swe3_floor_items as items
 
             try:
@@ -165,7 +195,7 @@ def view(root, shift_start, focus):
     }
     return {
         "wo": wo,
-        "part": "TIM HAL + LL " + ("GPU qualification" if pilot else "detailed design"),
+        "part": order.get("display_title") or ("TIM HAL + LL " + ("GPU qualification" if pilot else "detailed design")),
         "target": PHASE,
         "at": PHASE,
         "created": _ts(order.get("created_at")),

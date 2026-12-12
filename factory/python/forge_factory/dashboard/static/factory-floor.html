@@ -1767,7 +1767,8 @@ function render() {
 function renderPicker(d) {
   const sel = $("#focus");
   const opts = [["", "Whole shift"], ...d.orders.slice().reverse().sort((a, b) => (b.state === "RUNNING") - (a.state === "RUNNING"))
-    .map((o) => [shortOrder(o.wo), `Follow ${stOrder(o.wo)}`])];
+    .map((o) => [shortOrder(o.wo), o.target === "SWE.3" && o.part?.startsWith("TIM SWE.3 · ")
+      ? o.part : `Follow ${stOrder(o.wo)}`])];
   if (focus && !opts.some(([v]) => sameOrder(v, focus))) opts.push([shortOrder(focus), `Follow ${stOrder(focus)}`]);
   renderChanged(sel, opts.map(([v, name]) => `<option value="${esc(v)}">${esc(name)}</option>`).join(""));
   sel.value = shortOrder(focus);
