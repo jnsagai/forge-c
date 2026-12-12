@@ -140,8 +140,12 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
         raise ValueError("SWE3_CORRECTION_CHANGED_PROTECTED_WORK")
     if kind in {"USPEC", "ADD_USPEC", "CONTRACT", "VIEW"} and not any(changes.values()):
         raise ValueError("SWE3_CORRECTION_DID_NOT_CHANGE_ITS_SUBJECT")
+    excerpts = {}
     if kind in {"USPEC", "ADD_USPEC"}:
-        corrected = after["items"][changes["items"][0]]
+        item = changes["items"][0]
+        corrected = after["items"][item]
+        previous = before["items"].get(item, {})
+        excerpts = {key: value for key, value in corrected.items() if previous.get(key) != value}
     elif kind == "CONTRACT":
         corrected = after["operations"][target]["detailed_design"]
     elif kind == "VIEW":
@@ -162,8 +166,25 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
         "delivery_checks": evidence["summary"]["delivered_checks"],
         "baseline": evidence["baseline"],
     }
+    instruction = "Quote only an exact excerpt from the corrected artifact."
+    fields = {"corrected_excerpt": T}
+    sources = [
+        tasks.source("finding", finding),
+        tasks.source("planned-checks", plan),
+        tasks.source("corrected-artifact", payload),
+        tasks.source("verified-tools", tool_results),
+        tasks.source("scope-comparison", changes),
+    ]
+    if excerpts:
+        instruction = "Select the exact changed field from exact-corrected-excerpts that proves the fix."
+        fields = {"corrected_excerpt_ref": {"type": "string", "enum": sorted(excerpts)}}
+        sources.append(tasks.source("exact-corrected-excerpts", excerpts))
 
     def checked(doc):
+        if excerpts:
+            if doc.get("corrected_excerpt_ref") not in excerpts:
+                return ["SWE3_AUTHOR_CHECKLIST_EXCERPT:select a supplied changed field"]
+            return []
         excerpt = " ".join(doc["corrected_excerpt"].split())
         if len(excerpt) < 8 or excerpt not in " ".join(payload.split()):
             return ["SWE3_AUTHOR_CHECKLIST_EXCERPT:quote the actual corrected artifact"]
@@ -172,18 +193,12 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
     receipt = runner.perform(
         "author",
         "complete-checklist-" + identity(finding["finding_id"])[:16],
-        "Check off this single finding before inspection. Identify the source authority used, quote the corrected "
-        "artifact exactly and explain the observer or test that demonstrates the fix on the supplied candidate. "
+        "Check off this single finding before inspection. Identify the source authority used. " + instruction + " "
+        "Explain the observer or test that demonstrates the fix on the supplied candidate. "
         "Confirm which neighboring approvals were protected using the supplied comparison. State the actual "
         "remaining limitation if the evidence supports only a partial correction.",
-        [
-            tasks.source("finding", finding),
-            tasks.source("planned-checks", plan),
-            tasks.source("corrected-artifact", payload),
-            tasks.source("verified-tools", tool_results),
-            tasks.source("scope-comparison", changes),
-        ],
-        tasks.obj(authority=T, corrected_excerpt=T, observed_result=T, protected_evidence=T),
+        sources,
+        tasks.obj(authority=T, **fields, observed_result=T, protected_evidence=T),
         checked,
         repair={**stamp, "verified_candidate": evidence["baseline"]},
     )
