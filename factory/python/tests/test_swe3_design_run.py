@@ -604,6 +604,8 @@ def test_swe3_whole_inspection_receives_inline_measurement_limits_without_fabric
     def inspect(_, scope, checks, inputs, **kwargs):
         if scope != "whole":
             return {}
+        assert kwargs["first"] == 1
+        assert not any(s["path"] == "inherited-assumption-implementation" for s in inputs)
         resources = json.loads(next(s["text"] for s in inputs if s["path"] == "trace-and-tools"))
         assert resources["unit_resource_measurement"] == {uid: facts}
         assert checks[0][0] == key and "do not infer zero" in checks[0][1]
@@ -634,8 +636,10 @@ def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_
             {"check": "S3-SP-01", "status": "FINDING", "evidence": "original-uspec-review"},
         ], method_open=[], view_fingerprints={"sequence": "sealed-view"}, implementation_fingerprints={"code": "sealed-code"})
 
-    def sources(baseline, model_units):
-        return [tasks.source("handoff", {"candidate_baseline": baseline, "input_receipt": "same-architecture-receipt"})] + [
+    def sources(baseline, model_units, pilot=()):
+        return [tasks.source("handoff", {
+            "candidate_baseline": baseline, "input_receipt": "same-architecture-receipt", "pilot": pilot,
+        })] + [
             tasks.source(path, path) for path in (
                 "agreed-architecture", "trace-and-tools", "design-decisions", "set-quality-assessment", "rework-and-handoff-controls",
             )
@@ -664,6 +668,7 @@ def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_
         assert "concurrency" not in seen[2][2][uid]
     assert "HAL_TIM_Base_Init" in seen[0][2]["inherited-assumption-implementation"]
     assert "LL_TIM_EnableCounter" not in seen[0][2]["inherited-assumption-implementation"]
+    assert "LL_TIM_SetEncoderMode" not in seen[0][2]["inherited-assumption-implementation"]
     assert "set-quality-assessment" in seen[2][2] and "rework-and-handoff-controls" in seen[2][2]
     original = list(seen)
     corrected = deepcopy(units)
@@ -678,6 +683,12 @@ def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_
     seen.clear()
     review.inspect_full_design(None, checks, sources("new-view-baseline", corrected), corrected, architecture, constraints, guided=True)
     assert seen[1] != original[1]
+    seen.clear()
+    pilot = ["HAL_TIM_Base_Init", "LL_TIM_EnableCounter"]
+    off_pilot = [{"affected_operations": ["HAL_TIM_Base_Init", "LL_TIM_SetEncoderMode"]}]
+    review.inspect_full_design(None, checks, sources("pilot-baseline", units, pilot), units, architecture, off_pilot, guided=True)
+    assert set(json.loads(seen[0][2]["inherited-assumption-implementation"])) == {"HAL_TIM_Base_Init"}
+    assert set(check for _, ids, _ in seen for check in ids) == {key for key, _ in checks}
 
 
 @pytest.mark.parametrize("changed", [None, "contract", "code", "inspection", "author_receipt"])

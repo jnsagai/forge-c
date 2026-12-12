@@ -378,7 +378,7 @@ def unit_assumptions(inventory, operations, component_scopes):
 
 
 def inspect_full_design(runner, checks, sources, unit_summaries, architecture, assumptions, *, guided=False):
-    """Keep the complete cross-unit interface data out of packets for unrelated whole-design checks."""
+    """Keep dependency-specific whole-design checks stable when unrelated evidence changes."""
     inventory = {row["path"]: row for row in sources}
     compact_units = [
         tasks.source(uid, {**unit, "public_interfaces": {
@@ -413,6 +413,9 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
         if "affected_operations" in row:
             cited.update(row["affected_operations"])
         cited.update(set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", str(row))) & interfaces.keys())
+    if scope.get("pilot"):
+        # Full allocation remains in the inherited-assumption evidence. The pilot has signatures only for its units.
+        cited.intersection_update(interfaces)
     inherited_interfaces = tasks.source("inherited-assumption-implementation", {op: interfaces[op] for op in sorted(cited)})
     batches = (
         ({"S3-IN-01", "S3-IN-02"}, [
@@ -429,15 +432,16 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
             ) if k in inventory
         ] + compact_units),
     )
-    if set().union(*(ids for ids, _ in batches)) != {key for key, _ in checks}:
+    if not {key for key, _ in checks} <= set().union(*(ids for ids, _ in batches)):
         raise ValueError("SWE3_WHOLE_REVIEW_PACKET_SCOPE_CHANGED")
     outcomes = {}
     first = 1
     options = {"guided": True} if guided else {}
     for ids, evidence in batches:
         assigned = [(key, detail) for key, detail in checks if key in ids]
-        outcomes.update(inspect(runner, "whole", assigned, evidence, first=first, **options))
-        first += len(assigned)
+        if assigned:
+            outcomes.update(inspect(runner, "whole", assigned, evidence, first=first, **options))
+            first += len(assigned)
     return outcomes
 
 
@@ -697,8 +701,8 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             )
             for key, detail in whole_checks
         ]
-    if order["pilot_operations"]:
-        whole = inspect(runner, "whole", whole_checks, global_sources, guided=order.get("acceptance_evidence_version") == 1)
+    if order["pilot_operations"] and order.get("acceptance_evidence_version") != 1:
+        whole = inspect(runner, "whole", whole_checks, global_sources)
     else:
         whole = inspect_full_design(
             runner, whole_checks, global_sources, unit_summaries, architecture,
