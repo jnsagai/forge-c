@@ -1198,14 +1198,23 @@ def static_identifier_bindings(bundle, operations, typedefs):
     return {key: next(iter(names)) for key, names in groups.items() if len(names) == 1}
 
 
-def bind_static_elements(elements, types, identifiers):
+def bind_static_elements(elements, types, identifiers, source_elements=()):
     def bind(text):
         return re.sub(r"\b[A-Za-z_]\w*\b", lambda m: identifiers.get(m[0].replace("_", "").casefold(), m[0]), text)
 
-    return [
+    nodes = [
         {**node, "name": bind(node["name"]), "members": [bind(member) for member in node["members"]]}
         for node in bind_declared_pointer_types(elements, types)
     ]
+    if not source_elements:
+        return nodes
+    unit, *declarations = source_elements
+    same_unit = [node for node in nodes if node["kind"] == "unit" and node["name"] == unit["name"]]
+    if len(same_unit) == 1:
+        authored = same_unit[0]
+        unit = {**unit, "members": authored["members"]}
+        nodes.remove(authored)
+    return [unit, *declarations, *nodes]
 
 
 def source_static_elements(unit, signatures, evidence):
@@ -1424,11 +1433,9 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         def verify_elements(doc):
             members = doc[key]
             if kind == "static":
-                members = bind_static_elements(members, types, static_identifiers)
-                if source_elements:
-                    if any(node["kind"] in {"type", "operation"} for node in members):
-                        return ["SWE3_DIAGRAM_SOURCE_DECLARATION:use the supplied C operations and types as declared"]
-                    members = [*source_elements, *members]
+                if source_elements and any(node["kind"] in {"type", "operation"} for node in members):
+                    return ["SWE3_DIAGRAM_SOURCE_DECLARATION:use the supplied C operations and types as declared"]
+                members = bind_static_elements(members, types, static_identifiers, source_elements)
             try:
                 diagrams.element_names(kind, members)
             except ValueError as exc:
@@ -1473,7 +1480,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         )
         elements = {key: declaration["answer"][key]}
         if kind == "static":
-            elements = {key: [*source_elements, *bind_static_elements(elements[key], types, static_identifiers)]}
+            elements = {key: bind_static_elements(elements[key], types, static_identifiers, source_elements)}
         if bit_effects:
             elements[key], declaration_repairs = correct_static_bit_members(runner, step, elements[key], bit_effects, contracts, repair)
             if next(diagram_bit_state_conflicts(elements[key], bit_effects), None):

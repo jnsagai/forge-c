@@ -997,6 +997,7 @@ def test_swe3_static_declaration_anchors_operations_and_types_to_the_delivered_s
     }
     extra = {"kind": "helper", "name": "Counter mode", "members": ["Counter configuration", "HALTIM_COUNTERMODE_UP"]}
     normalized_extra = {**extra, "members": ["Counter configuration", "TIM_COUNTERMODE_UP"]}
+    authored_unit = {"kind": "unit", "name": "SWU-HAL-10", "members": ["Timer lifecycle"]}
     links = {"relationships": [{"source": op, "target": "HAL_TIM_StateTypeDef", "relationship": "Reset handle state"}],
              "rationale": "Matches the documented handle type."}
     monkeypatch.setattr(design, "render_diagram", lambda _: b"<svg></svg>")
@@ -1016,10 +1017,13 @@ def test_swe3_static_declaration_anchors_operations_and_types_to_the_delivered_s
                     "SWE3_DIAGRAM_SOURCE_DECLARATION"
                 )
                 assert verify({"elements": [{**extra, "name": op}]})[0].startswith("SWE3_DIAGRAM_DUPLICATE_ELEMENT")
+                assert verify({"elements": [authored_unit, {**authored_unit, "members": ["Different scope"]}]})[0].startswith(
+                    "SWE3_DIAGRAM_DUPLICATE_ELEMENT"
+                )
                 assert verify({"elements": [{**extra, "members": ["HAS_StatusTypeDef"]}]})[0].startswith(
                     "SWE3_DIAGRAM_UNDECLARED_TYPE"
                 )
-                answer = {"elements": [extra]}
+                answer = {"elements": [authored_unit, extra]}
             else:
                 assert verify({**links, "relationships": [{**links["relationships"][0], "relationship": "uses HAS_StateTypeDef"}]})
                 rejected = verify({**links, "relationships": [{**links["relationships"][0], "relationship": "writes HAS_STATE_RESET"}]})
@@ -1034,6 +1038,7 @@ def test_swe3_static_declaration_anchors_operations_and_types_to_the_delivered_s
     assert bound[op] == [f"HAL_StatusTypeDef {op}(TIM_HandleTypeDef *htim)"]
     assert bound["HAL_TIM_StateTypeDef"] == ["HAL_TIM_STATE_READY", "HAL_TIM_STATE_RESET"]
     assert bound["TIM_HandleTypeDef"] == ["HAL_TIM_StateTypeDef State"]
+    assert result["answer"]["elements"][0] == authored_unit
     assert result["answer"]["elements"][-1] == normalized_extra
 
 
