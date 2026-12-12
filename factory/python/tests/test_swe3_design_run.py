@@ -593,6 +593,23 @@ def test_swe3_compare_mode_register_correction_respects_the_sealed_timer_scope(t
     assert not design.compare_mode_register_scope_issues(bundle, operation, accepted)
 
 
+def test_swe3_oracle_uses_registers_from_the_supported_timer_under_test():
+    from forge_factory.lrtx import swe3_design as design
+
+    scope = {"files": {design.TIM2_TO_5_MANUAL: "sealed-approval"}}
+    operation = "HAL_TIM_Base_DeInit"
+    item = {
+        "statement": "The driver shall clear TIMx_CR1.CEN.",
+        "oracle": "Call on an initialised TIM2 handle with zero in TIM1_CCER, then observe TIM1_CR1.CEN.",
+    }
+    findings = design.timer_oracle_instance_issues(scope, operation, item)
+    assert {issue.split(":")[1] for issue in findings} == {"TIM1_CCER", "TIM1_CR1"}
+    fixed = {**item, "oracle": "Call on a TIM2 handle with zero in TIM2_CCER. Observe TIM2_CR1.CEN. Locator: TIM1_CR1."}
+    assert not design.timer_oracle_instance_issues(scope, operation, fixed)
+    unsupported = {**item, "oracle": "Call on an unsupported TIM1 handle and observe no change in TIM1_CR1."}
+    assert not design.timer_oracle_instance_issues(scope, operation, unsupported)
+
+
 def test_swe3_contract_rejects_input_only_for_a_directly_written_handle(monkeypatch):
     from forge_factory.lrtx import swe3_design as design
 

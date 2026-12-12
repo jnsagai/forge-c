@@ -510,7 +510,8 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     behavior = (assertion_return_issues(bundle, item, operation_code)
                 + precondition_status_issues(bundle, op, item)
                 + counter_direction_issues(bundle, op, item)
-                + compare_mode_register_scope_issues(bundle, op, item))
+                + compare_mode_register_scope_issues(bundle, op, item)
+                + timer_oracle_instance_issues(bundle, op, item))
     return masks + oracle + behavior + [
         issue for issue in names if issue.split(":", 2)[1] not in mask_names
     ]
@@ -548,6 +549,25 @@ def compare_mode_register_scope_issues(bundle, op, item):
         return []
     return [f"SWE3_USPEC_REGISTER_SCOPE:{','.join(unsupported)}:RM0486 Rev4 chapter 54 register definitions "
             f"for TIM2–TIM5 specify {' and '.join(sorted(registers))}."]
+
+
+def timer_oracle_instance_issues(bundle, op, item):
+    if not op.startswith(("HAL_TIM_", "LL_TIM_")) or not bundle.get("files", {}).get(TIM2_TO_5_MANUAL):
+        return []
+    procedure = re.split(r"\bLocator\s*:", item["oracle"], maxsplit=1, flags=re.IGNORECASE)[0]
+    supported = {"2", "3", "4", "5"}
+    instances = set(re.findall(r"\bTIM(\d{1,2})\s+(?:handle|instance|peripheral)\b",
+                               item["statement"] + "\n" + procedure, flags=re.IGNORECASE))
+    if len(instances) != 1 or not instances <= supported:
+        return []
+    instance, = instances
+    names = {match[0] for match in re.finditer(r"\bTIM(\d{1,2})_[A-Z][A-Z0-9]*\b", procedure)
+             if match[1] not in supported}
+    return [
+        f"SWE3_USPEC_ORACLE_TIMER_INSTANCE:{register}:the procedure uses a TIM{instance} handle in the approved "
+        "TIM2–TIM5 scope. Observe that instance's registers."
+        for register in sorted(names)
+    ]
 
 
 def assertion_return_issues(bundle, item, operation_code):
