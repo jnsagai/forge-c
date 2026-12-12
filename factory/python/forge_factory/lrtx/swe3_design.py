@@ -28,6 +28,11 @@ POINTER_TYPE = re.compile(r"\b([A-Za-z_]\w*)(?:\s+(?:const|volatile|restrict))*\
 TYPEDEF_NAME = re.compile(r"\b[A-Za-z_]\w*TypeDef\b")
 TYPEDEF_BODY = re.compile(r"\btypedef\s+(?:enum|struct)\b[^;{}]*\{([^{}]*)\}\s+([A-Za-z_]\w*TypeDef)\s*;")
 TYPEDEF_FIELD = re.compile(r"\b([A-Za-z_]\w*TypeDef)(?:\s*\*+\s*|\s+)([A-Za-z_]\w*)\s*(?:\[[^\]\n]+\])?\s*;")
+TYPED_DECLARATION = re.compile(
+    r"(?m)^[ \t]*((?:(?:const|volatile|__IO|__I|__O|__IM|__OM|__IOM)\s+)*"
+    r"(?:[A-Za-z_]\w*TypeDef|u?int(?:8|16|32|64)_t)"
+    r"(?:\s*\*+\s*|\s+)[A-Za-z_]\w*(?:\s*\[[^\]\n]+\])*)[ \t]*;"
+)
 DIRECT_BIT_WRITE = re.compile(
     r"\{\s*(SET_BIT|CLEAR_BIT)\s*\(\s*\w+\s*->\s*(\w+)\s*,\s*([A-Z][A-Z0-9_]+)\s*\)\s*;\s*\}\s*$"
 )
@@ -1122,8 +1127,11 @@ def sealed_typedef_facts(source, files):
         for body, name in TYPEDEF_BODY.findall(code):
             fields = sorted(set(TYPEDEF_FIELD.findall(body)))
             enumerators = sorted(set(re.findall(r"^\s*([A-Z][A-Z0-9_]+)\s*=", body, re.M)))
-            if fields or enumerators:
-                definitions.setdefault(name, []).append({"path": path, "fields": fields, "enumerators": enumerators})
+            declarations = sorted({" ".join(field.split()) for field in TYPED_DECLARATION.findall(body)})
+            if fields or enumerators or declarations:
+                definitions.setdefault(name, []).append({
+                    "path": path, "fields": fields, "enumerators": enumerators, "declarations": declarations,
+                })
     return frozenset(names), definitions
 
 
@@ -1198,6 +1206,22 @@ def bind_static_elements(elements, types, identifiers):
         {**node, "name": bind(node["name"]), "members": [bind(member) for member in node["members"]]}
         for node in bind_declared_pointer_types(elements, types)
     ]
+
+
+def source_static_elements(unit, signatures, evidence):
+    """Supply exact C declarations for the author to connect in the static model."""
+    if not any(evidence.values()) or not unit["id"].startswith("SWU-"):
+        return []
+    nodes = [{"name": unit["id"], "kind": "unit", "members": []}]
+    for op, signature in sorted(signatures.items()):
+        params = ", ".join(f"{p['type']} {p['name']}".replace("* ", "*") for p in signature["params"]) or "void"
+        nodes.append({
+            "name": op, "kind": "operation", "members": [f"{signature['returns']} {op}({params})"],
+        })
+    for name, definitions in evidence.items():
+        common = set.intersection(*(set(src["declarations"] + src["enumerators"]) for src in definitions)) if definitions else []
+        nodes.append({"name": name, "kind": "type", "members": sorted(common)})
+    return nodes
 
 
 def diagram_api_spelling_issues(bundle, operations, text):
@@ -1336,6 +1360,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
     signatures = {op: bundle["functions"][op] for op in contracts} if bundle is not None and kind == "static" else {}
     typedefs, type_evidence = static_type_evidence(bundle, signatures) if kind == "static" and signatures else (None, {})
     static_identifiers = static_identifier_bindings(bundle, signatures, typedefs)
+    source_elements = source_static_elements(unit, signatures, type_evidence)
 
     def verify(doc):
         try:
@@ -1384,6 +1409,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         data.append(tasks.source("pointer-types-in-delivered-signatures", sorted(types.values())))
     if type_evidence:
         data.append(tasks.source("typedefs-and-fields-in-delivered-source", type_evidence))
+    if source_elements:
+        data.append(tasks.source("sealed-structural-elements", source_elements))
     if architecture:
         data.append(tasks.source("accepted-architecture", architecture))
     schema = diagrams.SCHEMAS[kind]
@@ -1398,6 +1425,10 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             members = doc[key]
             if kind == "static":
                 members = bind_static_elements(members, types, static_identifiers)
+                if source_elements:
+                    if any(node["kind"] in {"type", "operation"} for node in members):
+                        return ["SWE3_DIAGRAM_SOURCE_DECLARATION:use the supplied C operations and types as declared"]
+                    members = [*source_elements, *members]
             try:
                 diagrams.element_names(kind, members)
             except ValueError as exc:
@@ -1418,6 +1449,15 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             "prose to the corresponding detailed-design views and USPECs. "
             if kind == "static" else ""
         )
+        inventory_schema = schema["properties"][key]
+        if source_elements:
+            instructions = (
+                "The source evidence supplies every C operation and typed declaration. Author only any additional "
+                "component, software unit, register, helper or architecture-interface nodes needed for structural "
+                "relationships. Use an empty array when the supplied elements suffice. Do not copy their declarations. "
+            )
+            extra_node = tasks.obj(name=T, kind=diagrams.choice("component", "unit", "register", "helper", "interface"), members=tasks.array(T))
+            inventory_schema = tasks.array(extra_node)
         declaration = runner.perform(
             "author",
             "declare-" + step,
@@ -1426,14 +1466,14 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             + instructions
             + "The subsequent task will connect exactly these elements. Return only the declarations.",
             data,
-            tasks.obj(**{key: schema["properties"][key]}),
+            tasks.obj(**{key: inventory_schema}),
             verify_elements,
             criteria=BASE_RULES,
             repair=repair,
         )
         elements = {key: declaration["answer"][key]}
         if kind == "static":
-            elements = {key: bind_static_elements(elements[key], types, static_identifiers)}
+            elements = {key: [*source_elements, *bind_static_elements(elements[key], types, static_identifiers)]}
         if bit_effects:
             elements[key], declaration_repairs = correct_static_bit_members(runner, step, elements[key], bit_effects, contracts, repair)
             if next(diagram_bit_state_conflicts(elements[key], bit_effects), None):

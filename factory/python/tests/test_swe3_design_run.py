@@ -975,7 +975,7 @@ def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requir
     assert not design.diagram_type_issues("N1 -> N2 : read TIM_TypeDef* and TIM_TypeDef const *", types)
 
 
-def test_swe3_static_declaration_rejects_invented_nonpointer_typedefs(tmp_path, monkeypatch):
+def test_swe3_static_declaration_anchors_operations_and_types_to_the_delivered_source(tmp_path, monkeypatch):
     from hashlib import sha256
     import json
 
@@ -995,11 +995,8 @@ def test_swe3_static_declaration_rejects_invented_nonpointer_typedefs(tmp_path, 
         "catalog": {op: {"text": "return HAL_OK;"}},
         "functions": {op: {"returns": "HAL_StatusTypeDef", "params": [{"name": "htim", "type": "TIM_HandleTypeDef *"}]}},
     }
-    nodes = [
-        {"kind": "type", "name": "HAL_TIM_StateTypeDef",
-         "members": ["HAL_TIM_STATE_RESET", "HAL_TIM_STATE_READY", "TIM_COUNTERMODE_UP", "TIM_HandleTypeDef handle"]},
-        {"kind": "operation", "name": op, "members": [f"signature HAL_StatusTypeDef {op}(TIM_HandleTypeDef *htim)"]},
-    ]
+    extra = {"kind": "helper", "name": "Counter mode", "members": ["Counter configuration", "HALTIM_COUNTERMODE_UP"]}
+    normalized_extra = {**extra, "members": ["Counter configuration", "TIM_COUNTERMODE_UP"]}
     links = {"relationships": [{"source": op, "target": "HAL_TIM_StateTypeDef", "relationship": "Reset handle state"}],
              "rationale": "Matches the documented handle type."}
     monkeypatch.setattr(design, "render_diagram", lambda _: b"<svg></svg>")
@@ -1013,20 +1010,16 @@ def test_swe3_static_declaration_rejects_invented_nonpointer_typedefs(tmp_path, 
                 typedefs = json.loads(next(row["text"] for row in evidence if row["path"] == "typedefs-and-fields-in-delivered-source"))
                 assert ["HAL_TIM_StateTypeDef", "State"] in typedefs["TIM_HandleTypeDef"][0]["fields"]
                 assert "HAL_TIM_STATE_RESET" in typedefs["HAL_TIM_StateTypeDef"][0]["enumerators"]
-                invented = [
-                    {**nodes[0], "name": "HAS_StateTypeDef"},
-                    {**nodes[1], "members": [nodes[1]["members"][0].replace("HAL_StatusTypeDef", "HAS_StatusTypeDef")]},
-                ]
-                assert [issue.split(":")[1] for issue in verify({"elements": invented})] == ["HAS_StateTypeDef", "HAS_StatusTypeDef"]
-                aliases = [
-                    {"kind": "type", "name": "HALTIM_StateTypeDef",
-                     "members": ["HALTIM_STATE_RESET", "HAL_TIM_STATE_READY", "HALTIM_COUNTERMODE_UP",
-                                 "HALTIM_HandleTypeDef handle"]},
-                    {"kind": "operation", "name": "HALTIM_Base_DeInit",
-                     "members": ["signature HALStatusTypeDef HALTIM_Base_DeInit(HALTIM_HandleTypeDef *htim)"]},
-                ]
-                assert verify({"elements": [*aliases, nodes[0]]})[0].startswith("SWE3_DIAGRAM_DUPLICATE_ELEMENT")
-                answer = {"elements": aliases}
+                source_nodes = json.loads(next(row["text"] for row in evidence if row["path"] == "sealed-structural-elements"))
+                assert {node["name"] for node in source_nodes} >= {op, "HAL_TIM_StateTypeDef", "TIM_HandleTypeDef"}
+                assert verify({"elements": [{"kind": "type", "name": "HAS_StateTypeDef", "members": []}]})[0].startswith(
+                    "SWE3_DIAGRAM_SOURCE_DECLARATION"
+                )
+                assert verify({"elements": [{**extra, "name": op}]})[0].startswith("SWE3_DIAGRAM_DUPLICATE_ELEMENT")
+                assert verify({"elements": [{**extra, "members": ["HAS_StatusTypeDef"]}]})[0].startswith(
+                    "SWE3_DIAGRAM_UNDECLARED_TYPE"
+                )
+                answer = {"elements": [extra]}
             else:
                 assert verify({**links, "relationships": [{**links["relationships"][0], "relationship": "uses HAS_StateTypeDef"}]})
                 rejected = verify({**links, "relationships": [{**links["relationships"][0], "relationship": "writes HAS_STATE_RESET"}]})
@@ -1037,7 +1030,11 @@ def test_swe3_static_declaration_rejects_invented_nonpointer_typedefs(tmp_path, 
 
     result = design.design_view(Author(), {"id": "SWU-HAL-10", "responsibility": "Base lifecycle"}, "static",
                                 {op: {}}, bundle=bundle)
-    assert result["answer"]["elements"] == nodes
+    bound = {row["name"]: row["members"] for row in result["answer"]["elements"]}
+    assert bound[op] == [f"HAL_StatusTypeDef {op}(TIM_HandleTypeDef *htim)"]
+    assert bound["HAL_TIM_StateTypeDef"] == ["HAL_TIM_STATE_READY", "HAL_TIM_STATE_RESET"]
+    assert bound["TIM_HandleTypeDef"] == ["HAL_TIM_StateTypeDef State"]
+    assert result["answer"]["elements"][-1] == normalized_extra
 
 
 def test_swe3_static_declaration_rejects_an_inverted_single_bit_idempotence_note(tmp_path, monkeypatch):
