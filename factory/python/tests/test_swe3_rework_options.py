@@ -120,3 +120,17 @@ def test_atomicity_repair_replaces_only_the_named_item_and_appends_its_second_ob
     save(interfaces, after)
     with pytest.raises(ValueError, match="SWE3_CORRECTION_CHANGED_PROTECTED_WORK"):
         rework.self_check(runner, plan, finding, before, tmp_path, tmp_path, evidence, stamp)
+
+
+def test_next_rework_sees_the_actual_comparison_for_the_same_finding():
+    target = "items/USPEC-HAL-10-01002/IQ-02"
+    regression = "units/SWU-HAL-10/S3-DD-02"
+    attempt = {"finding": target, "outcome": "No verified closure without regressions or newly introduced findings",
+               "closed": [target], "introduced": [regression], "lost_approvals": [regression], "accepted": False,
+               "decision_sha256": "sealed-comparison", "trial": "prior-candidate"}
+    unrelated = {**attempt, "finding": "items/USPEC-LL-13-02003/IQ-06"}
+    assert rework.previous_attempts([attempt, unrelated], target) == [{
+        "outcome": attempt["outcome"], "accepted": False, "closed": [target],
+        "introduced": [regression], "lost_approvals": [regression], "decision_sha256": "sealed-comparison",
+    }]
+    assert rework.previous_attempts([attempt], unrelated["finding"]) == []

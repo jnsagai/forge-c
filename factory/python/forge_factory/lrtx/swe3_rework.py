@@ -383,6 +383,12 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         swe3_vendor.repair(ws, root, order, bundle, runner, op, stamp)
 
 
+def previous_attempts(history, finding):
+    """Keep the evidence from the most recent comparisons of the assigned finding."""
+    fields = ("outcome", "accepted", "closed", "introduced", "lost_approvals", "decision_sha256")
+    return [{key: row[key] for key in fields} for row in history if row["finding"] == finding][-2:]
+
+
 def run(ws, root, order, bundle, criteria, runner):
     from ..common import REPO_ROOT
     from .swe3_phase import publish
@@ -459,6 +465,7 @@ def run(ws, root, order, bundle, criteria, runner):
         local = tasks.TaskRunner(effort, root, order["profile"], criteria["sha256"], runner.previous)
         interfaces, permitted = inputs_for(current_ws, order, finding, bundle)
         options = {k: sorted(v) for k, v in permitted.items() if v}
+        comparisons = previous_attempts(state["history"], target)
         split = "SPLIT_USPEC" in options
         plan_schema = PLAN
         if split:
@@ -482,11 +489,14 @@ def run(ws, root, order, bundle, criteria, runner):
             "deviation or a tool limitation, select DECISION and cite the observed evidence without inventing a waiver. "
             "Source code may change only for a proven hardware disagreement with a permitted CODE target."
             + (" To split the assigned compound item into two atomic obligations, select SPLIT_USPEC and its exact ID."
-               if split else ""),
+               if split else "")
+            + (" Use the previous comparisons to retain proven parts of the correction and account for specific "
+               "regressions. Keep unrelated work fixed and report any issue outside the assigned scope."
+               if comparisons else ""),
             [
                 tasks.source("finding", finding),
                 tasks.source("valid-repair-targets", options),
-                tasks.source("previous-comparisons", [r["outcome"] for r in state["history"] if r["finding"] == target][-2:]),
+                tasks.source("previous-comparisons", comparisons),
             ],
             plan_schema,
             verify_plan,
@@ -498,6 +508,8 @@ def run(ws, root, order, bundle, criteria, runner):
             "baseline": state["baseline"],
             "attempt": number,
         }
+        if comparisons:
+            stamp["previous_comparisons"] = comparisons
         completed = detail / "validated-candidate.json"
         if not completed.exists():
             authored = detail / "authored-candidate.json"
