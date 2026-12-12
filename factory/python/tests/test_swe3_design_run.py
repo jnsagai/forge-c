@@ -566,7 +566,7 @@ def test_swe3_contract_checks_vendor_symbols_without_rejecting_architecture_ids(
     from forge_factory.lrtx import swe3_design as design
 
     op, rel = "HAL_TIM_Base_DeInit", "stm32n6xx_hal_tim.c"
-    code = "void HAL_TIM_Base_DeInit(void) { __HAL_TIM_DISABLE(htim); }"
+    code = "void HAL_TIM_Base_DeInit(void) { __HAL_TIM_DISABLE(htim); __HAL_UNLOCK(htim); }"
     (tmp_path / rel).write_text(code)
     bundle = {
         "source": tmp_path, "delivery": {"files": [{"path": rel, "sha256": sha256(code.encode()).hexdigest()}]},
@@ -574,13 +574,17 @@ def test_swe3_contract_checks_vendor_symbols_without_rejecting_architecture_ids(
         "handoff": {"design": {"interfaces": [{"id": "IF_TIM_HANDLE"}]}},
     }
     monkeypatch.setattr(design, "op_material", lambda *_: [])
-    corrected = {"parameters": [], "ordered_behavior": ["Call __HAL_TIM_DISABLE(htim) under IF_TIM_HANDLE."]}
+    corrected = {"parameters": [], "ordered_behavior": ["Call __HAL_TIM_DISABLE(htim) and __HAL_UNLOCK(htim) under IF_TIM_HANDLE."]}
 
     class Author:
         def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
             invented = {**corrected, "ordered_behavior": ["Call HE_TIM_QTimer_DISABLE(htim) under IF_TIM_HANDLE."]}
             assert verify(invented) == [
                 "SWE3_VENDOR_IDENTIFIER:HE_TIM_QTimer_DISABLE:use the exact sealed C or architecture identifier",
+            ]
+            invented_lock = {**corrected, "ordered_behavior": ["Call __HERQ_UNLOCK(htim) under IF_TIM_HANDLE."]}
+            assert verify(invented_lock) == [
+                "SWE3_VENDOR_IDENTIFIER:__HERQ_UNLOCK:use the exact sealed C or architecture identifier",
             ]
             assert not verify(corrected)
             return {"answer": corrected}

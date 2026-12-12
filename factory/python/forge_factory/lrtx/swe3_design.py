@@ -241,7 +241,9 @@ def op_material(bundle, unit, op):
 
 @lru_cache(maxsize=8)
 def sealed_vendor_identifiers(source, delivery, family):
-    names = re.compile(rf"\b_*[A-Z][A-Z0-9_]*_{re.escape(family)}_[A-Za-z0-9_]+\b")
+    names = re.compile(
+        rf"\b(?:_*[A-Z][A-Z0-9_]*_{re.escape(family)}_[A-Za-z0-9_]+|__[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b"
+    )
     found = set()
     for path, digest in delivery:
         raw = input_file(source, path).read_bytes()
