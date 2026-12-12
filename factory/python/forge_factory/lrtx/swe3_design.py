@@ -1037,6 +1037,14 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
 
 def diagram_source(answer):
     """Keep authored PlantUML statements intact, with transport-independent physical lines."""
+    if "states" in answer:
+        connected = {row[key] for row in answer["transitions"] for key in ("source", "target")}
+        if missing := sorted(set(answer["states"]) - connected):
+            raise ValueError(
+                "SWE3_DIAGRAM_UNCONNECTED_STATES:"
+                + ", ".join(missing)
+                + ":connect each declared state through a source-supported transition"
+            )
     if any(field in answer for field in ("elements", "participants", "states", "steps")):
         return diagrams.to_plantuml(answer)
     if "lines" not in answer:

@@ -1559,6 +1559,22 @@ def test_named_relationship_cannot_reference_an_undeclared_participant():
         diagram_source(view)
 
 
+def test_state_view_requires_transitions_for_each_declared_state():
+    from forge_factory.lrtx.swe3_design import diagram_source
+
+    view = {"states": ["Idle", "Ready", "Busy"], "transitions": [
+        {"source": "INITIAL", "target": "Idle", "relationship": "Reset"},
+    ]}
+    with pytest.raises(ValueError, match="SWE3_DIAGRAM_UNCONNECTED_STATES:Busy, Ready:"):
+        diagram_source(view)
+    view["transitions"].extend([
+        {"source": "Idle", "target": "Ready", "relationship": "Initialisation succeeds"},
+        {"source": "Ready", "target": "Busy", "relationship": "Transfer starts"},
+        {"source": "Busy", "target": "Ready", "relationship": "Transfer finishes"},
+    ])
+    assert diagram_source(view).count("-->") == 4
+
+
 def test_author_relationship_choices_bind_to_frozen_element_names():
     from forge_factory.lrtx import swe3_diagrams as diagrams
     from jsonschema import Draft202012Validator
