@@ -637,6 +637,12 @@ def test_swe3_contract_checks_vendor_symbols_without_rejecting_architecture_ids(
             assert verify(invented_lock) == [
                 "SWE3_VENDOR_IDENTIFIER:__HERQ_UNLOCK:use the exact sealed C or architecture identifier",
             ]
+            aliases = {**corrected, "ordered_behavior": [
+                "Record HAS_STATE_RESET, then invoke HALTIM_Base_MspDeInit and TIMTIM_Base_MspInit.",
+            ]}
+            assert [issue.split(":")[1] for issue in verify(aliases)] == [
+                "HALTIM_Base_MspDeInit", "HAS_STATE_RESET", "TIMTIM_Base_MspInit",
+            ]
             assert not verify(corrected)
             return {"answer": corrected}
 
@@ -829,6 +835,8 @@ def test_swe3_static_declaration_rejects_invented_nonpointer_typedefs(tmp_path, 
                 answer = {"elements": nodes}
             else:
                 assert verify({**links, "relationships": [{**links["relationships"][0], "relationship": "uses HAS_StateTypeDef"}]})
+                rejected = verify({**links, "relationships": [{**links["relationships"][0], "relationship": "writes HAS_STATE_RESET"}]})
+                assert rejected[0].startswith("SWE3_VENDOR_IDENTIFIER:HAS_STATE_RESET:")
                 answer = links
             assert not verify(answer)
             return {"answer": answer, "receipt_sha256": task}

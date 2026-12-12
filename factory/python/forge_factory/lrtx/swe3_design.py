@@ -248,8 +248,10 @@ def op_material(bundle, unit, op):
 
 @lru_cache(maxsize=8)
 def sealed_vendor_identifiers(source, delivery, family):
+    family = re.escape(family)
     names = re.compile(
-        rf"\b(?:_*[A-Z][A-Z0-9_]*_{re.escape(family)}_[A-Za-z0-9_]+|__[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b"
+        rf"\b(?:(?:_*[A-Z][A-Z0-9_]*_{family}|(?:HAL|LL|HAS){family}|{family}{family}|HAS)_[A-Za-z0-9_]+"
+        r"|__[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b"
     )
     found = set()
     for path, digest in delivery:
@@ -268,11 +270,12 @@ def vendor_identifier_issues(bundle, op, contract):
         (row["path"], row["sha256"]) for row in bundle["delivery"]["files"] if row["path"].endswith((".c", ".h"))
     ))
     names, vendor = sealed_vendor_identifiers(bundle["source"], delivery, family[1])
-    architecture = set(names.findall(json.dumps(bundle["handoff"]["design"])))
+    architecture = set(names.findall(json.dumps(bundle.get("handoff", {}).get("design", {}))))
     cited = set(names.findall(json.dumps(contract)))
+    declared_operations = {op, *bundle.get("functions", {})}
     return [
         f"SWE3_VENDOR_IDENTIFIER:{name}:use the exact sealed C or architecture identifier"
-        for name in sorted(cited - vendor - architecture)
+        for name in sorted(cited - vendor - architecture - declared_operations)
     ]
 
 
@@ -1040,6 +1043,12 @@ def static_typedef_issues(text, known):
     ]
 
 
+def static_vendor_issues(bundle, operations, text):
+    families = {match[1]: op for op in operations if (match := re.match(r"(?:HAL|LL)_([A-Z0-9]+)_", op))}
+    return sorted({issue for op in families.values() for issue in vendor_identifier_issues(bundle, op, text)
+                   if not TYPEDEF_NAME.fullmatch(issue.split(":", 2)[1])})
+
+
 @lru_cache(maxsize=8)
 def sealed_bit_definitions(source, headers):
     definitions = defaultdict(set)
@@ -1168,6 +1177,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
                 return issues
             if typedefs is not None and (issues := static_typedef_issues(text, typedefs)):
                 return issues
+            if signatures and (issues := static_vendor_issues(bundle, signatures, unescape(text))):
+                return issues
             render_diagram(text)
         except ValueError as exc:
             return [str(exc)]
@@ -1216,8 +1227,11 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
                 return []
             members = bind_declared_pointer_types(doc[key], types) if types else doc[key]
             issues = static_signature_type_issues(members, signatures)
+            text = json.dumps(members)
             if typedefs is not None:
-                issues.extend(static_typedef_issues(json.dumps(members), typedefs))
+                issues.extend(static_typedef_issues(text, typedefs))
+            if signatures:
+                issues.extend(static_vendor_issues(bundle, signatures, text))
             return issues
 
         declaration = runner.perform(
