@@ -87,6 +87,9 @@
 
 ### Functional Requirements
 
+For factory features, state the shared behavior and identify which facts are supplied as module
+inputs. For scope-specific examples, describe the criteria that will also apply on another module.
+
 - **FR-001**: System MUST [specific capability, e.g., "allow users to create accounts"]
 - **FR-002**: System MUST [specific capability, e.g., "validate email addresses"]
 - **FR-003**: Users MUST be able to [key interaction, e.g., "reset their password"]
