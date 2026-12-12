@@ -353,6 +353,27 @@ def test_typed_source_digests_are_verified_and_reinspect_only_the_affected_trace
     assert [row[0] for row in calls[1][0]] == ["IQ-12"] and calls[1][1][-1] == proof
 
 
+def test_unannotated_vendor_output_review_keeps_the_tool_limit_and_scoped_oracle():
+    path = "software/hal/spi.c"
+    output = {"name": "status", "direction": "out", "domain": "SPI_Status", "constraints": "valid output pointer"}
+    report = {"status": "UNSUPPORTED", "issues": ["DEFENSIVE_C_NO_EXPLICIT_OUTPUT_CONTRACT"],
+              "metrics": {"source_sha256": "sealed-source-digest"}, "artifact_refs": ["lint-evidence"]}
+    op = {"path": path, "source_sha256": "sealed-source-digest", "locator": "SPI_Start:L6-L8",
+          "detailed_design": {"parameters": [output, {"name": "mode", "direction": "in"}]}}
+    data = {"operations": {"SPI_Start": op, "SPI_Stop": {**op, "source_sha256": "other-digest"}},
+            "items": {"SPI_Start": {"USPEC-HAL-08-01001": {"oracle": "Observe the expected SPI status."}}}}
+    tools = {"source_files": {path: "sealed-source-digest"}, "defensive_c": {path: report}}
+    evidence = json.loads(review.defensive_output_review_evidence(data, tools)["text"])
+    assert evidence["lint"] == {path: report}
+    assert set(evidence["operations"]) == {"SPI_Start"}
+    assert evidence["operations"]["SPI_Start"]["output_parameter_contracts"] == [output]
+    assert evidence["operations"]["SPI_Start"]["draft_SWE4_verification_objectives"] == {
+        "USPEC-HAL-08-01001": "Observe the expected SPI status.",
+    }
+    assert "await execution" in evidence["inspection_obligation"]
+    assert review.defensive_output_review_evidence(data, {**tools, "source_files": {path: "changed"}}) is None
+
+
 def test_ll_unit_reinspection_receives_actual_resource_scope_and_only_current_unit_decisions(tmp_path, monkeypatch):
     from forge_factory.lrtx.swe3_verification import unit_resource_measurement
 

@@ -814,6 +814,41 @@ def unit_correction_review(rework, uid, items, methods, baseline, original_sourc
     return None
 
 
+def defensive_output_review_evidence(data, unit_tools):
+    """Provide scoped verification evidence when untouched C lacks lint-specific output annotations."""
+    unsupported = {
+        path: result for path, result in unit_tools.get("defensive_c", {}).items()
+        if result["status"] == "UNSUPPORTED" and result["issues"] == ["DEFENSIVE_C_NO_EXPLICIT_OUTPUT_CONTRACT"]
+        and unit_tools.get("source_files", {}).get(path) == result["metrics"]["source_sha256"]
+    }
+    if not unsupported:
+        return None
+    operations = {
+        operation: {
+            "file": contract["path"], "source_locator": contract["locator"],
+            "output_parameter_contracts": [
+                direction for direction in contract["detailed_design"]["parameters"]
+                if direction["direction"] in ("out", "inout")
+            ],
+            "draft_SWE4_verification_objectives": {
+                spec: item["oracle"] for spec, item in data["items"].get(operation, {}).items()
+            },
+        }
+        for operation, contract in data["operations"].items()
+        if contract["path"] in unsupported
+        and contract["source_sha256"] == unsupported[contract["path"]]["metrics"]["source_sha256"]
+    }
+    if not operations:
+        return None
+    return tasks.source("scoped-defensive-output-evidence", {
+        "lint": {path: unsupported[path] for path in sorted({row["file"] for row in operations.values()})},
+        "operations": operations,
+        "inspection_obligation": "Verify source reads and writes against the operation output contract and its "
+        "draft SWE.4 oracle. Identify any missing or unobservable effect. The lint result remains UNSUPPORTED "
+        "and the test objectives await execution.",
+    })
+
+
 def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rework=None):
     table = check_lists(profile)
     architecture = bundle["handoff"]["design"]
@@ -938,6 +973,16 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
                 instruction, evidence = correction
                 verification_sources["S3-VE-03"] = [evidence]
                 unit_checks = [(key, detail + instruction if key == "S3-VE-03" else detail) for key, detail in unit_checks]
+        if original_implementation and "S3-VE-04" in profile["per_unit"]:
+            defensive = defensive_output_review_evidence(data, unit_tools)
+            if defensive:
+                verification_sources["S3-VE-04"] = [defensive]
+                unit_checks = [
+                    (key, detail + " Evaluate the source-bound alternative for the unsupported output-annotation lint. "
+                     "Use the supplied C, operation output contracts and draft test oracles. Record the analysis limit "
+                     "and report any unresolved defensive behavior or missing verification objective." if key == "S3-VE-04" else detail)
+                    for key, detail in unit_checks
+                ]
         unit_reviews[u["id"]] = inspect_unit_controls(
             runner, u["id"], unit_checks, src, verification_sources,
             guided=order.get("acceptance_evidence_version") == 1, staged=staged,
