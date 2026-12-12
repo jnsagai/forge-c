@@ -40,6 +40,40 @@ def test_module_completion_requires_a_reviewed_full_handoff():
     assert not accept(order, {**sealed, "holds": ["unresolved safety decision"]})
 
 
+def test_recovery_can_bind_an_independently_verified_rejected_regression(tmp_path, monkeypatch):
+    from forge_factory.lrtx import swe3_disposition as gate
+    from forge_factory.lrtx.swe2_acceptance import identity
+
+    checker = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["rejected_handoff_finding"]
+    finding = "units/SWU-LL-08/S3-VE-02"
+    root = tmp_path / "revisions/00001/detailed-design"
+    fingerprint, verdict_receipt = "a" * 64, "verified-regression-receipt"
+    order = {"order_sha256": "sealed-order"}
+    inspection = {"baseline": fingerprint, "verdicts": {"tool": "finding"}}
+    seal = identity(inspection)
+    save(root / "stages/independent_review.json", {"order": "sealed-order", "sha256": seal, "evidence": inspection})
+    comparison = {"accepted": False, "introduced": [finding], "lost_approvals": [finding],
+                  "trial": fingerprint, "inspected": seal}
+    decision_id = identity(comparison)
+    decision = root / "finding-closure.json"
+    save(decision, {**comparison, "decision_sha256": decision_id})
+    terminal = {"stop": {"reason_code": "NO_VERIFIED_PROGRESS", "comparisons": [decision_id]},
+                "rework_evidence": {"attempts": [{"path": str(decision.relative_to(tmp_path)),
+                                                "sha256": hashlib.sha256(decision.read_bytes()).hexdigest()}]}}
+    proof = {"rejected_attempt": 1, "comparison_sha256": decision_id, "finding_id": finding,
+             "inspector_receipt": verdict_receipt}
+    monkeypatch.setattr(gate, "verify_baseline", lambda snapshot, _: snapshot.name == fingerprint)
+    monkeypatch.setattr(gate, "assessment", lambda *a: {"holds": [finding], "findings": [
+        {"finding_id": finding, "receipt": verdict_receipt},
+    ]})
+    assert checker(tmp_path, order, terminal, proof)
+    assert not checker(tmp_path, order, terminal, {**proof, "inspector_receipt": "unrelated"})
+    assert not checker(tmp_path, order, terminal, {**proof, "rejected_attempt": 2})
+    assert not checker(tmp_path, order, {**terminal, "stop": None}, proof)
+    save(decision, {**comparison, "accepted": True, "decision_sha256": decision_id})
+    assert not checker(tmp_path, order, terminal, proof)
+
+
 @pytest.mark.parametrize("evidence_file", [
     "factory/python/forge_factory/brownfield/delivery.py",
     "factory/python/forge_factory/lrtx/swe3_verification.py",

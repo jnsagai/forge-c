@@ -167,7 +167,7 @@ def matches_failure(detail, change, reason, native=None):
     return bool(rejected and change["issue"] in max(rejected, key=lambda r: r["attempt"]).get("issues", []))
 
 
-def qualified_capa(orders, work_order, capa_id, fix_revision, source):
+def qualified_capa(orders, work_order, capa_id, fix_revision, source, evidence_ref=None):
     dbfile = orders.parent / "supervisor/incidents.sqlite3"
     with sqlite3.connect(dbfile.as_uri() + "?mode=ro", uri=True) as db:
         row = db.execute("SELECT record FROM cre_capa WHERE capa_id=?", (capa_id,)).fetchone()
@@ -176,11 +176,53 @@ def qualified_capa(orders, work_order, capa_id, fix_revision, source):
         capa = json.loads(row[0])
         links = set(db.execute("SELECT kind,ref FROM cre_capa_links WHERE capa_id=?", (capa_id,)))
     required = {("WORK_ORDER", work_order), ("FIX_REVISION", fix_revision), ("QUALIFIED_RUNTIME", source)}
+    if evidence_ref is not None:
+        required.add(("EVIDENCE", evidence_ref))
     return (
         capa.get("state") in {"EFFECTIVENESS_OBSERVING", "EFFECTIVE"}
         and capa.get("root_cause_status") == "VERIFIED"
         and bool(capa.get("prevention_test_id"))
         and required <= links
+    )
+
+
+def rejected_handoff_finding(detail, order, terminal, evidence):
+    """Verify a new hold from a sealed rejected reinspection that prevented progress."""
+    from forge_factory.lrtx import swe3_disposition as gate
+    from forge_factory.lrtx.swe2_acceptance import identity
+    from forge_factory.lrtx.swe3_handoff import review_profile
+
+    attempt = evidence.get("rejected_attempt")
+    attempts = terminal.get("rework_evidence", {}).get("attempts", [])
+    stop = terminal.get("stop") or {}
+    if (type(attempt) is not int or not 1 <= attempt <= len(attempts)
+            or stop.get("reason_code") != "NO_VERIFIED_PROGRESS"
+            or evidence.get("comparison_sha256") not in stop.get("comparisons", ())):
+        return False
+    root = detail / "revisions" / f"{attempt:05d}" / "detailed-design"
+    receipt = attempts[attempt - 1]
+    closure = root / "finding-closure.json"
+    if (closure.is_symlink() or not closure.resolve().is_relative_to(detail.resolve())
+            or receipt["path"] != str(closure.relative_to(detail))):
+        return False
+    raw = closure.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != receipt["sha256"]:
+        return False
+    record = json.loads(raw)
+    finding = evidence["finding_id"]
+    if (record["accepted"] or record["decision_sha256"] != evidence["comparison_sha256"]
+            or finding not in record["introduced"] or finding not in record["lost_approvals"]
+            or not re.fullmatch(r"[a-f0-9]{64}", record["trial"])):
+        return False
+    snapshot = root / "baselines" / record["trial"]
+    gate.verify_baseline(snapshot, order)
+    independent = read(root / "stages/independent_review.json")
+    if (independent["sha256"] != record["inspected"] or independent["sha256"] != identity(independent["evidence"])
+            or independent["order"] != order["order_sha256"] or independent["evidence"]["baseline"] != record["trial"]):
+        return False
+    verdict = gate.assessment(snapshot, detail, order, review_profile(), independent["evidence"])
+    return finding in verdict["holds"] and any(
+        row["finding_id"] == finding and row["receipt"] == evidence["inspector_receipt"] for row in verdict["findings"]
     )
 
 
@@ -216,7 +258,9 @@ def corrected_request(lane, orders, prior, request, rid, native=None):
             return None
     if change["source"] == request["source"] or adjacent(orders, change["work_order"]).exists():
         raise ValueError("SWE3_REPAIR_SOURCE_OR_ORDER_ALREADY_USED")
-    if not qualified_capa(orders, prior.name, change["capa_id"], change["fix_revision"], change["source"]):
+    extra_evidence = ([f"verified-independent-finding:{observed_handoff['inspector_receipt']}"]
+                      if observed_handoff and "rejected_attempt" in observed_handoff else [])
+    if not qualified_capa(orders, prior.name, change["capa_id"], change["fix_revision"], change["source"], *extra_evidence):
         return None
     candidate = checked_source(lane, change["source"])
     previous = checked_source(lane, request["source"])
@@ -229,11 +273,14 @@ def corrected_request(lane, orders, prior, request, rid, native=None):
             or terminal["package_status"] != "BLOCKED"
             or terminal["settings"]["manual_rework"]
             or terminal["receipt_sha256"] != observed_handoff["receipt_sha256"]
-            or observed_handoff["finding_id"] not in terminal["holds"]
-            or not any(
-                row["finding_id"] == observed_handoff["finding_id"] and row["receipt"] == observed_handoff["inspector_receipt"]
-                for row in terminal["open_findings"]
-            )
+        ):
+            return None
+        if "rejected_attempt" in observed_handoff:
+            if not rejected_handoff_finding(detail, order, terminal, observed_handoff):
+                return None
+        elif observed_handoff["finding_id"] not in terminal["holds"] or not any(
+            row["finding_id"] == observed_handoff["finding_id"] and row["receipt"] == observed_handoff["inspector_receipt"]
+            for row in terminal["open_findings"]
         ):
             return None
     return {**request, "work_order": change["work_order"], "previous": prior.name, "source": change["source"]}
