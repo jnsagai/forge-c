@@ -395,11 +395,15 @@ def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_us
 
     before = captured("original specification", "same delivered source")
     after = captured("reworked specification", "same delivered source")
-    assert {key for key in before if before[key] == after[key]} == implementation
-    assert all(("sealed-vendor-implementation", tasks.source("sealed-vendor-implementation", "same delivered source")["sha256"])
-               in after[key][1] for key in implementation)
+    code_and_design = {"ISO6-8.4.3-B", *(f"ISO6-8.4.5-{key}" for key in "ABCDE")}
+    code_and_specs = {f"ISO6-8.4.5-{key}" for key in "FGH"}
+    assert {key for key in before if before[key] == after[key]} == implementation | code_and_design
+    code_digest = tasks.source("sealed-vendor-implementation", "same delivered source")["sha256"]
+    with_code = implementation | code_and_design | code_and_specs
+    assert all(("sealed-vendor-implementation", code_digest) in after[key][1] for key in with_code)
+    assert all(any(path == "unit-specifications" for path, _ in after[key][1]) for key in code_and_specs)
     edited = captured("reworked specification", "changed source")
-    assert all(after[key] != edited[key] for key in implementation)
+    assert all(after[key] != edited[key] for key in with_code)
 
 
 def test_swe3_unit_specification_configuration_binds_exact_revision_without_claiming_acceptance(tmp_path):

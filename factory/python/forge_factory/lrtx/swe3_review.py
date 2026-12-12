@@ -452,12 +452,26 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
 
 
 def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, code):
-    """Keep delivered C checks bound to their code, contracts and tool evidence."""
-    design_checks = [(key, detail) for key, detail in checks if key not in implementation_ids]
-    code_checks = [(key, detail) for key, detail in checks if key in implementation_ids]
-    verdicts = inspect(runner, scope, design_checks, sources, guided=True)
+    """Give implementation properties the sealed C and retain unchanged design and code evidence."""
+    code_and_design = {"ISO6-8.4.3-B", *(f"ISO6-8.4.5-{key}" for key in "ABCDE")}
+    code_and_specs = {f"ISO6-8.4.5-{key}" for key in "FGH"}
+    covered_by_code = implementation_ids | code_and_design | code_and_specs
+    design_checks = [(key, detail) for key, detail in checks if key not in covered_by_code]
+    table6 = [(key, detail) for key, detail in checks if key in implementation_ids]
+    stable_properties = [(key, detail) for key, detail in checks if key in code_and_design]
+    linked_properties = [(key, detail) for key, detail in checks if key in code_and_specs]
     stable_sources = [row for row in sources if row["path"] not in {"unit-specifications", "unit-IQ"}]
-    verdicts.update(inspect(runner, scope, code_checks, [*stable_sources, code], first=len(design_checks) + 1, guided=True))
+    # Keep the existing Table 6 task number so its sealed verdicts can still be reused.
+    packets = (
+        (1, design_checks, sources),
+        (len(checks) - len(table6) + 1, table6, [*stable_sources, code]),
+        (len(checks) + 1, stable_properties, [*stable_sources, code]),
+        (len(checks) + len(stable_properties) + 1, linked_properties, [*sources, code]),
+    )
+    verdicts = {}
+    for first, assigned, evidence in packets:
+        if assigned:
+            verdicts.update(inspect(runner, scope, assigned, evidence, first=first, guided=True))
     return verdicts
 
 
