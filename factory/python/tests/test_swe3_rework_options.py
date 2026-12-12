@@ -62,6 +62,50 @@ def test_exact_uspec_repair_preserves_unrelated_fields(tmp_path, monkeypatch, te
     assert result["answer"]["items"] == [{**item, **corrected}]
 
 
+def test_digest_scope_repair_only_changes_the_authority_field(tmp_path, monkeypatch):
+    from forge_factory.common import sha256_bytes
+
+    uid, op, sid = "SWU-HAL-08", "SPI_Start", "USPEC-HAL-08-01001"
+    text = "void SPI_Start(void) {}"
+    excerpt = sha256_bytes(text.encode())
+    whole_file = sha256_bytes(('#include "spi.h"\n' + text).encode())
+    path, locator = "software/hal/spi.c", "SPI_Start:L6-L6"
+    prior = {"statement": "The SPI_Start function shall report success.", "requirements": ["SWR-002"],
+             "oracle": "Observe the expected success status.",
+             "authority": f"{path}#{locator} (source excerpt SHA-256 {excerpt})"}
+    operation = {"id": uid, "path": path, "locator": locator, "source_sha256": whole_file}
+    code = {"path": path, "locator": locator, "sha256": whole_file, "text": text}
+    save(tmp_path / "workproducts/SWE.3/operation_interfaces.json", {
+        "operations": {op: operation}, "items": {sid: {**prior, "unit": uid, "operation": op}}, "views": {},
+    })
+    save(tmp_path / vendor.REPORT, {"applicable": False})
+    save(tmp_path / "stages/detailed_design.json", {"evidence": {"operations": {op: {"answer": {}}}}})
+    save(tmp_path / "stages/decomposition.json", {"evidence": {"answer": {"units": []}}})
+    save(tmp_path / "stages/specification.json", {"evidence": {op: {"answer": {"items": [prior]}, "receipt_sha256": "prior"}}})
+    monkeypatch.setattr(rework.design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-002"}], "code": code})
+    monkeypatch.setattr(rework.design, "op_material", lambda *_: [])
+    finding = {"scope_id": sid, "group": "items", "check": "IQ-12", "target": f"{sid} authority SHA-256 field",
+               "action": "Reconcile the SHA-256 and document the distinct hash scope."}
+    order = {"order_sha256": "order", "units": [{"id": uid, "operations": [{"operation": op}]}]}
+    bundle = {"manifest": {"code_mode": "READ_ONLY"}, "catalog": {op: code}}
+    fixed = f"{prior['authority']}. The complete delivered file SHA-256 is {whole_file}."
+    _, allowed = rework.inputs_for(tmp_path, order, finding, bundle)
+    assert {key: values for key, values in allowed.items() if values} == {"USPEC": {sid}}
+
+    class Author:
+        def perform(self, role, task, prompt, sources, schema, verify, **kwargs):
+            assert role == "author" and schema["required"] == ["authority"]
+            assert schema["properties"]["authority"]["enum"] == [fixed]
+            assert verify({"authority": "A different scope."})
+            assert not verify({"authority": fixed})
+            return {"answer": {"authority": fixed, "requirements": ["SWR-999"]}, "receipt_sha256": "trace-receipt"}
+
+    rework.repair_one(tmp_path, tmp_path, order, bundle, Author(), finding,
+                      {"action": "USPEC", "target": sid}, {"baseline": "frozen"})
+    items = json.loads((tmp_path / "stages/specification.json").read_bytes())["evidence"][op]["answer"]["items"]
+    assert items == [{**prior, "authority": fixed}]
+
+
 def test_documentation_findings_cannot_offer_unqualified_vendor_edits(tmp_path):
     uid, item = "SWU-LL-13", "USPEC-LL-13-02001"
     counter_case, inline = "LL_TIM_SetCounter", "LL_TIM_EnableCounter"

@@ -61,6 +61,8 @@ def inputs_for(ws, order, finding, bundle):
         for kind in ("CONTRACT", "ADD_USPEC"):
             data[kind] = {op}
         data["CODE"] &= {op}
+        if digest_scope_repair(finding, interfaces["items"][key], interfaces["operations"][op], bundle):
+            data = {kind: (values if kind == "USPEC" else set()) for kind, values in data.items()}
     if finding["group"] == "presentation":
         data = {kind: (values if kind == "DECISION" else set()) for kind, values in data.items()}
     return interfaces, data
@@ -236,6 +238,18 @@ def oracle_locator_repair(finding, item):
     return item["oracle"].replace(match[1], match[2], 1)
 
 
+def digest_scope_repair(finding, item, operation, bundle):
+    """Keep a fingerprint-only correction within the assigned source authority field."""
+    action = finding.get("required_action", finding.get("action", ""))
+    if (finding.get("check") != "IQ-12" or not re.search(r"\b(?:sha[- ]?256|hash)\b", action, re.I)
+            or not re.search(r"\b(?:scope|excerpt|full[- ]file)\b", action, re.I)
+            or "authority" not in finding.get("target", "").casefold()):
+        return None
+    if not review.specification_digest_evidence(bundle, item["operation"], operation, item):
+        return None
+    return f"{item['authority']}. The complete delivered file SHA-256 is {operation['source_sha256']}."
+
+
 def terminology_repair(finding, item, *, registers=()):
     if finding.get("classification") != "PRESENTATION":
         return None
@@ -303,18 +317,27 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         split = kind == "SPLIT_USPEC"
         single_item = kind == "USPEC" and finding["group"] == "items"
         oracle_edit = oracle_locator_repair(finding, items[idx]) if single_item else None
+        authority_edit = (
+            digest_scope_repair(finding, scope["items"][target], scope["operations"][op], bundle)
+            if single_item and oracle_edit is None else None
+        )
         rule = swe3_module.rules(bundle).get("register_scope")
         registers = (
             design.register_scope(bundle, op, rule)
             if single_item and rule and re.search(rule["mention_pattern"], finding.get("action", "")) else ()
         )
-        terminology = terminology_repair(finding, items[idx], registers=registers) if single_item and oracle_edit is None else None
+        terminology = (terminology_repair(finding, items[idx], registers=registers)
+                       if single_item and oracle_edit is None and authority_edit is None else None)
 
         def revision(answer):
             if oracle_edit is not None:
                 if answer["oracle"] != oracle_edit:
                     raise ValueError("SWE3_ORACLE_LOCATOR_ONLY:replace only the assigned locator and preserve all other text")
                 amended = [{**items[idx], "oracle": answer["oracle"]}]
+            elif authority_edit is not None:
+                if answer["authority"] != authority_edit:
+                    raise ValueError("SWE3_USPEC_AUTHORITY_ONLY:use the verified digest scopes and preserve the obligation")
+                amended = [{**items[idx], "authority": answer["authority"]}]
             elif terminology:
                 token, choices = terminology
                 replacement = answer["replacement"]
@@ -357,6 +380,11 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
             prompt = "Apply only the assigned locator replacement. Return the complete oracle with its observation and expected result unchanged."
             sources.append(tasks.source("requested-oracle-locator-replacement", oracle_edit))
             schema = tasks.obj(oracle=T)
+        elif authority_edit is not None:
+            prompt = ("Select the verified source authority for the assigned traceability finding. "
+                      "The factory preserves the statement, test oracle and parent allocation.")
+            sources.append(tasks.source("verified-typed-authority", authority_edit))
+            schema = tasks.obj(authority={"type": "string", "enum": [authority_edit]})
         elif terminology:
             token, choices = terminology
             prompt = ("Select the source-defined register terminology for the assigned item. The factory changes only "
