@@ -10,7 +10,7 @@ from .swe3_review import verify_independent_source
 from .swe3_tasks import checked_receipt
 
 CATALOG = "workproducts/SWE.3/operation_interfaces.json"
-ITEM_TASK = re.compile(r"(?:cite-)?inspect-(USPEC-.+?)-[0-9]+(?:-(?:retained|IQ-[0-9]+))?$")
+ITEM_TASK = re.compile(r"(?:cite-)?inspect-(USPEC-.+?)-[0-9]+(?:-(?:retained|citations|IQ-[0-9]+))?$")
 
 
 def stamp(path):

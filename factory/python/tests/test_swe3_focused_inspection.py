@@ -27,7 +27,8 @@ def test_aggregate_inspection_keeps_the_same_evidence_after_a_native_checkpoint(
     }
 
 
-def test_focused_inspection_retains_valid_checks_and_independent_findings_across_orders(tmp_path, monkeypatch):
+@pytest.mark.parametrize("batch", [False, True])
+def test_focused_inspection_retains_valid_checks_and_independent_findings_across_orders(tmp_path, monkeypatch, batch):
     def order(name, prev):
         root = tmp_path / name / "detailed-design"
         data = {
@@ -77,28 +78,47 @@ def test_focused_inspection_retains_valid_checks_and_independent_findings_across
         calls.append(p["task"])
         assert p["role"] == "swe3-inspector"
         if p["task"] == "inspect-USPEC-X-1":
-            return {"errors": [], "doc": {"IQ-01": good, "IQ-02": bad}}
-        assert list(p["output_schema"]["properties"]) == ["IQ-02"]
+            initial = {"IQ-01": good, "IQ-02": bad}
+            if batch:
+                initial.update({"IQ-03": bad, "IQ-04": bad})
+            return {"errors": [], "doc": initial}
+        keys = list(p["output_schema"]["properties"])
+        if p["task"].endswith("-citations"):
+            assert batch and keys == ["IQ-02", "IQ-03", "IQ-04"]
+            menus = json.loads(next(s["text"] for s in p["sources"] if s["path"] == "verbatim-excerpt-menus"))
+            return {"errors": [], "doc": {
+                key: {"decision": "FINDING/TECHNICAL/USPEC", "evidence": next(iter(menus[key])),
+                      "verbatim": "altered" if key == "IQ-04" else "", "evaluation": bad["evaluation"],
+                      "action": bad["action"], "target": bad["target"]}
+                for key in keys
+            }}
+        assert keys == ["IQ-04" if batch else "IQ-02"]
         menu = json.loads(next(s["text"] for s in p["sources"] if s["path"] == "verbatim-excerpt-menu"))
         selected = next(iter(menu))
         assert menu[selected]["quotation"] == "Observe the actual return value during the alternate branch."
-        return {"errors": [], "doc": {"IQ-02": {
+        return {"errors": [], "doc": {keys[0]: {
             "decision": "FINDING/TECHNICAL/USPEC", "evidence": selected, "verbatim": "",
             "evaluation": bad["evaluation"], "action": bad["action"], "target": bad["target"],
         }}}
 
     monkeypatch.setattr(tasks.structured, "call", inspector)
     source = tasks.source("contract", "Observe the actual return value during the alternate branch.")
-    args = ("USPEC-X", [("IQ-01", "observable"), ("IQ-02", "complete")], [source])
+    criteria = [("IQ-01", "observable"), ("IQ-02", "complete")]
+    if batch:
+        criteria.extend([("IQ-03", "construction"), ("IQ-04", "traceability")])
+    args = ("USPEC-X", criteria, [source])
     decisions = review.inspect(runner, *args)
     roles = {"roles": runner.roles}
     records = inspector_records(first, roles)
-    assert len(calls) == 2 and len(records) == 2
+    expected_calls = ["inspect-USPEC-X-1", "cite-inspect-USPEC-X-1-IQ-02"]
+    if batch:
+        expected_calls = ["inspect-USPEC-X-1", "cite-inspect-USPEC-X-1-citations", "cite-inspect-USPEC-X-1-IQ-04"]
+    assert calls == expected_calls and len(records) == len(criteria)
     assert decisions["IQ-01"]["evaluation"] == good["evaluation"]
     assert decisions["IQ-02"]["status"] == "FINDING" and decisions["IQ-02"]["quotation"] == source["text"]
     runner.run, runner.previous = order("WO-NEXT", first), first
     assert review.inspect_specification(runner, *args, guided=True) == decisions
-    assert inspector_records(runner.run, roles) == records and len(calls) == 2
+    assert inspector_records(runner.run, roles) == records and calls == expected_calls
     raw = next((runner.run / "unverified-tasks/inspect-USPEC-X-1").glob("*.json"))
     changed = json.loads(raw.read_bytes())
     changed["answer"]["IQ-01"]["evaluation"] = "altered"

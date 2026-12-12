@@ -149,15 +149,64 @@ def verify_independent_source(root, record):
             raise ValueError("SWE3_REVIEW_DISPOSITION_CHANGED:" + check)
 
 
+def recover_citations(runner, draft, section, sources, refs, verify, *, receipt_only, skip=()):
+    menus = {key: citation_options(refs, draft["answer"][key]) for key, _ in section}
+
+    def disposition(key, raw):
+        try:
+            row = resolved_quote(raw, menus[key])
+        except ValueError as exc:
+            return None, [str(exc)]
+        return row, verify({key: row})
+
+    task = f"cite-{draft['task']}-citations"
+    try:
+        doc = runner.perform(
+            "inspector", task,
+            "Independently confirm each of these criteria against the frozen evidence. For an excerpt ID leave "
+            "verbatim empty. Otherwise select its bare E label and copy a short exact quotation. Retain the prior "
+            "judgment only when the evidence supports it. A finding needs its exact target and corrective action. "
+            "Leave both empty for PASS or JUSTIFIED.",
+            [*sources, tasks.source("previous-inspector-checks", {key: draft["answer"][key] for key in menus}),
+             tasks.source("verbatim-excerpt-menus", menus)],
+            tasks.obj(**{key: focused_schema(refs, menu) for key, menu in menus.items()}),
+            lambda answer: [message for key, raw in answer.items() for message in disposition(key, raw)[1]],
+            criteria=[f"{key}: {criterion}" for key, criterion in section],
+            return_review_proposal=True,
+            reserve=2400,
+            **({"receipt_only": True} if receipt_only else {}),
+        )
+    except ValueError as exc:
+        if not str(exc).startswith((f"SWE3_TASK_REQUIRES_MAINTENANCE:{task}:", f"SWE3_REPARTITION_REQUIRED:{task}:",
+                                   f"PACKET_TOO_LARGE:{task}:")):
+            raise
+        return []
+    if doc is None:
+        return []
+    corrected = []
+    for key, raw in doc["answer"].items():
+        if key in skip:
+            continue
+        row, errors = disposition(key, raw)
+        if not errors:
+            selection = raw["evidence"]
+            chosen = {selection: menus[key][selection]} if selection in menus[key] else {}
+            corrected.append(inspected_subset(runner, doc, draft["task"] + "-" + key, {key: row}, chosen))
+    return corrected
+
+
 def recover_checks(runner, draft, section, sources, refs, verify, menus, *, receipt_only=False):
     retained = {k: row for k, row in draft["answer"].items() if not verify({k: row})}
     rows, selected = resolve_batch_citations(retained, menus)
     corrected = [inspected_subset(runner, draft, draft["task"] + "-retained", rows, selected)] if retained else []
-    for key, criterion in section:
+    errors_by_check = {key: verify({key: draft["answer"][key]}) for key, _ in section if key not in retained}
+    citations = [(key, criterion) for key, criterion in section if key in errors_by_check
+                 and all(error.startswith("SWE3_REVIEW_CITATION:") for error in errors_by_check[key])]
+    recovered = set(retained)
+
+    def recover_one(key, criterion, reuse_only):
         original = draft["answer"][key]
-        if key in retained:
-            continue
-        errors = verify({key: original})
+        errors = errors_by_check[key]
         menu = citation_options(refs, original)
 
         def verify_one(doc, check=key, choices=menu):
@@ -185,7 +234,7 @@ def recover_checks(runner, draft, section, sources, refs, verify, menus, *, rece
             tasks.obj(**{key: focused_schema(refs, menu)}),
             verify_one,
             criteria=[f"{key}: {criterion}"],
-            **({"receipt_only": True} if receipt_only else {}),
+            **({"receipt_only": True} if reuse_only else {}),
         )
         if doc is None:
             return None
@@ -195,7 +244,28 @@ def recover_checks(runner, draft, section, sources, refs, verify, menus, *, rece
         rows = {key: resolved_quote(raw, chosen)}
         if verify(rows):
             raise ValueError("SWE3_UNVERIFIED_FOCUSED_INSPECTION:" + key)
-        corrected.append(inspected_subset(runner, doc, draft["task"] + "-" + key, rows, chosen))
+        return inspected_subset(runner, doc, draft["task"] + "-" + key, rows, chosen)
+
+    if 2 <= len(citations) <= 4:
+        for key, criterion in citations:
+            if existing := recover_one(key, criterion, True):
+                corrected.append(existing)
+                recovered.add(key)
+        reused = recover_citations(runner, draft, citations, sources, refs, verify, receipt_only=True, skip=recovered)
+        corrected.extend(reused)
+        recovered.update(key for receipt in reused for key in receipt["answer"])
+        pending = [(key, criterion) for key, criterion in citations if key not in recovered]
+        if len(pending) >= 2:
+            saved = recover_citations(runner, draft, pending, sources, refs, verify, receipt_only=receipt_only)
+            corrected.extend(saved)
+            recovered.update(key for receipt in saved for key in receipt["answer"])
+    for key, criterion in section:
+        if key in recovered:
+            continue
+        receipt = recover_one(key, criterion, receipt_only)
+        if receipt is None:
+            return None
+        corrected.append(receipt)
     return corrected
 
 
