@@ -429,6 +429,32 @@ def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_us
     assert repaired[notation] != changed_view[notation]
 
 
+def test_swe3_other_units_keep_the_same_correction_review_inputs():
+    from forge_factory.lrtx import swe3_review as review
+
+    original = {"software/ll/tim.h": "sealed-vendor-source"}
+    spec = "USPEC-HAL-10-01009"
+    previous = {"status": "FINDING", "receipt": "first-review", "evaluation": "Correct the register name"}
+    repaired = {"status": "PASS", "receipt": "new-review", "evaluation": "Register name matches the manual"}
+    rework = {
+        "baseline": "prior-baseline",
+        "plan": {"action": "USPEC", "target": spec},
+        "finding": {"group": "items", "scope_id": spec, "check": "IQ-03",
+                    "finding_id": f"items/{spec}/IQ-03", **previous},
+    }
+
+    initial = review.unit_correction_review(None, "SWU-LL-13", {}, {}, "prior-baseline", original)
+    other_unit = review.unit_correction_review(rework, "SWU-LL-13", {}, {}, "new-baseline", original)
+    assert initial == other_unit
+    _, paired = review.unit_correction_review(
+        rework, "SWU-HAL-10", {spec: {"IQ-03": repaired}}, {}, "new-baseline", original,
+    )
+    expected = '"candidate_baseline":"new-baseline"'
+    assert paired["path"] == "assigned-local-correction-and-regression-evidence"
+    assert expected in paired["text"]
+    assert review.unit_correction_review(rework, "SWU-LL-13", {}, {}, "new-baseline", None) is None
+
+
 def test_swe3_unit_specification_configuration_binds_exact_revision_without_claiming_acceptance(tmp_path):
     from hashlib import sha256
     from forge_factory.inspection.swtrace import UNITS_DIR

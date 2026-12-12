@@ -656,6 +656,31 @@ def unit_rework_evidence(rework, uid, items, methods, baseline):
     }
 
 
+def unit_correction_review(rework, uid, items, methods, baseline, original_sources):
+    trial = unit_rework_evidence(rework, uid, items, methods, baseline) if rework else None
+    if trial:
+        return (
+            " Evaluate verification of the currently assigned correction from the paired evidence. "
+            "Other open issues keep their own findings. The phase gate verifies the complete regression comparison "
+            "before accepting this change. Report missing or conflicting evidence for this correction.",
+            tasks.source("assigned-local-correction-and-regression-evidence", trial),
+        )
+    if original_sources:
+        return (
+            " This is the initial independent review of the unchanged delivery. A newly discovered "
+            "defect belongs to its affected check. Review the current conformance evidence. Require paired closure "
+            "and regression evidence when a correction for the defect is submitted.",
+            tasks.source("initial-unit-correction-scope", {
+                "stage": "INITIAL_INDEPENDENT_REVIEW",
+                "unit": uid,
+                "formal_correction": "NOT_SUBMITTED",
+                "implementation_matches_original_delivery": True,
+                "verified_source_files": original_sources,
+            }),
+        )
+    return None
+
+
 def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rework=None):
     table = check_lists(profile)
     architecture = bundle["handoff"]["design"]
@@ -771,30 +796,15 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
                 "Record defects in the review evidence here and keep each existing work-product finding at its assigned scope."
                 if key == "S3-RV-01" else detail
             ) for key, detail in unit_checks]
-        if rework:
-            trial = unit_rework_evidence(rework, u["id"], local_items, support_reviews[u["id"]], tools["baseline"])
-            if trial:
-                verification_sources["S3-VE-03"] = [tasks.source("assigned-local-correction-and-regression-evidence", trial)]
-                unit_checks = [(
-                    key, detail + " Evaluate verification of the currently assigned correction from the paired evidence. "
-                    "Other open issues keep their own findings. The phase gate verifies the complete regression comparison "
-                    "before accepting this change. Report missing or conflicting evidence for this correction."
-                    if key == "S3-VE-03" else detail
-                ) for key, detail in unit_checks]
-        elif original_implementation and "S3-VE-03" in profile["per_unit"]:
-            verification_sources["S3-VE-03"] = [tasks.source("initial-unit-correction-scope", {
-                "stage": "INITIAL_INDEPENDENT_REVIEW",
-                "unit": u["id"],
-                "formal_correction": "NOT_SUBMITTED",
-                "implementation_matches_original_delivery": True,
-                "verified_source_files": verified_sources,
-            })]
-            unit_checks = [(
-                key, detail + " This is the initial independent review of the unchanged delivery. A newly discovered "
-                "defect belongs to its affected check. Review the current conformance evidence. Require paired closure "
-                "and regression evidence when a correction for the defect is submitted."
-                if key == "S3-VE-03" else detail
-            ) for key, detail in unit_checks]
+        if "S3-VE-03" in profile["per_unit"]:
+            correction = unit_correction_review(
+                rework, u["id"], local_items, support_reviews[u["id"]], tools["baseline"] if rework else None,
+                verified_sources if original_implementation else None,
+            )
+            if correction:
+                instruction, evidence = correction
+                verification_sources["S3-VE-03"] = [evidence]
+                unit_checks = [(key, detail + instruction if key == "S3-VE-03" else detail) for key, detail in unit_checks]
         unit_reviews[u["id"]] = inspect(
             runner, u["id"], unit_checks, src, guided=order.get("acceptance_evidence_version") == 1,
             criterion_sources=verification_sources,
