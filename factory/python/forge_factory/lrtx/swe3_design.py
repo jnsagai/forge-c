@@ -507,7 +507,8 @@ def specification_behavior_issues(bundle, op, item, operation_code):
 
 
 def assertion_return_issues(bundle, item, operation_code):
-    if not operation_code or not re.search(r"\bwithout asserting or returning (?:a|any) status\.?$", item["statement"], re.I):
+    absence = r"\b(?:without asserting or returning (?:a|any) status|(?:yield|return) no (?:returned )?(?:HAL )?status)\.?$"
+    if not operation_code or not re.search(absence, item["statement"], re.I):
         return []
     code = strip_comments(operation_code["text"])
     returns = {result.strip() for result in re.findall(r"\breturn\s*([^;]*);", code)}

@@ -537,10 +537,14 @@ def test_swe3_assertion_evidence_keeps_build_flags_and_both_verbatim_guard_defin
     operation = {"text": code + "\nreturn HAL_OK;"}
     draft = {"statement": "When assert_param compiles to a no-op, the HAL_TIM_Base_DeInit function shall dereference "
                           "htim->Instance without asserting or returning a status."}
-    assert design.assertion_return_issues(bundle, draft, operation) == [
+    expected = [
         "SWE3_USPEC_ASSERTION_RETURN:assert_param has no early return in this build. The delivered operation returns HAL_OK "
         "on normal completion. Do not prescribe a return outcome for an unsupported instance.",
     ]
+    assert design.assertion_return_issues(bundle, draft, operation) == expected
+    unsupported = {"statement": "When htim is NULL or htim->Instance is out of scope, the HAL_TIM_Base_DeInit function "
+                                "shall dereference the out-of-contract instance pointer with no guard and yield no returned status."}
+    assert design.assertion_return_issues(bundle, unsupported, operation) == expected
     corrected = {"statement": "Where assert_param compiles to a no-op, the HAL_TIM_Base_DeInit function shall continue "
                               "without an early status from the assertion."}
     assert not design.assertion_return_issues(bundle, corrected, operation)
