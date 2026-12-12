@@ -117,6 +117,28 @@ def test_staged_specification_set_counts_independent_criteria_and_defers_configu
     ]
 
 
+def test_staged_diagram_progress_counts_rendered_views_separately_from_independent_review(tmp_path):
+    root = tmp_path / "WO-TIM" / "detailed-design"
+    unit = "SWU-HAL-10"
+    order = {"work_order": "WO-TIM", "phase": "SWE.3", "through": "dynamic_design", "staged_review_version": 1,
+             "roles": {"author": "ornith", "inspector": "qwen"},
+             "progress_steps": [{"id": "dynamic_design", "name": "Verify dynamic PlantUML", "unit": "view"}]}
+    order_id = identity(order)
+    save(root / "order.json", {**order, "order_sha256": order_id})
+    allocation = {"answer": {"units": [{"id": unit, "needs_activity": True, "needs_state": True}]}}
+    save(root / "stages/decomposition.json", {"stage": "decomposition", "order": order_id,
+                                             "evidence": allocation, "sha256": identity(allocation)})
+    save(root / "status.json", {"work_order": "WO-TIM", "stage": "dynamic_design", "state": "RUNNING",
+                                "unit": unit, "view": "activity", "completed": 0, "total": 4})
+    for kind, actor, model in (("sequence", "swe3-author", "ornith"), ("activity", "swe3-inspector", "qwen")):
+        task = f"view-{unit}-{kind}"
+        rec = {"task": task, "role": actor, "model": model, "key": identity(task), "answer": {}}
+        save(root / "tasks" / task / (rec["key"] + ".json"), {**rec, "receipt_sha256": identity(rec)})
+    cell = swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][0]
+    assert (cell["bar"]["done"], cell["bar"]["total"]) == (0, 4)
+    assert cell["counters"] == [["Current unit views rendered", "1/3"]]
+
+
 def test_rework_bar_tracks_only_independently_accepted_finding_closures(tmp_path):
     root = tmp_path / "WO-TIM" / "detailed-design"
     order = {"work_order": "WO-TIM", "phase": "SWE.3", "through": "rework", "progress_steps": [

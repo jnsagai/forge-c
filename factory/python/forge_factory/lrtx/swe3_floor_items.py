@@ -1,4 +1,4 @@
-"""Read-only USPEC progress from the order's frozen inventory and sealed role decisions."""
+"""Read-only floor progress from frozen inventories and sealed role receipts."""
 
 import re
 from functools import lru_cache
@@ -148,6 +148,30 @@ def current_draft_entry(root, order, operation, activity):
         return None
     entry, total = int(task[2]), len(proposals[0]["answer"]["items"])
     return (entry, total) if entry <= total else None
+
+
+def rendered_unit_views(root, order, unit, stage):
+    if not unit or not re.fullmatch(r"SWU-[A-Z]+-\d+", unit):
+        return None
+    expected = ["static"]
+    if stage == "dynamic_design":
+        allocation = stage_evidence(root / "stages/decomposition.json", order["order_sha256"])
+        scope = next((row for row in allocation["answer"]["units"] if row["id"] == unit), None)
+        if scope is None:
+            return None
+        expected = ["sequence", *(kind for kind in ("activity", "state") if scope["needs_" + kind])]
+    author = order["roles"]["author"]
+    rendered = 0
+    for kind in expected:
+        task = f"view-{unit}-{kind}"
+        for path in (root / "tasks" / task).glob("*.json"):
+            if not re.fullmatch(r"[a-f0-9]{64}\.json", path.name):
+                continue
+            rec = task_receipt(path, stamp(path))
+            if (rec["role"], rec["model"]) == ("swe3-author", author):
+                rendered += 1
+                break
+    return rendered, len(expected)
 
 
 @lru_cache(maxsize=32)

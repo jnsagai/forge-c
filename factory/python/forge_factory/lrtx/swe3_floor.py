@@ -187,6 +187,15 @@ def view(root, shift_start, focus):
                         counters.append(["Draft USPEC being corrected", f"{draft[0]} of {draft[1]}"])
                 except (OSError, ValueError, TypeError, KeyError):
                     pass
+        if staged and working and key in ("static_design", "dynamic_design") and row.get("unit"):
+            from .swe3_floor_items import rendered_unit_views
+
+            try:
+                rendered = rendered_unit_views(root, order, row["unit"], key)
+                if rendered:
+                    counters.append(["Current unit views rendered", f"{rendered[0]}/{rendered[1]}"])
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
         cells.append(
             {
                 "id": "swe3-" + key,
