@@ -1,5 +1,6 @@
 """Repair one independently reported finding at a time in a separate candidate workspace."""
 
+import re
 import shutil
 from uuid import uuid4
 
@@ -221,6 +222,17 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
     return receipt["receipt_sha256"]
 
 
+def oracle_locator_repair(finding, item):
+    action = finding.get("required_action", finding.get("action", "")).strip()
+    match = re.fullmatch(
+        r"Replace the oracle locator '([^']+)' with '([^']+)'(?: to match the actual delivered [^.;\n]+)?\.?",
+        action, re.I,
+    )
+    if not match or match[1] == match[2] or item["oracle"].count(match[1]) != 1:
+        return None
+    return item["oracle"].replace(match[1], match[2], 1)
+
+
 def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
     scope, actions = inputs_for(ws, order, finding, bundle)
     kind, target = plan["action"], plan["target"]
@@ -252,9 +264,17 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         direct = {r["id"] for r in source["direct"]}
         item_schema = design.spec_item_schema(direct)
         split = kind == "SPLIT_USPEC"
+        oracle_edit = oracle_locator_repair(finding, items[idx]) if kind == "USPEC" and finding["group"] == "items" else None
 
         def revision(answer):
-            amended = [design.spec_item(op, answer[k]) for k in ("first", "second")] if split else [design.spec_item(op, answer)]
+            if oracle_edit is not None:
+                if answer["oracle"] != oracle_edit:
+                    raise ValueError("SWE3_ORACLE_LOCATOR_ONLY:replace only the assigned locator and preserve all other text")
+                amended = [{**items[idx], "oracle": answer["oracle"]}]
+            elif split:
+                amended = [design.spec_item(op, answer[k]) for k in ("first", "second")]
+            else:
+                amended = [design.spec_item(op, answer)]
             changed = list(items)
             changed[idx:idx + 1] = amended[:1]
             if split:
@@ -277,24 +297,25 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                 issues.extend(design.specification_behavior_issues(bundle, op, item, source.get("code")))
             return issues
 
-        doc = runner.perform(
-            "author",
-            f"repair-{op}-uspec",
-            ("Complete this atomicity finding by giving the two separate EARS obligations already in the assigned USPEC. "
-             "The first keeps the original ID. The second receives a new ID at the end of the same operation. Give each "
-             "its test oracle and retain their original parent allocation across both items. " if split else
-             "Complete exactly the assigned checklist. Write one technical EARS item and its test oracle against the "
-             "given hardware authority; retain the exact operation as its EARS subject and its directly allocated SWRs. ")
-            + design.EARS_FORMAT,
-            [
-                *design.op_material(bundle, unit, op),
-                tasks.source("prior-item", items[idx] if idx < len(items) else {}),
-                tasks.source("current-contract", design_rows["operations"][op]["answer"]),
-            ],
-            tasks.obj(first=item_schema, second=item_schema) if split else item_schema,
-            check,
-            repair=stamp,
-        )
+        sources = [
+            *design.op_material(bundle, unit, op),
+            tasks.source("prior-item", items[idx] if idx < len(items) else {}),
+            tasks.source("current-contract", design_rows["operations"][op]["answer"]),
+        ]
+        if oracle_edit is not None:
+            prompt = "Apply only the assigned locator replacement. Return the complete oracle with its observation and expected result unchanged."
+            sources.append(tasks.source("requested-oracle-locator-replacement", oracle_edit))
+            schema = tasks.obj(oracle=T)
+        else:
+            prompt = (
+                "Complete this atomicity finding by giving the two separate EARS obligations already in the assigned USPEC. "
+                "The first keeps the original ID. The second receives a new ID at the end of the same operation. Give each "
+                "its test oracle and retain their original parent allocation across both items. " if split else
+                "Complete exactly the assigned checklist. Write one technical EARS item and its test oracle against the "
+                "given hardware authority; retain the exact operation as its EARS subject and its directly allocated SWRs. "
+            ) + design.EARS_FORMAT
+            schema = tasks.obj(first=item_schema, second=item_schema) if split else item_schema
+        doc = runner.perform("author", f"repair-{op}-uspec", prompt, sources, schema, check, repair=stamp)
         _, items = revision(doc["answer"])
         new = {k: v for k, v in row.items() if k not in ("answer", "receipt_sha256")}
         new.update(answer={"items": items}, revision_receipt=doc["receipt_sha256"], prior_receipt=row["receipt_sha256"])

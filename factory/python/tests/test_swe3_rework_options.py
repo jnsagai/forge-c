@@ -6,6 +6,41 @@ from forge_factory.lrtx import swe3_rework as rework, swe3_vendor as vendor
 from forge_factory.lrtx.swe3_tasks import save
 
 
+def test_exact_oracle_locator_repair_preserves_the_approved_statement_and_authority(tmp_path, monkeypatch):
+    uid, op, sid = "SWU-HAL-10", "HAL_TIM_Base_DeInit", "USPEC-HAL-10-01001"
+    parent = "SWR-007"
+    old, new = "STM32N657xx.h __HERQ_TIMER_DISABLE", "stm32n6xx_hal_tim.h __HAL_TIM_DISABLE (L1283-L1292)"
+    item = {"statement": f"When the timer has no active output, the {op} function shall clear CEN.",
+            "oracle": f"Read CEN. Locator {old}.", "requirements": [parent], "authority": op}
+    before = {"operations": {op: {"id": uid}}, "views": {}, "items": {sid: {**item, "unit": uid, "operation": op}}}
+    save(tmp_path / "workproducts/SWE.3/operation_interfaces.json", before)
+    save(tmp_path / vendor.REPORT, {"applicable": False})
+    for stage, evidence in {
+        "detailed_design": {"operations": {op: {"answer": {}}}}, "decomposition": {},
+        "specification": {op: {"answer": {"items": [item]}, "receipt_sha256": "original-spec"}},
+    }.items():
+        save(tmp_path / f"stages/{stage}.json", {"evidence": evidence})
+    order = {"order_sha256": "bound-order", "units": [{"id": uid, "operations": [{"operation": op}]}]}
+    finding = {"group": "items", "check": "IQ-08", "scope_id": sid, "finding_id": f"items/{sid}/IQ-08",
+               "action": f"Replace the oracle locator '{old}' with '{new}' to match the actual delivered macro in E08."}
+    monkeypatch.setattr(rework.design, "operation_sources", lambda *_: {"direct": [{"id": parent}]})
+    monkeypatch.setattr(rework.design, "op_material", lambda *_: [])
+    corrected = {"oracle": item["oracle"].replace(old, new)}
+
+    class Author:
+        def perform(self, role, task, prompt, sources, schema, verify, **kwargs):
+            assert task == f"repair-{op}-uspec"
+            assert set(schema["properties"]) == {"oracle"}
+            assert verify({"oracle": corrected["oracle"] + " Unrelated change."})
+            assert not verify(corrected)
+            return {"answer": corrected, "receipt_sha256": "oracle-author-receipt"}
+
+    rework.repair_one(tmp_path, tmp_path, order, {"manifest": {"code_mode": "READ_ONLY"}}, Author(), finding,
+                      {"action": "USPEC", "target": sid}, {"baseline": "parent"})
+    result = json.loads((tmp_path / "stages/specification.json").read_bytes())["evidence"][op]
+    assert result["answer"]["items"] == [{**item, **corrected}]
+
+
 def test_documentation_findings_cannot_offer_unqualified_vendor_edits(tmp_path):
     uid, item = "SWU-LL-13", "USPEC-LL-13-02001"
     counter_case, inline = vendor.OPERATION, "LL_TIM_EnableCounter"
