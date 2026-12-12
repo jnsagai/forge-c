@@ -106,7 +106,10 @@ def view(root, shift_start, focus):
                 for component in {u["component"] for u in order.get("units", [])}
             }:
                 context = [task.partition("-")[2].removesuffix("-static"), "static diagram"]
-            context.append(f"{active['role']} · attempt {active.get('attempt', 1)}")
+            if staged and key in ("static_design", "dynamic_design") and active["role"] == "swe3-inspector" and row.get("unit"):
+                context = [row["unit"], f"Independent view review · attempt {active.get('attempt', 1)}"]
+            else:
+                context.append(f"{active['role']} · attempt {active.get('attempt', 1)}")
         measured = (
             key in MEASURES
             and row.get("total", 0) > 0

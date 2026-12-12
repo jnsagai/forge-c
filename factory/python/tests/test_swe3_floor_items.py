@@ -137,6 +137,8 @@ def test_staged_diagram_progress_counts_rendered_views_separately_from_independe
     cell = swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][0]
     assert (cell["bar"]["done"], cell["bar"]["total"]) == (0, 4)
     assert cell["counters"] == [["Current unit views rendered", "1/3"]]
+    save(root / "activity.json", {"task": f"inspect-{unit}-51", "role": "swe3-inspector", "attempt": 1})
+    assert swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][0]["job"] == f"{unit} · Independent view review · attempt 1"
 
 
 def test_rework_bar_tracks_only_independently_accepted_finding_closures(tmp_path):
