@@ -30,6 +30,33 @@ def test_exact_signature_is_extracted_from_definition_and_not_a_comment():
         sources.signature("Bar_Init", code, 2)
 
 
+@pytest.mark.parametrize("style,compiler", [("cmsis", "arm-none-eabi-gcc"), ("forge", "clang")])
+def test_delivery_reports_the_used_compiler_and_executed_syntax_check(monkeypatch, style, compiler):
+    from pathlib import Path
+    from subprocess import CompletedProcess
+    from forge_factory.brownfield import delivery
+    from forge_factory.common import sha256_bytes
+
+    tool = f"/compiler/bin/{compiler}"
+    version = f"{compiler} exact fixture version"
+    invocations = []
+    monkeypatch.setattr(delivery.shutil, "which", lambda name: tool if name == compiler else None)
+
+    def run(argv, **kwargs):
+        invocations.append(argv)
+        if argv[1:] == ["--version"]:
+            return CompletedProcess(argv, 0, version + "\nOther banner line\n", "")
+        return CompletedProcess(argv, 0, "", "")
+
+    monkeypatch.setattr(delivery.subprocess, "run", run)
+    result = delivery.build_check({"software/ll/driver.h": b"static inline int call(void) { return 0; }"}, style, [])
+    assert result["status"] == "PASS" and result["compiler_version"] == version
+    assert result["command"][0] == compiler and "-fsyntax-only" in result["command"]
+    assert all(call[0] == tool for call in invocations) and Path(invocations[1][-1]).name == "_check_driver.c"
+    assert result["log"] == f"$ {compiler} --version\n{version}\n$ {compiler} ... _check_driver.c\n"
+    assert result["log_sha256"] == sha256_bytes(result["log"].encode())
+
+
 def test_authority_digest_preserves_the_difference_between_an_excerpt_and_its_file():
     from forge_factory.common import sha256_bytes
     from forge_factory.lrtx import swe3_design as design
