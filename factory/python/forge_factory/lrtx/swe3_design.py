@@ -24,6 +24,7 @@ from .swe3_sources import operation_sources as bound_operation_sources
 T = tasks.TEXT
 PORT = tasks.obj(name=T, direction={"type": "string", "enum": ["in", "out", "inout"]}, domain=T, constraints=T)
 MEMBER_CONSTANT = re.compile(r"\b\w+\s*(?:->|\.)\s*(\w+)\s*=(?!=)\s*([A-Z][A-Z0-9]+(?:_[A-Za-z0-9]+)+)\b")
+DIAGRAM_ASSIGNMENT = re.compile(r"\b(\w+)\s*=(?!=)\s*([A-Z][A-Z0-9]+(?:_[A-Za-z0-9]+)+)\b")
 REGISTER_MASK = re.compile(r"\b((?:[A-Z][A-Z0-9]+_){2})[A-Za-z0-9_]+_MASK\b")
 POINTER_TYPE = re.compile(r"\b([A-Za-z_]\w*)(?:\s+(?:const|volatile|restrict))*\s*\*")
 TYPEDEF_NAME = re.compile(r"\b[A-Za-z_]\w*TypeDef\b")
@@ -1153,10 +1154,18 @@ def view_member_constants(bundle, contracts):
 
 def diagram_constant_issues(plantuml, constants):
     issues = []
-    for member, value in sorted(set(MEMBER_CONSTANT.findall(unescape(plantuml)))):
+    for member, value in sorted(set(DIAGRAM_ASSIGNMENT.findall(unescape(plantuml)))):
+        declared = constants.get(member, ())
+        if value in declared:
+            continue
         family = value.split("_", 2)[:2]
-        applicable = [choice for choice in constants.get(member, []) if choice.split("_", 2)[:2] == family]
-        if applicable and value not in applicable:
+        applicable = [choice for choice in declared if choice.split("_", 2)[:2] == family]
+        if not applicable:
+            _, _, suffix = value.partition("_")
+            same_suffix = [choice for choice in declared if choice.partition("_")[2] == suffix]
+            if len(same_suffix) == 1:
+                applicable = same_suffix
+        if applicable:
             issues.append(f"SWE3_DIAGRAM_SOURCE_CONSTANT:{member}:{value}:use the exact applicable value from {', '.join(applicable)}")
     return issues
 
@@ -1178,7 +1187,7 @@ def sequence_constant_repair(prior, target, action, constants):
     for row in prior["messages"]:
         message = row["message"]
         sites = []
-        for match in MEMBER_CONSTANT.finditer(message):
+        for match in DIAGRAM_ASSIGNMENT.finditer(message):
             member, old = match.groups()
             if old not in replacements:
                 continue

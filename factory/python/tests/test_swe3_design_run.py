@@ -622,6 +622,12 @@ def test_sequence_rejects_source_constant_spelling_before_rendering(tmp_path, mo
             assert verify({"messages": [message], "rationale": "Set the delivered mode."}) == [
                 "SWE3_DIAGRAM_SOURCE_CONSTANT:Mode:SPI_MODE_ACTVE:use the exact applicable value from SPI_MODE_ACTIVE"
             ]
+            assert verify({"messages": [{**message, "message": "Mode = AP_MODE_ACTIVE"}],
+                           "rationale": "Set the delivered mode."}) == [
+                "SWE3_DIAGRAM_SOURCE_CONSTANT:Mode:AP_MODE_ACTIVE:use the exact applicable value from SPI_MODE_ACTIVE"
+            ]
+            assert not design.diagram_constant_issues("UnknownMode = AP_MODE_ACTIVE", {"Mode": ["SPI_MODE_ACTIVE"]})
+            assert not design.diagram_constant_issues("Mode = AP_MODE_ACTIVE", {"Mode": ["SPI_MODE_ACTIVE", "ALT_MODE_ACTIVE"]})
             assert not rendered
             message["message"] = "set ctl->Mode = SPI_MODE_ACTIVE"
             fixed = {"messages": [message], "rationale": "Set the delivered mode."}
