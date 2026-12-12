@@ -155,11 +155,17 @@ def design_operation(runner, bundle, unit, op, repair=None):
     def verify(doc):
         if Counter(p["name"] for p in doc["parameters"]) != Counter(p["name"] for p in signature["params"]):
             return ["SWE3_PARAMETER_COVERAGE:use each parameter in the supplied declaration exactly once"]
-        return [
+        issues = [
             f"SWE3_PARAMETER_DIRECTION:{p['name']}:the delivered operation writes fields of this parameter. "
             "Use inout if the operation also reads its incoming fields, otherwise use out."
             for p in doc["parameters"] if p["name"] in directly_written and p["direction"] == "in"
         ]
+        issues.extend(
+            f"SWE3_ORDERED_BEHAVIOR:{index}:describe an actual operation step from the supplied source"
+            for index, step in enumerate(doc.get("ordered_behavior", ()), 1)
+            if not any(character.isalpha() for character in step)
+        )
+        return issues
 
     return runner.perform(
         "author",

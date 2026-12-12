@@ -466,6 +466,27 @@ def test_swe3_contract_rejects_input_only_for_a_directly_written_handle(monkeypa
     assert design.design_operation(Author(), bundle, {}, op)["answer"]["parameters"][0]["direction"] == "inout"
 
 
+def test_swe3_contract_rejects_punctuation_in_place_of_ordered_behavior(monkeypatch):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = "HAL_TIM_Base_Init"
+    bundle = {"functions": {op: {"params": []}}, "catalog": {op: {"text": "return HAL_OK;"}}}
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    corrected = {"parameters": [], "ordered_behavior": ["return HAL_OK"]}
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert task == "design-" + op
+            assert verify({**corrected, "ordered_behavior": [","]}) == [
+                "SWE3_ORDERED_BEHAVIOR:1:describe an actual operation step from the supplied source",
+            ]
+            assert verify({**corrected, "ordered_behavior": ["return HAL_OK", "},{"]})
+            assert not verify(corrected)
+            return {"answer": corrected}
+
+    assert design.design_operation(Author(), bundle, {}, op)["answer"] == corrected
+
+
 def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requiring_c_spacing():
     from forge_factory.lrtx import swe3_design as design
 
