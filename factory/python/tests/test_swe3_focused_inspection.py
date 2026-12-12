@@ -330,7 +330,7 @@ def test_local_item_correction_supplies_the_original_and_rechecked_same_criterio
                 assert proof["assigned_finding"] == original["finding_id"]
                 assert proof["original_result"]["receipt"] == original["receipt"]
                 assert proof["candidate_result_for_same_check"] == corrected
-                assert proof["comparison_status"] == "PENDING_FINAL_REWORK_DISPOSITION"
+                assert proof["comparison_status"] == "FACTORY_COMPARISON_RUNS_AFTER_THIS_INDEPENDENT_REVIEW"
             else:
                 assert assigned == "S3-VE-04" and source is None
                 raise ObservedUnitScope
@@ -421,6 +421,29 @@ def test_initial_unit_review_distinguishes_unmodified_delivery_from_a_corrected_
     monkeypatch.setattr(review, "inspect", inspect)
     with pytest.raises(ObservedVerification):
         review.review_all(tmp_path, tmp_path, {"units": [unit]}, bundle, profile, None, tools, lambda *a, **k: None)
+
+
+def test_scoped_reinspection_cannot_require_the_later_gate_decision():
+    from forge_factory.lrtx import swe3_tasks as tasks
+
+    check = "S3-VE-03"
+    proof = "paired baseline and candidate evidence"
+    source = tasks.source("assigned-local-correction-and-regression-evidence", proof)
+    genuine = {"status": "FINDING", "classification": "MISSING_EVIDENCE", "work_product": "USPEC",
+               "target": "USPEC-HAL-10-01009", "reference": "E01", "quotation": proof,
+               "evaluation": "An applicable tool result is missing.", "action": "Provide the scoped tool result."}
+    circular = {**genuine, "action": "Complete the phase-gate regression comparison and record the final disposition."}
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            errors = verify({check: circular})
+            assert len(errors) == 1 and errors[0].startswith("SWE3_CORRECTION_REVIEW_CIRCULAR_DEPENDENCY:")
+            assert not verify({check: genuine})
+            return {"answer": {check: genuine}, "receipt_sha256": "sealed-independent-verdict"}
+
+    result = review.inspect(Inspector(), "SWU-HAL-10", [(check, "Verify this correction.")], [],
+                            criterion_sources={check: [source]})
+    assert result[check]["status"] == "FINDING"
 
 
 @pytest.mark.parametrize("wrong_reference", [False, True])

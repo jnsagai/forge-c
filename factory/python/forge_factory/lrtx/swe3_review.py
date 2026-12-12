@@ -278,6 +278,7 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
     for start in range(0, len(checks), batch):
         section = checks[start : start + batch]
         evidence = [*inputs, *(s for key, _ in section for s in (criterion_sources or {}).get(key, []))]
+        paired_correction = any(s["path"] == "assigned-local-correction-and-regression-evidence" for s in evidence)
         sources = [tasks.source(f"E{n:02d}", s["path"] + "\n" + s["text"]) for n, s in enumerate(evidence, 1)]
         refs = {f"E{n:02d}": " ".join(s["text"].split()) for n, s in enumerate(evidence, 1)}
         item_labels = {
@@ -316,6 +317,14 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     or (finding and not (row["action"].strip() and row["target"].strip()))
                 ):
                     errors.append("SWE3_REVIEW_FINDING_INCOMPLETE:" + key)
+                if paired_correction and key == "S3-VE-03" and finding and row["classification"] == "MISSING_EVIDENCE":
+                    if re.match(
+                        r"\s*(?:complete|perform|record|provide|produce)\s+(?:the\s+)?"
+                        r"(?:phase[- ]gate\s+(?:regression comparison|decision|disposition)|final\s+(?:regression\s+)?disposition)\b",
+                        row["action"], re.IGNORECASE,
+                    ):
+                        errors.append("SWE3_CORRECTION_REVIEW_CIRCULAR_DEPENDENCY:S3-VE-03:"
+                                      "the phase gate runs after independent review; assess the supplied local evidence")
             return errors
 
         doc = runner.perform(
@@ -652,7 +661,7 @@ def unit_rework_evidence(rework, uid, items, methods, baseline):
         "candidate_baseline": baseline,
         "planned_scope": {k: rework["plan"][k] for k in ("action", "target")},
         "candidate_result_for_same_check": revised,
-        "comparison_status": "PENDING_FINAL_REWORK_DISPOSITION",
+        "comparison_status": "FACTORY_COMPARISON_RUNS_AFTER_THIS_INDEPENDENT_REVIEW",
     }
 
 
@@ -661,8 +670,9 @@ def unit_correction_review(rework, uid, items, methods, baseline, original_sourc
     if trial:
         return (
             " Evaluate verification of the currently assigned correction from the paired evidence. "
-            "Other open issues keep their own findings. The phase gate verifies the complete regression comparison "
-            "before accepting this change. Report missing or conflicting evidence for this correction.",
+            "Report missing or conflicting local evidence for this correction. Other open issues keep their own findings. "
+            "The complete regression comparison and accept or reject disposition are outputs of the next automated "
+            "phase gate. Do not request either as evidence for this inspection.",
             tasks.source("assigned-local-correction-and-regression-evidence", trial),
         )
     if original_sources:
