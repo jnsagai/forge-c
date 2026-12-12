@@ -1,4 +1,5 @@
 from forge_factory.common import sha256_file
+from forge_factory.lrtx import swe3_floor
 from forge_factory.lrtx import swe3_floor_items as floor
 from forge_factory.lrtx.swe3_tasks import identity, save
 
@@ -61,3 +62,38 @@ def test_authoring_uses_known_item_count_and_only_sets_total_after_the_stage_is_
     assert floor.authored_bar(tmp_path, order, False, {}) == {
         "kind": "measured", "done": 4, "total": 4, "unit": "unit specifications authored", "running": False,
     }
+
+
+def test_rework_bar_tracks_only_independently_accepted_finding_closures(tmp_path):
+    root = tmp_path / "WO-TIM" / "detailed-design"
+    order = {"work_order": "WO-TIM", "phase": "SWE.3", "through": "rework", "progress_steps": [
+        {"id": "rework", "name": "Rework individual findings", "unit": "Finding with independent closure evidence"},
+    ]}
+    order_id = identity(order)
+    save(root / "order.json", {**order, "order_sha256": order_id})
+    a, b = "items/USPEC-LL-13-02001/IQ-02", "whole/whole/S3-WH-01"
+    verdicts = {
+        "items": {"USPEC-LL-13-02001": {"IQ-02": {"status": "FINDING"}, "IQ-01": {"status": "PASS"}}},
+        "whole": {"S3-WH-01": {"status": "FINDING"}},
+    }
+    initial = {"baseline": "frozen-baseline", "verdicts": verdicts}
+    initial_id = identity(initial)
+    save(root / "stages/independent_review.json", {"stage": "independent_review", "order": order_id,
+                                                 "sha256": initial_id, "evidence": initial})
+    # While an attempt is inspected, the stage publishes operation progress in these fields.
+    save(root / "status.json", {"work_order": "WO-TIM", "stage": "rework", "state": "RUNNING",
+                                "completed": 3, "total": 4, "attempt": 1, "activity": "independent_review"})
+
+    def bar():
+        return swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][0]["bar"]
+
+    assert bar() == {"kind": "measured", "done": 0, "total": 2, "unit": "findings closed",
+                     "running": True, "sub": "Independent reinspection · attempt 1"}
+    ledger = {"order": order_id, "initial": initial_id, "history": [
+        {"closed": [a], "accepted": True, "introduced": []},
+        {"closed": [b], "accepted": False, "introduced": []},
+    ]}
+    save(root / "rework-progress.json", {**ledger, "seal": identity(ledger)})
+    assert (bar()["done"], bar()["total"]) == (1, 2)
+    save(root / "rework-progress.json", {**ledger, "seal": "unverified"})
+    assert bar()["activity"] == "Finding count unavailable"

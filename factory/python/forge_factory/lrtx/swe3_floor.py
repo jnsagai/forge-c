@@ -114,19 +114,20 @@ def view(root, shift_start, focus):
             }
         else:
             bar = {"kind": "waiting" if cell_state == "waiting" else "idle"}
-        if key in ("specification", "independent_review") and cell_state in ("working", "done", "stopped"):
+        if key in ("specification", "independent_review", "rework") and cell_state in ("working", "done", "stopped"):
             from . import swe3_floor_items as items
 
             try:
                 if key == "specification":
                     bar = items.authored_bar(root, order, working, row)
+                elif key == "independent_review":
+                    bar = items.item_review_bar(root, order, working, active if current else {}) or bar
                 else:
-                    inspection_bar = items.item_review_bar(root, order, working, active if current else {})
-                    if inspection_bar:
-                        bar = inspection_bar
+                    bar = items.rework_bar(root, order, working, row, active if current else {}) or bar
             except (OSError, ValueError, TypeError, KeyError):
                 bar = {"kind": "step", "step": "checking" if working else "stopped" if stopped else "complete",
-                       "action": entry["name"], "activity": "Unit specification count unavailable"}
+                       "action": entry["name"],
+                       "activity": "Finding count unavailable" if key == "rework" else "Unit specification count unavailable"}
         note = (
             "Outside this qualification"
             if out_of_scope

@@ -141,3 +141,48 @@ def item_review_bar(root, order, working, activity):
         scope = re.sub(r"-[0-9]+(?:-[A-Z]+-[0-9]+)?$", "", task.removeprefix("cite-").removeprefix("inspect-"))
         bar["sub"] = f"Inspecting {scope}"
     return bar
+
+
+@lru_cache(maxsize=32)
+def rework_counts(root, initial_version, ledger_version, order_id):
+    evidence = stage_evidence(root / "stages/independent_review.json", order_id)
+    findings = {
+        f"{group}/{scope}/{check}"
+        for group, rows in evidence["verdicts"].items()
+        for scope, checks in ({group: rows} if group in {"whole", "presentation"} else rows).items()
+        for check, row in checks.items()
+        if row["status"] == "FINDING"
+    }
+    remaining = findings.copy()
+    if ledger_version is not None:
+        ledger = read(root / "rework-progress.json")
+        if (
+            ledger["order"] != order_id
+            or ledger["initial"] != identity(evidence)
+            or identity({key: value for key, value in ledger.items() if key != "seal"}) != ledger["seal"]
+        ):
+            raise ValueError("SWE3_FLOOR_UNBOUND_REWORK_LEDGER")
+        for decision in ledger["history"]:
+            if decision["accepted"]:
+                remaining.difference_update(decision["closed"])
+                remaining.update(findings.intersection(decision["introduced"]))
+    return len(findings - remaining), len(findings)
+
+
+def rework_bar(root, order, working, row, active):
+    initial = root / "stages/independent_review.json"
+    if not initial.is_file():
+        return None
+    ledger = root / "rework-progress.json"
+    done, total = rework_counts(root, stamp(initial), stamp(ledger) if ledger.is_file() else None, order["order_sha256"])
+    if not total:
+        return {"kind": "step", "step": "complete", "action": "Rework individual findings", "decision": "No findings to rework"}
+    bar = {"kind": "measured", "done": done, "total": total, "unit": "findings closed", "running": working}
+    if working and row.get("attempt"):
+        label = "Author correction"
+        if row.get("activity") == "independent_review":
+            label = "Independent reinspection"
+        elif active.get("task", "").startswith("complete-checklist-"):
+            label = "Author checklist"
+        bar["sub"] = f"{label} · attempt {row['attempt']}"
+    return bar
