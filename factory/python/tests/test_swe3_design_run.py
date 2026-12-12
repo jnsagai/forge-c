@@ -455,6 +455,43 @@ def test_swe3_other_units_keep_the_same_correction_review_inputs():
     assert review.unit_correction_review(rework, "SWU-LL-13", {}, {}, "new-baseline", None) is None
 
 
+def test_swe3_specification_set_reconsiders_only_the_check_with_a_recorded_decision(tmp_path, monkeypatch):
+    from forge_factory.lrtx import swe3_review as review, swe3_tasks as tasks
+    from forge_factory.lrtx.swe3_handoff import review_profile
+
+    profile = review_profile()
+    unit = {"id": "SWU-HAL-10"}
+    bundle = {"manifest": {"target": "TIM2–TIM5"}}
+    checks = [(row["id"], row) for row in profile["uspec_quality"]["set"]]
+    scoped = "sets/SWU-HAL-10/SQ-05"
+    report = tmp_path / "workproducts/SWE.3"
+    rationale = "The retained items have distinct trace parents and independent test targets."
+    tasks.save(report / "decision_edits.json", [
+        {"finding": scoped, "after": rationale, "receipt": "author-decision"},
+        {"finding": "sets/SWU-LL-13/SQ-05", "after": rationale, "receipt": "unrelated"},
+    ])
+    (report / "detailed_design.md").write_text(rationale)
+    decisions = review.unit_decision_evidence(tmp_path, checks, unit["id"], group="sets")
+    calls = []
+
+    def judge(runner, scope, assigned, evidence, **kwargs):
+        assert scope == "SWU-HAL-10-set"
+        supplied = {row["path"]: row["text"] for row in evidence}
+        calls.append((tuple(key for key, _ in assigned), supplied))
+        return {key: {"status": "PASS"} for key, _ in assigned}
+
+    monkeypatch.setattr(review, "inspect", judge)
+    found = review.inspect_specification_set(
+        None, unit, {}, bundle, profile, guided=True, staged=True, configuration={"document": "reviewed.reqif"},
+        decisions=decisions,
+    )
+    assert set(found) == {key for key, _ in checks}
+    assert len(calls) == 3 and calls[-1][0] == ("SQ-05",)
+    source = "author-set-decisions-for-independent-evaluation"
+    assert source not in calls[0][1] and source not in calls[1][1]
+    assert rationale in calls[-1][1][source] and "unrelated" not in calls[-1][1][source]
+
+
 def test_swe3_unit_specification_configuration_binds_exact_revision_without_claiming_acceptance(tmp_path):
     from hashlib import sha256
     from forge_factory.inspection.swtrace import UNITS_DIR

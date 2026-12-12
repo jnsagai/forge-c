@@ -388,7 +388,7 @@ def inspect_operation_items(runner, unit, op, operation, items, bundle, profile,
     }
 
 
-def inspect_specification_set(runner, unit, items, bundle, profile, *, guided, staged=False, configuration=None):
+def inspect_specification_set(runner, unit, items, bundle, profile, *, guided, staged=False, configuration=None, decisions=()):
     checks = [(row["id"], str(row)) for row in profile["uspec_quality"]["set"]]
     sources = [
         tasks.source("unit-specification-set", items),
@@ -396,18 +396,26 @@ def inspect_specification_set(runner, unit, items, bundle, profile, *, guided, s
         tasks.source("scope", bundle["manifest"]["target"]),
     ]
     scope = unit["id"] + "-set"
+    configuration_source = [tasks.source("unit-specification-configuration", configuration)] if configuration is not None else []
     if not staged:
-        if configuration is not None:
-            sources.append(tasks.source("unit-specification-configuration", configuration))
-        return inspect(runner, scope, checks, sources, batch=10, guided=guided)
-    findings = inspect(runner, scope, [(key, detail) for key, detail in checks if key != SET_CONFIGURATION_CHECK],
-                       sources, batch=10, guided=guided, first=21)
-    if configuration is not None:
-        findings.update(inspect(
-            runner, scope, [(key, detail) for key, detail in checks if key == SET_CONFIGURATION_CHECK],
-            [*sources, tasks.source("unit-specification-configuration", configuration)],
-            batch=1, guided=guided, first=30,
-        ))
+        findings = inspect(runner, scope, checks, [*sources, *configuration_source], batch=10, guided=guided)
+    else:
+        findings = inspect(runner, scope, [(key, detail) for key, detail in checks if key != SET_CONFIGURATION_CHECK],
+                           sources, batch=10, guided=guided, first=21)
+        if configuration_source:
+            findings.update(inspect(
+                runner, scope, [(key, detail) for key, detail in checks if key == SET_CONFIGURATION_CHECK],
+                [*sources, *configuration_source], batch=1, guided=guided, first=30,
+            ))
+    for index, (key, detail) in enumerate(checks, 41):
+        matching = [row for row in decisions if row["finding"] == f"sets/{unit['id']}/{key}"]
+        if key in findings and matching:
+            applicable = configuration_source if key == SET_CONFIGURATION_CHECK else []
+            findings.update(inspect(
+                runner, scope, [(key, detail)], [
+                    *sources, *applicable, tasks.source("author-set-decisions-for-independent-evaluation", matching),
+                ], batch=1, guided=guided, first=index,
+            ))
     return findings
 
 
@@ -882,12 +890,14 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
     per_set = {}
     set_baselines_path = ws / UNIT_SPEC_BASELINES
     set_baselines = read(set_baselines_path) if set_baselines_path.is_file() else {}
+    set_checks = [(row["id"], row) for row in profile["uspec_quality"]["set"]]
     for u in order["units"]:
         report_final("RUNNING", unit=u["id"], review_scope="USPEC configuration")
         per_set[u["id"]] = inspect_specification_set(
             runner, u, unit_evidence(ws, u)["items"], bundle, profile,
             guided=order.get("acceptance_evidence_version") == 1, staged=staged,
             configuration=set_baselines.get(u["id"]),
+            decisions=unit_decision_evidence(ws, set_checks, u["id"], group="sets"),
         )
         if staged:
             report_final("RUNNING", {SET_CONFIGURATION_CHECK: per_set[u["id"]][SET_CONFIGURATION_CHECK]},
