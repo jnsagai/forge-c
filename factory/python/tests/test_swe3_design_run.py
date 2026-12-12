@@ -1258,6 +1258,7 @@ def test_swe3_whole_inspection_receives_inline_measurement_limits_without_fabric
     import json
     from types import SimpleNamespace
     from forge_factory.lrtx import swe2_acceptance, swe3_disposition, swe3_review as review
+    from forge_factory.lrtx.swe3_verification import register_observation_evidence
 
     class ObservedPhaseScope(Exception):
         pass
@@ -1292,11 +1293,21 @@ def test_swe3_whole_inspection_receives_inline_measurement_limits_without_fabric
         assert not any(s["path"] == "inherited-assumption-implementation" for s in inputs)
         resources = json.loads(next(s["text"] for s in inputs if s["path"] == "trace-and-tools"))
         assert resources["unit_resource_measurement"] == {uid: facts}
+        assert resources["register_map_evidence"] == {
+            "artifact": "workproducts/SWE.3/verification/vendor-checks.json",
+            "native_verdict": "PASS", "compiled_probe_status": "PASS", "compiled_probes": 2,
+            "recorded_observations": ["FIELD_NOT_IN_RM:SPI_CR1_VENDOR_MASK"], "blocking_findings": [],
+        }
         assert checks[0][0] == key and "do not infer zero" in checks[0][1]
         raise ObservedPhaseScope
 
     monkeypatch.setattr(review, "inspect", inspect)
-    tools = {"summary": {}, "baseline": "frozen-baseline", "by_unit": {uid: {"resource_measurement": facts}}}
+    register = register_observation_evidence({
+        "verdict": "PASS", "report": {"build": "PASS", "probes": 2}, "major_findings": [],
+        "recorded_findings": ["FIELD_NOT_IN_RM:SPI_CR1_VENDOR_MASK"],
+    })
+    tools = {"summary": {"register_map_evidence": register}, "baseline": "frozen-baseline",
+             "by_unit": {uid: {"resource_measurement": facts}}}
     with pytest.raises(ObservedPhaseScope):
         review.review_all(tmp_path, tmp_path, order, bundle, profile, SimpleNamespace(run=tmp_path), tools, lambda *a, **k: None)
 

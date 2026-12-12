@@ -16,6 +16,7 @@ from .swe2_acceptance import identity, read
 from .swe3_tasks import save
 
 UNIT_SPEC_BASELINES = "workproducts/SWE.3/verification/unit-specification-baselines.json"
+VENDOR_CHECKS = "workproducts/SWE.3/verification/vendor-checks.json"
 
 
 def measurement(ws, settings):
@@ -73,6 +74,18 @@ def unit_resource_measurement(metrics, files, header_operations):
         "header_defined_operations": header_operations,
         "header_measurement_scope": "Report executable size and stack in the compiled callers when available. "
         "Header syntax validation alone produces no standalone object, size or frame measurement.",
+    }
+
+
+def register_observation_evidence(native):
+    report = native["report"]
+    return {
+        "artifact": VENDOR_CHECKS,
+        "native_verdict": native["verdict"],
+        "compiled_probe_status": report["build"],
+        "compiled_probes": report["probes"],
+        "recorded_observations": native["recorded_findings"],
+        "blocking_findings": native["major_findings"],
     }
 
 
@@ -155,7 +168,7 @@ def verification(ws, root, order, bundle):
     save(ws / checks.FINDINGS, {"code_checks": reviewed})
     native_checks = {name: checks.item(ws, name) for name in checks.CHECKS}
     rejected = {key: row["major_findings"] for key, row in native_checks.items() if row["verdict"] != "PASS"}
-    save(p / "verification/vendor-checks.json", {"recorded": reviewed, "native": native_checks})
+    save(ws / VENDOR_CHECKS, {"recorded": reviewed, "native": native_checks})
     if rejected:
         raise ValueError("SWE3_NATIVE_DELIVERY_GATE:" + str(rejected)[:330])
     metrics = measurement(ws, settings)
@@ -220,6 +233,7 @@ def verification(ws, root, order, bundle):
         "delivered_checks": {k: v["verdict"] for k, v in native_checks.items()},
         "recorded_vendor_observations": len(reviewed["findings"]),
         "register_map": reviewed["register_map"],
+        "register_map_evidence": register_observation_evidence(native_checks["delivered_register_definitions"]),
         "ST_rule_counts": dict(Counter(v["rule"] for v in report["violations"])),
         "ST_rule_files": report["files_checked"],
         "defensive_C_status": {k: v["status"] for k, v in lint.items()},

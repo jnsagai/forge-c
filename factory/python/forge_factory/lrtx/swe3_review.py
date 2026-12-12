@@ -1005,7 +1005,9 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             "evidence that should already exist, or a gap in how findings or rework will reach the receiving party. "
             "A later rework decision or final package cannot yet exist during its own inspection. Keep unresolved "
             "technical findings on their individual checklist items and verify their final disposition at handoff.",
-            "S3-WH-02": "Use the supplied target measurements and unit-level analysis limits. "
+            "S3-WH-02": "Use the supplied target measurements, register-map evidence and unit-level analysis limits. "
+            "Distinguish the compiled probes from recorded observations about unprobed definitions. "
+            "Assess each relevant observation against the approved scope and source; report any unresolved technical gap. "
             "Report missing applicable evidence and its integration follow-up. For header-defined code, "
             "syntax validation does not establish a numeric text size, data footprint or stack cost. "
             "Use actual caller or target measurements for those quantities and do not infer zero.",
