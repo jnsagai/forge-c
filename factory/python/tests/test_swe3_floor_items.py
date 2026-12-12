@@ -121,8 +121,9 @@ def test_staged_diagram_progress_counts_rendered_views_separately_from_independe
     root = tmp_path / "WO-TIM" / "detailed-design"
     unit = "SWU-HAL-10"
     order = {"work_order": "WO-TIM", "phase": "SWE.3", "through": "dynamic_design", "staged_review_version": 1,
-             "roles": {"author": "ornith", "inspector": "qwen"},
+             "roles": {"author": "ornith", "inspector": "qwen"}, "units": [{"id": unit}],
              "progress_steps": [{"id": "detailed_design", "name": "Design operation contracts", "unit": "contract"},
+                                {"id": "specification", "name": "Author and inspect USPECs", "unit": "USPEC"},
                                 {"id": "dynamic_design", "name": "Verify dynamic PlantUML", "unit": "view"}]}
     order_id = identity(order)
     save(root / "order.json", {**order, "order_sha256": order_id})
@@ -132,16 +133,18 @@ def test_staged_diagram_progress_counts_rendered_views_separately_from_independe
     save(root / "status.json", {"work_order": "WO-TIM", "stage": "dynamic_design", "state": "RUNNING",
                                 "unit": unit, "view": "activity", "completed": 0, "total": 4})
     save(root / "floor-progress.json", {"detailed_design": {"completed": 4, "total": 4, "state": "RUNNING"}})
+    save(root / "stages" / f"unit-{unit}-specification-review.json", {"scope": unit})
     for kind, actor, model in (("sequence", "swe3-author", "ornith"), ("activity", "swe3-inspector", "qwen")):
         task = f"view-{unit}-{kind}"
         rec = {"task": task, "role": actor, "model": model, "key": identity(task), "answer": {}}
         save(root / "tasks" / task / (rec["key"] + ".json"), {**rec, "receipt_sha256": identity(rec)})
-    contracts, cell = swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"]
+    contracts, specifications, cell = swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"]
     assert contracts["state"] == "done"
+    assert specifications["state"] == "done"
     assert (cell["bar"]["done"], cell["bar"]["total"]) == (0, 4)
     assert cell["counters"] == [["Current unit views rendered", "1/3"]]
     save(root / "activity.json", {"task": f"inspect-{unit}-51", "role": "swe3-inspector", "attempt": 1})
-    assert swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][1]["job"] == f"{unit} · Independent view review · attempt 1"
+    assert swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][2]["job"] == f"{unit} · Independent view review · attempt 1"
 
 
 def test_rework_bar_tracks_only_independently_accepted_finding_closures(tmp_path):

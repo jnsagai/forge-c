@@ -57,6 +57,8 @@ def view(root, shift_start, focus):
     pilot = bool(order.get("pilot_operations"))
     staged = order.get("staged_review_version") == 1
     stages = {p.stem for p in (root / "stages").glob("*.json")}
+    units = order.get("units", [])
+    checked_sets = sum(f"unit-{unit['id']}-specification-review" in stages for unit in units) if staged else 0
     timeline = optional(root / "floor-progress.json")
     timeline[latest["stage"]] = latest
     state = latest["state"]
@@ -85,7 +87,11 @@ def view(root, shift_start, focus):
         scoped_contracts_complete = (
             staged and key == "detailed_design" and row.get("total", 0) > 0 and row.get("completed") == row["total"]
         )
-        completed = key in stages or (staged and row.get("state") == "STAGE_COMPLETE") or scoped_contracts_complete
+        scoped_specification_complete = staged and key == "specification" and bool(units) and checked_sets == len(units)
+        completed = (
+            key in stages or (staged and row.get("state") == "STAGE_COMPLETE")
+            or scoped_contracts_complete or scoped_specification_complete
+        )
         out_of_scope = pos > next(i for i, s in enumerate(outline) if s["id"] == order["through"])
         cell_state = (
             "stopped"
@@ -174,8 +180,6 @@ def view(root, shift_start, focus):
             note = f"{final['phase_outcome']} · {final['passed']}/{final['total']} checks"
         counters = []
         if staged and key == "specification":
-            units = order["units"]
-            checked_sets = sum(f"unit-{unit['id']}-specification-review" in stages for unit in units)
             counters.append(["Unit specification sets reviewed", f"{checked_sets}/{len(units)}"])
             if live_activity:
                 from .swe3_floor_items import current_draft_entry, current_item_checks, current_set_checks
