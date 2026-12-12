@@ -67,6 +67,31 @@ def test_authoring_uses_known_item_count_and_only_sets_total_after_the_stage_is_
     }
 
 
+def test_staged_authoring_shows_current_proposal_entry_without_counting_it_as_reviewed(tmp_path):
+    root = tmp_path / "WO-TIM" / "detailed-design"
+    order = {"work_order": "WO-TIM", "phase": "SWE.3", "through": "specification", "staged_review_version": 1,
+             "roles": {"author": "ornith", "inspector": "qwen"}, "units": [{"id": "SWU-HAL-10"}],
+             "progress_steps": [{"id": "specification", "name": "Author and inspect USPECs", "unit": "USPEC"}]}
+    save(root / "order.json", {**order, "order_sha256": identity(order)})
+    status = {"work_order": "WO-TIM", "stage": "specification", "state": "RUNNING", "operation": "HAL_TIM_Base_DeInit",
+              "authored": 7, "reviewed": 6, "approved": 5, "findings": 1, "at": "2026-12-12T10:00:00Z"}
+    save(root / "status.json", status)
+    task = "propose-uspec-HAL_TIM_Base_DeInit"
+    proposal = {"task": task, "role": "swe3-author", "model": "ornith", "key": identity(task), "answer": {"items": [{}, {}, {}]}}
+    save(root / "tasks" / task / (proposal["key"] + ".json"), {**proposal, "receipt_sha256": identity(proposal)})
+    active = {"task": "amend-uspec-HAL_TIM_Base_DeInit-2", "role": "swe3-author", "model": "ornith",
+              "at": "2026-12-12T10:00:01Z"}
+    save(root / "activity.json", active)
+    cell = swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][0]
+    assert cell["counters"] == [["Unit specification sets reviewed", "0/1"], ["Draft USPEC being corrected", "2 of 3"]]
+    assert (cell["bar"]["done"], cell["bar"]["total"]) == (6, 7)
+    assert not floor.current_draft_entry(root, order, "HAL_TIM_Base_Init", active)
+    assert not floor.current_draft_entry(root, order, "HAL_TIM_Base_DeInit", {**active, "model": "qwen"})
+    assert not floor.current_draft_entry(root, order, "HAL_TIM_Base_DeInit", {**active, "task": active["task"][:-1] + "4"})
+    save(root / "activity.json", {**active, "at": "2026-12-12T09:59:59Z"})
+    assert swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][0]["counters"] == [["Unit specification sets reviewed", "0/1"]]
+
+
 def test_rework_bar_tracks_only_independently_accepted_finding_closures(tmp_path):
     root = tmp_path / "WO-TIM" / "detailed-design"
     order = {"work_order": "WO-TIM", "phase": "SWE.3", "through": "rework", "progress_steps": [

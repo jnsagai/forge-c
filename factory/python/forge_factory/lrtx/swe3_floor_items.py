@@ -11,6 +11,10 @@ from .swe3_tasks import checked_receipt
 
 CATALOG = "workproducts/SWE.3/operation_interfaces.json"
 ITEM_TASK = re.compile(r"(?:cite-)?inspect-(USPEC-.+?)-[0-9]+(?:-(?:retained|citations|IQ-[0-9]+))?$")
+DRAFT_TASK = re.compile(
+    r"(?:amend-uspec|attribute-uspec|bind-uspec-(?:citations|masks)"
+    r"|correct-uspec-(?:citation-fields|oracle|response))-([A-Za-z_]\w*)-([1-9]\d*)"
+)
 
 
 def stamp(path):
@@ -113,6 +117,23 @@ def current_item_checks(root, order, specification, activity):
         if owner and owner[1] == specification and ".visit-" not in path.name:
             add_item_decisions(row, item_decision_rows(root, path, order), expected)
     return len(row), len(expected)
+
+
+def current_draft_entry(root, order, operation, activity):
+    task = DRAFT_TASK.fullmatch(activity.get("task", ""))
+    author = order["roles"]["author"]
+    if not task or task[1] != operation or (activity.get("role"), activity.get("model")) != ("swe3-author", author):
+        return None
+    records = [
+        task_receipt(path, stamp(path))
+        for path in (root / "tasks" / f"propose-uspec-{operation}").glob("*.json")
+        if re.fullmatch(r"[a-f0-9]{64}\.json", path.name)
+    ]
+    proposals = [r for r in records if (r.get("role"), r.get("model")) == ("swe3-author", author)]
+    if len(proposals) != 1:
+        return None
+    entry, total = int(task[2]), len(proposals[0]["answer"]["items"])
+    return (entry, total) if entry <= total else None
 
 
 @lru_cache(maxsize=32)

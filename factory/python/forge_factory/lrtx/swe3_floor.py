@@ -97,7 +97,8 @@ def view(root, shift_start, focus):
         )
         context = [str(row[k]) for k in ("component", "unit", "operation", "specification", "view", "review_scope", "finding")
                    if row.get(k)]
-        if current and working and active.get("role") and (_ts(active.get("at")) or 0) >= (_ts(row.get("at")) or 0):
+        live_activity = working and active.get("role") and (_ts(active.get("at")) or 0) >= (_ts(row.get("at")) or 0)
+        if live_activity:
             task = active.get("task", "")
             if key == "detailed_design" and task in {
                 prefix + component + "-static"
@@ -170,13 +171,16 @@ def view(root, shift_start, focus):
             units = order["units"]
             checked_sets = sum(f"unit-{unit['id']}-specification-review" in stages for unit in units)
             counters.append(["Unit specification sets reviewed", f"{checked_sets}/{len(units)}"])
-            if working and row.get("specification"):
-                from .swe3_floor_items import current_item_checks
+            if live_activity:
+                from .swe3_floor_items import current_draft_entry, current_item_checks
 
                 try:
-                    checked = current_item_checks(root, order, row["specification"], active)
+                    checked = current_item_checks(root, order, row.get("specification"), active)
                     if checked:
                         counters.append(["Current USPEC checks judged", f"{checked[0]}/{checked[1]}"])
+                    draft = current_draft_entry(root, order, row.get("operation"), active)
+                    if draft:
+                        counters.append(["Draft USPEC being corrected", f"{draft[0]} of {draft[1]}"])
                 except (OSError, ValueError, TypeError, KeyError):
                     pass
         cells.append(
