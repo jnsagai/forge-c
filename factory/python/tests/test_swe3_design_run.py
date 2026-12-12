@@ -1400,7 +1400,8 @@ def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_
 
 
 @pytest.mark.parametrize("changed", [None, "contract", "code", "inspection", "author_receipt"])
-def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_dependencies(tmp_path, monkeypatch, changed):
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_dependencies(tmp_path, monkeypatch, changed, interrupted):
     from forge_factory.lrtx import swe3_design as design, swe3_disposition as gate, swe3_tasks as tasks
     from forge_factory.lrtx.swe2_acceptance import identity
 
@@ -1416,7 +1417,8 @@ def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_depen
     order["order_sha256"] = identity(order)
     tasks.save(previous / "order.json", older)
     tasks.save(root / "order.json", order)
-    tasks.save(previous / gate.FINAL, {"fixture": "independent handoff checked elsewhere"})
+    if not interrupted:
+        tasks.save(previous / gate.FINAL, {"fixture": "independent handoff checked elsewhere"})
     active = previous / "revisions/00004/detailed-design"
     archived = active / "baselines/frozen"
     operation, uspec = "HAL_TIM_Base_Init", "USPEC-HAL-10-01001"
@@ -1432,6 +1434,7 @@ def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_depen
         "answer": corrected,
     }
     repair["receipt_sha256"] = identity(repair)
+    tasks.save(previous / "tasks" / repair["task"] / (repair["key"] + ".visit-1.json"), {"result": "VALID"})
     tasks.save(previous / "tasks" / repair["task"] / (repair["key"] + ".json"), repair)
     spec = {"answer": {"items": [item]}, "revision_receipt": repair["receipt_sha256"]}
     spec["receipt_sha256"] = identity(spec)
@@ -1450,6 +1453,9 @@ def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_depen
         "receipt_sha256": "sealed", "inspection_sha256": identity(inspection), "files": {path: "original-code"},
     }
     monkeypatch.setattr(gate, "verified_handoff", lambda predecessor: handoff)
+    checkpoint = {k: v for k, v in handoff.items() if k != "receipt_sha256"}
+    checkpoint["rework_checkpoint"] = "accepted-correction"
+    monkeypatch.setattr(gate, "verified_interrupted_rework", lambda predecessor, order: checkpoint)
     monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-005"}]})
     bundle = {"catalog": {operation: {"path": path, "sha256": "new-code" if changed == "code" else "original-code"}}}
     designs = {operation: {"answer": {} if changed == "contract" else current_contract}}
@@ -1460,6 +1466,8 @@ def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_depen
         receipt = rows[operation]
         assert receipt["answer"] == spec["answer"] and receipt["reused_from"]["baseline"] == "frozen"
         assert receipt["reused_from"]["specification_receipt"] == spec["receipt_sha256"]
+        provenance = {"rework_checkpoint": "accepted-correction"} if interrupted else {"handoff": "sealed"}
+        assert all(receipt["reused_from"].get(key) == value for key, value in provenance.items())
         assert receipt["receipt_sha256"] == identity({k: v for k, v in receipt.items() if k != "receipt_sha256"})
 
 

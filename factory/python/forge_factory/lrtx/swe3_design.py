@@ -760,12 +760,12 @@ def unsupported_specification_scope(row, operation, material, rule):
 
 def inherited_reviewed_specs(root, order, bundle, designs, previous):
     """Reuse independently accepted rework with the same operation contract and frozen inputs."""
-    from .swe3_disposition import FINAL, verified_handoff
+    from .swe3_disposition import FINAL, verified_handoff, verified_interrupted_rework
     from .swe3_order import load_order
 
     reusable, reviewed = {}, set()
     for ancestor in tasks.previous_orders(root, previous):
-        if ancestor == root or not (ancestor / FINAL).is_file():
+        if ancestor == root:
             continue
         older = load_order(ancestor)
         if older["criteria_sha256"] != order["criteria_sha256"] or older["roles"] != order["roles"]:
@@ -773,8 +773,10 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
         if older.get("module_rules_sha256") and older["module_rules_sha256"] != order.get("module_rules_sha256"):
             continue
         try:
-            sealed = verified_handoff(ancestor)
+            sealed = verified_handoff(ancestor) if (ancestor / FINAL).is_file() else verified_interrupted_rework(ancestor, older)
         except (OSError, KeyError, ValueError):
+            continue
+        if sealed is None:
             continue
         baseline = ancestor / sealed["baseline_path"]
         active = baseline.parent.parent
@@ -838,6 +840,8 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
                 continue
             repair_task = f"repair-{op}-uspec"
             for path in (ancestor / "tasks" / repair_task).glob("*.json"):
+                if not re.fullmatch(r"[a-f0-9]{64}", path.stem):
+                    continue
                 edit = tasks.checked_receipt(path, path.stem)
                 if (
                     edit and edit["task"] == repair_task and edit["receipt_sha256"] == revised["revision_receipt"]
@@ -849,8 +853,10 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
             inherited = {k: v for k, v in revised.items() if k != "receipt_sha256"}
             inherited["reused_from"] = {
                 "work_order": older["work_order"], "baseline": sealed["baseline"],
-                "handoff": sealed["receipt_sha256"], "specification_receipt": revised["receipt_sha256"],
+                "specification_receipt": revised["receipt_sha256"],
                 "author_receipt": str(path.relative_to(ancestor)),
+                **({"rework_checkpoint": sealed["rework_checkpoint"]} if "rework_checkpoint" in sealed
+                   else {"handoff": sealed["receipt_sha256"]}),
             }
             reusable[op] = {**inherited, "receipt_sha256": identity(inherited)}
         if reviewed >= designs.keys():

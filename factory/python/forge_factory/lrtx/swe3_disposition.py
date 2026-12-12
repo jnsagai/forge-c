@@ -332,6 +332,51 @@ def verify_baseline(base, order):
     return manifest
 
 
+def verified_interrupted_rework(root, order):
+    """Prove the last accepted correction in a blocked run without publishing a phase handoff."""
+    from .swe3_handoff import review_profile
+
+    gap_path = root / "offline_gap.json"
+    if not gap_path.is_file() or gap_path.is_symlink() or order.get("acceptance_evidence_version") != 1:
+        return None
+    gap = read(gap_path)
+    if (gap.get("work_order") != order["work_order"] or gap.get("phase") != "SWE.3"
+            or gap.get("package_status") != "BLOCKED" or gap.get("source_receipt") != order["input_receipt"]
+            or gap.get("step") not in {"rework", "handoff"}):
+        return None
+    history = rework_history(root, order)
+    accepted = [(number, row) for number, row in enumerate(history, 1) if row["accepted"]]
+    if not accepted:
+        return None
+    number, latest = accepted[-1]
+    relative = f"revisions/{number:05d}/detailed-design"
+    ledger = read(root / "rework-progress.json")
+    if ledger["root"] != relative or ledger["baseline"] != latest["trial"]:
+        raise ValueError("SWE3_INTERRUPTED_REWORK_CHECKPOINT_CHANGED")
+    proof = rework_handoff(root, order, {
+        "root": relative, "baseline": latest["trial"], "attempts": len(history),
+        "closed": sum(len(row["closed"]) for _, row in accepted),
+    })
+    if gap.get("completed_stage_receipts", {}).get("independent_review") != proof["initial_inspection"]:
+        raise ValueError("SWE3_INTERRUPTED_REWORK_GAP_MISMATCH")
+    active = root / relative
+    snapshot = active / "baselines" / latest["trial"]
+    if snapshot.is_symlink() or not snapshot.resolve().is_relative_to(root.resolve()):
+        raise ValueError("SWE3_INTERRUPTED_REWORK_BASELINE_PATH")
+    files = verify_baseline(snapshot, order)["files"]
+    inspection = read(active / "stages/independent_review.json")
+    criteria = review_profile()
+    if criteria["sha256"] != order["criteria_sha256"]:
+        raise ValueError("SWE3_INTERRUPTED_REWORK_CHECKLIST_CHANGED")
+    reviewed = assessment(snapshot, root, order, criteria, inspection["evidence"])
+    if reviewed["inspection_sha256"] != latest["inspected"]:
+        raise ValueError("SWE3_INTERRUPTED_REINSPECTION_CHANGED")
+    return {
+        "baseline": latest["trial"], "baseline_path": str(snapshot.relative_to(root)), "files": files,
+        "inspection_sha256": reviewed["inspection_sha256"], "rework_checkpoint": latest["decision_sha256"],
+    }
+
+
 def disposition(root, order, criteria, assessed, stop):
     opts = settings(root, criteria["settings"])
     outcome, reason = process.disposition(assessed, opts, stop)
