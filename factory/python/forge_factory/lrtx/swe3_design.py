@@ -752,6 +752,27 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             )
             proposed = {"items": [bound_row(fix["answer"])]}
             corrections.append(fix["receipt_sha256"])
+        elif issue_types == {"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_USPEC_ORACLE_REFERENCE"}:
+            def verify_citation_fields(answer):
+                return verify_rows({"items": [{**row, **answer}]})
+
+            fix = runner.perform(
+                "author",
+                f"correct-uspec-citation-fields-{op}-{index}",
+                "Correct the authority and oracle fields for this existing obligation. Use the exact supplied "
+                "source locator and preserve the applicable build and supported observation. For build-dependent "
+                "macros, cite the active definition for that build. For an assertion compiled out, observe "
+                "the absence of predicate evaluation or assertion handling with supported inputs. Do not prescribe "
+                "a runtime result for an unsupported pointer or instance. Preserve the existing EARS statement and parents.",
+                [*material, tasks.source("item-to-correct", row), tasks.source("failed-citation-checks", problems)],
+                tasks.obj(authority=T, oracle=T),
+                verify_citation_fields,
+                criteria=BASE_RULES,
+                reserve=1500,
+                repair=repair,
+            )
+            proposed = {"items": [{**row, **fix["answer"]}]}
+            corrections.append(fix["receipt_sha256"])
         elif problems and all(issue.startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:") for issue in problems):
             fix = runner.perform(
                 "author",

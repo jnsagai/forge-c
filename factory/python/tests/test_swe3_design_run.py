@@ -635,6 +635,14 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
     header = "stm32n6xx_hal_tim.h#__HAL_TIM_DISABLE:L1283-L1292"
     fifth = {**first, "response": "clear the counter enable bit", "authority": header,
              "oracle": f"Read the counter enable bit. Locator: {header} and IF_TIM_HANDLE."}
+    config = "inputs/vendor/include/stm32n6xx_hal_conf.h"
+    selected_assertion = f"{config}#assert_param:L506-L506"
+    code_authority["support"].append({
+        "path": config, "locator": "assert_param:L506-L506", "text": "#define assert_param(expr) ((void)0U)",
+    })
+    sixth = {**first, "form": "when", "condition": "the approved build selects the no-op assertion",
+             "response": "omit evaluation of the assertion predicate", "authority": selected_assertion,
+             "oracle": f"Inspect the preprocessed assertion for absence of its argument. Locator: {selected_assertion}."}
     draft = [{**first, "response": "invoke HAL_TIM_BASE_MspDeInit"}, {**second, "authority": "STMR_TIM_Base_DeInit"},
              {**third, "response": "install HALTIM<Base>_MspDeInit",
               "oracle": f"Observe the callback with USE_TIM_TIM_REGISTER_CALLBACKS. Locator: {damaged} and IF_TIM_HANDLE.",
@@ -642,7 +650,9 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
              {**fourth, "oracle": "Observe the released lock. Locator: stm32n6 xx_hal_tim.c#__HAL_UNLOCK (and IF_TIM_HANDLE).",
               "authority": "Delivered Cstm32n6 xx_hal_tim.c#__HAL_UNLOCK."},
              {**fifth, "oracle": "Read the counter enable bit. Locator: stm32n6 xx_hal_tim.c#__HAL_TIM_DISABLE L1283-L1292 and IF_TIM_HANDLO.",
-              "authority": "Delivered Cstm32n6xx_hal_tim.c#__HAL_TIM_DISABLE L1283-L1292."}]
+              "authority": "Delivered Cstm32n6xx_hal_tim.c#__HAL_TIM_DISABLE L1283-L1292."},
+             {**sixth, "authority": "stm32n6 xx_hal_conf.h#assert_param L502/L506",
+              "oracle": "Inspect the preprocessed assertion. Locator: approved-assertion-configuration and stm32n6 xx_hal_conf.h#assert_param L502/L506."}]
     tasks_seen = []
 
     class Author:
@@ -659,14 +669,16 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
                 f"bind-uspec-citations-{op}-4": {"authority": canonical, "oracle_locator": canonical},
                 f"bind-uspec-citations-{op}-5": {"authority": header, "oracle_locator": header,
                     "symbols": {"symbol_1": "IF_TIM_HANDLE"}},
+                f"correct-uspec-citation-fields-{op}-6": {key: sixth[key] for key in ("authority", "oracle")},
             }
             assert not verify(responses[task])
             return {"answer": responses[task], "receipt_sha256": task}
 
     result = design.spec_operation(Author(), bundle, {}, op, {"answer": {}})
-    assert result["answer"]["items"] == [design.spec_item(op, row) for row in (first, second, third, fourth, fifth)]
+    assert result["answer"]["items"] == [design.spec_item(op, row) for row in (first, second, third, fourth, fifth, sixth)]
     assert tasks_seen == [f"propose-uspec-{op}", f"amend-uspec-{op}-1", f"attribute-uspec-{op}-2",
-                          f"bind-uspec-citations-{op}-3", f"bind-uspec-citations-{op}-4", f"bind-uspec-citations-{op}-5"]
+                          f"bind-uspec-citations-{op}-3", f"bind-uspec-citations-{op}-4", f"bind-uspec-citations-{op}-5",
+                          f"correct-uspec-citation-fields-{op}-6"]
 
 
 def test_swe3_citation_without_line_numbers_resolves_in_the_named_c_file():
