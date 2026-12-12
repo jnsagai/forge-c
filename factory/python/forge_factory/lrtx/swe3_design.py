@@ -1252,6 +1252,49 @@ def diagram_api_spelling_issues(bundle, operations, text):
     ]
 
 
+TIM_DEINIT = "HAL_TIM_Base_DeInit"
+TIM_DEINIT_SEQUENCE = (
+    ("set the handle state to BUSY", r"htim->State\s*=\s*HAL_TIM_STATE_BUSY\b"),
+    ("disable the timer when the channel gates allow it", r"\b__HAL_TIM_DISABLE\b"),
+    ("invoke the selected MSP de-integration callback",
+     r"\b(?:htim->Base_MspDeInitCallback|HAL_TIM_Base_MspDeInit)\s*\("),
+    ("reset DMA burst state", r"htim->DMABurstState\s*=\s*HAL_DMA_BURST_STATE_RESET\b"),
+    ("reset the channel states", r"\bTIM_CHANNEL_STATE_SET_ALL\s*\("),
+    ("reset the complementary channel states", r"\bTIM_CHANNEL_N_STATE_SET_ALL\s*\("),
+    ("set the handle state to RESET", r"htim->State\s*=\s*HAL_TIM_STATE_RESET\b"),
+    ("release the handle lock", r"\b__HAL_UNLOCK\b"),
+)
+
+
+def sealed_sequence_order(bundle, operations):
+    """Derive the delivered DeInit order only when the pinned C contains each step."""
+    if not bundle or TIM_DEINIT not in operations:
+        return []
+    entry = bundle.get("catalog", {}).get(TIM_DEINIT)
+    if not entry:
+        return []
+    code = strip_comments(entry["text"])
+    anchored = [(re.search(pattern, code), label, pattern) for label, pattern in TIM_DEINIT_SEQUENCE]
+    if any(match is None for match, _, _ in anchored):
+        return []
+    return [(label, pattern) for _, label, pattern in sorted(anchored, key=lambda row: row[0].start())]
+
+
+def sequence_source_order_issues(messages, order):
+    locations = []
+    calls = [(n, row["message"]) for n, row in enumerate(messages)
+             if row["kind"] == "call" and row["sender"] == TIM_DEINIT]
+    for label, pattern in order:
+        matching = [n for n, message in calls if re.search(pattern, message)]
+        if matching:
+            locations.append((label, min(matching), max(matching)))
+    return [
+        f"SWE3_SEQUENCE_SOURCE_ORDER:{TIM_DEINIT}:{first} before {second} in the sealed source"
+        for (first, _, finish), (second, start, _) in zip(locations, locations[1:])
+        if finish > start
+    ]
+
+
 @lru_cache(maxsize=8)
 def sealed_bit_definitions(source, headers):
     definitions = defaultdict(set)
@@ -1370,6 +1413,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
     typedefs, type_evidence = static_type_evidence(bundle, signatures) if kind == "static" and signatures else (None, {})
     static_identifiers = static_identifier_bindings(bundle, signatures, typedefs)
     source_elements = source_static_elements(unit, signatures, type_evidence)
+    sequence_order = sealed_sequence_order(bundle, contracts) if kind == "sequence" else []
 
     def verify(doc):
         try:
@@ -1379,6 +1423,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             source_text = text.replace(r"\n", "\n")
             if kind == "sequence" and not re.search(r"(?:->|-->)", text):
                 return ["SWE3_SEQUENCE_NO_INTERACTION:add a directed message between named participants"]
+            if sequence_order and (issues := sequence_source_order_issues(doc["messages"], sequence_order)):
+                return issues
             if constants and (issues := diagram_constant_issues(source_text, constants)):
                 return issues
             if types and (issues := diagram_type_issues(source_text, types)):
@@ -1420,6 +1466,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         data.append(tasks.source("typedefs-and-fields-in-delivered-source", type_evidence))
     if source_elements:
         data.append(tasks.source("sealed-structural-elements", source_elements))
+    if sequence_order:
+        data.append(tasks.source("sealed-DeInit-effect-order", [label for label, _ in sequence_order]))
     if architecture:
         data.append(tasks.source("accepted-architecture", architecture))
     schema = diagrams.SCHEMAS[kind]

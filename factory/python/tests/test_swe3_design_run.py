@@ -961,6 +961,36 @@ def test_swe3_records_unsupported_invocations_as_applicability_evidence():
     assert not design.unsupported_specification_scope(row, op, {**material, "code": guarded})
 
 
+def test_swe3_sequence_checks_delivered_timer_disable_and_lock_order():
+    from forge_factory.lrtx import swe3_design as design
+
+    op = "HAL_TIM_Base_DeInit"
+    code = "\n".join((
+        "htim->State = HAL_TIM_STATE_BUSY;",
+        "__HAL_TIM_DISABLE(htim);",
+        "htim->Base_MspDeInitCallback(htim);",
+        "htim->DMABurstState = HAL_DMA_BURST_STATE_RESET;",
+        "TIM_CHANNEL_STATE_SET_ALL(htim, HAL_TIM_CHANNEL_STATE_RESET);",
+        "TIM_CHANNEL_N_STATE_SET_ALL(htim, HAL_TIM_CHANNEL_STATE_RESET);",
+        "htim->State = HAL_TIM_STATE_RESET;",
+        "__HAL_UNLOCK(htim);",
+    ))
+    bundle = {"catalog": {op: {"text": code}}}
+    sealed = design.sealed_sequence_order(bundle, [op])
+
+    def messages(texts):
+        return [{"sender": op, "kind": "call", "message": text} for text in texts]
+
+    baseline = messages(code.splitlines())
+    assert not design.sequence_source_order_issues(baseline, sealed)
+    reordered = [*baseline[:1], baseline[2], baseline[1], baseline[-1], *baseline[3:-1]]
+    issues = design.sequence_source_order_issues(reordered, sealed)
+    assert len(issues) == 2
+    assert all(row.startswith(f"SWE3_SEQUENCE_SOURCE_ORDER:{op}:") for row in issues)
+    assert not design.sealed_sequence_order(bundle, ["HAL_TIM_Base_Init"])
+    assert not design.sealed_sequence_order(None, [op])
+
+
 def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requiring_c_spacing():
     from forge_factory.lrtx import swe3_design as design
 
