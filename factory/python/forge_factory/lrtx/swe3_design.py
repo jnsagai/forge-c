@@ -509,10 +509,45 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     names = vendor_identifier_issues(bundle, op, (item["statement"], "" if oracle else item["oracle"]))
     behavior = (assertion_return_issues(bundle, item, operation_code)
                 + precondition_status_issues(bundle, op, item)
-                + counter_direction_issues(bundle, op, item))
+                + counter_direction_issues(bundle, op, item)
+                + compare_mode_register_scope_issues(bundle, op, item))
     return masks + oracle + behavior + [
         issue for issue in names if issue.split(":", 2)[1] not in mask_names
     ]
+
+
+TIM2_TO_5_MANUAL = "inputs/RM0486-rev4-ch54-tim2-5.md"
+
+
+@lru_cache(maxsize=8)
+def documented_compare_mode_registers(source, digest):
+    raw = input_file(source, TIM2_TO_5_MANUAL).read_bytes()
+    if sha256_bytes(raw) != digest:
+        raise ValueError(f"SWE3_HARDWARE_AUTHORITY_CHANGED:{TIM2_TO_5_MANUAL}")
+    return frozenset(re.findall(
+        r"(?m)^#{2,6}\s+54\.5\.\d+[^\n]*\bTIMx_(CCMR\d+)\b", raw.decode("utf-8"),
+    ))
+
+
+def compare_mode_register_scope(bundle, op):
+    if not op.startswith(("HAL_TIM_", "LL_TIM_")):
+        return frozenset()
+    manual = bundle.get("files", {}).get(TIM2_TO_5_MANUAL)
+    if not manual or "source" not in bundle:
+        return frozenset()
+    return documented_compare_mode_registers(bundle["source"], manual)
+
+
+def compare_mode_register_scope_issues(bundle, op, item):
+    mentions = re.findall(r"\b(?:TIMx_)?CCMR(\d{1,3})(?:\s*[-–]\s*(?:CCMR)?(\d{1,3}))?\b",
+                          item["statement"] + "\n" + item["oracle"])
+    registers = compare_mode_register_scope(bundle, op) if mentions else frozenset()
+    references = {f"CCMR{part}" for first, last in mentions for part in (first, last) if part}
+    unsupported = sorted(references - registers)
+    if not registers or not unsupported:
+        return []
+    return [f"SWE3_USPEC_REGISTER_SCOPE:{','.join(unsupported)}:RM0486 Rev4 chapter 54 register definitions "
+            f"for TIM2–TIM5 specify {' and '.join(sorted(registers))}."]
 
 
 def assertion_return_issues(bundle, item, operation_code):

@@ -233,7 +233,7 @@ def oracle_locator_repair(finding, item):
     return item["oracle"].replace(match[1], match[2], 1)
 
 
-def terminology_repair(finding, item):
+def terminology_repair(finding, item, *, registers=()):
     if finding.get("classification") != "PRESENTATION":
         return None
     action = finding.get("required_action", finding.get("action", "")).strip()
@@ -256,9 +256,14 @@ def terminology_repair(finding, item):
         begin, end = int(first), int(last)
         if 0 < end - begin <= 16:
             cited.update(f"{stem}{index}" for index in range(begin, end + 1))
-    choices = sorted({term for term in match.groups()[1:] if term and term != match[1]
-                      and set(term.split("/")) <= cited})
-    return (match[1], choices) if choices else None
+    choices = set()
+    for term in match.groups()[1:]:
+        if term and term != match[1] and set(term.split("/")) <= cited:
+            scoped = "/".join(part for part in term.split("/")
+                              if not registers or not re.fullmatch(r"CCMR\d+", part) or part in registers)
+            if scoped:
+                choices.add(scoped)
+    return (match[1], sorted(choices)) if choices else None
 
 
 def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
@@ -294,7 +299,8 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         split = kind == "SPLIT_USPEC"
         single_item = kind == "USPEC" and finding["group"] == "items"
         oracle_edit = oracle_locator_repair(finding, items[idx]) if single_item else None
-        terminology = terminology_repair(finding, items[idx]) if single_item and oracle_edit is None else None
+        registers = design.compare_mode_register_scope(bundle, op) if single_item and "CCMR" in finding.get("action", "") else ()
+        terminology = terminology_repair(finding, items[idx], registers=registers) if single_item and oracle_edit is None else None
 
         def revision(answer):
             if oracle_edit is not None:
@@ -347,9 +353,11 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
             token, choices = terminology
             prompt = ("Select the source-defined register terminology for the assigned item. The factory changes only "
                       "that term in its statement and test oracle. Preserve the technical obligation and parent allocation.")
-            sources.append(tasks.source("requested-terminology-replacement", {
-                "prior": token, "choices": choices, "evidence": finding["quotation"],
-            }))
+            terms = {"prior": token, "choices": choices, "evidence": finding["quotation"]}
+            if registers:
+                terms["applicable_register_definitions"] = {"path": design.TIM2_TO_5_MANUAL, "section": "54.5",
+                                                             "registers": sorted(registers)}
+            sources.append(tasks.source("requested-terminology-replacement", terms))
             schema = tasks.obj(replacement={"type": "string", "enum": choices})
         else:
             prompt = (

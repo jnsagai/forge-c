@@ -565,6 +565,34 @@ def test_swe3_activity_rejects_split_vendor_api_name_before_rendering(tmp_path, 
     assert len(rendered) == 1
 
 
+def test_swe3_compare_mode_register_correction_respects_the_sealed_timer_scope(tmp_path):
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_design as design, swe3_rework as rework
+
+    relative = design.TIM2_TO_5_MANUAL
+    manual = tmp_path / relative
+    manual.parent.mkdir()
+    manual.write_text(
+        "#### 54.5.7 TIMx capture/compare mode register 1 (TIMx_CCMR1)(x = 2 to 5)\n"
+        "#### 54.5.9 TIMx capture/compare mode register 2 (TIMx_CCMR2)(x = 2 to 5)\n"
+        "An unrelated sentence mentions the TIMx_CCMR3 register.\n"
+    )
+    bundle = {"source": tmp_path, "files": {relative: sha256_file(manual)}}
+    operation = "HAL_TIM_Base_DeInit"
+    authored = {"statement": "The driver shall preserve CMCRRx.", "oracle": "Read back CMCRRx."}
+    finding = {"classification": "PRESENTATION",
+               "action": "Replace 'CMCRRx' with 'CCMR1/CCMR2/CCMR3' in both the statement and the oracle.",
+               "quotation": "The inspector cited CCMR1-3 here."}
+    registers = design.compare_mode_register_scope(bundle, operation)
+    assert registers == {"CCMR1", "CCMR2"}
+    assert rework.terminology_repair(finding, authored, registers=registers) == ("CMCRRx", ["CCMR1/CCMR2"])
+    third = {"statement": "Preserve CCMR1-3.", "oracle": "Read TIMx_CCMR1/CCMR2/CCMR3."}
+    issues = design.compare_mode_register_scope_issues(bundle, operation, third)
+    assert len(issues) == 1 and issues[0].startswith("SWE3_USPEC_REGISTER_SCOPE:CCMR3:")
+    accepted = {"statement": "Preserve CCMR1-2.", "oracle": "Read TIMx_CCMR1/CCMR2."}
+    assert not design.compare_mode_register_scope_issues(bundle, operation, accepted)
+
+
 def test_swe3_contract_rejects_input_only_for_a_directly_written_handle(monkeypatch):
     from forge_factory.lrtx import swe3_design as design
 
