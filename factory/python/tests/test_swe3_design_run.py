@@ -668,6 +668,30 @@ def test_swe3_citation_without_line_numbers_resolves_in_the_named_c_file():
     assert not design.specification_behavior_issues({}, op, prose, source)
 
 
+def test_swe3_mode_independent_counter_oracle_keeps_all_authoritative_count_directions(monkeypatch, tmp_path):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = "LL_TIM_EnableCounter"
+    bundle = {"source": tmp_path}
+    evidence = {"direct": [{"statement": "The counter starts counting in its configured mode."}], "hardware": [
+        {"text": "The counter can count up, down or both up and down."},
+    ]}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: evidence)
+    wrong = {"statement": f"When CEN stays set, the {op} function shall begin incrementing the counter in its configured up/down mode.",
+             "oracle": "Assert TIMx_CNT increments across successive reads."}
+    assert design.counter_direction_issues(bundle, op, wrong) == [
+        "SWE3_USPEC_COUNT_DIRECTION:the accepted requirement covers counting in the configured mode. Distinguish up, down "
+        "and up/down in the observation, or give the exact applicable mode as a precondition.",
+    ]
+    correct = {**wrong, "statement": f"When CEN stays set, the {op} function shall count in the configured mode.",
+               "oracle": "TIMx_CNT increments in up mode and decrements in down mode."}
+    assert not design.counter_direction_issues(bundle, op, correct)
+    scoped = {**wrong, "statement": f"When CEN stays set in up mode, the {op} function shall begin incrementing the counter."}
+    assert not design.counter_direction_issues(bundle, op, scoped)
+    evidence["hardware"] = []
+    assert not design.counter_direction_issues(bundle, op, wrong)
+
+
 def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requiring_c_spacing():
     from forge_factory.lrtx import swe3_design as design
 

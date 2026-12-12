@@ -422,7 +422,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     oracle = c_symbol_reference_issues(item["oracle"], operation_code, "SWE3_USPEC_ORACLE_REFERENCE")
     oracle.extend(single_bit_oracle_issues(bundle, op, item))
     names = vendor_identifier_issues(bundle, op, (item["statement"], "" if oracle else item["oracle"]))
-    return masks + oracle + assertion_return_issues(bundle, item, operation_code) + [
+    return masks + oracle + assertion_return_issues(bundle, item, operation_code) + counter_direction_issues(bundle, op, item) + [
         issue for issue in names if issue.split(":", 2)[1] not in mask_names
     ]
 
@@ -439,6 +439,27 @@ def assertion_return_issues(bundle, item, operation_code):
         return []
     return [f"SWE3_USPEC_ASSERTION_RETURN:assert_param has no early return in this build. The delivered operation returns {result} "
             "on normal completion. Do not prescribe a return outcome for an unsupported instance."]
+
+
+def counter_direction_issues(bundle, op, item):
+    if "source" not in bundle:
+        return []
+    condition, _, response = item["statement"].partition(f" {op} function shall ")
+    up_mode = r"up(?:[- ]counting)?[- ]mode"
+    if re.search(rf"\b{up_mode}\b", condition, re.I):
+        return []
+    direction_claim = re.search(r"\bincrement(?:s|ing)?\b[^.;]*\bconfigured(?:\s+up/down)?\s+mode\b", response, re.I)
+    direction_oracle = re.search(r"\b(?:[A-Za-z_]\w*_CNT|counter)\s+increments across successive reads\b"
+                                 rf"(?!\s+in\s+{up_mode}\b)", item["oracle"], re.I)
+    if not (direction_claim or direction_oracle):
+        return []
+    sources = operation_sources(bundle, op)
+    modes = r"\bcount up,\s*down\s+or\s+both\s+up\s+and\s+down\b"
+    if (any(re.search(r"\bcounting in (?:its|the) configured mode\b", row["statement"], re.I) for row in sources["direct"])
+            and any(re.search(modes, row["text"], re.I) for row in sources["hardware"])):
+        return ["SWE3_USPEC_COUNT_DIRECTION:the accepted requirement covers counting in the configured mode. Distinguish up, down "
+                "and up/down in the observation, or give the exact applicable mode as a precondition."]
+    return []
 
 
 def single_bit_oracle_issues(bundle, op, item):
