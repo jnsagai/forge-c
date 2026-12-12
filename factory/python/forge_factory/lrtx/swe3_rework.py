@@ -2,6 +2,7 @@
 
 import re
 import shutil
+from difflib import SequenceMatcher
 from uuid import uuid4
 
 from ..common import canonical_json, load_yaml, utc_now
@@ -127,7 +128,19 @@ def semantic_changes(before, after):
     return groups
 
 
-def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
+def changed_view_excerpts(previous, corrected):
+    """Use actual changed lines, with an adjacent surviving line as evidence for a deletion."""
+    before, after = previous.splitlines(), corrected.splitlines()
+    lines = set()
+    for operation, _, _, start, end in SequenceMatcher(None, before, after, autojunk=False).get_opcodes():
+        if operation in ("replace", "insert"):
+            lines.update(range(start, end))
+        elif operation == "delete":
+            lines.update(i for i in (start - 1, start) if 0 < i < len(after) - 1)
+    return {f"line-{i + 1}": after[i] for i in sorted(lines) if after[i].strip()}
+
+
+def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, previous_baseline=None):
     """Bind the author's checkoff to the actual change and the rerun before asking the inspector."""
     after = read(ws / "workproducts/SWE.3/operation_interfaces.json")
     changes = semantic_changes(before, after)
@@ -168,6 +181,9 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
         corrected = after["operations"][target]["detailed_design"]
     elif kind == "VIEW":
         corrected = (ws / after["views"][target]["path"]).read_text()
+        if previous_baseline is not None:
+            previous = (previous_baseline / before["views"][target]["path"]).read_text()
+            excerpts = changed_view_excerpts(previous, corrected)
     elif kind == "UNIT":
         definitions = read(root / "stages/decomposition.json")["evidence"]["answer"]["units"]
         corrected = next(x for x in definitions if x["id"] == target)
@@ -194,11 +210,12 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp):
         tasks.source("scope-comparison", changes),
     ]
     if excerpts:
-        instruction = (
-            "Select both_statements from exact-corrected-excerpts and explain how both original obligations are covered."
-            if kind == "SPLIT_USPEC"
-            else "Select the exact changed field from exact-corrected-excerpts that proves the fix."
-        )
+        if kind == "SPLIT_USPEC":
+            instruction = "Select both_statements from exact-corrected-excerpts and explain how both original obligations are covered."
+        elif kind == "VIEW":
+            instruction = "Select the exact changed diagram line or deletion anchor from exact-corrected-excerpts."
+        else:
+            instruction = "Select the exact changed field from exact-corrected-excerpts that proves the fix."
         fields = {"corrected_excerpt_ref": {"type": "string", "enum": sorted(excerpts)}}
         sources.append(tasks.source("exact-corrected-excerpts", excerpts))
 
@@ -689,7 +706,8 @@ def run(ws, root, order, bundle, criteria, runner):
         if seal != {"checklist": plan["receipt_sha256"], "baseline": evidence["baseline"]}:
             raise ValueError("SWE3_CORRECTION_CHECKLIST_CHANGED")
         gate.verify_baseline(detail / "baselines" / evidence["baseline"], order)
-        checkoff = self_check(local, plan["answer"], finding, interfaces, effort, detail, evidence, stamp)
+        checkoff = self_check(local, plan["answer"], finding, interfaces, effort, detail, evidence, stamp,
+                              previous_baseline=base / "baselines" / state["baseline"])
         judged = detail / "stages/independent_review.json"
         if not judged.exists():
 

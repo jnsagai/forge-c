@@ -163,6 +163,37 @@ def test_author_checkoff_binds_the_candidate_and_selects_an_exact_changed_excerp
     assert rework.self_check(Author(), plan, finding, before, tmp_path, tmp_path, evidence, stamp) == "bound-checkoff-receipt"
 
 
+def test_diagram_checkoff_selects_exact_changed_rendered_lines(tmp_path):
+    target, path = "SWU-LL-08-sequence", "models/sequence.puml"
+    prior = tmp_path / "prior"
+    old = "@startuml\nCaller -> Unit : Mode = SPI_MODE_ACTVE\nUnit -> Caller : Done\n@enduml\n"
+    current = old.replace("SPI_MODE_ACTVE", "SPI_MODE_ACTIVE")
+    for root, diagram in ((prior, old), (tmp_path, current)):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(diagram)
+    before = {"items": {}, "operations": {}, "views": {target: {"path": path, "sha256": "before", "rationale": "Allocated"}}}
+    after = {**before, "views": {target: {**before["views"][target], "sha256": "candidate"}}}
+    save(tmp_path / "workproducts/SWE.3/operation_interfaces.json", after)
+    evidence = {"baseline": "sealed-candidate", "summary": {"compile": {"status": "PASS"}, "delivered_checks": {}}}
+
+    class Author:
+        def perform(self, role, task, prompt, sources, schema, verify, **kwargs):
+            assert role == "author" and kwargs["repair"]["verified_candidate"] == "sealed-candidate"
+            assert schema["properties"]["corrected_excerpt_ref"]["enum"] == ["line-2"]
+            choices = json.loads(next(s["text"] for s in sources if s["path"] == "exact-corrected-excerpts"))
+            assert choices == {"line-2": "Caller -> Unit : Mode = SPI_MODE_ACTIVE"}
+            assert verify({"corrected_excerpt_ref": "line-3"})
+            assert not verify({"corrected_excerpt_ref": "line-2"})
+            return {"receipt_sha256": "sequence-checkoff"}
+
+    plan = {"action": "VIEW", "target": target}
+    finding = {"finding_id": "units/SWU-LL-08/S3-DD-02"}
+    assert rework.self_check(Author(), plan, finding, before, tmp_path, tmp_path, evidence, {},
+                             previous_baseline=prior) == "sequence-checkoff"
+    removed = current.replace("Caller -> Unit : Mode = SPI_MODE_ACTIVE\n", "")
+    assert rework.changed_view_excerpts(current, removed) == {"line-2": "Unit -> Caller : Done"}
+
+
 def test_atomicity_repair_replaces_only_the_named_item_and_appends_its_second_obligation(tmp_path, monkeypatch):
     uid, op = "SWU-LL-13", "LL_TIM_EnableCounter"
     item, protected, added = "USPEC-LL-13-02001", "USPEC-LL-13-02002", "USPEC-LL-13-02003"
