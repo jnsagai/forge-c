@@ -192,3 +192,31 @@ def test_next_rework_sees_the_actual_comparison_for_the_same_finding():
         "introduced": [regression], "lost_approvals": [regression], "decision_sha256": "sealed-comparison",
     }]
     assert rework.previous_attempts([attempt], unrelated["finding"]) == []
+
+
+def test_rework_services_known_unchanged_view_before_repeating_resolved_item():
+    item = "items/USPEC-LL-13-02006/IQ-05"
+    view = "SWU-LL-13-static"
+    known = {"finding_id": "units/SWU-LL-13/S3-VE-01", "work_product": "VIEW",
+             "target": f"{view} (E03 rendered-design)", "receipt": "prior"}
+    additional = {"finding_id": "units/SWU-LL-13/S3-DD-04", "work_product": "VIEW", "target": view, "receipt": "new"}
+    current = {"findings": [known, {"finding_id": item}], "holds": [known["finding_id"], item]}
+    revised = {"findings": [{**known, "target": view, "receipt": "reinspection"}, additional],
+               "holds": [known["finding_id"], additional["finding_id"]]}
+    views = {view: {"sha256": "same-source", "svg_sha256": "same-render"}}
+    decision = {"finding": item, "accepted": False, "closed": [item],
+                "introduced": [additional["finding_id"]], "lost_approvals": [additional["finding_id"]]}
+
+    def select(**changes):
+        return rework.unchanged_view_blocker(
+            changes.get("decision", decision), current, changes.get("revised", revised), views, changes.get("views", views)
+        )
+
+    assert select() == {"finding": known["finding_id"], "unchanged_view": view,
+                        "previous_receipt": "prior", "reinspection_receipt": "reinspection"}
+    assert select(views={view: {"sha256": "changed"}}) is None
+    assert select(decision={**decision, "closed": []}) is None
+    assert select(decision={**decision, "accepted": True}) is None
+    assert select(revised={**revised, "holds": [additional["finding_id"]]}) is None
+    unrelated = {**additional, "target": "other-view"}
+    assert select(revised={**revised, "findings": [known, unrelated]}) is None
