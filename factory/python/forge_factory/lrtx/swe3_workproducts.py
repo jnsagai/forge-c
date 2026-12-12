@@ -89,7 +89,18 @@ def publish(ws, root, order, bundle):
             op = row["operation"]
             entry = bundle["catalog"][op]
             operations[op] = operation_record(bundle, unit, row, designs["operations"][op])
-            op_items = operation_items(unit, row, specifications[op], original_units[uid])
+            specification = specifications[op]
+            for exclusion in specification.get("excluded_proposals", []):
+                document += [
+                    "",
+                    f"**Applicability for {op} and {exclusion['parent']}**",
+                    "",
+                    exclusion["decision"],
+                    f"The verified precondition is that {exclusion['precondition']}.",
+                    f"The draft proposed {exclusion['scenario']}.",
+                    f"The delivered implementation is cited at `{exclusion['source']}`.",
+                ]
+            op_items = operation_items(unit, row, specification, original_units[uid])
             items.update(op_items)
             for spec, item in op_items.items():
                 relation = item["relation"]

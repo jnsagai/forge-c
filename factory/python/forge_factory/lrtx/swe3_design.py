@@ -660,6 +660,39 @@ def apply_specification_masks(row, replacements):
     return {**row, **{key: update(key) for key in ("condition", "response", "oracle")}}
 
 
+def unsupported_specification_scope(row, operation, material):
+    """Keep wholly unsupported caller scenarios as applicability evidence."""
+    parents = row["requirements"]
+    if len(parents) != 1 or row["form"] not in ("when", "if", "complex"):
+        return None
+    parent = next((r for r in material["direct"] if r["id"] == parents[0]), None)
+    if not parent or not re.search(r"\bhandle is initiali[sz]ed\b", parent.get("precondition", ""), re.I):
+        return None
+    if not parent["statement"].casefold().startswith(f"when {operation.casefold()} is called on an initiali"):
+        return None
+    condition = re.sub(r"^(?:when|if)\s+", "", row["condition"].strip(), flags=re.I)
+    alternatives = re.split(r"\s*,?\s+or\s+", condition, flags=re.I)
+    invalid = r"htim(?:->Instance)? is NULL|htim->Instance addresses across the TrustZone secure/nonsecure domain boundary"
+    if not all(re.fullmatch(invalid, case, re.I) for case in alternatives):
+        return None
+    code = material.get("code")
+    if not code:
+        return None
+    body = strip_comments(code["text"]).partition("{")[2]
+    returns = set(re.findall(r"\breturn\s+([A-Za-z_]\w*)\s*;", body))
+    if returns != {"HAL_OK"} or len(re.findall(r"\breturn\b", body)) != 1:
+        return None
+    if not re.match(r"\s*assert_param\(IS_TIM_INSTANCE\(htim->Instance\)\);\s*htim->\w+\s*=", body):
+        return None
+    return {
+        "parent": parent["id"],
+        "precondition": parent["precondition"],
+        "scenario": condition,
+        "source": f"{code['path']}#{code['locator']}",
+        "decision": "These invocations are outside the initialized-handle precondition. No runtime outcome is specified.",
+    }
+
+
 def inherited_reviewed_specs(root, order, bundle, designs, previous):
     """Reuse independently accepted rework with the same operation contract and frozen inputs."""
     from .swe3_disposition import FINAL, verified_handoff
@@ -787,8 +820,11 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         criteria=BASE_RULES,
         repair=repair,
     )
-    items, corrections, seen = [], [], set()
+    items, corrections, excluded, seen = [], [], [], set()
     for index, row in enumerate(result["answer"]["items"], 1):
+        if scope := unsupported_specification_scope(row, op, mat):
+            excluded.append({"entry": index, "proposal": identity(row), **scope})
+            continue
         parents = set(row["requirements"])
 
         def verify_rows(doc, expected_parents=parents):
@@ -967,7 +1003,10 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
     combined.update(
         task="spec-" + op, authored_receipt=result["receipt_sha256"], correction_receipts=corrections, answer={"items": items}
     )
-    combined["key"] = tasks.identity({"proposal": result["receipt_sha256"], "corrections": corrections, "items": items})
+    key = {"proposal": result["receipt_sha256"], "corrections": corrections, "items": items}
+    if excluded:
+        combined["excluded_proposals"] = key["excluded_proposals"] = excluded
+    combined["key"] = tasks.identity(key)
     receipt = {**combined, "receipt_sha256": tasks.identity(combined)}
     tasks.save(runner.run / "tasks" / combined["task"] / (combined["key"] + ".json"), receipt)
     return receipt

@@ -939,6 +939,28 @@ def test_swe3_mode_independent_counter_oracle_keeps_all_authoritative_count_dire
     assert not design.counter_direction_issues(bundle, op, wrong)
 
 
+def test_swe3_records_unsupported_invocations_as_applicability_evidence():
+    from forge_factory.lrtx import swe3_design as design
+
+    op = "HAL_TIM_Base_DeInit"
+    code = {"path": "tim.c", "locator": "HAL_TIM_Base_DeInit:L1-L7",
+            "text": "HAL_StatusTypeDef HAL_TIM_Base_DeInit(TIM_HandleTypeDef *htim) {\n"
+                    "assert_param(IS_TIM_INSTANCE(htim->Instance));\nhtim->State = HAL_TIM_STATE_BUSY;\n"
+                    "__HAL_TIM_DISABLE(htim);\nreturn HAL_OK;\n}"}
+    material = {"direct": [{"id": "SWR-007", "statement": f"When {op} is called on an initialized handle, the driver shall stop TIM.",
+                            "precondition": "the handle is initialised and no transfer is ongoing"}], "code": code}
+    row = {"form": "complex", "requirements": ["SWR-007"],
+           "condition": "when htim is NULL, or htim->Instance is NULL, or htim->Instance addresses across the "
+                        "TrustZone secure/nonsecure domain boundary"}
+    scope = design.unsupported_specification_scope(row, op, material)
+    assert scope["parent"] == "SWR-007" and scope["source"] == "tim.c#HAL_TIM_Base_DeInit:L1-L7"
+    for condition in ("when htim->Base_MspDeInitCallback is NULL", "when htim is NULL or a valid channel is active",
+                      "when htim is NULL and the DMA transfer is active"):
+        assert not design.unsupported_specification_scope({**row, "condition": condition}, op, material)
+    guarded = {**code, "text": code["text"].replace("assert_param", "if (htim == NULL) return HAL_ERROR;\nassert_param")}
+    assert not design.unsupported_specification_scope(row, op, {**material, "code": guarded})
+
+
 def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requiring_c_spacing():
     from forge_factory.lrtx import swe3_design as design
 
