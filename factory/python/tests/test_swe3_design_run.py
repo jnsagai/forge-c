@@ -741,6 +741,11 @@ def test_swe3_static_relationship_task_gets_frozen_members_with_exact_vendor_typ
 
         def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
             if task.startswith("declare-"):
+                wrong = {**declaration["elements"][0], "members": ["signature void LL_TIM_EnableCounter(Typedef *TIMx)"]}
+                assert verify({"elements": [wrong, declaration["elements"][1]]}) == [
+                    "SWE3_DIAGRAM_SIGNATURE_TYPE:LL_TIM_EnableCounter:TIMx:Typedef:use the delivered TIM_TypeDef pointer type",
+                ]
+                assert not verify(declaration)
                 return {"answer": declaration, "receipt_sha256": "original-declaration"}
             fixed = json.loads(next(s["text"] for s in evidence if s["path"] == "declared-elements"))
             assert fixed["elements"][0]["members"] == ["real parameter TIMx: TIM_TypeDef *"]

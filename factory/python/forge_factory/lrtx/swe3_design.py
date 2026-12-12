@@ -812,16 +812,21 @@ def direct_bit_effects(bundle, contracts):
     return known
 
 
+def declared_operation(element, operations):
+    if element["kind"] != "operation":
+        return None
+    name = element["name"].partition("(")[0].strip()
+    matches = [op for op in operations if name in (op, op.split("_", 2)[-1])]
+    return matches[0] if len(matches) == 1 else None
+
+
 def diagram_bit_state_issues(elements, effects):
     issues = []
     for element in elements:
-        if element["kind"] != "operation":
+        op = declared_operation(element, effects)
+        if not op:
             continue
-        name = element["name"].partition("(")[0].strip()
-        matches = [(op, effect) for op, effect in effects.items() if name in (op, op.split("_", 2)[-1])]
-        if len(matches) != 1:
-            continue
-        op, (field, macro, unchanged) = matches[0]
+        field, macro, unchanged = effects[op]
         field_pattern = rf"\b{re.escape(field)}\b"
         claim = rf"\bidempotent\s+no[- ]op\s+when\s+(?:{field_pattern}\s+is\s+)?already\s+([01])\b"
         if any(re.search(field_pattern, text, re.I) and any(value != unchanged for value in re.findall(claim, text, re.I))
@@ -830,10 +835,32 @@ def diagram_bit_state_issues(elements, effects):
     return issues
 
 
+def static_signature_type_issues(elements, signatures):
+    issues = []
+    for element in elements:
+        op = declared_operation(element, signatures)
+        if not op:
+            continue
+        names = "|".join(re.escape(name) for name in (op, op.split("_", 2)[-1]))
+        signature = re.compile(rf"\bsignature\b[^()]*\b(?:{names})\s*\(([^()]*)\)", re.I)
+        for member in element["members"]:
+            noted = signature.search(member)
+            if not noted:
+                continue
+            for param in signatures[op]["params"]:
+                exact = POINTER_TYPE.search(param["type"])
+                name = param["name"]
+                cited = re.search(POINTER_TYPE.pattern + rf"\s*\**\s*{re.escape(name)}\b", noted[1])
+                if exact and cited and exact[1] != cited[1]:
+                    issues.append(f"SWE3_DIAGRAM_SIGNATURE_TYPE:{op}:{name}:{cited[1]}:use the delivered {exact[1]} pointer type")
+    return list(dict.fromkeys(issues))
+
+
 def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None, bundle=None):
     constants = view_member_constants(bundle, contracts) if bundle is not None and kind in ("activity", "state") else {}
     types = view_pointer_types(bundle, contracts) if bundle is not None and kind in ("sequence", "static") else {}
     bit_effects = direct_bit_effects(bundle, contracts) if kind == "static" else {}
+    signatures = {op: bundle["functions"][op] for op in contracts} if bundle is not None and kind == "static" else {}
 
     def verify(doc):
         try:
@@ -885,7 +912,10 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
                 diagrams.element_names(kind, doc[key])
             except ValueError as exc:
                 return [str(exc)]
-            return diagram_bit_state_issues(doc[key], bit_effects) if bit_effects else []
+            if kind != "static":
+                return []
+            members = bind_declared_pointer_types(doc[key], types) if types else doc[key]
+            return static_signature_type_issues(members, signatures) + diagram_bit_state_issues(members, bit_effects)
 
         declaration = runner.perform(
             "author",
