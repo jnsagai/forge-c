@@ -873,19 +873,47 @@ def declared_operation(element, operations):
     return matches[0] if len(matches) == 1 else None
 
 
-def diagram_bit_state_issues(elements, effects):
-    issues = []
-    for element in elements:
+def diagram_bit_state_conflicts(elements, effects):
+    for element_index, element in enumerate(elements):
         op = declared_operation(element, effects)
         if not op:
             continue
         field, macro, unchanged = effects[op]
         field_pattern = rf"\b{re.escape(field)}\b"
         claim = rf"\bidempotent\s+no[- ]op\s+when\s+(?:{field_pattern}\s+is\s+)?already\s+([01])\b"
-        if any(re.search(field_pattern, text, re.I) and any(value != unchanged for value in re.findall(claim, text, re.I))
-               for text in element["members"]):
-            issues.append(f"SWE3_DIAGRAM_SINGLE_BIT_STATE:{op}:{field}:{macro} preserves the bit value when it is already {unchanged}")
-    return issues
+        for member_index, text in enumerate(element["members"]):
+            if re.search(field_pattern, text, re.I) and any(value != unchanged for value in re.findall(claim, text, re.I)):
+                yield element_index, member_index, op, field, macro, unchanged
+
+
+def correct_static_bit_members(runner, step, elements, effects, contracts, repair):
+    """Resolve each conflicting note before any relationship or PlantUML publication."""
+    conflicts = list(diagram_bit_state_conflicts(elements, effects))
+    if not conflicts:
+        return elements, []
+    revised = [{**node, "members": list(node["members"])} for node in elements]
+    receipts = []
+    for node, member, op, field, macro, unchanged in conflicts:
+        replacement = (
+            f"See the {op} contract for call prerequisites. {macro} preserves {field} when it is already {unchanged} "
+            "and still performs a read-modify-write."
+        )
+
+        def verify_note(answer):
+            return [] if answer["member"] == replacement else ["SWE3_DIAGRAM_SINGLE_BIT_STATE:use the scoped source-backed note"]
+
+        result = runner.perform(
+            "author", f"correct-{step}-bit-note-{node + 1}-{member + 1}",
+            "Bind the named operation's conflicting note to its verified bit behavior. Return the supplied source-backed note. "
+            "All other members and the operation contract are retained.",
+            [tasks.source("prior-static-member", elements[node]["members"][member]),
+             tasks.source("operation-contract", contracts[op]), tasks.source("verified-bit-state-note", replacement)],
+            tasks.obj(member={"type": "string", "enum": [replacement]}), verify_note,
+            criteria=BASE_RULES, reserve=1500, repair=repair,
+        )
+        revised[node]["members"][member] = result["answer"]["member"]
+        receipts.append(result["receipt_sha256"])
+    return revised, receipts
 
 
 def static_signature_type_issues(elements, signatures):
@@ -956,6 +984,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
     schema = diagrams.SCHEMAS[kind]
     elements = {}
     declaration = None
+    declaration_repairs = []
     step = f"{unit['id']}-{kind}"
     if kind in diagrams.INVENTORY:
         key = diagrams.INVENTORY[kind]
@@ -968,7 +997,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             if kind != "static":
                 return []
             members = bind_declared_pointer_types(doc[key], types) if types else doc[key]
-            return static_signature_type_issues(members, signatures) + diagram_bit_state_issues(members, bit_effects)
+            return static_signature_type_issues(members, signatures)
 
         declaration = runner.perform(
             "author",
@@ -986,6 +1015,10 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         elements = {key: declaration["answer"][key]}
         if kind == "static" and types:
             elements = {key: bind_declared_pointer_types(elements[key], types)}
+        if bit_effects:
+            elements[key], declaration_repairs = correct_static_bit_members(runner, step, elements[key], bit_effects, contracts, repair)
+            if next(diagram_bit_state_conflicts(elements[key], bit_effects), None):
+                raise ValueError("SWE3_DIAGRAM_SINGLE_BIT_STATE_UNRESOLVED")
         names = diagrams.element_names(kind, elements[key])
         schema = diagrams.links_schema(kind, names)
         data.append(tasks.source("declared-elements", elements))
@@ -1015,6 +1048,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         declaration_receipt=declaration["receipt_sha256"],
         relationship_receipt=result["receipt_sha256"],
     )
+    if declaration_repairs:
+        combined["declaration_repair_receipts"] = declaration_repairs
     return {**combined, "receipt_sha256": tasks.identity(combined)}
 
 

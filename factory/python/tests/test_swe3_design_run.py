@@ -708,6 +708,7 @@ def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requir
 
 def test_swe3_static_declaration_rejects_an_inverted_single_bit_idempotence_note(tmp_path, monkeypatch):
     from hashlib import sha256
+    import json
 
     from forge_factory.lrtx import swe3_design as design, tools
 
@@ -733,7 +734,9 @@ def test_swe3_static_declaration_rejects_an_inverted_single_bit_idempotence_note
     }
     note = "real precondition CR1.CEN==1 (counter enabled); idempotent no-op when already 0"
     nodes = [{"name": name, "kind": "operation", "members": [note]} for name in ("EnableCounter", disable)]
-    corrected = {**nodes[0], "members": ["idempotent no-op when CR1.CEN is already 1"]}
+    fixed_note = "See the LL_TIM_EnableCounter contract for call prerequisites. SET_BIT preserves CR1.CEN when it is already 1 " \
+                 "and still performs a read-modify-write."
+    corrected = {**nodes[0], "members": [fixed_note]}
     links = {"rationale": "Calls are independently scoped.", "relationships": [
         {"source": "EnableCounter", "target": disable, "relationship": "Share the counter bit"},
     ]}
@@ -745,18 +748,23 @@ def test_swe3_static_declaration_rejects_an_inverted_single_bit_idempotence_note
 
         def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
             if task.startswith("declare-"):
-                assert verify({"elements": nodes}) == [
-                    "SWE3_DIAGRAM_SINGLE_BIT_STATE:LL_TIM_EnableCounter:CR1.CEN:SET_BIT preserves the bit value when it is already 1",
-                ]
-                declaration = {"elements": [corrected, nodes[1]]}
+                declaration = {"elements": nodes}
                 assert not verify(declaration)
                 return {"answer": declaration, "receipt_sha256": "declaration"}
+            if task.startswith("correct-"):
+                assert schema["properties"]["member"]["enum"] == [fixed_note]
+                assert verify({"member": note})
+                assert not verify({"member": fixed_note})
+                return {"answer": {"member": fixed_note}, "receipt_sha256": "focused-bit-note"}
+            frozen = json.loads(next(row["text"] for row in evidence if row["path"] == "declared-elements"))
+            assert frozen["elements"] == [corrected, nodes[1]]
             assert not verify(links)
             return {"answer": links, "receipt_sha256": "links"}
 
     answer = design.design_view(Author(), {"id": "SWU-LL-13", "responsibility": "Counter lifecycle"}, "static",
                                 {enable: {}, disable: {}}, bundle=bundle)
     assert answer["answer"]["elements"] == [corrected, nodes[1]]
+    assert answer["declaration_repair_receipts"] == ["focused-bit-note"]
     oracle = {"statement": f"When the configured timer is passed, the {enable} function shall set CR1.CEN.",
               "oracle": "Only the mask-aligned bit differs from the pre-read value."}
     assert design.specification_behavior_issues(bundle, enable, oracle, None) == [
