@@ -11,6 +11,18 @@ from forge_factory.common import REPO_ROOT
 from forge_factory.lrtx.swe3_tasks import save
 
 
+def sealed_runtime(lane, contents):
+    overlay = "".join(f"{hashlib.sha256(data).hexdigest()}  {path}\n" for path, data in contents.items()).encode()
+    tag = hashlib.sha256(overlay).hexdigest()[:16]
+    source = lane / f"source-{tag}"
+    for path, data in contents.items():
+        file = source / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(data)
+    (lane / f"overlay-{tag}.sha256").write_bytes(overlay)
+    return source
+
+
 def test_module_completion_requires_a_reviewed_full_handoff():
     accept = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["module_accepted"]
     order = {"pilot_operations": [], "through": "handoff", "scope_count": 228, "total_operations": 228}
@@ -43,21 +55,10 @@ def test_module_review_can_qualify_evidence_infrastructure_without_allowing_driv
     lane, prior = tmp_path / "lane", tmp_path / "orders/WO-PILOT"
     review = "factory/python/forge_factory/lrtx/swe3_review.py"
     driver = "software/hal/tim.c"
-    original = {review: b"review", evidence_file: b"report before", driver: b"exact code"}
-
-    def sealed(contents):
-        overlay = "".join(f"{hashlib.sha256(data).hexdigest()}  {path}\n" for path, data in contents.items()).encode()
-        tag = hashlib.sha256(overlay).hexdigest()[:16]
-        source = lane / f"source-{tag}"
-        for path, data in contents.items():
-            file = source / path
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_bytes(data)
-        (lane / f"overlay-{tag}.sha256").write_bytes(overlay)
-        return source
-
-    old = sealed(original)
-    candidate = sealed({**original, evidence_file: b"report with resource scope"})
+    original = {review: b"review", evidence_file: b"report before", driver: b"exact code",
+                "config/factory/peripherals/spi.yaml": b"module: SPI"}
+    old = sealed_runtime(lane, original)
+    candidate = sealed_runtime(lane, {**original, evidence_file: b"report with resource scope"})
     binding = lane / "qualified-module-review/WO-PILOT.json"
     change = {"previous": prior.name, "previous_source": old.name, "fabro_run_id": "native-pilot",
               "source": candidate.name, "corrections": {"LCAPA-EVIDENCE": "exact tested revision"}}
@@ -67,7 +68,11 @@ def test_module_review_can_qualify_evidence_infrastructure_without_allowing_driv
         runtime(lane, prior.parent, prior, "native-pilot", old)
     monkeypatch.setitem(runtime.__globals__, "qualified_capa", lambda *a: True)
     assert runtime(lane, prior.parent, prior, "native-pilot", old) == candidate
-    unauthorized = sealed({**original, evidence_file: b"report with resource scope", driver: b"modified code"})
+    forbidden = sealed_runtime(lane, {**original, review: b"if operation.startswith('HAL_SPI_'): pass"})
+    save(binding, {**change, "source": forbidden.name})
+    with pytest.raises(ValueError, match="FACTORY_MODULE_SPECIALIZATION"):
+        runtime(lane, prior.parent, prior, "native-pilot", old)
+    unauthorized = sealed_runtime(lane, {**original, evidence_file: b"report with resource scope", driver: b"modified code"})
     save(binding, {**change, "source": unauthorized.name})
     with pytest.raises(ValueError, match="SWE3_MODULE_REVIEW_CORRECTION_SCOPE"):
         runtime(lane, prior.parent, prior, "native-pilot", old)
@@ -107,7 +112,9 @@ def test_native_failure_only_gets_a_new_order_for_its_verified_prevention(tmp_pa
     lane, dep, orders = tmp_path / "qualification/test", tmp_path / "deployer", tmp_path / "lrtx/state/workorders"
     worker = lane / "worker"
     wo = "WO-TEST-PILOT"
-    old = {"work_order": wo, "source": "source-0000000000000000", "operations": ["A", "B"], "through": "handoff"}
+    config = {"config/factory/peripherals/tim.yaml": b"module: TIM"}
+    old_source = sealed_runtime(lane, {**config, "revision": b"previous qualified component"})
+    old = {"work_order": wo, "source": old_source.name, "operations": ["A", "B"], "through": "handoff"}
     entry = "01-pilot.json"
     save(worker / "commands" / entry, old)
     save(worker / "done" / entry, {"work_order": wo, "exit": 0, "fabro_run_id": "native-pilot"})
@@ -137,13 +144,7 @@ def test_native_failure_only_gets_a_new_order_for_its_verified_prevention(tmp_pa
     save(detail / "activity.json", {"task": "spec-A", "key": "trial"})
     visit = detail / "tasks/spec-A/trial.visit-3.json"
     save(visit, {"key": "trial", "attempt": 3, "result": "REVISE", "issues": ["OTHER"]})
-    file = b"qualified component"
-    manifest = (hashlib.sha256(file).hexdigest() + "  revision\n").encode()
-    key = hashlib.sha256(manifest).hexdigest()[:16]
-    source = "source-" + key
-    (lane / source).mkdir()
-    (lane / source / "revision").write_bytes(file)
-    (lane / f"overlay-{key}.sha256").write_bytes(manifest)
+    source = sealed_runtime(lane, {**config, "revision": b"qualified component"}).name
     fix = {
         "previous": wo,
         "previous_source": old["source"],
@@ -175,6 +176,13 @@ def test_native_failure_only_gets_a_new_order_for_its_verified_prevention(tmp_pa
     with sqlite3.connect(cre) as db:
         case.update(state="EFFECTIVENESS_OBSERVING", root_cause_status="VERIFIED", prevention_test_id="prevention:fixture")
         db.execute("UPDATE cre_capa SET record=?", (json.dumps(case),))
+        specialized = sealed_runtime(lane, {**config, "workflows/shared.fabro": b'prompt="Use TIM2 only"'}).name
+        db.execute("INSERT INTO cre_capa_links VALUES ('LCAPA-TEST','QUALIFIED_RUNTIME',?)", (specialized,))
+    save(lane / "qualified-corrections" / (wo + ".json"), {**fix, "source": specialized})
+    with pytest.raises(ValueError, match="FACTORY_MODULE_SPECIALIZATION"):
+        tick(lane, dep, "WO-MODULE")
+    assert sorted(p.name for p in (worker / "commands").glob("*.json")) == [entry]
+    save(lane / "qualified-corrections" / (wo + ".json"), fix)
     assert tick(lane, dep, "WO-MODULE") == "QUALIFIED_RETRY_QUEUED"
     new = json.loads((worker / "commands/02-verified-correction.json").read_bytes())
     assert new == {**old, "source": source, "previous": wo, "work_order": "WO-RETRY"}

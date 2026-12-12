@@ -7,6 +7,8 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
+import sys
 import time
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -54,6 +56,29 @@ def checked_source(lane, name):
         if not member.resolve().is_relative_to(selected) or hashlib.sha256(member.read_bytes()).hexdigest() != expected:
             raise ValueError("SWE3_QUALIFIED_RUNTIME_CHANGED:" + relative)
     return selected
+
+
+def runtime_changes(lane, previous, candidate):
+    manifests = []
+    for source in (previous, candidate):
+        manifest = lane / f"overlay-{source.name.removeprefix('source-')}.sha256"
+        manifests.append({relative: digest for digest, relative in (
+            row.split("  ", 1) for row in manifest.read_text().splitlines()
+        )})
+    old, new = manifests
+    changed = {path for path in old.keys() | new.keys() if old.get(path) != new.get(path)}
+    # Use the supervisor's installed auditor in a separate process. Handoff verification imports the prior run's source.
+    check = (
+        "import json,sys; from pathlib import Path; "
+        "from forge_factory.reliability.protect import runtime_module_specializations; "
+        "print(json.dumps(runtime_module_specializations(Path(sys.argv[1]), Path(sys.argv[2]), json.load(sys.stdin))))"
+    )
+    inspected = subprocess.run([sys.executable, "-B", "-P", "-c", check, str(previous), str(candidate)],
+                               input=json.dumps(sorted(changed)), capture_output=True, text=True, check=True, timeout=60)
+    findings = json.loads(inspected.stdout)
+    if findings:
+        raise ValueError("FACTORY_MODULE_SPECIALIZATION:" + ", ".join(findings))
+    return changed
 
 
 def native_watchdog(db, rid):
@@ -194,8 +219,9 @@ def corrected_request(lane, orders, prior, request, rid, native=None):
     if not qualified_capa(orders, prior.name, change["capa_id"], change["fix_revision"], change["source"]):
         return None
     candidate = checked_source(lane, change["source"])
+    previous = checked_source(lane, request["source"])
+    runtime_changes(lane, previous, candidate)
     if observed_handoff:
-        checked_source(lane, request["source"])
         order, terminal = reviewed_handoff(candidate, prior, allow_blocked=True)
         if (
             order["through"] != request["through"]
@@ -227,13 +253,7 @@ def module_review_runtime(lane, orders, prior, rid, selected):
     ):
         raise ValueError("SWE3_MODULE_REVIEW_CORRECTION_UNQUALIFIED")
 
-    def manifest(source):
-        return {relative: digest for digest, relative in (
-            row.split("  ", 1) for row in (lane / f"overlay-{source.name.removeprefix('source-')}.sha256").read_text().splitlines()
-        )}
-
-    previous, updated = manifest(selected), manifest(candidate)
-    changed = {path for path in previous.keys() | updated.keys() if previous.get(path) != updated.get(path)}
+    changed = runtime_changes(lane, selected, candidate)
     review_files = {
         "config/factory/swe3-module-rules.yaml",
         "factory/python/forge_factory/lrtx/swe3_design.py",
@@ -265,8 +285,6 @@ def tick(lane, supervisor, product):
 
 
 def reviewed_handoff(selected, prior, *, allow_blocked=False):
-    import sys
-
     os.environ["FORGE_REPO_ROOT"] = str(selected)
     sys.path.insert(0, str(selected / "factory/python"))
     from forge_factory.lrtx import swe3_disposition

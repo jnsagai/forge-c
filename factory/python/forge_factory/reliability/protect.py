@@ -14,6 +14,7 @@ import os
 import re
 import stat
 import subprocess
+from difflib import SequenceMatcher
 from pathlib import Path
 
 from ..common import REPO_ROOT
@@ -45,6 +46,15 @@ def protected_changes(base: str, candidate: str, globs: list[str], repo: Path = 
     return denied
 
 
+SHARED_FACTORY_PATHS = ("factory/python/forge_factory", ".fabro/skills", "factory/skills", "workflows")
+SHARED_FACTORY_POLICY = "config/factory/*-policy.yaml"
+
+
+def _peripheral_token(modules):
+    names = "|".join(re.escape(module) for module in sorted(modules))
+    return re.compile(rf"(?<![A-Za-z0-9])({names})(?:[0-9]+)?(?![A-Za-z0-9])", re.IGNORECASE)
+
+
 def module_specializations(base: str, candidate: str, repo: Path = REPO_ROOT) -> list[str]:
     """Detect newly hardcoded peripheral identifiers in shared runtime code and role instructions."""
     modules = set()
@@ -56,12 +66,10 @@ def module_specializations(base: str, candidate: str, repo: Path = REPO_ROOT) ->
         modules.update(Path(path).stem for path in profiles if path.endswith(".yaml"))
     if not modules:
         return []
-    names = "|".join(re.escape(module) for module in sorted(modules))
-    token = re.compile(rf"(?<![A-Za-z0-9])({names})(?:[0-9]+)?(?![A-Za-z0-9])", re.IGNORECASE)
+    token = _peripheral_token(modules)
     patch = subprocess.run(
         ["git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-         "--unified=0", base, candidate, "--", "factory/python/forge_factory", ".fabro/skills", "factory/skills",
-         "workflows", ":(glob)config/factory/*-policy.yaml"],
+         "--unified=0", base, candidate, "--", *SHARED_FACTORY_PATHS, ":(glob)" + SHARED_FACTORY_POLICY],
         cwd=repo, capture_output=True, text=True, check=True, timeout=120,
     ).stdout
     found = set()
@@ -73,6 +81,28 @@ def module_specializations(base: str, candidate: str, repo: Path = REPO_ROOT) ->
             path = line[6:].strip()
         elif path and line.startswith("+"):
             found.update(f"{path}:{match.group(1).lower()}" for match in token.finditer(line[1:]))
+    return sorted(found)
+
+
+def runtime_module_specializations(previous: Path, candidate: Path, changed: list[str]) -> list[str]:
+    """Apply the same module-name check to the changed files of a verified runtime overlay."""
+    modules = {path.stem for root in (previous, candidate) for path in (root / "config/factory/peripherals").glob("*.yaml")}
+    if not modules:
+        return []
+    token = _peripheral_token(modules)
+    found = set()
+    for path in changed:
+        policy = Path(path).parent.as_posix() == "config/factory" and fnmatch.fnmatch(path, SHARED_FACTORY_POLICY)
+        if not (policy or path.startswith(tuple(prefix + "/" for prefix in SHARED_FACTORY_PATHS))):
+            continue
+        before, after = previous / path, candidate / path
+        if not after.is_file():
+            continue
+        prior = before.read_text(encoding="utf-8").splitlines() if before.is_file() else []
+        current = after.read_text(encoding="utf-8").splitlines()
+        for operation, _, _, start, end in SequenceMatcher(None, prior, current).get_opcodes():
+            if operation in ("replace", "insert"):
+                found.update(f"{path}:{match.group(1).lower()}" for line in current[start:end] for match in token.finditer(line))
     return sorted(found)
 
 
