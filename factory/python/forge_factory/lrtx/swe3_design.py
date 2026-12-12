@@ -435,7 +435,15 @@ def bound_specification_citations(row, operation_code):
     oracle_path = "".join((oracle[1][:oracle_ref.start()] + oracle_ref["file"]).split())
 
     def path_alias(path, name):
-        return matches_c_file(path, name) or ("/" not in name and (path.name.endswith(name) or name == "C" + path.name))
+        if matches_c_file(path, name):
+            return True
+        if "/" in name:
+            return False
+        if path.name.endswith(name) or name == "C" + path.name:
+            return True
+        # A mistyped source/header extension needs the independent symbol and exact line-range checks below.
+        file = Path(name.removeprefix("C"))
+        return with_lines and {path.suffix, file.suffix} == {".c", ".h"} and path.stem.endswith(file.stem)
 
     candidates = set()
     for source in [operation_code, *operation_code.get("support", [])]:
@@ -460,7 +468,7 @@ def bound_specification_citations(row, operation_code):
     return next(iter(candidates)), row["oracle"][:oracle.start(1)], oracle[1][oracle_ref.end():]
 
 
-def bound_citation_symbols(row, operation_code):
+def bound_citation_symbols(row, operation_code, oracle_suffix, interfaces):
     code = strip_comments(operation_code["text"])
     text = row["response"] + "\n" + row["oracle"]
     names = set(re.findall(r"\b[A-Za-z_]\w*\b", code))
@@ -477,6 +485,13 @@ def bound_citation_symbols(row, operation_code):
             repeated = f"USE_{family}_{family}_REGISTER_CALLBACKS"
             if repeated not in names and re.search(rf"\b{repeated}\b", text):
                 related[repeated] = macro
+    for symbol in re.findall(r"\bIF_[A-Z0-9_]+\b", oracle_suffix):
+        if symbol in interfaces:
+            continue
+        choices = {name for name in interfaces if len(name) == len(symbol)
+                   and sum(a != b for a, b in zip(name, symbol)) == 1}
+        if len(choices) == 1:
+            related[symbol] = next(iter(choices))
     return sorted(related.items())
 
 
@@ -699,7 +714,8 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         )
         if bound:
             locator, oracle_prefix, oracle_suffix = bound
-            names = bound_citation_symbols(row, mat["code"])
+            interfaces = {entry["id"] for entry in bundle.get("handoff", {}).get("design", {}).get("interfaces", [])}
+            names = bound_citation_symbols(row, mat["code"], oracle_suffix, interfaces)
             symbol_fields = {f"symbol_{i}": exact for i, (_, exact) in enumerate(names, 1)}
 
             def bound_row(answer):
@@ -725,7 +741,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 fields["symbols"] = tasks.obj(**{key: {"type": "string", "enum": [value]} for key, value in symbol_fields.items()})
                 symbols = {key: {"prior": wrong, "exact": exact} for key, (wrong, exact) in zip(symbol_fields, names)}
                 binding = tasks.source("exact-source-binding", {"locator": locator, "symbols": symbols})
-                prompt += " Bind each listed spelling to its exact delivered name."
+                prompt += (" Bind each listed spelling to its exact delivered or approved architecture name."
+                           if interfaces.intersection(symbol_fields.values())
+                           else " Bind each listed spelling to its exact delivered name.")
             fix = runner.perform(
                 "author", f"bind-uspec-citations-{op}-{index}", prompt,
                 [*material, tasks.source("item-to-correct", row), binding],

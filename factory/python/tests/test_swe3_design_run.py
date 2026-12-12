@@ -627,12 +627,22 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
              "oracle": f"Observe the callback with USE_HAL_TIM_REGISTER_CALLBACKS. Locator: {canonical} and IF_TIM_HANDLE."}
     fourth = {**first, "response": "release the handle lock", "authority": canonical,
               "oracle": f"Observe the released lock. Locator: {canonical} (and IF_TIM_HANDLE)."}
+    header_path = "stm32n6xx_hal_tim.h"
+    header_text = "#define __HAL_TIM_DISABLE(htim) /* delivered body */"
+    (tmp_path / header_path).write_text(header_text)
+    bundle["delivery"]["files"].append({"path": header_path, "sha256": sha256(header_text.encode()).hexdigest()})
+    code_authority["support"] = [{"path": header_path, "locator": "__HAL_TIM_DISABLE:L1283-L1292", "text": header_text}]
+    header = "stm32n6xx_hal_tim.h#__HAL_TIM_DISABLE:L1283-L1292"
+    fifth = {**first, "response": "clear the counter enable bit", "authority": header,
+             "oracle": f"Read the counter enable bit. Locator: {header} and IF_TIM_HANDLE."}
     draft = [{**first, "response": "invoke HAL_TIM_BASE_MspDeInit"}, {**second, "authority": "STMR_TIM_Base_DeInit"},
              {**third, "response": "install HALTIM<Base>_MspDeInit",
               "oracle": f"Observe the callback with USE_TIM_TIM_REGISTER_CALLBACKS. Locator: {damaged} and IF_TIM_HANDLE.",
               "authority": "Delivered C" + damaged},
              {**fourth, "oracle": "Observe the released lock. Locator: stm32n6 xx_hal_tim.c#__HAL_UNLOCK (and IF_TIM_HANDLE).",
-              "authority": "Delivered Cstm32n6 xx_hal_tim.c#__HAL_UNLOCK."}]
+              "authority": "Delivered Cstm32n6 xx_hal_tim.c#__HAL_UNLOCK."},
+             {**fifth, "oracle": "Read the counter enable bit. Locator: stm32n6 xx_hal_tim.c#__HAL_TIM_DISABLE L1283-L1292 and IF_TIM_HANDLO.",
+              "authority": "Delivered Cstm32n6xx_hal_tim.c#__HAL_TIM_DISABLE L1283-L1292."}]
     tasks_seen = []
 
     class Author:
@@ -647,14 +657,16 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
                 f"bind-uspec-citations-{op}-3": {"authority": canonical, "oracle_locator": canonical,
                     "symbols": {"symbol_1": "HAL_TIM_Base_MspDeInit", "symbol_2": "USE_HAL_TIM_REGISTER_CALLBACKS"}},
                 f"bind-uspec-citations-{op}-4": {"authority": canonical, "oracle_locator": canonical},
+                f"bind-uspec-citations-{op}-5": {"authority": header, "oracle_locator": header,
+                    "symbols": {"symbol_1": "IF_TIM_HANDLE"}},
             }
             assert not verify(responses[task])
             return {"answer": responses[task], "receipt_sha256": task}
 
     result = design.spec_operation(Author(), bundle, {}, op, {"answer": {}})
-    assert result["answer"]["items"] == [design.spec_item(op, row) for row in (first, second, third, fourth)]
+    assert result["answer"]["items"] == [design.spec_item(op, row) for row in (first, second, third, fourth, fifth)]
     assert tasks_seen == [f"propose-uspec-{op}", f"amend-uspec-{op}-1", f"attribute-uspec-{op}-2",
-                          f"bind-uspec-citations-{op}-3", f"bind-uspec-citations-{op}-4"]
+                          f"bind-uspec-citations-{op}-3", f"bind-uspec-citations-{op}-4", f"bind-uspec-citations-{op}-5"]
 
 
 def test_swe3_citation_without_line_numbers_resolves_in_the_named_c_file():
