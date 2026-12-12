@@ -704,6 +704,12 @@ def test_swe3_rejects_a_guaranteed_status_when_its_only_parents_precondition_is_
         **item, "statement": f"The {op} function shall return HAL_OK.",
         "oracle": f"Unit test: call {op} while a transfer is ongoing and assert it still returns HAL_OK.",
     })[0].startswith(f"SWE3_USPEC_PRECONDITION_STATUS:{parent}")
+    for outcome in ("return HAL_OK", "raise a HardFault"):
+        invalid = {**item, "statement": f"When htim is NULL or htim->Instance is NULL, the {op} function shall {outcome}."}
+        assert design.precondition_status_issues(bundle, op, invalid)[0].startswith(f"SWE3_USPEC_PRECONDITION_STATUS:{parent}")
+    assert not design.precondition_status_issues(bundle, op, {
+        **item, "statement": f"When htim is NULL, the {op} function shall return HAL_OK if the function returns.",
+    })
     requirement["statement"] = f"If the handle is null, the {op} function shall return HAL_ERROR."
     assert not design.precondition_status_issues(bundle, op, item)
 

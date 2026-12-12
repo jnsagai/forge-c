@@ -597,6 +597,17 @@ def precondition_status_issues(bundle, op, item):
     if not requirement.get("statement", "").casefold().startswith(f"when {op.casefold()} is called "):
         return []
     status = r"\breturns?\s+[A-Z][A-Z0-9_]+\b"
+    null_handle = re.search(r"\b(?:htim(?:->Instance)?|handle(?: instance)?)\s+is\s+NULL\b", condition, re.I)
+    if null_handle and re.search(r"\bhandle is initiali[sz]ed\b", requirement["precondition"], re.I):
+        certain_outcome = re.match(status, response) or re.match(
+            r"(?:raise|trigger|enter|produce)\s+(?:a\s+|an\s+)?(?:HardFault|BusFault|MemManage)\b", response, re.I,
+        )
+        conditional = re.search(r"\b(?:on normal (?:return|completion)|if (?:the )?function returns|if (?:the )?access completes)\b",
+                                response, re.I)
+        if certain_outcome and not conditional:
+            return [f"SWE3_USPEC_PRECONDITION_STATUS:{parent}:requires {requirement['precondition']}. "
+                    "Record the null-handle case as outside this requirement's precondition. Do not prescribe a return "
+                    "status or an exact processor exception for the unsupported invocation."]
     contradicted = re.search(r"\bprecondition (?:holds as false|is false|is violated|does not hold)\b", condition, re.I)
     if not (contradicted and re.search(status, response)):
         if not re.search(r"\bno transfer is ongoing\b", requirement["precondition"], re.I):
