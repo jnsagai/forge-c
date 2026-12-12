@@ -90,6 +90,9 @@ def resolved_quote(row, options):
             **citation, "status": status, "classification": kind, "work_product": product,
             "evaluation": row["evaluation"], "action": row["action"], "target": row["target"],
         }
+    option = options.get(row["reference"])
+    if option and not row["quotation"].strip():
+        return {**row, **option}
     option = options.get(row["quotation"])
     if option and row["reference"] == option["reference"]:
         return {**row, "quotation": option["quotation"]}
@@ -104,7 +107,8 @@ def resolve_batch_citations(rows, menus):
         options = menus.get(key, {})
         normalized[key] = resolved_quote(row, options)
         if normalized[key] != row:
-            selected[row["quotation"]] = options[row["quotation"]]
+            selection = row["reference"] if row["reference"] in options else row["quotation"]
+            selected[selection] = options[selection]
     return normalized, selected
 
 
@@ -338,27 +342,47 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                                       "the phase gate runs after independent review; assess the supplied local evidence")
             return errors
 
-        doc = runner.perform(
-            "inspector",
-            f"inspect-{scope}-{start + first}",
-            "Independently judge each assigned check against the supplied frozen evidence. Give its exact reference "
-            "label E01, E02 etc and a verbatim quotation from the underlying evidence, then the engineering judgement. "
-            f"{guidance}{presentation_guidance}"
+        opening = "Independently judge each assigned check against the supplied frozen evidence. "
+        legacy_citation = (
+            "Give its exact reference label E01, E02 etc and a verbatim quotation from the underlying evidence, "
+            "then the engineering judgement. " + guidance
+        )
+        judgment = (
+            f"{presentation_guidance}"
             "PASS requires demonstrated conformance. JUSTIFIED requires an applicable explicitly supported alternative "
             "or a genuinely inapplicable practice with rationale. A missing artifact, weak oracle, contradiction, "
             "unsupported timing or safety claim, or unresolved source divergence is a FINDING. State the smallest "
             "scope and specific corrective action. PRESENTATION alone describes a purely editorial defect in the "
             "narrative with its technical evidence intact. For each finding identify one real affected USPEC ID, "
             "operation, diagram key, unit ID or the exact narrative artifact in target. Choose the corresponding "
-            "work_product. For PASS or JUSTIFIED use NONE and empty action and target. Complete all assigned checks.",
-            packet_sources,
-            schema,
-            verify,
-            return_review_proposal=True,
-            criteria=[key + " " + detail for key, detail in section],
-            reserve=6500,
-            **({"receipt_only": True} if receipt_only else {}),
+            "work_product. For PASS or JUSTIFIED use NONE and empty action and target. Complete all assigned checks."
         )
+        task = f"inspect-{scope}-{start + first}"
+        arguments = {
+            "return_review_proposal": True,
+            "criteria": [key + " " + detail for key, detail in section],
+            "reserve": 6500,
+        }
+        doc = None
+        if guided or receipt_only:
+            doc = runner.perform("inspector", task, opening + legacy_citation + judgment, packet_sources, schema, verify,
+                                 receipt_only=True, **arguments)
+        if doc is None and not receipt_only:
+            citation = legacy_citation
+            if guided:
+                # The selected excerpt carries both the source label and the exact quotation.
+                citations = {"type": "string"}
+                schema = tasks.obj(**{key: tasks.obj(**{
+                    **DISPOSITION["properties"],
+                    "reference": {**citations, "enum": [*menus[key], *refs]},
+                    "quotation": citations,
+                }) for key, _ in section})
+                citation = (
+                    "For each criterion prefer an applicable exact excerpt ID from its menu as reference and leave "
+                    "quotation empty. Otherwise select its bare E label and copy a single short contiguous passage "
+                    "verbatim. Do not join passages or add ellipses. "
+                )
+            doc = runner.perform("inspector", task, opening + citation + judgment, packet_sources, schema, verify, **arguments)
         if doc is None:
             return None
         if "receipt_sha256" in doc:

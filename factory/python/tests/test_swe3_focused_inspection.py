@@ -152,6 +152,43 @@ def test_focused_decision_binds_evidence_and_finding_fields_without_changing_the
     assert review.resolved_quote(custom, menu)["quotation"] in refs["E10"]
 
 
+def test_guided_verdict_selects_a_contiguous_source_without_copying_it(tmp_path, monkeypatch):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path / "detail", None
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    runner.roles, runner.intake = {"inspector": "independent-fixture"}, {}
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "independent-skill"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 400},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    calls = []
+
+    def judge(packet, **kwargs):
+        calls.append(packet["task"])
+        key = "S3-IN-01"
+        menu = json.loads(next(row["text"] for row in packet["sources"] if row["path"] == "exact-excerpt-menu-by-criterion"))
+        selected = next(iter(menu[key]))
+        fields = packet["output_schema"]["properties"][key]["properties"]
+        assert selected in fields["reference"]["enum"]
+        assert "quotation empty" in packet["instructions"]
+        return {"errors": [], "doc": {key: {
+            "status": "PASS", "reference": selected, "quotation": "", "evaluation": "Verified source receipt.",
+            "action": "", "target": "", "work_product": "NONE", "classification": "NONE",
+        }}}
+
+    monkeypatch.setattr(tasks.structured, "call", judge)
+    evidence = "The accepted source receipt matches all the immutable program files."
+    inputs = ("whole", [("S3-IN-01", "Check approved source receipt")], [tasks.source("intake", evidence)])
+    result = review.inspect(runner, *inputs, guided=True)
+    assert result["S3-IN-01"]["reference"] == "E01"
+    assert result["S3-IN-01"]["quotation"] == evidence
+    records = inspector_records(runner.run, {"roles": runner.roles})
+    assert records[result["S3-IN-01"]["receipt"]]["answer"]["S3-IN-01"]["quotation"] == evidence
+    assert review.inspect(runner, *inputs, guided=True) == result
+    assert calls == ["inspect-whole-1"]
+
+
 @pytest.mark.parametrize("native_evidence", [False, True])
 def test_unit_inspection_can_use_original_vendor_body_and_helper_without_reopening_items(tmp_path, monkeypatch, native_evidence):
     class ObservedUnitScope(Exception):
