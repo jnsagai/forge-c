@@ -191,7 +191,7 @@ def test_rework_bar_tracks_only_independently_accepted_finding_closures(tmp_path
     # While an attempt is inspected, the stage publishes operation progress in these fields.
     save(root / "status.json", {"work_order": "WO-SPI", "stage": "rework", "state": "RUNNING",
                                 "completed": 3, "total": 4, "attempt": 1, "activity": "independent_review",
-                                "at": "2026-12-12T10:00:00Z"})
+                                "finding": a, "at": "2026-12-12T10:00:00Z"})
 
     def bar():
         return swe3_floor.view(root, 0, "WO-SPI")["swe3_cells"][0]["bar"]
@@ -203,6 +203,7 @@ def test_rework_bar_tracks_only_independently_accepted_finding_closures(tmp_path
     assert bar()["sub"] == "Independent reinspection · attempt 1"
     save(root / "activity.json", {**activity, "at": "2026-12-12T10:00:01Z"})
     assert bar()["sub"] == "Inspector verifying evidence citations · attempt 1"
+    assert swe3_floor.view(root, 0, "WO-SPI")["swe3_cells"][0]["job"] == a
     assert (bar()["done"], bar()["total"]) == (0, 2)
     ledger = {"order": order_id, "initial": initial_id, "history": [
         {"closed": [a], "accepted": True, "introduced": []},
