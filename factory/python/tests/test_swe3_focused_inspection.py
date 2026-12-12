@@ -333,6 +333,41 @@ def test_local_item_correction_supplies_the_original_and_rechecked_same_criterio
         review.review_all(tmp_path, tmp_path, order, bundle, profile, Inspector(), tools, lambda *a, **k: None, rework=rework)
 
 
+def test_unit_review_evidence_identifies_existing_item_findings(tmp_path, monkeypatch):
+    class ObservedUnitReview(Exception):
+        pass
+
+    uid, op, sid = "SWU-LL-13", "LL_TIM_EnableCounter", "USPEC-LL-13-02001"
+    order = {"units": [{"id": uid, "operations": [{"operation": op}]}]}
+    iso = {key: [] for key in ("design_properties", "notations", "implementation", "implementation_properties", "coding_guidelines")}
+    profile = {"asil_b_design_practices": iso, "per_unit": ["S3-RV-01"], "uspec_quality": {"individual": []}}
+    bundle = {"catalog": {op: {"path": "tim.h", "locator": "L1-L5", "text": "SET_BIT(TIMx->CR1, TIM_CR1_CEN);"}},
+              "manifest": {"target": "TIM"}, "handoff": {"design": {"upstream_assumptions": []}}}
+    body = {"operations": {op: {}}, "items": {op: {sid: {}}}, "views": {}}
+    monkeypatch.setattr(review, "unit_evidence", lambda *_: body)
+    monkeypatch.setattr(review, "check_lists", lambda _: {"S3-RV-01": "Verify review completeness."})
+    monkeypatch.setattr(review, "op_material", lambda *_: [])
+    checked = {"IQ-02": {"status": "FINDING", "classification": "TECHNICAL", "action": "Use the exact bit name.",
+                         "receipt": "checked-IQ-02"}, "IQ-03": {"status": "PASS", "receipt": "checked-IQ-03"}}
+
+    def inspect(_, scope, checks, inputs, **kwargs):
+        if scope == sid:
+            return checked
+        if scope.endswith("-methods"):
+            return {}
+        assert scope == uid
+        detail = kwargs["criterion_sources"]["S3-RV-01"]
+        assert len(detail) == 1 and detail[0]["path"] == "unit-IQ-findings"
+        assert json.loads(detail[0]["text"]) == [{"unit_specification": sid, "check": "IQ-02", "status": "FINDING",
+                                                 "classification": "TECHNICAL", "action": "Use the exact bit name.",
+                                                 "evidence": "checked-IQ-02"}]
+        raise ObservedUnitReview
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    with pytest.raises(ObservedUnitReview):
+        review.review_all(tmp_path, tmp_path, order, bundle, profile, None, {"by_unit": {uid: {}}}, lambda *a, **k: None)
+
+
 @pytest.mark.parametrize("wrong_reference", [False, True])
 def test_method_batch_resolves_exact_excerpt_ids_without_losing_independent_judgments(tmp_path, monkeypatch, wrong_reference):
     root = tmp_path / "detailed-design"

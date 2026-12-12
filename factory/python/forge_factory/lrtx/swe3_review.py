@@ -587,12 +587,24 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
         decisions = unit_decision_evidence(ws, unit_checks, u["id"])
         if decisions:
             src.append(tasks.source("author-unit-decisions-for-independent-evaluation", decisions))
-        verification_sources = None
+        local_items = {spec: item_reviews[spec] for specs in data["items"].values() for spec in specs}
+        verification_sources = {}
+        if "S3-RV-01" in profile["per_unit"]:
+            recorded_findings = [
+                {"unit_specification": spec, **row}
+                for spec, checks in sorted(local_items.items())
+                for row in normalized_verdicts(checks) if row["status"] == "FINDING"
+            ]
+            verification_sources["S3-RV-01"] = [tasks.source("unit-IQ-findings", recorded_findings)]
+            unit_checks = [(
+                key, detail + " Reconcile the individual findings with their original check IDs and receipts. "
+                "Record defects in the review evidence here and keep each existing work-product finding at its assigned scope."
+                if key == "S3-RV-01" else detail
+            ) for key, detail in unit_checks]
         if rework:
-            local_items = {spec: item_reviews[spec] for specs in data["items"].values() for spec in specs}
             trial = unit_rework_evidence(rework, u["id"], local_items, support_reviews[u["id"]], tools["baseline"])
             if trial:
-                verification_sources = {"S3-VE-03": [tasks.source("assigned-local-correction-and-regression-evidence", trial)]}
+                verification_sources["S3-VE-03"] = [tasks.source("assigned-local-correction-and-regression-evidence", trial)]
                 unit_checks = [(
                     key, detail + " Evaluate verification of the currently assigned correction from the paired evidence. "
                     "Other open issues keep their own findings. The phase gate verifies the complete regression comparison "
