@@ -2053,3 +2053,24 @@ def test_floor_reports_one_grouped_order_and_counts_contracts_separately_from_in
     save(root / "activity.json", {"task": "declare-HAL_TIM-static", "role": "swe3-author", "attempt": 1, "at": at})
     cell = next(c for c in swe3_floor.view(root, 0, wo)["swe3_cells"] if c["current"])
     assert "HAL_TIM · static diagram" in cell["job"] and "SWU-LL-13" not in cell["job"]
+def test_sequence_labels_bind_only_source_proven_identifier_spelling():
+    from forge_factory.lrtx import swe3_design as design
+
+    op = "LL_SPI_Enable"
+    other = "HAL_SPI_Setup"
+    mixed_case = "LL_spi_ENABLE"
+    functions = {op: {}, other: {}}
+    effects = {op: ("CR1.SPE", "SET_BIT", "1")}
+    message = {"sender": "Caller", "receiver": "Controller", "kind": "call",
+               "message": f"{mixed_case} sets CR1.spe; preserve LL_spi_Other and node.CR1.spe",
+               "condition": "CR1.spe is clear"}
+    answer = {"messages": [message], "rationale": "Retain the source order."}
+    spellings = design.sequence_identifier_spellings({"functions": functions}, {op: {}}, effects)
+    revised = design.bind_sequence_identifiers(answer, spellings)
+    assert revised == {**answer, "messages": [{**message,
+        "message": "LL_SPI_Enable sets CR1.SPE; preserve LL_spi_Other and node.CR1.spe",
+        "condition": "CR1.SPE is clear",
+    }]}
+    ambiguous = {**functions, "LL_SPI_ENABLE": {}}
+    spellings = design.sequence_identifier_spellings({"functions": ambiguous}, {op: {}}, {})
+    assert design.bind_sequence_identifiers(answer, spellings) == answer

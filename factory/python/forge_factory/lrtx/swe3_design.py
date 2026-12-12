@@ -1327,6 +1327,32 @@ def bind_relationship_pointer_types(doc, signatures):
     return {**doc, "relationships": relationships}
 
 
+def sequence_identifier_spellings(bundle, contracts, effects):
+    """Use exact delivered operations and source-proven single-bit field names."""
+    identifiers = defaultdict(set)
+    if bundle:
+        for operation in bundle.get("functions", {}):
+            identifiers[operation.casefold()].add(operation)
+    present = {op.casefold() for op in contracts}
+    present.update(field.casefold() for field, _, _ in effects.values())
+    for field, _, _ in effects.values():
+        identifiers[field.casefold()].add(field)
+    return {key: next(iter(names)) for key, names in identifiers.items() if key in present and len(names) == 1}
+
+
+def bind_sequence_identifiers(doc, spellings):
+    """Keep identifier spelling in sequence labels without changing their order or endpoints."""
+    token = r"(?<![\w.])[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)?(?![\w.])"
+
+    def bind(text):
+        return re.sub(token, lambda match: spellings.get(match[0].casefold(), match[0]), text)
+
+    return {**doc, "messages": [
+        {**row, "message": bind(row["message"]), "condition": bind(row["condition"])}
+        for row in doc["messages"]
+    ]}
+
+
 def diagram_api_spelling_issues(bundle, operations, text):
     """Detect split spellings that resolve to an exact vendor identifier."""
     if not bundle or "source" not in bundle:
@@ -1494,7 +1520,9 @@ def static_signature_type_issues(elements, signatures):
 def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None, bundle=None):
     constants = view_member_constants(bundle, contracts) if bundle is not None and kind in ("activity", "state") else {}
     types = view_pointer_types(bundle, contracts) if bundle is not None and kind in ("sequence", "static") else {}
-    bit_effects = direct_bit_effects(bundle, contracts) if kind == "static" else {}
+    source_bits = direct_bit_effects(bundle, contracts) if kind in ("static", "sequence") else {}
+    bit_effects = source_bits if kind == "static" else {}
+    sequence_spellings = sequence_identifier_spellings(bundle, contracts, source_bits) if kind == "sequence" else {}
     signatures = {op: bundle["functions"][op] for op in contracts} if bundle is not None and kind == "static" else {}
     typedefs, type_evidence = static_type_evidence(bundle, signatures) if kind == "static" and signatures else (None, {})
     static_identifiers = static_identifier_bindings(bundle, signatures, typedefs)
@@ -1505,6 +1533,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         try:
             if source_elements:
                 doc = bind_relationship_pointer_types(doc, signatures)
+            if sequence_spellings:
+                doc = bind_sequence_identifiers(doc, sequence_spellings)
             text = diagram_source({**elements, **doc})
             # PlantUML serializes adjacent note members with a literal backslash-n.
             # Treat its separator as whitespace when checking C identifiers.
@@ -1649,7 +1679,11 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         return result
     # Both immutable task receipts are inputs to the assembled authored view.
     combined = {k: v for k, v in result.items() if k != "receipt_sha256"}
-    relationships = bind_relationship_pointer_types(result["answer"], signatures) if source_elements else result["answer"]
+    relationships = result["answer"]
+    if source_elements:
+        relationships = bind_relationship_pointer_types(relationships, signatures)
+    if sequence_spellings:
+        relationships = bind_sequence_identifiers(relationships, sequence_spellings)
     combined.update(
         answer={**elements, **relationships},
         declaration_receipt=declaration["receipt_sha256"],
