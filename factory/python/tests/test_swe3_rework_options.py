@@ -214,6 +214,10 @@ def test_rework_services_known_unchanged_view_before_repeating_resolved_item():
 
     assert select() == {"finding": known["finding_id"], "unchanged_view": view,
                         "previous_receipt": "prior", "reinspection_receipt": "reinspection"}
+    annotated = {**revised["findings"][0], "target": f"{view} (E03 plantuml, N2-->N4 and N3-->N4 label text)"}
+    assert select(revised={**revised, "findings": [annotated, additional]}) == select()
+    uncertain = {**annotated, "target": f"check {view} (E03 plantuml)"}
+    assert select(revised={**revised, "findings": [uncertain, additional]}) is None
     assert select(views={view: {"sha256": "changed"}}) is None
     assert select(decision={**decision, "closed": []}) is None
     assert select(decision={**decision, "accepted": True}) is None

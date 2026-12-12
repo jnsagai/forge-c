@@ -471,6 +471,14 @@ def previous_attempts(history, finding):
     return [{key: row[key] for key in fields} for row in history if row["finding"] == finding][-2:]
 
 
+def finding_view(row, views):
+    """Resolve the typed artifact key with an optional trailing evidence locator."""
+    if row["work_product"] != "VIEW":
+        return None
+    target = re.sub(r" \(E[0-9]+ [^()\r\n]+\)$", "", row["target"])
+    return target if target in views else None
+
+
 def unchanged_view_blocker(decision, current, revised, before_views, after_views):
     """Rework an existing held diagram finding before repeating an independently resolved correction."""
     assigned = decision["finding"]
@@ -480,22 +488,19 @@ def unchanged_view_blocker(decision, current, revised, before_views, after_views
     if introduced != set(decision["lost_approvals"]):
         return None
     revised_findings = {row["finding_id"]: row for row in revised["findings"]}
-    blocked = [revised_findings[key] for key in introduced]
-    targets = {row["target"] for row in blocked if row["work_product"] == "VIEW"}
-    if len(targets) != 1 or any(row["work_product"] != "VIEW" for row in blocked):
+    targets = {finding_view(revised_findings[key], before_views) for key in introduced}
+    if len(targets) != 1 or None in targets:
         return None
     view = next(iter(targets))
-    if view not in before_views or before_views[view] != after_views.get(view):
+    if before_views[view] != after_views.get(view):
         return None
     held = set(current["holds"]) & set(revised["holds"])
     for row in sorted(current["findings"], key=lambda item: item["finding_id"]):
         key = row["finding_id"]
-        if key == assigned or key not in held or row["work_product"] != "VIEW":
+        if key == assigned or key not in held:
             continue
-        cited = re.fullmatch(r"(.+) \(E[0-9]+ rendered-design\)", row["target"])
-        prior_view = cited[1] if cited else row["target"]
         retained = revised_findings[key]
-        if prior_view == view and retained["target"] == view and retained["work_product"] == "VIEW":
+        if finding_view(row, before_views) == finding_view(retained, before_views) == view:
             return {"finding": key, "unchanged_view": view, "previous_receipt": row["receipt"],
                     "reinspection_receipt": retained["receipt"]}
     return None
