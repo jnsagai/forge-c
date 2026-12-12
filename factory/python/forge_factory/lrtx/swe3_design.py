@@ -501,7 +501,10 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     oracle = c_symbol_reference_issues(item["oracle"], operation_code, "SWE3_USPEC_ORACLE_REFERENCE")
     oracle.extend(single_bit_oracle_issues(bundle, op, item))
     names = vendor_identifier_issues(bundle, op, (item["statement"], "" if oracle else item["oracle"]))
-    return masks + oracle + assertion_return_issues(bundle, item, operation_code) + counter_direction_issues(bundle, op, item) + [
+    behavior = (assertion_return_issues(bundle, item, operation_code)
+                + precondition_status_issues(bundle, op, item)
+                + counter_direction_issues(bundle, op, item))
+    return masks + oracle + behavior + [
         issue for issue in names if issue.split(":", 2)[1] not in mask_names
     ]
 
@@ -519,6 +522,29 @@ def assertion_return_issues(bundle, item, operation_code):
         return []
     return [f"SWE3_USPEC_ASSERTION_RETURN:assert_param has no early return in this build. The delivered operation returns {result} "
             "on normal completion. Do not prescribe a return outcome for an unsupported instance."]
+
+
+def precondition_status_issues(bundle, op, item):
+    condition, _, response = item["statement"].partition(f" {op} function shall ")
+    parents = item.get("requirements", [])
+    if len(parents) != 1:
+        return []
+    parent = parents[0]
+    requirement = bundle.get("requirements", {}).get(parent, {})
+    if op not in requirement.get("operations", ()) or not requirement.get("precondition"):
+        return []
+    if not requirement.get("statement", "").casefold().startswith(f"when {op.casefold()} is called "):
+        return []
+    status = r"\breturns?\s+[A-Z][A-Z0-9_]+\b"
+    contradicted = re.search(r"\bprecondition (?:holds as false|is false|is violated|does not hold)\b", condition, re.I)
+    if not (contradicted and re.search(status, response)):
+        if not re.search(r"\bno transfer is ongoing\b", requirement["precondition"], re.I):
+            return []
+        if not re.search(rf"\bcall {re.escape(op)} while\b[^.\n]*\btransfer is (?:still )?ongoing\b"
+                         rf"[^.\n]*{status}", item["oracle"]):
+            return []
+    return [f"SWE3_USPEC_PRECONDITION_STATUS:{parent}:requires {requirement['precondition']}. "
+            "The delivered status on normal completion does not establish a required outcome when this precondition is false."]
 
 
 def counter_direction_issues(bundle, op, item):

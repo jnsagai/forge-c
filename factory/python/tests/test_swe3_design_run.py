@@ -554,6 +554,28 @@ def test_swe3_assertion_evidence_keeps_build_flags_and_both_verbatim_guard_defin
     assert not design.assertion_return_issues(bundle, draft, operation)
 
 
+def test_swe3_rejects_a_guaranteed_status_when_its_only_parents_precondition_is_false():
+    from forge_factory.lrtx import swe3_design as design
+
+    op, parent = "HAL_TIM_Base_DeInit", "SWR-007"
+    requirement = {"operations": [op], "precondition": "the handle is initialised and no transfer is ongoing",
+                   "statement": f"When {op} is called on an initialised handle, the TIM HAL driver shall return the OK status."}
+    bundle = {"requirements": {parent: requirement}}
+    item = {"statement": f"When the precondition holds as false, the {op} function shall still return HAL_OK.",
+            "oracle": f"Call {op} with a supported initialized handle and check HAL_OK on normal completion.",
+            "requirements": [parent]}
+    assert design.precondition_status_issues(bundle, op, item)[0].startswith(f"SWE3_USPEC_PRECONDITION_STATUS:{parent}")
+    assert not design.precondition_status_issues(bundle, op, {
+        **item, "statement": f"When the function completes with the precondition met, the {op} function shall return HAL_OK.",
+    })
+    assert design.precondition_status_issues(bundle, op, {
+        **item, "statement": f"The {op} function shall return HAL_OK.",
+        "oracle": f"Unit test: call {op} while a transfer is ongoing and assert it still returns HAL_OK.",
+    })[0].startswith(f"SWE3_USPEC_PRECONDITION_STATUS:{parent}")
+    requirement["statement"] = f"If the handle is null, the {op} function shall return HAL_ERROR."
+    assert not design.precondition_status_issues(bundle, op, item)
+
+
 def test_swe3_contract_rejects_punctuation_in_place_of_ordered_behavior(monkeypatch):
     from forge_factory.lrtx import swe3_design as design
 
