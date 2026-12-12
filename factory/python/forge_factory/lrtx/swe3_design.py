@@ -25,6 +25,10 @@ PORT = tasks.obj(name=T, direction={"type": "string", "enum": ["in", "out", "ino
 MEMBER_CONSTANT = re.compile(r"\b\w+\s*(?:->|\.)\s*(\w+)\s*=(?!=)\s*([A-Z][A-Z0-9]+(?:_[A-Za-z0-9]+)+)\b")
 REGISTER_MASK = re.compile(r"\b((?:[A-Z][A-Z0-9]+_){2})[A-Za-z0-9_]+_MASK\b")
 POINTER_TYPE = re.compile(r"\b([A-Za-z_]\w*)(?:\s+(?:const|volatile|restrict))*\s*\*")
+DIRECT_BIT_WRITE = re.compile(
+    r"\{\s*(SET_BIT|CLEAR_BIT)\s*\(\s*\w+\s*->\s*(\w+)\s*,\s*([A-Z][A-Z0-9_]+)\s*\)\s*;\s*\}\s*$"
+)
+BIT_MACRO_EXPANSIONS = {"SET_BIT": "(REG,BIT)((REG)|=(BIT))", "CLEAR_BIT": "(REG,BIT)((REG)&=~(BIT))"}
 C_LOCATOR = re.compile(
     r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
     r"\s*[:#,]?\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b"
@@ -770,9 +774,66 @@ def bind_declared_pointer_types(elements, canonical):
             for element in elements]
 
 
+@lru_cache(maxsize=8)
+def sealed_bit_definitions(source, headers):
+    definitions = defaultdict(set)
+    directive = re.compile(r"(?m)^\s*#\s*define[ \t]+([A-Za-z_]\w*)([^\n]*)")
+    for path, digest in headers:
+        raw = input_file(source, path).read_bytes()
+        if sha256_bytes(raw) != digest:
+            raise ValueError(f"SWE3_BIT_SOURCE_CHANGED:{path}")
+        if any(marker in raw for marker in (b"_Msk", b"SET_BIT", b"CLEAR_BIT")):
+            for name, body in directive.findall(strip_comments(raw.decode("utf-8"))):
+                definitions[name].add(re.sub(r"\s+", "", body))
+    return definitions
+
+
+def direct_bit_effects(bundle, contracts):
+    if not bundle or "source" not in bundle:
+        return {}
+    writes = {op: DIRECT_BIT_WRITE.search(strip_comments(bundle["catalog"][op]["text"])) for op in contracts}
+    if not any(writes.values()):
+        return {}
+    files = tuple(sorted((f["path"], f["sha256"]) for f in bundle["delivery"]["files"] if f["path"].endswith(".h")))
+    definitions = sealed_bit_definitions(bundle["source"], files)
+    known = {}
+    for op, match in writes.items():
+        if match is None:
+            continue
+        macro, register, mask = match.groups()
+        parts = mask.split("_", 2)
+        if len(parts) != 3 or parts[1] != register:
+            continue
+        width = definitions.get(mask + "_Msk", set())
+        single_bit = rf"\((?:0[xX]1|1)[uUlL]*<<{re.escape(mask)}_Pos\)"
+        if (definitions.get(macro) == {BIT_MACRO_EXPANSIONS[macro]} and definitions.get(mask) == {mask + "_Msk"}
+                and len(width) == 1 and re.fullmatch(single_bit, next(iter(width)))):
+            known[op] = (f"{register}.{parts[2]}", macro, "1" if macro == "SET_BIT" else "0")
+    return known
+
+
+def diagram_bit_state_issues(elements, effects):
+    issues = []
+    for element in elements:
+        if element["kind"] != "operation":
+            continue
+        name = element["name"].partition("(")[0].strip()
+        matches = [(op, effect) for op, effect in effects.items() if name in (op, op.split("_", 2)[-1])]
+        if len(matches) != 1:
+            continue
+        op, (field, macro, unchanged) = matches[0]
+        field_pattern = rf"\b{re.escape(field)}\b"
+        claim = rf"\bidempotent\s+no[- ]op\s+when\s+(?:{field_pattern}\s+is\s+)?already\s+([01])\b"
+        if any(re.search(field_pattern, text, re.I) and any(value != unchanged for value in re.findall(claim, text, re.I))
+               for text in element["members"]):
+            issues.append(f"SWE3_DIAGRAM_SINGLE_BIT_STATE:{op}:{field}:{macro} preserves the bit value when it is already {unchanged}")
+    return issues
+
+
 def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None, bundle=None):
     constants = view_member_constants(bundle, contracts) if bundle is not None and kind in ("activity", "state") else {}
     types = view_pointer_types(bundle, contracts) if bundle is not None and kind in ("sequence", "static") else {}
+    bit_effects = direct_bit_effects(bundle, contracts) if kind == "static" else {}
 
     def verify(doc):
         try:
@@ -824,7 +885,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
                 diagrams.element_names(kind, doc[key])
             except ValueError as exc:
                 return [str(exc)]
-            return []
+            return diagram_bit_state_issues(doc[key], bit_effects) if bit_effects else []
 
         declaration = runner.perform(
             "author",

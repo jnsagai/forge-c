@@ -671,6 +671,54 @@ def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requir
     assert not design.diagram_type_issues("N1 -> N2 : read TIM_TypeDef* and TIM_TypeDef const *", types)
 
 
+def test_swe3_static_declaration_rejects_an_inverted_single_bit_idempotence_note(tmp_path, monkeypatch):
+    from hashlib import sha256
+
+    from forge_factory.lrtx import swe3_design as design, tools
+
+    enable, disable = "LL_TIM_EnableCounter", "LL_TIM_DisableCounter"
+    header = (
+        "#define SET_BIT(REG, BIT) ((REG) |= (BIT))\n"
+        "#define CLEAR_BIT(REG, BIT) ((REG) &= ~(BIT))\n"
+        "#define TIM_CR1_CEN_Msk (0x1UL << TIM_CR1_CEN_Pos)\n"
+        "#define TIM_CR1_CEN TIM_CR1_CEN_Msk\n"
+    )
+    (tmp_path / "device.h").write_text(header)
+    signature = {"returns": "void", "params": [{"name": "TIMx", "type": "TIM_TypeDef *"}]}
+    bundle = {
+        "source": tmp_path, "delivery": {"files": [{"path": "device.h", "sha256": sha256(header.encode()).hexdigest()}]},
+        "functions": {enable: signature, disable: signature},
+        "catalog": {op: {"text": f"void {op}(TIM_TypeDef *TIMx) {{ {macro}(TIMx->CR1, TIM_CR1_CEN); }}"}
+                    for op, macro in ((enable, "SET_BIT"), (disable, "CLEAR_BIT"))},
+    }
+    note = "real precondition CR1.CEN==1 (counter enabled); idempotent no-op when already 0"
+    nodes = [{"name": name, "kind": "operation", "members": [note]} for name in ("EnableCounter", disable)]
+    corrected = {**nodes[0], "members": ["idempotent no-op when CR1.CEN is already 1"]}
+    links = {"rationale": "Calls are independently scoped.", "relationships": [
+        {"source": "EnableCounter", "target": disable, "relationship": "Share the counter bit"},
+    ]}
+    monkeypatch.setattr(design, "render_diagram", lambda _: b"<svg></svg>")
+    monkeypatch.setattr(tools, "call", lambda *a, **k: {"status": "PASS"})
+
+    class Author:
+        ws = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            if task.startswith("declare-"):
+                assert verify({"elements": nodes}) == [
+                    "SWE3_DIAGRAM_SINGLE_BIT_STATE:LL_TIM_EnableCounter:CR1.CEN:SET_BIT preserves the bit value when it is already 1",
+                ]
+                declaration = {"elements": [corrected, nodes[1]]}
+                assert not verify(declaration)
+                return {"answer": declaration, "receipt_sha256": "declaration"}
+            assert not verify(links)
+            return {"answer": links, "receipt_sha256": "links"}
+
+    answer = design.design_view(Author(), {"id": "SWU-LL-13", "responsibility": "Counter lifecycle"}, "static",
+                                {enable: {}, disable: {}}, bundle=bundle)
+    assert answer["answer"]["elements"] == [corrected, nodes[1]]
+
+
 def test_swe3_static_relationship_task_gets_frozen_members_with_exact_vendor_type_spelling(tmp_path, monkeypatch):
     import json
     from forge_factory.lrtx import swe3_design as design, tools
