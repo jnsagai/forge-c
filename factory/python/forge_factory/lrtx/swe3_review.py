@@ -708,6 +708,20 @@ def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, cod
     return verdicts
 
 
+def inspect_unit_controls(runner, uid, checks, sources, criterion_sources, *, guided, staged):
+    if not staged or not any(key == "S3-VE-03" for key, _ in checks):
+        return inspect(runner, uid, checks, sources, guided=guided, criterion_sources=criterion_sources)
+    verdicts = {}
+    for offset in range(0, len(checks), 8):
+        ordinary = [row for row in checks[offset:offset + 8] if row[0] != "S3-VE-03"]
+        if ordinary:
+            verdicts.update(inspect(runner, uid, ordinary, sources, first=offset + 1, guided=guided,
+                                   criterion_sources=criterion_sources))
+    correction = [row for row in checks if row[0] == "S3-VE-03"]
+    verdicts.update(inspect(runner, uid, correction, sources, first=91, guided=guided, criterion_sources=criterion_sources))
+    return verdicts
+
+
 def unit_decision_evidence(ws, checks, uid, *, group="units"):
     edits_path = ws / "workproducts/SWE.3/decision_edits.json"
     if not edits_path.is_file():
@@ -891,9 +905,9 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
                 instruction, evidence = correction
                 verification_sources["S3-VE-03"] = [evidence]
                 unit_checks = [(key, detail + instruction if key == "S3-VE-03" else detail) for key, detail in unit_checks]
-        unit_reviews[u["id"]] = inspect(
-            runner, u["id"], unit_checks, src, guided=order.get("acceptance_evidence_version") == 1,
-            criterion_sources=verification_sources,
+        unit_reviews[u["id"]] = inspect_unit_controls(
+            runner, u["id"], unit_checks, src, verification_sources,
+            guided=order.get("acceptance_evidence_version") == 1, staged=staged,
         )
         report_final("RUNNING", unit_reviews[u["id"]], unit=u["id"], review_scope="Design consistency")
         if staged:

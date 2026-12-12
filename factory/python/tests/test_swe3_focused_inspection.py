@@ -27,6 +27,35 @@ def test_aggregate_inspection_keeps_the_same_evidence_after_a_native_checkpoint(
     }
 
 
+def test_staged_unit_control_keeps_unrelated_verdict_packets_after_a_correction_changes_scope(monkeypatch):
+    observed = {}
+
+    def inspect(_, uid, checks, inputs, *, first, guided, criterion_sources):
+        assert uid == "SWU-HAL-10" and guided
+        for key, criterion in checks:
+            observed[key] = (first, checks, inputs, criterion, [item for name, _ in checks
+                                                              for item in criterion_sources.get(name, [])])
+        return {key: key for key, _ in checks}
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    checks = [(key, key) for key in ("S3-RV-01", "S3-VE-02", "S3-VE-03", "S3-VE-04")]
+    inputs = [tasks.source("unit-evidence", "unchanged")]
+    original = {}
+    for label in ("unit correction under review", "correction moved to the LL unit"):
+        observed.clear()
+        verdicts = review.inspect_unit_controls(
+            None, "SWU-HAL-10", checks, inputs, {"S3-VE-03": [tasks.source("correction", label)]},
+            guided=True, staged=True,
+        )
+        assert set(verdicts) == {key for key, _ in checks}
+        assert observed["S3-VE-03"][0] == 91 and observed["S3-VE-03"][-1]
+        assert not observed["S3-VE-02"][-1]
+        if original:
+            assert observed["S3-VE-03"] != original["S3-VE-03"]
+            assert all(observed[key] == original[key] for key in ("S3-RV-01", "S3-VE-02", "S3-VE-04"))
+        original = dict(observed)
+
+
 @pytest.mark.parametrize("batch", [False, True])
 def test_focused_inspection_retains_valid_checks_and_independent_findings_across_orders(tmp_path, monkeypatch, batch):
     def order(name, prev):
