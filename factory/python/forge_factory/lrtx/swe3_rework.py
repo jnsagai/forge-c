@@ -500,11 +500,21 @@ def previous_attempts(history, finding):
 
 
 def finding_view(row, views):
-    """Resolve the typed artifact key with an optional trailing evidence locator."""
+    """Resolve an exact leading view key and reject targets that refer to several views."""
     if row["work_product"] != "VIEW":
         return None
-    target = re.sub(r" \(E[0-9]+ [^()\r\n]+\)$", "", row["target"])
-    return target if target in views else None
+    fields = row["target"].split(maxsplit=1)
+    if not fields or fields[0] not in views:
+        return None
+    view = fields[0]
+    if len(fields) == 1:
+        return view
+    locator = fields[1]
+    if not re.match(r"(?:plantuml\b|\(E[0-9]+\b)", locator, re.I):
+        return None
+    if set(re.findall(r"[A-Za-z0-9_-]+", locator)) & (views.keys() - {view}):
+        return None
+    return view
 
 
 def unchanged_view_blocker(decision, current, revised, before_views, after_views):

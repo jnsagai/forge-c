@@ -260,8 +260,14 @@ def test_rework_services_known_unchanged_view_before_repeating_resolved_item():
                         "previous_receipt": "prior", "reinspection_receipt": "reinspection"}
     annotated = {**revised["findings"][0], "target": f"{view} (E03 plantuml, N2-->N4 and N3-->N4 label text)"}
     assert select(revised={**revised, "findings": [annotated, additional]}) == select()
+    detailed = {**annotated, "target": f"{view} PlantUML diagram (E03, second block), message labels"}
+    additional_locator = {**additional, "target": f"{view} plantuml plantuml (E03 rendered-design), source line"}
+    assert select(revised={**revised, "findings": [detailed, additional_locator]}) == select()
     uncertain = {**annotated, "target": f"check {view} (E03 plantuml)"}
     assert select(revised={**revised, "findings": [uncertain, additional]}) is None
+    other = "SWU-LL-13-sequence"
+    assert rework.finding_view({**detailed, "target": f"{view} PlantUML diagram and {other}"},
+                              {**views, other: {"sha256": "another-view"}}) is None
     assert select(views={view: {"sha256": "changed"}}) is None
     assert select(decision={**decision, "closed": []}) is None
     assert select(decision={**decision, "accepted": True}) is None
