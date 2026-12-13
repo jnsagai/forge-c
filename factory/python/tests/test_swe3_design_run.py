@@ -266,6 +266,49 @@ def test_uspec_transport_artifacts_get_a_field_scoped_author_correction(tmp_path
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_callback_macro_and_ears_form_are_rebound_without_rewriting_the_obligation(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+    from forge_factory.common import sha256_file
+
+    op = f"HAL_{family}_Start"
+    original = f"USE_{family}_{family}_REGISTER_CALLBACKS"
+    vendor = f"USE_HAL_{family}_REGISTER_CALLBACKS"
+    code = {"path": "software/driver.c", "locator": f"{op}:L50-L60", "text": "start_transfer();",
+            "support": [{"path": "software/driver.c", "locator": "transfer_done:L80-L90", "text": f"#if {vendor}"}]}
+    path = tmp_path / code["path"]
+    path.parent.mkdir()
+    path.write_text(f"#define {vendor} 1\n")
+    bundle = {"source": tmp_path, "delivery": {"files": [{"path": code["path"], "sha256": sha256_file(path)}]}}
+    row = {"form": "complex", "condition": "Where the transfer feature is enabled",
+           "response": f"install the completion handler when {original} is set",
+           "oracle": f"Observe the completion handler with {original} set.",
+           "authority": f"driver.c#{op}:L52-L53", "requirements": ["SWR-003"]}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}], "code": code})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    assert design.callback_identifier_bindings({**code, "support": []}, row["oracle"]) == {}
+    assert design.callback_identifier_bindings({**code, "text": f"#define {original}"}, row["oracle"]) == {}
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author"
+            if task == f"propose-uspec-{op}":
+                answer = {"items": [row]}
+            else:
+                assert task == f"bind-uspec-callbacks-{op}-1"
+                assert verify({"form": "where", "symbols": {"symbol_1": original}})
+                assert verify({"form": "when", "symbols": {"symbol_1": vendor}})
+                answer = {"form": "where", "symbols": {"symbol_1": vendor}}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    receipt = design.spec_operation(Author(), bundle, {}, op, {"answer": {}})
+    fixed = {**row, "form": "where", **{key: row[key].replace(original, vendor) for key in ("response", "oracle")}}
+    assert receipt["answer"]["items"] == [design.spec_item(op, fixed, code)]
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_packet_metadata_hash_only_requires_a_scoped_authority_correction(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
 

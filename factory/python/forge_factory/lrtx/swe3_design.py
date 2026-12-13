@@ -734,23 +734,37 @@ def bound_specification_citations(row, operation_code):
     return next(iter(candidates)), row["oracle"][:oracle.start(1)], oracle[1][oracle_ref.end():]
 
 
+def callback_identifier_bindings(operation_code, text):
+    families = set(re.findall(r"\bUSE_([A-Z0-9]+)_\1_REGISTER_CALLBACKS\b", text))
+    assigned = set(re.findall(r"->\s*Xfer\w*Callback\s*=\s*([A-Za-z_]\w*)\s*;",
+                              strip_comments(operation_code["text"])))
+    if not (families or assigned):
+        return {}
+    material = [operation_code, *operation_code.get("support", [])]
+    symbols = {name for excerpt in material for name in C_IDENTIFIER.findall(strip_comments(excerpt["text"]))}
+    aliases = {}
+    for family in sorted(families):
+        symbol = f"USE_HAL_{family}_REGISTER_CALLBACKS"
+        alias = f"USE_{family}_{family}_REGISTER_CALLBACKS"
+        if symbol in symbols and alias not in symbols:
+            aliases[alias] = symbol
+    for spelling in sorted(set(C_IDENTIFIER.findall(text)) - symbols):
+        names = {name for name in assigned if name.casefold() == spelling.casefold()}
+        if len(names) == 1:
+            aliases[spelling], = names
+    return aliases
+
+
 def bound_citation_symbols(row, operation_code, oracle_suffix, interfaces):
     code = strip_comments(operation_code["text"])
     text = row["response"] + "\n" + row["oracle"]
     names = set(re.findall(r"\b[A-Za-z_]\w*\b", code))
-    related = {}
+    related = callback_identifier_bindings(operation_code, text)
     for symbol in re.findall(r"\b[A-Za-z_]\w*<[A-Za-z0-9_]+>\w+\b", text):
         spelling = re.sub(r"[_<>]", "", symbol).casefold()
         choices = {name for name in names if name.replace("_", "").casefold() == spelling}
         if len(choices) == 1:
             related[symbol] = next(iter(choices))
-    for macro in sorted(names):
-        defined = re.fullmatch(r"USE_HAL_([A-Z0-9]+)_REGISTER_CALLBACKS", macro)
-        if defined:
-            family = defined[1]
-            repeated = f"USE_{family}_{family}_REGISTER_CALLBACKS"
-            if repeated not in names and re.search(rf"\b{repeated}\b", text):
-                related[repeated] = macro
     for symbol in re.findall(r"\bIF_[A-Z0-9_]+\b", oracle_suffix):
         if symbol in interfaces:
             continue
@@ -1252,6 +1266,24 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             revised = remove_misattributed_packet_digest(row["authority"], mat.get("code"), material)
             if revised != row["authority"] and not verify_rows({"items": [{**row, "authority": revised}]}):
                 authority = revised
+        callback_forms = []
+        aliases = {}
+        if problems and mat.get("code") and issue_types <= {"SWE3_USPEC_FORM", "SWE3_VENDOR_IDENTIFIER"}:
+            aliases = callback_identifier_bindings(mat["code"], "\n".join(row[key] for key in ("response", "oracle", "authority")))
+            if aliases:
+                required = {f"symbol_{i}": value for i, value in enumerate(aliases.values(), 1)}
+
+                def bound_callbacks(answer):
+                    fixed = {**row, "form": answer["form"]}
+                    for i, old in enumerate(aliases, 1):
+                        for field in ("response", "oracle", "authority"):
+                            fixed[field] = re.sub(rf"\b{re.escape(old)}\b", answer["symbols"][f"symbol_{i}"], fixed[field])
+                    return fixed
+
+                allowed = (single_ears_forms(row["condition"])
+                           if row["form"] == "complex" and "SWE3_USPEC_FORM" in issue_types else (row["form"],))
+                callback_forms = [form for form in allowed
+                                  if not verify_rows({"items": [bound_callbacks({"form": form, "symbols": required})]})]
         if authority is not None:
             def verify_authority(answer):
                 if answer != {"authority": authority}:
@@ -1282,6 +1314,24 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 repair=repair,
             )
             proposed = {"items": [{**row, "form": fix["answer"]["form"]}]}
+            corrections.append(fix["receipt_sha256"])
+        elif callback_forms:
+            def verify_callback_bindings(answer):
+                if answer.get("symbols") != required or answer["form"] not in callback_forms:
+                    return ["SWE3_USPEC_CALLBACK_BINDING:keep the supplied exact source macro and a verified EARS form"]
+                return verify_rows({"items": [bound_callbacks(answer)]})
+
+            fix = runner.perform(
+                "author", f"bind-uspec-callbacks-{op}-{index}",
+                "Use the supplied exact callback configuration names and choose the matching EARS form. "
+                "Keep the existing operation, condition, behavior, test observation, source locators and requirement trace.",
+                [tasks.source("original-typed-obligation", row), tasks.source("verified-callback-names", aliases),
+                 tasks.source("verified-ears-forms", callback_forms)],
+                tasks.obj(form={"enum": callback_forms},
+                          symbols=tasks.obj(**{key: {"enum": [value]} for key, value in required.items()})),
+                verify_callback_bindings, criteria=author_rules(bundle), reserve=1500, repair=repair,
+            )
+            proposed = {"items": [bound_callbacks(fix["answer"])]}
             corrections.append(fix["receipt_sha256"])
         elif bound:
             locator, oracle_prefix, oracle_suffix = bound
