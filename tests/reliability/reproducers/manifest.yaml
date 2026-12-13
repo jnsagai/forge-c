@@ -3527,3 +3527,18 @@ reproducers:
   - swe3.spec_item
   root_cause: The typed response was interpolated after shall without correcting the observed inflected first verb.
   remedy: Request a base verb and normalize the verified first-word forms while preserving the condition, obligation text, trace, oracle and independent inspection.
+- id: RPR-209
+  script: rpr209_swe3_oracle_only_scope.py
+  sha256: 6a52ceced6a10b689162e2abc98aeb7980e5c601a871a131f2e896db323ff974
+  symptom_signature: a SWE.3 oracle-only finding offers broader repair actions than the assigned field
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-02 and IQ-06 findings explicitly assigned the oracle on three encoder-start requirements
+  baseline_revision: 7f4ef8472053f59b8b1e9c48ad368e15ac2f2a71
+  fix_revision: 6fb032d75db452fea9d4bc058274459f2e1abcc9
+  error_codes:
+  - IQ-02
+  - IQ-06
+  operations:
+  - swe3.rework.inputs_for
+  - swe3.rework.repair_one
+  root_cause: The checklist and candidate used an unrestricted item repair even when the inspector explicitly scoped the finding to the test oracle.
+  remedy: Offer an oracle-only correction or evidence-backed disposition and keep statement, trace, authority and neighboring evidence fixed while retaining independent reinspection.
