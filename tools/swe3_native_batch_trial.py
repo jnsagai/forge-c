@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from forge_factory.afo.line_launcher import gpu_lock
-from forge_factory.common import sha256_file
+from forge_factory.common import sha256_file, utc_now
 from forge_factory.lrtx import profile, swe3_batch_comparison as batch, swe3_tasks as tasks
 
 
@@ -150,6 +150,9 @@ def expected_arguments(args, slots, context, mtp, cache):
 
 def run_arm(root, cfg, plan, profile_data, gpu_id, name, slots, context, *, ollama, cache):
     arm_path = root / f"arm-{name}.json"
+    status_path = root / "benchmark-status.json"
+    current = {"plan": plan["sha256"], "arm": name, "slots": slots, "context_per_request": context}
+    tasks.save(status_path, {**current, "state": "STARTING", "at": utc_now()})
     model = profile.role_models(profile_data)["inspector"]
     expected = profile_data["models"]["allowed"][model]["digest"]
     provider = f"http://127.0.0.1:{PORTS[0]}"
@@ -196,6 +199,7 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, name, slots, context, *, olla
             raise ValueError(f"SWE3_BATCH_EFFECTIVE_CONFIG_MISMATCH:{name}")
         if not model_resident(provider, model) or int(gpu("memory.free")) < MIN_FREE_MIB:
             raise ValueError(f"SWE3_BATCH_GPU_CAPACITY_NOT_VERIFIED:{name}")
+        tasks.save(status_path, {**current, "state": "INSPECTING", "at": utc_now()})
         sampler = threading.Thread(target=observe_gpu, daemon=True)
         sampler.start()
         try:
@@ -209,6 +213,7 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, name, slots, context, *, olla
             sampling.set()
             sampler.join(timeout=10)
     reader.join(timeout=5)
+    tasks.save(status_path, {**current, "state": "ARM_RECORDED", "at": utc_now()})
     return {"name": name, "arm": tasks.read(arm_path), "args": args, "model": expected, "max_active": metrics["max_active"],
             "min_free_mib": min(memory, default=-1), "on_gpu": resident}
 
@@ -310,10 +315,13 @@ def main(argv=None):
             if match:
                 failed["execution_code"] = match[0]
             tasks.save(report, {**failed, "sha256": tasks.identity(failed)})
+            tasks.save(root / "benchmark-status.json", {"state": "EXECUTION_FAILED", **failed, "at": utc_now()})
             print("SWE3_BATCH_EXECUTION_FAILED")
             return
     body = {**results, "plan": plan["sha256"]}
     tasks.save(report, {**body, "sha256": tasks.identity(body)})
+    tasks.save(root / "benchmark-status.json", {"state": "COMPLETE", "qualified": results["qualified"],
+                                              "plan": plan["sha256"], "at": utc_now()})
     print("SWE3_BATCH_QUALIFIED" if results["qualified"] else "SWE3_BATCH_NOT_QUALIFIED")
 
 
