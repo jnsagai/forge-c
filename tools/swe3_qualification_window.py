@@ -7,13 +7,14 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import time
 from http.client import HTTPConnection
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 from swe3_qualification_admission import (
     adjacent,
@@ -24,6 +25,53 @@ from swe3_qualification_admission import (
     record_native_gap,
     reviewed_handoff,
 )
+
+
+RETIREMENT_LOCK_ACQUIRE = "    with runtime.retirement_locks():\n"
+BOUNDED_RETIREMENT_LOCK_ACQUIRE = """    from forge_factory.afo.durable import Refused
+
+    with contextlib.ExitStack() as retirement:
+        cutoff = min(runtime.deadline, time.clock_gettime(time.CLOCK_BOOTTIME) + 10)
+        while True:
+            try:
+                retirement.enter_context(runtime.retirement_locks())
+            except Refused as exc:
+                remaining = cutoff - time.clock_gettime(time.CLOCK_BOOTTIME)
+                if str(exc).partition(":")[0] != "OPERATIONS_INTENT_BUSY" or remaining <= 0:
+                    raise
+                time.sleep(min(0.25, remaining))
+            else:
+                break
+"""
+
+
+def retirement_lock_retry_tooling(source, guardian):
+    """Prepare a distinct stop helper that retries only acquiring the final retirement locks."""
+    source = Path(source).resolve()
+    if not re.fullmatch(r"[1-9][0-9]*", str(guardian)):
+        raise ValueError("SWE3_WINDOW_STOP_TOOL_GUARDIAN_INVALID")
+    script = source / f"stop-current{guardian}.py"
+    if script.is_symlink():
+        raise ValueError("SWE3_WINDOW_STOP_TOOL_REBOUND")
+    original = script.read_text()
+    if BOUNDED_RETIREMENT_LOCK_ACQUIRE in original:
+        return source
+    if original.count(RETIREMENT_LOCK_ACQUIRE) != 1 or "def stop_sequence(runtime):" not in original:
+        raise ValueError("SWE3_WINDOW_RETIREMENT_LOCK_SCOPE_CHANGED")
+    revised = original.replace(RETIREMENT_LOCK_ACQUIRE, BOUNDED_RETIREMENT_LOCK_ACQUIRE)
+    compile(revised, str(script), "exec")
+    digest = hashlib.sha256(revised.encode()).hexdigest()
+    destination = source.with_name(source.name + "-retirement-" + digest[:12])
+    if not destination.exists():
+        with TemporaryDirectory(prefix="window-retirement-", dir=source.parent) as scratch:
+            candidate = Path(scratch) / destination.name
+            shutil.copytree(source, candidate, symlinks=True)
+            (candidate / script.name).write_text(revised)
+            os.replace(candidate, destination)
+    selected = destination / script.name
+    if destination.is_symlink() or selected.is_symlink() or selected.read_text() != revised:
+        raise ValueError("SWE3_WINDOW_STOP_TOOL_REBOUND")
+    return destination
 
 
 def persist(path, value):
@@ -241,6 +289,9 @@ class Station:
             if method == "restore":
                 api.window_restore()
             else:
+                if hasattr(api, "gen_stop_tooling"):
+                    generator = api.gen_stop_tooling
+                    api.gen_stop_tooling = lambda state, live: retirement_lock_retry_tooling(generator(state, live), live["pid"])
                 api.window_release(self.cfg["window_id"], str(int(time.time()) + self.cfg["window_seconds"]))
             return "REQUESTED"
         except FileExistsError as exc:

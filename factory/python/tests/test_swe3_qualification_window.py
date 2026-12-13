@@ -241,3 +241,62 @@ def test_official_reservation_can_import_the_adjacent_helper_during_the_call(tmp
     if not locks_raced:
         assert marker.read_text() == "tim-case owner helper loaded"
     assert sys.path == before
+
+
+@pytest.mark.parametrize("mode", ["transient", "expired", "post_lock_failure"])
+def test_owner_retirement_retries_only_lock_acquisition_after_the_guardian_is_drained(tmp_path, monkeypatch, mode):
+    import contextlib
+    import runpy
+    from types import SimpleNamespace
+
+    from forge_factory.afo.durable import Refused
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    controller = importlib.import_module("swe3_qualification_window")
+    source = tmp_path / "approved-tooling"
+    source.mkdir()
+    original = source / "stop-current123.py"
+    code = (
+        "import contextlib, time\n"
+        "def stop_sequence(runtime):\n"
+        "    runtime.stop_guardian()\n"
+        "    with runtime.retirement_locks():\n"
+        "        runtime.retire_provider()\n"
+    )
+    original.write_text(code)
+    candidate = controller.retirement_lock_retry_tooling(source, 123)
+    assert candidate != source and original.read_text() == code
+    assert controller.retirement_lock_retry_tooling(source, 123) == candidate
+    stop = runpy.run_path(str(candidate / original.name))["stop_sequence"]
+    clock = [0.0]
+    stop.__globals__["time"] = SimpleNamespace(CLOCK_BOOTTIME=7, clock_gettime=lambda _: clock[0],
+                                                sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    calls = []
+
+    class Runtime:
+        deadline = 0.5 if mode == "expired" else 10
+
+        def stop_guardian(self):
+            calls.append("guardian stopped")
+
+        @contextlib.contextmanager
+        def retirement_locks(self):
+            calls.append("acquire")
+            if mode == "expired" or (mode == "transient" and calls.count("acquire") == 1):
+                raise Refused("OPERATIONS_INTENT_BUSY")
+            yield
+
+        def retire_provider(self):
+            calls.append("provider retirement")
+            if mode == "post_lock_failure":
+                raise Refused("OPERATIONS_INTENT_BUSY")
+
+    if mode == "transient":
+        stop(Runtime())
+        assert calls == ["guardian stopped", "acquire", "acquire", "provider retirement"]
+    else:
+        with pytest.raises(Refused, match="OPERATIONS_INTENT_BUSY"):
+            stop(Runtime())
+        assert calls.count("guardian stopped") == 1
+        assert calls.count("provider retirement") == (1 if mode == "post_lock_failure" else 0)
+        assert calls.count("acquire") == (1 if mode == "post_lock_failure" else 3)
