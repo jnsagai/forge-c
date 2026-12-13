@@ -3542,3 +3542,18 @@ reproducers:
   - swe3.rework.repair_one
   root_cause: The checklist and candidate used an unrestricted item repair even when the inspector explicitly scoped the finding to the test oracle.
   remedy: Offer an oracle-only correction or evidence-backed disposition and keep statement, trace, authority and neighboring evidence fixed while retaining independent reinspection.
+- id: RPR-210
+  script: rpr210_swe3_assigned_callback_case.py
+  sha256: c8c341f1be7ed21fba444830d85dc8afe0a0a776c39a326b59887769377756c9
+  symptom_signature: a case-mismatched callback assigned by delivered C bypasses the SWE.3 identifier check
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-02 and IQ-08 findings on encoder DMA start items 07001 and 07002
+  baseline_revision: 5084d8f237381a6b5a14871a0c58e2bd7c311984
+  fix_revision: 94985af320b98b2e49388b33e5c02017685391b8
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.specification_behavior_issues
+  - swe3.callback_identifier_bindings
+  - swe3.spec_operation
+  root_cause: The existing bound callback correction was only reached after another deterministic finding and the identifier collector missed the mixed-case spelling.
+  remedy: Detect case-only mismatches uniquely bound to a delivered callback assignment and use the existing typed repair to preserve the rest of the obligation.
