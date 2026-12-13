@@ -720,6 +720,14 @@ def register_scope_issues(bundle, op, item):
             f"specify {' and '.join(sorted(registers))}."]
 
 
+def register_scope_fields(bundle, op, row):
+    """Identify the authored fields that contain registers outside the selected hardware scope."""
+    return {
+        field: T for field in ("condition", "response", "oracle")
+        if register_scope_issues(bundle, op, {"statement": row[field], "oracle": ""})
+    }
+
+
 def oracle_instance_issues(bundle, op, item):
     rule = swe3_module.rules(bundle).get("oracle_instances")
     if (not rule or not op.startswith(tuple(rule["operation_prefixes"]))
@@ -1259,6 +1267,32 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 repair=repair,
             )
             proposed = {"items": [{**row, "oracle": fix["answer"]["oracle"]}]}
+            corrections.append(fix["receipt_sha256"])
+        elif issue_types == {"SWE3_USPEC_REGISTER_SCOPE"} and (fields := register_scope_fields(bundle, op, row)):
+            rule = swe3_module.rules(bundle)["register_scope"]
+            registers = sorted(register_scope(bundle, op, rule))
+
+            def verify_register_scope(answer):
+                return verify_rows({"items": [{**row, **answer}]})
+
+            fix = runner.perform(
+                "author",
+                f"correct-uspec-register-scope-{op}-{index}",
+                "Return only the requested fields for this one obligation. Remove every out-of-scope register "
+                "reference from those fields, including register ranges and explanations of excluded registers. "
+                "Use the supplied permitted register names only where relevant to the delivered behavior. "
+                "For a no-access obligation, observe access by the delivered function itself. Use neither added "
+                "register reads nor a before-and-after observation spanning other code. Keep the existing behavior, "
+                "form, authority and requirement trace.",
+                [*material, tasks.source("item-to-correct", row), tasks.source("failed-register-checks", problems),
+                 tasks.source("documented-register-scope", registers)],
+                tasks.obj(**fields),
+                verify_register_scope,
+                criteria=author_rules(bundle),
+                reserve=1500,
+                repair=repair,
+            )
+            proposed = {"items": [{**row, **fix["answer"]}]}
             corrections.append(fix["receipt_sha256"])
         elif problems and all(issue.startswith("SWE3_USPEC_REGISTER_MASK:") for issue in problems):
             choices = specification_mask_choices(spec_item(op, row), mat.get("code"))

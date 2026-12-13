@@ -106,3 +106,49 @@ def test_mask_only_repair_does_not_rewrite_the_unit_specification(tmp_path, monk
     fixed = {**original, "condition": original["condition"].replace(wrong, exact)}
     assert result["answer"]["items"] == [design.spec_item(op, fixed)]
     assert visits == [f"propose-uspec-{op}", f"bind-uspec-masks-{op}-1"]
+
+
+@pytest.mark.parametrize("module,stem,in_response", [("TIM", "CCMR", True), ("SPI", "CFG", False)])
+def test_register_scope_correction_preserves_unaffected_obligation_fields(tmp_path, monkeypatch, module, stem, in_response):
+    operation = f"HAL_{module}_DefaultCallback"
+    manual = tmp_path / "scoped-manual.md"
+    manual.write_text(f"## {stem}1\n## {stem}2\n")
+    bundle = {"source": tmp_path, "delivery": {"files": []}, "files": {manual.name: design.sha256_bytes(manual.read_bytes())}}
+    rule = {"manual": manual.name, "operation_prefixes": [f"HAL_{module}_"], "register_stem": stem,
+            "heading_pattern": rf"(?m)^## ({stem}\d+)$",
+            "mention_pattern": rf"\b{stem}(\d+)(?:-(?:{stem})?(\d+))?\b",
+            "authority_label": "Verified scoped manual"}
+    row = {"form": "unconditional", "condition": "", "requirements": ["SWR-010"], "authority": "Manual section 8",
+           "response": f"leave {stem}1-3 unmodified" if in_response else "make no peripheral register access",
+           "oracle": f"Observe access to {stem}1-3 while executing the function."}
+    fixed = {"oracle": "Observe peripheral accesses from function entry to return. Expect none."}
+    if in_response:
+        fixed["response"] = "make no peripheral register access"
+    visits = []
+    monkeypatch.setattr(design.swe3_module, "rules", lambda _: {"register_scope": rule})
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-010"}]})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            visits.append(task)
+            if task.startswith("propose-"):
+                answer = {"items": [row]}
+            else:
+                assert task == f"correct-uspec-register-scope-{operation}-1"
+                assert set(schema["required"]) == set(fixed)
+                assert json.loads(next(s["text"] for s in evidence if s["path"] == "documented-register-scope")) == [
+                    f"{stem}1", f"{stem}2"
+                ]
+                assert any(issue.startswith("SWE3_USPEC_REGISTER_SCOPE:")
+                           for issue in verify({**fixed, "oracle": f"Do not observe {stem}3."}))
+                answer = fixed
+            assert not verify(answer)
+            receipt = {"task": task, "key": tasks.identity(task), "answer": answer}
+            return {**receipt, "receipt_sha256": tasks.identity(receipt)}
+
+    result = design.spec_operation(Author(), bundle, {}, operation, {"answer": {}})
+    assert result["answer"]["items"] == [design.spec_item(operation, {**row, **fixed})]
+    assert visits == [f"propose-uspec-{operation}", f"correct-uspec-register-scope-{operation}-1"]
