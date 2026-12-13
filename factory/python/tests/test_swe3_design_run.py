@@ -178,6 +178,22 @@ def test_typed_ears_preserves_the_authored_behavior_and_rejects_other_subjects()
         assert any("NOT_ATOMIC" in v for v in design.specification_issues(op, {"SWR-003"}, {"items": [item]}))
 
 
+@pytest.mark.parametrize("operation", ["HAL_TIM_Encoder_Start", "HAL_SPI_Transfer"])
+def test_typed_ears_response_does_not_change_the_condition_form(operation):
+    from forge_factory.lrtx import swe3_design as design
+
+    fields = {
+        "form": "when", "condition": "the operation is requested",
+        "response": "complete the operation and, when ready, return HAL_OK",
+        "authority": "Delivered source.", "oracle": "Observe the expected result.", "requirements": ["SWR-003"],
+    }
+    item = design.spec_item(operation, fields)
+    assert item["statement"] == (
+        f"When the operation is requested, the {operation} function shall complete the operation and, when ready, return HAL_OK."
+    )
+    assert not design.specification_issues(operation, {"SWR-003"}, {"items": [item]})
+
+
 @pytest.mark.parametrize(
     ("operation", "form", "condition", "expected_prefix"),
     [

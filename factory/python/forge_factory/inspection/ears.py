@@ -36,7 +36,8 @@ _SYS = r"the\s+(?P<system>[A-Za-z0-9][\w ./-]{1,60}?)\s+shall\s+(?P<response>.+)
 _PRE = r".+?"
 PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ("COMPLEX", re.compile(
-        rf"^(?:where\s+{_PRE},\s*)?(?:while\s+{_PRE},\s*)?(?:when\s+{_PRE},\s*|if\s+{_PRE},\s*then\s+)" + _SYS
+        rf"^(?:(?P<feature>where\s+{_PRE}),\s*)?(?:(?P<state>while\s+{_PRE}),\s*)?"
+        rf"(?:when\s+{_PRE},\s*|if\s+{_PRE},\s*then\s+)" + _SYS
         + r"$", re.I)),
     ("UNWANTED", re.compile(rf"^if\s+(?P<pre>{_PRE}),\s*then\s+" + _SYS + r"$", re.I)),
     ("EVENT", re.compile(rf"^when\s+(?P<pre>{_PRE}),\s*" + _SYS + r"$", re.I)),
@@ -63,11 +64,10 @@ def match(statement: str) -> tuple[str, re.Match[str]] | None:
     s = statement.strip().rstrip(".").strip()
     if not s:
         return None
-    pre = [m.group(1).lower() for m in re.finditer(r"(?:^|,\s*)(where|while|when|if)\b", s, re.I)]
     for name, pat in PATTERNS:
         m = pat.match(s)
         if m:
-            if name == "COMPLEX" and len(pre) < 2:
+            if name == "COMPLEX" and not (m["feature"] or m["state"]):
                 continue
             return name, m
     return None
