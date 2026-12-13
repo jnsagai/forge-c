@@ -728,7 +728,17 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
     if scope.get("pilot"):
         # Full allocation remains in the inherited-assumption evidence. The pilot has signatures only for its units.
         cited.intersection_update(interfaces)
-    inherited_interfaces = tasks.source("inherited-assumption-implementation", {op: interfaces[op] for op in sorted(cited)})
+    assumption_contracts = {op: interfaces[op] for op in sorted(cited)}
+    if not assumption_contracts:
+        assumption_contracts = {
+            "scope": "The inherited assumption links select no current operation contracts.",
+            "review": "Assess unresolved applicability against the agreed architecture and unit contract evidence.",
+            "independent_review_required": [row["assumption"]["id"] for row in assumptions
+                                            if row.get("applicability") == "INDEPENDENT_REVIEW_REQUIRED"],
+            "retain_for_full_module": [row["assumption"]["id"] for row in assumptions
+                                       if row.get("applicability") == "RETAIN_FOR_FULL_MODULE"],
+        }
+    inherited_interfaces = tasks.source("inherited-assumption-implementation", assumption_contracts)
     trace_tools = json.loads(inventory["trace-and-tools"]["text"])
     # These hashes identify the aggregate trace and handoff documents. Their checks remain bound to the full baseline.
     if "counts" in trace_tools:

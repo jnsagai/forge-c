@@ -55,6 +55,38 @@ def test_unit_followup_cites_new_primary_evidence_instead_of_repeating_a_method_
     assert verdicts[check]["action"] == "Validate the input before the register write."
 
 
+@pytest.mark.parametrize("module", ["TIM", "SPI"])
+def test_unmapped_inherited_assumptions_have_citable_scope_and_retain_the_technical_finding(module):
+    operation = f"LL_{module}_Enable"
+    assigned = [{"assumption": {"id": "open-scope-mapping"}, "applicability": "INDEPENDENT_REVIEW_REQUIRED",
+                 "affected_operations": []},
+                {"assumption": {"id": "outside-qualification"}, "applicability": "RETAIN_FOR_FULL_MODULE",
+                 "affected_operations": [f"LL_{module}_Reset"]}]
+    architecture = {"interfaces": [], "analyses": [], "deviations": [], "upstream_assumptions": []}
+    sources = [tasks.source("handoff", {"pilot": [operation]}), tasks.source("agreed-architecture", architecture),
+               tasks.source("trace-and-tools", {}), tasks.source("design-decisions", "Scoped design decision.")]
+    units = {"SWU-LL-01": {"public_interfaces": {operation: {"signature": "void"}}, "verdicts": [], "method_open": []}}
+    criterion = "S3-IN-02"
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "inspector" and list(schema["properties"]) == [criterion]
+            scope = next(row for row in evidence if row["text"].startswith("inherited-assumption-implementation\n"))
+            details = json.loads(scope["text"].split("\n", 1)[1])
+            assert details["independent_review_required"] == ["open-scope-mapping"]
+            assert details["retain_for_full_module"] == ["outside-qualification"]
+            finding = {"status": "FINDING", "reference": scope["path"], "quotation": details["scope"],
+                       "evaluation": "This inherited limitation still needs an evidence-based applicability decision.",
+                       "classification": "MISSING_EVIDENCE", "work_product": "DECISION",
+                       "target": "open-scope-mapping", "action": "Identify applicable implementation evidence or confirm the unresolved scope."}
+            assert not verify({criterion: finding})
+            return {"answer": {criterion: finding}, "receipt_sha256": task, "task": task}
+
+    verdicts = review.inspect_full_design(Inspector(), [(criterion, "Inspect inherited assumptions")], sources, units,
+                                         architecture, assigned, guided=True)
+    assert verdicts[criterion]["status"] == "FINDING"
+
+
 def test_staged_unit_control_keeps_unrelated_verdict_packets_after_a_correction_changes_scope(monkeypatch):
     observed = {}
 
