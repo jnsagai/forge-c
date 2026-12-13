@@ -3183,3 +3183,19 @@ reproducers:
   - swe3.spec_operation
   root_cause: The response delimiter check recognizes adjacent JSON objects and misses an incomplete Markdown JSON fence at the end of the obligation.
   remedy: Detect the trailing fence and require the author to remove only that fragment from the affected response.
+- id: RPR-184
+  script: rpr184_swe3_discrete_register_masks.py
+  sha256: 3b0bb26e2c3d341fb83678b2f220c28b10734d436503b2a71288b6e58ebcee36
+  symptom_signature: a comma-separated register field has no source-derived SWE.3 mask
+  observed_in: Omniverse2 TIM SWE.3 module run 04, USPEC-HAL-02-02001 and independent mask correction
+  baseline_revision: 785124a4260b682ce993040973bfb2aab9cf055d
+  fix_revision: 9a2a30c408074b3a0aca8f1fd2d07fd853f2d8a0
+  error_codes:
+  - SWE3_USPEC_REGISTER_CLEAR_MASK
+  - SWE3_REVIEW_REGISTER_CLEAR_MASK
+  operations:
+  - inspection.regmap.parse_section
+  - brownfield.checks.register_definitions
+  - swe3.register_clear_claims
+  root_cause: The native register probe builder drops enumerated physical positions, leaving the author and inspector to infer a contiguous mask.
+  remedy: Resolve the physical positions from the sealed manual, reconcile the device-header definitions, and reject contradictory labelled mask claims or repairs.
