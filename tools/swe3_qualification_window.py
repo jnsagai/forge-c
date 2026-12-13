@@ -289,9 +289,16 @@ class Station:
             if method == "restore":
                 api.window_restore()
             else:
-                if hasattr(api, "gen_stop_tooling"):
-                    generator = api.gen_stop_tooling
-                    api.gen_stop_tooling = lambda state, live: retirement_lock_retry_tooling(generator(state, live), live["pid"])
+                if hasattr(api, "bind_and_check"):
+                    bind = api.bind_and_check
+
+                    def bind_retirement(package, stop_dir, live, candidate, previous, target):
+                        # The owner capture runs from its original directory. Bind only the new stop helper
+                        # after capture, and let the existing owner procedure verify the final installation.
+                        prepared = retirement_lock_retry_tooling(stop_dir, live["pid"])
+                        return bind(package, prepared, live, candidate, previous, target)
+
+                    api.bind_and_check = bind_retirement
                 api.window_release(self.cfg["window_id"], str(int(time.time()) + self.cfg["window_seconds"]))
             return "REQUESTED"
         except FileExistsError as exc:

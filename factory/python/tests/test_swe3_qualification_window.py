@@ -243,6 +243,37 @@ def test_official_reservation_can_import_the_adjacent_helper_during_the_call(tmp
     assert sys.path == before
 
 
+def test_official_retirement_preserves_capture_and_binds_the_revised_helper(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    controller = importlib.import_module("swe3_qualification_window")
+    adapter = tmp_path / "approved_window.py"
+    adapter.write_text(
+        "from pathlib import Path\n"
+        "LOCK = Path(__file__).with_suffix('.lock')\n"
+        "root = Path(__file__).parent\n"
+        "def bind_and_check(package, stop_dir, live, candidate, previous, target):\n"
+        "    assert stop_dir != root / 'generated' and target == root / 'bound'\n"
+        "    assert (stop_dir / 'capture.json').read_text() == 'verified capture'\n"
+        "    assert 'OPERATIONS_INTENT_BUSY' in (stop_dir / 'stop-current123.py').read_text()\n"
+        "    (root / 'bound-receipt').touch()\n"
+        "def window_release(wid, deadline):\n"
+        "    original = root / 'generated'\n"
+        "    original.mkdir()\n"
+        "    (original / 'capture.json').write_text('verified capture')\n"
+        "    helper = original / 'stop-current123.py'\n"
+        "    helper.write_text('import contextlib, time\\ndef stop_sequence(runtime):\\n"
+        "    with runtime.retirement_locks():\\n        runtime.finish()\\n')\n"
+        "    bind_and_check(None, original, {'pid': '123'}, None, None, root / 'bound')\n"
+        "    assert 'OPERATIONS_INTENT_BUSY' not in helper.read_text()\n"
+    )
+    config = tmp_path / "config.json"
+    save(config, {"lane": str(tmp_path / "line"), "deployer": str(tmp_path), "owner_adapter": str(adapter),
+                  "owner_adapter_sha256": hashlib.sha256(adapter.read_bytes()).hexdigest(),
+                  "window_id": "shared-reservation", "window_seconds": 21600})
+    assert controller.Station(config).official("reserve") == "REQUESTED"
+    assert (tmp_path / "bound-receipt").is_file()
+
+
 @pytest.mark.parametrize("mode", ["transient", "expired", "post_lock_failure"])
 def test_owner_retirement_retries_only_lock_acquisition_after_the_guardian_is_drained(tmp_path, monkeypatch, mode):
     import contextlib
