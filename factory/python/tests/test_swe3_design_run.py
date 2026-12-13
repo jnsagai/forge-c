@@ -266,6 +266,25 @@ def test_uspec_transport_artifacts_get_a_field_scoped_author_correction(tmp_path
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_source_identifier_bindings_require_a_matching_operation_or_disabled_assertion(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_Start"
+    code = {"locator": f"{op}:L50-L60", "text": "assert_param(IS_SUPPORTED(instance));"}
+    assertions = {"assert_param_effect": "NO_OP",
+                  "definition_conditions": {"config.h#assert_param:L12-L12": [("ifdef", "USE_FULL_ASSERT", "else")]}}
+    material = {"code": code, "assertions": assertions}
+    old_operation = f"{family}_{family}_Start"
+    old_assertion = f"USE_{family}_{family}_ASSERT"
+    text = f"Read the source of {old_operation}. Confirm the build uses {old_assertion} unset."
+    assert design.operation_identifier_bindings(op, material, text) == {
+        old_operation: op, old_assertion: "USE_FULL_ASSERT"}
+    assert not design.operation_identifier_bindings(op, material, f"{old_operation} is externally visible.")
+    assert not design.operation_identifier_bindings(op, material, f"Run with {old_assertion} enabled.")
+    assert not design.operation_identifier_bindings(op, {"code": code}, f"{old_assertion} unset.")
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_callback_macro_and_ears_form_are_rebound_without_rewriting_the_obligation(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design
     from forge_factory.common import sha256_file
