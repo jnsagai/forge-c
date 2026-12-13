@@ -422,6 +422,33 @@ def test_swe3_review_command_preserves_flags_and_results_but_ignores_build_scrat
     assert first["build"]["command"][2].startswith("-I/tmp/")
 
 
+def test_swe3_method_progress_reports_each_verified_batch_without_counting_a_revision_twice():
+    from forge_factory.lrtx import swe3_review as review, swe3_tasks as tasks
+
+    checks = [(f"design-{i}", "Check design evidence") for i in range(10)]
+    checks.append(("implementation", "Check delivered code"))
+    evidence = tasks.source("design", "Sealed evidence of a source-bound obligation.")
+    decision = tasks.source("author-decision", "Independently review this documented method decision.")
+    reports = []
+
+    class Inspector:
+        def perform(self, role, task, prompt, sources, schema, verify, **kwargs):
+            revised = any("author-decision" in source["text"] for source in sources)
+            rows = {key: {"status": "JUSTIFIED" if revised else "PASS", "reference": "E01",
+                          "quotation": "Sealed evidence of a source-bound obligation.", "evaluation": "Evidence assessed.",
+                          "classification": "NONE", "work_product": "NONE", "action": "", "target": ""}
+                    for key in schema["properties"]}
+            assert role == "inspector" and not verify(rows)
+            return {"answer": rows, "receipt_sha256": task, "task": task}
+
+    final = review.inspect_unit_methods(Inspector(), "methods", checks, [evidence], {"implementation"}, evidence,
+                                       decisions={"design-0": decision}, on_batch=reports.append)
+    assert [len(rows) for rows in reports] == [8, 10, 10, 11]
+    assert reports[1]["design-0"]["status"] == "PASS"
+    assert final["design-0"]["status"] == "JUSTIFIED"
+    assert reports[-1] == final
+
+
 def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_uspec_rework(tmp_path, monkeypatch):
     from forge_factory.lrtx import swe3_review as review, swe3_tasks as tasks
     from forge_factory.lrtx.swe3_handoff import review_profile

@@ -279,7 +279,8 @@ def recover_checks(runner, draft, section, sources, refs, verify, menus, *, rece
     return corrected
 
 
-def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, criterion_sources=None, receipt_only=False):
+def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, criterion_sources=None,
+            receipt_only=False, on_batch=None):
     """Keep approved independent batches when every input to that batch still matches."""
     result = {}
     presentation_source = inputs[0] if scope == "presentation" and len(inputs) == 1 else None
@@ -419,6 +420,8 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     "receipt": checked["receipt_sha256"],
                     "evidence_sha256": identity([(s["path"], s["sha256"]) for s in inputs]),
                 }
+        if on_batch is not None:
+            on_batch(result.copy())
     return result
 
 
@@ -780,7 +783,8 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
     return outcomes
 
 
-def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, code, *, decisions=None, staged=False):
+def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, code, *, decisions=None, staged=False,
+                         on_batch=None):
     """Give implementation properties the sealed C and retain unchanged design and code evidence."""
     code_and_design = {"ISO6-8.4.3-B", *(f"ISO6-8.4.5-{key}" for key in "ABCDE")}
     if staged:
@@ -801,14 +805,19 @@ def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, cod
         (len(checks) + len(stable_properties) + 1, linked_properties, [*sources, code]),
     )
     verdicts = {}
+
+    def report_current(rows):
+        on_batch({**verdicts, **rows})
+
+    progress_options = {"on_batch": report_current} if on_batch is not None else {}
     for first, assigned, evidence in packets:
         if assigned:
-            verdicts.update(inspect(runner, scope, assigned, evidence, first=first, guided=True))
+            verdicts.update(inspect(runner, scope, assigned, evidence, first=first, guided=True, **progress_options))
             for index, (check, detail) in enumerate(assigned, first):
                 if check in (decisions or {}):
                     # Preserve the original packet and all neighboring verdicts.
                     verdicts.update(inspect(runner, scope, [(check, detail)], [*evidence, decisions[check]],
-                                            first=2 * len(checks) + index, guided=True))
+                                            first=2 * len(checks) + index, guided=True, **progress_options))
     return verdicts
 
 
@@ -955,14 +964,15 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
     final_total = remaining_per_unit * len(order["units"]) + len(profile["whole_detailed_design"]) + 1 if staged else 0
     final_checks = []
 
-    def report_final(stage, rows=None, **context):
+    def report_final(stage, rows=None, *, pending=None, **context):
         if not staged or rework:
             return
         if rows:
             final_checks.extend(row["status"] for row in rows.values())
-        progress("independent_review", stage, len(final_checks), final_total, final_checks=True,
-                 approved=sum(status in ("PASS", "JUSTIFIED") for status in final_checks),
-                 findings=final_checks.count("FINDING"), **context)
+        displayed = final_checks + [row["status"] for row in (pending or {}).values()]
+        progress("independent_review", stage, len(displayed), final_total, final_checks=True, keep_counts=True,
+                 approved=sum(status in ("PASS", "JUSTIFIED") for status in displayed),
+                 findings=displayed.count("FINDING"), **context)
 
     for u in order["units"]:
         data = unit_evidence(ws, u)
@@ -1013,6 +1023,11 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
         )
         method_scope = u["id"] + "-methods"
         report_final("RUNNING", unit=u["id"], review_scope="ASIL B methods")
+
+        def report_methods(rows):
+            report_final("RUNNING", pending=rows, unit=u["id"], review_scope="ASIL B methods")
+
+        method_progress = {"on_batch": report_methods} if staged and not rework else {}
         method_decisions = {
             row["finding"].rsplit("/", 1)[-1]: tasks.source("author-method-decision-for-independent-evaluation", row)
             for row in unit_decision_evidence(ws, iso_checks, u["id"], group="methods")
@@ -1020,12 +1035,12 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
         if order.get("acceptance_evidence_version") == 1 and original_implementation:
             support_reviews[u["id"]] = inspect_unit_methods(
                 runner, method_scope, iso_checks, src, {row["id"] for row in iso["implementation"]}, code,
-                staged=staged,
+                staged=staged, **method_progress,
                 **({"decisions": method_decisions} if method_decisions else {}),
             )
         else:
             support_reviews[u["id"]] = inspect(
-                runner, method_scope, iso_checks, src, guided=order.get("acceptance_evidence_version") == 1,
+                runner, method_scope, iso_checks, src, guided=order.get("acceptance_evidence_version") == 1, **method_progress,
                 **({"criterion_sources": {key: [source] for key, source in method_decisions.items()}}
                    if method_decisions else {}),
             )
