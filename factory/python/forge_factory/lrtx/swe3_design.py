@@ -133,6 +133,16 @@ def spec_item(operation, fields, operation_code=None):
             "authority": bind_authority_digests(fields["authority"], operation_code)}
 
 
+def single_ears_forms(condition):
+    """Keep a single clause intact when correcting its EARS form field."""
+    typed = list(re.finditer(r"(?:^|,\s*)(where|while|when|if)\b", condition.strip(), re.I))
+    if not typed:
+        return ("when", "while", "where", "if")
+    if len(typed) == 1 and typed[0].start() == 0:
+        return (typed[0][1].lower(),)
+    return ()
+
+
 BASE_RULES = [
     "Document the actual source revision, error path, callback ownership and variant. Separate an expected contract "
     "from any verified conflict. No timing, memory, or safety requirement originates in the test bench or tools.",
@@ -1100,11 +1110,30 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         proposed = {"items": [row]}
         problems = verify_rows(proposed)
         issue_types = {issue.partition(":")[0] for issue in problems}
+        forms = []
+        if issue_types == {"SWE3_USPEC_FORM"} and row["form"] == "complex":
+            forms = [form for form in single_ears_forms(row["condition"])
+                     if not verify_rows({"items": [{**row, "form": form}]})]
         bound = (
             bound_specification_citations(row, mat.get("code"))
             if issue_types == {"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_USPEC_ORACLE_REFERENCE"} else None
         )
-        if bound:
+        if forms:
+            fix = runner.perform(
+                "author", f"bind-uspec-form-{op}-{index}",
+                "Choose the single EARS form that fits the existing condition. Use When for an event, While for "
+                "an operating state, Where for an optional feature and If for an unwanted condition. "
+                "The condition, response, verification oracle, source authority and parent requirements are fixed.",
+                [tasks.source("original-typed-obligation", row), tasks.source("verified-form-options", forms)],
+                tasks.obj(form={"type": "string", "enum": forms}),
+                lambda answer: [] if answer["form"] in forms else ["SWE3_USPEC_FORM_SELECTION:select a supplied valid form"],
+                criteria=author_rules(bundle),
+                reserve=1500,
+                repair=repair,
+            )
+            proposed = {"items": [{**row, "form": fix["answer"]["form"]}]}
+            corrections.append(fix["receipt_sha256"])
+        elif bound:
             locator, oracle_prefix, oracle_suffix = bound
             interfaces = {entry["id"] for entry in bundle.get("handoff", {}).get("design", {}).get("interfaces", [])}
             names = bound_citation_symbols(row, mat["code"], oracle_suffix, interfaces)

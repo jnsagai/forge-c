@@ -15,7 +15,7 @@ SET_TASK = re.compile(r"(?:cite-)?inspect-(SWU-[A-Z]+-\d+-set)-\d+(?:-(?:retaine
 METHOD_TASK = re.compile(r"(?:cite-)?inspect-(SWU-[A-Z]+-\d+-methods)-\d+(?:-(?:retained|citations|ISO6-[A-Z0-9.-]+))?$")
 STAGED_SET_DEFERRED_CHECK = "SQ-09"  # Staged review v1 judges configuration at the final gate.
 DRAFT_TASK = re.compile(
-    r"(?:amend-uspec|attribute-uspec|bind-uspec-(?:citations|masks)"
+    r"(?:amend-uspec|attribute-uspec|bind-uspec-(?:citations|form|masks)"
     r"|correct-uspec-(?:citation-fields|oracle|response))-([A-Za-z_]\w*)-([1-9]\d*)"
 )
 

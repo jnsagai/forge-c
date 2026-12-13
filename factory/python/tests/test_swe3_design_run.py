@@ -1507,7 +1507,7 @@ def test_swe3_amendment_splits_only_when_resolving_the_assigned_obligation(tmp_p
         "response": "release the handle lock", "oracle": "Observe the unlocked handle state.",
         "authority": f"Delivered C implementation of {operation}", "requirements": [parent],
     }
-    initial = {**released, "form": "complex", "condition": "While the handle holds the lock"}
+    initial = {**released, "form": "complex", "condition": "While the handle holds the lock, where locking is enabled"}
     unrelated = {**released, "response": "clear the control register", "oracle": "Read the cleared register."}
     repaired = {"items": [released]}
     if compound:
@@ -1533,6 +1533,46 @@ def test_swe3_amendment_splits_only_when_resolving_the_assigned_obligation(tmp_p
     assert design.spec_operation(Author(), {}, {}, operation, {"answer": {}})["answer"] == {
         "items": [design.spec_item(operation, row) for row in repaired["items"]],
     }
+
+
+@pytest.mark.parametrize("operation", ["LL_TIM_DisableCounter", "LL_SPI_Disable"])
+@pytest.mark.parametrize("explicit", [False, True])
+def test_swe3_single_condition_binding_repairs_the_form_without_rewriting_the_obligation(
+    tmp_path, monkeypatch, operation, explicit,
+):
+    from forge_factory.lrtx import swe3_design as design
+
+    parent = "SWR-003"
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": parent}]})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    condition = "the device is enabled, the peripheral clock is active, and at least one other control bit is set"
+    original = {
+        "form": "complex", "condition": "While " + condition if explicit else condition,
+        "response": "clear the enable bit without changing the other control bits",
+        "oracle": "Read both values before and after the operation.", "authority": f"Delivered C implementation of {operation}",
+        "requirements": [parent],
+    }
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            if task.startswith("propose-"):
+                answer = {"items": [original]}
+            else:
+                assert task == f"bind-uspec-form-{operation}-1"
+                assert schema["required"] == ["form"]
+                forms = schema["properties"]["form"]["enum"]
+                assert forms == (["while"] if explicit else ["when", "while", "where", "if"])
+                assert verify({"form": "complex"})[0].startswith("SWE3_USPEC_FORM_SELECTION")
+                answer = {"form": "while"}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    result = design.spec_operation(Author(), {}, {}, operation, {"answer": {}})
+    assert result["answer"] == {"items": [design.spec_item(operation, {**original, "form": "while"})]}
+    assert result["correction_receipts"] == [f"bind-uspec-form-{operation}-1"]
+    assert not design.single_ears_forms("Where the option is enabled, when the device is called")
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])

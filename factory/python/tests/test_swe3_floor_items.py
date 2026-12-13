@@ -88,6 +88,8 @@ def test_staged_authoring_shows_current_proposal_entry_without_counting_it_as_re
     assert not floor.current_draft_entry(root, order, "HAL_TIM_Base_Init", active)
     assert not floor.current_draft_entry(root, order, "HAL_TIM_Base_DeInit", {**active, "model": "qwen"})
     assert not floor.current_draft_entry(root, order, "HAL_TIM_Base_DeInit", {**active, "task": active["task"][:-1] + "4"})
+    save(root / "activity.json", {**active, "task": "bind-uspec-form-HAL_TIM_Base_DeInit-2"})
+    assert swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][0]["counters"] == cell["counters"]
     save(root / "activity.json", {**active, "at": "2026-12-12T09:59:59Z"})
     assert swe3_floor.view(root, 0, "WO-TIM")["swe3_cells"][0]["counters"] == [["Unit specification sets reviewed", "0/1"]]
 
