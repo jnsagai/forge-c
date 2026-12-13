@@ -181,7 +181,11 @@ def test_clear_mask_correction_preserves_the_obligation_and_requires_the_verifie
                 assert set(schema["properties"]) == {"response", "oracle"}
                 assert any(source["path"] == design.REGISTER_CLEAR_EVIDENCE for source in evidence)
                 assert verify({**fixed, "oracle": f"Observe that {register} changes."})[0].endswith(expected_mask)
-                assert verify({**fixed, "oracle": initial["oracle"]})[0].endswith(expected_mask)
+                assert any(
+                    issue.startswith(f"SWE3_USPEC_REGISTER_CLEAR_MASK:{register}:")
+                    and f"0x7F conflicts with {expected_mask}" in issue
+                    for issue in verify({**fixed, "oracle": initial["oracle"]})
+                )
                 answer = fixed
             assert not verify(answer)
             return {"answer": answer, "receipt_sha256": task}
