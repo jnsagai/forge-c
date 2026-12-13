@@ -3570,3 +3570,17 @@ reproducers:
   - swe3.spec_item
   root_cause: The typed condition renderer normalized a terminal period but left a trailing semicolon before the factory insert of the EARS comma.
   remedy: Remove only the redundant trailing separator at the generated comma and preserve the condition, output oracle, identifiers and trace.
+- id: RPR-212
+  script: rpr212_swe3_split_count.py
+  sha256: d528ca13064717618df694b93dfc9165f45877c97a612c7c88a636affb2382bb
+  symptom_signature: a SWE.3 atomicity repair rejects a complete four-part split even when the inspector explicitly requests it
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-05 finding on encoder interrupt start item 08008 explicitly assigns four separately judgeable obligations
+  baseline_revision: 76f78328affbcecab5ea18f66736dfa625e4895c
+  fix_revision: 58a4b2c0dccf994bb30fb9e34c8298967b921b57
+  error_codes:
+  - SWE3_ONE_NEW_OBLIGATION_REQUIRED
+  operations:
+  - swe3.rework.repair_one
+  - swe3.rework.self_check
+  root_cause: The repair schema and scope gate assume every split produces one new obligation regardless of the explicit instruction.
+  remedy: Bind the candidate and checkoff to the requested count while preserving neighboring item IDs and the exact union of parent allocations. Preserve the existing two-item scope when no larger count is explicit.
