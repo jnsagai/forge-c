@@ -286,6 +286,71 @@ def corrected_request(lane, orders, prior, request, rid, native=None):
     return {**request, "work_order": change["work_order"], "previous": prior.name, "source": change["source"]}
 
 
+def inspection_batch_gate(lane, worker, window, rid):
+    """Run a requested comparison at the terminal order boundary before admitting new work."""
+    pending_path = lane / "inspection-batch-pending.json"
+    if not pending_path.is_file():
+        return None
+    from forge_factory.lrtx.swe3_tasks import identity
+
+    pending = read(pending_path)
+    if pending_path.is_symlink() or pending["schema"] != "swe3-inspection-batch-pending/1":
+        raise ValueError("SWE3_BATCH_PENDING_INVALID")
+    root = adjacent(lane, pending["evidence_dir"])
+    report_path = root / "benchmark-result.json"
+    if report_path.is_file():
+        report = read(report_path)
+        if (report_path.is_symlink() or report.get("plan") != pending["plan"]
+                or report.get("sha256") != identity({k: v for k, v in report.items() if k != "sha256"})
+                or type(report.get("qualified")) is not bool):
+            raise ValueError("SWE3_BATCH_BENCHMARK_RESULT_CHANGED")
+        if not report["qualified"]:
+            return None
+        applied = root / "verified-activation.json"
+        if not applied.is_file():
+            return "INSPECTION_BATCH_ACTIVATION_REQUIRED"
+        activation = read(applied)
+        if (applied.is_symlink() or activation.get("benchmark") != report["sha256"]
+                or activation.get("slots") != 2 or read(lane / "worker-status.json").get("inspection_slots") != 2):
+            raise ValueError("SWE3_BATCH_ACTIVATION_UNBOUND")
+        return None
+    if window["deadline"] < time.time() + pending["min_reservation_seconds"]:
+        return "AWAITING_INSPECTION_BATCH_RESERVATION"
+    unit = pending["worker_unit"]
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_.-]+\.service", unit):
+        raise ValueError("SWE3_BATCH_WORKER_UNIT_INVALID")
+    show = subprocess.check_output(["systemctl", "--user", "show", unit, "-p", "MainPID", "-p", "ActiveState",
+                                    "-p", "ExecStart"], text=True, timeout=8)
+    systemd = dict(line.split("=", 1) for line in show.splitlines() if "=" in line)
+    wrapper = Path(pending["qualified_start"])
+    if (str(wrapper) not in systemd.get("ExecStart", "") or wrapper.is_symlink()
+            or hashlib.sha256(wrapper.read_bytes()).hexdigest() != pending["qualified_start_sha256"]):
+        raise ValueError("SWE3_BATCH_WORKER_START_UNBOUND")
+    request_path = root / "boundary-request.json"
+    restart_path = root / "boundary-restart.json"
+    marker = worker / "finish"
+    stop = {"window": window["revision"], "run": rid}
+    if request_path.is_file() and read(request_path) != stop:
+        return "AWAITING_INSPECTION_BATCH_QUALIFICATION"
+    if systemd.get("MainPID", "0") != "0":
+        if read(lane / "worker-status.json").get("state") == "READY" and not restart_path.is_file():
+            if marker.exists() and (not request_path.is_file() or read(marker) != stop):
+                raise ValueError("SWE3_BATCH_WORKER_ALREADY_DRAINING")
+            enqueue(request_path, stop)
+            enqueue(marker, stop)
+        return "AWAITING_INSPECTION_BATCH_QUALIFICATION"
+    if (request_path.is_file() and read(request_path) == stop
+            and systemd.get("ActiveState") in {"inactive", "failed"}
+            and read(lane / "worker-status.json").get("state") == "RELEASED"):
+        if marker.is_file():
+            if read(marker) != stop:
+                raise ValueError("SWE3_BATCH_WORKER_RELEASE_UNBOUND")
+            marker.unlink()
+        enqueue(restart_path, stop)
+        subprocess.run(["systemctl", "--user", "start", unit], check=True, timeout=20)
+    return "AWAITING_INSPECTION_BATCH_QUALIFICATION"
+
+
 def module_review_runtime(lane, orders, prior, rid, selected):
     """Apply qualified engineering corrections after the pilot's own handoff verifies."""
     binding = lane / "qualified-module-review" / (prior.name + ".json")
@@ -398,7 +463,7 @@ def intake(lane, supervisor, product):
         if db.execute("SELECT 1 FROM runs WHERE status NOT IN ('succeeded','failed','archived') LIMIT 1").fetchone():
             return "GPU_ORDER_ACTIVE"
     window_path = supervisor / "WINDOW.json"
-    if not window_path.exists() or read(lane / "worker-status.json").get("state") != "READY":
+    if not window_path.exists():
         return "AWAITING_GPU_WINDOW"
     window = read(window_path)
     if (
@@ -406,6 +471,10 @@ def intake(lane, supervisor, product):
         or window["deadline"] < time.time() + 900
         or read(supervisor / "state.json").get("window") != window
     ):
+        return "AWAITING_GPU_WINDOW"
+    if blocked := inspection_batch_gate(lane, worker, window, rid):
+        return blocked
+    if read(lane / "worker-status.json").get("state") != "READY":
         return "AWAITING_GPU_WINDOW"
     seq = int(last.stem.split("-", 1)[0]) + 1
     if row[0] == "failed":

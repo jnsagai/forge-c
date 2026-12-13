@@ -42,11 +42,12 @@ def checked_lease(cfg, *, until):
     if (lease["id"] != cfg["window_id"] or not re.fullmatch(r"[a-f0-9]{64}", lease.get("STOP", ""))
             or lease["deadline"] < until or tasks.read(depot / "state.json").get("window") != lease):
         raise ValueError("SWE3_BATCH_GPU_LEASE_UNVERIFIED")
+    event = None
     with (depot / "log.jsonl").open() as stream:
-        released = any(row.get("event") == "window_released" and row.get("window") == lease["id"]
-                       and row.get("revision") == lease["revision"] and row.get("stop") == lease["STOP"]
-                       for row in map(json.loads, stream))
-    if not released:
+        for row in map(json.loads, stream):
+            if row.get("window") == lease["id"] and row.get("revision") == lease["revision"]:
+                event = row
+    if not event or event.get("event") != "window_released" or event.get("stop") != lease["STOP"]:
         raise ValueError("SWE3_BATCH_OWNER_RELEASE_UNVERIFIED")
     return lease
 
@@ -194,6 +195,7 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, slots, context):
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("--preflight", action="store_true", help="Verify trial configuration without touching the GPU")
     cli.add_argument("config", type=Path)
     args = cli.parse_args(argv)
     cfg = tasks.read(args.config)
@@ -207,8 +209,18 @@ def main(argv=None):
     if not control["local_only"] or control["_sha256"] != plan["profile_sha256"]:
         raise ValueError("SWE3_BATCH_PROFILE_CHANGED")
     context = int(cfg["request_context"])
+    if not 1 <= context <= int(control["runtime"]["context_limit_tokens"]):
+        raise ValueError("SWE3_BATCH_INVALID_RUNTIME")
     until = time.time() + 2 * (ARM_TIMEOUT + SETUP_TIMEOUT) + RESERVATION_DRAIN
     lease = checked_lease(cfg, until=until)
+    if args.preflight:
+        for key in ("plan", "fabro_db", "line_db", "gpu_lock", "models", "ollama"):
+            if not Path(cfg[key]).exists():
+                raise ValueError(f"SWE3_BATCH_{key.upper()}_MISSING")
+        if socket.if_nameindex() != [(1, "lo")]:
+            raise ValueError("SWE3_BATCH_REQUIRES_PRIVATE_LOOPBACK")
+        print("SWE3_BATCH_PREFLIGHT_VERIFIED")
+        return
     checked_quiet(cfg)
     gpu_id = gpu("uuid")
     if not re.fullmatch(r"GPU-[0-9a-f-]+", gpu_id):

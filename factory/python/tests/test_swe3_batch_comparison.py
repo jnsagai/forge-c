@@ -125,3 +125,8 @@ def test_native_batch_requires_the_existing_owner_release_proof(tmp_path, trial)
     assert trial.checked_lease(cfg, until=99) == lease
     with pytest.raises(ValueError, match="GPU_LEASE_UNVERIFIED"):
         trial.checked_lease(cfg, until=101)
+    with log.open("a") as stream:
+        stream.write(json.dumps({"event": "window_revoked", "window": lease["id"],
+                                 "revision": lease["revision"]}) + "\n")
+    with pytest.raises(ValueError, match="OWNER_RELEASE_UNVERIFIED"):
+        trial.checked_lease(cfg, until=99)

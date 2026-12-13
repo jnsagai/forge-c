@@ -8,7 +8,74 @@ import time
 
 import pytest
 from forge_factory.common import REPO_ROOT
-from forge_factory.lrtx.swe3_tasks import save
+from forge_factory.lrtx.swe3_tasks import identity, save
+
+
+@pytest.fixture
+def batch_boundary(tmp_path):
+    gate = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["inspection_batch_gate"]
+    worker = tmp_path / "worker"
+    evidence = tmp_path / "qualification"
+    worker.mkdir()
+    evidence.mkdir()
+    wrapper = evidence / "start.py"
+    wrapper.write_text("# verified worker start")
+    pending = {"schema": "swe3-inspection-batch-pending/1", "evidence_dir": evidence.name,
+               "plan": "sealed-plan", "worker_unit": "native-worker.service", "qualified_start": str(wrapper),
+               "qualified_start_sha256": hashlib.sha256(wrapper.read_bytes()).hexdigest(),
+               "min_reservation_seconds": 4200}
+    save(tmp_path / "inspection-batch-pending.json", pending)
+    window = {"deadline": time.time() + 4500, "revision": "approved-reservation"}
+    return gate, worker, evidence, wrapper, window
+
+
+def test_batch_boundary_drains_and_restarts_the_same_idle_worker(batch_boundary, monkeypatch):
+    gate, worker, evidence, wrapper, window = batch_boundary
+    subprocess = gate.__globals__["subprocess"]
+    service = {"MainPID": "42", "ActiveState": "active", "ExecStart": f"/bin/python {wrapper}"}
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: "\n".join(f"{key}={value}" for key, value in service.items()))
+    starts = []
+    monkeypatch.setattr(subprocess, "run", lambda args, **k: starts.append(args))
+    lane, run = worker.parent, "native-run"
+    save(lane / "worker-status.json", {"state": "READY"})
+    assert gate(lane, worker, {**window, "deadline": time.time() + 3600}, run) == "AWAITING_INSPECTION_BATCH_RESERVATION"
+    assert not (worker / "finish").exists()
+    assert gate(lane, worker, window, run) == "AWAITING_INSPECTION_BATCH_QUALIFICATION"
+    assert json.loads((worker / "finish").read_text()) == {"window": window["revision"], "run": run}
+    assert not starts
+    service.update(MainPID="0", ActiveState="inactive")
+    save(lane / "worker-status.json", {"state": "RELEASED"})
+    assert gate(lane, worker, window, "different-run") == "AWAITING_INSPECTION_BATCH_QUALIFICATION"
+    assert not starts
+    assert gate(lane, worker, window, run) == "AWAITING_INSPECTION_BATCH_QUALIFICATION"
+    assert not (worker / "finish").exists()
+    assert starts == [["systemctl", "--user", "start", "native-worker.service"]]
+    service.update(MainPID="43", ActiveState="active")
+    save(lane / "worker-status.json", {"state": "READY"})
+    assert gate(lane, worker, window, run) == "AWAITING_INSPECTION_BATCH_QUALIFICATION"
+    assert not (worker / "finish").exists()
+    assert len(starts) == 1
+
+
+def test_batch_boundary_binds_result_and_effective_slots(batch_boundary):
+    gate, worker, evidence, _, window = batch_boundary
+    lane, run = worker.parent, "native-run"
+    result = evidence / "benchmark-result.json"
+    rejected = {"plan": "sealed-plan", "qualified": False}
+    save(result, {**rejected, "sha256": identity(rejected)})
+    assert gate(lane, worker, window, run) is None
+    qualified = {**rejected, "qualified": True}
+    save(result, {**qualified, "sha256": identity(rejected)})
+    with pytest.raises(ValueError, match="BENCHMARK_RESULT_CHANGED"):
+        gate(lane, worker, window, run)
+    save(result, {**qualified, "sha256": identity(qualified)})
+    assert gate(lane, worker, window, run) == "INSPECTION_BATCH_ACTIVATION_REQUIRED"
+    save(evidence / "verified-activation.json", {"benchmark": identity(qualified), "slots": 2})
+    save(lane / "worker-status.json", {"state": "READY", "inspection_slots": 1})
+    with pytest.raises(ValueError, match="ACTIVATION_UNBOUND"):
+        gate(lane, worker, window, run)
+    save(lane / "worker-status.json", {"state": "READY", "inspection_slots": 2})
+    assert gate(lane, worker, window, run) is None
 
 
 def sealed_runtime(lane, contents):
