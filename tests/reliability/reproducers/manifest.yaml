@@ -3447,3 +3447,18 @@ reproducers:
   - swe3.operation_identifier_bindings
   root_cause: The repair path treated a repeated peripheral prefix as a general rewrite even when the exact operation or inactive assertion macro was already known.
   remedy: Offer the author the exact identifier from the sealed operation or build evidence. Preserve the test observation, authority and requirement trace and run all current checks.
+- id: RPR-203
+  script: rpr203_swe3_compound_ears_citation.py
+  sha256: 69cecd95a7b45574a2e0bc17e6ed6949c4c53615f447177e451863b8bddfe1b9
+  symptom_signature: the SWE.3 author has to rewrite a compound obligation with a redundant join and a bound C locator
+  observed_in: Omniverse2 TIM SWE.3 module run 08, interrupt encoder start obligations
+  baseline_revision: 66b19563f9c711723913d6f6f1ae407fedd27271
+  fix_revision: 4fd4a6add3ab6296ba110274c7c308513050e68a
+  error_codes:
+  - SWE3_USPEC_FORM
+  - SWE3_USPEC_AUTHORITY_UNRESOLVED
+  operations:
+  - swe3.spec_operation
+  - swe3.compound_condition_fields
+  root_cause: A redundant compound clause join triggered a full rewrite before the validator could expose the operation citation defect.
+  remedy: Confirm the canonical join and the uniquely bound path, symbol and full line range while preserving behavior, verification and traces. Apply every existing validator.
