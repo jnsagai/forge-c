@@ -1504,6 +1504,10 @@ def bind_static_identifiers(text, identifiers):
     return re.sub(r"\b[A-Za-z_]\w*\b", lambda m: identifiers.get(m[0].replace("_", "").casefold(), m[0]), text)
 
 
+def c_declaration_tokens(declaration):
+    return re.findall(r"\w+|[^\w\s]", declaration.strip().removesuffix(";"))
+
+
 def bind_static_elements(elements, types, identifiers, source_elements=()):
     nodes = [
         {**node, "name": bind_static_identifiers(node["name"], identifiers),
@@ -1513,6 +1517,12 @@ def bind_static_elements(elements, types, identifiers, source_elements=()):
     if not source_elements:
         return nodes
     unit, *declarations = source_elements
+    operations = {node["name"]: c_declaration_tokens(node["members"][0]) for node in declarations
+                  if node["kind"] == "operation" and len(node["members"]) == 1}
+    nodes = [node for node in nodes if not (
+        node["kind"] == "helper" and len(node["members"]) == 1
+        and operations.get(node["name"]) == c_declaration_tokens(node["members"][0])
+    )]
     same_unit = [node for node in nodes if node["kind"] == "unit" and node["name"] == unit["name"]]
     if len(same_unit) == 1:
         authored = same_unit[0]

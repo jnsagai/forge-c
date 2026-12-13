@@ -1468,6 +1468,23 @@ def test_swe3_placeholder_schema_output_cannot_become_a_unit_specification(opera
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_swe3_static_declaration_retains_the_sealed_operation_over_an_exact_helper_copy(family):
+    from forge_factory.lrtx import swe3_design as design, swe3_diagrams as diagrams
+
+    op, typedef = f"LL_{family}_Enable", f"{family}_TypeDef"
+    distinct = {"name": "external_helper", "kind": "helper", "members": []}
+    unit = {"name": "SWU-LL-07", "kind": "unit", "members": []}
+    exact = {"name": op, "kind": "operation", "members": [f"void {op}({typedef} *instance)"]}
+    copy = {"name": op, "kind": "helper", "members": [f"void {op}( {typedef} * instance );"]}
+    declared = [unit, exact]
+    assert design.bind_static_elements([unit, copy, distinct], {}, {}, declared) == [*declared, distinct]
+    conflict = {**copy, "members": [f"int {op}({typedef} *instance)"]}
+    with pytest.raises(ValueError, match="SWE3_DIAGRAM_DUPLICATE_ELEMENT"):
+        diagrams.element_names("static", design.bind_static_elements([unit, conflict], {}, {}, declared))
+    assert design.bind_static_elements([copy], {}, {}) == [copy]
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_swe3_static_relationship_labels_are_distinct_from_c_identifiers(tmp_path, monkeypatch, family):
     from hashlib import sha256
 
