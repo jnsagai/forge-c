@@ -2,7 +2,7 @@
 
 import json
 import re
-from collections import Counter
+from collections import Counter, defaultdict
 
 from ..common import load_yaml, sha256_bytes, sha256_file
 from . import swe3_tasks as tasks
@@ -295,7 +295,8 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
         paired_correction = any(s["path"] == "assigned-local-correction-and-regression-evidence" for s in evidence)
         set_summary_refs = {
             f"E{index:02d}" for index, source in enumerate(evidence, 1) if source["path"] == "set-quality-assessment"
-        } if any(s["path"] == "specification-trace-scope" for s in evidence) else set()
+        }
+        source_paths = {source["path"] for source in evidence}
         sources = [tasks.source(f"E{n:02d}", s["path"] + "\n" + s["text"]) for n, s in enumerate(evidence, 1)]
         refs = {f"E{n:02d}": " ".join(s["text"].split()) for n, s in enumerate(evidence, 1)}
         item_labels = {
@@ -339,9 +340,14 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     or row["target"] != presentation_source["path"] or row["quotation"] not in presentation_source["text"]
                 ):
                     errors.append("SWE3_REVIEW_PRESENTATION_BINDING:" + key + ":" + presentation_guidance)
-                if key == "S3-SP-02" and finding and body_quote and row["reference"] in set_summary_refs:
+                if (key == "S3-SP-02" and finding and body_quote and row["reference"] in set_summary_refs
+                        and "specification-trace-scope" in source_paths):
                     errors.append("SWE3_WHOLE_SPEC_DUPLICATE:S3-SP-02:use the unit set summary to reconcile existing findings. "
                                   "Cite the underlying trace or coverage evidence for an additional finding.")
+                if (key == "S3-WH-03" and finding and body_quote and row["reference"] in set_summary_refs
+                        and "downstream-handoff-scope" in source_paths):
+                    errors.append("SWE3_HANDOFF_FINDING_EVIDENCE:S3-WH-03:use the actual handoff scope, binding or "
+                                  "communication evidence to demonstrate an additional handoff defect.")
                 if paired_correction and key == "S3-VE-03" and finding and row["classification"] == "MISSING_EVIDENCE":
                     if re.match(
                         r"\s*(?:complete|perform|record|provide|produce)\s+(?:the\s+)?"
@@ -743,6 +749,7 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
     options = {"guided": True} if guided else {}
     isolated_intake = inventory.get("sealed-source-intake")
     specification_trace = inventory.get("specification-trace-scope")
+    downstream_handoff = inventory.get("downstream-handoff-scope")
     for ids, evidence in batches:
         assigned = [(key, detail) for key, detail in checks if key in ids]
         scoped = [(key, detail) for key, detail in assigned if key == "S3-IN-01" and isolated_intake]
@@ -766,7 +773,23 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
             )
             outcomes.update(inspect(runner, "whole", [(key, detail + guidance)], specification_evidence,
                                     first=93, **options))
-        shared = [row for row in assigned if row not in scoped and row not in ownership_checks and row not in specification_checks]
+        handoff_checks = [row for row in assigned if row[0] == "S3-WH-03" and downstream_handoff]
+        if handoff_checks:
+            key, detail = handoff_checks[0]
+            guidance = (
+                " Verify the SWE.4 target and expected-result binding for items with approved item quality. "
+                "Check that the remaining items and their original finding references are tracked. "
+                "Identify any missing handoff artifact, incorrect binding, omitted finding or missing communication "
+                "evidence that should already be present. The final receiving-role notices are issued after the gate."
+            )
+            handoff_evidence = [inventory[k] for k in (
+                "handoff", "agreed-architecture", "design-decisions", "trace-and-tools",
+                "set-quality-assessment", "rework-and-handoff-controls",
+            ) if k in inventory]
+            outcomes.update(inspect(runner, "whole", [(key, detail + guidance)], [*handoff_evidence, downstream_handoff],
+                                    first=94, **options))
+        shared = [row for row in assigned
+                  if row not in scoped and row not in ownership_checks and row not in specification_checks and row not in handoff_checks]
         if shared:
             outcomes.update(inspect(runner, "whole", shared, evidence, first=first, **options))
         first += len(assigned)
@@ -927,6 +950,28 @@ def defensive_output_review_evidence(data, unit_tools):
         "draft SWE.4 oracle. Identify any missing or unobservable effect. The lint result remains UNSUPPORTED "
         "and the test objectives await execution.",
     })
+
+
+def downstream_handoff_scope(catalog, plan, judgments):
+    """Expose the actual SWE.4 bindings and keep open item judgments visible."""
+    downstream = defaultdict(list)
+    for row in plan["tasks"]:
+        downstream[row["uspec"]].append(row)
+    scope = {"plan_sha256": identity(plan), "items": {}}
+    for key, item in catalog["items"].items():
+        decisions = judgments[key]
+        scope["items"][key] = {
+            "operation": item["operation"],
+            "item_quality_approved": bool(decisions) and all(row["status"] in ("PASS", "JUSTIFIED") for row in decisions.values()),
+            "open_item_checks": {check: row["receipt"] for check, row in decisions.items() if row["status"] == "FINDING"},
+            "verification_oracle_sha256": identity(item["oracle"]),
+            "test_plan_bindings": [
+                {**{k: row[k] for k in ("ut", "unit", "functions", "swrs")},
+                 "matches_authored_statement": row["behaviour"] == item["statement"]}
+                for row in downstream[key]
+            ],
+        }
+    return tasks.source("downstream-handoff-scope", scope)
 
 
 def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rework=None):
@@ -1176,6 +1221,11 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
     global_sources.append(tasks.source("set-quality-assessment", {k: normalized_verdicts(v) for k, v in per_set.items()}))
     whole_checks = [(k, table[k]) for k in profile["whole_detailed_design"]]
     if order.get("acceptance_evidence_version") == 1:
+        if "S3-WH-03" in profile["whole_detailed_design"]:
+            from ..inspection import uspec_plan
+
+            catalog = read(ws / "workproducts/SWE.3/operation_interfaces.json")
+            global_sources.append(downstream_handoff_scope(catalog, uspec_plan.build(ws), item_reviews))
         if "S3-SP-02" in profile["whole_detailed_design"] and set_baselines:
             trace_dir = ws / "workproducts/SWE.3/traceability"
             global_sources.append(tasks.source("specification-trace-scope", {
