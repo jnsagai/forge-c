@@ -3405,3 +3405,17 @@ reproducers:
   - swe3.callback_identifier_bindings
   root_cause: The author needed to bind a callback macro in operation support code while correcting its EARS form. The general amendment did not constrain either correction to source-backed choices.
   remedy: Resolve the callback spelling and configuration symbol from the delivered operation and its linked support code. Constrain the author to those identifiers and a valid form while preserving the original obligation.
+- id: RPR-200
+  script: rpr200_swe3_register_clear_dash_annotations.py
+  sha256: 88d5c0ae09c932c134f9e1c8b6907c11501c3098af07bccf6319f63fa3cf73a5
+  symptom_signature: the SWE.3 register mask validator ignores a correct zero check with exact fields in a delimited annotation
+  observed_in: Omniverse2 TIM SWE.3 module run 06, the clock-source author submitted both correct masks in a different notation
+  baseline_revision: 382bb4a2bb6a3336f192e410db8671e4be210162
+  fix_revision: 3d3f77fb710d5ac5fcf3f31319ddb5a7f26a29cf
+  error_codes:
+  - SWE3_USPEC_REGISTER_CLEAR_MASK
+  operations:
+  - swe3.register_clear_claims
+  - swe3.spec_operation
+  root_cause: The mask verifier required parenthetical field labels and stopped before running other validators when it did not recognize those labels.
+  remedy: Bind exact fields in either supported annotation to the register and zero-mask check. Report remaining source and EARS issues even when mask validation also fails.
