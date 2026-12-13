@@ -266,6 +266,48 @@ def test_uspec_transport_artifacts_get_a_field_scoped_author_correction(tmp_path
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_compound_ears_preserves_behavior_and_binds_an_exact_operation_citation(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_Start_IT"
+    path = f"software/hal/{family.lower()}_driver.c"
+    code = {"path": path, "locator": f"{op}:L50-L60", "text": "return HAL_OK;"}
+    expected_condition = "Where interrupt mode is configured, when both inputs are ready"
+    authority = f"source/hal/{family.lower()}_driver.c#HAL_{family}_StartIT:L50-L60; reviewed allocation"
+    draft = {"form": "complex", "condition": expected_condition.replace(", when", ", and when"),
+             "authority": authority, "response": "return HAL_OK", "oracle": "Observe the returned status.",
+             "requirements": ["SWR-003"]}
+    fixed = {"condition": expected_condition, "authority": f"{path}#{code['locator']}; reviewed allocation"}
+    calls = []
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            calls.append(task)
+            if task == f"propose-uspec-{op}":
+                answer = {"items": [draft]}
+            else:
+                assert task == f"bind-uspec-compound-condition-{op}-1"
+                assert set(schema["properties"]) == set(fixed)
+                assert verify({"condition": draft["condition"], "authority": fixed["authority"]})
+                assert verify({**fixed, "authority": fixed["authority"].replace("L60", "L61")})
+                answer = fixed
+            assert role == "author" and not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}], "code": code})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    output = design.spec_operation(Author(), {}, {}, op, {"answer": {}})
+    assert output["answer"]["items"] == [design.spec_item(op, {**draft, **fixed}, code)]
+    assert output["correction_receipts"] == calls[1:] == [f"bind-uspec-compound-condition-{op}-1"]
+    wrong_range = {**draft, "authority": authority.replace("L60", "L61")}
+    assert design.compound_condition_fields(wrong_range, code) == {"condition": expected_condition}
+    repeated = {**draft, "condition": draft["condition"] + ", and if the endpoint fails"}
+    assert not design.compound_condition_fields(repeated, code)
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_source_identifier_bindings_require_a_matching_operation_or_disabled_assertion(family):
     from forge_factory.lrtx import swe3_design as design
 

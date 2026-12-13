@@ -683,6 +683,34 @@ def specification_authority_issues(bundle, op, item, operation_code):
     ]
 
 
+def compound_condition_fields(row, operation_code):
+    """Canonicalize one compound EARS clause join and its exact operation citation."""
+    original = row["condition"]
+    if row["form"] != "complex" or not re.match(r"\s*(?:where|while)\s", original, re.I):
+        return {}
+    condition, joins = re.subn(r",\s+and\s+(?=(?:when|while|if)\b)", ", ", original, flags=re.I)
+    if joins != 1:
+        return {}
+    fields = {"condition": condition}
+    if not operation_code:
+        return fields
+    path = operation_code["path"]
+    locator = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", operation_code["locator"])
+    if not locator or not path.startswith("software/"):
+        return fields
+    for reference in C_LOCATOR.finditer(row["authority"]):
+        symbol = reference["symbol"]
+        if (reference["file"] == "source/" + path.removeprefix("software/") and symbol
+                and symbol.replace("_", "") == locator[1].replace("_", "")
+                and (reference["start"], reference["end"]) == locator.group(2, 3)):
+            original_authority = row["authority"]
+            fields["authority"] = (
+                original_authority[:reference.start()] + f"{path}#{locator[0]}" + original_authority[reference.end():]
+            )
+            break
+    return fields
+
+
 def bound_specification_citations(row, operation_code):
     """Find one sealed source excerpt for two damaged citations to the same operation."""
     if not operation_code:
@@ -1279,9 +1307,13 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         problems = verify_rows(proposed)
         issue_types = {issue.partition(":")[0] for issue in problems}
         forms = []
+        compound_fields = {}
         if issue_types == {"SWE3_USPEC_FORM"} and row["form"] == "complex":
             forms = [form for form in single_ears_forms(row["condition"])
                      if not verify_rows({"items": [{**row, "form": form}]})]
+            candidate = compound_condition_fields(row, mat.get("code"))
+            if candidate and not verify_rows({"items": [{**row, **candidate}]}):
+                compound_fields = candidate
         bound = (
             bound_specification_citations(row, mat.get("code"))
             if issue_types == {"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_USPEC_ORACLE_REFERENCE"} else None
@@ -1329,6 +1361,22 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 [tasks.source("prior-authority", row["authority"]), tasks.source("verified-authority", authority)],
                 tasks.obj(authority={"type": "string", "enum": [authority]}),
                 verify_authority, criteria=author_rules(bundle), reserve=1500, repair=repair,
+            )
+            proposed = {"items": [{**row, **fix["answer"]}]}
+            corrections.append(fix["receipt_sha256"])
+        elif compound_fields:
+            def verify_compound_fields(answer):
+                if answer != compound_fields:
+                    return ["SWE3_USPEC_COMPOUND_BINDING:preserve the verified clause join and source citation"]
+                return verify_rows({"items": [{**row, **answer}]})
+
+            fix = runner.perform(
+                "author", f"bind-uspec-compound-condition-{op}-{index}",
+                "Confirm the exact compound EARS clause join and any supplied source citation. "
+                "Preserve both condition clauses, the response, the test observation and the parent requirements.",
+                [tasks.source("original-typed-obligation", row), tasks.source("verified-compound-fields", compound_fields)],
+                tasks.obj(**{field: {"type": "string", "enum": [value]} for field, value in compound_fields.items()}),
+                verify_compound_fields, criteria=author_rules(bundle), reserve=1500, repair=repair,
             )
             proposed = {"items": [{**row, **fix["answer"]}]}
             corrections.append(fix["receipt_sha256"])
