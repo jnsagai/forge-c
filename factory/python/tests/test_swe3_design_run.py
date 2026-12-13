@@ -244,6 +244,47 @@ def test_swe3_register_clear_oracle_and_inspector_use_the_same_physical_bits(tmp
     assert review.inspect(Inspector(), spec, [("IQ-02", "Source conformance")], sources)["IQ-02"]["status"] == "FINDING"
 
 
+@pytest.mark.parametrize("mode", ["previous_excerpt", "new_excerpt", "new_verbatim"])
+def test_swe3_guided_review_requires_a_quotation_and_reuses_the_previous_format(tmp_path, mode):
+    import json
+
+    from forge_factory.lrtx import structured, swe3_review as review, swe3_tasks as tasks
+
+    key = "IQ-02"
+    evidence = "The register writes its documented field and preserves the other fields."
+    verdict = {"status": "PASS", "classification": "NONE", "work_product": "NONE", "action": "", "target": "",
+               "evaluation": "The stated field write agrees with the source."}
+    calls = []
+
+    class Inspector:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, sources, schema, verify, **kwargs):
+            receipt_only = kwargs.get("receipt_only", False)
+            calls.append(receipt_only)
+            options = json.loads(sources[-1]["text"])[key]
+            excerpt, citation = next(iter(options.items()))
+            quote_schema = schema["properties"][key]["properties"]["quotation"]
+            if receipt_only:
+                if mode != "previous_excerpt" or quote_schema.get("minLength"):
+                    return None
+                answer = {key: {**verdict, "reference": excerpt, "quotation": ""}}
+            else:
+                blank = {key: {**verdict, "reference": "E01", "quotation": ""}}
+                assert quote_schema.get("minLength") == 8 and structured.validate(blank, schema)
+                quotation = excerpt if mode == "new_excerpt" else evidence
+                answer = {key: {**verdict, "reference": citation["reference"], "quotation": quotation}}
+            assert not structured.validate(answer, schema) and not verify(answer)
+            body = {"task": task, "key": tasks.identity(answer), "answer": answer, "role": "swe3-inspector",
+                    "model": "local-inspector", "skill": "test-skill", "packet": "sealed-packet", "at": "recorded"}
+            return {**body, "receipt_sha256": tasks.identity(body)}
+
+    result = review.inspect(Inspector(), "USPEC-HAL-01-01001", [(key, "Check the register write")],
+                            [tasks.source("vendor-source", evidence)], guided=True)
+    assert result[key]["reference"] == "E01" and result[key]["quotation"] in evidence
+    assert calls == ([True, True] if mode == "previous_excerpt" else [True, True, False])
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design

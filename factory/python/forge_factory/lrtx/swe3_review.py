@@ -400,21 +400,32 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
         if guided or receipt_only:
             doc = runner.perform("inspector", task, opening + legacy_citation + judgment, packet_sources, schema, verify,
                                  receipt_only=True, **arguments)
+        citation = legacy_citation
+        if doc is None and guided:
+            previous_schema = tasks.obj(**{key: tasks.obj(**{
+                **DISPOSITION["properties"],
+                "reference": {"type": "string", "enum": [*menus[key], *refs]},
+                "quotation": {"type": "string"},
+            }) for key, _ in section})
+            previous_citation = (
+                "For each criterion prefer an applicable exact excerpt ID from its menu as reference and leave "
+                "quotation empty. Otherwise select its bare E label and copy a single short contiguous passage "
+                "verbatim. Do not join passages or add ellipses. "
+            )
+            doc = runner.perform("inspector", task, opening + previous_citation + judgment, packet_sources,
+                                 previous_schema, verify, receipt_only=True, **arguments)
+            required_citation = tasks.obj(**{
+                **DISPOSITION["properties"],
+                "reference": {"type": "string", "enum": list(refs)},
+                "quotation": {"type": "string", "minLength": 8},
+            })
+            schema = tasks.obj(**{key: required_citation for key, _ in section})
+            citation = (
+                "For every criterion, use the bare E label in reference. Put either an exact excerpt ID from "
+                "that source in quotation or copy one short contiguous passage from that source verbatim. "
+                "Always fill quotation. Use an excerpt only when it supports your judgment. "
+            )
         if doc is None and (guided or not receipt_only):
-            citation = legacy_citation
-            if guided:
-                # The selected excerpt carries both the source label and the exact quotation.
-                citations = {"type": "string"}
-                schema = tasks.obj(**{key: tasks.obj(**{
-                    **DISPOSITION["properties"],
-                    "reference": {**citations, "enum": [*menus[key], *refs]},
-                    "quotation": citations,
-                }) for key, _ in section})
-                citation = (
-                    "For each criterion prefer an applicable exact excerpt ID from its menu as reference and leave "
-                    "quotation empty. Otherwise select its bare E label and copy a single short contiguous passage "
-                    "verbatim. Do not join passages or add ellipses. "
-                )
             doc = runner.perform("inspector", task, opening + citation + judgment, packet_sources, schema, verify,
                                  **({"receipt_only": True} if receipt_only else {}), **arguments)
         if doc is None:
