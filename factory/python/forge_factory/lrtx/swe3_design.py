@@ -79,6 +79,9 @@ EARS_FORMAT = (
     "Choose directly allocated parent IDs only from the allowed list. Write the oracle and authoritative locator yourself."
 )
 SPECIFICATION_PLACEHOLDER = re.compile(r"<(?:string|integer|number|boolean|text|condition|response|statement|oracle|authority)>", re.I)
+SPECIFICATION_RESPONSE_DELIMITER = re.compile(
+    r"(?:(?<=\w)\s*\}\s*,\s*\{|\}\s*\}?\s*```\s*json\s*\{)\s*\.?\s*$", re.I,
+)
 
 
 def spec_item_schema(direct):
@@ -478,7 +481,7 @@ def specification_issues(op, direct, doc):
         if placeholders:
             issues.append(f"SWE3_USPEC_SCHEMA_PLACEHOLDER:{i}:replace the placeholders in "
                           f"{', '.join(placeholders)} with source-backed text")
-        if re.search(r"(?<=\w)\s*\}\s*,\s*\{\s*\.\s*$", statement):
+        if SPECIFICATION_RESPONSE_DELIMITER.search(statement):
             issues.append(f"SWE3_USPEC_RESPONSE_DELIMITER:{i}:remove the stray JSON delimiters after the obligation")
         observed.add(statement)
         refs = set(item["requirements"])
@@ -1245,7 +1248,12 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             proposed = {"items": [{**row, "authority": fix["answer"]["authority"]}]}
             corrections.append(fix["receipt_sha256"])
         elif problems and all(issue.startswith("SWE3_USPEC_RESPONSE_DELIMITER:") for issue in problems):
+            clean_response = SPECIFICATION_RESPONSE_DELIMITER.sub("", row["response"]).strip().rstrip(".").rstrip()
+
             def verify_response(answer):
+                submitted = answer["response"].strip().rstrip(".").rstrip()
+                if submitted != clean_response:
+                    return ["SWE3_USPEC_RESPONSE_SCOPE:remove only the trailing transport delimiters"]
                 return verify_rows({"items": [{**row, "response": answer["response"]}]})
 
             fix = runner.perform(
