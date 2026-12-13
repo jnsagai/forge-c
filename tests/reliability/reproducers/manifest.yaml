@@ -3419,3 +3419,17 @@ reproducers:
   - swe3.spec_operation
   root_cause: The mask verifier required parenthetical field labels and stopped before running other validators when it did not recognize those labels.
   remedy: Bind exact fields in either supported annotation to the register and zero-mask check. Report remaining source and EARS issues even when mask validation also fails.
+- id: RPR-201
+  script: rpr201_swe3_clear_mask_response_only.py
+  sha256: c797eef713d87ba1306a7c17ad9807d5fe99dc74edac4c0143b933162a352a5c
+  symptom_signature: the SWE.3 author has to regenerate a correct register oracle to resolve a response-only EARS defect
+  observed_in: Omniverse2 TIM SWE.3 module run 07, verified clock-source masks paired with repeated EARS modals
+  baseline_revision: 1d3121a924f2838a3b2a6f8269ed0fba8ee8b1fe
+  fix_revision: 2aeac1ebbf54e08409199766f46d767e8640c3f6
+  error_codes: []
+  operations:
+  - swe3.spec_operation
+  - swe3.bound_register_clear_response
+  - swe3.task_runner.proposal_lookup
+  root_cause: A scoped register correction regenerated both response and oracle even when the remaining defect was confined to response wording.
+  remedy: Reopen the sealed proposal as evidence and verify its oracle together with the source-bound response. Ask the author to confirm only that response and run all checks before the item proceeds.
