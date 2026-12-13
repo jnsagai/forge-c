@@ -146,6 +146,38 @@ def test_typed_ears_preserves_the_authored_behavior_and_rejects_other_subjects()
         assert any("NOT_ATOMIC" in v for v in design.specification_issues(op, {"SWR-003"}, {"items": [item]}))
 
 
+@pytest.mark.parametrize(
+    ("operation", "form", "condition", "expected_prefix"),
+    [
+        ("HAL_TIM_SlaveConfig", "if", "the helper returns HAL_ERROR.", "If the helper returns HAL_ERROR, then"),
+        ("HAL_SPI_Transfer", "when", "the driver is ready (TXE == 1).", "When the driver is ready (TXE == 1),"),
+        ("HAL_SPI_Transfer", "complex", "Where full duplex is enabled, if TXE is set., then",
+         "Where full duplex is enabled, if TXE is set, then"),
+        ("HAL_TIM_SlaveConfig", "while", "ratio equals 1.", "While ratio equals 1.,"),
+        ("HAL_SPI_Transfer", "when", "the US code is U.S.", "When the US code is U.S.,"),
+        ("HAL_SPI_Transfer", "when", "the revision is 1.2 and TXE is set.", "When the revision is 1.2 and TXE is set,"),
+    ],
+)
+def test_typed_ears_removes_a_sentence_period_at_the_generated_clause_separator(operation, form, condition, expected_prefix):
+    from forge_factory.lrtx import swe3_design as design
+
+    fields = {
+        "form": form,
+        "condition": condition,
+        "response": "return HAL_ERROR",
+        "requirements": ["SWR-003"],
+        "oracle": "Observe the return value.",
+        "authority": "Test fixture.",
+    }
+
+    item = design.spec_item(operation, fields)
+
+    assert item == {
+        "statement": f"{expected_prefix} the {operation} function shall return HAL_ERROR.",
+        **{key: fields[key] for key in ("oracle", "requirements", "authority")},
+    }
+
+
 @pytest.mark.parametrize(("op", "delimiter"), [("HAL_TIM_Base_Init", "},{"), ("HAL_SPI_Init", "}}```json{")])
 def test_uspec_transport_artifacts_get_a_field_scoped_author_correction(tmp_path, monkeypatch, op, delimiter):
     from forge_factory.lrtx import swe3_design as design

@@ -94,6 +94,10 @@ SPECIFICATION_PLACEHOLDER = re.compile(r"<(?:string|integer|number|boolean|text|
 SPECIFICATION_RESPONSE_DELIMITER = re.compile(
     r"(?:(?<=\w)\s*\}\s*,\s*\{|\}\s*\}?\s*```\s*json\s*\{)\s*\.?\s*$", re.I,
 )
+# Remove a sentence period at the generated comma while preserving constants and abbreviations.
+SPECIFICATION_CONDITION_TERMINATOR = re.compile(
+    r"(?P<end>[)\]]|(?<![\w.])[A-Za-z_]\w+)\.(?P<separator>, (?:then )?)$"
+)
 
 
 def spec_item_schema(direct):
@@ -132,6 +136,7 @@ def spec_item(operation, fields, operation_code=None):
     response = re.sub(rf"^(?i:the\s+){re.escape(operation)}(?i:\s+function\s+shall)\s+", "", response, count=1)
     if not response:
         raise ValueError("SWE3_USPEC_RESPONSE:give one observable action, value or state")
+    prefix = SPECIFICATION_CONDITION_TERMINATOR.sub(r"\g<end>\g<separator>", prefix)
     statement = f"{prefix}{actor} {operation} function shall {response}."
     parsed = ears.match(statement)
     aim = {
