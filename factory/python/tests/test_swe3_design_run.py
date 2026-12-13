@@ -77,6 +77,38 @@ def test_authority_digest_preserves_the_difference_between_an_excerpt_and_its_fi
         design.bind_authority_digests(f"{label} (sha256 123456789abc)", source)
 
 
+@pytest.mark.parametrize("peripheral", ["tim", "spi"])
+def test_uspec_citation_canonicalizes_only_a_uniquely_anchored_delivered_path(peripheral):
+    from forge_factory.common import sha256_bytes
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{peripheral.upper()}_GetState"
+    text = f"unsigned {op}(void) {{ return 0; }}"
+    digest = sha256_bytes(text.encode())
+    path = f"software/hal/driver_{peripheral}.c"
+    alias = f"sources/software/hal/driver_{peripheral.upper()}.c"
+    source = {"path": path, "locator": f"{op}:L12-L12", "text": text, "sha256": sha256_bytes(("/* header */" + text).encode())}
+    fields = {"form": "unconditional", "condition": "", "response": "return the driver state",
+              "oracle": "Observe the driver state.", "requirements": ["SWR-003"],
+              "authority": f"Delivered code {alias}#{op}:L12-L12 (sha256 {digest[:12]}); SWR-003"}
+
+    item = design.spec_item(op, fields, source)
+    assert item["authority"] == f"Delivered code {path}#{op}:L12-L12 (source excerpt SHA-256 {digest}); SWR-003"
+    assert not design.authority_issues(item, source)
+    assert item["oracle"] == fields["oracle"]
+
+    for locator in (f"{alias}#{op}:L11-L12", f"{alias}#{op}Extra:L12-L12", f"{alias}:L12-L12",
+                    f"other/{path}#{op}:L12-L12"):
+        assert design.bind_authority_digests(locator, source) == locator
+        assert design.authority_issues({"authority": locator}, source)
+    other = {**source, "path": f"software/hal/driver_{peripheral.upper()}.c"}
+    ambiguous = {**source, "support": [other]}
+    locator = f"{alias}#{op}:L12-L12"
+    assert design.bind_authority_digests(locator, ambiguous) == locator
+    with pytest.raises(ValueError, match="SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED"):
+        design.bind_authority_digests(f"{locator} (sha256 123456789abc)", source)
+
+
 def test_module_identity_comes_from_the_accepted_components_and_upstream_receipt():
     from forge_factory.lrtx import swe3_module
 

@@ -564,12 +564,35 @@ def bind_authority_digests(authority, operation_code):
     """Distinguish a verified excerpt fingerprint from its delivered-file fingerprint."""
     if not operation_code:
         return authority
+    sources = (operation_code, *operation_code.get("support", []))
+
+    def canonical_path(cite):
+        stated = cite["file"]
+        if not cite["symbol"] or any(matches_c_file(Path(source["path"]), stated) for source in sources):
+            return cite[0]
+        start, end = int(cite["start"]), int(cite["end"] or cite["start"])
+        choices = set()
+        for source in sources:
+            path = source["path"]
+            location = re.fullmatch(r"([^:]+):L(\d+)-L(\d+)", source["locator"])
+            if (
+                stated.casefold() in {path.casefold(), f"sources/{path}".casefold()}
+                and location and location[1] == cite["symbol"]
+                and int(location[2]) <= start <= end <= int(location[3])
+            ):
+                choices.add(path)
+        if len(choices) != 1:
+            return cite[0]
+        path, = choices
+        return path + cite[0][len(stated):]
+
+    authority = C_LOCATOR.sub(canonical_path, authority)
 
     def resolve(cite):
         prefix = cite["digest"].lower()
         start, end = int(cite["start"]), int(cite["end"] or cite["start"])
         known = set()
-        for source in (operation_code, *operation_code.get("support", [])):
+        for source in sources:
             location = re.fullmatch(r"([^:]+):L(\d+)-L(\d+)", source["locator"])
             if not location or not matches_c_file(Path(source["path"]), cite["file"]):
                 continue
