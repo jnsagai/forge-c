@@ -331,3 +331,45 @@ def test_owner_retirement_retries_only_lock_acquisition_after_the_guardian_is_dr
         assert calls.count("guardian stopped") == 1
         assert calls.count("provider retirement") == (1 if mode == "post_lock_failure" else 0)
         assert calls.count("acquire") == (1 if mode == "post_lock_failure" else 3)
+
+
+@pytest.mark.parametrize("case", ["verified", "watch_pending", "rebound_receipt", "other_window", "wrong_live"])
+def test_recovered_stop_latch_requires_the_exact_verified_recovery(tmp_path, monkeypatch, case):
+    from types import SimpleNamespace
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    controller = importlib.import_module("swe3_qualification_window")
+    old = {"commit": "a" * 40, "ref": "b" * 64, "inv": "old-guardian"}
+    live = {"commit": "c" * 40, "ref": "d" * 64, "inv": "new-guardian", "pid": "321", "guard": "guard"}
+    proof = tmp_path / "owner-allowance-aaaaaaaa-main-20261107" / "owned-crashed-bbbbbbbb-retirement-v1-r1"
+    proof.mkdir(parents=True)
+    receipt = proof / "verified-result.json"
+    save(receipt, {"status": "CRASHED_GUARDIAN_STACK_QUIET_HISTORY_CONSERVED_NO_START",
+                   "source": old["commit"], "old_record_sha256": old["ref"], "InvocationID": old["inv"],
+                   "Intent_unchanged": True, "new_guardian_or_work_authority": False})
+    state = {"stop_identity": old, "live": live,
+             "recovered": {old["inv"]: {"started": True, "ok": case != "watch_pending",
+                                        "target": live["commit"], "at_epoch": 10}},
+             "deploys": [{"commit": live["commit"], "recovery_of": old["commit"], "pid": live["pid"],
+                          "stop": hashlib.sha256(receipt.read_bytes()).hexdigest(), "at_epoch": 20}]}
+    if case == "rebound_receipt":
+        receipt.write_bytes(receipt.read_bytes() + b"\n")
+    lock, latch = tmp_path / "lock", tmp_path / "latch"
+    save(latch, {"at": "1970-01-01T00:00:01Z", "window": "another-window" if case == "other_window" else "shared-window",
+                 "error": "Refused: STOP_RESULT_MISSING"})
+    raw = latch.read_bytes()
+    events = []
+    api = SimpleNamespace(LOCK=lock, LATCH=latch, WINDOW=tmp_path / "window", Q=tmp_path, load_state=lambda: state,
+                          unit_show=lambda _: {"MainPID": "0", "ActiveState": "inactive"},
+                          live_identity=lambda _: {**live, **({"pid": "123"} if case == "wrong_live" else {})},
+                          owner_intent_mode=lambda: "RUNNING", observer_active=lambda: True,
+                          _window_tier_idle=lambda: True, line=lambda: {"paused": "0"},
+                          log=lambda name, **_: events.append(name))
+    assert controller.recovered_stop_latch(api, "shared-window") == (case == "verified")
+    assert not lock.exists()
+    if case == "verified":
+        assert not latch.exists() and events == ["window_failed_stop_reconciled"]
+        archive, = (tmp_path / "latch-history").glob("*.json")
+        assert archive.read_bytes() == raw
+    else:
+        assert latch.read_bytes() == raw and not events

@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from http.client import HTTPConnection
 from pathlib import Path
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -72,6 +73,82 @@ def retirement_lock_retry_tooling(source, guardian):
     if destination.is_symlink() or selected.is_symlink() or selected.read_text() != revised:
         raise ValueError("SWE3_WINDOW_STOP_TOOL_REBOUND")
     return destination
+
+
+def recovered_stop_latch(api, window_id):
+    """Archive a failed-stop hold only after the owner has proved retirement and a healthy replacement."""
+    latch = getattr(api, "LATCH", None)
+    if latch is None or not latch.is_file() or latch.is_symlink() or api.WINDOW.exists():
+        return False
+    raw = latch.read_bytes()
+    failed = json.loads(raw)
+    if failed.get("window") != window_id or failed.get("error") != "Refused: STOP_RESULT_MISSING":
+        return False
+    lock = os.open(api.LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    with os.fdopen(lock, "w") as hold:
+        hold.write(str(os.getpid()))
+    try:
+        state = api.load_state()
+        old, live = state["stop_identity"], state["live"]
+        if state.get("window") or api.WINDOW.exists() or latch.read_bytes() != raw:
+            return False
+        recovered = state.get("recovered", {}).get(old["inv"], {})
+        deploys = state.get("deploys", [])
+        if not (recovered.get("started") is True and recovered.get("ok") is True
+                and recovered.get("target") == live["commit"] and deploys):
+            return False
+        deployed = deploys[-1]
+        if (deployed.get("recovery_of"), deployed.get("commit"), deployed.get("pid")) != (
+            old["commit"], live["commit"], live["pid"]
+        ):
+            return False
+        failure_at = datetime.strptime(failed["at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        if not failure_at < recovered["at_epoch"] <= deployed["at_epoch"]:
+            return False
+        if not (re.fullmatch(r"[a-f0-9]{40}", old["commit"]) and re.fullmatch(r"[a-f0-9]{64}", old["ref"])):
+            return False
+        previous = Path(api.Q) / f"owner-allowance-{old['commit'][:8]}-main-20261107"
+        proof = previous / f"owned-crashed-{old['ref'][:8]}-retirement-v1-r1" / "verified-result.json"
+        if not proof.is_file() or proof.is_symlink():
+            return False
+        receipt = proof.read_bytes()
+        report = json.loads(receipt)
+        if (
+            hashlib.sha256(receipt).hexdigest() != deployed.get("stop")
+            or report.get("status") != "CRASHED_GUARDIAN_STACK_QUIET_HISTORY_CONSERVED_NO_START"
+            or report.get("source") != old["commit"] or report.get("old_record_sha256") != old["ref"]
+            or report.get("InvocationID") != old["inv"] or report.get("Intent_unchanged") is not True
+            or report.get("new_guardian_or_work_authority") is not False
+        ):
+            return False
+        prior = api.unit_show(old["commit"][:8])
+        current = api.live_identity(live["commit"])
+        if not (
+            prior.get("ActiveState") in ("inactive", "failed") and prior.get("MainPID") == "0"
+            and all(current.get(k) == live[k] for k in ("commit", "pid", "inv", "ref", "guard"))
+            and api.owner_intent_mode() == "RUNNING" and api.observer_active()
+            and api._window_tier_idle() and api.line()["paused"] == "0"
+        ):
+            return False
+        history = latch.parent / "latch-history"
+        history.mkdir(exist_ok=True)
+        archive = history / f"verified-stop-recovery-{hashlib.sha256(raw).hexdigest()}.json"
+        if archive.exists():
+            if archive.is_symlink() or archive.read_bytes() != raw:
+                raise ValueError("SWE3_WINDOW_STOP_RECOVERY_HISTORY_REBOUND")
+        else:
+            os.link(latch, archive, follow_symlinks=False)
+        history_fd = os.open(history, os.O_DIRECTORY)
+        try:
+            os.fsync(history_fd)
+        finally:
+            os.close(history_fd)
+        latch.unlink()
+        api.log("window_failed_stop_reconciled", window=window_id, archived=str(archive),
+                recovery_stop=deployed["stop"], replacement=live["commit"])
+        return True
+    finally:
+        api.LOCK.unlink()
 
 
 def persist(path, value):
@@ -289,6 +366,7 @@ class Station:
             if method == "restore":
                 api.window_restore()
             else:
+                recovered_stop_latch(api, self.cfg["window_id"])
                 if hasattr(api, "bind_and_check"):
                     bind = api.bind_and_check
 
