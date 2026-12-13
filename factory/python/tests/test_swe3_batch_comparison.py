@@ -119,6 +119,36 @@ def test_native_trial_inherits_the_pinned_profile_without_the_live_state_or_raw_
     assert config["FORGE_GATEWAY_ROUTES"] == "{}"
 
 
+def test_native_trial_can_be_staged_during_a_shorter_current_reservation(tmp_path, trial, plan, monkeypatch):
+    profile = {"local_only": True, "_sha256": plan["profile_sha256"], "runtime": {"context_limit_tokens": 262144}}
+    monkeypatch.setattr(trial.profile, "load", lambda _: profile)
+    monkeypatch.setattr(trial.time, "time", lambda: 100)
+    monkeypatch.setattr(trial.socket, "if_nameindex", lambda: [(1, "lo")])
+    frozen = tmp_path / "cases.json"
+    tasks.save(frozen, plan)
+    cfg = {"plan": str(frozen), "request_context": 131072}
+    for key in ("fabro_db", "line_db", "gpu_lock", "models", "ollama"):
+        path = tmp_path / key
+        path.touch()
+        cfg[key] = str(path)
+    config = tmp_path / "trial.json"
+    tasks.save(config, cfg)
+
+    def available(_, *, until):
+        if until > 200:
+            raise ValueError("SWE3_BATCH_GPU_LEASE_UNVERIFIED")
+        return {"deadline": 200}
+
+    def forbidden(*_args):
+        pytest.fail("Preflight should not query or take the GPU")
+
+    monkeypatch.setattr(trial, "checked_lease", available)
+    monkeypatch.setattr(trial, "gpu", forbidden)
+    trial.main(["--preflight", str(config)])
+    with pytest.raises(ValueError, match="GPU_LEASE_UNVERIFIED"):
+        trial.main([str(config)])
+
+
 def test_native_batch_requires_the_existing_owner_release_proof(tmp_path, trial):
     import json
 

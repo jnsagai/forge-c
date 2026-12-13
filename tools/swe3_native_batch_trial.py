@@ -325,8 +325,9 @@ def main(argv=None):
     verified_backends(cfg)
     arm_count = 4 if "legacy_ollama" in cfg else 2
     rotation_budget = AUTHOR_ROTATION_TIMEOUT if arm_count == 4 else 0
-    until = time.time() + arm_count * (ARM_TIMEOUT + SETUP_TIMEOUT) + RESERVATION_DRAIN + rotation_budget
-    lease = checked_lease(cfg, until=until)
+    now = time.time()
+    until = now + arm_count * (ARM_TIMEOUT + SETUP_TIMEOUT) + RESERVATION_DRAIN + rotation_budget
+    lease = checked_lease(cfg, until=now if args.preflight else until)
     if args.preflight:
         for key in ("plan", "fabro_db", "line_db", "gpu_lock", "models", "ollama"):
             if not Path(cfg[key]).exists():
