@@ -145,7 +145,10 @@ def build_check(files: dict[str, bytes], style: str, defines: list[str], secure:
             warnings += len(re.findall(r": warning: ", out))
             rc = rc or r.returncode
         text = "\n".join(log)
-        return {"status": "PASS" if rc == 0 else "FAIL", "command": [name, *base[1:]], "compiler_version": version,
+        scratch_include = f"-I{td}"
+        recorded_args = ["-I<delivery>" + arg.removeprefix(scratch_include)
+                         if arg == scratch_include or arg.startswith(scratch_include + "/") else arg for arg in base[1:]]
+        return {"status": "PASS" if rc == 0 else "FAIL", "command": [name, *recorded_args], "compiler_version": version,
                 "exit_code": rc, "log_sha256": sha256_bytes(text.encode()), "warnings": warnings, "log": text[-6000:]}
 
 
