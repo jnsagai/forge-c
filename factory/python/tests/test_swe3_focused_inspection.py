@@ -214,6 +214,40 @@ def test_staged_build_verdict_reuse_depends_on_actual_verification_evidence(monk
 
 
 @pytest.mark.parametrize("operation", ["HAL_TIM_Base_Init", "HAL_SPI_Init"])
+def test_set_structure_review_keeps_wording_findings_at_their_individual_requirement(operation):
+    spec = "USPEC-HAL-01-01001"
+    statement = f"The {operation} function shall initialize the driver."
+    items = {operation: {spec: {"statement": statement}}}
+    profile = {"uspec_quality": {"set": [{"id": "SQ-04", "criterion": "Judge organization and release scope."}]}}
+    individual = {spec: {"IQ-11": {"status": "FINDING", "classification": "PRESENTATION"}}}
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "inspector" and task == "inspect-SWU-HAL-01-set-21"
+            repeated = {"status": "FINDING", "reference": "E01", "quotation": statement,
+                        "classification": "PRESENTATION", "work_product": "USPEC", "target": spec,
+                        "action": "Correct the grammar of the statement.", "evaluation": "An item wording issue."}
+            assert verify({"SQ-04": repeated}) == [
+                "SWE3_SET_WORDING_ALREADY_RECORDED:SQ-04:the item wording correction is already "
+                "assigned to IQ-11. Judge the set's organization, identifiers and release scopes. "
+                "Cite the separate set-level defect if there is one."
+            ]
+            structural = {**repeated, "action": "Organize this requirement under its assigned operation and release scope."}
+            assert not verify({"SQ-04": structural})
+            assert not verify({"SQ-04": {**repeated, "target": "USPEC-HAL-01-01002"}})
+            assert not verify({"SQ-04": {**repeated, "classification": "TECHNICAL"}})
+            return {"task": task, "answer": {"SQ-04": structural}, "receipt_sha256": "independent-structural-finding"}
+
+    judged = review.inspect_specification_set(
+        Inspector(), {"id": "SWU-HAL-01"}, items, {"manifest": {"target": {}}}, profile,
+        guided=True, staged=True, item_verdicts=individual,
+    )
+    assert judged["SQ-04"]["status"] == "FINDING"
+    assert judged["SQ-04"]["action"].startswith("Organize this requirement")
+    assert individual[spec]["IQ-11"]["status"] == "FINDING"
+
+
+@pytest.mark.parametrize("operation", ["HAL_TIM_Base_Init", "HAL_SPI_Init"])
 @pytest.mark.parametrize(("key", "evidence_path", "rejection"), [
     ("S3-SP-02", "specification-trace-scope", "SWE3_WHOLE_SPEC_DUPLICATE"),
     ("S3-WH-03", "downstream-handoff-scope", "SWE3_HANDOFF_FINDING_EVIDENCE"),
@@ -532,10 +566,11 @@ def test_guided_verdict_selects_a_contiguous_source_without_copying_it(tmp_path,
         menu = json.loads(next(row["text"] for row in packet["sources"] if row["path"] == "exact-excerpt-menu-by-criterion"))
         selected = next(iter(menu[key]))
         fields = packet["output_schema"]["properties"][key]["properties"]
-        assert selected in fields["reference"]["enum"]
-        assert "quotation empty" in packet["instructions"]
+        reference = menu[key][selected]["reference"]
+        assert reference in fields["reference"]["enum"] and selected not in fields["reference"]["enum"]
+        assert fields["quotation"]["minLength"] == 8
         return {"errors": [], "doc": {key: {
-            "status": "PASS", "reference": selected, "quotation": "", "evaluation": "Verified source receipt.",
+            "status": "PASS", "reference": reference, "quotation": selected, "evaluation": "Verified source receipt.",
             "action": "", "target": "", "work_product": "NONE", "classification": "NONE",
         }}}
 
@@ -716,7 +751,7 @@ def test_digest_annotation_reuses_only_independently_reviewed_unchanged_criteria
         calls.append(criteria)
         menus = json.loads(next(s["text"] for s in packet["sources"] if s["path"] == "exact-excerpt-menu-by-criterion"))
         return {"errors": [], "doc": {check: {
-            "status": "PASS", "reference": next(iter(menus[check])), "quotation": "",
+            "status": "PASS", "reference": next(iter(menus[check].values()))["reference"], "quotation": next(iter(menus[check])),
             "evaluation": "Verified against the supplied source.", "action": "", "target": "",
             "classification": "NONE", "work_product": "NONE",
         } for check in criteria}}

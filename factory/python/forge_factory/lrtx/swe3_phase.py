@@ -199,7 +199,9 @@ def staged_design(root, order, bundle, criteria, runner):
                     **progress, review_scope="Specification set", authored=authored, reviewed=reviewed + len(checked),
                     approved=approved + sum(not findings(rows) for rows in checked.values()),
                     findings=spec_findings + sum(findings(rows) for rows in checked.values()))
-            set_verdict = review.inspect_specification_set(runner, unit, items, bundle, criteria, guided=True, staged=True)
+            set_verdict = review.inspect_specification_set(
+                runner, unit, items, bundle, criteria, guided=True, staged=True, item_verdicts=checked,
+            )
             return {"items": checked, "set": set_verdict}
 
         uspec_review = checkpoint(root, order, uid, "specification-review", review_specs)

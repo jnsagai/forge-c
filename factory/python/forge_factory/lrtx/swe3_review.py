@@ -284,7 +284,7 @@ def recover_checks(runner, draft, section, sources, refs, verify, menus, *, rece
 
 
 def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, criterion_sources=None,
-            receipt_only=False, on_batch=None):
+            receipt_only=False, on_batch=None, open_item_wording=()):
     """Keep approved independent batches when every input to that batch still matches."""
     result = {}
     presentation_source = inputs[0] if scope == "presentation" and len(inputs) == 1 else None
@@ -348,6 +348,14 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     or row["target"] != presentation_source["path"] or row["quotation"] not in presentation_source["text"]
                 ):
                     errors.append("SWE3_REVIEW_PRESENTATION_BINDING:" + key + ":" + presentation_guidance)
+                if (
+                    key == "SQ-04" and finding and row["classification"] == "PRESENTATION"
+                    and row["work_product"] == "USPEC" and row["target"] in open_item_wording
+                    and re.search(r"\b(?:EARS|grammar|grammatically|punctuation)\b", row["action"], re.I)
+                ):
+                    errors.append("SWE3_SET_WORDING_ALREADY_RECORDED:SQ-04:the item wording correction is already "
+                                  "assigned to IQ-11. Judge the set's organization, identifiers and release scopes. "
+                                  "Cite the separate set-level defect if there is one.")
                 if (key == "S3-SP-02" and finding and body_quote and cited_source == "set-quality-assessment"
                         and "specification-trace-scope" in source_paths):
                     errors.append("SWE3_WHOLE_SPEC_DUPLICATE:S3-SP-02:use the unit set summary to reconcile existing findings. "
@@ -533,7 +541,8 @@ def inspect_operation_items(runner, unit, op, operation, items, bundle, profile,
     return verdicts
 
 
-def inspect_specification_set(runner, unit, items, bundle, profile, *, guided, staged=False, configuration=None, decisions=()):
+def inspect_specification_set(runner, unit, items, bundle, profile, *, guided, staged=False, configuration=None,
+                              decisions=(), item_verdicts=None):
     checks = [(row["id"], str(row)) for row in profile["uspec_quality"]["set"]]
     sources = [
         tasks.source("unit-specification-set", items),
@@ -541,12 +550,19 @@ def inspect_specification_set(runner, unit, items, bundle, profile, *, guided, s
         tasks.source("scope", bundle["manifest"]["target"]),
     ]
     scope = unit["id"] + "-set"
+    item_verdicts = item_verdicts or {}
+    open_item_wording = {
+        spec for operation in items.values() for spec in operation
+        if (row := item_verdicts.get(spec, {}).get("IQ-11", {})).get("status") == "FINDING"
+        and row.get("classification") == "PRESENTATION"
+    }
     configuration_source = [tasks.source("unit-specification-configuration", configuration)] if configuration is not None else []
     if not staged:
-        findings = inspect(runner, scope, checks, [*sources, *configuration_source], batch=10, guided=guided)
+        findings = inspect(runner, scope, checks, [*sources, *configuration_source], batch=10, guided=guided,
+                           open_item_wording=open_item_wording)
     else:
         findings = inspect(runner, scope, [(key, detail) for key, detail in checks if key != SET_CONFIGURATION_CHECK],
-                           sources, batch=10, guided=guided, first=21)
+                           sources, batch=10, guided=guided, first=21, open_item_wording=open_item_wording)
         if configuration_source:
             findings.update(inspect(
                 runner, scope, [(key, detail) for key, detail in checks if key == SET_CONFIGURATION_CHECK],
@@ -559,7 +575,7 @@ def inspect_specification_set(runner, unit, items, bundle, profile, *, guided, s
             findings.update(inspect(
                 runner, scope, [(key, detail)], [
                     *sources, *applicable, tasks.source("author-set-decisions-for-independent-evaluation", matching),
-                ], batch=1, guided=guided, first=index,
+                ], batch=1, guided=guided, first=index, open_item_wording=open_item_wording,
             ))
     return findings
 
@@ -1293,6 +1309,7 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             guided=order.get("acceptance_evidence_version") == 1, staged=staged,
             configuration=set_baselines.get(u["id"]),
             decisions=unit_decision_evidence(ws, set_checks, u["id"], group="sets"),
+            item_verdicts=item_reviews,
         )
         if staged:
             report_final("RUNNING", {SET_CONFIGURATION_CHECK: per_set[u["id"]][SET_CONFIGURATION_CHECK]},
