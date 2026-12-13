@@ -3350,3 +3350,16 @@ reproducers:
   - swe3.continued_macro_sources
   root_cause: The citation checker collapses whitespace while retaining physically wrapped C line-continuation markers as literal tokens.
   remedy: Match the same cited macro and source excerpt with optional physical line joins in fresh requests. Keep existing inspection receipts and focused decisions under their original validation contract.
+- id: RPR-196
+  script: rpr196_swe3_state_transition_placeholders.py
+  sha256: b6613a6c1d646fcf3daae6aba7ecf85825516432376344c61526e7acd11f6983
+  symptom_signature: the SWE.3 author can submit a compilable state view whose transitions have placeholder labels
+  observed_in: Omniverse2 TIM SWE.3 module runs 04 and 05, the same state view carried ten uninformative transition labels
+  baseline_revision: f2ea07e112173ab4afa3ad4268c5a99c396e8dfe
+  fix_revision: 63b05a403244fa3ae1be7048709a791d68dfe031
+  error_codes: []
+  operations:
+  - swe3.design_view
+  - swe3.state_transition_issues
+  root_cause: The author validator checks the state graph and PlantUML rendering without rejecting generic transition labels.
+  remedy: Identify each filler label in the author validation loop. Require the actual trigger, applicable guard and effect before independent inspection.
