@@ -123,8 +123,8 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .hall-kpis { display: flex; flex-wrap: wrap; gap: 8px 22px; }
 .hall-kpis div { display: grid; }
 .hall-kpis b { font-family: var(--display); font-size: 24px; font-weight: 700; line-height: 1.1; }
-.cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 12px; }
-.cell { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; display: grid; grid-template-rows: auto auto 1fr; overflow: hidden; }
+.cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 255px), 1fr)); gap: 12px; }
+.cell { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; overflow: hidden; }
 .cell-head { display: flex; align-items: center; gap: 9px; padding: 9px 11px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
 .cell-head .t { display: grid; min-width: 0; }
 .cell-head .t span { font-size: 11px; color: var(--muted); }
@@ -134,10 +134,10 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .s-stopped .state-tag { color: var(--stop); }
 .s-idle .state-tag, .s-waiting .state-tag { color: var(--muted); }
 .s-stopped .cell-head { background-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--stop) 22%, transparent) 0 10px, transparent 10px 20px); }
-.machine { display: grid; grid-template-columns: 112px 1fr; gap: 10px; padding: 10px 11px 4px; align-items: center; }
+.machine { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 10px; padding: 10px 11px 4px; align-items: center; }
 .machine svg { width: 112px; height: 86px; display: block; }
 .readout { display: grid; gap: 6px; min-width: 0; }
-.job { font-size: 12px; }
+.job { font-size: 12px; overflow-wrap: anywhere; }
 .job b { font-family: var(--mono); font-weight: 500; }
 .cell-foot { padding: 6px 11px 11px; display: grid; gap: 8px; align-content: start; }
 .counters { display: flex; gap: 14px; font-size: 12px; color: var(--muted); }
@@ -149,13 +149,14 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .why { font-size: 12px; color: var(--stop); }
 
 /* progress counter */
-.prog { display: grid; gap: 3px; }
-.segs { display: grid; grid-template-columns: repeat(20, 1fr); gap: 2px; height: 12px; }
+.prog { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
+.segs { display: grid; grid-template-columns: repeat(20, minmax(0, 1fr)); gap: 2px; height: 12px; }
 .segs i { background: var(--lamp-off); border-radius: 1px; }
 .segs i.on { background: var(--go); }
 .s-rework .segs i.on { background: var(--warn); }
 .segs i.head { animation: pulse 1.2s ease-in-out infinite; background: var(--go); }
-.prog .row { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.prog .row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 6px; font-size: 11px; color: var(--muted); }
+.prog .row > span, .prog .step { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .prog .row b { color: var(--ink); font-family: var(--mono); font-weight: 500; }
 .bar-kind { font-size: 9px; text-transform: uppercase; letter-spacing: .08em; padding: 0 4px; border-radius: 2px; border: 1px solid currentColor; margin-right: 4px; }
 .bar-kind.measured { color: var(--go); }
@@ -228,7 +229,7 @@ tr:last-child td { border-bottom: 0; }
 .route span.no { border-color: var(--stop); color: var(--stop); }
 .note { font-size: 12px; color: var(--muted); max-width: 80ch; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
-@media (max-width: 560px) { .machine { grid-template-columns: 90px 1fr; } .machine svg { width: 90px; height: 70px; } h1 { font-size: 25px; } }
+@media (max-width: 560px) { .machine { grid-template-columns: 90px minmax(0, 1fr); } .machine svg { width: 90px; height: 70px; } h1 { font-size: 25px; } }
 .maintenance-log { margin: 0 0 12px; }
 .maintenance-log[hidden], .maintenance-log [hidden] { display: none; }
 .maintenance-log summary { cursor: pointer; font-weight: 650; }
