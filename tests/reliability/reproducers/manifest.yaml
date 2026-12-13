@@ -3474,3 +3474,16 @@ reproducers:
   - swe3.task_runner.perform
   root_cause: The retry loop measured verified progress against the best set of findings while supplying and persisting the latest attempt even when it reintroduced a failure.
   remedy: Continue from the draft with the strongest verified progress and its remaining findings. Keep rejected tries in the visit audit and preserve inspection independence.
+- id: RPR-205
+  script: rpr205_swe3_item_repair_brief.py
+  sha256: d328dd0a669e82140d01735a12af9cad04a697adfb6d0ca1881603975ae73479
+  symptom_signature: the SWE.3 author has to reconstruct the repair scope and evidence from a raw inspector finding
+  observed_in: Replayed with the verified atomicity finding on the clock-source USPEC in Omniverse2 TIM SWE.3 module run 09
+  baseline_revision: ad1b1caa32500c9b8721a2d7717c35d36743a954
+  fix_revision: 6aeb5bbc60742975476c6a09d3c217c01204a832
+  error_codes: []
+  operations:
+  - swe3.rework.item_repair_brief
+  - swe3.task_runner.perform
+  root_cause: The author received the raw independent finding and the inventory of allowed targets, without a direct binding to the affected item field and authoritative operation.
+  remedy: Build a compact repair brief from the accepted finding, frozen item, sealed source and applicable check. Attach the author's plan and prior outcomes only to author requests.
