@@ -3391,3 +3391,17 @@ reproducers:
   - swe3.spec_item
   root_cause: The parser counts precondition keywords after the EARS subject and modal, where they describe the response.
   remedy: Classify complex patterns using the optional feature and state clauses captured before the subject. Preserve the existing response and apply the remaining source checks.
+- id: RPR-199
+  script: rpr199_swe3_dma_callback_macro_rebinding.py
+  sha256: 0839b2103758d5db402a3ba7bfae3ac37b73e2cc3cc3882b210a64d5ae518565
+  symptom_signature: the SWE.3 author has to rewrite a DMA obligation to correct a callback macro already bound by delivered code
+  observed_in: Omniverse2 TIM SWE.3 module run 05, encoder DMA start obligation twelve repeated a wrong macro on three amendments
+  baseline_revision: 0fd0f44f31d7e32ea11ddb7af0446e0383c8e366
+  fix_revision: 2314351e575445623a73611f45703d75aa241c05
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.spec_operation
+  - swe3.callback_identifier_bindings
+  root_cause: The author needed to bind a callback macro in operation support code while correcting its EARS form. The general amendment did not constrain either correction to source-backed choices.
+  remedy: Resolve the callback spelling and configuration symbol from the delivered operation and its linked support code. Constrain the author to those identifiers and a valid form while preserving the original obligation.
