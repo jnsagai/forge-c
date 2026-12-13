@@ -1384,6 +1384,41 @@ def test_swe3_static_declaration_rejects_an_inverted_single_bit_idempotence_note
     assert not design.specification_behavior_issues(bundle, enable, conditional, None)
 
 
+@pytest.mark.parametrize(("operation", "mask", "macro", "expansion"), [
+    ("LL_TIM_EnableCounter", "TIM_CR1_CEN", "SET_BIT", "((REG) |= (BIT))"),
+    ("LL_SPI_Disable", "SPI_CR1_SPE", "CLEAR_BIT", "((REG) &= ~(BIT))"),
+])
+def test_swe3_specification_cannot_deny_the_read_in_a_verified_compound_assignment(
+    tmp_path, operation, mask, macro, expansion,
+):
+    from hashlib import sha256
+
+    from forge_factory.lrtx import swe3_design as design
+
+    code = {"text": f"void {operation}(Registers *instance) {{ {macro}(instance->CR1, {mask}); }}"}
+    header = f"#define {macro}(REG, BIT) {expansion}\n#define {mask} {mask}_Msk\n"
+    header += f"#define {mask}_Msk (1UL << {mask}_Pos)\n{code['text']}\n"
+    (tmp_path / "device.h").write_text(header)
+    bundle = {"source": tmp_path, "functions": {operation: {}}, "catalog": {operation: code},
+              "delivery": {"files": [{"path": "device.h", "sha256": sha256(header.encode()).hexdigest()}]}}
+    subject = f"The {operation} function shall "
+    item = {"statement": subject + "issue exactly one store to instance->CR1 and perform no read of CR1.",
+            "oracle": "A capture shows exactly one WRITE to instance->CR1 and no READ of CR1."}
+    assert design.specification_behavior_issues(bundle, operation, item, code) == [
+        f"SWE3_USPEC_REGISTER_READ:CR1:{macro} uses the current register value in a compound assignment.",
+    ]
+    for statement in (
+        subject + "write the updated CR1 value once using its pre-read value.",
+        subject + "perform no additional reads of CR1 after its compound assignment.",
+        subject + "update CR1 without reading CR2.",
+    ):
+        valid = {"statement": statement, "oracle": "Observe the scoped register operations."}
+        assert not design.specification_behavior_issues(bundle, operation, valid, code)
+    literal_store = {"text": f"void {operation}(Registers *instance) {{ instance->CR1 = {mask}; }}"}
+    bundle["catalog"][operation] = literal_store
+    assert not design.specification_behavior_issues(bundle, operation, item, literal_store)
+
+
 def test_swe3_static_relationship_task_gets_frozen_members_with_exact_vendor_type_spelling(tmp_path, monkeypatch):
     import json
     from forge_factory.lrtx import swe3_design as design, tools

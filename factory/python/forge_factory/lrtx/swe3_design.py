@@ -636,7 +636,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
     oracle = c_symbol_reference_issues(item["oracle"], operation_code, "SWE3_USPEC_ORACLE_REFERENCE")
-    oracle.extend(single_bit_oracle_issues(bundle, op, item))
+    oracle.extend(direct_bit_specification_issues(bundle, op, item))
     if "_" in op:
         oracle.extend(source_identifier_case_issues(item["oracle"], {op}, {op, *bundle.get("functions", {})},
                                                     "SWE3_USPEC_ORACLE_SYMBOL_CASE"))
@@ -801,15 +801,21 @@ def counter_direction_issues(bundle, op, item):
     return []
 
 
-def single_bit_oracle_issues(bundle, op, item):
-    if not re.search(r"\bonly\s+the\s+mask[- ]aligned\s+bit\s+differs\b", item["oracle"], re.I):
+def direct_bit_specification_issues(bundle, op, item):
+    condition, _, response = item["statement"].partition(f" {op} function shall ")
+    no_read = r"\b(?:no reads? of|without reading)\s+"
+    bit_must_change = re.search(r"\bonly\s+the\s+mask[- ]aligned\s+bit\s+differs\b", item["oracle"], re.I)
+    if not (bit_must_change or re.search(no_read, response, re.I)):
         return []
     effect = direct_bit_effects(bundle, (op,)).get(op)
     if not effect:
         return []
     field, macro, unchanged = effect
-    condition = item["statement"].partition(f" {op} function shall ")[0]
-    if re.search(rf"\b{re.escape(field.split('.', 1)[1])}\b", condition, re.I):
+    register, bit = field.split(".", 1)
+    target = rf"(?:register\s+)?(?:\w+\s*->\s*)?{re.escape(register)}\b(?!\.\w)"
+    if re.search(no_read + target, response, re.I):
+        return [f"SWE3_USPEC_REGISTER_READ:{register}:{macro} uses the current register value in a compound assignment."]
+    if not bit_must_change or re.search(rf"\b{re.escape(bit)}\b", condition, re.I):
         return []
     return [f"SWE3_USPEC_ORACLE_BIT_CHANGE:{field}:{macro} preserves the bit value when it is already {unchanged}. Allow zero bits to differ."]
 
