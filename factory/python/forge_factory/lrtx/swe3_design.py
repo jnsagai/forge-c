@@ -363,8 +363,13 @@ def design_operation(runner, bundle, unit, op, repair=None):
             rf"\b{re.escape(param['name'])}\s*->\s*\w+(?:\s*\.\s*\w+)*\s*(?:=(?!=)|[+\-*/%|&^]=|[<>]{{2}}=)", code
         )
     }
+    prior = repair.get("prior") if repair else None
 
     def verify(doc):
+        if prior is not None:
+            if not doc or any(prior.get(field) == value for field, value in doc.items()):
+                return ["SWE3_CONTRACT_PATCH_SCOPE:provide only the changed fields needed for the assigned finding"]
+            doc = {**prior, **doc}
         if Counter(p["name"] for p in doc["parameters"]) != Counter(p["name"] for p in signature["params"]):
             return ["SWE3_PARAMETER_COVERAGE:use each parameter in the supplied declaration exactly once"]
         issues = [
@@ -379,20 +384,40 @@ def design_operation(runner, bundle, unit, op, repair=None):
         )
         return issues + parameter_type_case_issues(signature, doc["parameters"]) + vendor_identifier_issues(bundle, op, doc)
 
-    return runner.perform(
-        "author",
-        "design-" + op,
+    instructions = (
         f"Write the detailed unit design for {op}. Describe its true signature, types, pointer directions, numeric "
         "domains, units, valid enum values, initial state, observable effects and return paths. Cite register fields "
         "and source locators where pertinent. Explain control and data ordering, risk of invalid calls, resource "
         "ownership, concurrency and observable verification cues. For source disagreements identify the hardware "
-        "authority and scoped resolution. Use short implementation-level descriptions including each relevant branch.",
-        op_material(bundle, unit, op),
-        DESIGN,
+        "authority and scoped resolution. Use short implementation-level descriptions including each relevant branch."
+    )
+    sources = op_material(bundle, unit, op)
+    schema = DESIGN
+    if prior is not None:
+        instructions = (
+            f"Repair the assigned finding in the existing contract for {op}. Return only the changed fields needed "
+            "to address that finding. Preserve the delivered signature and behavior, source authority, and other "
+            "approved details. Separate the caller's obligations from the behavior implemented by the operation."
+        )
+        sources = [*sources, tasks.source("prior-operation-contract", prior)]
+        schema = {**DESIGN, "required": []}
+        repair = {key: value for key, value in repair.items() if key != "prior"}
+    result = runner.perform(
+        "author",
+        "design-" + op,
+        instructions,
+        sources,
+        schema,
         verify,
         criteria=author_rules(bundle),
         repair=repair,
     )
+    if prior is None:
+        return result
+    merged = {key: value for key, value in result.items() if key != "receipt_sha256"}
+    merged.update(answer={**prior, **result["answer"]}, repair_receipt=result["receipt_sha256"],
+                  prior_contract_sha256=identity(prior))
+    return {**merged, "receipt_sha256": identity(merged)}
 
 
 def specification_issues(op, direct, doc):

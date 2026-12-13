@@ -939,6 +939,32 @@ def test_contract_repair_plan_cannot_promise_a_return_absent_from_the_delivered_
     assert not design.contract_return_claim_issues(guarded, planned, expected)
 
 
+@pytest.mark.parametrize("operation", ["HAL_TIM_Base_DeInit", "HAL_SPI_DeInit"])
+def test_contract_repair_revalidates_scoped_edits_and_preserves_accepted_fields(monkeypatch, operation):
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
+
+    prior = {"parameters": [], "ordered_behavior": ["Deactivate the peripheral."],
+             "returned": "HAL_OK on normal completion.", "prerequisites": "An initialized handle."}
+    bundle = {"functions": {operation: {"params": []}}, "catalog": {operation: {"text": "return HAL_OK;"}}}
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    updated = {"prerequisites": "The caller keeps the initialized handle valid for the duration of the call."}
+
+    class Author:
+        def perform(self, role, task, instructions, sources, schema, verify, **options):
+            assert role == "author" and task == f"design-{operation}" and not schema["required"]
+            assert sources == [tasks.source("prior-operation-contract", prior)]
+            assert verify({}) and verify({"returned": prior["returned"]})
+            assert verify({"parameters": [{"name": "unallocated"}]})[0].startswith("SWE3_PARAMETER_COVERAGE:")
+            assert not verify(updated)
+            return {"task": task, "answer": updated, "receipt_sha256": "sealed-author-edit"}
+
+    revised = design.design_operation(Author(), bundle, {}, operation, repair={"prior": prior, "finding": "pointer-lifetime"})
+    assert revised["answer"] == {**prior, **updated}
+    assert revised["repair_receipt"] == "sealed-author-edit"
+    assert revised["prior_contract_sha256"] == design.identity(prior)
+    assert revised["receipt_sha256"] == design.identity({key: value for key, value in revised.items() if key != "receipt_sha256"})
+
+
 def test_swe3_contract_rejects_punctuation_in_place_of_ordered_behavior(monkeypatch):
     from forge_factory.lrtx import swe3_design as design
 
