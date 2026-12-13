@@ -542,7 +542,10 @@ def inspect_design_views(runner, unit, allocation, data, bundle, profile, *, sta
             for entries in data["items"].values() for spec, item in entries.items()
         }))
     else:
-        sources.append(tasks.source("unit-specifications", data["items"]))
+        sources.append(tasks.source("unit-specifications", {
+            op: {spec: {key: value for key, value in item.items() if key != "oracle"} for spec, item in entries.items()}
+            for op, entries in data["items"].items()
+        }))
         sources.append(tasks.source("unit-dynamic-views", {
             key: view for key, view in data["views"].items() if key not in static_views
         }))

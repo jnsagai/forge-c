@@ -199,6 +199,38 @@ def test_handoff_scope_keeps_open_items_and_records_the_actual_downstream_target
     assert mismatched["functions"] == ["UnexpectedOperation"]
 
 
+@pytest.mark.parametrize("operation", ["HAL_TIM_Base_Init", "HAL_SPI_Init"])
+def test_dynamic_design_evidence_ignores_only_downstream_oracle_changes(monkeypatch, operation):
+    seen = []
+
+    def inspect(_, scope, checks, inputs, **options):
+        seen.append((checks, inputs, options))
+        return {key: key for key, _ in checks}
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    monkeypatch.setattr(review, "delivered_unit_source", lambda *_: tasks.source("delivery", "Frozen implementation"))
+    unit = {"id": "SWU-HAL-10"}
+    key = "USPEC-HAL-10-01001"
+    item = {
+        "operation": operation, "statement": f"The {operation} function shall report success.",
+        "requirements": ["SWR-002"], "scenario": "SC_01", "authority": "Delivered C, lines 3–8",
+        "oracle": "Observe the expected expected status.",
+    }
+
+    def evidence(specification):
+        data = {"operations": {operation: {"design_receipt": "operation-commit"}}, "views": {},
+                "items": {operation: {key: specification}}}
+        assert review.inspect_design_views(None, unit, {}, data, {}, {}, static=False) == {
+            check: check for check in review.DYNAMIC_VIEW_CHECKS
+        }
+        return seen[-1]
+
+    original = evidence(item)
+    assert evidence({**item, "oracle": "Observe the expected status."}) == original
+    assert evidence({**item, "statement": f"The {operation} function shall return an error."}) != original
+    assert evidence({**item, "authority": "Delivered C, lines 10–14"}) != original
+
+
 @pytest.mark.parametrize("invalid", [1, 3, 7])
 def test_focused_inspection_retains_valid_checks_and_independent_findings_across_orders(tmp_path, monkeypatch, invalid):
     def order(name, prev):
