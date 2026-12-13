@@ -1505,9 +1505,16 @@ def test_swe3_static_declaration_retains_the_sealed_operation_over_an_exact_help
     copy = {"name": op, "kind": "helper", "members": [f"void {op}( {typedef} * instance );"]}
     declared = [unit, exact]
     assert design.bind_static_elements([unit, copy, distinct], {}, {}, declared) == [*declared, distinct]
+    dotted = f"LL_{family}.Enable"
+    dotted_copy = {**copy, "name": dotted, "members": [copy["members"][0].replace(op, dotted)]}
+    external = {**distinct, "name": "external.helper", "members": ["CR1.FLAG"]}
+    assert design.bind_static_elements([unit, dotted_copy, external], {}, {}, declared) == [*declared, external]
     conflict = {**copy, "members": [f"int {op}({typedef} *instance)"]}
     with pytest.raises(ValueError, match="SWE3_DIAGRAM_DUPLICATE_ELEMENT"):
         diagrams.element_names("static", design.bind_static_elements([unit, conflict], {}, {}, declared))
+    dotted_conflict = {**conflict, "name": dotted, "members": [conflict["members"][0].replace(op, dotted)]}
+    with pytest.raises(ValueError, match="SWE3_DIAGRAM_DUPLICATE_ELEMENT"):
+        diagrams.element_names("static", design.bind_static_elements([unit, dotted_conflict], {}, {}, declared))
     assert design.bind_static_elements([copy], {}, {}) == [copy]
 
 
@@ -1528,6 +1535,7 @@ def test_swe3_static_relationship_labels_are_distinct_from_c_identifiers(tmp_pat
     links = {"rationale": "Source-backed dependencies.", "relationships": [
         {"source": uid, "target": op, "relationship": "HAS_OPERATION Implements the enable operation."},
         {"source": typedef, "target": "CTRL", "relationship": f"HAS_FIELDS Control register of {family.title()}_TypeDef."},
+        {"source": op, "target": typedef, "relationship": f"parameter_INSTANCE = {family.title()} GetType*(in)"},
     ]}
     monkeypatch.setattr(design, "render_diagram", lambda _: b"<svg></svg>")
     monkeypatch.setattr(tools, "call", lambda *a, **k: {"status": "PASS"})
@@ -1550,8 +1558,21 @@ def test_swe3_static_relationship_labels_are_distinct_from_c_identifiers(tmp_pat
     result = design.design_view(Author(), {"id": uid, "responsibility": "Enable"}, "static", {op: {}}, bundle=bundle)
     assert [row["relationship"] for row in result["answer"]["relationships"]] == [
         "Has operation. Implements the enable operation.", f"Has field. Control register of {typedef}.",
+        f"parameter_INSTANCE = {typedef}*(in)",
     ]
     assert result["relationship_receipt"] == "relationships"
+    raw = {"source": op, "target": typedef, "relationship": f"parameter_instance = {family.title()} GetType*(in)"}
+    protected = [
+        {**raw, "target": "CTRL"},
+        {**raw, "relationship": raw["relationship"].replace("*", "**")},
+        {**raw, "relationship": raw["relationship"].replace("instance", "other")},
+        {**raw, "relationship": raw["relationship"] + " requires a different call boundary"},
+        {**raw, "relationship": raw["relationship"].replace(f"{family.title()} GetType", "Other_TypeDef")},
+    ]
+    assert design.bind_static_relationships(
+        {"relationships": protected}, bundle["functions"],
+        [*result["answer"]["elements"], {"name": "Other_TypeDef", "kind": "type"}], {},
+    )["relationships"] == protected
 
 
 def test_swe3_static_relationship_task_gets_frozen_members_with_exact_vendor_type_spelling(tmp_path, monkeypatch):

@@ -1519,10 +1519,20 @@ def bind_static_elements(elements, types, identifiers, source_elements=()):
     unit, *declarations = source_elements
     operations = {node["name"]: c_declaration_tokens(node["members"][0]) for node in declarations
                   if node["kind"] == "operation" and len(node["members"]) == 1}
-    nodes = [node for node in nodes if not (
-        node["kind"] == "helper" and len(node["members"]) == 1
-        and operations.get(node["name"]) == c_declaration_tokens(node["members"][0])
-    )]
+    additional = []
+    for node in nodes:
+        name = node["name"]
+        operation = name.replace(".", "_")
+        if node["kind"] == "helper" and operation in operations:
+            members = node["members"]
+            if name != operation:
+                alias = rf"(?<![\w.]){re.escape(name)}(?=\s*\()"
+                members = [re.sub(alias, operation, member, count=1) for member in members]
+            if len(members) == 1 and operations[operation] == c_declaration_tokens(members[0]):
+                continue
+            node = {**node, "name": operation, "members": members}
+        additional.append(node)
+    nodes = additional
     same_unit = [node for node in nodes if node["kind"] == "unit" and node["name"] == unit["name"]]
     if len(same_unit) == 1:
         authored = same_unit[0]
@@ -1575,6 +1585,14 @@ def bind_static_relationships(doc, signatures, elements, identifiers):
             exact = typename[1]
             label = re.sub(rf"\b[A-Za-z_]\w*(?={qualifiers}\s*{name}\b)", exact, label)
             label = re.sub(rf"(\b{name}\s+of\s+type\s+)[A-Za-z_]\w*(?={qualifiers})", rf"\g<1>{exact}", label)
+            if exact in (row["source"], row["target"]) and re.fullmatch(rf"{exact}\s*\*", param["type"].strip()):
+                explicit = re.fullmatch(
+                    rf"(\s*parameter_{name}\s*=\s*)([A-Za-z_]\w*(?:[ \t]+[A-Za-z_]\w*)*)"
+                    r"(\s*\*\s*\((?:in|out|inout)\)\s*)",
+                    label, flags=re.IGNORECASE,
+                )
+                if explicit and (explicit[2] == exact or explicit[2] not in kind):
+                    label = f"{explicit[1]}{exact}{explicit[3]}"
         relationships.append({**row, "relationship": label})
     return {**doc, "relationships": relationships}
 
