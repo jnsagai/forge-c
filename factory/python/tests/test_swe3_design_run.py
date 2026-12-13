@@ -900,31 +900,52 @@ def test_swe3_oracle_uses_registers_from_the_supported_timer_under_test():
     assert not design.oracle_instance_issues(scope, operation, unsupported)
 
 
-def test_swe3_contract_rejects_input_only_for_a_directly_written_handle(monkeypatch):
-    from forge_factory.lrtx import swe3_design as design
+@pytest.mark.parametrize("module", ["TIM", "SPI"])
+def test_swe3_contract_shows_pointer_writes_without_invalidating_approved_receipts(monkeypatch, module):
+    import json
 
-    op = "HAL_TIM_Base_Init"
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
+
+    op = f"HAL_{module}_Init"
+    handle = f"h{module.lower()}"
     bundle = {"functions": {op: {"params": [
-        {"name": "htim", "type": "TIM_HandleTypeDef *"}, {"name": "config", "type": "const Config *"}
-    ]}}, "catalog": {op: {"text": """
-    if (htim->State == HAL_TIM_STATE_READY) {
-        htim->Lock = HAL_UNLOCKED;
-        htim->Init.Flags |= config->Flags;
-    }
+        {"name": handle, "type": f"{module}_HandleTypeDef *"}, {"name": "config", "type": "const Config *"}
+    ]}}, "catalog": {op: {"text": f"""
+    if ({handle}->State == HAL_{module}_STATE_READY) {{
+        {handle}->Lock = HAL_UNLOCKED;
+        {handle}->Init.Flags |= config->Flags;
+    }}
     /* config->Flags = 0; is not actual code. */
     """}}}
     monkeypatch.setattr(design, "op_material", lambda *a: [])
+    accepted = {"answer": {"parameters": [{"name": handle, "direction": "inout"},
+                                         {"name": "config", "direction": "in"}]}, "receipt_sha256": "exact-receipt"}
+    calls = []
 
-    class Author:
-        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
-            inputs = {"parameters": [{"name": "htim", "direction": "in"}, {"name": "config", "direction": "in"}]}
-            findings = verify(inputs)
-            assert len(findings) == 1 and findings[0].startswith("SWE3_PARAMETER_DIRECTION:htim:")
-            inputs["parameters"][0]["direction"] = "inout"
-            assert not verify(inputs)
-            return {"answer": inputs}
+    def author(runner, role, task, prompt, evidence, schema, verify, **kwargs):
+        receipt_only = kwargs.get("receipt_only", False)
+        calls.append(receipt_only)
+        if receipt_only:
+            assert not evidence
+            return accepted if runner.previous and schema != design.DESIGN else None
+        assert [row["path"] for row in evidence] == ["direct-pointer-writes"]
+        assert json.loads(evidence[0]["text"])["parameters"] == [handle]
+        inputs = {"parameters": [{"name": handle, "direction": "in"}, {"name": "config", "direction": "in"}]}
+        findings = verify(inputs)
+        assert len(findings) == 1 and findings[0].startswith(f"SWE3_PARAMETER_DIRECTION:{handle}:")
+        inputs["parameters"][0]["direction"] = "inout"
+        assert not verify(inputs)
+        return {"answer": inputs}
 
-    assert design.design_operation(Author(), bundle, {}, op)["answer"]["parameters"][0]["direction"] == "inout"
+    monkeypatch.setattr(tasks.TaskRunner, "perform", author)
+    runner = object.__new__(tasks.TaskRunner)
+    runner.previous = True
+    assert design.design_operation(runner, bundle, {}, op) == accepted
+    assert calls == [True, True]
+    calls.clear()
+    runner.previous = None
+    assert design.design_operation(runner, bundle, {}, op)["answer"] == accepted["answer"]
+    assert calls == [True, True, False]
 
 
 @pytest.mark.parametrize("module", ["TIM", "SPI"])

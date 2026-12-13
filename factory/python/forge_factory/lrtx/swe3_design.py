@@ -443,7 +443,17 @@ def design_operation(runner, bundle, unit, op, repair=None):
         if re.search(r"\b(?:__weak|__WEAK|weak)\b", code.partition("{")[0]):
             instructions += (" Describe the delivered weak definition directly. Identify any application-supplied override "
                              "as an integration boundary with unverified behavior unless its implementation is supplied.")
-        result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria, repair=repair)
+        if directly_written and isinstance(runner, tasks.TaskRunner):
+            result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria,
+                                    repair=repair, receipt_only=True)
+        if result is None:
+            if directly_written:
+                sources = [*sources, tasks.source("direct-pointer-writes", {
+                    "parameters": sorted(directly_written),
+                    "instruction": "The delivered C body assigns through these pointers. Classify them as inout "
+                                   "when their incoming fields are also read, or as out otherwise.",
+                })]
+            result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria, repair=repair)
     if prior is None:
         return result
     merged = {key: value for key, value in result.items() if key != "receipt_sha256"}
