@@ -1494,12 +1494,14 @@ def static_identifier_bindings(bundle, operations, typedefs):
     return {key: next(iter(names)) for key, names in groups.items() if len(names) == 1}
 
 
-def bind_static_elements(elements, types, identifiers, source_elements=()):
-    def bind(text):
-        return re.sub(r"\b[A-Za-z_]\w*\b", lambda m: identifiers.get(m[0].replace("_", "").casefold(), m[0]), text)
+def bind_static_identifiers(text, identifiers):
+    return re.sub(r"\b[A-Za-z_]\w*\b", lambda m: identifiers.get(m[0].replace("_", "").casefold(), m[0]), text)
 
+
+def bind_static_elements(elements, types, identifiers, source_elements=()):
     nodes = [
-        {**node, "name": bind(node["name"]), "members": [bind(member) for member in node["members"]]}
+        {**node, "name": bind_static_identifiers(node["name"], identifiers),
+         "members": [bind_static_identifiers(member, identifiers) for member in node["members"]]}
         for node in bind_declared_pointer_types(elements, types)
     ]
     if not source_elements:
@@ -1529,16 +1531,25 @@ def source_static_elements(unit, signatures, evidence):
     return nodes
 
 
-def bind_relationship_pointer_types(doc, signatures):
-    """Keep each named C parameter's type consistent with its sealed signature."""
+def bind_static_relationships(doc, signatures, elements, identifiers):
+    """Render structural labels as prose and bind C parameter types to their signatures."""
+    kind = {element["name"]: element["kind"] for element in elements}
+    labels = {("unit", "operation"): ("HAS_OPERATION", "Has operation"),
+              ("type", "register"): ("HAS_FIELD", "Has field")}
     relationships = []
     for row in doc["relationships"]:
+        label = bind_static_identifiers(row["relationship"], identifiers)
+        tag, _, description = label.strip().partition(" ")
+        structural = labels.get((kind.get(row["source"]), kind.get(row["target"])))
+        if structural:
+            expected, prose = structural
+            if tag in (expected, expected + "S") and tag.replace("_", "").casefold() not in identifiers:
+                label = f"{prose}. {description.lstrip()}" if description.strip() else prose
         operations = {key for key in (row["source"], row["target"]) if key in signatures}
         if len(operations) != 1:
-            relationships.append(row)
+            relationships.append({**row, "relationship": label})
             continue
         operation, = operations
-        label = row["relationship"]
         for param in signatures[operation]["params"]:
             typename = POINTER_TYPE.search(param["type"])
             if not typename:
@@ -1757,7 +1768,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
     def verify(doc):
         try:
             if source_elements:
-                doc = bind_relationship_pointer_types(doc, signatures)
+                doc = bind_static_relationships(doc, signatures, elements["elements"], static_identifiers)
             if sequence_spellings:
                 doc = bind_sequence_identifiers(doc, sequence_spellings)
             text = diagram_source({**elements, **doc})
@@ -1934,7 +1945,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
     combined = {k: v for k, v in result.items() if k != "receipt_sha256"}
     relationships = result["answer"]
     if source_elements:
-        relationships = bind_relationship_pointer_types(relationships, signatures)
+        relationships = bind_static_relationships(relationships, signatures, elements["elements"], static_identifiers)
     if sequence_spellings:
         relationships = bind_sequence_identifiers(relationships, sequence_spellings)
     combined.update(

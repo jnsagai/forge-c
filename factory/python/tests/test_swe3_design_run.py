@@ -1453,6 +1453,49 @@ def test_swe3_direct_register_operation_cannot_promise_a_fault_on_undefined_acce
     assert not design.direct_pointer_outcome_issues(bundle, operation, fault_claim)
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_swe3_static_relationship_labels_are_distinct_from_c_identifiers(tmp_path, monkeypatch, family):
+    from hashlib import sha256
+
+    from forge_factory.lrtx import swe3_design as design, tools
+
+    op, typedef = f"LL_{family}_Enable", f"{family}_TypeDef"
+    uid = "SWU-LL-07"
+    header = f"typedef struct {{\n  uint32_t CTRL;\n}} {typedef};\nvoid {op}({typedef} *instance);\n"
+    (tmp_path / "device.h").write_text(header)
+    bundle = {"source": tmp_path, "functions": {op: {"returns": "void", "params": [
+        {"type": f"{typedef} *", "name": "instance"},
+    ]}}, "handoff": {"design": {}}, "catalog": {op: {"text": header}},
+        "delivery": {"files": [{"path": "device.h", "sha256": sha256(header.encode()).hexdigest()}]}}
+    links = {"rationale": "Source-backed dependencies.", "relationships": [
+        {"source": uid, "target": op, "relationship": "HAS_OPERATION Implements the enable operation."},
+        {"source": typedef, "target": "CTRL", "relationship": f"HAS_FIELDS Control register of {family.title()}_TypeDef."},
+    ]}
+    monkeypatch.setattr(design, "render_diagram", lambda _: b"<svg></svg>")
+    monkeypatch.setattr(tools, "call", lambda *a, **k: {"status": "PASS"})
+
+    class Author:
+        ws = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            if task.startswith("declare-"):
+                candidate = {"elements": [{"name": "CTRL", "kind": "register", "members": []}]}
+                assert not verify(candidate)
+                return {"answer": candidate, "receipt_sha256": "declaration"}
+            assert not verify(links)
+            invalid = {**links, "relationships": [
+                {**links["relationships"][0], "relationship": "HAS_OPERATION writes HAS_STATE_RESET"},
+            ]}
+            assert verify(invalid) == ["SWE3_VENDOR_IDENTIFIER:HAS_STATE_RESET:use the exact sealed C or architecture identifier"]
+            return {"answer": links, "receipt_sha256": "relationships"}
+
+    result = design.design_view(Author(), {"id": uid, "responsibility": "Enable"}, "static", {op: {}}, bundle=bundle)
+    assert [row["relationship"] for row in result["answer"]["relationships"]] == [
+        "Has operation. Implements the enable operation.", f"Has field. Control register of {typedef}.",
+    ]
+    assert result["relationship_receipt"] == "relationships"
+
+
 def test_swe3_static_relationship_task_gets_frozen_members_with_exact_vendor_type_spelling(tmp_path, monkeypatch):
     import json
     from forge_factory.lrtx import swe3_design as design, tools
