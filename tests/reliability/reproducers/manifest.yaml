@@ -3241,3 +3241,18 @@ reproducers:
   - swe3.spec_item
   root_cause: The EARS renderer generates a condition separator without accounting for a period already supplied at the end of the typed condition.
   remedy: Remove the sentence period at the generated separator and preserve the behavior, oracle, authority and requirement trace.
+- id: RPR-188
+  script: rpr188_swe3_sealed_source_path_alias.py
+  sha256: 694bbd95358280f434683acfd6f2a7c69e8d88e612c3f44c652a02f27580d9a1
+  symptom_signature: SWE.3 rejects a unique sealed source citation when its relative path has different case and an outer sources prefix
+  observed_in: Omniverse2 TIM SWE.3 module run 04, third amendment attempt on an encoder-state specification
+  baseline_revision: ef4109400f968078839f1cd5229e94f88687e422
+  fix_revision: 5d4ce451caed5a80d179a04bd3eef8418910d9b8
+  error_codes:
+  - SWE3_USPEC_AUTHORITY_UNRESOLVED
+  - SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED
+  operations:
+  - swe3.spec_item
+  - swe3.bind_authority_digests
+  root_cause: The USPEC renderer preserves a source path alias even when the exact symbol and cited lines identify one sealed excerpt.
+  remedy: Write the exact sealed path only after the alias, case-sensitive C symbol and line range identify one source. Preserve existing digest validation.
