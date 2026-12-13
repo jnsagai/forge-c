@@ -111,6 +111,7 @@ def test_staged_order_checkpoints_each_units_work_and_publishes_separate_cells(t
         "handoff": {"design": {"interfaces": {}}},
     }
     calls = []
+    interrupted_views = set()
 
     def author(operation, work):
         calls.append((work, operation))
@@ -131,7 +132,14 @@ def test_staged_order_checkpoints_each_units_work_and_publishes_separate_cells(t
         return {"SQ-01": {"status": "PASS"}}
 
     def view_review(_, unit, allocation, data, *args, static):
-        calls.append(("static review" if static else "dynamic review", unit["id"]))
+        review_step = "static" if static else "dynamic"
+        stage_name = review_step + "_design"
+        if unit["id"] == "SWU-LL-13" and review_step not in interrupted_views:
+            interrupted_views.add(review_step)
+            raise tasks.ContinueStage(review_step)
+        status = tasks.read(root / "status.json")
+        assert status["stage"] == stage_name and status["unit"] == unit["id"]
+        calls.append((review_step + " review", unit["id"]))
         return {"view": {"status": "PASS"}}
 
     monkeypatch.setattr(phase.design, "design_operation", lambda r, b, u, op: author(op, "contract"))
@@ -142,6 +150,16 @@ def test_staged_order_checkpoints_each_units_work_and_publishes_separate_cells(t
     monkeypatch.setattr(review, "inspect_specification_set", set_review)
     monkeypatch.setattr(review, "inspect_design_views", view_review)
     runner = SimpleNamespace(previous=None)
+
+    for step, completed, total in (("static", 1, 4), ("dynamic", 2, 3)):
+        with pytest.raises(tasks.ContinueStage, match=step):
+            phase.staged_design(root, order, bundle, profile, runner)
+        live = floor.view(root, 0, work_order)
+        live_cells = {cell["id"]: cell for cell in live["swe3_cells"]}
+        assert live_cells["swe3-specification"]["state"] == "done"
+        active = live_cells[f"swe3-{step}_design"]
+        assert active["state"] == "working"
+        assert (active["bar"]["done"], active["bar"]["total"]) == (completed, total)
 
     result = phase.staged_design(root, order, bundle, profile, runner)
     assert calls.index(("item review", "DeInit")) < calls.index(("static", "SWU-HAL-10"))

@@ -150,6 +150,14 @@ def staged_design(root, order, bundle, criteria, runner):
             return output
 
         def check_views(current_views, static):
+            if static:
+                key, done, total = "static_design", static_done, static_total
+                accepted, unresolved = accepted_static, static_findings
+            else:
+                key, done, total = "dynamic_design", dynamic_done, dynamic_total
+                accepted, unresolved = accepted_dynamic, dynamic_findings
+            publish(root, key, "RUNNING", done, total, keep_counts=True, **progress,
+                    review_scope="Independent view review", approved=accepted, findings=unresolved)
             evidence = {
                 key: {"rationale": value["answer"]["rationale"],
                       "plantuml": design.diagram_source(value["answer"]).strip() + "\n"}
