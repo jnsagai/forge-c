@@ -149,6 +149,72 @@ def test_documentation_findings_cannot_offer_unqualified_vendor_edits(tmp_path):
     assert rework.inputs_for(tmp_path, order, finding, {"manifest": {"code_mode": "READ_ONLY"}})[1]["CODE"] == set()
 
 
+@pytest.mark.parametrize("operation", ["LL_TIM_EnableCounter", "LL_SPI_Enable"])
+def test_set_completeness_rework_appends_all_assigned_items_and_preserves_accepted_items(tmp_path, monkeypatch, operation):
+    uid, existing = "SWU-LL-07", "USPEC-LL-07-01001"
+    parent = "SWR-009"
+    subject = {"id": uid, "operations": [{"operation": operation}]}
+    order = {"order_sha256": "frozen-order", "units": [subject]}
+    prior = {"statement": f"The {operation} function shall leave the device configuration unchanged.",
+             "requirements": [parent], "oracle": "Compare the configuration.", "authority": "Delivered C."}
+    before = {"operations": {name: {"id": uid, "detailed_design": {}} for name in (operation, "Other_Enable")}, "views": {},
+              "items": {existing: {**prior, "unit": uid, "operation": operation}}}
+    interface = tmp_path / "workproducts/SWE.3/operation_interfaces.json"
+    save(interface, before)
+    save(tmp_path / vendor.REPORT, {"applicable": False})
+    for stage, evidence in {
+        "detailed_design": {"operations": {operation: {"answer": {}}}}, "decomposition": {},
+        "specification": {operation: {"answer": {"items": [prior]}, "receipt_sha256": "original-spec"}},
+    }.items():
+        save(tmp_path / f"stages/{stage}.json", {"evidence": evidence})
+    finding = {"group": "sets", "check": "SQ-02", "scope_id": uid, "work_product": "USPEC",
+               "finding_id": f"sets/{uid}/SQ-02", "target": existing,
+               "action": f"Add USPECs for {operation} covering: (a) starting from disabled; (b) repeated enable."}
+    bundle = {"manifest": {"code_mode": "READ_ONLY"}}
+    _, allowed = rework.inputs_for(tmp_path, order, finding, bundle)
+    assert {key: values for key, values in allowed.items() if values} == {
+        "ADD_USPEC": {operation}, "DECISION": {rework.gate.REPORT},
+    }
+    assert not rework.set_addition_cases({**finding, "action": finding["action"].replace("(b)", "(c)")}, operation)
+    monkeypatch.setattr(rework.design, "operation_sources", lambda *_: {"direct": [{"id": parent}]})
+    monkeypatch.setattr(rework.design, "op_material", lambda *_: [])
+    enabled = {"form": "when", "condition": "the peripheral is disabled", "response": "enable the peripheral",
+               "requirements": [parent], "oracle": "Observe the enabled state.", "authority": "Delivered C."}
+    repeated = {**enabled, "condition": "the peripheral is already enabled", "response": "retain its enabled state"}
+    proposal = {"case_a": enabled, "case_b": repeated}
+    plan = {"action": "ADD_USPEC", "target": operation}
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            if task.startswith("repair-"):
+                assert schema["required"] == list(proposal)
+                assert verify({"case_a": enabled})[0].startswith("SWE3_ASSIGNED_OBLIGATIONS_REQUIRED")
+                assert verify({"case_a": enabled, "case_b": enabled})
+                answer = proposal
+            else:
+                excerpts = next(row["text"] for row in evidence if row["path"] == "exact-corrected-excerpts")
+                assert set(json.loads(excerpts)["new_statements"]) == {"USPEC-LL-07-01002", "USPEC-LL-07-01003"}
+                answer = {"corrected_excerpt_ref": "new_statements"}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": "author-receipt"}
+
+    rework.repair_one(tmp_path, tmp_path, order, bundle, Author(), finding, plan, {"baseline": "frozen"})
+    after = json.loads((tmp_path / "stages/specification.json").read_bytes())["evidence"][operation]["answer"]["items"]
+    assert after == [prior, rework.design.spec_item(operation, enabled), rework.design.spec_item(operation, repeated)]
+    new = {f"USPEC-LL-07-0100{i}": {**item, "operation": operation} for i, item in enumerate(after[1:], 2)}
+    checked = {**before, "items": {**before["items"], **new}}
+    save(interface, checked)
+    verification = {"baseline": "verified", "summary": {"compile": {"status": "PASS"}, "delivered_checks": {}}}
+    assert rework.self_check(Author(), plan, finding, before, tmp_path, tmp_path, verification, {}) == "author-receipt"
+    save(interface, {**checked, "items": {**checked["items"], existing: {**before["items"][existing], "oracle": "Changed."}}})
+    with pytest.raises(ValueError, match="SWE3_CORRECTION_CHANGED_PROTECTED_WORK"):
+        rework.self_check(Author(), plan, finding, before, tmp_path, tmp_path, verification, {})
+    checked["items"].pop("USPEC-LL-07-01003")
+    save(interface, checked)
+    with pytest.raises(ValueError, match="SWE3_ASSIGNED_OBLIGATIONS_REQUIRED"):
+        rework.self_check(Author(), plan, finding, before, tmp_path, tmp_path, verification, {})
+
+
 def test_author_checkoff_binds_the_candidate_and_selects_an_exact_changed_excerpt(tmp_path):
     item = "USPEC-HAL-10-01002"
     original = {"statement": "Handle NULL.", "oracle": "Observe the assertion handler."}

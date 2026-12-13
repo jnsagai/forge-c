@@ -29,6 +29,21 @@ PLAN = tasks.obj(
 )
 
 
+def set_addition_cases(finding, operation):
+    """Use a listed set finding to bound all omissions for a single operation."""
+    if finding.get("group") != "sets" or finding.get("check") != "SQ-02" or finding.get("work_product") != "USPEC":
+        return {}
+    action = finding.get("required_action", finding.get("action", "")).strip()
+    request = re.fullmatch(rf"(?i:Add USPECs for) `?{re.escape(operation)}`? (?i:covering)\s*:\s*([^\n]+)", action)
+    if not request:
+        return {}
+    lead, *parts = re.split(r"(?<!\S)\(([a-z])\)\s+(?=\S)", request[1])
+    labels, descriptions = parts[::2], [text.strip().rstrip(";") for text in parts[1::2]]
+    if lead or len(labels) < 2 or labels != [chr(ord("a") + i) for i in range(len(labels))] or not all(descriptions):
+        return {}
+    return {f"case_{label}": text for label, text in zip(labels, descriptions)}
+
+
 def inputs_for(ws, order, finding, bundle):
     interfaces = read(ws / "workproducts/SWE.3/operation_interfaces.json")
     key = finding["scope_id"]
@@ -54,6 +69,10 @@ def inputs_for(ws, order, finding, bundle):
     configured = swe3_module.rules(bundle).get("conformance", {})
     data["CODE"] = data["CONTRACT"] & configured.keys() & observed_faults if qualified else set()
     data["DECISION"] = {gate.REPORT}
+    assigned_operations = {op for op in data["ADD_USPEC"] if set_addition_cases(finding, op)}
+    if assigned_operations:
+        data["ADD_USPEC"] = assigned_operations
+        data = {kind: values if kind in {"ADD_USPEC", "DECISION"} else set() for kind, values in data.items()}
     if finding["group"] == "items":
         data["USPEC"] = {key}
         if finding.get("check") == "IQ-05":
@@ -147,14 +166,15 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, prev
     after = read(ws / "workproducts/SWE.3/operation_interfaces.json")
     changes = semantic_changes(before, after)
     kind, target = plan["action"], plan["target"]
+    cases = set_addition_cases(finding, target) if kind == "ADD_USPEC" else {}
     allowed = {"items": set(), "operations": set(), "views": set()}
     if kind == "USPEC":
         allowed["items"].add(target)
     elif kind in {"ADD_USPEC", "SPLIT_USPEC"}:
         op = before["items"][target]["operation"] if kind == "SPLIT_USPEC" else target
         added = {k for k in after["items"].keys() - before["items"].keys() if after["items"][k]["operation"] == op}
-        if len(added) != 1:
-            raise ValueError("SWE3_ONE_NEW_OBLIGATION_REQUIRED")
+        if len(added) != (len(cases) if cases else 1):
+            raise ValueError("SWE3_ASSIGNED_OBLIGATIONS_REQUIRED" if cases else "SWE3_ONE_NEW_OBLIGATION_REQUIRED")
         allowed["items"] = added | ({target} if kind == "SPLIT_USPEC" else set())
         if kind == "SPLIT_USPEC" and (
             target not in after["items"] or after["items"][target]["statement"] == before["items"][target]["statement"]
@@ -171,7 +191,10 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, prev
     if kind in SPEC_ACTIONS | {"CONTRACT", "VIEW"} and not any(changes.values()):
         raise ValueError("SWE3_CORRECTION_DID_NOT_CHANGE_ITS_SUBJECT")
     excerpts = {}
-    if kind == "SPLIT_USPEC":
+    if cases:
+        corrected = {key: after["items"][key] for key in changes["items"]}
+        excerpts = {"new_statements": {key: row["statement"] for key, row in corrected.items()}}
+    elif kind == "SPLIT_USPEC":
         corrected = {key: after["items"][key] for key in changes["items"]}
         excerpts = {"both_statements": {key: row["statement"] for key, row in corrected.items()}}
     elif kind in {"USPEC", "ADD_USPEC"}:
@@ -212,7 +235,9 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, prev
         tasks.source("scope-comparison", changes),
     ]
     if excerpts:
-        if kind == "SPLIT_USPEC":
+        if cases:
+            instruction = "Select new_statements from exact-corrected-excerpts and explain how each assigned case is covered."
+        elif kind == "SPLIT_USPEC":
             instruction = "Select both_statements from exact-corrected-excerpts and explain how both original obligations are covered."
         elif kind == "VIEW":
             instruction = "Select the exact changed diagram line or deletion anchor from exact-corrected-excerpts."
@@ -356,6 +381,7 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         direct = {r["id"] for r in source["direct"]}
         item_schema = design.spec_item_schema(direct)
         split = kind == "SPLIT_USPEC"
+        cases = set_addition_cases(finding, op) if kind == "ADD_USPEC" else {}
         single_item = kind == "USPEC" and finding["group"] == "items"
         word_edit = duplicate_oracle_word_repair(finding, items[idx]) if single_item else None
         oracle_edit = (word_edit or oracle_locator_repair(finding, items[idx])) if single_item else None
@@ -391,10 +417,14 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                                              for field in ("statement", "oracle")}}]
             elif split:
                 amended = [design.spec_item(op, answer[k], source.get("code")) for k in ("first", "second")]
+            elif cases:
+                if set(answer) != cases.keys():
+                    raise ValueError("SWE3_ASSIGNED_OBLIGATIONS_REQUIRED:provide one source-backed item for each assigned case")
+                amended = [design.spec_item(op, answer[key], source.get("code")) for key in cases]
             else:
                 amended = [design.spec_item(op, answer, source.get("code"))]
             changed = list(items)
-            changed[idx:idx + 1] = amended[:1]
+            changed[idx:idx + 1] = amended if cases else amended[:1]
             if split:
                 parents = set(items[idx]["requirements"])
                 if amended[0]["statement"] == items[idx]["statement"] or set().union(
@@ -444,6 +474,15 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                                                              "registers": sorted(registers)}
             sources.append(tasks.source("requested-terminology-replacement", terms))
             schema = tasks.obj(replacement={"type": "string", "enum": choices})
+        elif cases:
+            prompt = (
+                "Add one separately observable EARS obligation for each listed case of this single operation. "
+                "Use the supplied C, hardware authorities and allocated requirements. Document the actual caller "
+                "preconditions and implemented limits. Preserve every existing specification and keep unsupported "
+                "inputs outside the guaranteed outcomes. Each new case needs its own verification oracle. "
+            ) + design.EARS_FORMAT
+            sources.extend((tasks.source("assigned-completeness-cases", cases), tasks.source("existing-specifications", items)))
+            schema = tasks.obj(**dict.fromkeys(cases, item_schema))
         else:
             prompt = (
                 "Complete this atomicity finding by giving the two separate EARS obligations already in the assigned USPEC. "
@@ -673,6 +712,7 @@ def run(ws, root, order, bundle, criteria, runner):
         options = {k: sorted(v) for k, v in permitted.items() if v}
         comparisons = previous_attempts(state["history"], target)
         split = "SPLIT_USPEC" in options
+        grouped_addition = any(set_addition_cases(finding, op) for op in permitted["ADD_USPEC"])
         plan_schema = PLAN
         if split:
             action = PLAN["properties"]["action"]
@@ -701,6 +741,9 @@ def run(ws, root, order, bundle, criteria, runner):
             "Source code may change only for a proven hardware disagreement with a permitted CODE target."
             + (" To split the assigned compound item into two atomic obligations, select SPLIT_USPEC and its exact ID."
                if split else "")
+            + (" Use ADD_USPEC for all listed omissions of the named operation. Use DECISION if the supplied sources "
+               "justify leaving one or more cases outside the operation's requirements."
+               if grouped_addition else "")
             + (" Use the previous comparisons to retain proven parts of the correction and account for specific "
                "regressions. Keep unrelated work fixed and report any issue outside the assigned scope."
                if comparisons else ""),
