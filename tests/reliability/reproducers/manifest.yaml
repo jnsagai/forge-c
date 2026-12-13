@@ -3297,3 +3297,17 @@ reproducers:
   - swe3.contradicts_register_clear_mask
   root_cause: The inspector validator checks replacements of numeric masks bound to whole field groups and misses newly proposed zero tests for a named physical field.
   remedy: Resolve the named register and field from the sealed hardware evidence and reject a proposed mask that omits any of that field's verified bits.
+- id: RPR-192
+  script: rpr192_swe3_split_renumbers_reviewed_uspecs.py
+  sha256: 2f842d85c6b3489b6fe979cae2ee355e5891e461e7c2dba6d0705667d3f38eb9
+  symptom_signature: splitting one SWE.3 obligation renumbers surrounding specifications even when their full evidence is unchanged
+  observed_in: Omniverse2 TIM SWE.3 module run 05, six extra clock-source USPECs shifted eight unchanged items
+  baseline_revision: 4129e2262399574a577ee9d50409a537f4f9c885
+  fix_revision: 3a33374a6b633d1b9abdee8f62d2ad50222c9d4e
+  error_codes:
+  - SWE3_REVIEW_RECEIPT_UNBOUND
+  operations:
+  - swe3.staged_design
+  - swe3.preserve_specification_positions
+  root_cause: USPEC IDs use their assembled list positions, so inserting a split group's extra items shifts the existing identifiers downstream.
+  remedy: Verify the prior scoped independent checkpoint, retain exact unchanged items at their prior positions and append extra items from one unambiguous split.
