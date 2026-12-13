@@ -469,6 +469,8 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
             tasks.source("prior-item", items[idx] if idx < len(items) else {}),
             tasks.source("current-contract", design_rows["operations"][op]["answer"]),
         ]
+        if idx < len(items) and (claims := design.register_clear_claims(bundle, op, items[idx])):
+            sources.append(tasks.source(design.REGISTER_CLEAR_EVIDENCE, claims))
         if word_edit is not None:
             prompt = ("Apply the independent editorial correction to the assigned oracle only. "
                       "Return the supplied oracle with the duplicated word removed.")

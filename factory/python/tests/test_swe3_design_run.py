@@ -185,6 +185,65 @@ def test_uspec_transport_artifacts_get_a_field_scoped_author_correction(tmp_path
     assert rows == [design.spec_item(op, clean), design.spec_item(op, {**row2, "authority": clean["authority"]})]
 
 
+@pytest.mark.parametrize("family,mode_bits,select_bits,expected", [
+    ("TIM", (16, 2, 1, 0), (21, 20, 6, 5, 4), "0x00310077"),
+    ("SPI", (10, 2, 1, 0), (23, 12, 11, 6, 4), "0x00801C57"),
+])
+def test_swe3_register_clear_oracle_and_inspector_use_the_same_physical_bits(tmp_path, family, mode_bits, select_bits, expected):
+    from hashlib import sha256
+
+    from forge_factory.lrtx import swe3_design as design, swe3_review as review
+
+    register = f"{family}_CTRL"
+    operation = f"HAL_{family}_Configure"
+    manual = "inputs/RM-test-registers.md"
+    header = "inputs/vendor/device.h"
+    snippets = {
+        manual: f"#### 2.1 Control ({register})\nAddress offset: 0x10\n" + "\n".join(
+            f"Bits {', '.join(map(str, positions))} {field}[{len(positions) - 1}:0]: mode selection"
+            for field, positions in (("MODE", mode_bits), ("SEL", select_bits))
+        ),
+        header: "\n".join(
+            f"#define {register}_{field}_Pos ({min(positions)}UL)\n"
+            f"#define {register}_{field}_Msk ({sum(1 << (bit - min(positions)) for bit in positions):#x}UL << {register}_{field}_Pos)\n"
+            f"#define {register}_{field} {register}_{field}_Msk"
+            for field, positions in (("MODE", mode_bits), ("SEL", select_bits))
+        ),
+    }
+    hashes = {path: sha256(text.encode()).hexdigest() for path, text in snippets.items()}
+    for path, text in snippets.items():
+        file = tmp_path / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+    body = (f"value = handle->Instance->CTRL; value &= ~({register}_MODE | {register}_SEL); "
+            "handle->Instance->CTRL = value;")
+    bundle = {"source": tmp_path, "files": hashes, "delivery": {"files": [{"path": header, "sha256": hashes[header]}]},
+              "catalog": {operation: {"path": "driver.c", "locator": f"{operation}:L1-L5", "text": body}}}
+    item = {"oracle": f"Read {register} at the write. (REG & 0x7FU) == 0 (MODE and SEL cleared)."}
+    claim, = design.register_clear_claims(bundle, operation, item)
+    assert claim["expected_mask"] == expected and not claim["correct"]
+    assert [field["bits"] for field in claim["fields"]] == [list(mode_bits), list(select_bits)]
+    assert design.register_clear_claims(bundle, operation, {"oracle": item["oracle"].replace("REG &", "OTHER &")}) == []
+    assert design.register_clear_claims(bundle, operation, {"oracle": item["oracle"].replace("MODE and SEL", "MODE")}) == []
+    fixed = {"oracle": item["oracle"].replace("0x7F", expected)}
+    assert design.register_clear_claims(bundle, operation, fixed)[0]["correct"]
+    spec = "USPEC-HAL-01-01001"
+    sources = review.specification_item_sources(bundle, operation, [], spec, item)
+    finding = {"status": "FINDING", "classification": "TECHNICAL", "work_product": "USPEC", "target": spec,
+               "action": "Replace the mask 0x7FU with 0xFFU.", "reference": "E01", "quotation": "MODE and SEL cleared",
+               "evaluation": "Check the documented fields."}
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            errors = verify({"IQ-02": finding})
+            assert errors == [f"SWE3_REVIEW_REGISTER_CLEAR_MASK:IQ-02:use the manual and delivered mask {expected}"]
+            answer = {"IQ-02": {**finding, "action": f"Replace the mask 0x7FU with {expected}U."}}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": "inspected-source-mask"}
+
+    assert review.inspect(Inspector(), spec, [("IQ-02", "Source conformance")], sources)["IQ-02"]["status"] == "FINDING"
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design

@@ -103,9 +103,23 @@ def guideline(ws: Path, m: dict) -> dict:
 # ---- SWE3-08 ---------------------------------------------------------------------------------------------------
 def _expected_mask(token: str, reg: str, field: str, rm: dict) -> tuple[str, int] | None:
     """('mask'|'pos', value) the RM gives for <PPP>_<REG>_<FIELD>[_Msk|_Pos|_<n>], None when the field is unknown."""
+    from ..inspection.regmap import field_positions
+
     fields = rm[reg]["fields"]
     kind = "pos" if token.endswith("_Pos") else "mask"
     f = re.sub(r"_(Msk|Pos)$", "", field)
+    discrete = rm[reg].get("discrete_fields", {})
+    if f in discrete:
+        positions = field_positions(rm[reg], f)
+        return (kind, min(positions) if kind == "pos" else sum(1 << position for position in positions))
+    base, _, digit = f.rpartition("_")
+    if base in discrete and digit.isdecimal():
+        positions = field_positions(rm[reg], base)
+        index = int(digit)
+        if index >= len(positions):
+            return None
+        position = positions[-1 - index]
+        return (kind, position if kind == "pos" else 1 << position)
     bit = None
     if f not in fields and re.fullmatch(r".+_\d+", f) and f.rsplit("_", 1)[0] in fields:  # one bit of a field: SYSSW_0
         f, bit = f.rsplit("_", 1)[0], int(f.rsplit("_", 1)[1])

@@ -39,6 +39,17 @@ TYPED_DECLARATION = re.compile(
 DIRECT_BIT_WRITE = re.compile(
     r"\{\s*(SET_BIT|CLEAR_BIT)\s*\(\s*\w+\s*->\s*(\w+)\s*,\s*([A-Z][A-Z0-9_]+)\s*\)\s*;\s*\}\s*$"
 )
+REGISTER_PATH = r"[A-Za-z_]\w*(?:\s*->\s*[A-Za-z_]\w*)+"
+REGISTER_CLEAR_SEQUENCE = re.compile(
+    rf"\b(?P<temporary>[A-Za-z_]\w*)\s*=\s*(?P<read>{REGISTER_PATH})\s*;\s*"
+    r"(?P<clear>(?:(?P=temporary)\s*&=\s*~\s*\(\s*[A-Z][A-Z0-9_]*(?:\s*\|\s*[A-Z][A-Z0-9_]*)*\s*\)\s*;\s*)+)"
+    rf"(?P<write>{REGISTER_PATH})\s*=\s*(?P=temporary)\s*;",
+)
+NUMERIC_CLEAR_ORACLE = re.compile(
+    r"\(\s*(?P<register>[A-Za-z_]\w*)\s*&\s*(?P<mask>0x[0-9a-f]+)[ul]*\s*\)\s*==\s*(?:0x)?0[ul]*"
+    r"\s*\((?P<fields>[^()\n]{1,250})\)", re.I,
+)
+REGISTER_CLEAR_EVIDENCE = "verified-register-clear-masks"
 BIT_MACRO_EXPANSIONS = {"SET_BIT": "(REG,BIT)((REG)|=(BIT))", "CLEAR_BIT": "(REG,BIT)((REG)&=~(BIT))"}
 C_LOCATOR = re.compile(
     r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
@@ -687,6 +698,10 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     mask_names = {issue.split(":", 2)[1] for issue in masks}
     oracle = c_symbol_reference_issues(item["oracle"], operation_code, "SWE3_USPEC_ORACLE_REFERENCE")
     oracle.extend(direct_bit_specification_issues(bundle, op, item))
+    oracle.extend(f"SWE3_USPEC_REGISTER_CLEAR_MASK:{claim['register']}:{claim['written_mask']} conflicts with "
+                  f"{claim['expected_mask']} from the manual and delivered mask definitions. "
+                  "Bind the oracle to the observed write or to a supported branch outcome."
+                  for claim in register_clear_claims(bundle, op, item) if not claim["correct"])
     if "_" in op:
         oracle.extend(source_identifier_case_issues(item["oracle"], {op}, {op, *bundle.get("functions", {})},
                                                     "SWE3_USPEC_ORACLE_SYMBOL_CASE"))
@@ -1359,12 +1374,15 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 "Return exactly one corrected obligation for the original action. Keep other obligations out of this correction. "
                 if scoped else "Split separate supported actions into independently testable items, each with its own oracle. "
             )
+            clear_sources = []
+            if "SWE3_USPEC_REGISTER_CLEAR_MASK" in issue_types:
+                clear_sources.append(tasks.source(REGISTER_CLEAR_EVIDENCE, register_clear_claims(bundle, op, row)))
             fix = runner.perform(
                 "author",
                 f"amend-uspec-{op}-{index}",
                 f"Correct only this proposed obligation for {op}. Preserve all its supported behavior and parents. {scope}"
                 "Check the actual vendor code and hardware authority for each action. " + EARS_FORMAT,
-                [*material, tasks.source("item-to-correct", row), tasks.source("failed-checks", problems)],
+                [*material, tasks.source("item-to-correct", row), tasks.source("failed-checks", problems), *clear_sources],
                 tasks.obj(items=amendment),
                 verify_amendment,
                 criteria=author_rules(bundle),
@@ -1816,6 +1834,114 @@ def sealed_bit_definitions(source, headers):
             for name, body in directive.findall(strip_comments(raw.decode("utf-8"))):
                 definitions[name].add(re.sub(r"\s+", "", body))
     return definitions
+
+
+@lru_cache(maxsize=8)
+def sealed_register_sections(source, inputs, prefix):
+    from ..inspection.regmap import parse_section
+    from .swe3_sources import manual_sections
+
+    manuals = {}
+    for path, digest in inputs:
+        raw = input_file(source, path).read_bytes()
+        if sha256_bytes(raw) != digest:
+            raise ValueError(f"SWE3_REGISTER_MANUAL_CHANGED:{path}")
+        manuals[path] = raw
+    sections = defaultdict(list)
+    for path, raw in manual_sections(manuals).items():
+        if register := parse_section(raw.decode(), prefix):
+            sections[register["name"]].append((path, register))
+    return sections
+
+
+def sealed_device_mask(definitions, symbol):
+    mask = definitions.get(symbol + "_Msk", ())
+    position = definitions.get(symbol + "_Pos", ())
+    if definitions.get(symbol) != {symbol + "_Msk"} or len(mask) != 1 or len(position) != 1:
+        return None
+    body = re.fullmatch(rf"\((0[xX][0-9a-fA-F]+|0|[1-9][0-9]*)[uUlL]*<<{re.escape(symbol)}_Pos\)", next(iter(mask)))
+    shift = re.fullmatch(r"\((0|[1-9][0-9]?)[uUlL]*\)", next(iter(position)))
+    if not body or not shift or int(shift[1]) > 31:
+        return None
+    literal = body[1]
+    value = int(literal, 16 if literal.lower().startswith("0x") else 10) << int(shift[1])
+    return value if 0 < value <= 0xFFFFFFFF else None
+
+
+def register_clear_groups(bundle, op):
+    """Resolve straight-line register clears using the same physical bits in the manual and delivered header."""
+    from ..inspection.regmap import field_positions
+
+    code = bundle.get("catalog", {}).get(op)
+    if not code or "source" not in bundle:
+        return []
+    sequence = REGISTER_CLEAR_SEQUENCE.search(strip_comments(code["text"]))
+    if sequence is None or re.sub(r"\s+", "", sequence["read"]) != re.sub(r"\s+", "", sequence["write"]):
+        return []
+    register = sequence["read"].rsplit("->", 1)[-1].strip()
+    groups = [C_IDENTIFIER.findall(expr) for expr in re.findall(r"~\s*\(([^()]*)\)", sequence["clear"])]
+    prefix = groups[0][0].partition("_")[0]
+    register_name = f"{prefix}_{register}"
+    if not all(name.startswith(register_name + "_") for group in groups for name in group):
+        return []
+    manuals = tuple(sorted((path, digest) for path, digest in bundle["files"].items()
+                           if Path(path).parent.as_posix() == "inputs" and Path(path).name.startswith("RM") and path.endswith(".md")))
+    sections = sealed_register_sections(bundle["source"], manuals, prefix).get(register_name, [])
+    if not sections or not any(row.get("discrete_fields") for _, row in sections):
+        return []
+    headers = tuple(sorted((row["path"], row["sha256"]) for row in bundle["delivery"]["files"] if row["path"].endswith(".h")))
+    definitions = sealed_bit_definitions(bundle["source"], headers)
+    evidence = []
+    for group in groups:
+        details = []
+        for symbol in group:
+            field = symbol.removeprefix(register_name + "_")
+            layouts = {field_positions(row, field) for _, row in sections}
+            if len(layouts) != 1 or not (positions := next(iter(layouts))):
+                break
+            mask = sum(1 << position for position in positions)
+            if sealed_device_mask(definitions, symbol) != mask:
+                break
+            details.append({"symbol": symbol, "field": field, "bits": list(positions), "mask": mask})
+        if len(details) == len(group):
+            mask = 0
+            for detail in details:
+                mask |= detail["mask"]
+            evidence.append({"register": register_name, "fields": details, "expected_mask": f"0x{mask:08X}",
+                             "manual_sections": [path for path, _ in sections],
+                             "source": f"{code['path']}#{code['locator']}",
+                             "observation": "At this register write. Later branches can write the register again."})
+    return evidence
+
+
+def register_clear_claims(bundle, op, item):
+    oracle = item.get("oracle", "")
+    matches = list(NUMERIC_CLEAR_ORACLE.finditer(oracle))
+    if not matches:
+        return []
+    groups = register_clear_groups(bundle, op)
+    names = {field["field"] for group in groups for field in group["fields"]}
+    claims = []
+    for match in matches:
+        fields = set(C_IDENTIFIER.findall(match["fields"].upper())) & names
+        for group in groups:
+            prefix, _, register = group["register"].partition("_")
+            register_pattern = rf"\b(?:{prefix}x?_)?{register}\b"
+            explicit = re.fullmatch(register_pattern, match["register"], re.I)
+            implicit = match["register"].upper() == "REG" and re.search(register_pattern, oracle, re.I)
+            if (explicit or implicit) and fields == {field["field"] for field in group["fields"]}:
+                claims.append({**group, "written_mask": match["mask"], "correct": int(match["mask"], 16) == int(group["expected_mask"], 16)})
+    return claims
+
+
+def contradicts_register_clear_mask(claims, action):
+    """Detect replacements of a bound mask with another value unsupported by the sources."""
+    replacements = re.findall(r"\b(0x[0-9a-f]+)[ul]*\s+(?:to|with)\s+(0x[0-9a-f]+)[ul]*\b", action, re.I)
+    for previous, replacement in replacements:
+        expected = {claim["expected_mask"] for claim in claims if int(claim["written_mask"], 16) == int(previous, 16)}
+        if len(expected) == 1 and int(replacement, 16) != int(next(iter(expected)), 16):
+            return next(iter(expected))
+    return None
 
 
 def direct_bit_effects(bundle, contracts):

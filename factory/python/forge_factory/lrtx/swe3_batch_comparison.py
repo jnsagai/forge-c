@@ -71,13 +71,12 @@ def freeze(root, unit_id, selected):
             receipt = verified_inspection(root, spec, checks)
             if receipt["model"] != profile.role_models(sealed_profile)["inspector"]:
                 raise ValueError(f"SWE3_BATCH_INSPECTOR_CHANGED:{spec}")
+            sources = [*review.op_material(bundle, unit, op), tasks.source("unit-design", operation)]
             cases[spec] = {
                 "id": spec,
                 "expected": dispositions(receipt["answer"]),
                 "inspection_receipt": receipt["receipt_sha256"],
-                "inputs": [
-                    *review.op_material(bundle, unit, op), tasks.source("unit-design", operation), tasks.source(spec, item),
-                ],
+                "inputs": review.specification_item_sources(bundle, op, sources, spec, item),
                 "digests": review.specification_digest_evidence(bundle, op, operation, item),
             }
     if cases.keys() != chosen:
