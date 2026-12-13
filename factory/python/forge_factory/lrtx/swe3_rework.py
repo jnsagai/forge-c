@@ -52,6 +52,15 @@ def set_addition_cases(finding, operation):
     return {f"case_{label}": text for label, text in zip(labels, descriptions)}
 
 
+def assigned_oracle_only(finding):
+    if finding.get("group") != "items" or finding.get("work_product") != "USPEC":
+        return False
+    if finding.get("check") not in {"IQ-02", "IQ-06"}:
+        return False
+    target = re.escape(finding["scope_id"])
+    return bool(re.fullmatch(rf"{target}[\s.:]+(?i:oracle(?: field)?)", finding.get("target", "")))
+
+
 def inputs_for(ws, order, finding, bundle):
     interfaces = read(ws / "workproducts/SWE.3/operation_interfaces.json")
     key = finding["scope_id"]
@@ -93,6 +102,8 @@ def inputs_for(ws, order, finding, bundle):
             finding, interfaces["items"][key], interfaces["operations"][op], bundle,
         ):
             data = {kind: (values if kind == "USPEC" else set()) for kind, values in data.items()}
+        elif assigned_oracle_only(finding):
+            data = {kind: values if kind in {"USPEC", "DECISION"} else set() for kind, values in data.items()}
     if finding["group"] == "presentation":
         data = {kind: (values if kind == "DECISION" else set()) for kind, values in data.items()}
     return interfaces, data
@@ -444,11 +455,12 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         split = kind == "SPLIT_USPEC"
         cases = set_addition_cases(finding, op) if kind == "ADD_USPEC" else {}
         single_item = kind == "USPEC" and finding["group"] == "items"
+        oracle_only = single_item and assigned_oracle_only(finding)
         word_edit = duplicate_oracle_word_repair(finding, items[idx]) if single_item else None
         oracle_edit = (word_edit or oracle_locator_repair(finding, items[idx])) if single_item else None
         authority_edit = (
             digest_scope_repair(finding, scope["items"][target], scope["operations"][op], bundle)
-            if single_item and oracle_edit is None else None
+            if single_item and not oracle_only and oracle_edit is None else None
         )
         rule = swe3_module.rules(bundle).get("register_scope")
         registers = (
@@ -456,11 +468,11 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
             if single_item and rule and re.search(rule["mention_pattern"], finding.get("action", "")) else ()
         )
         terminology = (terminology_repair(finding, items[idx], registers=registers)
-                       if single_item and oracle_edit is None and authority_edit is None else None)
+                       if single_item and not oracle_only and oracle_edit is None and authority_edit is None else None)
 
         def revision(answer):
-            if oracle_edit is not None:
-                if answer["oracle"] != oracle_edit:
+            if oracle_edit is not None or oracle_only:
+                if oracle_edit is not None and answer["oracle"] != oracle_edit:
                     if word_edit is not None:
                         raise ValueError("SWE3_ORACLE_WORD_ONLY:remove only the assigned duplicate word")
                     raise ValueError("SWE3_ORACLE_LOCATOR_ONLY:replace only the assigned locator and preserve all other text")
@@ -537,6 +549,11 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                                                              "registers": sorted(registers)}
             sources.append(tasks.source("requested-terminology-replacement", terms))
             schema = tasks.obj(replacement={"type": "string", "enum": choices})
+        elif oracle_only:
+            prompt = ("Correct only the test oracle for the assigned item. Use the fixed statement and delivered evidence "
+                      "to align both the test setup and expected observation. Keep the condition, obligation, authority "
+                      "and allocated parents unchanged. Return the complete corrected oracle.")
+            schema = tasks.obj(oracle=T)
         elif cases:
             prompt = (
                 "Add one separately observable EARS obligation for each listed case of this single operation. "

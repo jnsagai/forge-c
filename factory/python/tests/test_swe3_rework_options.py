@@ -123,6 +123,52 @@ def test_exact_uspec_repair_preserves_unrelated_fields(tmp_path, monkeypatch, co
     assert result["answer"]["items"] == [{**item, **corrected}]
 
 
+@pytest.mark.parametrize(("family", "check", "label"), [("TIM", "IQ-02", "oracle"), ("SPI", "IQ-06", "oracle field")])
+def test_explicit_oracle_repair_preserves_the_obligation(tmp_path, monkeypatch, family, check, label):
+    from forge_factory.lrtx import structured
+
+    uid, sid = "SWU-HAL-03", "USPEC-HAL-03-01001"
+    operation, parent = f"HAL_{family}_Start", "SWR-003"
+    item = {"statement": f"When the instance is busy, the {operation} function shall leave its control register unchanged.",
+            "oracle": "Call with an idle handle and verify the register changed.", "authority": "Delivered C L6-L8.",
+            "requirements": [parent]}
+    neighbor = {**item, "statement": f"The {operation} function shall preserve its error status."}
+    save(tmp_path / "workproducts/SWE.3/operation_interfaces.json", {
+        "items": {sid: {**item, "operation": operation, "unit": uid}},
+        "operations": {operation: {"id": uid}}, "views": {},
+    })
+    save(tmp_path / vendor.REPORT, {"applicable": False})
+    save(tmp_path / "stages/detailed_design.json", {"evidence": {"operations": {operation: {"answer": {}}}}})
+    save(tmp_path / "stages/decomposition.json", {"evidence": {}})
+    save(tmp_path / "stages/specification.json", {
+        "evidence": {operation: {"answer": {"items": [item, neighbor]}, "receipt_sha256": "original-spec"}},
+    })
+    bundle = {"manifest": {"code_mode": "READ_ONLY"}}
+    order = {"order_sha256": "order", "units": [{"id": uid, "operations": [{"operation": operation}]}]}
+    finding = {"group": "items", "scope_id": sid, "work_product": "USPEC", "check": check,
+               "target": f"{sid} {label}", "required_action": "Use a busy handle and observe no change."}
+    monkeypatch.setattr(rework.design, "operation_sources", lambda *_: {"direct": [{"id": parent}]})
+    monkeypatch.setattr(rework.design, "op_material", lambda *_: [])
+    _, allowed = rework.inputs_for(tmp_path, order, finding, bundle)
+    assert {kind for kind in allowed if allowed[kind]} == {"USPEC", "DECISION"}
+    assert not rework.assigned_oracle_only({**finding, "target": f"{sid} statement and oracle"})
+    assert not rework.assigned_oracle_only({**finding, "target": f"{sid}9 oracle"})
+    answer = {"oracle": "Call with a busy handle and verify the register did not change."}
+
+    class Author:
+        def perform(self, role, task, prompt, sources, schema, verify, **kwargs):
+            assert role == "author" and task == f"repair-{operation}-uspec"
+            assert schema["required"] == ["oracle"]
+            assert structured.validate({**answer, "statement": "Unassigned modification."}, schema)
+            assert not structured.validate(answer, schema) and not verify(answer)
+            return {"answer": answer, "receipt_sha256": "author-receipt"}
+
+    rework.repair_one(tmp_path, tmp_path, order, bundle, Author(), finding,
+                      {"action": "USPEC", "target": sid}, {"baseline": "parent"})
+    result = json.loads((tmp_path / "stages/specification.json").read_bytes())["evidence"][operation]
+    assert result["answer"]["items"] == [{**item, **answer}, neighbor]
+
+
 def test_digest_scope_repair_only_changes_the_authority_field(tmp_path, monkeypatch):
     from forge_factory.common import sha256_bytes
 
