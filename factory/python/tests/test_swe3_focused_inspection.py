@@ -109,6 +109,10 @@ def test_whole_specification_review_requires_independent_evidence_for_an_additio
                 "classification": "TECHNICAL", "work_product": "USPEC",
             }
             assert verify({key: finding})[0].startswith("SWE3_WHOLE_SPEC_DUPLICATE:S3-SP-02:")
+            suffix_with_metadata = local_action.split("implementation ", 1)[1] + '","check":"SQ-05"'
+            assert suffix_with_metadata in inputs[0]["text"]
+            crossed_field = {**finding, "quotation": suffix_with_metadata}
+            assert verify({key: crossed_field})[0].startswith("SWE3_WHOLE_SPEC_DUPLICATE:S3-SP-02:")
             assert not verify({key: {**finding, "status": "PASS", "action": "", "target": "",
                                      "classification": "NONE", "work_product": "NONE"}})
             assert not verify({key: {**finding, "reference": "E02", "quotation": cross_unit_trace,

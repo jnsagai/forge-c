@@ -293,15 +293,9 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
         section = checks[start : start + batch]
         evidence = [*inputs, *(s for key, _ in section for s in (criterion_sources or {}).get(key, []))]
         paired_correction = any(s["path"] == "assigned-local-correction-and-regression-evidence" for s in evidence)
-        recorded_set_actions = {}
-        if any(s["path"] == "specification-trace-scope" for s in evidence):
-            for index, source in enumerate(evidence, 1):
-                if source["path"] == "set-quality-assessment":
-                    recorded_set_actions[f"E{index:02d}"] = [
-                        " ".join(row["action"].split())
-                        for rows in json.loads(source["text"]).values()
-                        for row in rows if row["status"] == "FINDING"
-                    ]
+        set_summary_refs = {
+            f"E{index:02d}" for index, source in enumerate(evidence, 1) if source["path"] == "set-quality-assessment"
+        } if any(s["path"] == "specification-trace-scope" for s in evidence) else set()
         sources = [tasks.source(f"E{n:02d}", s["path"] + "\n" + s["text"]) for n, s in enumerate(evidence, 1)]
         refs = {f"E{n:02d}": " ".join(s["text"].split()) for n, s in enumerate(evidence, 1)}
         item_labels = {
@@ -345,11 +339,9 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     or row["target"] != presentation_source["path"] or row["quotation"] not in presentation_source["text"]
                 ):
                     errors.append("SWE3_REVIEW_PRESENTATION_BINDING:" + key + ":" + presentation_guidance)
-                if key == "S3-SP-02" and finding and body_quote and any(
-                    quote in action for action in recorded_set_actions.get(row["reference"], ())
-                ):
-                    errors.append("SWE3_WHOLE_SPEC_DUPLICATE:S3-SP-02:the cited action is already recorded under its unit "
-                                  "set check; cite distinct trace or coverage evidence for an additional finding")
+                if key == "S3-SP-02" and finding and body_quote and row["reference"] in set_summary_refs:
+                    errors.append("SWE3_WHOLE_SPEC_DUPLICATE:S3-SP-02:use the unit set summary to reconcile existing findings. "
+                                  "Cite the underlying trace or coverage evidence for an additional finding.")
                 if paired_correction and key == "S3-VE-03" and finding and row["classification"] == "MISSING_EVIDENCE":
                     if re.match(
                         r"\s*(?:complete|perform|record|provide|produce)\s+(?:the\s+)?"
@@ -771,8 +763,8 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
                 "directions for the complete scope, including inconsistencies between units. Reconcile all recorded "
                 "unit set findings at their original check and scope. Report any independently evidenced additional "
                 "defect, including an overlooked unit problem or broader effects supported by new evidence. A "
-                "corrective action already recorded in the set assessment is evidence of tracking, not evidence "
-                "of a separate defect."
+                "Use the set assessment to reconcile existing unit findings. For an additional defect, cite "
+                "the underlying trace or coverage evidence that demonstrates it."
             )
             outcomes.update(inspect(runner, "whole", [(key, detail + guidance)], specification_evidence,
                                     first=93, **options))
