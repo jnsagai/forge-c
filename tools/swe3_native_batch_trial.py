@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 
 from forge_factory.afo.line_launcher import gpu_lock
+from forge_factory.common import sha256_file
 from forge_factory.lrtx import profile, swe3_batch_comparison as batch, swe3_tasks as tasks
 
 
@@ -134,8 +135,21 @@ def runtime_arguments():
     return settings
 
 
-def run_arm(root, cfg, plan, profile_data, gpu_id, slots, context):
-    arm_path = root / f"arm-{slots}.json"
+def model_resident(provider, model):
+    status = next((row for row in get(provider + "/api/ps")["models"] if row["name"] == model), {})
+    return status.get("size_vram", 0) >= status.get("size", 0) > 0
+
+
+def expected_arguments(args, slots, context, mtp, cache):
+    return (
+        args.get("-np") == str(slots) and args.get("-c") == str(context * slots)
+        and args.get("--spec-type") == "draft-mtp" and args.get("--spec-draft-n-max") == str(mtp)
+        and args.get("--cache-type-k") == args.get("--cache-type-v") == cache
+    )
+
+
+def run_arm(root, cfg, plan, profile_data, gpu_id, name, slots, context, *, ollama, cache):
+    arm_path = root / f"arm-{name}.json"
     model = profile.role_models(profile_data)["inspector"]
     expected = profile_data["models"]["allowed"][model]["digest"]
     provider = f"http://127.0.0.1:{PORTS[0]}"
@@ -154,9 +168,10 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, slots, context):
     with ExitStack() as cleanup:
         model_env = {**os.environ, **profile_data["runtime"]["ollama"], "OLLAMA_HOST": f"127.0.0.1:{PORTS[0]}",
                      "OLLAMA_MODELS": cfg["models"], "OLLAMA_KEEP_ALIVE": "30m", "OLLAMA_DEBUG": "0",
+                     "OLLAMA_NO_CLOUD": "1", "OLLAMA_KV_CACHE_TYPE": cache,
                      "CUDA_VISIBLE_DEVICES": gpu_id, "OLLAMA_NUM_PARALLEL": str(slots),
                      "OLLAMA_CONTEXT_LENGTH": str(context)}
-        model_service = start(cleanup, [cfg["ollama"], "serve"], model_env, capture=True)
+        model_service = start(cleanup, [ollama, "serve"], model_env, capture=True)
         reader = threading.Thread(target=observe_slots, args=(model_service.stdout, metrics), daemon=True)
         reader.start()
         tags = wait_ready(provider + "/api/tags", model_service)
@@ -164,7 +179,7 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, slots, context):
             raise ValueError("SWE3_BATCH_MODEL_DIGEST_CHANGED")
         reasoning = profile_data["gateway"]["reasoning"]
         for port, policy in ((PORTS[1], reasoning), (PORTS[2], {**reasoning, model: {"effort": "none"}})):
-            gateway_env = {**os.environ, "FORGE_STATE_DIR": str(root / f"meters-{slots}-{port}"),
+            gateway_env = {**os.environ, "FORGE_STATE_DIR": str(root / f"meters-{name}-{port}"),
                            "FORGE_GATEWAY_REQUIRE_GPU": "1", "FORGE_GATEWAY_MAX_INFLIGHT": str(slots),
                            "FORGE_GATEWAY_MAX_QUEUE": str(slots), "FORGE_GATEWAY_MAX_WAIT_S": "60",
                            "FORGE_GATEWAY_DROP_RETRIES": "0", "FORGE_GATEWAY_REQUEST_TIMEOUT_S": "600",
@@ -176,6 +191,11 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, slots, context):
                                headers={"Content-Type": "application/json"})
         with urlopen(load_request, timeout=LOAD_TIMEOUT) as response:
             response.read()
+        args = runtime_arguments()
+        if not expected_arguments(args, slots, context, profile_data["runtime"]["llama_server"]["mtp_draft"], cache):
+            raise ValueError(f"SWE3_BATCH_EFFECTIVE_CONFIG_MISMATCH:{name}")
+        if not model_resident(provider, model) or int(gpu("memory.free")) < MIN_FREE_MIB:
+            raise ValueError(f"SWE3_BATCH_GPU_CAPACITY_NOT_VERIFIED:{name}")
         sampler = threading.Thread(target=observe_gpu, daemon=True)
         sampler.start()
         try:
@@ -183,14 +203,63 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, slots, context):
                    "FORGE_SWE3_INSPECTOR_OUTPUT_RECOVERY_URL": f"http://127.0.0.1:{PORTS[2]}/v1"}
             subprocess.run([sys.executable, "-Bm", "forge_factory.lrtx.swe3_batch_comparison", "arm", cfg["plan"],
                             str(slots), str(context), str(arm_path)], env=env, check=True, timeout=ARM_TIMEOUT)
-            resident = next(row for row in get(provider + "/api/ps")["models"] if row["name"] == model)
+            resident = model_resident(provider, model)
             args = runtime_arguments()
         finally:
             sampling.set()
             sampler.join(timeout=10)
     reader.join(timeout=5)
-    return {"arm": tasks.read(arm_path), "args": args, "model": expected, "max_active": metrics["max_active"],
-            "min_free_mib": min(memory, default=-1), "on_gpu": resident["size_vram"] >= resident["size"] > 0}
+    return {"name": name, "arm": tasks.read(arm_path), "args": args, "model": expected, "max_active": metrics["max_active"],
+            "min_free_mib": min(memory, default=-1), "on_gpu": resident}
+
+
+def compare_observed(plan, control, arms, context, caches):
+    mtp = control["runtime"]["llama_server"]["mtp_draft"]
+    runtime = {
+        "source_profile_sha256": plan["profile_sha256"],
+        "verified_arms": [row["arm"]["sha256"] for row in arms],
+        "observed_slots": [int(row["args"].get("-np", 0)) for row in arms],
+        "same_model_precision_and_mtp": len({row["model"] for row in arms}) == 1 and all(
+            expected_arguments(row["args"], slots, context, mtp, cache)
+            for slots, (row, cache) in enumerate(zip(arms, caches, strict=True), 1)
+        ),
+        "entire_model_on_gpu": all(row["on_gpu"] for row in arms),
+        "gpu_headroom_ok": min(row["min_free_mib"] for row in arms) >= MIN_FREE_MIB,
+        "independent_requests_overlapped_on_gpu": arms[1]["max_active"] == 2,
+    }
+    return {**batch.compare(plan, arms[0]["arm"], arms[1]["arm"], runtime), "runtime": runtime,
+            "context_per_request": context, "kv_caches": list(caches),
+            "observations": [{key: value for key, value in row.items() if key != "arm"} for row in arms]}
+
+
+def verified_backends(cfg):
+    for key in ("ollama", "legacy_ollama"):
+        if key in cfg and key + "_sha256" in cfg and sha256_file(Path(cfg[key])) != cfg[key + "_sha256"]:
+            raise ValueError(f"SWE3_BATCH_{key.upper()}_CHANGED")
+    if "legacy_ollama" in cfg and not all(re.fullmatch(r"[a-f0-9]{64}", cfg.get(key + "_sha256", ""))
+                                         for key in ("ollama", "legacy_ollama")):
+        raise ValueError("SWE3_BATCH_UNPINNED_BACKEND")
+
+
+def qualify(root, cfg, plan, control, gpu_id, context):
+    settings = control["runtime"]
+    cache = settings["ollama"]["OLLAMA_KV_CACHE_TYPE"]
+    args = (root, cfg, plan, control, gpu_id)
+    trial = cfg["ollama"]
+    arms = [run_arm(*args, f"same-{slots}", slots, context, ollama=trial, cache=cache) for slots in (1, 2)]
+    paired = compare_observed(plan, control, arms, context, (cache, cache))
+    if "legacy_ollama" not in cfg:
+        return paired
+    result = {"qualified": False, "concurrency_only": paired}
+    if not paired["qualified"]:
+        return result
+    full = int(settings["context_limit_tokens"])
+    deployment = [
+        run_arm(*args, "installed-1", 1, full, ollama=cfg["legacy_ollama"], cache=cache),
+        run_arm(*args, "candidate-2", 2, full, ollama=trial, cache=cfg["candidate_cache"]),
+    ]
+    production = compare_observed(plan, control, deployment, full, (cache, cfg["candidate_cache"]))
+    return {"qualified": production["qualified"], "concurrency_only": paired, "production_configuration": production}
 
 
 def main(argv=None):
@@ -211,7 +280,11 @@ def main(argv=None):
     context = int(cfg["request_context"])
     if not 1 <= context <= int(control["runtime"]["context_limit_tokens"]):
         raise ValueError("SWE3_BATCH_INVALID_RUNTIME")
-    until = time.time() + 2 * (ARM_TIMEOUT + SETUP_TIMEOUT) + RESERVATION_DRAIN
+    if "legacy_ollama" in cfg and cfg.get("candidate_cache") not in {"q8_0", "f16"}:
+        raise ValueError("SWE3_BATCH_INVALID_PRODUCTION_KV_FORMAT")
+    verified_backends(cfg)
+    arm_count = 4 if "legacy_ollama" in cfg else 2
+    until = time.time() + arm_count * (ARM_TIMEOUT + SETUP_TIMEOUT) + RESERVATION_DRAIN
     lease = checked_lease(cfg, until=until)
     if args.preflight:
         for key in ("plan", "fabro_db", "line_db", "gpu_lock", "models", "ollama"):
@@ -230,31 +303,16 @@ def main(argv=None):
             raise ValueError("SWE3_BATCH_GPU_LEASE_CHANGED")
         checked_quiet(cfg)
         try:
-            arms = [run_arm(root, cfg, plan, control, gpu_id, slots, context) for slots in (1, 2)]
+            results = qualify(root, cfg, plan, control, gpu_id, context)
         except (OSError, ValueError, StopIteration, subprocess.SubprocessError) as exc:
             failed = {"qualified": False, "plan": plan["sha256"], "execution_error": type(exc).__name__}
+            match = re.match(r"SWE3_BATCH_[A-Z_]{1,60}", str(exc))
+            if match:
+                failed["execution_code"] = match[0]
             tasks.save(report, {**failed, "sha256": tasks.identity(failed)})
             print("SWE3_BATCH_EXECUTION_FAILED")
             return
-    settings = control["runtime"]
-    mtp = str(settings["llama_server"]["mtp_draft"])
-    cache = settings["ollama"]["OLLAMA_KV_CACHE_TYPE"]
-    runtime = {
-        "source_profile_sha256": plan["profile_sha256"],
-        "verified_arms": [row["arm"]["sha256"] for row in arms],
-        "observed_slots": [int(row["args"].get("-np", 0)) for row in arms],
-        "same_model_precision_and_mtp": len({row["model"] for row in arms}) == 1 and all(
-            row["args"].get("--spec-type") == "draft-mtp" and row["args"].get("--spec-draft-n-max") == mtp
-            and row["args"].get("--cache-type-k") == row["args"].get("--cache-type-v") == cache
-            and row["args"].get("-c") == str(context * slots) for slots, row in enumerate(arms, 1)
-        ),
-        "entire_model_on_gpu": all(row["on_gpu"] for row in arms),
-        "gpu_headroom_ok": min(row["min_free_mib"] for row in arms) >= MIN_FREE_MIB,
-        "independent_requests_overlapped_on_gpu": arms[1]["max_active"] == 2,
-    }
-    results = batch.compare(plan, arms[0]["arm"], arms[1]["arm"], runtime)
-    body = {**results, "plan": plan["sha256"], "runtime": runtime,
-            "observations": [{key: value for key, value in row.items() if key != "arm"} for row in arms]}
+    body = {**results, "plan": plan["sha256"]}
     tasks.save(report, {**body, "sha256": tasks.identity(body)})
     print("SWE3_BATCH_QUALIFIED" if results["qualified"] else "SWE3_BATCH_NOT_QUALIFIED")
 

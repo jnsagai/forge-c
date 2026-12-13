@@ -130,3 +130,27 @@ def test_native_batch_requires_the_existing_owner_release_proof(tmp_path, trial)
                                  "revision": lease["revision"]}) + "\n")
     with pytest.raises(ValueError, match="OWNER_RELEASE_UNVERIFIED"):
         trial.checked_lease(cfg, until=99)
+
+
+@pytest.mark.parametrize("concurrency,production", [(False, False), (True, False), (True, True)])
+def test_faster_short_requests_alone_do_not_qualify_the_production_runtime(
+    tmp_path, trial, monkeypatch, concurrency, production,
+):
+    cfg = {"ollama": "candidate", "legacy_ollama": "installed", "candidate_cache": "q8_0"}
+    control = {"runtime": {"ollama": {"OLLAMA_KV_CACHE_TYPE": "f16"}, "context_limit_tokens": 262144}}
+    visits = []
+
+    def run(root, config, plan, profile, gpu, name, slots, context, *, ollama, cache):
+        visits.append((name, slots, context, ollama, cache))
+        return name
+
+    monkeypatch.setattr(trial, "run_arm", run)
+    monkeypatch.setattr(trial, "compare_observed", lambda plan, control, arms, context, cache:
+                        {"qualified": concurrency if context == 131072 else production})
+    outcome = trial.qualify(tmp_path, cfg, {}, control, "GPU", 131072)
+    assert outcome["qualified"] is production
+    assert visits[:2] == [("same-1", 1, 131072, "candidate", "f16"), ("same-2", 2, 131072, "candidate", "f16")]
+    assert visits[2:] == ([
+        ("installed-1", 1, 262144, "installed", "f16"),
+        ("candidate-2", 2, 262144, "candidate", "q8_0"),
+    ] if concurrency else [])
