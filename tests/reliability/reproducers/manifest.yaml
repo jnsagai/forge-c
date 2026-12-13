@@ -3363,3 +3363,17 @@ reproducers:
   - swe3.state_transition_issues
   root_cause: The author validator checks the state graph and PlantUML rendering without rejecting generic transition labels.
   remedy: Identify each filler label in the author validation loop. Require the actual trigger, applicable guard and effect before independent inspection.
+- id: RPR-197
+  script: rpr197_swe3_misattributed_packet_digest.py
+  sha256: b69faca4398ea06f62fc5b3e365e8139d63988cd14671b48fcc9c24a1ba38ec5
+  symptom_signature: the SWE.3 author has to rewrite an obligation to remove a metadata digest misattributed to a C citation
+  observed_in: Omniverse2 TIM SWE.3 module run 05, the encoder initialization proposal attached the unit metadata digest to two valid C locators
+  baseline_revision: 988a59d85fb0e9caca7604017b3cd26b21a151f9
+  fix_revision: f8e57c75c9904329d668d42f9795151324819523
+  error_codes:
+  - SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED
+  operations:
+  - swe3.spec_operation
+  - swe3.remove_misattributed_packet_digest
+  root_cause: The author copied a digest belonging to packet metadata and the repair path treated the whole otherwise valid obligation as a general rewrite.
+  remedy: Confirm the unrelated digest came from the packet. Offer the author a verified authority-only correction when all other checks still pass.
