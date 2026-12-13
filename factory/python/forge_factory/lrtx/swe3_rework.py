@@ -62,7 +62,9 @@ def inputs_for(ws, order, finding, bundle):
         for kind in ("CONTRACT", "ADD_USPEC"):
             data[kind] = {op}
         data["CODE"] &= {op}
-        if digest_scope_repair(finding, interfaces["items"][key], interfaces["operations"][op], bundle):
+        if duplicate_oracle_word_repair(finding, interfaces["items"][key]) or digest_scope_repair(
+            finding, interfaces["items"][key], interfaces["operations"][op], bundle,
+        ):
             data = {kind: (values if kind == "USPEC" else set()) for kind, values in data.items()}
     if finding["group"] == "presentation":
         data = {kind: (values if kind == "DECISION" else set()) for kind, values in data.items()}
@@ -255,6 +257,28 @@ def oracle_locator_repair(finding, item):
     return item["oracle"].replace(match[1], match[2], 1)
 
 
+def duplicate_oracle_word_repair(finding, item):
+    """Keep an independently assigned duplicate-word deletion confined to its oracle."""
+    spec = finding.get("scope_id", "")
+    if (finding.get("check") != "IQ-11" or finding.get("classification") != "PRESENTATION"
+            or finding.get("work_product") != "USPEC" or not spec
+            or finding.get("target", "").split()[:1] != [spec]):
+        return None
+    action = finding.get("required_action", finding.get("action", "")).strip()
+    match = re.fullmatch(
+        rf"(?i:Replace) '([a-z]+) \1' (?i:with) '\1'(?: \((?i:or) '[a-z]+'\))?"
+        rf" (?i:in the oracle(?: text)? of) {re.escape(spec)}\.?",
+        action,
+    )
+    if not match:
+        return None
+    word = match[1]
+    repetitions = re.compile(rf"\b{re.escape(word)}(?:[ \t]+{re.escape(word)})+\b")
+    if repetitions.findall(item["oracle"]) != [f"{word} {word}"]:
+        return None
+    return repetitions.sub(word, item["oracle"], count=1)
+
+
 def digest_scope_repair(finding, item, operation, bundle):
     """Keep a fingerprint-only correction within the assigned source authority field."""
     action = finding.get("required_action", finding.get("action", ""))
@@ -333,7 +357,8 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         item_schema = design.spec_item_schema(direct)
         split = kind == "SPLIT_USPEC"
         single_item = kind == "USPEC" and finding["group"] == "items"
-        oracle_edit = oracle_locator_repair(finding, items[idx]) if single_item else None
+        word_edit = duplicate_oracle_word_repair(finding, items[idx]) if single_item else None
+        oracle_edit = (word_edit or oracle_locator_repair(finding, items[idx])) if single_item else None
         authority_edit = (
             digest_scope_repair(finding, scope["items"][target], scope["operations"][op], bundle)
             if single_item and oracle_edit is None else None
@@ -349,6 +374,8 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         def revision(answer):
             if oracle_edit is not None:
                 if answer["oracle"] != oracle_edit:
+                    if word_edit is not None:
+                        raise ValueError("SWE3_ORACLE_WORD_ONLY:remove only the assigned duplicate word")
                     raise ValueError("SWE3_ORACLE_LOCATOR_ONLY:replace only the assigned locator and preserve all other text")
                 amended = [{**items[idx], "oracle": answer["oracle"]}]
             elif authority_edit is not None:
@@ -393,7 +420,12 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
             tasks.source("prior-item", items[idx] if idx < len(items) else {}),
             tasks.source("current-contract", design_rows["operations"][op]["answer"]),
         ]
-        if oracle_edit is not None:
+        if word_edit is not None:
+            prompt = ("Apply the independent editorial correction to the assigned oracle only. "
+                      "Return the supplied oracle with the duplicated word removed.")
+            sources.append(tasks.source("corrected-oracle-wording", word_edit))
+            schema = tasks.obj(oracle={"type": "string", "enum": [word_edit]})
+        elif oracle_edit is not None:
             prompt = "Apply only the assigned locator replacement. Return the complete oracle with its observation and expected result unchanged."
             sources.append(tasks.source("requested-oracle-locator-replacement", oracle_edit))
             schema = tasks.obj(oracle=T)

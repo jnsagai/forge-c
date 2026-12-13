@@ -6,9 +6,14 @@ from forge_factory.lrtx import swe3_rework as rework, swe3_vendor as vendor
 from forge_factory.lrtx.swe3_tasks import save
 
 
-@pytest.mark.parametrize("terminology", [False, True])
-def test_exact_uspec_repair_preserves_unrelated_fields(tmp_path, monkeypatch, terminology):
-    uid, op, sid = "SWU-HAL-10", "HAL_TIM_Base_DeInit", "USPEC-HAL-10-01001"
+@pytest.mark.parametrize(("correction", "op"), [
+    ("locator", "HAL_TIM_Base_DeInit"),
+    ("terminology", "HAL_TIM_Base_DeInit"),
+    ("duplicate word", "HAL_TIM_Base_DeInit"),
+    ("duplicate word", "HAL_SPI_DeInit"),
+])
+def test_exact_uspec_repair_preserves_unrelated_fields(tmp_path, monkeypatch, correction, op):
+    uid, sid = "SWU-HAL-10", "USPEC-HAL-10-01001"
     parent = "SWR-007"
     old, new = "STM32N657xx.h __HERQ_TIMER_DISABLE", "stm32n6xx_hal_tim.h __HAL_TIM_DISABLE (L1283-L1292)"
     item = {"statement": f"When the timer has no active output, the {op} function shall clear CEN.",
@@ -29,7 +34,7 @@ def test_exact_uspec_repair_preserves_unrelated_fields(tmp_path, monkeypatch, te
     corrected = {"oracle": item["oracle"].replace(old, new)}
     answer = corrected
 
-    if terminology:
+    if correction == "terminology":
         old, new = "CMCRRx", "CCMR1/CCMR2/CCMR3"
         item.update(statement=f"The {op} function shall leave {old} unchanged.",
                     oracle=f"Compare the {old} values before and after the call.")
@@ -43,16 +48,32 @@ def test_exact_uspec_repair_preserves_unrelated_fields(tmp_path, monkeypatch, te
         assert rework.terminology_repair({**finding, "quotation": "CCER and DMAR"}, item) is None
         corrected = {key: item[key].replace(old, new) for key in ("statement", "oracle")}
         answer = {"replacement": new}
+    elif correction == "duplicate word":
+        item.update(statement=f"The {op} function shall report success.",
+                    oracle="Invoke with an authorised authorised handle. Observe successful return.")
+        before["items"][sid].update(item)
+        save(tmp_path / "workproducts/SWE.3/operation_interfaces.json", before)
+        save(tmp_path / "stages/specification.json",
+             {"evidence": {op: {"answer": {"items": [item]}, "receipt_sha256": "original-spec"}}})
+        finding.update(check="IQ-11", classification="PRESENTATION", work_product="USPEC", target=f"{sid} oracle field",
+                       action=f"Replace 'authorised authorised' with 'authorised' (or 'permitted') in the oracle text of {sid}.")
+        corrected = answer = {"oracle": "Invoke with an authorised handle. Observe successful return."}
+        assert rework.duplicate_oracle_word_repair({**finding, "classification": "TECHNICAL"}, item) is None
+        assert rework.duplicate_oracle_word_repair(finding, {**item, "oracle": "authorised authorised authorised"}) is None
+        _, allowed = rework.inputs_for(tmp_path, order, finding, {"manifest": {"code_mode": "READ_ONLY"}})
+        assert {key: values for key, values in allowed.items() if values} == {"USPEC": {sid}}
 
     class Author:
         def perform(self, role, task, prompt, sources, schema, verify, **kwargs):
             assert task == f"repair-{op}-uspec"
             assert schema["required"] == list(answer)
-            if terminology:
+            if correction == "terminology":
                 assert schema["properties"]["replacement"]["enum"] == [new]
                 assert verify({"replacement": "CCMRx"})
             else:
                 assert verify({"oracle": corrected["oracle"] + " Unrelated change."})
+                if correction == "duplicate word":
+                    assert schema["properties"]["oracle"]["enum"] == [corrected["oracle"]]
             assert not verify(answer)
             return {"answer": answer, "receipt_sha256": "author-receipt"}
 
