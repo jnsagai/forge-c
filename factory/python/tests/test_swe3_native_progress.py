@@ -164,6 +164,40 @@ def test_staged_order_preserves_unchanged_specification_ids_after_a_single_split
 
 
 @pytest.mark.parametrize("module", ["tim", "spi"])
+def test_staged_order_preserves_approved_only_when_clause_punctuation_is_the_only_change(tmp_path, monkeypatch, module):
+    from forge_factory.lrtx import swe3_phase as phase
+
+    operation = f"HAL_{module.upper()}_Configure"
+    prefix = f"When the handle is valid, the {operation} function shall"
+    fields = {"authority": "Verified source.", "oracle": "Observe the replacement value.", "requirements": ["SWR-003"]}
+    earlier = {
+        f"USPEC-HAL-01-0100{index}": {**fields, "statement": f"{prefix.replace('valid,', 'valid.,')} {action}."}
+        for index, action in enumerate(("return HAL_OK", "update the handle", "release the lock"), 1)
+    }
+    checked = {
+        "USPEC-HAL-01-01001": {"IQ-11": {"status": "PASS", "receipt": "independent-1"}},
+        "USPEC-HAL-01-01002": {"IQ-11": {"status": "FINDING", "receipt": "independent-2"}},
+        "USPEC-HAL-01-01003": {"IQ-11": {"status": "PASS", "receipt": "independent-3"}},
+    }
+    items = [
+        {**original, "statement": original["statement"].replace(".,", ",")}
+        for original in earlier.values()
+    ]
+    items[2]["oracle"] = "Read the replacement status."
+    draft = {"answer": {"items": items}, "task": f"spec-{operation}", "receipt_sha256": "draft"}
+    monkeypatch.setattr(phase.design, "operation_sources", lambda *_: {"code": None})
+
+    result = phase.preserve_reviewed_specification_punctuation(tmp_path, {}, operation, draft, earlier, checked)
+    assert result["answer"]["items"] == [earlier["USPEC-HAL-01-01001"], *items[1:]]
+    assert result["retained_punctuation_evidence"] == {
+        "draft_receipt": "draft", "approved_verdict_receipts": {"USPEC-HAL-01-01001": ["independent-1"]},
+    }
+    assert phase.preserve_reviewed_specification_punctuation(tmp_path, {}, operation, draft, earlier, {}) == draft
+    monkeypatch.setattr(phase.design, "specification_behavior_issues", lambda *_: ["new deterministic issue"])
+    assert phase.preserve_reviewed_specification_punctuation(tmp_path, {}, operation, draft, earlier, checked) == draft
+
+
+@pytest.mark.parametrize("module", ["tim", "spi"])
 def test_staged_order_checkpoints_each_units_work_and_publishes_separate_cells(tmp_path, monkeypatch, module):
     from types import SimpleNamespace
 

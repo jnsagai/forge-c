@@ -42,6 +42,14 @@ def publish(root, name, state, completed=0, total=1, *, keep_counts=False, **fie
     save(history, counts)
 
 
+def seal_specification_revision(root, receipt, items, evidence):
+    body = {key: value for key, value in receipt.items() if key not in ("answer", "receipt_sha256", "key")}
+    body.update(answer={"items": items}, **evidence, key=identity({"items": items, **evidence}))
+    sealed = {**body, "receipt_sha256": identity(body)}
+    save(root / "tasks" / sealed["task"] / (sealed["key"] + ".json"), sealed)
+    return sealed
+
+
 def preserve_specification_positions(root, receipt, prior):
     """Keep earlier item IDs when one reviewed obligation expands into several."""
     earlier = prior["answer"]["items"]
@@ -71,11 +79,41 @@ def preserve_specification_positions(root, receipt, prior):
     if items == drafted:
         return receipt
     provenance = {"draft_receipt": receipt["receipt_sha256"], "previous_specification": prior["receipt_sha256"]}
-    body = {key: value for key, value in receipt.items() if key not in ("answer", "receipt_sha256", "key")}
-    body.update(answer={"items": items}, item_order_evidence=provenance, key=identity({**provenance, "items": items}))
-    sealed = {**body, "receipt_sha256": identity(body)}
-    save(root / "tasks" / sealed["task"] / (sealed["key"] + ".json"), sealed)
-    return sealed
+    return seal_specification_revision(root, receipt, items, {"item_order_evidence": provenance})
+
+
+def preserve_reviewed_specification_punctuation(root, bundle, operation, receipt, earlier_items, verdicts):
+    """Keep approved evidence when the only change is the typed EARS clause separator."""
+    items = list(receipt["answer"]["items"])
+    if len(earlier_items) != len(items):
+        return receipt
+    approved = {}
+    source = None
+    for index, (spec, earlier) in enumerate(earlier_items.items()):
+        checked = verdicts.get(spec)
+        if not checked or any(row["status"] not in ("PASS", "JUSTIFIED") for row in checked.values()):
+            continue
+        older = {key: earlier[key] for key in ("statement", "authority", "oracle", "requirements")}
+        prefix, actor, response = older["statement"].partition(f"the {operation} function shall ")
+        if not actor:
+            continue
+        normalized = design.SPECIFICATION_CONDITION_TERMINATOR.sub(r"\g<end>\g<separator>", prefix)
+        if normalized == prefix or items[index] != {**older, "statement": normalized + actor + response}:
+            continue
+        if source is None:
+            source = design.operation_sources(bundle, operation)["code"]
+        if (
+            design.specification_issues(operation, set(older["requirements"]), {"items": [older]})
+            or design.specification_authority_issues(bundle, operation, older, source)
+            or design.specification_behavior_issues(bundle, operation, older, source)
+        ):
+            continue
+        items[index] = older
+        approved[spec] = sorted({row["receipt"] for row in checked.values()})
+    if not approved or len({item["statement"] for item in items}) != len(items):
+        return receipt
+    evidence = {"draft_receipt": receipt["receipt_sha256"], "approved_verdict_receipts": approved}
+    return seal_specification_revision(root, receipt, items, {"retained_punctuation_evidence": evidence})
 
 
 def prior_reviewed_specifications(root, order, unit, previous):
@@ -88,9 +126,9 @@ def prior_reviewed_specifications(root, order, unit, previous):
             or not (ancestor / "stages" / f"unit-{unit['id']}-specification-review.json").is_file()
         ):
             continue
-        checkpoint(ancestor, earlier, unit["id"], "specification-review")
-        return checkpoint(ancestor, earlier, unit["id"], "specifications")
-    return {}
+        reviewed = checkpoint(ancestor, earlier, unit["id"], "specification-review")
+        return checkpoint(ancestor, earlier, unit["id"], "specifications"), reviewed["items"]
+    return {}, {}
 
 
 def checkpoint(root, order, scope, name, produce=None):
@@ -213,9 +251,10 @@ def staged_design(root, order, bundle, criteria, runner):
 
         def author_specs():
             retained = design.inherited_reviewed_specs(root, order, bundle, unit_designs, runner.previous)
-            prior_items = prior_reviewed_specifications(root, order, unit, runner.previous)
+            prior_items, prior_verdicts = prior_reviewed_specifications(root, order, unit, runner.previous)
             result = {}
-            for op in operation_ids:
+            for row in rows:
+                op = row["operation"]
                 drafted = authored + sum(len(r["answer"]["items"]) for r in result.values())
                 publish(root, "specification", "RUNNING", reviewed, drafted, keep_counts=True, **progress, operation=op,
                         authored=drafted, reviewed=reviewed, approved=approved, findings=spec_findings)
@@ -223,7 +262,11 @@ def staged_design(root, order, bundle, criteria, runner):
                     result[op] = retained[op]
                     continue
                 receipt = design.spec_operation(runner, bundle, unit, op, unit_designs[op])
-                result[op] = preserve_specification_positions(root, receipt, prior_items[op]) if op in prior_items else receipt
+                if op in prior_items:
+                    old_items = operation_items(unit, row, prior_items[op], original_units[uid])
+                    receipt = preserve_reviewed_specification_punctuation(root, bundle, op, receipt, old_items, prior_verdicts)
+                    receipt = preserve_specification_positions(root, receipt, prior_items[op])
+                result[op] = receipt
             return result
 
         specifications = checkpoint(root, order, uid, "specifications", author_specs)
