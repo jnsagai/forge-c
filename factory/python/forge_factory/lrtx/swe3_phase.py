@@ -42,23 +42,6 @@ def publish(root, name, state, completed=0, total=1, *, keep_counts=False, **fie
     save(history, counts)
 
 
-def checkpoint(root, order, scope, name, produce=None):
-    path = root / "stages" / f"unit-{scope}-{name}.json"
-    binding = {"order": order["order_sha256"], "scope": scope, "step": name}
-    if path.is_file():
-        record = read(path)
-        body = {**binding, "evidence": record["evidence"]}
-        if path.is_symlink() or record != {**body, "sha256": identity(body)}:
-            raise ValueError(f"SWE3_UNIT_CHECKPOINT_CHANGED:{scope}:{name}")
-        return record["evidence"]
-    if produce is None:
-        raise ValueError(f"SWE3_UNIT_CHECKPOINT_MISSING:{scope}:{name}")
-    result = produce()
-    body = {**binding, "evidence": result}
-    save(path, {**body, "sha256": identity(body)})
-    return result
-
-
 def preserve_specification_positions(root, receipt, prior):
     """Keep earlier item IDs when one reviewed obligation expands into several."""
     earlier = prior["answer"]["items"]
@@ -108,6 +91,23 @@ def prior_reviewed_specifications(root, order, unit, previous):
         checkpoint(ancestor, earlier, unit["id"], "specification-review")
         return checkpoint(ancestor, earlier, unit["id"], "specifications")
     return {}
+
+
+def checkpoint(root, order, scope, name, produce=None):
+    path = root / "stages" / f"unit-{scope}-{name}.json"
+    binding = {"order": order["order_sha256"], "scope": scope, "step": name}
+    if path.is_file():
+        record = read(path)
+        body = {**binding, "evidence": record["evidence"]}
+        if path.is_symlink() or record != {**body, "sha256": identity(body)}:
+            raise ValueError(f"SWE3_UNIT_CHECKPOINT_CHANGED:{scope}:{name}")
+        return record["evidence"]
+    if produce is None:
+        raise ValueError(f"SWE3_UNIT_CHECKPOINT_MISSING:{scope}:{name}")
+    result = produce()
+    body = {**binding, "evidence": result}
+    save(path, {**body, "sha256": identity(body)})
+    return result
 
 
 def inspection_slots(runner):
