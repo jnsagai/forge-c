@@ -3310,3 +3310,16 @@ reproducers:
   - swe3.preserve_specification_positions
   root_cause: USPEC IDs use their assembled list positions, so inserting a split group's extra items shifts the existing identifiers downstream.
   remedy: Verify the prior scoped independent checkpoint, retain exact unchanged items at their prior positions and append extra items from one unambiguous split.
+- id: RPR-193
+  script: rpr193_swe3_punctuation_reopens_approved_uspec.py
+  sha256: f56827c965fe2d218a499b7e22552be2158f95e8199753cb563919dad37b688a
+  symptom_signature: a punctuation-only EARS rendering correction replaces an independently approved specification without a source or behavior change
+  observed_in: Omniverse2 TIM SWE.3 module run 05, five already approved slave-synchronization USPECs reentered inspection after the renderer removed a period
+  baseline_revision: ae111686aa2f0b49a0d3c8f75d4710a6a438f88c
+  fix_revision: 2e717302aec1914aa4e56d06c48c24ede7a17ef6
+  error_codes: []
+  operations:
+  - swe3.staged_design
+  - swe3.preserve_reviewed_specification_punctuation
+  root_cause: The typed EARS renderer refreshes formatting before the staged workflow considers the prior verified wording and receipts.
+  remedy: Preserve the approved artifact when only the generated clause punctuation differs and every current deterministic check still accepts the retained artifact. Continue repairing open wording findings.
