@@ -16,6 +16,8 @@ T = tasks.TEXT
 STATIC_VIEW_CHECKS = ("S3-UN-01", "S3-DD-01")
 DYNAMIC_VIEW_CHECKS = ("S3-DD-02", "S3-DD-05")
 SET_CONFIGURATION_CHECK = "SQ-09"
+VENDOR_NAMING_PROPERTY = "ISO6-8.4.5-E"
+VENDOR_NAMING_EVIDENCE = "prior-vendor-naming-dispositions"
 DELIVERY_SCRATCH_INCLUDE = re.compile(r"^-I/(?:[^/]+/)*forge-bf-build-[a-z0-9_]{8}(?=/|$)")
 DISPOSITION = tasks.obj(
     status={"type": "string", "enum": ["PASS", "JUSTIFIED", "FINDING"]},
@@ -351,6 +353,9 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                         and "rendered-design" in source_paths):
                     errors.append("SWE3_DESIGN_FINDING_EVIDENCE:S3-DD-04:use the underlying diagram or decision evidence "
                                   "to demonstrate an additional inconsistency. Keep previously recorded method findings in place.")
+                if key == VENDOR_NAMING_PROPERTY and VENDOR_NAMING_EVIDENCE in source_paths and not finding:
+                    if row["status"] != "JUSTIFIED" or cited_source != VENDOR_NAMING_EVIDENCE:
+                        errors.append(f"SWE3_NAMING_DISPOSITION_EVIDENCE:{key}:cite the owner evidence for the unchanged deviation.")
                 if paired_correction and key == "S3-VE-03" and finding and row["classification"] == "MISSING_EVIDENCE":
                     if re.match(
                         r"\s*(?:complete|perform|record|provide|produce)\s+(?:the\s+)?"
@@ -803,7 +808,7 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
 
 
 def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, code, *, decisions=None, staged=False,
-                         on_batch=None):
+                         on_batch=None, naming_dispositions=()):
     """Give implementation properties the sealed C and retain unchanged design and code evidence."""
     code_and_design = {"ISO6-8.4.3-B", *(f"ISO6-8.4.5-{key}" for key in "ABCDE")}
     if staged:
@@ -833,9 +838,22 @@ def inspect_unit_methods(runner, scope, checks, sources, implementation_ids, cod
         if assigned:
             verdicts.update(inspect(runner, scope, assigned, evidence, first=first, guided=True, **progress_options))
             for index, (check, detail) in enumerate(assigned, first):
+                review_evidence = evidence
+                if naming_dispositions and check == VENDOR_NAMING_PROPERTY and verdicts[check]["status"] == "FINDING":
+                    quote = " ".join(verdicts[check]["quotation"].split())
+                    if any(row["signal"]["detail"] in quote for row in naming_dispositions):
+                        review_evidence = [*review_evidence, tasks.source(VENDOR_NAMING_EVIDENCE, naming_dispositions)]
+                        detail += (
+                            " Reassess the naming finding against the human disposition for the same vendor bytes, "
+                            "operation and coding-rule signal. Report JUSTIFIED and cite the disposition when it covers "
+                            "the observed deviation and the remaining readability evidence is adequate. Preserve any "
+                            "unresolved naming signal or other readability issue as a finding with its own underlying evidence."
+                        )
                 if check in (decisions or {}):
+                    review_evidence = [*review_evidence, decisions[check]]
+                if review_evidence is not evidence:
                     # Preserve the original packet and all neighboring verdicts.
-                    verdicts.update(inspect(runner, scope, [(check, detail)], [*evidence, decisions[check]],
+                    verdicts.update(inspect(runner, scope, [(check, detail)], review_evidence,
                                             first=2 * len(checks) + index, guided=True, **progress_options))
     return verdicts
 
@@ -1036,7 +1054,8 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
             ))
             done += 1
         unit_tools = tools["by_unit"][u["id"]]
-        method_tools = {key: value for key, value in unit_tools.items() if key != "resource_measurement"}
+        method_tools = {key: value for key, value in unit_tools.items()
+                        if key not in {"resource_measurement", "prior_naming_dispositions"}}
         relevant_assumptions = (
             unit_assumptions(inherited, data["operations"].keys(), component_scopes) if full_evidence else assumptions
         )
@@ -1078,6 +1097,8 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
                 runner, method_scope, iso_checks, src, {row["id"] for row in iso["implementation"]}, code,
                 staged=staged, **method_progress,
                 **({"decisions": method_decisions} if method_decisions else {}),
+                **({"naming_dispositions": unit_tools["prior_naming_dispositions"]}
+                   if "prior_naming_dispositions" in unit_tools else {}),
             )
         else:
             support_reviews[u["id"]] = inspect(

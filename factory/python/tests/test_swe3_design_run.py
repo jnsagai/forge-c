@@ -449,6 +449,81 @@ def test_swe3_method_progress_reports_each_verified_batch_without_counting_a_rev
     assert reports[-1] == final
 
 
+@pytest.mark.parametrize("module, operation", [("tim", "LL_TIM_EnableCounter"), ("spi", "LL_SPI_Enable")])
+def test_swe3_independently_reviews_a_prior_naming_disposition_for_exact_vendor_evidence(tmp_path, module, operation):
+    import json
+
+    import yaml
+
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_review as review, swe3_tasks as tasks, swe3_verification as verification
+
+    path = f"software/ll/{module}.h"
+    source = tmp_path / "release" / f"{module}.h"
+    source.parent.mkdir()
+    source.write_text(f"void {operation}(int *Device) {{ (void) Device; }}\n")
+    digest = sha256_file(source)
+    example = f"approved-{module}"
+    spec = tmp_path / "examples" / example / "workorder.json"
+    spec.parent.mkdir(parents=True)
+    reference = {"delivery": {"origin": "Released vendor code", "code_mode": "FROZEN", "source": str(source.parent),
+                              "files": [{"from": source.name, "to": path}], "scope": {"functions": [operation]}}}
+    spec.write_text(json.dumps(reference))
+    policy_path = tmp_path / "config/factory/verification-dispositions.yaml"
+    policy_path.parent.mkdir(parents=True)
+    approval = {"id": "OD-APPROVED", "disposition": "ACCEPTED_VENDOR_NAMING_STYLE", "approved_by": "Engineering Owner",
+                "approved_at": "2026-10-25", "reference": "Signed engineering decision", "examples": [example],
+                "delivered_finding_regex": r"^GUIDELINE:GL-ARG-01:software/ll/\w+\.h:\d+$",
+                "limitation": "Accept the naming deviation in this unchanged vendor operation."}
+    policy_path.write_text(yaml.safe_dump({"dispositions": [approval]}))
+    bundle = {"delivery": {"files": [{"role": "delivered_code", "origin": "Released vendor code",
+                                     "sha256": digest, "path": path}]}}
+    signal = {"rule": "GL-ARG-01", "file": path, "line": 1, "detail": f"{operation}: parameter Device not lower case"}
+
+    def prior(signals, scope, digest):
+        return verification.prior_naming_dispositions(bundle, signals, scope, {path: digest}, repo=tmp_path)
+
+    approved = prior([signal], {operation}, digest)
+    assert len(approved) == 1 and approved[0]["id"] == approval["id"]
+    assert approved[0]["source_sha256"] == digest and approved[0]["policy_sha256"] == sha256_file(policy_path)
+    assert not prior([signal], {operation}, "modified")
+    assert not prior([signal], {"different_operation"}, digest)
+    assert not prior([{**signal, "rule": "other-rule"}], {operation}, digest)
+    source.write_text("changed vendor baseline")
+    assert not prior([signal], {operation}, digest)
+
+    naming = review.VENDOR_NAMING_PROPERTY
+    neighboring = "ISO6-8.4.5-B"
+    raw = tasks.source("implementation-and-tools", signal["detail"])
+    code = tasks.source("sealed-vendor-implementation", "Original declaration and implementation evidence.")
+    seen = []
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            keys = list(schema["properties"])
+            seen.append(keys)
+            assert role == "inspector"
+            rows = {key: {"status": "PASS", "reference": "E01", "quotation": signal["detail"],
+                          "evaluation": "Engineering review", "classification": "NONE", "work_product": "NONE",
+                          "action": "", "target": ""} for key in keys}
+            if len(keys) == 2:
+                rows[naming].update(status="FINDING", classification="TECHNICAL", work_product="CODE",
+                                    action="Resolve the parameter naming lint", target=operation)
+            else:
+                assert keys == [naming]
+                assert any(review.VENDOR_NAMING_EVIDENCE in item["text"] for item in evidence)
+                assert any(issue.startswith("SWE3_NAMING_DISPOSITION_EVIDENCE:") for issue in verify(rows))
+                rows[naming].update(status="JUSTIFIED", reference="E03", quotation=approval["limitation"])
+            assert not verify(rows)
+            return {"answer": rows, "receipt_sha256": task, "task": task}
+
+    verdicts = review.inspect_unit_methods(Inspector(), "methods", [(neighboring, "Interfaces"), (naming, "Readability")],
+                                           [raw], set(), code, naming_dispositions=approved)
+    assert seen == [[neighboring, naming], [naming]]
+    assert verdicts[neighboring]["status"] == "PASS" and verdicts[naming]["status"] == "JUSTIFIED"
+    assert verdicts[neighboring]["receipt"] != verdicts[naming]["receipt"]
+
+
 def test_swe3_implementation_methods_reuse_identical_code_review_inputs_after_uspec_rework(tmp_path, monkeypatch):
     from forge_factory.lrtx import swe3_review as review, swe3_tasks as tasks
     from forge_factory.lrtx.swe3_handoff import review_profile

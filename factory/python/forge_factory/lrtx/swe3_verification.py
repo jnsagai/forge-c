@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ..brownfield import delivery
-from ..common import sha256_file
+from ..common import REPO_ROOT, load_yaml, sha256_file
 from ..inspection import guideline, swtrace
 from . import swe3_workproducts as products
 from . import tools
@@ -17,6 +17,62 @@ from .swe3_tasks import save
 
 UNIT_SPEC_BASELINES = "workproducts/SWE.3/verification/unit-specification-baselines.json"
 VENDOR_CHECKS = "workproducts/SWE.3/verification/vendor-checks.json"
+
+
+def prior_naming_dispositions(bundle, signals, operations, source_hashes, *, repo=REPO_ROOT):
+    """Find previous human decisions for the same unmodified vendor operation and signal."""
+    from ..assurance.policy import _authorized
+
+    if not signals:
+        return []
+    policy_path = repo / "config/factory/verification-dispositions.yaml"
+    if not policy_path.is_file():
+        return []
+    original = {row["path"]: row for row in bundle["delivery"]["files"] if row["role"] == "delivered_code"}
+    candidates = {}
+    for row in signals:
+        name, _, _ = row["detail"].partition(":")
+        path = row["file"]
+        saved = original.get(path)
+        if name in operations and saved and source_hashes.get(path) == saved["sha256"]:
+            candidates[f"GUIDELINE:{row['rule']}:{path}:{row['line']}"] = (row, name, saved)
+    matches = {}
+    for approval in load_yaml(policy_path).get("dispositions", []):
+        rule = approval.get("delivered_finding_regex")
+        if approval.get("disposition") != "ACCEPTED_VENDOR_NAMING_STYLE" or not rule or not _authorized(approval):
+            continue
+        applicable = {key: evidence for key, evidence in candidates.items() if re.search(rule, key)}
+        if not applicable:
+            continue
+        for example in approval.get("examples", []):
+            example_dir = repo / "examples" / example
+            manifest = example_dir / "workorder.json"
+            reference = read(manifest).get("delivery", {}) if manifest.is_file() else {}
+            if reference.get("code_mode") != "FROZEN":
+                continue
+            names = set(reference["scope"]["functions"])
+            mapping = {row["to"]: row["from"] for row in reference["files"]}
+            pending = {key: (row, saved) for key, (row, name, saved) in applicable.items()
+                       if key not in matches and name in names and row["file"] in mapping
+                       and reference["origin"] == saved["origin"]}
+            if not pending:
+                continue
+            try:
+                with TemporaryDirectory(prefix="forge-vendor-disposition-") as temp:
+                    source = delivery._unpack(delivery._resolve_source(reference["source"], example_dir), Path(temp))
+                    for key, (row, saved) in pending.items():
+                        if sha256_file(delivery._pick(source, mapping[row["file"]])) == saved["sha256"]:
+                            matches[key] = {
+                                "signal": row, "finding_id": key, "reference_example": example,
+                                "source_sha256": saved["sha256"], "delivery_origin": saved["origin"],
+                                "policy_sha256": sha256_file(policy_path),
+                                **{field: approval[field] for field in (
+                                    "id", "disposition", "limitation", "approved_by", "approved_at", "reference",
+                                )},
+                            }
+            except (OSError, delivery.DeliveryBlocked):
+                continue
+    return [matches[key] for key in sorted(matches)]
 
 
 def measurement(ws, settings):
@@ -223,20 +279,30 @@ def verification(ws, root, order, bundle):
             if c["path"].endswith(".h"):
                 headers[op] = c["path"]
         applicable = [v for v in report["violations"] if any(v["file"] == f and a <= v["line"] <= b for f, a, b in ranges)]
+        source_hashes = {f: sha256_file(ws / f) for f in files}
+        prior_naming = prior_naming_dispositions(bundle, applicable, operations, source_hashes)
         by_unit[u["id"]] = {
             "build": build,
             "defensive_c": {f: lint[f] for f in files},
             "coding_rule_signals": applicable,
             "coding_rules_applied": report["rules_applied"],
-            "source_files": {f: sha256_file(ws / f) for f in files},
+            "source_files": source_hashes,
             "frame_estimates": [f for t in metrics["units"] for f in t["stack_usage"] if f["symbol"] in operations],
             "resource_measurement": unit_resource_measurement(metrics, files, headers),
+            **({"prior_naming_dispositions": prior_naming} if prior_naming else {}),
         }
     caller_follow_up = {
         unit: report["resource_measurement"]["caller_follow_up"] for unit, report in by_unit.items()
         if "caller_follow_up" in report["resource_measurement"]
     }
     save(art / "resource-estimates.json", {**metrics, "caller_follow_up": caller_follow_up})
+    prior_naming = {unit: evidence["prior_naming_dispositions"] for unit, evidence in by_unit.items()
+                    if "prior_naming_dispositions" in evidence}
+    provenance = art / "prior-vendor-naming-dispositions.json"
+    if prior_naming:
+        save(provenance, prior_naming)
+    else:
+        provenance.unlink(missing_ok=True)
     summary = {
         "counts": read(root / "stages/construction.json")["evidence"],
         "full_scope": not order["pilot_operations"],
