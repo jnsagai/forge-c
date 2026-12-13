@@ -27,6 +27,34 @@ def test_aggregate_inspection_keeps_the_same_evidence_after_a_native_checkpoint(
     }
 
 
+@pytest.mark.parametrize("operation", ["LL_TIM_EnableCounter", "LL_SPI_Enable"])
+@pytest.mark.parametrize("check", ["S3-CO-01", "S3-RV-01"])
+def test_unit_followup_cites_new_primary_evidence_instead_of_repeating_a_method_finding(operation, check):
+    code = tasks.source("sealed-vendor-implementation", f"{operation} performs a register write before validating its input.")
+    method = tasks.source("assessed-methods", review.normalized_verdicts({review.VENDOR_NAMING_PROPERTY: {
+        "status": "FINDING", "classification": "TECHNICAL", "action": "Evaluate the naming deviation.",
+        "receipt": "original-independent-method-verdict",
+    }}))
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "inspector"
+            finding = {"status": "FINDING", "reference": "E02", "quotation": method["text"],
+                       "evaluation": "Independent evaluation", "classification": "TECHNICAL", "work_product": "CODE",
+                       "target": operation, "action": "Evaluate the naming deviation."}
+            assert any(issue.startswith(f"SWE3_METHOD_FINDING_DUPLICATE:{check}:") for issue in verify({check: finding}))
+            procedural = {**finding, "classification": "MISSING_EVIDENCE", "work_product": "DECISION",
+                          "action": "Link the existing method verdict to its review record."}
+            assert not verify({check: procedural})
+            primary = {**finding, "reference": "E01", "quotation": code["text"],
+                       "action": "Validate the input before the register write."}
+            assert not verify({check: primary})
+            return {"answer": {check: primary}, "receipt_sha256": task, "task": task}
+
+    verdicts = review.inspect(Inspector(), "SWU-LL-13", [(check, "Assess the evidence for the unit.")], [code, method])
+    assert verdicts[check]["action"] == "Validate the input before the register write."
+
+
 def test_staged_unit_control_keeps_unrelated_verdict_packets_after_a_correction_changes_scope(monkeypatch):
     observed = {}
 

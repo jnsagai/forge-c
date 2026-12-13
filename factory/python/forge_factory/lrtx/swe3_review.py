@@ -18,6 +18,7 @@ DYNAMIC_VIEW_CHECKS = ("S3-DD-02", "S3-DD-05")
 SET_CONFIGURATION_CHECK = "SQ-09"
 VENDOR_NAMING_PROPERTY = "ISO6-8.4.5-E"
 VENDOR_NAMING_EVIDENCE = "prior-vendor-naming-dispositions"
+METHOD_FOLLOWUP_CHECKS = ("S3-CO-01", "S3-RV-01")
 DELIVERY_SCRATCH_INCLUDE = re.compile(r"^-I/(?:[^/]+/)*forge-bf-build-[a-z0-9_]{8}(?=/|$)")
 DISPOSITION = tasks.obj(
     status={"type": "string", "enum": ["PASS", "JUSTIFIED", "FINDING"]},
@@ -353,6 +354,10 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                         and "rendered-design" in source_paths):
                     errors.append("SWE3_DESIGN_FINDING_EVIDENCE:S3-DD-04:use the underlying diagram or decision evidence "
                                   "to demonstrate an additional inconsistency. Keep previously recorded method findings in place.")
+                if (key in METHOD_FOLLOWUP_CHECKS and finding and body_quote and cited_source == "assessed-methods"
+                        and row["classification"] in {"TECHNICAL", "SAFETY"} and '"status":"FINDING"' in quote):
+                    errors.append(f"SWE3_METHOD_FINDING_DUPLICATE:{key}:cite the underlying evidence for a new defect. "
+                                  "Keep the existing method finding at its assigned scope.")
                 if key == VENDOR_NAMING_PROPERTY and VENDOR_NAMING_EVIDENCE in source_paths and not finding:
                     if row["status"] != "JUSTIFIED" or cited_source != VENDOR_NAMING_EVIDENCE:
                         errors.append(f"SWE3_NAMING_DISPOSITION_EVIDENCE:{key}:cite the owner evidence for the unchanged deviation.")
@@ -1146,6 +1151,16 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
                 key, detail + " Reconcile the individual findings with their original check IDs and receipts. "
                 "Record defects in the review evidence here and keep each existing work-product finding at its assigned scope."
                 if key == "S3-RV-01" else detail
+            ) for key, detail in unit_checks]
+        if original_implementation and unit_tools.get("prior_naming_dispositions"):
+            prior_naming = tasks.source(VENDOR_NAMING_EVIDENCE, unit_tools["prior_naming_dispositions"])
+            for key, _ in unit_checks:
+                if key in METHOD_FOLLOWUP_CHECKS:
+                    verification_sources.setdefault(key, []).append(prior_naming)
+            unit_checks = [(
+                key, detail + " Reconcile the vendor naming disposition with the lint signal and independent method "
+                "verdict. Report any remaining defect with primary evidence and its own corrective action."
+                if key in METHOD_FOLLOWUP_CHECKS else detail
             ) for key, detail in unit_checks]
         if "S3-VE-03" in profile["per_unit"]:
             correction = unit_correction_review(
