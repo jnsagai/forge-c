@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Run the sealed SWE.3 batch comparison inside a retired owner's private GPU reservation."""
+
+import argparse
+import json
+import os
+import re
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from contextlib import ExitStack, closing
+from pathlib import Path
+from urllib.request import Request, urlopen
+
+from forge_factory.afo.line_launcher import gpu_lock
+from forge_factory.lrtx import profile, swe3_batch_comparison as batch, swe3_tasks as tasks
+
+
+PORTS = (11474, 11475, 11476)
+ARM_TIMEOUT = 1200
+LOAD_TIMEOUT = 180
+SETUP_TIMEOUT = 360
+RESERVATION_DRAIN = 900
+MIN_FREE_MIB = 512
+SLOT_EVENT = re.compile(r"\b(launch_slot_|release):\s+id\s+(\d+)\s*\|\s*task\s+(-?\d+)\b")
+
+
+def gpu(field, *, devices="gpu"):
+    return subprocess.check_output(
+        ["nvidia-smi", f"--query-{devices}={field}", "--format=csv,noheader,nounits"],
+        text=True, timeout=8,
+    ).strip()
+
+
+def checked_lease(cfg, *, until):
+    depot = Path(cfg["deployer"])
+    lease = tasks.read(depot / "WINDOW.json")
+    if (lease["id"] != cfg["window_id"] or not re.fullmatch(r"[a-f0-9]{64}", lease.get("STOP", ""))
+            or lease["deadline"] < until or tasks.read(depot / "state.json").get("window") != lease):
+        raise ValueError("SWE3_BATCH_GPU_LEASE_UNVERIFIED")
+    with (depot / "log.jsonl").open() as stream:
+        released = any(row.get("event") == "window_released" and row.get("window") == lease["id"]
+                       and row.get("revision") == lease["revision"] and row.get("stop") == lease["STOP"]
+                       for row in map(json.loads, stream))
+    if not released:
+        raise ValueError("SWE3_BATCH_OWNER_RELEASE_UNVERIFIED")
+    return lease
+
+
+def checked_quiet(cfg):
+    if socket.if_nameindex() != [(1, "lo")]:
+        raise ValueError("SWE3_BATCH_REQUIRES_PRIVATE_LOOPBACK")
+    fabro = Path(cfg["fabro_db"])
+    with closing(sqlite3.connect(fabro.as_uri() + "?mode=ro", uri=True, timeout=8)) as db:
+        if db.execute("SELECT 1 FROM runs WHERE status NOT IN ('failed','succeeded','archived','paused') LIMIT 1").fetchone():
+            raise ValueError("SWE3_BATCH_NATIVE_RUN_STILL_ACTIVE")
+    line = Path(cfg["line_db"])
+    with closing(sqlite3.connect(line.as_uri() + "?mode=ro", uri=True, timeout=8)) as db:
+        held = db.execute("SELECT 1 FROM afo_execution_liveness "
+                          "WHERE json_extract(record,'$.resource_lease')='HELD' LIMIT 1").fetchone()
+        pending = db.execute("SELECT 1 FROM afo_request_ledger "
+                             "WHERE state IS NULL OR state!='QUIESCENT' LIMIT 1").fetchone()
+        if held or pending or gpu("pid", devices="compute-apps"):
+            raise ValueError("SWE3_BATCH_GPU_OR_MANAGED_QUEUE_OCCUPIED")
+
+
+def get(url):
+    with urlopen(url, timeout=5) as response:
+        return json.load(response)
+
+
+def wait_ready(url, process):
+    deadline = time.monotonic() + 60
+    while process.poll() is None and time.monotonic() < deadline:
+        try:
+            return get(url)
+        except (OSError, ValueError):
+            time.sleep(0.5)
+    raise ValueError("SWE3_BATCH_SERVICE_NOT_READY")
+
+
+def stop(process):
+    if process.poll() is None:
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=12)
+        except subprocess.TimeoutExpired:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    if process.stdout:
+        process.stdout.close()
+
+
+def start(cleanup, argv, env, *, capture=False):
+    process = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                               stderr=subprocess.STDOUT, text=True, start_new_session=True)
+    cleanup.callback(stop, process)
+    return process
+
+
+def observe_slots(stream, metrics):
+    active = {}
+    for line in stream:
+        event = SLOT_EVENT.search(line)
+        if not event:
+            continue
+        kind, slot, task = event[1], int(event[2]), int(event[3])
+        if task < 0:
+            continue
+        if kind == "launch_slot_":
+            active[slot] = task
+            metrics["max_active"] = max(metrics["max_active"], len(set(active.values())))
+        elif active.get(slot) == task:
+            del active[slot]
+
+
+def runtime_arguments():
+    settings = {}
+    for value in gpu("pid", devices="compute-apps").splitlines():
+        if not value.isdecimal():
+            continue
+        path = Path("/proc") / value / "cmdline"
+        if not path.is_file():
+            continue
+        args = path.read_bytes().strip(b"\0").decode().split("\0")
+        for option in ("-np", "-c", "--spec-type", "--spec-draft-n-max", "--cache-type-k", "--cache-type-v"):
+            if option in args:
+                settings[option] = args[args.index(option) + 1]
+    return settings
+
+
+def run_arm(root, cfg, plan, profile_data, gpu_id, slots, context):
+    arm_path = root / f"arm-{slots}.json"
+    model = profile.role_models(profile_data)["inspector"]
+    expected = profile_data["models"]["allowed"][model]["digest"]
+    provider = f"http://127.0.0.1:{PORTS[0]}"
+    metrics = {"max_active": 0}
+    memory = []
+    sampling = threading.Event()
+
+    def observe_gpu():
+        while not sampling.is_set():
+            try:
+                memory.append(int(gpu("memory.free")))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                memory.append(-1)
+            sampling.wait(2)
+
+    with ExitStack() as cleanup:
+        model_env = {**os.environ, **profile_data["runtime"]["ollama"], "OLLAMA_HOST": f"127.0.0.1:{PORTS[0]}",
+                     "OLLAMA_MODELS": cfg["models"], "OLLAMA_KEEP_ALIVE": "30m", "OLLAMA_DEBUG": "0",
+                     "CUDA_VISIBLE_DEVICES": gpu_id, "OLLAMA_NUM_PARALLEL": str(slots),
+                     "OLLAMA_CONTEXT_LENGTH": str(context)}
+        model_service = start(cleanup, [cfg["ollama"], "serve"], model_env, capture=True)
+        reader = threading.Thread(target=observe_slots, args=(model_service.stdout, metrics), daemon=True)
+        reader.start()
+        tags = wait_ready(provider + "/api/tags", model_service)
+        if {row["name"]: row["digest"] for row in tags["models"]}.get(model) != expected:
+            raise ValueError("SWE3_BATCH_MODEL_DIGEST_CHANGED")
+        reasoning = profile_data["gateway"]["reasoning"]
+        for port, policy in ((PORTS[1], reasoning), (PORTS[2], {**reasoning, model: {"effort": "none"}})):
+            gateway_env = {**os.environ, "FORGE_STATE_DIR": str(root / f"meters-{slots}-{port}"),
+                           "FORGE_GATEWAY_REQUIRE_GPU": "1", "FORGE_GATEWAY_MAX_INFLIGHT": str(slots),
+                           "FORGE_GATEWAY_MAX_QUEUE": str(slots), "FORGE_GATEWAY_MAX_WAIT_S": "60",
+                           "FORGE_GATEWAY_DROP_RETRIES": "0", "FORGE_GATEWAY_REQUEST_TIMEOUT_S": "600",
+                           "FORGE_GATEWAY_REASONING": json.dumps(policy)}
+            gateway = start(cleanup, [sys.executable, "-Bm", "forge_factory.llm_gateway", "--host", "127.0.0.1",
+                                      "--port", str(port), "--upstream", provider], gateway_env)
+            wait_ready(f"http://127.0.0.1:{port}/health", gateway)
+        load_request = Request(provider + "/api/generate", json.dumps({"model": model, "keep_alive": "30m"}).encode(),
+                               headers={"Content-Type": "application/json"})
+        with urlopen(load_request, timeout=LOAD_TIMEOUT) as response:
+            response.read()
+        sampler = threading.Thread(target=observe_gpu, daemon=True)
+        sampler.start()
+        try:
+            env = {**os.environ, "FORGE_LRTX_GATEWAY_URL": f"http://127.0.0.1:{PORTS[1]}/v1",
+                   "FORGE_SWE3_INSPECTOR_OUTPUT_RECOVERY_URL": f"http://127.0.0.1:{PORTS[2]}/v1"}
+            subprocess.run([sys.executable, "-Bm", "forge_factory.lrtx.swe3_batch_comparison", "arm", cfg["plan"],
+                            str(slots), str(context), str(arm_path)], env=env, check=True, timeout=ARM_TIMEOUT)
+            resident = next(row for row in get(provider + "/api/ps")["models"] if row["name"] == model)
+            args = runtime_arguments()
+        finally:
+            sampling.set()
+            sampler.join(timeout=10)
+    reader.join(timeout=5)
+    return {"arm": tasks.read(arm_path), "args": args, "model": expected, "max_active": metrics["max_active"],
+            "min_free_mib": min(memory, default=-1), "on_gpu": resident["size_vram"] >= resident["size"] > 0}
+
+
+def main(argv=None):
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("config", type=Path)
+    args = cli.parse_args(argv)
+    cfg = tasks.read(args.config)
+    root = args.config.parent
+    report = root / "benchmark-result.json"
+    if report.exists() or report.is_symlink():
+        raise ValueError("SWE3_BATCH_RESULT_ALREADY_EXISTS")
+    plan = tasks.read(Path(cfg["plan"]))
+    batch.verified_body(plan, "swe3-inspection-batch-cases/1")
+    control = profile.load(plan["profile"])
+    if not control["local_only"] or control["_sha256"] != plan["profile_sha256"]:
+        raise ValueError("SWE3_BATCH_PROFILE_CHANGED")
+    context = int(cfg["request_context"])
+    until = time.time() + 2 * (ARM_TIMEOUT + SETUP_TIMEOUT) + RESERVATION_DRAIN
+    lease = checked_lease(cfg, until=until)
+    checked_quiet(cfg)
+    gpu_id = gpu("uuid")
+    if not re.fullmatch(r"GPU-[0-9a-f-]+", gpu_id):
+        raise ValueError("SWE3_BATCH_EXPECTED_ONE_GPU")
+    with gpu_lock(Path(cfg["gpu_lock"])):
+        if checked_lease(cfg, until=until) != lease:
+            raise ValueError("SWE3_BATCH_GPU_LEASE_CHANGED")
+        checked_quiet(cfg)
+        try:
+            arms = [run_arm(root, cfg, plan, control, gpu_id, slots, context) for slots in (1, 2)]
+        except (OSError, ValueError, StopIteration, subprocess.SubprocessError) as exc:
+            failed = {"qualified": False, "plan": plan["sha256"], "execution_error": type(exc).__name__}
+            tasks.save(report, {**failed, "sha256": tasks.identity(failed)})
+            print("SWE3_BATCH_EXECUTION_FAILED")
+            return
+    settings = control["runtime"]
+    mtp = str(settings["llama_server"]["mtp_draft"])
+    cache = settings["ollama"]["OLLAMA_KV_CACHE_TYPE"]
+    runtime = {
+        "source_profile_sha256": plan["profile_sha256"],
+        "verified_arms": [row["arm"]["sha256"] for row in arms],
+        "observed_slots": [int(row["args"].get("-np", 0)) for row in arms],
+        "same_model_precision_and_mtp": len({row["model"] for row in arms}) == 1 and all(
+            row["args"].get("--spec-type") == "draft-mtp" and row["args"].get("--spec-draft-n-max") == mtp
+            and row["args"].get("--cache-type-k") == row["args"].get("--cache-type-v") == cache
+            and row["args"].get("-c") == str(context * slots) for slots, row in enumerate(arms, 1)
+        ),
+        "entire_model_on_gpu": all(row["on_gpu"] for row in arms),
+        "gpu_headroom_ok": min(row["min_free_mib"] for row in arms) >= MIN_FREE_MIB,
+        "independent_requests_overlapped_on_gpu": arms[1]["max_active"] == 2,
+    }
+    results = batch.compare(plan, arms[0]["arm"], arms[1]["arm"], runtime)
+    body = {**results, "plan": plan["sha256"], "runtime": runtime,
+            "observations": [{key: value for key, value in row.items() if key != "arm"} for row in arms]}
+    tasks.save(report, {**body, "sha256": tasks.identity(body)})
+    print("SWE3_BATCH_QUALIFIED" if results["qualified"] else "SWE3_BATCH_NOT_QUALIFIED")
+
+
+if __name__ == "__main__":
+    main()

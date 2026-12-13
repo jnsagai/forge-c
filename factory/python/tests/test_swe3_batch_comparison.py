@@ -1,7 +1,9 @@
+import importlib.util
 import threading
 
 import pytest
 
+from forge_factory.common import REPO_ROOT
 from forge_factory.lrtx import swe3_batch_comparison as comparison
 from forge_factory.lrtx import swe3_tasks as tasks
 
@@ -84,3 +86,42 @@ def test_two_slot_arm_checks_distinct_specifications_with_distinct_runners(plan,
     assert all(result["matches_expected"] for result in report["results"])
     first, second, *_ = report["results"]
     assert max(first["started"], second["started"]) < min(first["ended"], second["ended"])
+
+
+@pytest.fixture
+def trial():
+    location = REPO_ROOT / "tools/swe3_native_batch_trial.py"
+    spec = importlib.util.spec_from_file_location("native_batch_trial", location)
+    trial = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(trial)
+    return trial
+
+
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_native_batch_observes_distinct_tasks_in_gpu_slots(trial, concurrent):
+    log = ["launch_slot_: id 0 | task -1", "launch_slot_: id 0 | task 100"]
+    if not concurrent:
+        log.append("release: id 0 | task 100")
+    log.extend(["launch_slot_: id 1 | task -1", "launch_slot_: id 1 | task 101"])
+    metrics = {"max_active": 0}
+    trial.observe_slots(log, metrics)
+    assert metrics["max_active"] == (2 if concurrent else 1)
+
+
+def test_native_batch_requires_the_existing_owner_release_proof(tmp_path, trial):
+    import json
+
+    lease = {"id": "test-reservation", "revision": "b" * 40, "STOP": "a" * 64, "deadline": 100}
+    tasks.save(tmp_path / "WINDOW.json", lease)
+    tasks.save(tmp_path / "state.json", {"window": lease})
+    log = tmp_path / "log.jsonl"
+    log.write_text(json.dumps({"event": "window_released", "window": lease["id"],
+                               "revision": lease["revision"], "stop": "c" * 64}) + "\n")
+    cfg = {"deployer": tmp_path, "window_id": lease["id"]}
+    with pytest.raises(ValueError, match="OWNER_RELEASE_UNVERIFIED"):
+        trial.checked_lease(cfg, until=99)
+    log.write_text(json.dumps({"event": "window_released", "window": lease["id"],
+                               "revision": lease["revision"], "stop": lease["STOP"]}) + "\n")
+    assert trial.checked_lease(cfg, until=99) == lease
+    with pytest.raises(ValueError, match="GPU_LEASE_UNVERIFIED"):
+        trial.checked_lease(cfg, until=101)
