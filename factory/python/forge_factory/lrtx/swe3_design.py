@@ -2248,7 +2248,7 @@ def register_clear_claims(bundle, op, item):
         return []
     groups = register_clear_groups(bundle, op)
     names = {field["field"] for group in groups for field in group["fields"]}
-    symbols = {field["symbol"]: field["field"] for group in groups for field in group["fields"]}
+    symbols = {field.get("symbol", field["field"]): field["field"] for group in groups for field in group["fields"]}
     claims = []
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(oracle)
