@@ -8,7 +8,8 @@ from ..common import load_yaml, sha256_bytes, sha256_file
 from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
 from .swe3_design import (REGISTER_CLEAR_EVIDENCE, WEAK_CALLBACK_EVIDENCE, assertion_evidence, bind_authority_digests,
-                          contradicts_register_clear_mask, op_material, register_clear_claims, rules, weak_callback_claim)
+                          contradicts_register_clear_mask, op_material, register_clear_claims, register_clear_groups,
+                          rules, weak_callback_claim)
 from .swe3_handoff import SCOPES
 from .swe3_verification import UNIT_SPEC_BASELINES
 from .swe3_workproducts import unit_evidence
@@ -284,7 +285,7 @@ def recover_checks(runner, draft, section, sources, refs, verify, menus, *, rece
 
 
 def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, criterion_sources=None,
-            receipt_only=False, on_batch=None, open_item_wording=()):
+            receipt_only=False, on_batch=None, open_item_wording=(), register_field_groups=()):
     """Keep approved independent batches when every input to that batch still matches."""
     result = {}
     presentation_source = inputs[0] if scope == "presentation" and len(inputs) == 1 else None
@@ -339,7 +340,9 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     or (finding and not (row["action"].strip() and row["target"].strip()))
                 ):
                     errors.append("SWE3_REVIEW_FINDING_INCOMPLETE:" + key)
-                if finding and mask_claims and (expected := contradicts_register_clear_mask(mask_claims, row["action"])):
+                if finding and (mask_claims or register_field_groups) and (
+                    expected := contradicts_register_clear_mask(mask_claims, row["action"], register_field_groups)
+                ):
                     errors.append(f"SWE3_REVIEW_REGISTER_CLEAR_MASK:{key}:use the manual and delivered mask {expected}")
                 if key == "IQ-02" and WEAK_CALLBACK_EVIDENCE in source_paths and not finding:
                     errors.append(f"SWE3_REVIEW_WEAK_CALLBACK_EFFECT:{key}:the sealed weak body performs no callback dispatch")
@@ -484,29 +487,32 @@ def specification_digest_evidence(bundle, op, operation, item):
     })
 
 
-def inspect_specification(runner, scope, checks, sources, *, guided, digests=None, prior_scope=None):
+def inspect_specification(runner, scope, checks, sources, *, guided, digests=None, prior_scope=None,
+                          register_field_groups=()):
     trace = [(key, detail + " Compare digests only against their declared scope in the verified C fingerprint evidence."
               if key == "IQ-12" and digests else detail) for key, detail in checks]
     trace_check = [row for row in trace if row[0] == "IQ-12"]
+    field_evidence = {"register_field_groups": register_field_groups} if register_field_groups else {}
     if guided:
         if prior_scope and trace_check:
             prior_sources, prior_digests = prior_scope
-            previous = inspect(runner, scope, checks, prior_sources, batch=12, receipt_only=True)
+            previous = inspect(runner, scope, checks, prior_sources, batch=12, receipt_only=True, **field_evidence)
             if previous is None:
                 previous = inspect(runner, scope, trace, [*prior_sources, prior_digests], batch=12,
-                                   guided=True, receipt_only=True)
+                                   guided=True, receipt_only=True, **field_evidence)
             if previous is not None:
                 # Only the independently reviewed digest annotation changed. Preserve every other criterion.
-                return {**previous, **inspect(runner, scope, trace_check, [*sources, digests], first=91, guided=True)}
-        retained = inspect(runner, scope, checks, sources, batch=12, receipt_only=True)
+                return {**previous, **inspect(runner, scope, trace_check, [*sources, digests], first=91, guided=True,
+                                              **field_evidence)}
+        retained = inspect(runner, scope, checks, sources, batch=12, receipt_only=True, **field_evidence)
         if retained is not None:
             prior_trace = retained.get("IQ-12", {})
             feedback = " ".join(prior_trace.get(key, "") for key in ("evaluation", "action"))
             if digests and prior_trace.get("status") == "FINDING" and re.search(r"\b(?:sha[- ]?256|hash)\b", feedback, re.I):
                 retained.update(inspect(runner, scope, trace_check,
-                                        [*sources, digests], first=91, guided=True))
+                                        [*sources, digests], first=91, guided=True, **field_evidence))
             return retained
-    return inspect(runner, scope, trace, [*sources, digests] if digests else sources, batch=12, guided=guided)
+    return inspect(runner, scope, trace, [*sources, digests] if digests else sources, batch=12, guided=guided, **field_evidence)
 
 
 def specification_item_sources(bundle, op, sources, spec, item):
@@ -523,6 +529,7 @@ def inspect_operation_items(runner, unit, op, operation, items, bundle, profile,
         return {}
     checks = [(row["id"], str(row)) for row in profile["uspec_quality"]["individual"]]
     sources = [*op_material(bundle, unit, op), tasks.source("unit-design", operation)]
+    register_field_groups = register_clear_groups(bundle, op)
     verdicts = {}
     for spec, item in items.items():
         item_sources = specification_item_sources(bundle, op, sources, spec, item)
@@ -537,7 +544,8 @@ def inspect_operation_items(runner, unit, op, operation, items, bundle, profile,
                 if prior_digests:
                     prior_scope = (specification_item_sources(bundle, op, sources, spec, prior), prior_digests)
         verdicts[spec] = inspect_specification(runner, spec, checks, item_sources,
-                                              guided=guided, digests=digests, prior_scope=prior_scope)
+                                              guided=guided, digests=digests, prior_scope=prior_scope,
+                                              register_field_groups=register_field_groups)
     return verdicts
 
 

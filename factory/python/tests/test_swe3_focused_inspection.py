@@ -214,6 +214,36 @@ def test_staged_build_verdict_reuse_depends_on_actual_verification_evidence(monk
 
 
 @pytest.mark.parametrize("operation", ["HAL_TIM_Base_Init", "HAL_SPI_Init"])
+def test_inspector_cannot_propose_a_zero_check_omitting_verified_discrete_field_bits(operation, monkeypatch):
+    family = operation.split("_")[1]
+    register = f"{family}_CTRL"
+    mask = 0x300070 if family == "TIM" else 0x800070
+    fields = [{"register": register, "fields": [{"field": "SELECT", "mask": mask}]}]
+    item = {"statement": f"The {operation} function shall clear SELECT in {register}."}
+    spec = "USPEC-HAL-01-01001"
+    profile = {"uspec_quality": {"individual": [{"id": "IQ-06", "criterion": "Judge the oracle."}]}}
+    monkeypatch.setattr(review, "op_material", lambda *_: [])
+    monkeypatch.setattr(review, "register_clear_groups", lambda *_: fields)
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            finding = {"status": "FINDING", "reference": "E02", "quotation": item["statement"],
+                       "evaluation": "The intended check is missing.", "classification": "TECHNICAL",
+                       "work_product": "USPEC", "target": spec,
+                       "action": f"Add ({register} & 0xF8U) == 0U to the oracle to verify SELECT[4:0] == 00000."}
+            assert verify({"IQ-06": finding}) == [
+                f"SWE3_REVIEW_REGISTER_CLEAR_MASK:IQ-06:use the manual and delivered mask 0x{mask:08X}"
+            ]
+            correct = {**finding, "action": finding["action"].replace("0xF8", f"0x{mask:08X}")}
+            assert not verify({"IQ-06": correct})
+            assert not verify({"IQ-06": {**finding, "action": finding["action"].replace(register, "OTHER_CTRL")}})
+            return {"task": task, "answer": {"IQ-06": correct}, "receipt_sha256": "source-bound-test"}
+
+    verdicts = review.inspect_operation_items(Inspector(), {}, operation, {}, {spec: item}, {}, profile, guided=True)
+    assert f"0x{mask:08X}" in verdicts[spec]["IQ-06"]["action"]
+
+
+@pytest.mark.parametrize("operation", ["HAL_TIM_Base_Init", "HAL_SPI_Init"])
 def test_set_structure_review_keeps_wording_findings_at_their_individual_requirement(operation):
     spec = "USPEC-HAL-01-01001"
     statement = f"The {operation} function shall initialize the driver."

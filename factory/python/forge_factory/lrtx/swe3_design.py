@@ -49,6 +49,12 @@ NUMERIC_CLEAR_ORACLE = re.compile(
     r"\(\s*(?P<register>[A-Za-z_]\w*)\s*&\s*(?P<mask>0x[0-9a-f]+)[ul]*\s*\)\s*==\s*(?:0x)?0[ul]*"
     r"\s*\((?P<fields>[^()\n]{1,250})\)", re.I,
 )
+PROPOSED_ZERO_FIELD_CHECK = re.compile(
+    r"\(\s*(?P<register>[A-Za-z_]\w*)\s*&\s*(?P<mask>0x[0-9a-f]+)[ul]*\s*\)\s*==\s*(?:0x)?0[ul]*\b"
+    r"[^.;\n]{0,100}?\bto\s+(?:verify|confirm)\s+(?:that\s+)?(?P<field>[A-Za-z_]\w*)"
+    r"(?:\s*\[\s*\d+(?::\d+)?\s*\])?\s*==\s*(?:0x)?0+[ul]*\b",
+    re.I,
+)
 REGISTER_CLEAR_EVIDENCE = "verified-register-clear-masks"
 WEAK_CALLBACK_EVIDENCE = "verified-weak-callback-body"
 BIT_MACRO_EXPANSIONS = {"SET_BIT": "(REG,BIT)((REG)|=(BIT))", "CLEAR_BIT": "(REG,BIT)((REG)&=~(BIT))"}
@@ -2030,13 +2036,24 @@ def register_clear_claims(bundle, op, item):
     return claims
 
 
-def contradicts_register_clear_mask(claims, action):
+def contradicts_register_clear_mask(claims, action, field_groups=()):
     """Detect replacements of a bound mask with another value unsupported by the sources."""
     replacements = re.findall(r"\b(0x[0-9a-f]+)[ul]*\s+(?:to|with)\s+(0x[0-9a-f]+)[ul]*\b", action, re.I)
     for previous, replacement in replacements:
         expected = {claim["expected_mask"] for claim in claims if int(claim["written_mask"], 16) == int(previous, 16)}
         if len(expected) == 1 and int(replacement, 16) != int(next(iter(expected)), 16):
             return next(iter(expected))
+    for check in PROPOSED_ZERO_FIELD_CHECK.finditer(action):
+        matching = set()
+        for group in field_groups:
+            prefix, _, register = group["register"].partition("_")
+            if re.fullmatch(rf"(?:{re.escape(prefix)}x?_)?{re.escape(register)}", check["register"], re.I):
+                matching.update(field["mask"] for field in group["fields"]
+                                if field["field"].casefold() == check["field"].casefold())
+        if len(matching) == 1:
+            expected, = matching
+            if int(check["mask"], 16) & expected != expected:
+                return f"0x{expected:08X}"
     return None
 
 
