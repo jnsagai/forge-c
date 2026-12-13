@@ -761,10 +761,8 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
             guidance = (
                 " Evaluate coverage, unique IDs and both trace "
                 "directions for the complete scope, including inconsistencies between units. Reconcile all recorded "
-                "unit set findings at their original check and scope. Report any independently evidenced additional "
-                "defect, including an overlooked unit problem or broader effects supported by new evidence. A "
-                "Use the set assessment to reconcile existing unit findings. For an additional defect, cite "
-                "the underlying trace or coverage evidence that demonstrates it."
+                "unit set findings at their original check and scope using the set assessment. For an overlooked "
+                "unit problem or a broader defect, cite the underlying trace or coverage evidence that demonstrates it."
             )
             outcomes.update(inspect(runner, "whole", [(key, detail + guidance)], specification_evidence,
                                     first=93, **options))
