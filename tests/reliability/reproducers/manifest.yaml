@@ -3304,8 +3304,7 @@ reproducers:
   observed_in: Omniverse2 TIM SWE.3 module run 05, six extra clock-source USPECs shifted eight unchanged items
   baseline_revision: 4129e2262399574a577ee9d50409a537f4f9c885
   fix_revision: 3a33374a6b633d1b9abdee8f62d2ad50222c9d4e
-  error_codes:
-  - SWE3_REVIEW_RECEIPT_UNBOUND
+  error_codes: []
   operations:
   - swe3.staged_design
   - swe3.preserve_specification_positions
