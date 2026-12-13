@@ -391,6 +391,10 @@ def test_swe3_register_clear_oracle_and_inspector_use_the_same_physical_bits(
     claim, = design.register_clear_claims(bundle, operation, item)
     assert claim["expected_mask"] == expected and not claim["correct"]
     assert [field["bits"] for field in claim["fields"]] == [list(mode_bits), list(select_bits)]
+    response = f"clear MODE and SEL (bits 0:6) in {register} before configuring the new mode"
+    assert design.bound_register_clear_response(response, [claim]) == response.replace("(bits 0:6)", f"(mask {expected}U)")
+    assert design.bound_register_clear_response(response.replace("MODE and SEL", "SEL"), [claim]) is None
+    assert design.bound_register_clear_response(response.replace("0:6", "0:5"), [claim]) is None
     assert design.register_clear_claims(bundle, operation, {"oracle": item["oracle"].replace("REG &", "OTHER &")}) == []
     assert design.register_clear_claims(bundle, operation, {"oracle": item["oracle"].replace("MODE and SEL", "MODE")}) == []
     fixed = {"oracle": item["oracle"].replace("0x7F", expected)}
@@ -3101,6 +3105,12 @@ def test_final_proposal_survives_tool_failure_and_an_interrupted_successor_witho
         validations.append(doc["design"])
         return []
 
+    proposal = runner.perform(*args, restored, proposal_only=True)
+    assert "proposal_sha256" in proposal and "receipt_sha256" not in proposal
+    assert not list((successor / "tasks").glob("*/*.json"))
+    assert runner.perform(*args, lambda _: ["unverified expected result"], proposal_only=True) is None
+    assert calls == [True] and validations == ["produced by the test double"]
+    validations.clear()
     result = runner.perform(*args, restored)
     assert len(calls) == 1 and validations == ["produced by the test double"]
     assert tasks.checked_receipt(successor / "tasks/one-operation" / (result["key"] + ".json"), result["key"]) == result

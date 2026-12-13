@@ -1515,22 +1515,42 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                               for register, mask in sorted(expected - proven))
                 return issues
 
-            fix = runner.perform(
-                "author",
-                f"correct-uspec-clear-mask-{op}-{index}",
+            task = f"correct-uspec-clear-mask-{op}-{index}"
+            instructions = (
                 "Correct the response and test oracle for this single register-clear obligation. "
                 "Use the supplied physical bit positions and exact zero masks at the identified write. "
                 "Later branches may write the register again, so observe this write within the operation. "
                 "Keep each original field group in the oracle with its exact mask and field names. "
-                "Give only the response and oracle for this behavior.",
-                [*material, tasks.source("item-to-correct", row), tasks.source(REGISTER_CLEAR_EVIDENCE, claims)],
-                tasks.obj(response=T, oracle=T),
-                verify_clear_mask,
-                criteria=author_rules(bundle),
-                reserve=1500,
-                repair=repair,
+                "Give only the response and oracle for this behavior."
             )
-            proposed = {"items": [{**row, **fix["answer"]}]}
+            sources = [*material, tasks.source("item-to-correct", row), tasks.source(REGISTER_CLEAR_EVIDENCE, claims)]
+            schema = tasks.obj(response=T, oracle=T)
+            settings = {"criteria": author_rules(bundle), "reserve": 1500, "repair": repair}
+            phrasing = bound_register_clear_response(row["response"], claims)
+            previous = None
+            if phrasing is not None and isinstance(runner, tasks.TaskRunner):
+                previous = runner.perform(
+                    "author", task, instructions, sources, schema,
+                    lambda answer: verify_clear_mask({**answer, "response": phrasing}),
+                    proposal_only=True, **settings,
+                )
+            if previous:
+                oracle = previous["answer"]["oracle"]
+                fix = runner.perform(
+                    "author", task + "-response",
+                    "Select the supplied bare response. The factory inserts the single EARS 'shall'. "
+                    "The already checked test observation, its masks and the requirement trace are preserved.",
+                    [tasks.source("prior-oracle-proposal", {"sha256": previous["proposal_sha256"], "oracle": oracle}),
+                     tasks.source("source-bound-response", phrasing)],
+                    tasks.obj(response={"type": "string", "enum": [phrasing]}),
+                    lambda answer: (verify_clear_mask({**answer, "oracle": oracle}) if answer["response"] == phrasing
+                                    else ["SWE3_USPEC_CLEAR_RESPONSE:select the supplied source-bound response"]),
+                    **settings,
+                )
+                proposed = {"items": [{**row, **fix["answer"], "oracle": oracle}]}
+            else:
+                fix = runner.perform("author", task, instructions, sources, schema, verify_clear_mask, **settings)
+                proposed = {"items": [{**row, **fix["answer"]}]}
             corrections.append(fix["receipt_sha256"])
         elif issue_types == {"SWE3_USPEC_REGISTER_FIELD_MASK"}:
             claims = [claim for claim in register_field_oracles(bundle, mat.get("code"), row) if not claim["correct"]]
@@ -2267,6 +2287,31 @@ def register_clear_claims(bundle, op, item):
             if (explicit or implicit) and fields == {field["field"] for field in group["fields"]}:
                 claims.append({**group, "written_mask": match["mask"], "correct": int(match["mask"], 16) == int(group["expected_mask"], 16)})
     return claims
+
+
+def bound_register_clear_response(response, claims):
+    """Replace only physical range annotations bound to a verified register field group."""
+    incorrect = [claim for claim in claims if not claim["correct"]]
+    names = {field["field"] for claim in claims for field in claim["fields"]}
+    replacements = {}
+    start = 0
+    for location in re.finditer(r"\(bits\s+(\d+):(\d+)\)", response, re.I):
+        first, last = sorted(map(int, location.groups()))
+        scope = set(C_IDENTIFIER.findall(response[start:location.start()].upper())) & names
+        start = location.end()
+        if last > 31:
+            return None
+        mask = sum(1 << position for position in range(first, last + 1))
+        matches = [claim["expected_mask"] for claim in incorrect if int(claim["written_mask"], 16) == mask
+                   and scope == {field["field"] for field in claim["fields"]}]
+        if len(matches) != 1:
+            return None
+        replacements[location.span()] = matches[0]
+    if not replacements or sorted(replacements.values()) != sorted(claim["expected_mask"] for claim in incorrect):
+        return None
+    for (first, last), mask in reversed(replacements.items()):
+        response = response[:first] + f"(mask {mask}U)" + response[last:]
+    return response
 
 
 def contradicts_register_clear_mask(claims, action, field_groups=()):
