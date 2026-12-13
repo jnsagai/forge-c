@@ -318,7 +318,8 @@ def main(argv=None):
             tasks.save(root / "benchmark-status.json", {"state": "EXECUTION_FAILED", **failed, "at": utc_now()})
             print("SWE3_BATCH_EXECUTION_FAILED")
             return
-    body = {**results, "plan": plan["sha256"]}
+    backends = {name: cfg[name + "_sha256"] for name in ("ollama", "legacy_ollama") if name + "_sha256" in cfg}
+    body = {**results, "plan": plan["sha256"], "backend_sha256": backends, "gpu": gpu_id}
     tasks.save(report, {**body, "sha256": tasks.identity(body)})
     tasks.save(root / "benchmark-status.json", {"state": "COMPLETE", "qualified": results["qualified"],
                                               "plan": plan["sha256"], "at": utc_now()})
