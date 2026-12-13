@@ -1563,7 +1563,10 @@ def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_
 
 @pytest.mark.parametrize("changed", [None, "contract", "code", "inspection", "author_receipt"])
 @pytest.mark.parametrize("interrupted", [False, True])
-def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_dependencies(tmp_path, monkeypatch, changed, interrupted):
+@pytest.mark.parametrize("module", ["TIM", "SPI"])
+def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_dependencies(
+    tmp_path, monkeypatch, changed, interrupted, module,
+):
     from forge_factory.lrtx import swe3_design as design, swe3_disposition as gate, swe3_tasks as tasks
     from forge_factory.lrtx.swe2_acceptance import identity
 
@@ -1583,12 +1586,13 @@ def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_depen
         tasks.save(previous / gate.FINAL, {"fixture": "independent handoff checked elsewhere"})
     active = previous / "revisions/00004/detailed-design"
     archived = active / "baselines/frozen"
-    operation, uspec = "HAL_TIM_Base_Init", "USPEC-HAL-10-01001"
-    path = "software/hal/stm32n6xx_hal_tim.c"
-    current_contract = {"signature": "TIM_HandleTypeDef *htim", "effects": "leave the counter disabled"}
-    corrected = {"form": "when", "condition": "the timer base is initialized", "response": "return HAL_OK",
+    operation = f"HAL_{module}_{'Base_Init' if module == 'TIM' else 'Init'}"
+    uspec = "USPEC-HAL-10-01001"
+    path = f"software/hal/stm32n6xx_hal_{module.lower()}.c"
+    current_contract = {"signature": f"{module}_HandleTypeDef *handle", "effects": "leave the peripheral disabled"}
+    corrected = {"form": "when", "condition": "the peripheral is initialized", "response": "return HAL_OK",
                  "oracle": "Observe HAL_OK as the return value.", "requirements": ["SWR-005"],
-                 "authority": "HAL_TIM_Base_Init:L285-L324"}
+                 "authority": f"{operation}:L285-L324"}
     item = design.spec_item(operation, corrected)
     repair = {
         "key": identity("repair"), "task": f"repair-{operation}-uspec",
@@ -1631,6 +1635,31 @@ def test_successor_reuses_verified_reworked_unit_specs_only_under_the_same_depen
         provenance = {"rework_checkpoint": "accepted-correction"} if interrupted else {"handoff": "sealed"}
         assert all(receipt["reused_from"].get(key) == value for key, value in provenance.items())
         assert receipt["receipt_sha256"] == identity({k: v for k, v in receipt.items() if k != "receipt_sha256"})
+
+        middle = tmp_path / "WO-MIDDLE/detailed-design"
+        middle_order = dict(facts, work_order="WO-MIDDLE", previous=str(previous))
+        middle_order["order_sha256"] = identity(middle_order)
+        tasks.save(middle / "order.json", middle_order)
+        tasks.save(middle / gate.FINAL, {"fixture": "blocked for an unrelated finding"})
+        order["previous"] = str(middle)
+        order["order_sha256"] = identity({key: value for key, value in order.items() if key != "order_sha256"})
+        tasks.save(root / "order.json", order)
+        tasks.save(middle / "baselines/frozen/workproducts/SWE.3/operation_interfaces.json", catalog)
+        tasks.save(middle / "stages/independent_review.json", {"evidence": inspection})
+        middle_handoff = {**handoff, "baseline_path": "baselines/frozen", "receipt_sha256": "sealed-middle"}
+        monkeypatch.setattr(gate, "verified_handoff", lambda predecessor: middle_handoff if predecessor == middle else handoff)
+
+        def rebaseline(stored):
+            envelope = {"stage": "specification", "order": middle_order["order_sha256"], "evidence": {operation: stored}}
+            tasks.save(middle / "stages/specification.json", {**envelope, "sha256": identity(envelope["evidence"])})
+
+        rebaseline(receipt)
+        assert design.inherited_reviewed_specs(root, order, bundle, designs, middle) == {operation: receipt}
+
+        wrong_lineage = {k: v for k, v in receipt.items() if k != "receipt_sha256"}
+        wrong_lineage["reused_from"] = {**receipt["reused_from"], "work_order": "WO-UNRELATED"}
+        rebaseline({**wrong_lineage, "receipt_sha256": identity(wrong_lineage)})
+        assert not design.inherited_reviewed_specs(root, order, bundle, designs, middle)
 
 
 def test_handoff_binds_rework_to_reviewed_revisions_and_rejects_altered_closure(tmp_path):

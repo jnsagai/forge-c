@@ -798,6 +798,19 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
     from .swe3_disposition import FINAL, verified_handoff, verified_interrupted_rework
     from .swe3_order import load_order
 
+    checkpoints, origins = {}, {}
+
+    def checked_checkpoint(ancestor, older):
+        if ancestor not in checkpoints:
+            try:
+                checkpoints[ancestor] = (
+                    verified_handoff(ancestor) if (ancestor / FINAL).is_file()
+                    else verified_interrupted_rework(ancestor, older)
+                )
+            except (OSError, KeyError, ValueError):
+                checkpoints[ancestor] = None
+        return checkpoints[ancestor]
+
     reusable, reviewed = {}, set()
     for ancestor in tasks.previous_orders(root, previous):
         if ancestor == root:
@@ -807,10 +820,7 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
             continue
         if older.get("module_rules_sha256") and older["module_rules_sha256"] != order.get("module_rules_sha256"):
             continue
-        try:
-            sealed = verified_handoff(ancestor) if (ancestor / FINAL).is_file() else verified_interrupted_rework(ancestor, older)
-        except (OSError, KeyError, ValueError):
-            continue
+        sealed = checked_checkpoint(ancestor, older)
         if sealed is None:
             continue
         baseline = ancestor / sealed["baseline_path"]
@@ -819,8 +829,6 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
         current_scope = designs.keys() & catalog["operations"].keys()
         newer = reviewed.copy()
         reviewed.update(current_scope)
-        if active == ancestor:
-            continue
         spec_path = active / "stages/specification.json"
         if not spec_path.is_file():
             continue
@@ -838,6 +846,9 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
             grouped.setdefault(item["operation"], []).append((key, item))
         for op in current_scope - newer:
             revised = spec["evidence"].get(op, {})
+            inherited_from = revised.get("reused_from")
+            if active == ancestor and not inherited_from:
+                continue
             contract = catalog["operations"][op]
             source = contract["path"]
             current = bundle["catalog"][op]
@@ -874,8 +885,50 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
             ):
                 continue
             repair_task = f"repair-{op}-uspec"
-            for path in (ancestor / "tasks" / repair_task).glob("*.json"):
+            author_root = ancestor
+            if inherited_from:
+                origin = (ancestor, inherited_from["work_order"])
+                if origin not in origins:
+                    prior = Path(older["previous"]) if older.get("previous") else None
+                    origins[origin] = next(
+                        (path for path in tasks.previous_orders(ancestor, prior)
+                         if path != ancestor and path.parent.name == inherited_from["work_order"]), None
+                    )
+                author_root = origins[origin]
+                if author_root is None:
+                    continue
+                original_order = load_order(author_root)
+                original = checked_checkpoint(author_root, original_order)
+                if (
+                    not original or original_order["roles"] != older["roles"]
+                    or original_order["criteria_sha256"] != older["criteria_sha256"]
+                ):
+                    continue
+                proof = {"rework_checkpoint": original["rework_checkpoint"]} if "rework_checkpoint" in original else {
+                    "handoff": original["receipt_sha256"],
+                }
+                if (inherited_from.get("baseline") != original["baseline"]
+                        or any(inherited_from.get(key) != value for key, value in proof.items())):
+                    continue
+                original_root = (author_root / original["baseline_path"]).parent.parent
+                original_path = original_root / "stages/specification.json"
+                if not original_path.is_file():
+                    continue
+                original_stage = read(original_path)
+                original_spec = original_stage["evidence"].get(op, {})
+                if (
+                    original_stage["order"] != original_order["order_sha256"]
+                    or original_stage["stage"] != "specification"
+                    or identity(original_stage["evidence"]) != original_stage["sha256"]
+                    or original_spec.get("receipt_sha256") != inherited_from.get("specification_receipt")
+                    or {k: v for k, v in original_spec.items() if k != "receipt_sha256"}
+                    != {k: v for k, v in revised.items() if k not in ("receipt_sha256", "reused_from")}
+                ):
+                    continue
+            for path in (author_root / "tasks" / repair_task).glob("*.json"):
                 if not re.fullmatch(r"[a-f0-9]{64}", path.stem):
+                    continue
+                if inherited_from and str(path.relative_to(author_root)) != inherited_from.get("author_receipt"):
                     continue
                 edit = tasks.checked_receipt(path, path.stem)
                 if (
@@ -884,6 +937,9 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
                 ):
                     break
             else:
+                continue
+            if inherited_from:
+                reusable[op] = revised
                 continue
             inherited = {k: v for k, v in revised.items() if k != "receipt_sha256"}
             inherited["reused_from"] = {
