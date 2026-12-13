@@ -3433,3 +3433,17 @@ reproducers:
   - swe3.task_runner.proposal_lookup
   root_cause: A scoped register correction regenerated both response and oracle even when the remaining defect was confined to response wording.
   remedy: Reopen the sealed proposal as evidence and verify its oracle together with the source-bound response. Ask the author to confirm only that response and run all checks before the item proceeds.
+- id: RPR-202
+  script: rpr202_swe3_operation_assertion_identity.py
+  sha256: fba2a43cbe7ee1665687d1ae1426c0c598f9cc154ab29ab4a0579334165b0dd8
+  symptom_signature: the SWE.3 author has to rewrite an obligation to correct a source identifier already bound by delivered evidence
+  observed_in: Omniverse2 TIM SWE.3 module run 08, encoder DMA start obligations fourteen and fifteen
+  baseline_revision: 8fca157fea2d744ebef0c617f4057dfdeaa3afd2
+  fix_revision: 04e341d98bfe9da65f1088a0159446d0bbdddfce
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.spec_operation
+  - swe3.operation_identifier_bindings
+  root_cause: The repair path treated a repeated peripheral prefix as a general rewrite even when the exact operation or inactive assertion macro was already known.
+  remedy: Offer the author the exact identifier from the sealed operation or build evidence. Preserve the test observation, authority and requirement trace and run all current checks.
