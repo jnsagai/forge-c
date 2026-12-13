@@ -3514,3 +3514,16 @@ reproducers:
   - swe3.operation_items
   root_cause: The author schema required a SWE.1 parent per item whenever its operation had any direct allocation, conflating individual derivation with operation-wide coverage.
   remedy: Keep the exact union of direct SWE.1 obligations covered by the operation and require an independently verified architecture scenario for mixed-scope derived items.
+- id: RPR-208
+  script: rpr208_swe3_generated_modal_verb.py
+  sha256: e75949f764623eab1a6077d9a1c2a207e8f85154013dff074c577be9122a992e
+  symptom_signature: the SWE.3 renderer places an inflected verb after its generated shall
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-11 findings on weak callback requirements 04001, 04002, 04004 and 04005
+  baseline_revision: 546247c44361e0ecdcd5ab7b3ec956c7a9c1877e
+  fix_revision: 8b3af651afcdab2aa2f06d0292d68d883152db5e
+  error_codes:
+  - IQ-11
+  operations:
+  - swe3.spec_item
+  root_cause: The typed response was interpolated after shall without correcting the observed inflected first verb.
+  remedy: Request a base verb and normalize the verified first-word forms while preserving the condition, obligation text, trace, oracle and independent inspection.
