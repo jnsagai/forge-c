@@ -3199,3 +3199,17 @@ reproducers:
   - swe3.register_clear_claims
   root_cause: The native register probe builder drops enumerated physical positions, leaving the author and inspector to infer a contiguous mask.
   remedy: Resolve the physical positions from the sealed manual, reconcile the device-header definitions, and reject contradictory labelled mask claims or repairs.
+- id: RPR-185
+  script: rpr185_swe3_guided_citation_required.py
+  sha256: 8fa3bc53c0290e8b2baf2e85c6a0a857aa10d98b97a9144ad3095ab4b210d409
+  symptom_signature: a fresh guided verdict permits an empty quotation with a bare source reference
+  observed_in: Omniverse2 TIM SWE.3 module run 04, all 12 quotations blank in the first verdict for USPEC-HAL-02-03013
+  baseline_revision: c0cbe01ba24362f3980091e0a53838b7666031b8
+  fix_revision: 21d2c5dab54470355c9ab4689a8b2b5b12ac66b4
+  error_codes:
+  - SWE3_REVIEW_CITATION
+  operations:
+  - swe3.inspect
+  - swe3.resolve_batch_citations
+  root_cause: The outgoing guided schema permits a blank quotation for both an exact excerpt ID and a bare source label.
+  remedy: Require a nonempty quotation containing either an exact excerpt ID or the source text while retaining prior receipts and the strict evidence check.
