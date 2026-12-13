@@ -3283,3 +3283,17 @@ reproducers:
   - swe3.spec_operation
   root_cause: A verified register-clear mask error dispatches an unconstrained specification rewrite, which can add unrelated work or silently drop the numeric observation.
   remedy: Request the response and oracle for the original obligation and require the independently verified zero mask for every affected field group.
+- id: RPR-191
+  script: rpr191_swe3_proposed_discrete_field_mask.py
+  sha256: 4a0e87e47a59558534b0c22bd3ba255bee23b22c8360c009744c7950bebd379d
+  symptom_signature: the SWE.3 inspector can propose a zero mask that omits verified physical bits of the named field
+  observed_in: Omniverse2 TIM SWE.3 module run 05, IQ-06 correction for USPEC-HAL-02-02002
+  baseline_revision: 57ae2c7bc0711fe46ad7cd3977d560ee907dcad8
+  fix_revision: f362e8245bba5d155a8724f0773df8109db3b2d5
+  error_codes:
+  - SWE3_REVIEW_REGISTER_CLEAR_MASK
+  operations:
+  - swe3.inspect_operation_items
+  - swe3.contradicts_register_clear_mask
+  root_cause: The inspector validator checks replacements of numeric masks bound to whole field groups and misses newly proposed zero tests for a named physical field.
+  remedy: Resolve the named register and field from the sealed hardware evidence and reject a proposed mask that omits any of that field's verified bits.
