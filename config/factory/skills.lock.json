@@ -4,7 +4,7 @@
   "skills": {
     "fabric-repair": {
       "path": ".fabro/skills/fabric-repair/SKILL.md",
-      "sha256": "632b0c4897dc3d5007229356689a9250a272e3751efa6750f2ab42edd1670dbc"
+      "sha256": "f857f496bb42f385f78450c3a67e10699b9ad5b9980cf7d445a8f906829e81db"
     },
     "footprint-optimizer": {
       "path": ".fabro/skills/footprint-optimizer/SKILL.md",
@@ -20,7 +20,7 @@
     },
     "mcp-integrator": {
       "path": ".fabro/skills/mcp-integrator/SKILL.md",
-      "sha256": "d427c5283787e945f408c3e766a3ed627f5d2c76dbe029192e93c5e05762e31a"
+      "sha256": "dc27153abd9334b2edb118d671df4eb2d2f4908e6a6ae06d50c9a6b462f62b04"
     },
     "misra-auditor": {
       "path": ".fabro/skills/misra-auditor/SKILL.md",
