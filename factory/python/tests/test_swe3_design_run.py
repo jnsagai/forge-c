@@ -927,6 +927,54 @@ def test_swe3_contract_rejects_input_only_for_a_directly_written_handle(monkeypa
     assert design.design_operation(Author(), bundle, {}, op)["answer"]["parameters"][0]["direction"] == "inout"
 
 
+@pytest.mark.parametrize("module", ["TIM", "SPI"])
+def test_swe3_callback_contract_binds_parameter_names_and_keeps_unprovided_overrides_outside_the_delivered_behavior(
+    tmp_path, monkeypatch, module,
+):
+    from forge_factory.lrtx import structured, swe3_design as design, swe3_tasks as tasks
+
+    operation = f"HAL_{module}_TransferCallback"
+    handle = f"{module}_HandleTypeDef *"
+    bundle = {"source": tmp_path, "delivery": {"files": []},
+              "functions": {operation: {"name": operation, "returns": "void", "params": [{"name": "handle", "type": handle}]}},
+              "catalog": {operation: {"text": f"__weak void {operation}({handle}handle) {{ UNUSED(handle); }}"}},
+              "handoff": {"design": {"interfaces": [{"id": "IF_HAL_API", "contract": "Application-facing API"}]}}}
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    calls = []
+    approved = {"answer": {"parameters": [{"name": "handle", "direction": "in"}]}, "receipt_sha256": "exact-existing-receipt"}
+
+    def author(runner, role, task, prompt, evidence, schema, verify, **kwargs):
+        calls.append(kwargs.get("receipt_only", False))
+        assert role == "author" and task == "design-" + operation
+        if kwargs.get("receipt_only"):
+            assert schema == design.DESIGN
+            return approved if runner.previous else None
+        assert "IF_HAL_API" in prompt and "unverified behavior" in prompt
+        answer = {key: "Evidence" for key in schema["required"]}
+        answer.update(parameters=[{"name": "handle", "direction": "in", "domain": handle,
+                                   "constraints": f"Use IF_{module}_API."}],
+                      ordered_behavior=["Suppress the unused argument diagnostic."],
+                      verification_observations=["Observe return without an effect in the delivered body."])
+        assert structured.validate({**answer, "parameters": []}, schema)
+        incorrect_name = {**answer, "parameters": [{**answer["parameters"][0], "name": "invented"}]}
+        assert structured.validate(incorrect_name, schema)
+        assert any(issue.startswith(f"SWE3_VENDOR_IDENTIFIER:IF_{module}_API:") and "IF_HAL_API" in issue
+                   for issue in verify(answer))
+        answer["parameters"][0]["constraints"] = "The delivered implementation leaves the handle untouched."
+        assert not structured.validate(answer, schema) and not verify(answer)
+        return {"answer": answer}
+
+    monkeypatch.setattr(tasks.TaskRunner, "perform", author)
+    runner = object.__new__(tasks.TaskRunner)
+    runner.previous = tmp_path
+    assert design.design_operation(runner, bundle, {}, operation) == approved
+    assert calls == [True]
+    calls.clear()
+    runner.previous = None
+    assert design.design_operation(runner, bundle, {}, operation)["answer"]["parameters"][0]["name"] == "handle"
+    assert calls == [True, False]
+
+
 def test_swe3_assertion_evidence_keeps_build_flags_and_both_verbatim_guard_definitions(tmp_path):
     from hashlib import sha256
 

@@ -368,6 +368,8 @@ def contract_return_claim_issues(operation_code, *claims):
 def design_operation(runner, bundle, unit, op, repair=None):
     signature = bundle["functions"][op]
     code = strip_comments(bundle["catalog"][op]["text"])
+    interfaces = sorted({row["id"] for row in bundle.get("handoff", {}).get("design", {}).get("interfaces", ())
+                         if isinstance(row, dict) and row.get("id")})
     directly_written = {
         param["name"] for param in signature["params"]
         if "*" in param["type"] and re.search(
@@ -393,8 +395,14 @@ def design_operation(runner, bundle, unit, op, repair=None):
             for index, step in enumerate(doc.get("ordered_behavior", ()), 1)
             if not any(character.isalpha() for character in step)
         )
-        return (issues + parameter_type_case_issues(signature, doc["parameters"])
-                + vendor_identifier_issues(bundle, op, doc)
+        cited_identifiers = vendor_identifier_issues(bundle, op, doc)
+        if interfaces:
+            cited_identifiers = [
+                f"{issue.rsplit(':', 1)[0]}:choose an applicable sealed interface from "
+                f"{', '.join(interfaces)} or omit the unrelated reference"
+                if issue.startswith("SWE3_VENDOR_IDENTIFIER:IF_") else issue for issue in cited_identifiers
+            ]
+        return (issues + parameter_type_case_issues(signature, doc["parameters"]) + cited_identifiers
                 + direct_pointer_outcome_issues(bundle, op, doc.get("failure_paths", "")))
 
     instructions = (
@@ -415,16 +423,27 @@ def design_operation(runner, bundle, unit, op, repair=None):
         sources = [*sources, tasks.source("prior-operation-contract", prior)]
         schema = {**DESIGN, "required": []}
         repair = {key: value for key, value in repair.items() if key != "prior"}
-    result = runner.perform(
-        "author",
-        "design-" + op,
-        instructions,
-        sources,
-        schema,
-        verify,
-        criteria=author_rules(bundle),
-        repair=repair,
-    )
+    criteria = author_rules(bundle)
+    task = "design-" + op
+    result = None
+    if isinstance(runner, tasks.TaskRunner):
+        result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria,
+                                repair=repair, receipt_only=True)
+    if result is None:
+        parameters = [parameter["name"] for parameter in signature["params"]]
+        port = tasks.obj(**{**PORT["properties"], "name": {"type": "string", "enum": parameters}}) if parameters else PORT
+        schema = {**schema, "properties": {**schema["properties"], "parameters": {
+            **tasks.array(port, len(parameters)), "maxItems": len(parameters),
+        }}}
+        instructions += (" Bind preconditions to this operation's delivered implementation or its allocated requirements. "
+                         "Keep architecture-wide interface constraints attached to the operations they govern.")
+        if interfaces:
+            instructions += (" Cite an architecture interface only when applicable and use its exact supplied ID. "
+                             f"The sealed IDs are {', '.join(interfaces)}.")
+        if re.search(r"\b(?:__weak|__WEAK|weak)\b", code.partition("{")[0]):
+            instructions += (" Describe the delivered weak definition directly. Identify any application-supplied override "
+                             "as an integration boundary with unverified behavior unless its implementation is supplied.")
+        result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria, repair=repair)
     if prior is None:
         return result
     merged = {key: value for key, value in result.items() if key != "receipt_sha256"}
