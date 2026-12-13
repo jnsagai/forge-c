@@ -3323,3 +3323,16 @@ reproducers:
   - swe3.preserve_reviewed_specification_punctuation
   root_cause: The typed EARS renderer refreshes formatting before the staged workflow considers the prior verified wording and receipts.
   remedy: Preserve the approved artifact when only the generated clause punctuation differs and every current deterministic check still accepts the retained artifact. Continue repairing open wording findings.
+- id: RPR-194
+  script: rpr194_swe3_unverified_register_field_oracle.py
+  sha256: dfa0d571a9a82ef30ecdb1635405c50ca84aaebc5846c89b59fe4a1c0df7d6e7
+  symptom_signature: a prior SWE.3 approval retains an oracle with a physical field mask contradicted by the sealed sources
+  observed_in: Omniverse2 TIM SWE.3 module run 05, the independently reviewed slave-configuration USPEC had wrong masks for two assigned fields
+  baseline_revision: d3b0a114aca480d03daf265f1e8b549608189a59
+  fix_revision: 07020e2469a087eeaa3966b11eb6b84a9f481493
+  error_codes: []
+  operations:
+  - swe3.spec_operation
+  - swe3.specification_behavior_issues
+  root_cause: Numerical register checks bound clearing masks for full field groups without validating assignments through single-field clear-and-set sequences.
+  remedy: Resolve the exact register and assigned configuration member against the sealed C write, device header and manual. Correct each proven literal before reuse or independent inspection.
