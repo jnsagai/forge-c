@@ -3499,3 +3499,18 @@ reproducers:
   - swe3.rework.item_repair_brief
   root_cause: The repair brief listed the original trace as protected for every item finding, including a finding that explicitly targets the requirements field.
   remedy: Show the exact assigned fields separately from the verified quote, and present an assigned trace as input evidence while retaining all existing scope and trace gates.
+- id: RPR-207
+  script: rpr207_swe3_mixed_architecture_and_swr_trace.py
+  sha256: 85b7e0b8f88587584810fefa896439505cdd92ff1926fca542fb43e5ee39eb97
+  symptom_signature: the SWE.3 schema forces a direct SWE.1 parent onto an architecture-derived item in a mixed operation
+  observed_in: Omniverse2 TIM SWE.3 run 09 encoder initialization obligations 10, 12 and 13 were linked to SWR-029 even though the direct external clock requirement was covered separately
+  baseline_revision: 6dc2e5c64f4d100dc89aeb42ffa78a3ec5311523
+  fix_revision: d008c3c1e5d9ad95b3b8ab702543f75cc8f29b27
+  error_codes:
+  - SWE3_USPEC_PARENT
+  operations:
+  - swe3.spec_item_schema
+  - swe3.specification_issues
+  - swe3.operation_items
+  root_cause: The author schema required a SWE.1 parent per item whenever its operation had any direct allocation, conflating individual derivation with operation-wide coverage.
+  remedy: Keep the exact union of direct SWE.1 obligations covered by the operation and require an independently verified architecture scenario for mixed-scope derived items.
