@@ -110,6 +110,38 @@ def test_author_validation_retries_only_with_proven_fix_progress(tmp_path, monke
         assert work()["answer"] == {"value": "4"}
 
 
+def test_repair_brief_plan_and_prior_results_are_structured_author_evidence(tmp_path, monkeypatch):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path / "detail", None
+    runner.roles, runner.intake = {"author": "ornith", "inspector": "qwen"}, {}
+    runner.context, runner.gateway = 4096, "http://127.0.0.1"
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "skill"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    calls = []
+
+    def answer(packet, **kwargs):
+        calls.append(packet)
+        return {"errors": [], "doc": {"status": "complete"}}
+
+    monkeypatch.setattr(tasks.structured, "call", answer)
+    brief = {"item": "USPEC-HAL-02-02001", "recheck": ["IQ-05"]}
+    plan = {"target": brief["item"], "action": "SPLIT_USPEC"}
+    comparisons = [{"previous": "verified-baseline", "outcome": "neighboring approval regressed"}]
+    stamp = {"finding": {"duplicated": "raw inspector record"}, "baseline": "verified-baseline",
+             "repair_brief": brief, "plan": plan, "previous_comparisons": comparisons}
+    for role in ("author", "inspector"):
+        runner.perform(role, "verify-item-change", "Check the assigned work.", [], tasks.obj(status=tasks.TEXT),
+                       lambda _: [], repair=stamp, reserve=32)
+
+    sources = {entry["path"]: json.loads(entry["text"]) for entry in calls[0]["sources"]}
+    assert sources == {"assigned-repair-brief": brief, "assigned-repair-plan": plan, "prior-repair-results": comparisons}
+    assert "raw inspector record" not in repr(calls[0])
+    assert calls[1]["sources"] == calls[1]["criteria"] == []
+
+
 def test_external_gap_binds_both_native_events_and_preserves_partial_counts(tmp_path):
     control = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))
     prior = tmp_path / "WO-TEST"

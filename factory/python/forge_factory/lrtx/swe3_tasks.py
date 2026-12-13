@@ -150,7 +150,19 @@ class TaskRunner:
         agent = "swe3-" + role
         sk = structured.skill(agent)
         task_criteria = list(criteria)
-        if repair:
+        if role == "author" and isinstance(repair, dict) and repair.get("repair_brief"):
+            sources = [
+                source("assigned-repair-brief", repair["repair_brief"]),
+                source("assigned-repair-plan", repair["plan"]),
+                *sources,
+            ]
+            if repair.get("previous_comparisons"):
+                sources.append(source("prior-repair-results", repair["previous_comparisons"]))
+            task_criteria.append(
+                "Complete the assigned repair brief and plan. Address the named defect, preserve the protected scope, "
+                "and provide evidence that the specified check can be rerun."
+            )
+        elif role == "author" and repair:
             task_criteria.append("Complete this finding's checklist before moving on: " + str(repair))
 
         fixed = set()

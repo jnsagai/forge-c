@@ -6,6 +6,37 @@ from forge_factory.lrtx import swe3_rework as rework, swe3_vendor as vendor
 from forge_factory.lrtx.swe3_tasks import save
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_item_repair_brief_binds_the_quote_source_trace_and_check(family):
+    item_id, unit = "USPEC-HAL-02-02001", "SWU-HAL-02"
+    operation = f"HAL_{family}_Configure"
+    quote = "and release the handle lock"
+    item = {
+        "operation": operation, "unit": unit, "statement": f"The {operation} function shall update the register {quote}.",
+        "oracle": "Observe the register and handle state.", "authority": "Delivered C and register description.",
+        "requirements": ["SWR-003"],
+    }
+    source = {"path": f"software/hal/{family.lower()}.c", "locator": f"{operation}:L10-L14", "source_sha256": "a" * 64}
+    interfaces = {"items": {item_id: item}, "operations": {operation: source}, "views": {}}
+    criterion = {"id": "IQ-05", "criterion": "Specify one independently judgeable obligation."}
+    criteria = {"uspec_quality": {"individual": [criterion]}}
+    finding = {
+        "finding_id": f"items/{item_id}/IQ-05", "group": "items", "scope_id": item_id, "target": item_id,
+        "check": "IQ-05", "quotation": quote, "evaluation": "The register and lock actions can fail independently.",
+        "required_action": "Split the register and lock obligations.", "revalidation": ["IQ-05"],
+    }
+    brief = rework.item_repair_brief(finding, interfaces, criteria)
+    assert brief["fields_with_exact_quote"] == ["statement"] and brief["inspector_quote"] == quote
+    assert brief["item"] == item_id and brief["operation"] == operation and brief["unit"] == unit
+    assert brief["criterion"] == {"id": "IQ-05", "expected": criterion["criterion"]}
+    assert brief["recheck"] == ["IQ-05"] and brief["preserve"]["swe1_trace"] == ["SWR-003"]
+    assert brief["source"] == {"path": source["path"], "locator": source["locator"],
+                               "sha256": source["source_sha256"], "item_authority": item["authority"]}
+    unmatched = rework.item_repair_brief({**finding, "quotation": "outside the frozen item"}, interfaces, criteria)
+    assert unmatched["fields_with_exact_quote"] == []
+    assert rework.item_repair_brief({**finding, "group": "units"}, interfaces, criteria) is None
+
+
 @pytest.mark.parametrize(("correction", "op"), [
     ("locator", "HAL_TIM_Base_DeInit"),
     ("terminology", "HAL_TIM_Base_DeInit"),

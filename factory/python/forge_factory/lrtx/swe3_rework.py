@@ -98,6 +98,43 @@ def inputs_for(ws, order, finding, bundle):
     return interfaces, data
 
 
+def item_repair_brief(finding, interfaces, criteria):
+    """Localize the accepted inspector finding without relying on the model to infer its field."""
+    if finding["group"] != "items":
+        return None
+    target = finding["scope_id"]
+    item = interfaces["items"][target]
+    operation = interfaces["operations"][item["operation"]]
+    quote = " ".join(finding["quotation"].split())
+    matched_fields = [
+        field for field in ("statement", "oracle", "authority")
+        if quote and quote in " ".join(item[field].split())
+    ]
+    rule, = [rule for rule in criteria["uspec_quality"]["individual"] if rule["id"] == finding["check"]]
+    return {
+        "finding_id": finding["finding_id"],
+        "criterion": {"id": rule["id"], "expected": rule["criterion"]},
+        "artifact": "workproducts/SWE.3/operation_interfaces.json",
+        "item": target,
+        "unit": item["unit"],
+        "operation": item["operation"],
+        "reported_target": finding["target"],
+        "fields_with_exact_quote": matched_fields,
+        "inspector_observed": finding["evaluation"],
+        "inspector_quote": finding["quotation"],
+        "requested_change": finding["required_action"],
+        "source": {
+            "path": operation["path"], "locator": operation["locator"],
+            "sha256": operation["source_sha256"], "item_authority": item["authority"],
+        },
+        "preserve": {
+            "swe1_trace": item["requirements"],
+            "outside_scope": "Preserve specifications, diagrams and code outside the selected authorized target.",
+        },
+        "recheck": finding["revalidation"],
+    }
+
+
 def write_stage(path, order, name, evidence):
     tasks.save(
         path / "stages" / (name + ".json"),
@@ -245,12 +282,12 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, prev
     instruction = "Quote only an exact excerpt from the corrected artifact."
     fields = {"corrected_excerpt": T}
     sources = [
-        tasks.source("finding", finding),
-        tasks.source("planned-checks", plan),
         tasks.source("corrected-artifact", payload),
         tasks.source("verified-tools", tool_results),
         tasks.source("scope-comparison", changes),
     ]
+    if not stamp.get("repair_brief"):
+        sources = [tasks.source("finding", finding), tasks.source("planned-checks", plan), *sources]
     if excerpts:
         if joined:
             instruction = "Select both_corrections and verify both scoped corrections against their original findings."
@@ -879,6 +916,7 @@ def run(ws, root, order, bundle, criteria, runner):
         effort, detail = copy_candidate(current_ws, root, state, number)
         local = tasks.TaskRunner(effort, root, order["profile"], criteria["sha256"], runner.previous)
         interfaces, permitted = inputs_for(current_ws, order, finding, bundle)
+        repair_brief = item_repair_brief(finding, interfaces, criteria)
         joined_material = []
         if joined_scope:
             permitted = {"VIEW": {joined_scope["view"]}}
@@ -902,7 +940,8 @@ def run(ws, root, order, bundle, criteria, runner):
         plan = local.perform(
             "author",
             "finding-checklist-" + identity(target)[:16],
-            "Plan one localized correction for the inspector's finding. Give its exact unit, item, operation or view "
+            "Plan one localized correction for the inspector's finding. Use the supplied quote and source locator "
+            "to identify the defect. Give its exact unit, item, operation or view "
             "from the inventory. Name the source authority, the smallest change, the observable verification to run, "
             "and the neighboring approved evidence that must remain fixed. Select a listed action and its exact listed target."
             + (" For an omitted requirement select ADD_USPEC." if "ADD_USPEC" in options else "")
@@ -922,7 +961,7 @@ def run(ws, root, order, bundle, criteria, runner):
                "regressions. Keep unrelated work fixed and report any issue outside the assigned scope."
                if comparisons else ""),
             [
-                tasks.source("finding", finding),
+                tasks.source("assigned-repair-brief", repair_brief) if repair_brief else tasks.source("finding", finding),
                 tasks.source("valid-repair-targets", options),
                 tasks.source("previous-comparisons", comparisons),
                 *joined_material,
@@ -939,6 +978,8 @@ def run(ws, root, order, bundle, criteria, runner):
         }
         if comparisons:
             stamp["previous_comparisons"] = comparisons
+        if repair_brief:
+            stamp["repair_brief"] = repair_brief
         if joined_scope:
             stamp["joined_rework"] = joined_scope
         completed = detail / "validated-candidate.json"
