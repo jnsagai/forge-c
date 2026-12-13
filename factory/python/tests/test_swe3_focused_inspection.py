@@ -86,6 +86,80 @@ def test_staged_build_verdict_reuse_depends_on_actual_verification_evidence(monk
     assert original["S3-RV-01"] != corrected["S3-RV-01"]
 
 
+@pytest.mark.parametrize("operation", ["HAL_TIM_Base_Init", "HAL_SPI_Init"])
+def test_whole_specification_review_requires_independent_evidence_for_an_additional_finding(operation):
+    key = "S3-SP-02"
+    local_action = "Document the overlapping implementation witnesses for " + operation
+    cross_unit_trace = "The same verification identifier is allocated to two different operations."
+    inputs = [
+        tasks.source("set-quality-assessment", {"SWU-HAL-10": [
+            {"check": "SQ-05", "status": "FINDING", "evidence": "original-set-verdict", "action": local_action},
+        ]}),
+        tasks.source("specification-trace-scope", cross_unit_trace),
+    ]
+
+    class ObservedChecks(Exception):
+        pass
+
+    class Runner:
+        def perform(self, role, task, instructions, sources, schema, verify, **options):
+            finding = {
+                "status": "FINDING", "reference": "E01", "quotation": local_action, "target": "SWU-HAL-10",
+                "evaluation": "An existing set finding is still tracked.", "action": "Link the two witnesses.",
+                "classification": "TECHNICAL", "work_product": "USPEC",
+            }
+            assert verify({key: finding})[0].startswith("SWE3_WHOLE_SPEC_DUPLICATE:S3-SP-02:")
+            assert not verify({key: {**finding, "status": "PASS", "action": "", "target": "",
+                                     "classification": "NONE", "work_product": "NONE"}})
+            assert not verify({key: {**finding, "reference": "E02", "quotation": cross_unit_trace,
+                                     "action": "Give each operation its own verification identifier."}})
+            raise ObservedChecks
+
+    with pytest.raises(ObservedChecks):
+        review.inspect(Runner(), "whole", [(key, "Review complete USPEC trace and coverage.")], inputs, first=93, guided=True)
+
+
+def test_whole_specification_verdict_depends_on_actual_trace_and_set_review(monkeypatch):
+    seen = {}
+
+    def inspect(_, scope, checks, inputs, *, first, guided):
+        for key, detail in checks:
+            seen[key] = (first, detail, inputs)
+        return {key: key for key, _ in checks}
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    criteria = [
+        ("S3-SP-02", "Review coverage across the complete specification set."),
+        ("S3-RV-02", "Review the current rework disposition."),
+    ]
+    arch = {"interfaces": [], "analyses": [], "deviations": [], "upstream_assumptions": []}
+
+    def run(baseline, trace, set_verdict):
+        evidence = [
+            tasks.source("handoff", {"scope": 2, "candidate_baseline": baseline}),
+            tasks.source("agreed-architecture", arch),
+            tasks.source("trace-and-tools", {"compiler": baseline}),
+            tasks.source("design-decisions", "Reviewed evidence for both units."),
+            tasks.source("set-quality-assessment", set_verdict),
+            tasks.source("rework-and-handoff-controls", {"attempt": baseline}),
+            tasks.source("specification-trace-scope", {"forward": trace, "reverse": trace}),
+        ]
+        assert review.inspect_full_design(None, criteria, evidence, {}, arch, [], guided=True) == {
+            key: key for key, _ in criteria
+        }
+        return dict(seen)
+
+    original = run("baseline-1", "trace-a", {"covered": "a"})
+    rebuilt = run("baseline-2", "trace-a", {"covered": "a"})
+    changed_trace = run("baseline-2", "trace-b", {"covered": "a"})
+    changed_set = run("baseline-2", "trace-a", {"covered": "b"})
+    assert original["S3-SP-02"] == rebuilt["S3-SP-02"]
+    assert original["S3-RV-02"] != rebuilt["S3-RV-02"]
+    assert original["S3-SP-02"] != changed_trace["S3-SP-02"]
+    assert original["S3-SP-02"] != changed_set["S3-SP-02"]
+    assert original["S3-SP-02"][0] == 93
+
+
 @pytest.mark.parametrize("invalid", [1, 3, 7])
 def test_focused_inspection_retains_valid_checks_and_independent_findings_across_orders(tmp_path, monkeypatch, invalid):
     def order(name, prev):

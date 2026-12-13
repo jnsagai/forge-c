@@ -4,7 +4,7 @@ import json
 import re
 from collections import Counter
 
-from ..common import load_yaml, sha256_bytes
+from ..common import load_yaml, sha256_bytes, sha256_file
 from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
 from .swe3_design import assertion_evidence, bind_authority_digests, op_material, rules
@@ -292,6 +292,15 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
         section = checks[start : start + batch]
         evidence = [*inputs, *(s for key, _ in section for s in (criterion_sources or {}).get(key, []))]
         paired_correction = any(s["path"] == "assigned-local-correction-and-regression-evidence" for s in evidence)
+        recorded_set_actions = {}
+        if any(s["path"] == "specification-trace-scope" for s in evidence):
+            for index, source in enumerate(evidence, 1):
+                if source["path"] == "set-quality-assessment":
+                    recorded_set_actions[f"E{index:02d}"] = [
+                        " ".join(row["action"].split())
+                        for rows in json.loads(source["text"]).values()
+                        for row in rows if row["status"] == "FINDING"
+                    ]
         sources = [tasks.source(f"E{n:02d}", s["path"] + "\n" + s["text"]) for n, s in enumerate(evidence, 1)]
         refs = {f"E{n:02d}": " ".join(s["text"].split()) for n, s in enumerate(evidence, 1)}
         item_labels = {
@@ -335,6 +344,11 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     or row["target"] != presentation_source["path"] or row["quotation"] not in presentation_source["text"]
                 ):
                     errors.append("SWE3_REVIEW_PRESENTATION_BINDING:" + key + ":" + presentation_guidance)
+                if key == "S3-SP-02" and finding and body_quote and any(
+                    quote in action for action in recorded_set_actions.get(row["reference"], ())
+                ):
+                    errors.append("SWE3_WHOLE_SPEC_DUPLICATE:S3-SP-02:the cited action is already recorded under its unit "
+                                  "set check; cite distinct trace or coverage evidence for an additional finding")
                 if paired_correction and key == "S3-VE-03" and finding and row["classification"] == "MISSING_EVIDENCE":
                     if re.match(
                         r"\s*(?:complete|perform|record|provide|produce)\s+(?:the\s+)?"
@@ -733,6 +747,7 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
     first = 1
     options = {"guided": True} if guided else {}
     isolated_intake = inventory.get("sealed-source-intake")
+    specification_trace = inventory.get("specification-trace-scope")
     for ids, evidence in batches:
         assigned = [(key, detail) for key, detail in checks if key in ids]
         scoped = [(key, detail) for key, detail in assigned if key == "S3-IN-01" and isolated_intake]
@@ -741,7 +756,24 @@ def inspect_full_design(runner, checks, sources, unit_summaries, architecture, a
         ownership_checks = [row for row in assigned if row[0] == "S3-UN-02"]
         if ownership_checks:
             outcomes.update(inspect(runner, "whole", ownership_checks, ownership_sources, first=92, **options))
-        shared = [row for row in assigned if row not in scoped and row not in ownership_checks]
+        specification_checks = [row for row in assigned if row[0] == "S3-SP-02" and specification_trace]
+        if specification_checks:
+            specification_evidence = [
+                interface_scope, inventory["agreed-architecture"], inventory["design-decisions"],
+                specification_trace, inventory["set-quality-assessment"],
+            ]
+            key, detail = specification_checks[0]
+            guidance = (
+                " Evaluate coverage, unique IDs and both trace "
+                "directions for the complete scope, including inconsistencies between units. Reconcile all recorded "
+                "unit set findings at their original check and scope. Report any independently evidenced additional "
+                "defect, including an overlooked unit problem or broader effects supported by new evidence. A "
+                "corrective action already recorded in the set assessment is evidence of tracking, not evidence "
+                "of a separate defect."
+            )
+            outcomes.update(inspect(runner, "whole", [(key, detail + guidance)], specification_evidence,
+                                    first=93, **options))
+        shared = [row for row in assigned if row not in scoped and row not in ownership_checks and row not in specification_checks]
         if shared:
             outcomes.update(inspect(runner, "whole", shared, evidence, first=first, **options))
         first += len(assigned)
@@ -1139,6 +1171,22 @@ def review_all(ws, root, order, bundle, profile, runner, tools, progress, *, rew
     global_sources.append(tasks.source("set-quality-assessment", {k: normalized_verdicts(v) for k, v in per_set.items()}))
     whole_checks = [(k, table[k]) for k in profile["whole_detailed_design"]]
     if order.get("acceptance_evidence_version") == 1:
+        if "S3-SP-02" in profile["whole_detailed_design"] and set_baselines:
+            trace_dir = ws / "workproducts/SWE.3/traceability"
+            global_sources.append(tasks.source("specification-trace-scope", {
+                "trace_matrices": {name: sha256_file(trace_dir / f"{name}.csv") for name in ("forward", "reverse")},
+                "counts": {key: value for key, value in phase_tools.get("counts", {}).items()
+                           if key in {"units", "operations", "specifications", "trace_rows"}},
+                "unit_sets": {
+                    uid: {
+                        "specification_revision": set_baselines[uid]["source_specification_revision"],
+                        "allocation": unit["unit"],
+                        "operations": unit["public_interfaces"],
+                        "individual_quality": [row for row in unit["verdicts"] if row["check"] == "S3-SP-01"],
+                    }
+                    for uid, unit in unit_summaries.items()
+                },
+            }))
         if "S3-IN-01" in profile["whole_detailed_design"]:
             global_sources.append(source_intake_evidence(runner, order, bundle))
         history = rework_history(runner.run, order)
