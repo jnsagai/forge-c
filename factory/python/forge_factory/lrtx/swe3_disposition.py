@@ -12,6 +12,59 @@ from .swe3_tasks import checked_receipt, save
 
 FINAL = "offline_review.json"
 REPORT = "workproducts/SWE.3/detailed_design.md"
+DECISION_EDITS = "workproducts/SWE.3/decision_edits.json"
+
+
+def editorial_occurrence_replaced(previous, current, parent, trial):
+    """Prove that a new editorial citation was already present outside the exact repaired occurrence."""
+    if any(row.get("status") != "FINDING" or row.get("classification") != "PRESENTATION"
+           or row.get("work_product") != "DECISION" or row.get("target") != REPORT for row in (previous, current)):
+        return None
+    old_quote, new_quote = previous["quotation"], current["quotation"]
+    if old_quote == new_quote or previous["receipt"] == current["receipt"]:
+        return None
+    edit_file = trial / DECISION_EDITS
+    if not edit_file.is_file():
+        return None
+    edit = read(edit_file)[-1]
+    before, after = ((root / REPORT).read_text() for root in (parent, trial))
+    if (edit["before"] not in old_quote or before.count(old_quote) != 1 or old_quote in after
+            or before.count(edit["before"]) != 1 or before.replace(edit["before"], edit["after"], 1) != after
+            or before.count(new_quote) != 1 or after.count(new_quote) != 1):
+        return None
+    start = before.index(edit["before"])
+    retained = before.index(new_quote)
+    if retained < start + len(edit["before"]) and start < retained + len(new_quote):
+        return None
+    return {"original_finding": previous["receipt"], "retained_finding": current["receipt"],
+            "original_excerpt": old_quote, "retained_excerpt": new_quote, "edit": edit}
+
+
+def editorial_repair_task(proof):
+    change = {key: value for key, value in proof.items() if key != "closure_receipt"}
+    return "inspect-presentation-closure-" + identity(change)[:16]
+
+
+def editorial_occurrence_id(finding, proof):
+    return finding + "#" + identity(proof["original_excerpt"])[:16]
+
+
+def verify_editorial_rework(root, order, previous, current, parent, trial, decision):
+    proof = decision["editorial_closure"]
+    item = native.doc_id("SWE.3")
+    for snapshot in (parent, trial):
+        verify_baseline(snapshot, order)
+    old = previous["verdicts"]["presentation"][item]
+    new = current["verdicts"]["presentation"][item]
+    evidence = editorial_occurrence_replaced(old, new, parent, trial)
+    receipt = inspector_records(root, order).get(proof["closure_receipt"])
+    quotation = receipt["answer"].get("excerpt", "").strip() if receipt else ""
+    if (not evidence or proof != {**evidence, "closure_receipt": proof["closure_receipt"]}
+            or not receipt or receipt["task"] != editorial_repair_task(evidence) or receipt["answer"]["status"] != "PASS"
+            or not quotation or quotation not in evidence["edit"]["after"] or evidence["edit"]["finding"] != decision["finding"]
+            or not decision["accepted"] or not decision["target_closed"] or decision["introduced"] or decision["lost_approvals"]
+            or decision["closed"] != [editorial_occurrence_id(decision["finding"], evidence)]):
+        raise ValueError("SWE3_EDITORIAL_REWORK_EVIDENCE_CHANGED")
 
 
 def recipients(order):
@@ -41,6 +94,7 @@ def rework_handoff(root, order, active):
     history = rework_history(root, order)
     initial = read(root / "stages/independent_review.json")["evidence"]
     baseline = initial["baseline"]
+    active_inspection = initial
     active_revision = ""
     attempts, closed = [], 0
     for number, decision in enumerate(history, 1):
@@ -61,9 +115,14 @@ def rework_handoff(root, order, active):
             or inspection["sha256"] != decision["inspected"]
         ):
             raise ValueError("SWE3_HANDOFF_REWORK_ATTEMPT_UNVERIFIED:" + str(number))
+        if "editorial_closure" in decision:
+            verify_editorial_rework(root, order, active_inspection, inspection["evidence"],
+                                   (root / active_revision) / "baselines" / baseline,
+                                   trial / "baselines" / decision["trial"], decision)
         attempts.append({"path": str(closure.relative_to(root)), "sha256": sha256_file(closure)})
         if decision["accepted"]:
             baseline = decision["trial"]
+            active_inspection = inspection["evidence"]
             active_revision = str(trial.relative_to(root))
             closed += len(decision["closed"])
     if (len(attempts), closed, baseline, active_revision) != (

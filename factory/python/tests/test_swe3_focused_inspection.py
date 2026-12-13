@@ -87,6 +87,58 @@ def test_unmapped_inherited_assumptions_have_citable_scope_and_retain_the_techni
     assert verdicts[criterion]["status"] == "FINDING"
 
 
+@pytest.mark.parametrize("module", ["TIM", "SPI"])
+def test_presentation_progress_requires_signed_closure_and_an_untouched_existing_occurrence(tmp_path, monkeypatch, module):
+    from forge_factory.lrtx import swe3_disposition as gate, swe3_rework as rework
+
+    parent, trial = tmp_path / "original", tmp_path / "trial"
+    finding_id = "presentation/presentation/SWE3-90"
+    old_quote = f"The {module} unit describes executable behavior and behavioural scope."
+    new_quote = "The write is initialized after the handle is initialised."
+    before = "executable behavior"
+    after = "executable behaviour"
+    original = old_quote + "\n" + new_quote + "\n"
+    for location, narrative in ((parent, original), (trial, original.replace(before, after))):
+        document = location / gate.REPORT
+        document.parent.mkdir(parents=True)
+        document.write_text(narrative)
+    tasks.save(trial / gate.DECISION_EDITS, [{"before": before, "after": after, "finding": finding_id, "receipt": "author-1"}])
+    first = {"finding_id": finding_id, "group": "presentation", "status": "FINDING", "classification": "PRESENTATION",
+             "work_product": "DECISION", "target": gate.REPORT, "quotation": old_quote, "receipt": "independent-1"}
+    second = {**first, "quotation": new_quote, "receipt": "independent-2"}
+    previous = {"holds": [], "inventory": [finding_id], "approved": [], "baseline_hash": "original", "inspection_id": "first",
+                "findings": [first]}
+    current = {**previous, "baseline_hash": "trial", "inspection_id": "second", "findings": [second]}
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify):
+            assert role == "inspector" and task.startswith("inspect-presentation-closure-")
+            answer = {"status": "PASS", "excerpt": after, "evaluation": "Same technical meaning with consistent spelling."}
+            assert not verify(answer)
+            assert verify({**answer, "excerpt": before})
+            return {"answer": answer, "receipt_sha256": "focused-inspector"}
+
+    proof = rework.editorial_progress(Inspector(), previous, current, first, parent, trial)
+    assert proof["closure_receipt"] == "focused-inspector"
+    record = {"task": gate.editorial_repair_task(proof), "answer": {"status": "PASS", "excerpt": after}}
+    monkeypatch.setattr(gate, "verify_baseline", lambda *_: None)
+    monkeypatch.setattr(gate, "inspector_records", lambda *_: {"focused-inspector": record})
+    old_assessment, new_assessment = (dict(verdicts={"presentation": {"SWE3-90": row}}) for row in (first, second))
+    disposition = {"finding": finding_id, "editorial_closure": proof, "accepted": True, "target_closed": True,
+                   "introduced": [], "lost_approvals": [], "closed": [gate.editorial_occurrence_id(finding_id, proof)]}
+    gate.verify_editorial_rework(tmp_path, {}, old_assessment, new_assessment, parent, trial, disposition)
+    record["answer"]["excerpt"] = before
+    with pytest.raises(ValueError, match="SWE3_EDITORIAL_REWORK_EVIDENCE_CHANGED"):
+        gate.verify_editorial_rework(tmp_path, {}, old_assessment, new_assessment, parent, trial, disposition)
+    assert not rework.editorial_progress(Inspector(), previous, {**current, "holds": [finding_id]}, first, parent, trial)
+    assert not rework.editorial_progress(Inspector(), previous, {**current, "findings": [first]}, first, parent, trial)
+    assert not rework.editorial_progress(Inspector(), previous, {**current, "findings": [
+        {**second, "quotation": old_quote.replace(before, after)},
+    ]}, first, parent, trial)
+    (trial / gate.REPORT).write_text(original.replace(before, after) + "Additional unassigned edit.\n")
+    assert not rework.editorial_progress(Inspector(), previous, current, first, parent, trial)
+
+
 def test_staged_unit_control_keeps_unrelated_verdict_packets_after_a_correction_changes_scope(monkeypatch):
     observed = {}
 

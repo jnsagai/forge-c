@@ -573,13 +573,16 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         def checked(patch):
             if txt.count(patch["before"]) != 1 or patch["before"] == patch["after"]:
                 return ["SWE3_EDIT_MUST_SELECT_ONE_CHANGED_EXCERPT"]
+            if finding["group"] == "presentation" and patch["before"] not in finding["quotation"]:
+                return ["SWE3_EDITORIAL_EDIT_SCOPE:edit only the exact excerpt cited by the assigned finding"]
             return []
 
         doc = runner.perform(
             "author",
             "repair-decision",
             "Provide one exact, minimal replacement in the decision record. "
-            "Keep source authorities, protected facts, trace identifiers, and every unrelated decision intact.",
+            "Keep source authorities, protected facts, trace identifiers, and every unrelated decision intact."
+            + (" Choose the text to replace within the assigned inspector quotation." if finding["group"] == "presentation" else ""),
             [tasks.source(gate.REPORT, txt)],
             tasks.obj(before=T, after=T),
             checked,
@@ -616,6 +619,35 @@ def finding_view(row, views):
     if set(re.findall(r"[A-Za-z0-9_-]+", locator)) & (views.keys() - {view}):
         return None
     return view
+
+
+def editorial_progress(runner, previous, current, finding, parent, trial):
+    if (finding["group"] != "presentation" or previous["holds"] or current["holds"]
+            or previous["inventory"] != current["inventory"] or previous["approved"] != current["approved"]
+            or previous["baseline_hash"] == current["baseline_hash"]
+            or previous["inspection_id"] == current["inspection_id"] or len(previous["findings"]) != 1
+            or len(current["findings"]) != 1 or current["findings"][0]["finding_id"] != finding["finding_id"]):
+        return None
+    observed = gate.editorial_occurrence_replaced(finding, current["findings"][0], parent, trial)
+    if not observed or observed["edit"]["finding"] != finding["finding_id"]:
+        return None
+    task = gate.editorial_repair_task(observed)
+    after = observed["edit"]["after"]
+
+    def checked(answer):
+        quoted = answer["excerpt"].strip()
+        return [] if quoted and quoted in after else ["SWE3_EDITORIAL_CLOSURE_CITATION:cite the changed excerpt"]
+
+    receipt = runner.perform(
+        "inspector", task, "Check whether the assigned editorial defect was corrected without changing the technical meaning. "
+        "Assess the before and after text against the original finding. Issue PASS only for the exact repaired occurrence. "
+        "Cite the corrected text. The separate editorial occurrence remains open under its own citation.",
+        [tasks.source("original-editorial-finding", finding), tasks.source("verified-editorial-change", observed)],
+        tasks.obj(status={"type": "string", "enum": ["PASS", "FINDING"]}, excerpt=T, evaluation=T), checked,
+    )
+    if receipt["answer"]["status"] != "PASS":
+        return None
+    return {**observed, "closure_receipt": receipt["receipt_sha256"]}
 
 
 def unchanged_view_blocker(decision, current, revised, before_views, after_views):
@@ -946,6 +978,13 @@ def run(ws, root, order, bundle, criteria, runner):
         new = {r["finding_id"] for r in revised["findings"]}
         accepted = improvement["progress"] and not lost
         outcome = improvement["why"]
+        editorial = None
+        if not accepted and not lost and not joined_scope:
+            editorial = editorial_progress(local, current, revised, finding, base / "baselines" / state["baseline"],
+                                          detail / "baselines" / evidence["baseline"])
+            if editorial:
+                accepted = True
+                outcome = "Independently verified editorial closure with a separate pre-existing occurrence retained"
         if joined_scope and new.intersection(joined_scope["findings"]):
             accepted = False
             outcome = "The independent comparison did not close both linked findings"
@@ -955,14 +994,16 @@ def run(ws, root, order, bundle, criteria, runner):
             "trial": evidence["baseline"],
             "outcome": outcome,
             "accepted": accepted,
-            "closed": sorted(old - new),
+            "closed": sorted(old - new) if not editorial else [gate.editorial_occurrence_id(target, editorial)],
             "introduced": sorted(new - old),
             "lost_approvals": sorted(lost),
             "checklist": plan["receipt_sha256"],
             "author_checkoff": checkoff,
             "inspected": revised["inspection_sha256"],
-            "target_closed": accepted and target not in new,
+            "target_closed": accepted and (target not in new or bool(editorial)),
         }
+        if editorial:
+            decision["editorial_closure"] = editorial
         if not accepted and target in decision["closed"] and lost:
             candidate = read(effort / "workproducts/SWE.3/operation_interfaces.json")
             blocker = unchanged_view_blocker(decision, current, revised, interfaces["views"], candidate["views"])
