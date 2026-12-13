@@ -155,15 +155,21 @@ class TaskRunner:
 
         fixed = set()
 
-        def packet(previous=None, issues=None):
+        def packet(previous=None, issues=None, retained=False):
             correcting = role == "author" and bool(issues)
+            correction_criteria = list(AUTHOR_CORRECTION_CHECKLIST) if correcting else []
+            if retained:
+                correction_criteria.append(
+                    "The last trial did not improve the verified checks. Continue from the supplied retained draft "
+                    "and make the smallest correction that addresses its remaining checks."
+                )
             return structured.packet(
                 phase=PHASE,
                 role=agent,
                 model=model,
                 task=task,
                 instructions=instructions,
-                criteria=[*task_criteria, *AUTHOR_CORRECTION_CHECKLIST] if correcting else task_criteria,
+                criteria=[*task_criteria, *correction_criteria],
                 sources=sources,
                 output_schema=schema,
                 previous=previous,
@@ -190,18 +196,20 @@ class TaskRunner:
                 if root != self.run:
                     save(path, record)
                 return record
-            if previous is not None:
+            if previous is not None and role != "author":
                 continue
             draft = checked_receipt(root / draft_path.relative_to(self.run), key, seal="proposal_sha256")
             if draft and all(draft.get(k) == v for k, v in expected.items()):
                 proposed = draft["answer"]
+                if previous is not None and proposed == previous:
+                    continue
                 if not structured.validate(proposed, schema):
-                    issues = verify(proposed)
+                    draft_issues = verify(proposed)
                     if proposal_only:
-                        if not issues:
+                        if not draft_issues:
                             return draft
                         continue
-                    if not issues:
+                    if not draft_issues:
                         body = {k: v for k, v in draft.items() if k != "proposal_sha256"}
                         record = {**body, "receipt_sha256": identity(body)}
                         save(path, record)
@@ -210,18 +218,21 @@ class TaskRunner:
                         if root != self.run:
                             save(draft_path, draft)
                         return draft
-                    previous = proposed
+                    if previous is None or Counter(draft_issues) < Counter(issues):
+                        previous, issues = proposed, draft_issues
         if receipt_only or proposal_only:
             return None
         batch = NATIVE_BATCH.get()
         if batch and batch.receipt and time.monotonic() >= batch.deadline:
             raise ContinueStage(batch.receipt)
         best = Counter(issues) if role == "author" and previous is not None else None
+        best_draft, best_issues = previous, issues
+        retained = False
         remaining = 3
         n = 0
         while remaining:
             n += 1
-            p = first if n == 1 and previous is None else packet(previous, issues)
+            p = first if n == 1 and previous is None else packet(previous, issues, retained)
             budget = p["accounting"]["estimated_prompt_tokens"] + reserve
             if budget > self.context:
                 raise ValueError(f"SWE3_REPARTITION_REQUIRED:{task}:{budget}")
@@ -238,30 +249,42 @@ class TaskRunner:
             ans = structured.call(p, url=url, stream=False)
             issues = list(ans["errors"])
             previous = ans.get("doc")
+            retained = False
             if not issues:
                 body = {**expected, "packet": p["input_hash"], "at": utc_now(), "answer": previous}
-                # Only a final schema-valid work product is recoverable. This proposal conveys no verification credit.
-                save(draft_path, {**body, "proposal_sha256": identity(body)})
+                proposal = {**body, "proposal_sha256": identity(body)}
+                # Preserve recoverable evidence while the validators run. This conveys no verification credit.
+                if role != "author" or best is None:
+                    save(draft_path, proposal)
                 issues = verify(previous)
             progress = False
-            if role == "author" and issues and not ans["errors"]:
-                current = Counter(issues)
-                progress = best is not None and current < best
-                if progress:
-                    fixed.update(best.keys() - current.keys())
-                if best is None or progress:
-                    best = current
+            if role == "author" and not ans["errors"]:
+                if issues:
+                    current = Counter(issues)
+                    progress = best is not None and current < best
+                    if progress:
+                        fixed.update(best.keys() - current.keys())
+                        save(draft_path, proposal)
+                    if best is None or progress:
+                        best, best_draft, best_issues = current, previous, issues
+                elif best is not None:
+                    save(draft_path, proposal)
+            last_issues = issues
+            if role == "author" and issues and best_draft is not None:
+                retained = previous != best_draft or issues != best_issues
+                previous, issues = best_draft, best_issues
             remaining = 3 if progress else remaining - 1
             note.update(
                 wall_ms=ans.get("wall_ms"),
                 usage=ans.get("usage"),
                 packet=p["input_hash"],
-                result="REVISE" if issues else "VALID",
-                issues=[e.partition(":")[0] for e in issues[:8]],
+                result="REVISE" if last_issues else "VALID",
+                issues=[e.partition(":")[0] for e in last_issues[:8]],
                 verified_progress=progress,
+                **({"retained_verified_draft": True} if retained else {}),
             )
             save(path.parent / f"{key}.visit-{n}.json", note)
-            if not issues:
+            if not last_issues:
                 record = {**body, "receipt_sha256": identity(body)}
                 save(path, record)
                 if batch is not None:
@@ -269,6 +292,6 @@ class TaskRunner:
                 return record
             if return_review_proposal and not ans["errors"]:
                 return {**body, "proposal_sha256": identity(body)}
-            if any(e.startswith("CALL_REFUSED") and not any(x in e for x in ("EMPTY", "TIMEOUT")) for e in issues):
+            if any(e.startswith("CALL_REFUSED") and not any(x in e for x in ("EMPTY", "TIMEOUT")) for e in last_issues):
                 break
-        raise ValueError(f"SWE3_TASK_REQUIRES_MAINTENANCE:{task}:" + ",".join(i[:130] for i in issues[:4]))
+        raise ValueError(f"SWE3_TASK_REQUIRES_MAINTENANCE:{task}:" + ",".join(i[:130] for i in last_issues[:4]))

@@ -74,15 +74,40 @@ def test_author_validation_retries_only_with_proven_fix_progress(tmp_path, monke
         assert work() == receipt
         assert calls[2]["keep_fixed"] == {"findings": ["INVALID_FIELD_A:replace A"]}
         assert calls[3]["keep_fixed"] == calls[2]["keep_fixed"]
+        assert calls[3]["previous"] == {"value": "1"}
+        assert calls[3]["findings"] == ["INVALID_FIELD_B:remove B"]
+        assert "retained draft" in calls[3]["criteria"][-1]
         details = sorted((runner.run / "tasks" / "same-item").glob("*.visit-*.json"))
         assert [tasks.read(p)["verified_progress"] for p in details] == [False, True, False, False, False]
+        assert tasks.read(details[2])["retained_verified_draft"]
     else:
         with pytest.raises(ValueError, match="SWE3_TASK_REQUIRES_MAINTENANCE:same-item"):
             work()
+        if role == "author":
+            assert calls[2]["previous"] == {"value": "0"}
+            assert calls[2]["findings"] == failures[0]
+            draft, = (runner.run / "unverified-tasks" / "same-item").glob("*.json")
+            assert tasks.checked_receipt(draft, draft.stem, seal="proposal_sha256")["answer"] == {"value": "0"}
+        else:
+            assert calls[2]["previous"] == {"value": "1"}
     assert len(calls) == expected
     assert all(packet["task"] == "same-item" for packet in calls)
     assert not calls[0]["criteria"]
     assert calls[1]["criteria"] == (list(tasks.AUTHOR_CORRECTION_CHECKLIST) if role == "author" else [])
+    if role == "author" and not improves:
+        older = tmp_path / "earlier-order"
+        body = tasks.checked_receipt(draft, draft.stem, seal="proposal_sha256")
+        body = {**{k: v for k, v in body.items() if k != "proposal_sha256"}, "answer": {"value": "3"}}
+        tasks.save(older / draft.relative_to(runner.run), {**body, "proposal_sha256": tasks.identity(body)})
+        monkeypatch.setattr(tasks, "previous_orders", lambda *_: iter((runner.run, older)))
+
+        def finish_from_verified_progress(packet, **kwargs):
+            assert packet["previous"] == {"value": "3"}
+            assert packet["findings"] == ["INVALID_FIELD_B:remove B"]
+            return {"errors": [], "doc": {"value": "4"}}
+
+        monkeypatch.setattr(tasks.structured, "call", finish_from_verified_progress)
+        assert work()["answer"] == {"value": "4"}
 
 
 def test_external_gap_binds_both_native_events_and_preserves_partial_counts(tmp_path):
