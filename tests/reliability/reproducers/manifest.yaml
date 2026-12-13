@@ -3377,3 +3377,17 @@ reproducers:
   - swe3.remove_misattributed_packet_digest
   root_cause: The author copied a digest belonging to packet metadata and the repair path treated the whole otherwise valid obligation as a general rewrite.
   remedy: Confirm the unrelated digest came from the packet. Offer the author a verified authority-only correction when all other checks still pass.
+- id: RPR-198
+  script: rpr198_ears_response_clause_count.py
+  sha256: 24163706de87119a4dbfdca47ef6d26a4831ad7824f0cc36d64e65612b36e132
+  symptom_signature: the EARS checker classifies a single trigger as complex when the response contains another conditional phrase
+  observed_in: Omniverse2 TIM SWE.3 module run 05, encoder start obligation nine
+  baseline_revision: 3eb16f41bdfc9e4d46ea2ffddf87c4f6af3744d3
+  fix_revision: bd6cba6cb08aea3d18ebe07e101a771bff42b0f8
+  error_codes:
+  - SWE3_USPEC_FORM
+  operations:
+  - inspection.ears.match
+  - swe3.spec_item
+  root_cause: The parser counts precondition keywords after the EARS subject and modal, where they describe the response.
+  remedy: Classify complex patterns using the optional feature and state clauses captured before the subject. Preserve the existing response and apply the remaining source checks.
