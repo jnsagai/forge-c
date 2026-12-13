@@ -3213,3 +3213,18 @@ reproducers:
   - swe3.resolve_batch_citations
   root_cause: The outgoing guided schema permits a blank quotation for both an exact excerpt ID and a bare source label.
   remedy: Require a nonempty quotation containing either an exact excerpt ID or the source text while retaining prior receipts and the strict evidence check.
+- id: RPR-186
+  script: rpr186_swe3_weak_callback_dispatch.py
+  sha256: bca197bd36599c4c0282d4c687c683266b36f50cf67c6dd579523b20eeb0ff0b
+  symptom_signature: a reviewed specification can claim that an empty weak definition dispatches a callback
+  observed_in: Omniverse2 TIM SWE.3 benchmark arms with one and two slots, IQ-02 on USPEC-HAL-01-10004
+  baseline_revision: af8b3178a8289c9d6c85e8d1a2a206c344d1d730
+  fix_revision: f6597d0ac48b7956ab86003ba7caf587ac346566
+  error_codes:
+  - SWE3_USPEC_WEAK_CALLBACK_EFFECT
+  - SWE3_REVIEW_WEAK_CALLBACK_EFFECT
+  operations:
+  - swe3.specification_behavior_issues
+  - swe3.inspect
+  root_cause: The workflow leaves proof of callback dispatch to model judgment even when the sealed default definition has no calls.
+  remedy: Derive the weak-body evidence from the sealed code, reject the contradictory obligation and require the inspector to address the source conflict.
