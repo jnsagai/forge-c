@@ -3169,3 +3169,17 @@ reproducers:
   - swe3.design_operation
   root_cause: Contract validation identifies direct C pointer writes and the first author request omits those proven assignments.
   remedy: Pass the same source-derived facts into the first proposal while revalidating and preserving any existing approved contract.
+- id: RPR-183
+  script: rpr183_swe3_uspec_json_fence.py
+  sha256: f137d6e3bef0021838c97a578b2e49d358d450554f61347bbf5ff673e0f3fe8e
+  symptom_signature: a trailing JSON fence fragment passes SWE.3 unit specification validation
+  observed_in: Omniverse2 TIM SWE.3 module run 04, IQ-11 on USPEC-HAL-02-01012
+  baseline_revision: b79b70c6526e8c163b3bf77e40feb60d427776a3
+  fix_revision: db53c106117541178dabc515846e057ffdceef81
+  error_codes:
+  - SWE3_USPEC_RESPONSE_DELIMITER
+  operations:
+  - swe3.specification_issues
+  - swe3.spec_operation
+  root_cause: The response delimiter check recognizes adjacent JSON objects and misses an incomplete Markdown JSON fence at the end of the obligation.
+  remedy: Detect the trailing fence and require the author to remove only that fragment from the affected response.
