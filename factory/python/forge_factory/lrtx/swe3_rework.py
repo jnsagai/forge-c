@@ -5,7 +5,7 @@ import shutil
 from difflib import SequenceMatcher
 from uuid import uuid4
 
-from ..common import canonical_json, load_yaml, utc_now
+from ..common import canonical_json, load_yaml, sha256_file, utc_now
 from ..inspection import native_process_acceptance as native
 from . import swe3_design as design
 from . import swe3_disposition as gate
@@ -651,6 +651,11 @@ def run(ws, root, order, bundle, criteria, runner):
         def verify_plan(answer, permitted=permitted):
             if answer["target"] not in permitted.get(answer["action"], set()):
                 return ["SWE3_CHECKLIST_TARGET:select one supplied exact target for the chosen action"]
+            if answer["action"] == "CONTRACT":
+                source = bundle["catalog"][answer["target"]]
+                current = effort / source["path"]
+                if current.is_file() and sha256_file(current) == source["sha256"]:
+                    return design.contract_return_claim_issues(source["text"], answer["correction"], answer["expected_check"])
             return []
 
         plan = local.perform(

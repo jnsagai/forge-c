@@ -329,6 +329,31 @@ def parameter_type_case_issues(signature, parameters):
     ]
 
 
+def contract_return_claim_issues(operation_code, *claims):
+    """Reject an additional guaranteed status when the sealed operation has one literal return."""
+    returns = {result.strip() for result in re.findall(r"\breturn\s*([^;]*);", strip_comments(operation_code))}
+    if len(returns) != 1:
+        return []
+    actual, = returns
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]*_[A-Z][A-Z0-9_]*", actual):
+        return []
+    family = re.escape(actual.partition("_")[0])
+    pattern = rf"(?i:\breturn(?:s|ing)?(?:\s+(?:the\s+)?status)?\s+)[`\"]?({family}_[A-Z0-9_]+)\b"
+    unsupported = set()
+    for text in claims:
+        for result in re.finditer(pattern, text):
+            context = text[max(0, result.start() - 70):result.start()]
+            if result[1] != actual and not re.search(
+                r"\b(?:not|never|cannot|neither|without)\s+(?:[A-Za-z]+\s+){0,3}$", context, re.I,
+            ):
+                unsupported.add(result[1])
+    return [
+        f"SWE3_CONTRACT_UNSUPPORTED_RETURN:{status}:the sealed operation has only the literal {actual} return. "
+        "Document the caller precondition and the actual delivery behavior without promising an additional return."
+        for status in sorted(unsupported)
+    ]
+
+
 def design_operation(runner, bundle, unit, op, repair=None):
     signature = bundle["functions"][op]
     code = strip_comments(bundle["catalog"][op]["text"])

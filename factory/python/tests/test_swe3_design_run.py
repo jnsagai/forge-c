@@ -922,6 +922,23 @@ def test_swe3_rejects_a_guaranteed_status_when_its_only_parents_precondition_is_
     assert not design.precondition_status_issues(bundle, op, outside)
 
 
+@pytest.mark.parametrize("operation", ["HAL_TIM_Base_DeInit", "HAL_SPI_DeInit"])
+def test_contract_repair_plan_cannot_promise_a_return_absent_from_the_delivered_operation(operation):
+    from forge_factory.lrtx import swe3_design as design
+
+    delivered = f"Status {operation}(Handle *handle) {{ deactivate(handle); return HAL_OK; }}"
+    planned = "Document runtime enforcement requiring a valid handle and returning HAL_ERROR on violation."
+    expected = f"Invoke {operation} with a null handle and observe the contract-mandated result."
+    errors = design.contract_return_claim_issues(delivered, planned, expected)
+    assert len(errors) == 1 and errors[0].startswith("SWE3_CONTRACT_UNSUPPORTED_RETURN:HAL_ERROR:")
+    assert not design.contract_return_claim_issues(
+        delivered, "The caller guarantees a valid initialized handle. The operation does not return HAL_ERROR.",
+        "Check that the operation returns HAL_OK on normal completion under the approved precondition.",
+    )
+    guarded = f"Status {operation}(Handle *handle) {{ if (!handle) return HAL_ERROR; return HAL_OK; }}"
+    assert not design.contract_return_claim_issues(guarded, planned, expected)
+
+
 def test_swe3_contract_rejects_punctuation_in_place_of_ordered_behavior(monkeypatch):
     from forge_factory.lrtx import swe3_design as design
 
