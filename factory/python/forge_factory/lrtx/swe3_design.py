@@ -699,9 +699,21 @@ def precondition_status_issues(bundle, op, item):
             return [f"SWE3_USPEC_PRECONDITION_STATUS:{parent}:requires {requirement['precondition']}. "
                     "Record the null-handle case as outside this requirement's precondition. Do not prescribe a return "
                     "status or an exact processor exception for the unsupported invocation."]
-    if initialized:
-        call = re.search(rf"\b(?:call|invoke)\s+`?{re.escape(op)}`?\s+([^.;\n]+)", item["oracle"], re.I)
-        if call and re.search(rf"\bNULL\s+(?:instance|handle)\b|\b(?:{handles})\s+(?:is|==)\s+NULL\b", call[1], re.I):
+    call = re.search(rf"\b(?:call|invoke)\s+`?{re.escape(op)}`?\s+([^.;\n]+)", item["oracle"], re.I)
+    if call:
+        outside = (
+            r"\b(?:out[- ]of[- ]scope|outside\s+[^,;.!?\n]{0,80}\b(?:approved|allowed|allocated|documented)"
+            r"(?:\s+[\w-]+){0,3}\s+(?:scope|range|domain))\b"
+        )
+        completion = (
+            r"\b(?:and|then)\s+(?:assert|expect|verify|check|confirm)\s+(?:that\s+)?"
+            r"(?:the\s+)?(?:call|function|operation)\s+(?:completes|succeeds|returns\s+\w+_OK)\b"
+        )
+        if re.search(outside, call[1], re.I) and re.search(completion, call[1], re.I):
+            return [f"SWE3_USPEC_PRECONDITION_STATUS:{parent}:requires {requirement['precondition']}. "
+                    "Use a permitted invocation for the runtime oracle. Verify any disabled assertion with its actual "
+                    "build configuration or source evidence. Do not prescribe normal completion outside the approved scope."]
+        if initialized and re.search(rf"\bNULL\s+(?:instance|handle)\b|\b(?:{handles})\s+(?:is|==)\s+NULL\b", call[1], re.I):
             assertion = re.search(r"\b(?:assert|expect|check|verify)\b([^.;\n]*)", call[1], re.I)
             if assertion and re.search(status, assertion[1]):
                 return [f"SWE3_USPEC_PRECONDITION_STATUS:{parent}:requires {requirement['precondition']}. "

@@ -907,8 +907,19 @@ def test_swe3_rejects_a_guaranteed_status_when_its_only_parents_precondition_is_
     assert not design.precondition_status_issues(bundle, op, {
         **nominal, "oracle": f"Invoke {op} with an initialised handle and assert the call returns HAL_OK.",
     })
+    outside = {
+        **nominal,
+        "oracle": f"Invoke {op} with an instance outside the configured devices' approved scope, "
+                  "and assert the call completes with no assertion message, reaching return HAL_OK.",
+    }
+    assert design.precondition_status_issues(bundle, op, outside)[0].startswith(f"SWE3_USPEC_PRECONDITION_STATUS:{parent}")
+    assert not design.precondition_status_issues(bundle, op, {
+        **outside, "oracle": "Verify in the selected build that assert_param expands to a no-op. "
+                             "Calls outside the approved scope have no specified runtime outcome.",
+    })
     requirement["statement"] = f"If the handle is null, the {op} function shall return HAL_ERROR."
     assert not design.precondition_status_issues(bundle, op, item)
+    assert not design.precondition_status_issues(bundle, op, outside)
 
 
 def test_swe3_contract_rejects_punctuation_in_place_of_ordered_behavior(monkeypatch):
