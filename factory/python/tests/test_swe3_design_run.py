@@ -249,6 +249,50 @@ def test_uspec_transport_artifacts_get_a_field_scoped_author_correction(tmp_path
     assert rows == [design.spec_item(op, clean), design.spec_item(op, {**row2, "authority": clean["authority"]})]
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_packet_metadata_hash_only_requires_a_scoped_authority_correction(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
+
+    op = f"HAL_{family}_Init"
+    code = {"path": "software/driver.c", "locator": f"{op}:L50-L60", "text": "return HAL_OK;",
+            "sha256": "8" * 64}
+    metadata = tasks.source("unit-and-operation", {"operation": op, "unit": "SWU-HAL-01"})
+    c_locator = f"driver.c#{op}:L52-L53"
+    good = f"{c_locator}; accepted architecture interface for initialization."
+    raw = good.replace(c_locator, f"{c_locator} (sha256 {metadata['sha256'][:12]})")
+    row = {"form": "unconditional", "condition": "", "response": "return HAL_OK", "authority": raw,
+           "oracle": "Observe the return value.", "requirements": ["SWR-003"]}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}], "code": code})
+    monkeypatch.setattr(design, "op_material", lambda *_: [metadata])
+    correct_file = raw.replace(metadata["sha256"][:12], code["sha256"][:12])
+    unrelated = raw.replace(metadata["sha256"][:12], "123456789abc")
+    assert design.remove_misattributed_packet_digest(correct_file, code, [metadata]) == correct_file
+    assert design.remove_misattributed_packet_digest(unrelated, code, [metadata]) == unrelated
+    assert design.remove_misattributed_packet_digest(raw, code, [{**metadata, "path": "inputs/evidence.md#3"}]) == raw
+    calls = []
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author"
+            calls.append(task)
+            if task == f"propose-uspec-{op}":
+                answer = {"items": [row]}
+            else:
+                assert task == f"bind-uspec-authority-digest-{op}-1"
+                assert set(schema["properties"]) == {"authority"}
+                assert verify({"authority": raw})
+                assert verify({"authority": good.replace("L52-L53", "L62-L63")})
+                answer = {"authority": good}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    receipt = design.spec_operation(Author(), {}, {}, op, {"answer": {}})
+    assert calls == [f"propose-uspec-{op}", f"bind-uspec-authority-digest-{op}-1"]
+    assert receipt["answer"]["items"] == [design.spec_item(op, {**row, "authority": good}, code)]
+
+
 @pytest.mark.parametrize("family,mode_bits,select_bits,expected", [
     ("TIM", (16, 2, 1, 0), (21, 20, 6, 5, 4), "0x00310077"),
     ("SPI", (10, 2, 1, 0), (23, 12, 11, 6, 4), "0x00801C57"),

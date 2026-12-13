@@ -633,6 +633,26 @@ def bind_authority_digests(authority, operation_code):
     return C_LOCATOR_DIGEST.sub(resolve, authority)
 
 
+def remove_misattributed_packet_digest(authority, operation_code, material):
+    """Keep the original C locator when the adjacent digest belongs to packet metadata."""
+    metadata_paths = {"unit-and-operation", "accepted-requirements", "architecture-decisions",
+                      "approved-design-input", "approved-assertion-configuration"}
+    metadata = {row["sha256"] for row in material if row["path"] in metadata_paths}
+    if not metadata or not operation_code:
+        return authority
+
+    def correct(cite):
+        prefix = cite["digest"].lower()
+        if sum(digest.startswith(prefix) for digest in metadata) == 1:
+            try:
+                bind_authority_digests(cite[0], operation_code)
+            except ValueError:
+                return cite[0][:cite.start("digest_note") - cite.start()]
+        return cite[0]
+
+    return C_LOCATOR_DIGEST.sub(correct, authority)
+
+
 def specification_mask_choices(item, operation_code):
     if not operation_code:
         return {}
@@ -1227,7 +1247,28 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             bound_specification_citations(row, mat.get("code"))
             if issue_types == {"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_USPEC_ORACLE_REFERENCE"} else None
         )
-        if forms:
+        authority = None
+        if issue_types == {"SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED"}:
+            revised = remove_misattributed_packet_digest(row["authority"], mat.get("code"), material)
+            if revised != row["authority"] and not verify_rows({"items": [{**row, "authority": revised}]}):
+                authority = revised
+        if authority is not None:
+            def verify_authority(answer):
+                if answer != {"authority": authority}:
+                    return ["SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED:retain the verified C locator without the unrelated digest"]
+                return verify_rows({"items": [{**row, **answer}]})
+
+            fix = runner.perform(
+                "author", f"bind-uspec-authority-digest-{op}-{index}",
+                "The draft used a packet metadata digest beside a C source locator. Select the verified authority "
+                "with that digest removed. Preserve the source lines, other references, statement, oracle and parents.",
+                [tasks.source("prior-authority", row["authority"]), tasks.source("verified-authority", authority)],
+                tasks.obj(authority={"type": "string", "enum": [authority]}),
+                verify_authority, criteria=author_rules(bundle), reserve=1500, repair=repair,
+            )
+            proposed = {"items": [{**row, **fix["answer"]}]}
+            corrections.append(fix["receipt_sha256"])
+        elif forms:
             fix = runner.perform(
                 "author", f"bind-uspec-form-{op}-{index}",
                 "Choose the single EARS form that fits the existing condition. Use When for an event, While for "
