@@ -163,6 +163,27 @@ def compare(plan, baseline, candidate, runtime):
             "cases": len(sequence), "throughput_ratio": round(ratio, 4), "minimum_ratio": MIN_THROUGHPUT_GAIN}
 
 
+def author_smoke(plan):
+    verified_body(plan, "swe3-inspection-batch-cases/1")
+    current = profile.load(plan["profile"])
+    role = profile.role_models(current)["author"]
+    if current["_sha256"] != plan["profile_sha256"] or review_profile()["sha256"] != plan["criteria"]:
+        raise ValueError("SWE3_BATCH_CONTROLS_CHANGED")
+    fixture = {"status": "local-author-operational"}
+    with TemporaryDirectory(prefix="swe3-batch-author-") as scratch:
+        work = Path(scratch)
+        runner = tasks.TaskRunner(work, work / "detail", plan["profile"], plan["criteria"])
+        receipt = runner.perform(
+            "author", "qualify-author-gateway",
+            "Return the exact status in the qualification evidence as a JSON object with the requested field.",
+            [tasks.source("qualification-evidence", fixture)], tasks.obj(status={"enum": [fixture["status"]]}),
+            lambda answer: [] if answer == fixture else ["SWE3_BATCH_AUTHOR_FIXTURE_CHANGED"],
+        )
+    if receipt["model"] != role or receipt["answer"] != fixture:
+        raise ValueError("SWE3_BATCH_AUTHOR_ROLE_UNVERIFIED")
+    return {"model": role, "receipt": receipt["receipt_sha256"], "plan": plan["sha256"], "passed": True}
+
+
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     commands = cli.add_subparsers(dest="command", required=True)
@@ -176,6 +197,9 @@ def main(argv=None):
     arm.add_argument("slots", type=int, choices=(1, 2))
     arm.add_argument("effective_context", type=int)
     arm.add_argument("output", type=Path)
+    author = commands.add_parser("author-smoke")
+    author.add_argument("plan", type=Path)
+    author.add_argument("output", type=Path)
     assess = commands.add_parser("compare")
     for name in ("plan", "baseline", "candidate", "runtime", "output"):
         assess.add_argument(name, type=Path)
@@ -186,6 +210,8 @@ def main(argv=None):
         result = freeze(args.detail, args.unit, args.items)
     elif args.command == "arm":
         result = run_arm(tasks.read(args.plan), args.slots, args.effective_context)
+    elif args.command == "author-smoke":
+        result = author_smoke(tasks.read(args.plan))
     else:
         result = compare(*(tasks.read(path) for path in (args.plan, args.baseline, args.candidate, args.runtime)))
     tasks.save(args.output, result)

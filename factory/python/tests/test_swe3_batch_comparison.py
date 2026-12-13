@@ -238,3 +238,30 @@ def test_staged_batching_requires_the_full_context_and_gateway_bound_result(tmp_
     tasks.save(tmp_path / "benchmark-result.json", {**report, "sha256": tasks.identity(report)})
     with pytest.raises(ValueError, match="QUALIFICATION_UNBOUND"):
         inspection_slots(runner)
+
+
+def test_author_rotation_smoke_checks_the_pinned_role_and_structured_answer(plan, monkeypatch):
+    profile = {"_sha256": plan["profile_sha256"]}
+    monkeypatch.setattr(comparison.profile, "load", lambda _: profile)
+    monkeypatch.setattr(comparison.profile, "role_models", lambda _: {"author": "local-author"})
+    monkeypatch.setattr(comparison, "review_profile", lambda: {"sha256": plan["criteria"]})
+    bindings = []
+
+    class Runner:
+        def __init__(self, _workspace, _detail, profile_id, criteria):
+            bindings.append((profile_id, criteria))
+
+        def perform(self, role, task, instructions, sources, schema, verify):
+            assert role == "author" and task == "qualify-author-gateway"
+            assert isinstance(instructions, str)
+            status, = schema["properties"]["status"]["enum"]
+            answer = {"status": status}
+            assert not verify(answer)
+            assert verify({"status": "different"})
+            assert sources == [tasks.source("qualification-evidence", answer)]
+            return {"model": "local-author", "answer": answer, "receipt_sha256": "sealed-author-receipt"}
+
+    monkeypatch.setattr(comparison.tasks, "TaskRunner", Runner)
+    assert comparison.author_smoke(plan) == {"model": "local-author", "receipt": "sealed-author-receipt",
+                                             "plan": plan["sha256"], "passed": True}
+    assert bindings == [(plan["profile"], plan["criteria"])]

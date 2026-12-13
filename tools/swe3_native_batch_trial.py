@@ -25,6 +25,7 @@ PORTS = (11474, 11475, 11476)
 ARM_TIMEOUT = 1200
 LOAD_TIMEOUT = 180
 SETUP_TIMEOUT = 360
+AUTHOR_ROTATION_TIMEOUT = 480
 RESERVATION_DRAIN = 900
 MIN_FREE_MIB = 512
 SLOT_EVENT = re.compile(r"\b(launch_slot_|release):\s+id\s+(\d+)\s*\|\s*task\s+(-?\d+)\b")
@@ -153,7 +154,8 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, name, slots, context, *, olla
     status_path = root / "benchmark-status.json"
     current = {"plan": plan["sha256"], "arm": name, "slots": slots, "context_per_request": context}
     tasks.save(status_path, {**current, "state": "STARTING", "at": utc_now()})
-    model = profile.role_models(profile_data)["inspector"]
+    roles = profile.role_models(profile_data)
+    model = roles["inspector"]
     expected = profile_data["models"]["allowed"][model]["digest"]
     provider = f"http://127.0.0.1:{PORTS[0]}"
     metrics = {"max_active": 0}
@@ -178,7 +180,8 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, name, slots, context, *, olla
         reader = threading.Thread(target=observe_slots, args=(model_service.stdout, metrics), daemon=True)
         reader.start()
         tags = wait_ready(provider + "/api/tags", model_service)
-        if {row["name"]: row["digest"] for row in tags["models"]}.get(model) != expected:
+        observed = {row["name"]: row["digest"] for row in tags["models"]}
+        if any(observed.get(role) != profile_data["models"]["allowed"][role]["digest"] for role in roles.values()):
             raise ValueError("SWE3_BATCH_MODEL_DIGEST_CHANGED")
         reasoning = profile_data["gateway"]["reasoning"]
         for port, policy in ((PORTS[1], reasoning), (PORTS[2], {**reasoning, model: {"effort": "none"}})):
@@ -212,10 +215,28 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, name, slots, context, *, olla
         finally:
             sampling.set()
             sampler.join(timeout=10)
+        author = None
+        if name == "candidate-2":
+            tasks.save(status_path, {**current, "state": "VERIFYING_AUTHOR_ROTATION", "at": utc_now()})
+            evidence = root / "author-transition.json"
+            subprocess.run([sys.executable, "-Bm", "forge_factory.lrtx.swe3_batch_comparison", "author-smoke",
+                            cfg["plan"], str(evidence)], env=env, check=True,
+                           timeout=AUTHOR_ROTATION_TIMEOUT - LOAD_TIMEOUT)
+            author = tasks.read(evidence)
+            if (author["model"] != roles["author"] or author["plan"] != plan["sha256"]
+                    or author["passed"] is not True or not model_resident(provider, roles["author"])):
+                raise ValueError("SWE3_BATCH_AUTHOR_GPU_ROUTE_UNVERIFIED")
+            with urlopen(load_request, timeout=LOAD_TIMEOUT) as response:
+                response.read()
+            if not (model_resident(provider, model)
+                    and expected_arguments(runtime_arguments(), slots, context,
+                                           profile_data["runtime"]["llama_server"]["mtp_draft"], cache)
+                    and int(gpu("memory.free")) >= MIN_FREE_MIB):
+                raise ValueError("SWE3_BATCH_INSPECTOR_GPU_RETURN_UNVERIFIED")
     reader.join(timeout=5)
     tasks.save(status_path, {**current, "state": "ARM_RECORDED", "at": utc_now()})
     return {"name": name, "arm": tasks.read(arm_path), "args": args, "model": expected, "max_active": metrics["max_active"],
-            "min_free_mib": min(memory, default=-1), "on_gpu": resident}
+            "min_free_mib": min(memory, default=-1), "on_gpu": resident, "author_rotation": author}
 
 
 def compare_observed(plan, control, arms, context, caches):
@@ -289,7 +310,8 @@ def main(argv=None):
         raise ValueError("SWE3_BATCH_INVALID_PRODUCTION_KV_FORMAT")
     verified_backends(cfg)
     arm_count = 4 if "legacy_ollama" in cfg else 2
-    until = time.time() + arm_count * (ARM_TIMEOUT + SETUP_TIMEOUT) + RESERVATION_DRAIN
+    rotation_budget = AUTHOR_ROTATION_TIMEOUT if arm_count == 4 else 0
+    until = time.time() + arm_count * (ARM_TIMEOUT + SETUP_TIMEOUT) + RESERVATION_DRAIN + rotation_budget
     lease = checked_lease(cfg, until=until)
     if args.preflight:
         for key in ("plan", "fabro_db", "line_db", "gpu_lock", "models", "ollama"):
