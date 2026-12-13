@@ -29,7 +29,9 @@ const hall = {id: "SWE.3", name: "Detailed design", state: "working", running: [
   {id: "swe3-handoff", state: "waiting"},
   {id: "swe3-rework", state: "waiting"}
 ]};
-renderHalls({focus: {}, halls: [hall]});
+const outOfRoute = ["SWE.4", "SWE.5", "SWE.6", "SHIP"].map((id) =>
+  ({...hall, id, state: "out", cells: []}));
+renderHalls({focus: {}, halls: [hall, ...outOfRoute]});
 const card = element.html;
 hall.cells[2].bar = bar(40, 100);
 const grows = hallProgress(hall, true);
@@ -52,12 +54,14 @@ const idle = hallProgress({...hall, state: "idle", entered: 0}, false);
 console.log(JSON.stringify({card, grows, aligned, generic, justBeforeGate, accepted, carried, pending, shift, idle}));
 """
     result = json.loads(subprocess.run(["node", "-e", script], capture_output=True, check=True, text=True, timeout=5).stdout)
-    assert 'class="hall-progress"' in result["card"] and ">37%</strong>" in result["card"]
-    assert ">37%</strong>" in result["grows"]
-    assert ">50%</strong>" in result["aligned"]
-    assert ">12%</strong>" in result["generic"]
-    assert ">99%</strong>" in result["justBeforeGate"]
-    assert all(">100%</strong>" in result[state] for state in ("accepted", "carried"))
-    assert ">0%</strong>" in result["pending"]
-    assert ">60%</strong>" in result["shift"] and "Orders passed" in result["shift"]
+    assert 'class="hall-progress"' in result["card"] and ">37.5%</strong>" in result["card"]
+    assert all(f'data-hall="{hall}"' in result["card"] for hall in ("SWE.4", "SWE.5", "SWE.6", "SHIP"))
+    assert result["card"].count("not in this order") == 4
+    assert ">37.5%</strong>" in result["grows"]
+    assert ">50.0%</strong>" in result["aligned"]
+    assert ">12.5%</strong>" in result["generic"]
+    assert ">99.9%</strong>" in result["justBeforeGate"]
+    assert all(">100.0%</strong>" in result[state] for state in ("accepted", "carried"))
+    assert ">0.0%</strong>" in result["pending"]
+    assert ">60.0%</strong>" in result["shift"] and "Orders passed" in result["shift"]
     assert ">—</strong>" in result["idle"]

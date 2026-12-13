@@ -106,7 +106,8 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .picker { display: inline-flex; align-items: center; gap: 6px; }
 .picker select { font: inherit; font-size: 13px; padding: 3px 6px; border-radius: 4px; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink); max-width: 70vw; }
 .hall.h-history .facts b { color: var(--muted); }
-.hall.h-out { opacity: .45; background-image: repeating-linear-gradient(135deg, transparent 0 8px, color-mix(in srgb, var(--line) 60%, transparent) 8px 10px); }
+.hall.h-out { background-image: repeating-linear-gradient(135deg, transparent 0 8px, color-mix(in srgb, var(--line) 60%, transparent) 8px 10px); }
+.hall.h-out .code { color: var(--muted); }
 .conveyor { height: 10px; border-radius: 5px; background: var(--belt); margin: 0 3px;
   background-image: repeating-linear-gradient(90deg, transparent 0 6px, rgba(255,255,255,.18) 6px 9px); }
 .conveyor.moving { animation: belt 0.9s linear infinite; }
@@ -941,7 +942,7 @@ function hallProgress(hall, focus) {
     else {
       const steps = hallMilestones(hall);
       if (steps.length) {
-        value = Math.min(99, Math.floor(100 * steps.reduce((sum, step) => sum + step, 0) / steps.length));
+        value = Math.min(99.9, 100 * steps.reduce((sum, step) => sum + step, 0) / steps.length);
         detail = "Verified progress across equally weighted workflow milestones. Final acceptance completes the hall.";
       }
     }
@@ -949,19 +950,20 @@ function hallProgress(hall, focus) {
     if (hall.state === "pending") detail = "The selected order has yet to reach this hall";
   } else if (hall.entered > 0) {
     label = "Orders passed";
-    value = Math.floor(100 * completedFraction(hall.passed, hall.entered));
+    value = Math.min(hall.passed === hall.entered ? 100 : 99.9, 100 * completedFraction(hall.passed, hall.entered));
     detail = `${hall.passed} of ${hall.entered} orders passed this hall in the current shift`;
   }
+  const percentage = value == null ? null : `${value.toFixed(1)}%`;
   return `<span class="hall-progress" title="${esc(detail)}">
-    <span class="reading"><span class="label">${label}</span><strong>${value == null ? "—" : `${value}%`}</strong></span>
-    ${value == null ? "" : `<span class="track" aria-hidden="true"><span class="fill" style="width:${value}%"></span></span>`}</span>`;
+    <span class="reading"><span class="label">${label}</span><strong>${percentage ?? "—"}</strong></span>
+    ${percentage == null ? "" : `<span class="track" aria-hidden="true"><span class="fill" style="width:${percentage}"></span></span>`}</span>`;
 }
 function renderHalls(d) {
   const HALL_STATE = {working: "working", history: "history", idle: "idle", out: "out", pending: "waiting", carried: "done",
     done: "done", stopped: "stopped"};
   const FOCUS_TEXT = {working: "in work now", done: "passed", stopped: "stopped here", pending: "not reached yet",
     carried: "carried over (resumed)", out: "not in this order"};
-  const halls = visibleHalls(d), map = $("#halls");
+  const halls = d.halls, map = $("#halls");
   map.style.setProperty("--visible-halls", Math.max(1, halls.length));
   map.classList.toggle("one-hall", halls.length === 1);
   renderChanged(map, halls.map((h, i) => {
@@ -975,9 +977,6 @@ function renderHalls(d) {
       <span class="facts">${facts}</span>${hallProgress(h, d.focus)}
       </button><div class="crates">${crates}</div></div>${belt}</div>`;
   }).join(""));
-}
-function visibleHalls(d) {
-  return d.focus ? d.halls.filter((h) => h.state !== "out") : d.halls;
 }
 function swe2Cells(view) {
   const states = {complete: "done", working: "working", pending: "waiting", blocked: "stopped", skipped: "idle", waiting: "waiting"};
@@ -1020,7 +1019,7 @@ function swe2Cells(view) {
   });
 }
 function renderHall(d) {
-  const h = visibleHalls(d).find((x) => x.id === selected);
+  const h = d.halls.find((x) => x.id === selected);
   if (!h) return;
   const artifacts = hallTally(h.artifacts, "Artifacts approved", "Current files in a passed inspection baseline / created files");
   const requirements = hallTally(h.requirements, "Requirements passed individually", "Individual passes / assembled requirements. The shift counts only the latest attempt in each retry chain.");
@@ -1029,7 +1028,8 @@ function renderHall(d) {
   const cells = (h.swe2_progress ? swe2Cells(h.swe2_progress) : [...h.cells]).sort((a, b) => active(b) - active(a));
   renderChanged($("#hall-detail"), `<div class="hall-detail-head"><div><h2>${h.id} · ${esc(h.name)}</h2></div>${kpis}</div>` +
     (cells.length ? `<div class="cells">${cells.map(cellCard).join("")}</div>` :
-      `<p class="note">${esc(h.note || "No orders have reached this hall in this shift.")}</p>`));
+      `<p class="note">${esc(h.note || (h.state === "out" ? "This hall is outside the selected order’s route." :
+        "No orders have reached this hall in this shift."))}</p>`));
 }
 function renderOrders(d) {
   $("#orders").innerHTML = d.orders.slice().reverse().map((o) => `<tr><td class="mono" data-l="Order">${esc(o.wo.replace("WO-F014-", ""))}</td><td data-l="Part">${esc((o.part || "").replace("STM32N6 ", ""))}</td>
@@ -1820,7 +1820,7 @@ function disconnectedRuntime() {
 function render() {
   if (!DATA) return;
   keepFocus(() => {
-    const halls = visibleHalls(DATA);
+    const halls = DATA.halls;
     if (!halls.some((x) => x.id === selected)) {
       const h = (location.hash || "").slice(1).toUpperCase().replace("-", ".");
       selected = halls.some((x) => x.id === h) ? h : (halls.find((x) => x.running.length) ||
@@ -1842,7 +1842,7 @@ function renderPicker(d) {
   if (focus && !opts.some(([v]) => sameOrder(v, focus))) opts.push([shortOrder(focus), `Follow ${stOrder(focus)}`]);
   renderChanged(sel, opts.map(([v, name]) => `<option value="${esc(v)}">${esc(name)}</option>`).join(""));
   sel.value = shortOrder(focus);
-  $("#floor-note").textContent = d.focus ? "Order route · select a hall to see its cells" : "Whole shift · select a hall to see its cells";
+  $("#floor-note").textContent = d.focus ? "Selected order · select a hall to see its cells" : "Whole shift · select a hall to see its cells";
 }
 function setFocus(v) {
   focus = shortOrder(v);
@@ -1928,7 +1928,7 @@ document.addEventListener("click", (e) => {
     render();
   }
 });
-window.addEventListener("hashchange", () => { const h = location.hash.slice(1).toUpperCase().replace("-", "."); if (DATA && visibleHalls(DATA).some((x) => x.id === h)) { selected = h; render(); } });
+window.addEventListener("hashchange", () => { const h = location.hash.slice(1).toUpperCase().replace("-", "."); if (DATA && DATA.halls.some((x) => x.id === h)) { selected = h; render(); } });
 // owner 2026-11-02 ("why not in the very same port?"): one page, one tab per production line
 const LINE_NAMES = {hi: "Hackathon", local: "Omniverse2", cloud: "Cloud", demo: "Presentation"};
 function renderLines() {
