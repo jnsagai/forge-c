@@ -1453,6 +1453,20 @@ def test_swe3_direct_register_operation_cannot_promise_a_fault_on_undefined_acce
     assert not design.direct_pointer_outcome_issues(bundle, operation, fault_claim)
 
 
+@pytest.mark.parametrize("operation", ["LL_TIM_EnableCounter", "LL_SPI_Enable"])
+def test_swe3_placeholder_schema_output_cannot_become_a_unit_specification(operation):
+    from forge_factory.lrtx import swe3_design as design
+
+    item = {"statement": f"When <string>, the {operation} function shall <string>.",
+            "oracle": "<string>", "authority": "<STRING>", "requirements": ["SWR-003"]}
+    assert design.specification_issues(operation, {"SWR-003"}, {"items": [item]}) == [
+        "SWE3_USPEC_SCHEMA_PLACEHOLDER:1:replace the placeholders in statement, oracle, authority with source-backed text",
+    ]
+    actual = {**item, "statement": f"When x < limit, the {operation} function shall enable the peripheral.",
+              "oracle": "Read the enable bit.", "authority": "Delivered header <string.h> and accepted call contract."}
+    assert not design.specification_issues(operation, {"SWR-003"}, {"items": [actual]})
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_swe3_static_relationship_labels_are_distinct_from_c_identifiers(tmp_path, monkeypatch, family):
     from hashlib import sha256

@@ -78,6 +78,7 @@ EARS_FORMAT = (
     "prefix in EARS order. The factory inserts the exact operation name, 'shall' and sentence punctuation. "
     "Choose directly allocated parent IDs only from the allowed list. Write the oracle and authoritative locator yourself."
 )
+SPECIFICATION_PLACEHOLDER = re.compile(r"<(?:string|integer|number|boolean|text|condition|response|statement|oracle|authority)>", re.I)
 
 
 def spec_item_schema(direct):
@@ -433,6 +434,11 @@ def specification_issues(op, direct, doc):
             issues.append(f"SWE3_USPEC_ACTOR:{i}:use 'the {op} function shall'")
         if statement in observed or "\n" in statement:
             issues.append(f"SWE3_USPEC_DUPLICATE_OR_MULTILINE:{i}")
+        placeholders = [field for field in ("statement", "oracle", "authority")
+                        if SPECIFICATION_PLACEHOLDER.search(item.get(field, ""))]
+        if placeholders:
+            issues.append(f"SWE3_USPEC_SCHEMA_PLACEHOLDER:{i}:replace the placeholders in "
+                          f"{', '.join(placeholders)} with source-backed text")
         if re.search(r"(?<=\w)\s*\}\s*,\s*\{\s*\.\s*$", statement):
             issues.append(f"SWE3_USPEC_RESPONSE_DELIMITER:{i}:remove the stray JSON delimiters after the obligation")
         observed.add(statement)
