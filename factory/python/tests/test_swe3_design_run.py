@@ -266,6 +266,52 @@ def test_uspec_transport_artifacts_get_a_field_scoped_author_correction(tmp_path
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_assertion_oracle_binds_only_the_explicitly_selected_definition(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_Stop_IT"
+    header = f"inputs/vendor/include/{family.lower()}_config.h"
+    on = {"path": header, "locator": "assert_param:L12-L12",
+          "text": "#define assert_param(expr) ((expr) ? (void)0 : assert_failed(__FILE__, __LINE__))"}
+    off = {"path": header, "locator": "assert_param:L16-L16", "text": "#define assert_param(expr) ((void)0)"}
+    active, inactive = (f"{header}#{item['locator']}" for item in (on, off))
+    code = {"path": f"software/hal/{family.lower()}.c", "locator": f"{op}:L50-L60",
+            "text": "assert_param(IS_SUPPORTED(instance));", "support": [on, off]}
+    evidence = {"code": code, "direct": [{"id": "SWR-003"}], "assertions": {"definition_conditions": {
+        active: [("ifdef", "USE_FULL_ASSERT", "then")], inactive: [("ifdef", "USE_FULL_ASSERT", "else")],
+    }}}
+    old = f"{family.lower()}_config.h assert_macro"
+    row = {"form": "when", "condition": "the assert-enabled variant is explicitly selected (USE_FULL_ASSERT=1)",
+           "response": "call assert_failed on a rejected instance", "authority": "reviewed evidence",
+           "oracle": f"Observe the failure before any access. Locator: {old}", "requirements": ["SWR-003"]}
+    calls = []
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            calls.append(task)
+            if task == f"propose-uspec-{op}":
+                answer = {"items": [row]}
+            else:
+                assert task == f"bind-uspec-assertion-oracle-{op}-1"
+                assert schema["properties"]["locator"]["enum"] == [active]
+                assert verify({"locator": inactive})
+                answer = {"locator": active}
+            assert role == "author" and not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    monkeypatch.setattr(design, "operation_sources", lambda *_: evidence)
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    output = design.spec_operation(Author(), {}, {}, op, {"answer": {}})
+    expected = {**row, "oracle": row["oracle"].replace(old, active)}
+    assert output["answer"]["items"] == [design.spec_item(op, expected, code)]
+    assert output["correction_receipts"] == calls[1:] == [f"bind-uspec-assertion-oracle-{op}-1"]
+    assert design.assertion_oracle_binding({**row, "condition": "the approved default build runs"}, evidence) is None
+    assert design.assertion_oracle_binding(row, {**evidence, "assertions": {}}) is None
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_compound_ears_preserves_behavior_and_binds_an_exact_operation_citation(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design
 

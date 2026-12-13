@@ -828,6 +828,33 @@ def bound_citation_symbols(row, operation_code, oracle_suffix, interfaces):
     return sorted(related.items())
 
 
+def assertion_oracle_binding(row, material):
+    """Resolve an assertion macro citation to the explicitly selected, evidenced branch."""
+    code = material.get("code")
+    if not code or not ASSERT_CALL.search(strip_comments(code["text"])):
+        return None
+    enabled_variant = r"\bassert(?:ion)?[- ]enabled variant is explicitly selected\s*\(\s*USE_FULL_ASSERT\s*=\s*1\s*\)"
+    if not re.search(enabled_variant, row["condition"], re.I) or "assert_failed" not in row["response"]:
+        return None
+    references = [ref for ref in C_SYMBOL_REFERENCE.finditer(row["oracle"])
+                  if (ref["marked"] or ref["bare"]) == "assert_macro"]
+    if len(references) != 1:
+        return None
+    reference, = references
+    branches = material.get("assertions", {}).get("definition_conditions", {})
+    candidates = set()
+    for excerpt in code.get("support", []):
+        locator = f"{excerpt['path']}#{excerpt['locator']}"
+        if (excerpt["locator"].partition(":")[0] == "assert_param"
+                and matches_c_file(Path(excerpt["path"]), reference["file"])
+                and re.search(r"\bassert_failed\s*\(", strip_comments(excerpt["text"]))
+                and any(tuple(branch) == ("ifdef", "USE_FULL_ASSERT", "then") for branch in branches.get(locator, ()))):
+            candidates.add(locator)
+    if len(candidates) != 1:
+        return None
+    return reference[0], candidates.pop()
+
+
 def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
@@ -1513,21 +1540,46 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             corrections.append(fix["receipt_sha256"])
         elif problems and all(issue.startswith(("SWE3_USPEC_ORACLE_REFERENCE:", "SWE3_USPEC_ORACLE_BIT_CHANGE:"))
                               for issue in problems):
-            def verify_oracle(answer):
-                return verify_rows({"items": [{**row, "oracle": answer["oracle"]}]})
+            binding = assertion_oracle_binding(row, mat) if issue_types == {"SWE3_USPEC_ORACLE_REFERENCE"} else None
+            oracle = None
+            if binding:
+                previous_reference, source_reference = binding
+                candidate = row["oracle"].replace(previous_reference, source_reference, 1)
+                if not verify_rows({"items": [{**row, "oracle": candidate}]}):
+                    oracle = candidate
+            if oracle is not None:
+                def verify_assertion_source(answer):
+                    if answer["locator"] != source_reference:
+                        return ["SWE3_USPEC_ASSERTION_CITATION:select the sealed definition for the selected variant"]
+                    return verify_rows({"items": [{**row, "oracle": oracle}]})
 
-            fix = runner.perform(
-                "author",
-                f"correct-uspec-oracle-{op}-{index}",
-                "Correct the cited source or expected bit outcome in this test oracle using the supplied evidence. "
-                "Preserve the observation point and all supported expected results.",
-                [*material, tasks.source("oracle-to-correct", row["oracle"]), tasks.source("failed-oracle-check", problems)],
-                tasks.obj(oracle=T),
-                verify_oracle,
-                criteria=author_rules(bundle),
-                repair=repair,
-            )
-            proposed = {"items": [{**row, "oracle": fix["answer"]["oracle"]}]}
+                fix = runner.perform(
+                    "author", f"bind-uspec-assertion-oracle-{op}-{index}",
+                    "Confirm the exact delivered macro definition for this explicitly selected variant. "
+                    "Preserve the observation, applicability, condition and requirement trace.",
+                    [tasks.source("prior-oracle-reference", previous_reference),
+                     tasks.source("verified-assertion-locator", source_reference)],
+                    tasks.obj(locator={"type": "string", "enum": [source_reference]}),
+                    verify_assertion_source, criteria=author_rules(bundle), reserve=1500, repair=repair,
+                )
+            else:
+                def verify_oracle(answer):
+                    return verify_rows({"items": [{**row, "oracle": answer["oracle"]}]})
+
+                fix = runner.perform(
+                    "author",
+                    f"correct-uspec-oracle-{op}-{index}",
+                    "Correct the cited source or expected bit outcome in this test oracle using the supplied evidence. "
+                    "Preserve the observation point and all supported expected results.",
+                    [*material, tasks.source("oracle-to-correct", row["oracle"]), tasks.source("failed-oracle-check", problems)],
+                    tasks.obj(oracle=T),
+                    verify_oracle,
+                    criteria=author_rules(bundle),
+                    reserve=1500,
+                    repair=repair,
+                )
+                oracle = fix["answer"]["oracle"]
+            proposed = {"items": [{**row, "oracle": oracle}]}
             corrections.append(fix["receipt_sha256"])
         elif issue_types == {"SWE3_USPEC_REGISTER_SCOPE"} and (fields := register_scope_fields(bundle, op, row)):
             rule = swe3_module.rules(bundle)["register_scope"]
