@@ -54,6 +54,39 @@ def citation_options(refs, prior):
     }
 
 
+def continued_macro_sources(evidence):
+    """Mark physical C line joins for the exact macro named by the source locator."""
+    macros = {}
+    for index, source in enumerate(evidence, 1):
+        locator = re.fullmatch(r".+\.[ch]#([A-Za-z_]\w*):L\d+-L\d+", source["path"])
+        if not locator:
+            continue
+        definition = re.compile(rf"\s*#\s*define[ \t]+{locator[1]}\b")
+        lines, candidates = [], []
+        for line in source["text"].splitlines():
+            if not lines and not definition.match(line):
+                continue
+            lines.append(line)
+            if line.endswith("\\"):
+                continue
+            if len(lines) > 1 and all(
+                left[:-1].endswith((" ", "\t")) or right.startswith((" ", "\t"))
+                for left, right in zip(lines, lines[1:])
+            ):
+                candidates.append(" \x00 ".join(" ".join(part.removesuffix("\\").split()) for part in lines))
+            lines = []
+        if candidates:
+            macros[f"E{index:02d}"] = candidates
+    return macros
+
+
+def quote_spans_macro_continuation(quote, definitions):
+    if not definitions or len(quote.replace("\\", "")) < 8:
+        return False
+    pattern = r" (?:\x00 )?".join(r"\x00" if word == "\\" else re.escape(word) for word in quote.split())
+    return any("\x00" in match[0] for definition in definitions for match in re.finditer(pattern, definition))
+
+
 def focused_schema(refs, options):
     dispositions = DISPOSITION["properties"]
     decisions = ["PASS", "JUSTIFIED"] + [
@@ -303,6 +336,8 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
         source_paths = set(source_by_reference.values())
         sources = [tasks.source(f"E{n:02d}", s["path"] + "\n" + s["text"]) for n, s in enumerate(evidence, 1)]
         refs = {f"E{n:02d}": " ".join(s["text"].split()) for n, s in enumerate(evidence, 1)}
+        macro_sources = continued_macro_sources(evidence) if guided else {}
+        allow_macro_continuations = False
         item_labels = {
             f"E{n:02d}" for n, source in enumerate(evidence, 1)
             if source["path"] == scope and re.fullmatch(r"USPEC-[A-Z]+-[0-9]+-[0-9]+", scope)
@@ -329,6 +364,8 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
             for key, row in rows.items():
                 quote = " ".join(row["quotation"].split())
                 body_quote = len(quote) >= 8 and quote in refs.get(row["reference"], "")
+                if not body_quote and allow_macro_continuations:
+                    body_quote = quote_spans_macro_continuation(quote, macro_sources.get(row["reference"]))
                 cited_source = source_by_reference.get(row["reference"])
                 item_id = key == "IQ-12" and row["reference"] in item_labels and quote == scope
                 if not (body_quote or item_id):
@@ -438,6 +475,16 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                 "that source in quotation or copy one short contiguous passage from that source verbatim. "
                 "Always fill quotation. Use an excerpt only when it supports your judgment. "
             )
+            if doc is None and macro_sources:
+                # Keep any earlier inspection and its focused corrections on the original evidence rules.
+                doc = runner.perform("inspector", task, opening + citation + judgment, packet_sources, schema, verify,
+                                     receipt_only=True, **arguments)
+                if doc is None:
+                    allow_macro_continuations = True
+                    citation += (
+                        "A verbatim quotation from a C macro may include or omit its physical backslash line joins. "
+                        "Keep all other text and the same E source label. "
+                    )
         if doc is None and (guided or not receipt_only):
             doc = runner.perform("inspector", task, opening + citation + judgment, packet_sources, schema, verify,
                                  **({"receipt_only": True} if receipt_only else {}), **arguments)

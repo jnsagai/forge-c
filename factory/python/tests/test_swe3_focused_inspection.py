@@ -6,6 +6,59 @@ from forge_factory.lrtx import swe3_tasks as tasks
 from forge_factory.lrtx.swe3_disposition import inspector_records
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_macro_citation_preserves_exact_source_and_existing_focused_verdicts(tmp_path, family, existing):
+    macro = f"IS_{family}_INSTANCE"
+    text = (f"#define {macro}(instance) \\\n"
+            f"  ((instance) == {family}_FIRST || \\\n"
+            f"   (instance) == {family}_SECOND || \\\n"
+            f"   (instance) == {family}_THIRD)")
+    code = tasks.source(f"vendor/driver.h#{macro}:L20-L23", text)
+    other = tasks.source("review-notes", text)
+    spec, key = "USPEC-HAL-01-01003", "IQ-02"
+    task = f"inspect-{spec}-1"
+    folded = f"(instance) == {family}_FIRST || \\ (instance) == {family}_SECOND || (instance) == {family}_THIRD"
+    row = {"status": "PASS", "reference": "E01", "quotation": folded, "classification": "NONE",
+           "work_product": "NONE", "evaluation": "The specified instances agree.", "target": "", "action": ""}
+    calls = []
+
+    class Inspector:
+        run = tmp_path
+
+        def perform(self, role, request, prompt, evidence, schema, verify, **kwargs):
+            assert role == "inspector"
+            if request == task and kwargs.get("receipt_only"):
+                assert verify({key: row})
+                current = schema["properties"][key]["properties"]["quotation"].get("minLength")
+                if existing and current:
+                    return {"task": request, "key": "older", "answer": {key: row},
+                            "proposal_sha256": "older", "role": "swe3-inspector", "skill": "skill",
+                            "model": "qwen", "at": "now", "packet": "sealed"}
+                return None
+            calls.append(request)
+            if request == task:
+                assert "may include or omit its physical backslash line joins" in prompt
+                assert not verify({key: row})
+                assert not verify({key: {**row, "quotation": folded.replace(" \\ ", " ")}})
+                for bad in ({**row, "reference": "E02"},
+                            {**row, "quotation": folded.replace("SECOND", "FOURTH")},
+                            {**row, "quotation": folded.replace("FIRST ||", "FIRST \\ ||")}):
+                    assert verify({key: bad})
+                return {"task": request, "answer": {key: row}, "receipt_sha256": "folded-source"}
+            assert request == f"cite-{task}-{key}"
+            answer = {"decision": "FINDING/TECHNICAL/USPEC", "evidence": "E01",
+                      "verbatim": f"(instance) == {family}_THIRD", "evaluation": "The third instance is supported.",
+                      "target": spec, "action": "List the third instance in the supported interface."}
+            assert not verify({key: answer})
+            return {"task": request, "key": "focused", "answer": {key: answer}, "receipt_sha256": "focused",
+                    "role": "swe3-inspector", "skill": "skill", "model": "qwen", "at": "now", "packet": "sealed"}
+
+    observed = review.inspect(Inspector(), spec, [(key, "Check the supported instances.")], [code, other], guided=True)
+    assert calls == ([f"cite-{task}-{key}"] if existing else [task])
+    assert observed[key]["status"] == ("FINDING" if existing else "PASS")
+
+
 def test_aggregate_inspection_keeps_the_same_evidence_after_a_native_checkpoint(tmp_path):
     observed = {
         "ISO6-8.4.5-H": {"status": "PASS", "receipt": "assessed-state-limit"},
