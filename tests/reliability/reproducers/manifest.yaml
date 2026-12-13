@@ -3487,3 +3487,15 @@ reproducers:
   - swe3.task_runner.perform
   root_cause: The author received the raw independent finding and the inventory of allowed targets, without a direct binding to the affected item field and authoritative operation.
   remedy: Build a compact repair brief from the accepted finding, frozen item, sealed source and applicable check. Attach the author's plan and prior outcomes only to author requests.
+- id: RPR-206
+  script: rpr206_swe3_repair_brief_trace_scope.py
+  sha256: faa40bddb793e06ca37d6643410aa8c4cebd1d999b8be42fbabe6aaa9ccd337b
+  symptom_signature: the SWE.3 repair brief protects the SWE.1 trace even when that field is explicitly assigned for repair
+  observed_in: Replayed with Omniverse2 TIM SWE.3 run 09 encoder initialization findings on conflicting authority and requirements metadata
+  baseline_revision: f8733c8ac005d5f7da900400451104a662773851
+  fix_revision: 3e5ee5687778c48247bdba915577f7a3a0108baf
+  error_codes: []
+  operations:
+  - swe3.rework.item_repair_brief
+  root_cause: The repair brief listed the original trace as protected for every item finding, including a finding that explicitly targets the requirements field.
+  remedy: Show the exact assigned fields separately from the verified quote, and present an assigned trace as input evidence while retaining all existing scope and trace gates.
