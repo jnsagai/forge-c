@@ -1273,6 +1273,13 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             registers = sorted(register_scope(bundle, op, rule))
 
             def verify_register_scope(answer):
+                scope_issues = [
+                    f"SWE3_USPEC_REGISTER_SCOPE:{field}:{issue.split(':', 1)[1]}"
+                    for field in fields
+                    for issue in register_scope_issues(bundle, op, {"statement": answer[field], "oracle": ""})
+                ]
+                if scope_issues:
+                    return scope_issues
                 return verify_rows({"items": [{**row, **answer}]})
 
             fix = runner.perform(
