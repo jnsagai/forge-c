@@ -5,7 +5,7 @@ import shutil
 from difflib import SequenceMatcher
 from uuid import uuid4
 
-from ..common import canonical_json, load_yaml, sha256_file, utc_now
+from ..common import canonical_json, load_yaml, sha256_bytes, sha256_file, utc_now
 from ..inspection import native_process_acceptance as native
 from . import swe3_design as design
 from . import swe3_disposition as gate
@@ -161,11 +161,13 @@ def changed_view_excerpts(previous, corrected):
     return {f"line-{i + 1}": after[i] for i in sorted(lines) if after[i].strip()}
 
 
-def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, previous_baseline=None):
+def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, previous_baseline=None, joined=None):
     """Bind the author's checkoff to the actual change and the rerun before asking the inspector."""
     after = read(ws / "workproducts/SWE.3/operation_interfaces.json")
     changes = semantic_changes(before, after)
     kind, target = plan["action"], plan["target"]
+    if joined and (kind != "VIEW" or target != joined["view"]):
+        raise ValueError("SWE3_JOINED_REWORK_TARGET_CHANGED")
     cases = set_addition_cases(finding, target) if kind == "ADD_USPEC" else {}
     allowed = {"items": set(), "operations": set(), "views": set()}
     if kind == "USPEC":
@@ -184,6 +186,8 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, prev
         allowed["operations"].add(target)
     elif kind == "VIEW":
         allowed["views"].add(target)
+        if joined:
+            allowed["items"].add(joined["item"])
     elif kind == "UNIT":
         allowed["views"].update(target + "-" + k for k in ("activity", "state"))
     if any(set(changes[g]) - allowed[g] for g in changes):
@@ -209,6 +213,11 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, prev
         if previous_baseline is not None:
             previous = (previous_baseline / before["views"][target]["path"]).read_text()
             excerpts = changed_view_excerpts(previous, corrected)
+        if joined:
+            if changes["items"] != [joined["item"]] or changes["views"] != [target]:
+                raise ValueError("SWE3_JOINED_REWORK_INCOMPLETE")
+            corrected = {"diagram": corrected, "specification": after["items"][joined["item"]]}
+            excerpts = {"both_corrections": {"diagram_changes": excerpts, "specification": corrected["specification"]}}
     elif kind == "UNIT":
         definitions = read(root / "stages/decomposition.json")["evidence"]["answer"]["units"]
         corrected = next(x for x in definitions if x["id"] == target)
@@ -235,7 +244,9 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, prev
         tasks.source("scope-comparison", changes),
     ]
     if excerpts:
-        if cases:
+        if joined:
+            instruction = "Select both_corrections and verify both scoped corrections against their original findings."
+        elif cases:
             instruction = "Select new_statements from exact-corrected-excerpts and explain how each assigned case is covered."
         elif kind == "SPLIT_USPEC":
             instruction = "Select both_statements from exact-corrected-excerpts and explain how both original obligations are covered."
@@ -634,6 +645,119 @@ def unchanged_view_blocker(decision, current, revised, before_views, after_views
     return None
 
 
+def joined_rework_scope(first, second, current, before, item_trial, view_trial, view_findings):
+    """Recognize two repairs that closed their own findings while exposing the other's unchanged artifact."""
+    earlier = first.get("next_existing_blocker", {})
+    view = earlier.get("unchanged_view")
+    assigned = {row["finding_id"]: row for row in current["findings"]}
+    item_finding = assigned.get(first["finding"], {})
+    item = item_finding.get("scope_id")
+    if not view or item_finding.get("group") != "items" or item not in before["items"]:
+        return None
+    if not all(
+        not row["accepted"] and row["finding"] in row["closed"] and row["introduced"]
+        and set(row["introduced"]) == set(row["lost_approvals"])
+        for row in (first, second)
+    ):
+        return None
+    if (first["parent"] != second["parent"] or earlier.get("finding") != second["finding"]
+            or first["finding"] not in current["holds"] or second["finding"] not in current["holds"]):
+        return None
+    if (semantic_changes(before, item_trial) != {"items": [item], "operations": [], "views": []}
+            or semantic_changes(before, view_trial) != {"items": [], "operations": [], "views": [view]}):
+        return None
+    latest = {row["finding_id"]: row for row in view_findings}
+    original_item = " ".join(canonical_json(before["items"][item]).decode().split())
+    for key in second["introduced"]:
+        row = latest.get(key, {})
+        quote = " ".join(row.get("quotation", "").split())
+        if (row.get("work_product") != "USPEC" or row.get("target", "").split()[:1] != [item]
+                or not quote or quote not in original_item):
+            return None
+    return {"item": item, "operation": before["items"][item]["operation"], "view": view}
+
+
+def verified_joined_rework(root, order, criteria, state, current, workspace):
+    """Read only sealed trials and retain the original independent and author attribution."""
+    history = state["history"]
+    if len(history) < 2:
+        return None
+    first, second = history[-2:]
+    if (first.get("next_existing_blocker", {}).get("finding") != second["finding"]
+            or second["accepted"] or second["parent"] != state["baseline"]):
+        return None
+    gate.rework_handoff(root, order, {
+        "root": state["root"], "baseline": state["baseline"], "attempts": len(history),
+        "closed": sum(len(row["closed"]) for row in history if row["accepted"]),
+    })
+    interface = "workproducts/SWE.3/operation_interfaces.json"
+    trials = [root / "revisions" / f"{number:05d}" / "detailed-design"
+              for number in (len(history) - 1, len(history))]
+    snapshots = [trial / "baselines" / row["trial"] for trial, row in zip(trials, (first, second))]
+    for snapshot in snapshots:
+        if snapshot.is_symlink() or not snapshot.resolve().is_relative_to(root.resolve()):
+            raise ValueError("SWE3_JOINED_REWORK_BASELINE_PATH")
+        gate.verify_baseline(snapshot, order)
+    second_review = read(trials[1] / "stages/independent_review.json")["evidence"]
+    view_findings = gate.assessment(snapshots[1], root, order, criteria, second_review)["findings"]
+    item_trial, view_trial = (read(snapshot / interface) for snapshot in snapshots)
+    accepted = root / state["root"] / "baselines" / state["baseline"]
+    before = read(accepted / interface)
+    if before != read(workspace / interface):
+        raise ValueError("SWE3_JOINED_REWORK_PARENT_CHANGED")
+    scope = joined_rework_scope(first, second, current, before, item_trial, view_trial, view_findings)
+    if not scope:
+        return None
+    proof = []
+    for trial, comparison, action, target, stage in (
+        (trials[0], first, "USPEC", scope["item"], "specification"),
+        (trials[1], second, "VIEW", scope["view"], "detailed_design"),
+    ):
+        task_suffix = identity(comparison["finding"])[:16]
+        for name, receipt in (("finding-checklist", comparison["checklist"]), ("complete-checklist", comparison["author_checkoff"])):
+            task = f"{name}-{task_suffix}"
+            verified = [
+                row for path in (root / "tasks" / task).glob("*.json")
+                if re.fullmatch(r"[a-f0-9]{64}", path.stem) and (row := tasks.checked_receipt(path, path.stem))
+                and row["receipt_sha256"] == receipt and row["task"] == task
+                and row["role"] == "swe3-author" and row["model"] == order["roles"]["author"]
+            ]
+            if len(verified) != 1 or (name == "finding-checklist" and (
+                verified[0]["answer"]["action"] != action or verified[0]["answer"]["target"] != target
+            )):
+                return None
+        record = read(trial / "stages" / (stage + ".json"))
+        if record["order"] != order["order_sha256"] or record["stage"] != stage or record["sha256"] != identity(record["evidence"]):
+            return None
+        proof.append((comparison, record["evidence"]))
+    scope["findings"] = [row["finding"] for row, _ in proof]
+    scope["comparisons"] = [row["decision_sha256"] for row, _ in proof]
+    specification, view = proof[0][1][scope["operation"]], proof[1][1]["views"][scope["view"]]
+    frozen_items = [
+        {k: v for k, v in row.items() if k not in ("unit", "operation", "scenario", "relation")}
+        for _, row in sorted(item_trial["items"].items()) if row["operation"] == scope["operation"]
+    ]
+    frozen_view = view_trial["views"][scope["view"]]
+    for record in (specification, view):
+        if identity({k: v for k, v in record.items() if k != "receipt_sha256"}) != record["receipt_sha256"]:
+            return None
+    expected_diagram = design.diagram_source(view["answer"]).strip() + "\n"
+    if (specification["answer"]["items"] != frozen_items or frozen_view["rationale"] != view["answer"]["rationale"]
+            or frozen_view["sha256"] != sha256_bytes(expected_diagram.encode())):
+        return None
+    return scope, specification, view
+
+
+def apply_joined_rework(detail, order, joined):
+    scope, specification, view = joined
+    specs = read(detail / "stages/specification.json")["evidence"]
+    specs[scope["operation"]] = specification
+    write_stage(detail, order, "specification", specs)
+    design_rows = read(detail / "stages/detailed_design.json")["evidence"]
+    design_rows["views"][scope["view"]] = view
+    write_stage(detail, order, "detailed_design", design_rows)
+
+
 def run(ws, root, order, bundle, criteria, runner):
     from ..common import REPO_ROOT
     from .swe3_phase import publish
@@ -696,6 +820,10 @@ def run(ws, root, order, bundle, criteria, runner):
             state.get("target") if state.get("target") in gaps else sorted(gaps, key=lambda k: (k not in current["holds"], k))[0]
         )
         finding = gaps[target]
+        joined = verified_joined_rework(root, order, criteria, state, current, current_ws)
+        if joined and joined[0]["findings"][1] != target:
+            joined = None
+        joined_scope = joined[0] if joined else None
         publish(
             root,
             "rework",
@@ -709,10 +837,14 @@ def run(ws, root, order, bundle, criteria, runner):
         effort, detail = copy_candidate(current_ws, root, state, number)
         local = tasks.TaskRunner(effort, root, order["profile"], criteria["sha256"], runner.previous)
         interfaces, permitted = inputs_for(current_ws, order, finding, bundle)
+        joined_material = []
+        if joined_scope:
+            permitted = {"VIEW": {joined_scope["view"]}}
+            joined_material = [tasks.source("verified-local-repairs", joined_scope)]
         options = {k: sorted(v) for k, v in permitted.items() if v}
         comparisons = previous_attempts(state["history"], target)
         split = "SPLIT_USPEC" in options
-        grouped_addition = any(set_addition_cases(finding, op) for op in permitted["ADD_USPEC"])
+        grouped_addition = any(set_addition_cases(finding, op) for op in permitted.get("ADD_USPEC", ()))
         plan_schema = PLAN
         if split:
             action = PLAN["properties"]["action"]
@@ -744,6 +876,9 @@ def run(ws, root, order, bundle, criteria, runner):
             + (" Use ADD_USPEC for all listed omissions of the named operation. Use DECISION if the supplied sources "
                "justify leaving one or more cases outside the operation's requirements."
                if grouped_addition else "")
+            + (" Select the supplied view for the two linked findings. The factory can replay the previous isolated "
+               "corrections jointly. Verify the review evidence for both changes against the same parent baseline."
+               if joined_scope else "")
             + (" Use the previous comparisons to retain proven parts of the correction and account for specific "
                "regressions. Keep unrelated work fixed and report any issue outside the assigned scope."
                if comparisons else ""),
@@ -751,6 +886,7 @@ def run(ws, root, order, bundle, criteria, runner):
                 tasks.source("finding", finding),
                 tasks.source("valid-repair-targets", options),
                 tasks.source("previous-comparisons", comparisons),
+                *joined_material,
             ],
             plan_schema,
             verify_plan,
@@ -764,12 +900,17 @@ def run(ws, root, order, bundle, criteria, runner):
         }
         if comparisons:
             stamp["previous_comparisons"] = comparisons
+        if joined_scope:
+            stamp["joined_rework"] = joined_scope
         completed = detail / "validated-candidate.json"
         if not completed.exists():
             authored = detail / "authored-candidate.json"
             if not authored.is_file():
                 tasks.save(detail / "editing.json", {"checklist": plan["receipt_sha256"]})
-                repair_one(effort, detail, order, bundle, local, finding, plan["answer"], stamp)
+                if joined:
+                    apply_joined_rework(detail, order, joined)
+                else:
+                    repair_one(effort, detail, order, bundle, local, finding, plan["answer"], stamp)
                 tasks.save(authored, {"checklist": plan["receipt_sha256"], "parent": state["baseline"]})
             if read(authored) != {"checklist": plan["receipt_sha256"], "parent": state["baseline"]}:
                 raise ValueError("SWE3_AUTHORED_CANDIDATE_MISMATCH")
@@ -787,7 +928,7 @@ def run(ws, root, order, bundle, criteria, runner):
             raise ValueError("SWE3_CORRECTION_CHECKLIST_CHANGED")
         gate.verify_baseline(detail / "baselines" / evidence["baseline"], order)
         checkoff = self_check(local, plan["answer"], finding, interfaces, effort, detail, evidence, stamp,
-                              previous_baseline=base / "baselines" / state["baseline"])
+                              previous_baseline=base / "baselines" / state["baseline"], joined=joined_scope)
         judged = detail / "stages/independent_review.json"
         if not judged.exists():
 
@@ -804,11 +945,15 @@ def run(ws, root, order, bundle, criteria, runner):
         old = set(gaps)
         new = {r["finding_id"] for r in revised["findings"]}
         accepted = improvement["progress"] and not lost
+        outcome = improvement["why"]
+        if joined_scope and new.intersection(joined_scope["findings"]):
+            accepted = False
+            outcome = "The independent comparison did not close both linked findings"
         decision = {
             "finding": target,
             "parent": state["baseline"],
             "trial": evidence["baseline"],
-            "outcome": improvement["why"],
+            "outcome": outcome,
             "accepted": accepted,
             "closed": sorted(old - new),
             "introduced": sorted(new - old),
@@ -823,6 +968,8 @@ def run(ws, root, order, bundle, criteria, runner):
             blocker = unchanged_view_blocker(decision, current, revised, interfaces["views"], candidate["views"])
             if blocker:
                 decision["next_existing_blocker"] = blocker
+        if joined_scope:
+            decision["joined_rework"] = joined_scope
         decision["decision_sha256"] = identity(decision)
         tasks.save(detail / "finding-closure.json", decision)
         state["history"].append(decision)

@@ -356,6 +356,71 @@ def test_next_rework_sees_the_actual_comparison_for_the_same_finding():
     assert rework.previous_attempts([attempt], unrelated["finding"]) == []
 
 
+@pytest.mark.parametrize("operation", ["LL_TIM_EnableCounter", "LL_SPI_Enable"])
+def test_paired_rework_keeps_both_scoped_corrections_and_rechecks_their_common_parent(tmp_path, operation):
+    item, view = "USPEC-LL-07-01001", "SWU-LL-07-static"
+    item_id, view_id = f"items/{item}/IQ-04", "methods/SWU-LL-07/ISO6-8.4.5-E"
+    new_view_finding, new_item_finding = "units/SWU-LL-07/S3-DD-04", "methods/SWU-LL-07/ISO6-8.4.5-H"
+    first = {"finding": item_id, "parent": "same-parent", "accepted": False, "closed": [item_id],
+             "introduced": [new_view_finding], "lost_approvals": [new_view_finding],
+             "next_existing_blocker": {"finding": view_id, "unchanged_view": view}}
+    second = {"finding": view_id, "parent": "same-parent", "accepted": False, "closed": [view_id],
+              "introduced": [new_item_finding], "lost_approvals": [new_item_finding]}
+    current = {"findings": [{"finding_id": item_id, "scope_id": item, "group": "items"}, {"finding_id": view_id}],
+               "holds": [item_id, view_id]}
+    displaced = [{"finding_id": new_item_finding, "work_product": "USPEC", "target": item,
+                  "quotation": "The original specification statement."}]
+    path = "design/diagram.puml"
+    before = {
+        "operations": {operation: {"detailed_design": {"effect": "Enable"}}},
+        "items": {item: {"operation": operation, "statement": displaced[0]["quotation"]}},
+        "views": {view: {"sha256": "old-view", "rationale": "Interface evidence", "path": path}},
+    }
+    item_trial = {**before, "items": {item: {**before["items"][item], "statement": "The corrected specification statement."}}}
+    view_trial = {**before, "views": {view: {**before["views"][view], "sha256": "new-view"}}}
+    scope = rework.joined_rework_scope(first, second, current, before, item_trial, view_trial, displaced)
+    assert scope == {"item": item, "operation": operation, "view": view}
+    assert rework.joined_rework_scope(first, {**second, "parent": "different"}, current, before,
+                                     item_trial, view_trial, displaced) is None
+    assert rework.joined_rework_scope(first, second, current, before, item_trial, view_trial,
+                                     [{**displaced[0], "quotation": "Unsupported new claim."}]) is None
+    assert rework.joined_rework_scope(first, second, current, before, {**item_trial, "views": view_trial["views"]},
+                                     view_trial, displaced) is None
+
+    order = {"order_sha256": "sealed-order"}
+    staged_spec, staged_view = {"receipt_sha256": "existing-author-spec"}, {"receipt_sha256": "existing-author-view"}
+    save(tmp_path / "stages/specification.json", {"evidence": {operation: {}, "Other": {"unchanged": True}}})
+    save(tmp_path / "stages/detailed_design.json", {"evidence": {"views": {view: {}, "Other": {"unchanged": True}}}})
+    rework.apply_joined_rework(tmp_path, order, (scope, staged_spec, staged_view))
+    assert rework.read(tmp_path / "stages/specification.json")["evidence"] == {operation: staged_spec, "Other": {"unchanged": True}}
+    assert rework.read(tmp_path / "stages/detailed_design.json")["evidence"]["views"] == {view: staged_view, "Other": {"unchanged": True}}
+
+    prior = tmp_path / "prior"
+    for root, message in ((prior, "Old interaction"), (tmp_path, "Corrected interaction")):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text("@startuml\nDriver -> Caller : " + message + "\n@enduml\n")
+    interface = tmp_path / "workproducts/SWE.3/operation_interfaces.json"
+    save(interface, {**view_trial, "items": item_trial["items"]})
+    evidence = {"baseline": "joined-candidate", "summary": {"compile": {"status": "PASS"}, "delivered_checks": {}}}
+    plan = {"action": "VIEW", "target": view}
+
+    class Author:
+        def perform(self, role, task, prompt, sources, schema, verify, **kwargs):
+            proof = json.loads(next(s["text"] for s in sources if s["path"] == "exact-corrected-excerpts"))
+            assert proof["both_corrections"]["specification"] == item_trial["items"][item]
+            assert proof["both_corrections"]["diagram_changes"]
+            answer = {"corrected_excerpt_ref": "both_corrections"}
+            assert not verify(answer)
+            return {"receipt_sha256": "joined-author-checkoff"}
+
+    finding = {"finding_id": view_id}
+    assert rework.self_check(Author(), plan, finding, before, tmp_path, tmp_path, evidence, {},
+                             previous_baseline=prior, joined=scope) == "joined-author-checkoff"
+    save(interface, view_trial)
+    with pytest.raises(ValueError, match="SWE3_JOINED_REWORK_INCOMPLETE"):
+        rework.self_check(Author(), plan, finding, before, tmp_path, tmp_path, evidence, {}, previous_baseline=prior, joined=scope)
+
+
 def test_rework_services_known_unchanged_view_before_repeating_resolved_item():
     item = "items/USPEC-LL-13-02006/IQ-05"
     view = "SWU-LL-13-static"
