@@ -1235,15 +1235,31 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             proposed = {"items": [apply_specification_masks(row, fix["answer"])]}
             corrections.append(fix["receipt_sha256"])
         elif problems:
+            scoped = bool(issue_types.intersection({
+                "SWE3_USPEC_FORM", "SWE3_USPEC_CONDITION", "SWE3_USPEC_PRECONDITION_STATUS",
+                "SWE3_USPEC_SCHEMA_PLACEHOLDER",
+            })) and not any("EARS_NOT_ATOMIC" in issue for issue in problems)
+            amendment = tasks.array(spec_item_schema(parents), 1)
+            if scoped:
+                amendment["maxItems"] = 1
+
+            def verify_amendment(answer):
+                if scoped and len(answer["items"]) != 1:
+                    return ["SWE3_USPEC_AMENDMENT_SCOPE:fix the assigned obligation without introducing other behaviors"]
+                return verify_rows(answer)
+
+            scope = (
+                "Return exactly one corrected obligation for the original action. Keep other obligations out of this correction. "
+                if scoped else "Split separate supported actions into independently testable items, each with its own oracle. "
+            )
             fix = runner.perform(
                 "author",
                 f"amend-uspec-{op}-{index}",
-                f"Correct only this proposed obligation for {op}. Preserve all its supported behavior and parents. "
-                "Split separate supported actions into independently testable items, each with its own oracle. "
+                f"Correct only this proposed obligation for {op}. Preserve all its supported behavior and parents. {scope}"
                 "Check the actual vendor code and hardware authority for each action. " + EARS_FORMAT,
                 [*material, tasks.source("item-to-correct", row), tasks.source("failed-checks", problems)],
-                tasks.obj(items=tasks.array(spec_item_schema(parents), 1)),
-                verify_rows,
+                tasks.obj(items=amendment),
+                verify_amendment,
                 criteria=author_rules(bundle),
                 repair=repair,
             )

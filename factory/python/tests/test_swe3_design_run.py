@@ -1494,6 +1494,47 @@ def test_swe3_placeholder_schema_output_cannot_become_a_unit_specification(opera
     assert not design.specification_issues(operation, {"SWR-003"}, {"items": [actual]})
 
 
+@pytest.mark.parametrize("operation", ["HAL_TIM_Base_DeInit", "HAL_SPI_DeInit"])
+@pytest.mark.parametrize("compound", [False, True])
+def test_swe3_amendment_splits_only_when_resolving_the_assigned_obligation(tmp_path, monkeypatch, operation, compound):
+    from forge_factory.lrtx import swe3_design as design
+
+    parent = "SWR-003"
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": parent}]})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    released = {
+        "form": "while", "condition": "the handle holds the lock",
+        "response": "release the handle lock", "oracle": "Observe the unlocked handle state.",
+        "authority": f"Delivered C implementation of {operation}", "requirements": [parent],
+    }
+    initial = {**released, "form": "complex", "condition": "While the handle holds the lock"}
+    unrelated = {**released, "response": "clear the control register", "oracle": "Read the cleared register."}
+    repaired = {"items": [released]}
+    if compound:
+        initial = {**released, "response": f"release the handle lock and the {operation} function shall clear the control register"}
+        repaired["items"].append(unrelated)
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            proposal = task.startswith("propose-")
+            answer = {"items": [initial]} if proposal else repaired
+            if not proposal and not compound:
+                assert schema["properties"]["items"]["maxItems"] == 1
+                assert verify({"items": [released, unrelated]}) == [
+                    "SWE3_USPEC_AMENDMENT_SCOPE:fix the assigned obligation without introducing other behaviors",
+                ]
+            if not proposal and compound:
+                assert "maxItems" not in schema["properties"]["items"]
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    assert design.spec_operation(Author(), {}, {}, operation, {"answer": {}})["answer"] == {
+        "items": [design.spec_item(operation, row) for row in repaired["items"]],
+    }
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_swe3_static_declaration_retains_the_sealed_operation_over_an_exact_helper_copy(family):
     from forge_factory.lrtx import swe3_design as design, swe3_diagrams as diagrams
