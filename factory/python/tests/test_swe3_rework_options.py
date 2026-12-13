@@ -435,6 +435,72 @@ def test_atomicity_repair_replaces_only_the_named_item_and_appends_its_second_ob
         rework.self_check(runner, plan, finding, before, tmp_path, tmp_path, evidence, stamp)
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_atomicity_repair_handles_all_four_explicit_obligations(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import structured
+
+    unit, operation = "SWU-HAL-03", f"HAL_{family}_Start"
+    ids = [f"USPEC-HAL-03-0100{i}" for i in range(1, 6)]
+    target, protected, *new_ids = ids
+    shared = {"form": "unconditional", "condition": "", "authority": "Delivered implementation.", "requirements": ["SWR-003"]}
+    candidates = [{**shared, "response": response, "oracle": oracle} for response, oracle in (
+        ("preserve the handle state", "Observe an identical state before and after the call."),
+        ("perform no handle locking", "Observe zero lock acquisitions by the call."),
+        ("invoke no callback", "Observe zero callback invocations by the call."),
+        ("leave the status register unchanged", "Read an identical status register value before and after the call."),
+    )]
+    initial = rework.design.spec_item(operation, {**shared, "response": "perform no unsolicited effects",
+                                                   "oracle": "Observe the operation effects."})
+    sibling = rework.design.spec_item(operation, {**shared, "response": "return the status", "oracle": "Read the return value."})
+    meta = {"unit": unit, "operation": operation}
+    before = {"operations": {operation: {"id": unit, "detailed_design": {}}}, "views": {},
+              "items": {target: {**initial, **meta}, protected: {**sibling, **meta}}}
+    interfaces = tmp_path / "workproducts/SWE.3/operation_interfaces.json"
+    save(interfaces, before)
+    save(tmp_path / vendor.REPORT, {"applicable": False})
+    save(tmp_path / "stages/detailed_design.json", {"evidence": {"operations": {operation: {"answer": {}}}}})
+    save(tmp_path / "stages/decomposition.json", {"evidence": {}})
+    save(tmp_path / "stages/specification.json", {
+        "evidence": {operation: {"answer": {"items": [initial, sibling]}, "receipt_sha256": "original-spec"}},
+    })
+    order = {"order_sha256": "order", "units": [{"id": unit, "operations": [{"operation": operation}]}]}
+    finding = {"group": "items", "scope_id": target, "check": "IQ-05", "finding_id": f"items/{target}/IQ-05",
+               "required_action": "Split into four separate USPEC entries, with an independent oracle for each."}
+    plan = {"action": "SPLIT_USPEC", "target": target}
+    bundle = {"manifest": {"code_mode": "READ_ONLY"}}
+    monkeypatch.setattr(rework.design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}]})
+    monkeypatch.setattr(rework.design, "op_material", lambda *_: [])
+
+    class Author:
+        def perform(self, role, task, prompt, sources, schema, verify, **kwargs):
+            if task.startswith("complete-checklist-"):
+                exact = json.loads(next(row["text"] for row in sources if row["path"] == "exact-corrected-excerpts"))
+                assert set(exact["split_statements"]) == {target, *new_ids}
+                answer = {"corrected_excerpt_ref": "split_statements"}
+            else:
+                assert schema["properties"]["items"]["minItems"] == schema["properties"]["items"]["maxItems"] == 4
+                assert structured.validate({"items": candidates[:-1]}, schema)
+                assert verify({"items": candidates[:-1]})
+                assert verify({"items": [*candidates[:-1], candidates[0]]})
+                answer = {"items": candidates}
+                assert not structured.validate(answer, schema)
+            assert role == "author" and not verify(answer)
+            return {"answer": answer, "receipt_sha256": "checked"}
+
+    rework.repair_one(tmp_path, tmp_path, order, bundle, Author(), finding, plan, {"baseline": "parent"})
+    written = json.loads((tmp_path / "stages/specification.json").read_bytes())["evidence"][operation]["answer"]["items"]
+    rendered = [rework.design.spec_item(operation, fields) for fields in candidates]
+    assert written == [rendered[0], sibling, *rendered[1:]]
+    after = {**before, "items": {key: {**row, **meta} for key, row in zip(ids, written)}}
+    save(interfaces, after)
+    evidence = {"baseline": "candidate", "summary": {"compile": {"status": "PASS"}, "delivered_checks": {}}}
+    assert rework.self_check(Author(), plan, finding, before, tmp_path, tmp_path, evidence, {}) == "checked"
+    del after["items"][new_ids[-1]]
+    save(interfaces, after)
+    with pytest.raises(ValueError, match="SWE3_ASSIGNED_OBLIGATIONS_REQUIRED"):
+        rework.self_check(Author(), plan, finding, before, tmp_path, tmp_path, evidence, {})
+
+
 def test_next_rework_sees_the_actual_comparison_for_the_same_finding():
     target = "items/USPEC-HAL-10-01002/IQ-02"
     regression = "units/SWU-HAL-10/S3-DD-02"

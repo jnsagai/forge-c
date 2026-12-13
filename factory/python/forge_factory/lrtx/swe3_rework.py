@@ -61,6 +61,23 @@ def assigned_oracle_only(finding):
     return bool(re.fullmatch(rf"{target}[\s.:]+(?i:oracle(?: field)?)", finding.get("target", "")))
 
 
+def assigned_split_count(finding):
+    """Use the inspector's explicit split size and preserve the two-item default."""
+    action = finding.get("required_action", finding.get("action", "")).strip()
+    counts = {word: count for count, word in enumerate(
+        ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), start=2,
+    )}
+    match = re.match(r"Split\b[^.!?\n]{0,80}?\binto\s+(\w+)\s+(?:(?:separate|atomic|independent)\s+)*"
+                     r"(?:USPECs?|statements?|obligations?|items?)\b", action, re.I)
+    if match:
+        count = match[1].casefold()
+        if count in counts:
+            return counts[count]
+        if re.fullmatch(r"[2-9]|[1-9][0-9]", count):
+            return int(count)
+    return 2
+
+
 def inputs_for(ws, order, finding, bundle):
     interfaces = read(ws / "workproducts/SWE.3/operation_interfaces.json")
     key = finding["scope_id"]
@@ -230,19 +247,20 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, prev
     if joined and (kind != "VIEW" or target != joined["view"]):
         raise ValueError("SWE3_JOINED_REWORK_TARGET_CHANGED")
     cases = set_addition_cases(finding, target) if kind == "ADD_USPEC" else {}
+    split_count = assigned_split_count(finding) if kind == "SPLIT_USPEC" else 2
     allowed = {"items": set(), "operations": set(), "views": set()}
     if kind == "USPEC":
         allowed["items"].add(target)
     elif kind in {"ADD_USPEC", "SPLIT_USPEC"}:
         op = before["items"][target]["operation"] if kind == "SPLIT_USPEC" else target
         added = {k for k in after["items"].keys() - before["items"].keys() if after["items"][k]["operation"] == op}
-        if len(added) != (len(cases) if cases else 1):
-            raise ValueError("SWE3_ASSIGNED_OBLIGATIONS_REQUIRED" if cases else "SWE3_ONE_NEW_OBLIGATION_REQUIRED")
+        if len(added) != (len(cases) if cases else split_count - 1):
+            raise ValueError("SWE3_ASSIGNED_OBLIGATIONS_REQUIRED" if cases or split_count > 2 else "SWE3_ONE_NEW_OBLIGATION_REQUIRED")
         allowed["items"] = added | ({target} if kind == "SPLIT_USPEC" else set())
         if kind == "SPLIT_USPEC" and (
             target not in after["items"] or after["items"][target]["statement"] == before["items"][target]["statement"]
         ):
-            raise ValueError("SWE3_SPLIT_REQUIRES_TWO_ATOMIC_STATEMENTS")
+            raise ValueError("SWE3_SPLIT_REQUIRES_TWO_ATOMIC_STATEMENTS" if split_count == 2 else "SWE3_ASSIGNED_OBLIGATIONS_REQUIRED")
     elif kind == "CONTRACT":
         allowed["operations"].add(target)
     elif kind == "VIEW":
@@ -261,7 +279,8 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, prev
         excerpts = {"new_statements": {key: row["statement"] for key, row in corrected.items()}}
     elif kind == "SPLIT_USPEC":
         corrected = {key: after["items"][key] for key in changes["items"]}
-        excerpts = {"both_statements": {key: row["statement"] for key, row in corrected.items()}}
+        reference = "both_statements" if split_count == 2 else "split_statements"
+        excerpts = {reference: {key: row["statement"] for key, row in corrected.items()}}
     elif kind in {"USPEC", "ADD_USPEC"}:
         item = changes["items"][0]
         corrected = after["items"][item]
@@ -310,7 +329,8 @@ def self_check(runner, plan, finding, before, ws, root, evidence, stamp, *, prev
         elif cases:
             instruction = "Select new_statements from exact-corrected-excerpts and explain how each assigned case is covered."
         elif kind == "SPLIT_USPEC":
-            instruction = "Select both_statements from exact-corrected-excerpts and explain how both original obligations are covered."
+            instruction = ("Select both_statements from exact-corrected-excerpts and explain how both original obligations are covered."
+                           if split_count == 2 else "Select split_statements and explain how each assigned obligation is covered.")
         elif kind == "VIEW":
             instruction = "Select the exact changed diagram line or deletion anchor from exact-corrected-excerpts."
         else:
@@ -453,6 +473,7 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
         direct = {r["id"] for r in source["direct"]}
         item_schema = design.spec_item_schema(direct)
         split = kind == "SPLIT_USPEC"
+        split_count = assigned_split_count(finding) if split else 2
         cases = set_addition_cases(finding, op) if kind == "ADD_USPEC" else {}
         single_item = kind == "USPEC" and finding["group"] == "items"
         oracle_only = single_item and assigned_oracle_only(finding)
@@ -489,7 +510,10 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                 amended = [{**items[idx], **{field: re.sub(rf"\b{re.escape(token)}\b", replacement, items[idx][field])
                                              for field in ("statement", "oracle")}}]
             elif split:
-                amended = [design.spec_item(op, answer[k], source.get("code")) for k in ("first", "second")]
+                supplied = [answer["first"], answer["second"]] if split_count == 2 else answer["items"]
+                if len(supplied) != split_count:
+                    raise ValueError(f"SWE3_ASSIGNED_OBLIGATIONS_REQUIRED:provide all {split_count} assigned items")
+                amended = [design.spec_item(op, fields, source.get("code")) for fields in supplied]
             elif cases:
                 if set(answer) != cases.keys():
                     raise ValueError("SWE3_ASSIGNED_OBLIGATIONS_REQUIRED:provide one source-backed item for each assigned case")
@@ -503,8 +527,9 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                 if amended[0]["statement"] == items[idx]["statement"] or set().union(
                     *(item["requirements"] for item in amended)
                 ) != parents:
-                    raise ValueError("SWE3_SPLIT_REQUIRES_TWO_ATOMIC_STATEMENTS:retain the exact set of allocated parents")
-                changed.append(amended[1])
+                    issue = "SWE3_SPLIT_REQUIRES_TWO_ATOMIC_STATEMENTS" if split_count == 2 else "SWE3_ASSIGNED_OBLIGATIONS_REQUIRED"
+                    raise ValueError(f"{issue}:replace the assigned statement and retain the exact set of allocated parents")
+                changed.extend(amended[1:])
             return amended, changed
 
         def check(answer):
@@ -563,6 +588,11 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
             ) + design.EARS_FORMAT
             sources.extend((tasks.source("assigned-completeness-cases", cases), tasks.source("existing-specifications", items)))
             schema = tasks.obj(**dict.fromkeys(cases, item_schema))
+        elif split_count > 2:
+            prompt = (f"Provide all {split_count} independently verifiable obligations assigned by the inspector. "
+                      "The first keeps the original ID. Append the other items after the existing specifications for this operation. "
+                      "Give each item its own oracle and preserve the exact parent allocation across all items. " + design.EARS_FORMAT)
+            schema = tasks.obj(items={**tasks.array(item_schema, split_count), "maxItems": split_count})
         else:
             prompt = (
                 "Complete this atomicity finding by giving the two separate EARS obligations already in the assigned USPEC. "
@@ -947,6 +977,7 @@ def run(ws, root, order, bundle, criteria, runner):
         options = {k: sorted(v) for k, v in permitted.items() if v}
         comparisons = previous_attempts(state["history"], target)
         split = "SPLIT_USPEC" in options
+        split_count = assigned_split_count(finding) if split else 2
         grouped_addition = any(set_addition_cases(finding, op) for op in permitted.get("ADD_USPEC", ()))
         plan_schema = scoped_checklist_schema(options)
 
@@ -972,7 +1003,8 @@ def run(ws, root, order, bundle, criteria, runner):
             + (" When documenting a vendor coding-rule deviation or tool limitation, select DECISION and cite the observed evidence."
                if "DECISION" in options else "")
             + (" Use CODE only for a proven hardware disagreement at a permitted target." if "CODE" in options else "")
-            + (" To split the assigned compound item into two atomic obligations, select SPLIT_USPEC and its exact ID."
+            + (f" To split the assigned compound item into {split_count if split_count > 2 else 'two'} atomic obligations, "
+               "select SPLIT_USPEC and its exact ID."
                if split else "")
             + (" Use ADD_USPEC for all listed omissions of the named operation. Use DECISION if the supplied sources "
                "justify leaving one or more cases outside the operation's requirements."
