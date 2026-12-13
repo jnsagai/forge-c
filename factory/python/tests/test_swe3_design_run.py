@@ -266,6 +266,25 @@ def test_uspec_transport_artifacts_get_a_field_scoped_author_correction(tmp_path
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+@pytest.mark.parametrize(("draft", "expected"), [
+    ("suppresses the unused-argument warning", "suppress the unused-argument warning"),
+    ("leaves the handle unchanged", "leave the handle unchanged"),
+    ("returns void", "return void"),
+    ("accepts an operation handle", "accept an operation handle"),
+    ("returns_error when the status is invalid", "returns_error when the status is invalid"),
+])
+def test_uspec_uses_the_base_verb_after_its_generated_modal(family, draft, expected):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_DeInit"
+    row = {"form": "unconditional", "condition": "", "response": draft, "requirements": ["SWR-003"],
+           "authority": "Delivered operation.", "oracle": "Observe the expected result."}
+    item = design.spec_item(operation, row)
+    assert item == {"statement": f"The {operation} function shall {expected}.", "requirements": row["requirements"],
+                    "authority": row["authority"], "oracle": row["oracle"]}
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_operation_coverage_allows_an_architecture_derived_sibling(family):
     from forge_factory.lrtx import structured, swe3_design as design
     from forge_factory.lrtx.swe3_workproducts import operation_items

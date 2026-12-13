@@ -103,7 +103,7 @@ DESIGN = tasks.obj(
     implementation_difference=T,
 )
 EARS_FORMAT = (
-    "Supply the EARS form, a condition clause, and a response beginning with one action verb. "
+    "Supply the EARS form, a condition clause, and a response beginning with one action verb in its base form. "
     "For example, condition='the transfer is active', response='return HAL_BUSY'. Use the evidence for actual values. "
     "Omit the operation subject and modal verb from the response. Give each separate obligation its own test oracle. "
     "For an unconditional item leave condition empty. For a complex item supply the complete Where/While/When/If "
@@ -118,6 +118,12 @@ SPECIFICATION_RESPONSE_DELIMITER = re.compile(
 SPECIFICATION_CONDITION_TERMINATOR = re.compile(
     r"(?P<end>[)\]]|(?<![\w.])[A-Za-z_]\w+)\.(?P<separator>, (?:then )?)$"
 )
+SPECIFICATION_MODAL_VERBS = {
+    "accepts": "accept",
+    "leaves": "leave",
+    "returns": "return",
+    "suppresses": "suppress",
+}
 
 
 def spec_item_schema(direct):
@@ -154,6 +160,9 @@ def spec_item(operation, fields, operation_code=None):
     response = fields["response"].strip().rstrip(".").rstrip()
     # Remove only the identical structural wrapper. A different actor or second obligation still fails validation.
     response = re.sub(rf"^(?i:the\s+){re.escape(operation)}(?i:\s+function\s+shall)\s+", "", response, count=1)
+    # Only repair known inflections immediately after the generated modal.
+    if first := re.match(r"[a-z]+(?=\s)", response):
+        response = SPECIFICATION_MODAL_VERBS.get(first[0], first[0]) + response[first.end():]
     if not response:
         raise ValueError("SWE3_USPEC_RESPONSE:give one observable action, value or state")
     prefix = SPECIFICATION_CONDITION_TERMINATOR.sub(r"\g<end>\g<separator>", prefix)
