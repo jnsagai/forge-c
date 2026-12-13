@@ -3270,3 +3270,16 @@ reproducers:
   - swe3.inspect
   root_cause: The set structure review has no check for a grammar correction already recorded by the item inspector.
   remedy: Keep the item finding active and ask the set inspector to judge organization, identifiers and release scopes without repeating the item wording finding.
+- id: RPR-190
+  script: rpr190_swe3_clear_mask_repair_scope.py
+  sha256: 57fd9cb66cd5e191d76f33c6b00b52305a013c3c08f6832708a97e427c06887d
+  symptom_signature: the SWE.3 author can replace an entire group of specifications to fix one verified register-clear mask
+  observed_in: Omniverse2 TIM SWE.3 module run 05, first clock-source mask amendment returned seven unrelated obligations
+  baseline_revision: 9ebb7ed5a43ddbaa6f3350e636e16944527ec53b
+  fix_revision: 836ec3b62a45ca0e2a8e0238c0cac99c7d17e3e7
+  error_codes:
+  - SWE3_USPEC_REGISTER_CLEAR_MASK
+  operations:
+  - swe3.spec_operation
+  root_cause: A verified register-clear mask error dispatches an unconstrained specification rewrite, which can add unrelated work or silently drop the numeric observation.
+  remedy: Request the response and oracle for the original obligation and require the independently verified zero mask for every affected field group.
