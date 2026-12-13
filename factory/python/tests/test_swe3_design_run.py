@@ -266,6 +266,45 @@ def test_uspec_transport_artifacts_get_a_field_scoped_author_correction(tmp_path
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_operation_coverage_allows_an_architecture_derived_sibling(family):
+    from forge_factory.lrtx import structured, swe3_design as design
+    from forge_factory.lrtx.swe3_workproducts import operation_items
+
+    op = f"HAL_{family}_Configure"
+    parent, scenario = "SWR-003", f"SC_{family}_06"
+    directly_allocated = {
+        "form": "unconditional", "condition": "", "response": "clear the external clock mode",
+        "oracle": "Observe the external clock mode field reset.", "requirements": [parent],
+        "authority": f"{parent} and delivered operation {op}.",
+    }
+    architecture_derived = {
+        "form": "unconditional", "condition": "", "response": "release the handle lock",
+        "oracle": "Observe the handle lock becomes unlocked.", "requirements": [],
+        "authority": f"Accepted scenario {scenario} and delivered operation {op}.",
+    }
+    schema = design.spec_item_schema({parent})
+    assert not structured.validate(directly_allocated, schema)
+    assert not structured.validate(architecture_derived, schema)
+    assert structured.validate({**architecture_derived, "requirements": ["SWR-999"]}, schema)
+
+    direct, derived = (design.spec_item(op, row) for row in (directly_allocated, architecture_derived))
+    assert not design.specification_issues(op, {parent}, {"items": [direct, derived]}, scenario=scenario)
+    assert design.specification_issues(op, {parent}, {"items": [derived]}, scenario=scenario) == [
+        f"SWE3_MISSING_DIRECT_REQUIREMENTS:{parent}",
+    ]
+    assert design.specification_issues(op, {parent}, {"items": [direct, derived]}, scenario="SC_OTHER_01") == [
+        "SWE3_USPEC_ARCHITECTURE_TRACE:cite the approved architecture scenario SC_OTHER_01",
+    ]
+    row = {"operation": op, "scenario": scenario}
+    unit = {"id": "SWU-HAL-03", "operations": [row]}
+    items = operation_items(unit, row, {"answer": {"items": [direct, derived]}}, unit)
+    allocated, architectural = items.values()
+    assert allocated["relation"] == "SWR_REFINEMENT" and allocated["requirements"] == [parent]
+    assert architectural["relation"] == "ARCHITECTURE_REFINEMENT" and architectural["requirements"] == []
+    assert architectural["scenario"] == scenario and architectural["operation"] == op
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_assertion_oracle_binds_only_the_explicitly_selected_definition(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design
 

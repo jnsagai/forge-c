@@ -351,7 +351,10 @@ def test_atomicity_repair_replaces_only_the_named_item_and_appends_its_second_ob
     bundle = {"manifest": {"code_mode": "READ_ONLY"}}
     assert rework.inputs_for(tmp_path, order, finding, bundle)[1]["SPLIT_USPEC"] == {item}
     assert not rework.inputs_for(tmp_path, order, {**finding, "check": "IQ-02"}, bundle)[1].get("SPLIT_USPEC")
-    monkeypatch.setattr(rework.design, "operation_sources", lambda *_: {"direct": [{"id": parent}]})
+    scenario = "SC_TIM_13"
+    monkeypatch.setattr(rework.design, "operation_sources", lambda *_: {
+        "direct": [{"id": parent}], "scenario": {"element": scenario},
+    })
     monkeypatch.setattr(rework.design, "op_material", lambda *_: [])
 
     class Author:
@@ -364,6 +367,10 @@ def test_atomicity_repair_replaces_only_the_named_item_and_appends_its_second_ob
             else:
                 assert verify({**candidate, "second": candidate["first"]})
                 assert verify({**candidate, "second": {**candidate["second"], "requirements": []}})
+                derived = {**candidate["second"], "requirements": [],
+                           "authority": f"Delivered LL implementation and approved scenario {scenario}."}
+                assert not verify({**candidate, "second": derived})
+                assert verify({"first": {**derived, "response": candidate["first"]["response"]}, "second": derived})
                 answer = candidate
             assert not verify(answer)
             return {"answer": answer, "receipt_sha256": "author-evidence"}

@@ -121,7 +121,7 @@ SPECIFICATION_CONDITION_TERMINATOR = re.compile(
 
 
 def spec_item_schema(direct):
-    parents = tasks.array({"type": "string", "enum": sorted(direct)}, 1) if direct else {**tasks.array(T), "maxItems": 0}
+    parents = tasks.array({"type": "string", "enum": sorted(direct)}) if direct else {**tasks.array(T), "maxItems": 0}
     return tasks.obj(
         form={"type": "string", "enum": ["unconditional", "when", "while", "where", "if", "complex"]},
         condition={"type": "string"},
@@ -502,7 +502,14 @@ def design_operation(runner, bundle, unit, op, repair=None):
     return {**merged, "receipt_sha256": identity(merged)}
 
 
-def specification_issues(op, direct, doc):
+def derived_trace_issues(item, scenario):
+    if item["requirements"] or (scenario and re.search(rf"\b{re.escape(scenario)}\b", item["authority"])):
+        return []
+    approved = f" {scenario}" if scenario else " for this operation"
+    return [f"SWE3_USPEC_ARCHITECTURE_TRACE:cite the approved architecture scenario{approved}"]
+
+
+def specification_issues(op, direct, doc, *, scenario=None):
     issues, allocated, observed = [], set(), set()
     for i, item in enumerate(doc["items"], 1):
         statement = item["statement"]
@@ -522,8 +529,10 @@ def specification_issues(op, direct, doc):
             issues.append(f"SWE3_USPEC_RESPONSE_DELIMITER:{i}:remove the stray JSON delimiters after the obligation")
         observed.add(statement)
         refs = set(item["requirements"])
-        if not refs <= direct or (direct and not refs):
+        if not refs <= direct:
             issues.append(f"SWE3_USPEC_PARENT:{i}:choose from {sorted(direct)}")
+        if direct:
+            issues.extend(derived_trace_issues(item, scenario))
         allocated.update(refs)
     if allocated != direct:
         issues.append("SWE3_MISSING_DIRECT_REQUIREMENTS:" + ",".join(sorted(direct - allocated)))
@@ -1201,7 +1210,7 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
             material = operation_sources(bundle, op)
             direct = {r["id"] for r in material["direct"]}
             if (
-                specification_issues(op, direct, {"items": items})
+                specification_issues(op, direct, {"items": items}, scenario=material.get("scenario", {}).get("element"))
                 or any(
                     specification_authority_issues(bundle, op, item, material.get("code"))
                     or specification_behavior_issues(bundle, op, item, material.get("code"))
@@ -1283,6 +1292,7 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
 def spec_operation(runner, bundle, unit, op, design, repair=None):
     mat = operation_sources(bundle, op)
     direct = {r["id"] for r in mat["direct"]}
+    scenario = mat.get("scenario", {}).get("element")
     unsupported_invocation = swe3_module.rules(bundle).get("unsupported_invocations", {}).get(op)
 
     def check_authority(item):
@@ -1300,9 +1310,10 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         "Use separate items for independently observable "
         "behaviors, including normal, boundary, invalid-input and error paths when supported. Specify conditions and "
         "expected register values/masks, status, state, ordering, unchanged outputs or callbacks as applicable. Give "
-        "each item an independent test oracle and locator. Refine every directly allocated SWR; never claim an "
-        "architecture-only operation was directly allocated an SWR. For such an operation use an empty requirements "
-        "list and cite its scenario, reviewed assumption and authoritative operation instead. Do not copy code into "
+        "each item an independent test oracle and locator. Cover every directly allocated SWR across this operation's "
+        "items. Assign an SWR to an item only when that item's behavior refines it. For an architecture-derived "
+        "obligation, use an empty requirements list and cite its approved scenario, applicable design decision and "
+        "authoritative implementation, even when other items for the operation refine an SWR. Do not copy code into "
         "the expected result. Distinguish invalid inputs that are outside the contract from implemented handling. " + EARS_FORMAT,
         material,
         tasks.obj(items=tasks.array(spec_item_schema(direct), 1)),
@@ -1322,8 +1333,10 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 rendered = [spec_item(op, fields, mat.get("code")) for fields in doc["items"]]
             except ValueError as exc:
                 return [str(exc)]
-            problems = specification_issues(op, expected_parents, {"items": rendered})
+            problems = specification_issues(op, expected_parents, {"items": rendered}, scenario=scenario)
             for item in rendered:
+                if direct and not expected_parents:
+                    problems.extend(derived_trace_issues(item, scenario))
                 problems.extend(check_authority(item))
                 problems.extend(specification_behavior_issues(bundle, op, item, mat.get("code")))
             if any(item["statement"] in seen for item in rendered):
@@ -1755,7 +1768,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         items.extend(rendered)
         seen.update(item["statement"] for item in rendered)
 
-    issues = specification_issues(op, direct, {"items": items})
+    issues = specification_issues(op, direct, {"items": items}, scenario=scenario)
     if issues:
         raise ValueError(f"SWE3_USPEC_ASSEMBLY:{op}:" + ",".join(issues[:4]))
     combined = {k: v for k, v in result.items() if k not in ("answer", "receipt_sha256")}

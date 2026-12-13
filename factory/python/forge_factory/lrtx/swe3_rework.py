@@ -500,7 +500,7 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                 amended, changed = revision(answer)
             except ValueError as exc:
                 return [str(exc)]
-            issues = design.specification_issues(op, direct, {"items": changed})
+            issues = design.specification_issues(op, direct, {"items": changed}, scenario=source.get("scenario", {}).get("element"))
             for item in amended:
                 issues.extend(design.specification_authority_issues(bundle, op, item, source.get("code")))
                 issues.extend(design.specification_behavior_issues(bundle, op, item, source.get("code")))
@@ -552,7 +552,8 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                 "The first keeps the original ID. The second receives a new ID at the end of the same operation. Give each "
                 "its test oracle and retain their original parent allocation across both items. " if split else
                 "Complete exactly the assigned checklist. Write one technical EARS item and its test oracle against the "
-                "given hardware authority; retain the exact operation as its EARS subject and its directly allocated SWRs. "
+                "given source authority. Retain the exact operation as its EARS subject. Link the SWRs this item actually "
+                "refines. For an architecture-derived item cite the approved scenario and keep the requirements list empty. "
             ) + design.EARS_FORMAT
             schema = tasks.obj(first=item_schema, second=item_schema) if split else item_schema
         doc = runner.perform("author", f"repair-{op}-uspec", prompt, sources, schema, check, repair=stamp)
