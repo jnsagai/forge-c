@@ -139,6 +139,21 @@ def test_presentation_progress_requires_signed_closure_and_an_untouched_existing
     assert not rework.editorial_progress(Inspector(), previous, current, first, parent, trial)
 
 
+@pytest.mark.parametrize("operation", ["LL_TIM_EnableCounter", "LL_SPI_Enable"])
+def test_rework_checklist_schema_limits_generation_to_the_current_authorized_targets(operation):
+    from forge_factory.lrtx import structured, swe3_disposition as gate, swe3_rework as rework
+
+    editorial = rework.scoped_checklist_schema({"DECISION": [gate.REPORT]})
+    answer = {key: "Evidence" for key in editorial["required"]}
+    answer.update(action="DECISION", target=gate.REPORT)
+    assert not structured.validate(answer, editorial)
+    assert structured.validate({**answer, "action": "VIEW", "target": gate.REPORT + " (narrative)"}, editorial)
+    technical = rework.scoped_checklist_schema({"CONTRACT": [operation], "SPLIT_USPEC": ["USPEC-LL-01-01001"]})
+    assert not structured.validate({**answer, "action": "CONTRACT", "target": operation}, technical)
+    assert not structured.validate({**answer, "action": "SPLIT_USPEC", "target": "USPEC-LL-01-01001"}, technical)
+    assert structured.validate({**answer, "action": "CODE", "target": operation}, technical)
+
+
 def test_staged_unit_control_keeps_unrelated_verdict_packets_after_a_correction_changes_scope(monkeypatch):
     observed = {}
 

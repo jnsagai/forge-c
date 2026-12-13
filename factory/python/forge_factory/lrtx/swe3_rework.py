@@ -29,6 +29,14 @@ PLAN = tasks.obj(
 )
 
 
+def scoped_checklist_schema(options):
+    return tasks.obj(**{
+        **PLAN["properties"],
+        "action": {"type": "string", "enum": sorted(options)},
+        "target": {"type": "string", "enum": sorted({target for targets in options.values() for target in targets})},
+    })
+
+
 def set_addition_cases(finding, operation):
     """Use a listed set finding to bound all omissions for a single operation."""
     if finding.get("group") != "sets" or finding.get("check") != "SQ-02" or finding.get("work_product") != "USPEC":
@@ -877,12 +885,7 @@ def run(ws, root, order, bundle, criteria, runner):
         comparisons = previous_attempts(state["history"], target)
         split = "SPLIT_USPEC" in options
         grouped_addition = any(set_addition_cases(finding, op) for op in permitted.get("ADD_USPEC", ()))
-        plan_schema = PLAN
-        if split:
-            action = PLAN["properties"]["action"]
-            plan_schema = tasks.obj(**{
-                **PLAN["properties"], "action": {**action, "enum": [*action["enum"], "SPLIT_USPEC"]},
-            })
+        plan_schema = scoped_checklist_schema(options)
 
         def verify_plan(answer, permitted=permitted):
             if answer["target"] not in permitted.get(answer["action"], set()):
@@ -899,10 +902,12 @@ def run(ws, root, order, bundle, criteria, runner):
             "finding-checklist-" + identity(target)[:16],
             "Plan one localized correction for the inspector's finding. Give its exact unit, item, operation or view "
             "from the inventory. Name the source authority, the smallest change, the observable verification to run, "
-            "and the neighboring approved evidence that must remain fixed. For an omitted requirement select ADD_USPEC; "
-            "for an existing obligation select USPEC. If the requested correction documents a vendor coding-rule "
-            "deviation or a tool limitation, select DECISION and cite the observed evidence without inventing a waiver. "
-            "Source code may change only for a proven hardware disagreement with a permitted CODE target."
+            "and the neighboring approved evidence that must remain fixed. Select a listed action and its exact listed target."
+            + (" For an omitted requirement select ADD_USPEC." if "ADD_USPEC" in options else "")
+            + (" For an existing obligation select USPEC." if "USPEC" in options else "")
+            + (" When documenting a vendor coding-rule deviation or tool limitation, select DECISION and cite the observed evidence."
+               if "DECISION" in options else "")
+            + (" Use CODE only for a proven hardware disagreement at a permitted target." if "CODE" in options else "")
             + (" To split the assigned compound item into two atomic obligations, select SPLIT_USPEC and its exact ID."
                if split else "")
             + (" Use ADD_USPEC for all listed omissions of the named operation. Use DECISION if the supplied sources "
