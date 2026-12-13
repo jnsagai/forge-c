@@ -30,6 +30,7 @@ POINTER_TYPE = re.compile(r"\b([A-Za-z_]\w*)(?:\s+(?:const|volatile|restrict))*\
 TYPEDEF_NAME = re.compile(r"\b[A-Za-z_]\w*TypeDef\b")
 TYPEDEF_BODY = re.compile(r"\btypedef\s+(?:enum|struct)\b[^;{}]*\{([^{}]*)\}\s+([A-Za-z_]\w*TypeDef)\s*;")
 TYPEDEF_FIELD = re.compile(r"\b([A-Za-z_]\w*TypeDef)(?:\s*\*+\s*|\s+)([A-Za-z_]\w*)\s*(?:\[[^\]\n]+\])?\s*;")
+C_IDENTIFIER = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 TYPED_DECLARATION = re.compile(
     r"(?m)^[ \t]*((?:(?:const|volatile|__IO|__I|__O|__IM|__OM|__IOM)\s+)*"
     r"(?:[A-Za-z_]\w*TypeDef|u?int(?:8|16|32|64)_t)"
@@ -298,6 +299,36 @@ def vendor_identifier_issues(bundle, op, contract):
     ]
 
 
+def source_identifier_case_issues(text, expected, known, error):
+    """Keep authored references bound to the exact case of unambiguous C declarations."""
+    declared = defaultdict(set)
+    for symbol in known:
+        declared[symbol.casefold()].add(symbol)
+    spellings = set(C_IDENTIFIER.findall(text))
+    return [
+        f"{error}:{actual}:use the exact delivered identifier {symbol}"
+        for symbol in sorted(expected)
+        if declared[symbol.casefold()] == {symbol}
+        for actual in sorted(spellings)
+        if actual != symbol and actual.casefold() == symbol.casefold()
+    ]
+
+
+def parameter_type_case_issues(signature, parameters):
+    types = {
+        row["name"]: {symbol for symbol in C_IDENTIFIER.findall(row["type"]) if "_" in symbol}
+        for row in signature["params"]
+    }
+    known = set().union(*types.values())
+    return [
+        issue
+        for parameter in parameters
+        for issue in source_identifier_case_issues(
+            parameter.get("domain", ""), types[parameter["name"]], known, "SWE3_PARAMETER_TYPE_CASE"
+        )
+    ]
+
+
 def design_operation(runner, bundle, unit, op, repair=None):
     signature = bundle["functions"][op]
     code = strip_comments(bundle["catalog"][op]["text"])
@@ -321,7 +352,7 @@ def design_operation(runner, bundle, unit, op, repair=None):
             for index, step in enumerate(doc.get("ordered_behavior", ()), 1)
             if not any(character.isalpha() for character in step)
         )
-        return issues + vendor_identifier_issues(bundle, op, doc)
+        return issues + parameter_type_case_issues(signature, doc["parameters"]) + vendor_identifier_issues(bundle, op, doc)
 
     return runner.perform(
         "author",
@@ -556,6 +587,9 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     mask_names = {issue.split(":", 2)[1] for issue in masks}
     oracle = c_symbol_reference_issues(item["oracle"], operation_code, "SWE3_USPEC_ORACLE_REFERENCE")
     oracle.extend(single_bit_oracle_issues(bundle, op, item))
+    if "_" in op:
+        oracle.extend(source_identifier_case_issues(item["oracle"], {op}, {op, *bundle.get("functions", {})},
+                                                    "SWE3_USPEC_ORACLE_SYMBOL_CASE"))
     names = vendor_identifier_issues(bundle, op, (item["statement"], "" if oracle else item["oracle"]))
     behavior = (assertion_return_issues(bundle, item, operation_code)
                 + precondition_status_issues(bundle, op, item)

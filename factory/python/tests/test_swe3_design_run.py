@@ -1427,6 +1427,31 @@ def test_swe3_whole_inspection_receives_inline_measurement_limits_without_fabric
         review.review_all(tmp_path, tmp_path, order, bundle, profile, SimpleNamespace(run=tmp_path), tools, lambda *a, **k: None)
 
 
+@pytest.mark.parametrize(("operation", "typo", "parameter_type", "type_typo"), [
+    ("LL_TIM_EnableCounter", "LL_tim_EnableCounter", "TIM_TypeDef", "Tim_TypeDef"),
+    ("LL_SPI_Enable", "LL_spi_Enable", "SPI_TypeDef", "Spi_TypeDef"),
+])
+def test_author_preserves_delivered_identifier_case_in_oracles_and_parameter_domains(operation, typo, parameter_type, type_typo):
+    from forge_factory.lrtx import swe3_design as design
+
+    bundle = {"functions": {operation: {}}}
+    item = {"statement": f"The {operation} function shall return void.", "oracle": f"Call {typo} and observe the return."}
+    assert design.specification_behavior_issues(bundle, operation, item, None) == [
+        f"SWE3_USPEC_ORACLE_SYMBOL_CASE:{typo}:use the exact delivered identifier {operation}",
+    ]
+    assert not design.specification_behavior_issues(bundle, operation, {**item, "oracle": f"Call {operation}."}, None)
+    declared_variant = {"functions": {operation: {}, typo: {}}}
+    assert not design.specification_behavior_issues(declared_variant, operation, item, None)
+
+    signature = {"params": [{"name": "instance", "type": f"const {parameter_type} *"}]}
+    domain = f"{type_typo} * pointing to an allocated register block."
+    assert design.parameter_type_case_issues(signature, [{"name": "instance", "domain": domain}]) == [
+        f"SWE3_PARAMETER_TYPE_CASE:{type_typo}:use the exact delivered identifier {parameter_type}",
+    ]
+    correct_domain = domain.replace(type_typo, parameter_type)
+    assert not design.parameter_type_case_issues(signature, [{"name": "instance", "domain": correct_domain}])
+
+
 def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_contract(monkeypatch):
     import json
     from copy import deepcopy
