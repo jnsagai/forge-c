@@ -3228,3 +3228,16 @@ reproducers:
   - swe3.inspect
   root_cause: The workflow leaves proof of callback dispatch to model judgment even when the sealed default definition has no calls.
   remedy: Derive the weak-body evidence from the sealed code, reject the contradictory obligation and require the inspector to address the source conflict.
+- id: RPR-187
+  script: rpr187_swe3_ears_condition_punctuation.py
+  sha256: 8f3924d838fa1b929a10ea5a7004a9fd7379e9a8e58fa23214c437bc1ba1d9b6
+  symptom_signature: the SWE.3 EARS renderer places a clause comma after an authored sentence period
+  observed_in: Omniverse2 TIM SWE.3 module run 04, IQ-11 on USPEC-HAL-02-04006 and USPEC-HAL-02-04009
+  baseline_revision: 3c0e89bdb6c0b8e0a6198dd07802388f3c17b5b3
+  fix_revision: 46a90c9496ec174b581100f82338d9bb61e9b75f
+  error_codes:
+  - IQ-11
+  operations:
+  - swe3.spec_item
+  root_cause: The EARS renderer generates a condition separator without accounting for a period already supplied at the end of the typed condition.
+  remedy: Remove the sentence period at the generated separator and preserve the behavior, oracle, authority and requirement trace.
