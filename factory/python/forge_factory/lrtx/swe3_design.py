@@ -1551,6 +1551,16 @@ def diagram_source(answer):
     return "\n".join(["@startuml", *lines, "@enduml", ""])
 
 
+def state_transition_issues(transitions):
+    filler = {"placeholder", "parameter", "tbd", "todo", "to be defined", "to be determined"}
+    return [
+        f"SWE3_DIAGRAM_STATE_TRANSITION_LABEL:{index}:describe the actual trigger, applicable guard and effect"
+        for index, row in enumerate(transitions, 1)
+        if " ".join(re.findall(r"[a-z0-9]+", row["relationship"].casefold())) in filler
+        or not re.search(r"\w", row["relationship"])
+    ]
+
+
 def render_diagram(text):
     """Render a single self-contained diagram under PlantUML's secure profile."""
     lines = text.strip().splitlines()
@@ -2290,6 +2300,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
 
     def verify(doc):
         try:
+            if kind == "state" and (issues := state_transition_issues(doc.get("transitions", ()))):
+                return issues
             if source_elements:
                 doc = bind_static_relationships(doc, signatures, elements["elements"], static_identifiers)
             if sequence_spellings:

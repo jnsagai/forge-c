@@ -2563,6 +2563,47 @@ def test_state_view_requires_transitions_for_each_declared_state():
     assert diagram_source(view).count("-->") == 4
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_state_view_retries_unlabelled_transitions_before_rendering(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, tools
+
+    states = ["Ready", "Busy"]
+    op = f"HAL_{family}_Start"
+    transitions = [
+        {"source": "Ready", "target": "Busy", "relationship": "placeholder"},
+        {"source": "Busy", "target": "Ready", "relationship": "Parameter."},
+    ]
+    corrected = {"transitions": [
+        {**transitions[0], "relationship": f"{op} accepts the command and acquires the operation lock"},
+        {**transitions[1], "relationship": f"{op} completes and releases the operation lock"},
+    ], "rationale": "The operation owns the state during the transition."}
+    renders = []
+    monkeypatch.setattr(design, "render_diagram", lambda diagram: renders.append(diagram))
+    monkeypatch.setattr(tools, "call", lambda *args: {"status": "PASS"})
+
+    class Author:
+        ws = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author"
+            if task.startswith("declare-"):
+                answer = {"states": states}
+            else:
+                assert task == "view-SWU-HAL-01-state"
+                bad = {**corrected, "transitions": transitions}
+                issues = verify(bad)
+                assert [issue.split(":")[1] for issue in issues] == ["1", "2"]
+                assert verify({**bad, "transitions": [corrected["transitions"][0], transitions[1]]}) == issues[1:]
+                assert renders == []
+                answer = corrected
+            assert not verify(answer)
+            return {"task": task, "answer": answer, "receipt_sha256": task}
+
+    result = design.design_view(Author(), {"id": "SWU-HAL-01", "responsibility": "Operation state"}, "state", {op: {}})
+    assert result["answer"] == {"states": states, **corrected}
+    assert len(renders) == 1 and op in renders[0] and "placeholder" not in renders[0]
+
+
 def test_author_relationship_choices_bind_to_frozen_element_names():
     from forge_factory.lrtx import swe3_diagrams as diagrams
     from jsonschema import Draft202012Validator
