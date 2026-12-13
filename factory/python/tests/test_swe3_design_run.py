@@ -395,6 +395,15 @@ def test_swe3_register_clear_oracle_and_inspector_use_the_same_physical_bits(
     assert design.register_clear_claims(bundle, operation, {"oracle": item["oracle"].replace("MODE and SEL", "MODE")}) == []
     fixed = {"oracle": item["oracle"].replace("0x7F", expected)}
     assert design.register_clear_claims(bundle, operation, fixed)[0]["correct"]
+    annotated = (
+        f"Read {register} at the write: (REG & {expected}U) == 0 — {register}_MODE (physical bits 0–16) "
+        f"and {register}_SEL (physical bits 4–21) cleared —."
+    )
+    assert design.register_clear_claims(bundle, operation, {"oracle": annotated})[0]["correct"]
+    assert not design.register_clear_claims(bundle, operation, {"oracle": annotated.replace(expected, "0x7F")})[0]["correct"]
+    assert design.register_clear_claims(bundle, operation, {"oracle": annotated.replace("REG &", "OTHER &")}) == []
+    assert design.register_clear_claims(bundle, operation, {"oracle": annotated.replace(register + "_SEL", "RESERVED")}) == []
+    assert design.register_clear_claims(bundle, operation, {"oracle": annotated.replace(" == 0", " == 01")}) == []
     spec = "USPEC-HAL-01-01001"
     sources = review.specification_item_sources(bundle, operation, [], spec, item)
     finding = {"status": "FINDING", "classification": "TECHNICAL", "work_product": "USPEC", "target": spec,

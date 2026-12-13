@@ -57,10 +57,11 @@ NUMERIC_FIELD_ORACLE = re.compile(
     rf"\(\s*(?P<register>{REGISTER_PATH})\s*&\s*(?P<mask>0[xX][0-9a-fA-F]+)[uUlL]*\s*\)"
     rf"\s*(?:==|(?i:equals))\s*(?P<value>{REGISTER_PATH})\b",
 )
-NUMERIC_CLEAR_ORACLE = re.compile(
-    r"\(\s*(?P<register>[A-Za-z_]\w*)\s*&\s*(?P<mask>0x[0-9a-f]+)[ul]*\s*\)\s*==\s*(?:0x)?0[ul]*"
-    r"\s*\((?P<fields>[^()\n]{1,250})\)", re.I,
+NUMERIC_CLEAR_CHECK = re.compile(
+    r"\(\s*(?P<register>[A-Za-z_]\w*)\s*&\s*(?P<mask>0x[0-9a-f]+)[ul]*\s*\)\s*==\s*(?:0x)?0[ul]*\b", re.I,
 )
+NUMERIC_CLEAR_FIELDS = re.compile(r"\s*\((?P<fields>[^()\n]{1,250})\)")
+NUMERIC_CLEAR_DASH_FIELDS = re.compile(r"\s*(?P<delimiter>[–—])\s*(?P<fields>[^\n]{1,700}?)(?P=delimiter)")
 PROPOSED_ZERO_FIELD_CHECK = re.compile(
     r"\(\s*(?P<register>[A-Za-z_]\w*)\s*&\s*(?P<mask>0x[0-9a-f]+)[ul]*\s*\)\s*==\s*(?:0x)?0[ul]*\b"
     r"[^.;\n]{0,100}?\bto\s+(?:verify|confirm)\s+(?:that\s+)?(?P<field>[A-Za-z_]\w*)"
@@ -1509,10 +1510,10 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 revised = {**row, **answer}
                 proven = {(claim["register"], claim["expected_mask"])
                           for claim in register_clear_claims(bundle, op, revised) if claim["correct"]}
-                if missing := sorted(expected - proven):
-                    return ["SWE3_USPEC_REGISTER_CLEAR_MASK:" + register + ":keep the verified zero-mask check " + mask
-                            for register, mask in missing]
-                return verify_rows({"items": [revised]})
+                issues = verify_rows({"items": [revised]})
+                issues.extend("SWE3_USPEC_REGISTER_CLEAR_MASK:" + register + ":keep the verified zero-mask check " + mask
+                              for register, mask in sorted(expected - proven))
+                return issues
 
             fix = runner.perform(
                 "author",
@@ -2242,14 +2243,22 @@ def register_field_oracles(bundle, operation_code, item):
 
 def register_clear_claims(bundle, op, item):
     oracle = item.get("oracle", "")
-    matches = list(NUMERIC_CLEAR_ORACLE.finditer(oracle))
+    matches = list(NUMERIC_CLEAR_CHECK.finditer(oracle))
     if not matches:
         return []
     groups = register_clear_groups(bundle, op)
     names = {field["field"] for group in groups for field in group["fields"]}
+    symbols = {field["symbol"]: field["field"] for group in groups for field in group["fields"]}
     claims = []
-    for match in matches:
-        fields = set(C_IDENTIFIER.findall(match["fields"].upper())) & names
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) else len(oracle)
+        annotation = oracle[match.end():end]
+        if parenthetical := NUMERIC_CLEAR_FIELDS.match(annotation):
+            fields = set(C_IDENTIFIER.findall(parenthetical["fields"].upper())) & names
+        elif delimited := NUMERIC_CLEAR_DASH_FIELDS.match(annotation):
+            fields = {symbols.get(word, word) for word in C_IDENTIFIER.findall(delimited["fields"].upper())} & names
+        else:
+            continue
         for group in groups:
             prefix, _, register = group["register"].partition("_")
             register_pattern = rf"\b(?:{prefix}x?_)?{register}\b"
