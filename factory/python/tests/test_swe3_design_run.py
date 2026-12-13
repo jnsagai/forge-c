@@ -1419,6 +1419,40 @@ def test_swe3_specification_cannot_deny_the_read_in_a_verified_compound_assignme
     assert not design.specification_behavior_issues(bundle, operation, item, literal_store)
 
 
+@pytest.mark.parametrize(("operation", "mask"), [
+    ("LL_TIM_EnableCounter", "TIM_CR1_CEN"), ("LL_SPI_Enable", "SPI_CR1_SPE"),
+])
+def test_swe3_direct_register_operation_cannot_promise_a_fault_on_undefined_access(tmp_path, operation, mask):
+    from hashlib import sha256
+
+    from forge_factory.lrtx import swe3_design as design
+
+    source = f"void {operation}(Registers *instance) {{ SET_BIT(instance->CR1, {mask}); }}"
+    header = f"#define SET_BIT(REG, BIT) ((REG) |= (BIT))\n#define {mask} {mask}_Msk\n"
+    header += f"#define {mask}_Msk (1UL << {mask}_Pos)\n{source}\n"
+    (tmp_path / "device.h").write_text(header)
+    code = {"text": source}
+    bundle = {"source": tmp_path, "functions": {operation: {}}, "catalog": {operation: code},
+              "delivery": {"files": [{"path": "device.h", "sha256": sha256(header.encode()).hexdigest()}]}}
+    fault_claim = "A NULL or misaligned instance dereferences the register interface and faults the core."
+    item = {"statement": f"If the caller supplies a NULL or misaligned instance pointer, then the {operation} "
+                         "function shall dereference the pointer, faulting the core instead of returning a code.",
+            "oracle": "Observe the reported CPU fault."}
+    issues = design.specification_behavior_issues(bundle, operation, item, code)
+    assert len(issues) == 1 and issues[0].startswith("SWE3_DIRECT_POINTER_OUTCOME:")
+    assert design.direct_pointer_outcome_issues(bundle, operation, fault_claim) == issues
+    assert not design.direct_pointer_outcome_issues(
+        bundle, operation, "A NULL or misaligned instance is outside the call domain and may cause a processor fault.",
+    )
+    assert not design.direct_pointer_outcome_issues(
+        bundle, operation, "A NULL or misaligned pointer might fault the core in a particular platform configuration.",
+    )
+    guarded = {"text": f"void {operation}(Registers *instance) {{ if (instance == NULL) cpu_trap(); "
+                       f"SET_BIT(instance->CR1, {mask}); }}"}
+    bundle["catalog"][operation] = guarded
+    assert not design.direct_pointer_outcome_issues(bundle, operation, fault_claim)
+
+
 def test_swe3_static_relationship_task_gets_frozen_members_with_exact_vendor_type_spelling(tmp_path, monkeypatch):
     import json
     from forge_factory.lrtx import swe3_design as design, tools

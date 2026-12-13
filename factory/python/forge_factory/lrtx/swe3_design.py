@@ -382,7 +382,9 @@ def design_operation(runner, bundle, unit, op, repair=None):
             for index, step in enumerate(doc.get("ordered_behavior", ()), 1)
             if not any(character.isalpha() for character in step)
         )
-        return issues + parameter_type_case_issues(signature, doc["parameters"]) + vendor_identifier_issues(bundle, op, doc)
+        return (issues + parameter_type_case_issues(signature, doc["parameters"])
+                + vendor_identifier_issues(bundle, op, doc)
+                + direct_pointer_outcome_issues(bundle, op, doc.get("failure_paths", "")))
 
     instructions = (
         f"Write the detailed unit design for {op}. Describe its true signature, types, pointer directions, numeric "
@@ -645,7 +647,8 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                 + precondition_status_issues(bundle, op, item)
                 + counter_direction_issues(bundle, op, item)
                 + register_scope_issues(bundle, op, item)
-                + oracle_instance_issues(bundle, op, item))
+                + oracle_instance_issues(bundle, op, item)
+                + direct_pointer_outcome_issues(bundle, op, item["statement"], item["oracle"]))
     return masks + oracle + behavior + [
         issue for issue in names if issue.split(":", 2)[1] not in mask_names
     ]
@@ -818,6 +821,21 @@ def direct_bit_specification_issues(bundle, op, item):
     if not bit_must_change or re.search(rf"\b{re.escape(bit)}\b", condition, re.I):
         return []
     return [f"SWE3_USPEC_ORACLE_BIT_CHANGE:{field}:{macro} preserves the bit value when it is already {unchanged}. Allow zero bits to differ."]
+
+
+def direct_pointer_outcome_issues(bundle, op, *claims):
+    # A proven single register dereference contains no implemented invalid-pointer outcome.
+    fault_claim = re.compile(
+        r"\b(?:null|misaligned)\b[^.!?;\n]*?"
+        r"(?:\band\s+faults?\s+the\s+core\b|,\s*faulting\s+the\s+core\b|"
+        r"\b(?:shall|will)\s+(?:cause|trigger|raise)\s+(?:an?\s+)?(?:hard\s*fault|bus\s*fault|core fault)\b)", re.I,
+    )
+    certain = any(not re.search(r"\b(?:may|might|could)\b", match[0], re.I)
+                  for claim in claims for match in fault_claim.finditer(claim))
+    if not certain or not direct_bit_effects(bundle, (op,)).get(op):
+        return []
+    return ["SWE3_DIRECT_POINTER_OUTCOME:the unguarded C dereference establishes no processor fault outcome for an invalid pointer. "
+            "Describe the caller precondition and keep platform-specific failure behavior outside the operation guarantee."]
 
 
 def apply_specification_masks(row, replacements):
