@@ -3256,3 +3256,17 @@ reproducers:
   - swe3.bind_authority_digests
   root_cause: The USPEC renderer preserves a source path alias even when the exact symbol and cited lines identify one sealed excerpt.
   remedy: Write the exact sealed path only after the alias, case-sensitive C symbol and line range identify one source. Preserve existing digest validation.
+- id: RPR-189
+  script: rpr189_swe3_duplicate_set_wording.py
+  sha256: 4e055349ee93c83f9e13839d524f8f1c1f6918f8fe7be27e97f48acdbb64e879
+  symptom_signature: the SWE.3 unit-set structure check repeats the already-recorded grammar finding for the same specification
+  observed_in: Omniverse2 TIM SWE.3 module run 05, SQ-04 reissue of individual IQ-11 on USPEC-HAL-01-07002
+  baseline_revision: f524603ba1aee01b24ead9ff598bd887afe6ac89
+  fix_revision: 0e2f65f697d487d3139feab3196ab68c3dcd467b
+  error_codes:
+  - SWE3_SET_WORDING_ALREADY_RECORDED
+  operations:
+  - swe3.inspect_specification_set
+  - swe3.inspect
+  root_cause: The set structure review has no check for a grammar correction already recorded by the item inspector.
+  remedy: Keep the item finding active and ask the set inspector to judge organization, identifiers and release scopes without repeating the item wording finding.
