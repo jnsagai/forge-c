@@ -3557,3 +3557,16 @@ reproducers:
   - swe3.spec_operation
   root_cause: The existing bound callback correction was only reached after another deterministic finding and the identifier collector missed the mixed-case spelling.
   remedy: Detect case-only mismatches uniquely bound to a delivered callback assignment and use the existing typed repair to preserve the rest of the obligation.
+- id: RPR-211
+  script: rpr211_swe3_duplicated_condition_separator.py
+  sha256: 4dc371fa37c92b24f9ca39e2d2cd46ba8a00966c57dbc63804da930f685ea076
+  symptom_signature: a trailing semicolon in a typed SWE.3 condition appears before the generated comma
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-11 findings on encoder DMA start items 07002 and 07003
+  baseline_revision: 15c445558e2d13310c0fa8f44262af83f7c24644
+  fix_revision: eef3bb98d38de2fb181569cf9c0134ae6cd1008d
+  error_codes:
+  - IQ-11
+  operations:
+  - swe3.spec_item
+  root_cause: The typed condition renderer normalized a terminal period but left a trailing semicolon before the factory insert of the EARS comma.
+  remedy: Remove only the redundant trailing separator at the generated comma and preserve the condition, output oracle, identifiers and trace.
