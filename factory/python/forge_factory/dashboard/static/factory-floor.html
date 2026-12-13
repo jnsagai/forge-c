@@ -962,7 +962,7 @@ function renderHalls(d) {
   const HALL_STATE = {working: "working", history: "history", idle: "idle", out: "out", pending: "waiting", carried: "done",
     done: "done", stopped: "stopped"};
   const FOCUS_TEXT = {working: "in work now", done: "passed", stopped: "stopped here", pending: "not reached yet",
-    carried: "carried over (resumed)", out: "not in this order"};
+    carried: "accepted evidence reused", out: "not in this order"};
   const halls = d.halls, map = $("#halls");
   map.style.setProperty("--visible-halls", Math.max(1, halls.length));
   map.classList.toggle("one-hall", halls.length === 1);

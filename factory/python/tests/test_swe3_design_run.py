@@ -3156,6 +3156,7 @@ def test_floor_reports_one_grouped_order_and_counts_contracts_separately_from_in
         "created_at": at,
         "through": "handoff",
         "phase": "SWE.3",
+        "input_receipt": identity("accepted-architecture"),
         "pilot_operations": ["A", "B"],
         "units": [{"component": "HAL_TIM"}, {"component": "LL_TIM"}],
     }
@@ -3176,6 +3177,17 @@ def test_floor_reports_one_grouped_order_and_counts_contracts_separately_from_in
     )
     result = floor_api.floor(focus=wo)
     assert [row["wo"] for row in result["orders"]] == [wo]
+    assert [h["state"] for h in result["halls"][:2]] == ["pending", "pending"]
+    assert result["focus"]["phases_passed"] == 0
+    evidence = {"swe2": order["input_receipt"], "source": "WO-ACCEPTED-SWE1"}
+    intake = {"stage": "intake", "order": identity(order), "evidence": evidence, "sha256": identity(evidence)}
+    save(root / "stages/intake.json", {**intake, "order": identity("another-order")})
+    assert floor_api.floor(focus=wo)["focus"]["phases_passed"] == 0
+    save(root / "stages/intake.json", intake)
+    result = floor_api.floor(focus=wo)
+    assert [(h["state"], h["entered"], h["passed"]) for h in result["halls"][:2]] == [("carried", 0, 0)] * 2
+    assert result["focus"]["phases_passed"] == 2
+    assert [h["state"] for h in floor_api.floor()["halls"][:2]] == ["idle", "idle"]
     hall = next(h for h in result["halls"] if h["id"] == "SWE.3")
     assert hall["passed"] == hall["inspected"] == 0
     assert len(hall["cells"]) == 9

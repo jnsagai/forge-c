@@ -34,6 +34,25 @@ def finding_label(count):
     return f"{count} finding" if count == 1 else f"{count} findings"
 
 
+def carried_input_phases(root, order):
+    """Project the upstream acceptance confirmed by this order's sealed intake."""
+    intake_path = root / "stages/intake.json"
+    if not order.get("input_receipt") or not intake_path.is_file():
+        return {}
+    from .swe3_floor_items import stage_evidence
+
+    try:
+        intake = stage_evidence(intake_path, order["order_sha256"])
+        if intake["swe2"] != order["input_receipt"] or not intake["source"]:
+            return {}
+    except (OSError, ValueError, TypeError, KeyError):
+        return {}
+    return {
+        phase: {"carried": True, "passed": True, "last": None, "reworks": 0, "model_s": 0, "out_tokens": 0}
+        for phase in ("SWE.1", "SWE.2")
+    }
+
+
 def view(root, shift_start, focus):
     order, latest = read(root / "order.json"), read(root / "status.json")
     wo = order["work_order"]
@@ -258,6 +277,6 @@ def view(root, shift_start, focus):
         "note": final.get("phase_outcome") or latest.get("reason") or next((c["name"] for c in cells if c["current"]), state),
         "active": None,
         "node": None,
-        "phases": {PHASE: phase},
+        "phases": {**carried_input_phases(root, order), PHASE: phase},
         "swe3_cells": cells,
     }
