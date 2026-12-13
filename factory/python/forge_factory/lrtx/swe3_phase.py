@@ -2,7 +2,10 @@
 
 import argparse
 import json
+import os
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import nullcontext
+from contextvars import copy_context
 from pathlib import Path
 
 from ..common import utc_now
@@ -56,6 +59,64 @@ def checkpoint(root, order, scope, name, produce=None):
     return result
 
 
+def inspection_slots(runner):
+    permission = os.environ.get("FORGE_SWE3_INSPECTION_ACTIVATION")
+    if not permission:
+        return 1
+    path = Path(permission)
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("SWE3_BATCH_ACTIVATION_MISSING")
+    record = read(path)
+    body = {key: value for key, value in record.items() if key != "sha256"}
+    if (
+        record.get("sha256") != identity(body)
+        or body.get("schema") != "swe3-inspection-batch-activation/1"
+        or body.get("slots") != 2
+        or body.get("profile") != runner.profile["_sha256"]
+        or body.get("context_per_request") != runner.context
+        or body.get("gateway") != runner.gateway
+    ):
+        raise ValueError("SWE3_BATCH_ACTIVATION_UNBOUND")
+    report_path = path.with_name("benchmark-result.json")
+    if report_path.is_symlink() or not report_path.is_file():
+        raise ValueError("SWE3_BATCH_QUALIFICATION_MISSING")
+    report = read(report_path)
+    production = report.get("production_configuration", {})
+    if (
+        body.get("benchmark") != report.get("sha256")
+        or report.get("sha256") != identity({key: value for key, value in report.items() if key != "sha256"})
+        or report.get("qualified") is not True
+        or production.get("qualified") is not True
+        or production.get("context_per_request") != runner.context
+        or production.get("runtime", {}).get("source_profile_sha256") != runner.profile["_sha256"]
+    ):
+        raise ValueError("SWE3_BATCH_QUALIFICATION_UNBOUND")
+    return 2
+
+
+def independent_item_reviews(entries, slots, inspect, announce):
+    checked = {}
+    if slots == 1:
+        for job in entries:
+            announce(job, checked)
+            checked.update(inspect(job))
+        return checked
+
+    waiting = iter(entries)
+    in_flight = set()
+    with ThreadPoolExecutor(max_workers=slots) as pool:
+        while True:
+            while len(in_flight) < slots and (job := next(waiting, None)) is not None:
+                announce(job, checked)
+                in_flight.add(pool.submit(copy_context().run, inspect, job))
+            if not in_flight:
+                break
+            completed, in_flight = wait(in_flight, return_when=FIRST_COMPLETED)
+            for result in completed:
+                checked.update(result.result())
+    return {specification: checked[specification] for _, specification, _ in entries}
+
+
 def staged_design(root, order, bundle, criteria, runner):
     from . import swe3_review as review
     from .swe3_workproducts import operation_items, operation_record
@@ -74,6 +135,7 @@ def staged_design(root, order, bundle, criteria, runner):
     static_done = dynamic_done = reviewed = authored = approved = 0
     spec_findings = static_findings = dynamic_findings = 0
     accepted_static = accepted_dynamic = 0
+    slots = inspection_slots(runner)
 
     def findings(decisions):
         return sum(row["status"] == "FINDING" for row in decisions.values())
@@ -116,17 +178,23 @@ def staged_design(root, order, bundle, criteria, runner):
         authored += sum(map(len, items.values()))
 
         def review_specs():
-            checked = {}
-            for op in operation_ids:
-                for spec, item in items[op].items():
-                    publish(root, "specification", "RUNNING", reviewed + len(checked), authored,
-                            keep_counts=True, **progress, operation=op,
-                            specification=spec, authored=authored, reviewed=reviewed + len(checked),
-                            approved=approved + sum(not findings(rows) for rows in checked.values()),
-                            findings=spec_findings + sum(findings(rows) for rows in checked.values()))
-                    checked.update(review.inspect_operation_items(
-                        runner, unit, op, records[op], {spec: item}, bundle, criteria, guided=True
-                    ))
+            entries = [(op, spec, item) for op in operation_ids for spec, item in items[op].items()]
+
+            def announce(job, checked):
+                op, spec, _ = job
+                publish(root, "specification", "RUNNING", reviewed + len(checked), authored,
+                        keep_counts=True, **progress, operation=op, inspection_slots=slots,
+                        specification=spec, authored=authored, reviewed=reviewed + len(checked),
+                        approved=approved + sum(not findings(rows) for rows in checked.values()),
+                        findings=spec_findings + sum(findings(rows) for rows in checked.values()))
+
+            def inspect(job):
+                op, spec, item = job
+                return review.inspect_operation_items(
+                    runner, unit, op, records[op], {spec: item}, bundle, criteria, guided=True,
+                )
+
+            checked = independent_item_reviews(entries, slots, inspect, announce)
             publish(root, "specification", "RUNNING", reviewed + len(checked), authored, keep_counts=True,
                     **progress, review_scope="Specification set", authored=authored, reviewed=reviewed + len(checked),
                     approved=approved + sum(not findings(rows) for rows in checked.values()),

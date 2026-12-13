@@ -177,3 +177,64 @@ def test_optional_trial_drift_keeps_the_verified_worker_bootable(tmp_path, monke
     with pytest.raises(ValueError, match="SWE3_BATCH_WORKER_CHANGED"):
         main([str(config)])
     assert started == [str(worker)]
+
+
+def test_staged_review_refills_the_free_slot_and_preserves_receipt_order():
+    from contextvars import ContextVar
+    from threading import Barrier, Event
+
+    from forge_factory.lrtx.swe3_phase import independent_item_reviews
+
+    first_pair = Barrier(2, timeout=4)
+    third_started = Event()
+    binding = ContextVar("test_inspection_binding", default=None)
+    binding.set("sealed-worker-scope")
+    entries = [(op, name, data) for op, name, data in
+               (("HAL_A", "a", "first"), ("HAL_B", "b", "second"), ("LL_C", "c", "third"))]
+    announced = []
+
+    def inspect(job):
+        _, spec, payload = job
+        assert binding.get() == "sealed-worker-scope"
+        if spec in {"a", "b"}:
+            first_pair.wait()
+        if spec == "a":
+            assert third_started.wait(timeout=4)
+        if spec == "c":
+            third_started.set()
+        return {spec: payload}
+
+    def announce(job, checked):
+        announced.append((job[1], list(checked)))
+
+    report = independent_item_reviews(entries, 2, inspect, announce)
+    assert list(report.items()) == [("a", "first"), ("b", "second"), ("c", "third")]
+    assert announced == [("a", []), ("b", []), ("c", ["b"])]
+
+
+def test_staged_batching_requires_the_full_context_and_gateway_bound_result(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from forge_factory.lrtx.swe3_phase import inspection_slots
+
+    runner = SimpleNamespace(profile={"_sha256": "profile"}, context=262144, gateway="http://127.0.0.1:8080/v1")
+    monkeypatch.delenv("FORGE_SWE3_INSPECTION_ACTIVATION", raising=False)
+    assert inspection_slots(runner) == 1
+    activation = tmp_path / "verified-activation.json"
+    monkeypatch.setenv("FORGE_SWE3_INSPECTION_ACTIVATION", str(activation))
+    production = {"qualified": True, "context_per_request": runner.context,
+                  "runtime": {"source_profile_sha256": runner.profile["_sha256"]}}
+    report = {"qualified": True, "production_configuration": production}
+    sealed = {"schema": "swe3-inspection-batch-activation/1", "slots": 2, "profile": runner.profile["_sha256"],
+              "gateway": runner.gateway, "context_per_request": runner.context, "benchmark": tasks.identity(report)}
+    tasks.save(tmp_path / "benchmark-result.json", {**report, "sha256": tasks.identity(report)})
+    tasks.save(activation, {**sealed, "sha256": tasks.identity(sealed)})
+    assert inspection_slots(runner) == 2
+    runner.context = 131072
+    with pytest.raises(ValueError, match="ACTIVATION_UNBOUND"):
+        inspection_slots(runner)
+    runner.context = 262144
+    report["qualified"] = False
+    tasks.save(tmp_path / "benchmark-result.json", {**report, "sha256": tasks.identity(report)})
+    with pytest.raises(ValueError, match="QUALIFICATION_UNBOUND"):
+        inspection_slots(runner)
