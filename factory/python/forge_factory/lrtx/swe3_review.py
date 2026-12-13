@@ -293,10 +293,8 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
         section = checks[start : start + batch]
         evidence = [*inputs, *(s for key, _ in section for s in (criterion_sources or {}).get(key, []))]
         paired_correction = any(s["path"] == "assigned-local-correction-and-regression-evidence" for s in evidence)
-        set_summary_refs = {
-            f"E{index:02d}" for index, source in enumerate(evidence, 1) if source["path"] == "set-quality-assessment"
-        }
-        source_paths = {source["path"] for source in evidence}
+        source_by_reference = {f"E{index:02d}": source["path"] for index, source in enumerate(evidence, 1)}
+        source_paths = set(source_by_reference.values())
         sources = [tasks.source(f"E{n:02d}", s["path"] + "\n" + s["text"]) for n, s in enumerate(evidence, 1)]
         refs = {f"E{n:02d}": " ".join(s["text"].split()) for n, s in enumerate(evidence, 1)}
         item_labels = {
@@ -325,6 +323,7 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
             for key, row in rows.items():
                 quote = " ".join(row["quotation"].split())
                 body_quote = len(quote) >= 8 and quote in refs.get(row["reference"], "")
+                cited_source = source_by_reference.get(row["reference"])
                 item_id = key == "IQ-12" and row["reference"] in item_labels and quote == scope
                 if not (body_quote or item_id):
                     errors.append(f"SWE3_REVIEW_CITATION:{key}:use supplied E label and exact source text")
@@ -340,14 +339,18 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     or row["target"] != presentation_source["path"] or row["quotation"] not in presentation_source["text"]
                 ):
                     errors.append("SWE3_REVIEW_PRESENTATION_BINDING:" + key + ":" + presentation_guidance)
-                if (key == "S3-SP-02" and finding and body_quote and row["reference"] in set_summary_refs
+                if (key == "S3-SP-02" and finding and body_quote and cited_source == "set-quality-assessment"
                         and "specification-trace-scope" in source_paths):
                     errors.append("SWE3_WHOLE_SPEC_DUPLICATE:S3-SP-02:use the unit set summary to reconcile existing findings. "
                                   "Cite the underlying trace or coverage evidence for an additional finding.")
-                if (key == "S3-WH-03" and finding and body_quote and row["reference"] in set_summary_refs
+                if (key == "S3-WH-03" and finding and body_quote and cited_source == "set-quality-assessment"
                         and "downstream-handoff-scope" in source_paths):
                     errors.append("SWE3_HANDOFF_FINDING_EVIDENCE:S3-WH-03:use the actual handoff scope, binding or "
                                   "communication evidence to demonstrate an additional handoff defect.")
+                if (key == "S3-DD-04" and finding and body_quote and cited_source == "assessed-methods"
+                        and "rendered-design" in source_paths):
+                    errors.append("SWE3_DESIGN_FINDING_EVIDENCE:S3-DD-04:use the underlying diagram or decision evidence "
+                                  "to demonstrate an additional inconsistency. Keep previously recorded method findings in place.")
                 if paired_correction and key == "S3-VE-03" and finding and row["classification"] == "MISSING_EVIDENCE":
                     if re.match(
                         r"\s*(?:complete|perform|record|provide|produce)\s+(?:the\s+)?"

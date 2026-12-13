@@ -126,6 +126,35 @@ def test_whole_review_requires_underlying_evidence_for_an_additional_finding(ope
         review.inspect(Runner(), "whole", [(key, "Review complete USPEC trace and coverage.")], inputs, first=93, guided=True)
 
 
+@pytest.mark.parametrize("operation", ["LL_TIM_EnableCounter", "LL_SPI_Enable"])
+def test_design_decision_finding_cites_the_actual_artifact_instead_of_a_prior_disposition(operation):
+    key = "S3-DD-04"
+    prior = f"Remove the unsupported helper shown beside {operation}."
+    underlying = "The decision orders release after the register write."
+    inputs = [
+        tasks.source("assessed-methods", [{"action": prior, "check": "ISO6-8.4.5-E", "status": "FINDING"}]),
+        tasks.source("rendered-design", underlying),
+    ]
+
+    class ObservedChecks(Exception):
+        pass
+
+    class Runner:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            finding = {
+                "status": "FINDING", "reference": "E01", "quotation": prior + '","check":"ISO6-8.4.5-E"',
+                "target": "SWU-LL-07-static", "action": "Remove the unsupported helper.", "work_product": "VIEW",
+                "classification": "TECHNICAL", "evaluation": "This issue is already tracked in the method review.",
+            }
+            assert verify({key: finding})[0].startswith("SWE3_DESIGN_FINDING_EVIDENCE:S3-DD-04:")
+            assert not verify({key: {**finding, "reference": "E02", "quotation": underlying,
+                                    "action": "Reconcile the order of the write and release."}})
+            raise ObservedChecks
+
+    with pytest.raises(ObservedChecks):
+        review.inspect(Runner(), "SWU-LL-07", [(key, "Review design decisions and diagrams.")], inputs, guided=True)
+
+
 def test_whole_specification_verdict_depends_on_actual_trace_and_set_review(monkeypatch):
     seen = {}
 
