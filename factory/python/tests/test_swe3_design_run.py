@@ -474,6 +474,46 @@ def test_callback_macro_and_ears_form_are_rebound_without_rewriting_the_obligati
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_callback_case_mismatch_reaches_the_source_bound_repair(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Start_DMA"
+    canonical, alias = f"{family}_DMAError", f"{family.title()}_DMAError"
+    code = {"path": "software/driver.c", "locator": f"{operation}:L10-L14",
+            "text": f"handle->XferErrorCallback = {canonical};"}
+    row = {"form": "unconditional", "condition": "", "response": f"install {alias}",
+           "oracle": f"Observe XferErrorCallback equals {alias}.", "authority": f"driver.c#{operation}:L11-L12",
+           "requirements": ["SWR-003"]}
+    direct = [{"id": "SWR-003"}]
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": direct, "code": code})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    original = design.spec_item(operation, row, code)
+    assert design.specification_behavior_issues({}, operation, original, code) == [
+        f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {canonical}",
+    ]
+    ambiguous = {**code, "text": code["text"] + f" handle->XferErrorCallback = {canonical.lower()};"}
+    assert not design.specification_behavior_issues({}, operation, original, ambiguous)
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author"
+            if task == f"propose-uspec-{operation}":
+                answer = {"items": [row]}
+            else:
+                assert task == f"bind-uspec-callbacks-{operation}-1"
+                assert verify({"form": "unconditional", "symbols": {"symbol_1": alias}})
+                answer = {"form": "unconditional", "symbols": {"symbol_1": canonical}}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    result = design.spec_operation(Author(), {}, {}, operation, {"answer": {}})
+    assert result["answer"]["items"] == [{**original, "statement": original["statement"].replace(alias, canonical),
+                                           "oracle": original["oracle"].replace(alias, canonical)}]
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_packet_metadata_hash_only_requires_a_scoped_authority_correction(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
 

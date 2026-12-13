@@ -889,6 +889,12 @@ def specification_behavior_issues(bundle, op, item, operation_code):
         oracle.extend(source_identifier_case_issues(item["oracle"], {op}, {op, *bundle.get("functions", {})},
                                                     "SWE3_USPEC_ORACLE_SYMBOL_CASE"))
     names = vendor_identifier_issues(bundle, op, (item["statement"], "" if oracle else item["oracle"]))
+    if operation_code:
+        cited = item["statement"] + "\n" + item["oracle"]
+        reported = {issue.split(":", 2)[1] for issue in names}
+        names.extend(f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {symbol}"
+                     for alias, symbol in callback_identifier_bindings(operation_code, cited).items()
+                     if alias.casefold() == symbol.casefold() and alias not in reported)
     behavior = (assertion_return_issues(bundle, item, operation_code)
                 + precondition_status_issues(bundle, op, item)
                 + counter_direction_issues(bundle, op, item)
