@@ -36,6 +36,55 @@ def test_native_stage_continues_only_after_fresh_validated_work_and_reuses_it_on
     assert calls == ["item-first", "item-second"]
 
 
+@pytest.mark.parametrize("role,improves,expected", [
+    ("author", True, 5), ("author", False, 3), ("inspector", True, 3),
+])
+def test_author_validation_retries_only_with_proven_fix_progress(tmp_path, monkeypatch, role, improves, expected):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path / "detail", None
+    runner.roles, runner.intake = {role: "local"}, {}
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "skill"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    calls = []
+    failures = [
+        ["INVALID_FIELD_A:replace A", "INVALID_FIELD_B:remove B"],
+        ["INVALID_FIELD_B:remove B"] if improves else ["INVALID_FIELD_A:replace A", "INVALID_FIELD_C:remove C"],
+        ["INVALID_FIELD_A:replace A", "INVALID_FIELD_B:remove B"],
+        ["INVALID_FIELD_B:remove B"],
+        [],
+    ]
+
+    def answer(packet, **kw):
+        index = len(calls)
+        calls.append(packet)
+        return {"errors": [], "doc": {"value": str(index)}}
+
+    def work():
+        return runner.perform(role, "same-item", "Work on this item.", [], tasks.obj(value=tasks.TEXT),
+                              lambda doc: failures[int(doc["value"])])
+
+    monkeypatch.setattr(tasks.structured, "call", answer)
+    if expected == 5:
+        receipt = work()
+        assert receipt["answer"] == {"value": "4"}
+        assert work() == receipt
+        assert calls[2]["keep_fixed"] == {"findings": ["INVALID_FIELD_A:replace A"]}
+        assert calls[3]["keep_fixed"] == calls[2]["keep_fixed"]
+        details = sorted((runner.run / "tasks" / "same-item").glob("*.visit-*.json"))
+        assert [tasks.read(p)["verified_progress"] for p in details] == [False, True, False, False, False]
+    else:
+        with pytest.raises(ValueError, match="SWE3_TASK_REQUIRES_MAINTENANCE:same-item"):
+            work()
+    assert len(calls) == expected
+    assert all(packet["task"] == "same-item" for packet in calls)
+    assert not calls[0]["criteria"]
+    assert calls[1]["criteria"] == (list(tasks.AUTHOR_CORRECTION_CHECKLIST) if role == "author" else [])
+
+
 def test_external_gap_binds_both_native_events_and_preserves_partial_counts(tmp_path):
     control = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))
     prior = tmp_path / "WO-TEST"

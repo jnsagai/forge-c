@@ -3,6 +3,7 @@
 import os
 import re
 import time
+from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -16,6 +17,11 @@ from .swe2_acceptance import identity, read, write
 PHASE = "SWE.3"
 TEXT = {"type": "string", "minLength": 1}
 NATIVE_BATCH = ContextVar("swe3_native_batch", default=None)
+AUTHOR_CORRECTION_CHECKLIST = (
+    "Complete the validator's checklist for this exact task before submitting the correction.",
+    "Check every listed failure against its supplied source and correct only its affected fields.",
+    "Recheck the corrected fields, preserve verified content, and keep notes about rejected claims out of the work product.",
+)
 
 
 class ContinueStage(Exception):
@@ -144,20 +150,24 @@ class TaskRunner:
         if repair:
             task_criteria.append("Complete this finding's checklist before moving on: " + str(repair))
 
+        fixed = set()
+
         def packet(previous=None, issues=None):
+            correcting = role == "author" and bool(issues)
             return structured.packet(
                 phase=PHASE,
                 role=agent,
                 model=model,
                 task=task,
                 instructions=instructions,
-                criteria=task_criteria,
+                criteria=[*task_criteria, *AUTHOR_CORRECTION_CHECKLIST] if correcting else task_criteria,
                 sources=sources,
                 output_schema=schema,
                 previous=previous,
                 findings=issues,
                 output_reserve=reserve,
                 sources_first=role == "inspector",
+                **({"keep_fixed": {"findings": sorted(fixed)}} if correcting and fixed else {}),
             )
 
         first = packet()
@@ -199,7 +209,11 @@ class TaskRunner:
         batch = NATIVE_BATCH.get()
         if batch and batch.receipt and time.monotonic() >= batch.deadline:
             raise ContinueStage(batch.receipt)
-        for n in range(1, 4):
+        best = Counter(issues) if role == "author" and previous is not None else None
+        remaining = 3
+        n = 0
+        while remaining:
+            n += 1
             p = first if n == 1 and previous is None else packet(previous, issues)
             budget = p["accounting"]["estimated_prompt_tokens"] + reserve
             if budget > self.context:
@@ -222,12 +236,22 @@ class TaskRunner:
                 # Only a final schema-valid work product is recoverable. This proposal conveys no verification credit.
                 save(draft_path, {**body, "proposal_sha256": identity(body)})
                 issues = verify(previous)
+            progress = False
+            if role == "author" and issues and not ans["errors"]:
+                current = Counter(issues)
+                progress = best is not None and current < best
+                if progress:
+                    fixed.update(best.keys() - current.keys())
+                if best is None or progress:
+                    best = current
+            remaining = 3 if progress else remaining - 1
             note.update(
                 wall_ms=ans.get("wall_ms"),
                 usage=ans.get("usage"),
                 packet=p["input_hash"],
                 result="REVISE" if issues else "VALID",
                 issues=[e.partition(":")[0] for e in issues[:8]],
+                verified_progress=progress,
             )
             save(path.parent / f"{key}.visit-{n}.json", note)
             if not issues:
