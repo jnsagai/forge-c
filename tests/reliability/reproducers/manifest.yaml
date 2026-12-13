@@ -3142,3 +3142,17 @@ reproducers:
     HAL before writing.
   remedy: 'Owner 2026-11-07: authors 4096 calls per visit (the structured-visit ceiling), other roles 200, inspectors keep
     4 reserved; node timeouts still bound a visit.'
+- id: RPR-181
+  script: rpr181_swe3_static_operation_placeholders.py
+  sha256: 3bdd10e760fd0486b1d8b5d2dd94d2c102306756ad93c4532c65e4d0d1a4ca58
+  symptom_signature: empty authored unit labels duplicate source-owned operations in a static design
+  observed_in: Omniverse2 TIM SWE.3 module run 03, LCAPA-262
+  baseline_revision: a827ab00229d31bf4f9e0982e326dd3a523d3a6a
+  fix_revision: 71888f04ff22ead8beb59a3ca9aa15f3389818d7
+  error_codes:
+  - SWE3_DIAGRAM_DUPLICATE_ELEMENT
+  operations:
+  - swe3.design_view
+  - swe3.bind_static_elements
+  root_cause: The author could redeclare a sealed C operation as an empty software-unit node, leaving two declarations of the same symbol.
+  remedy: Retain the source-owned declaration, omit empty references to that same operation, and report genuine duplicate declarations together.
