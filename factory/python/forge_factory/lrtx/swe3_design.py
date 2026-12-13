@@ -1388,6 +1388,36 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             )
             proposed = {"items": [apply_specification_masks(row, fix["answer"])]}
             corrections.append(fix["receipt_sha256"])
+        elif issue_types == {"SWE3_USPEC_REGISTER_CLEAR_MASK"}:
+            claims = register_clear_claims(bundle, op, row)
+            expected = {(claim["register"], claim["expected_mask"]) for claim in claims}
+
+            def verify_clear_mask(answer):
+                revised = {**row, **answer}
+                proven = {(claim["register"], claim["expected_mask"])
+                          for claim in register_clear_claims(bundle, op, revised) if claim["correct"]}
+                if missing := sorted(expected - proven):
+                    return ["SWE3_USPEC_REGISTER_CLEAR_MASK:" + register + ":keep the verified zero-mask check " + mask
+                            for register, mask in missing]
+                return verify_rows({"items": [revised]})
+
+            fix = runner.perform(
+                "author",
+                f"correct-uspec-clear-mask-{op}-{index}",
+                "Correct the response and test oracle for this single register-clear obligation. "
+                "Use the supplied physical bit positions and exact zero masks at the identified write. "
+                "Later branches may write the register again, so observe this write within the operation. "
+                "Keep each original field group in the oracle with its exact mask and field names. "
+                "Give only the response and oracle for this behavior.",
+                [*material, tasks.source("item-to-correct", row), tasks.source(REGISTER_CLEAR_EVIDENCE, claims)],
+                tasks.obj(response=T, oracle=T),
+                verify_clear_mask,
+                criteria=author_rules(bundle),
+                reserve=1500,
+                repair=repair,
+            )
+            proposed = {"items": [{**row, **fix["answer"]}]}
+            corrections.append(fix["receipt_sha256"])
         elif problems:
             scoped = bool(issue_types.intersection({
                 "SWE3_USPEC_FORM", "SWE3_USPEC_CONDITION", "SWE3_USPEC_PRECONDITION_STATUS",

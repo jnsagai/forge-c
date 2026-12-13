@@ -152,3 +152,39 @@ def test_register_scope_correction_preserves_unaffected_obligation_fields(tmp_pa
     result = design.spec_operation(Author(), bundle, {}, operation, {"answer": {}})
     assert result["answer"]["items"] == [design.spec_item(operation, {**row, **fixed})]
     assert visits == [f"propose-uspec-{operation}", f"correct-uspec-register-scope-{operation}-1"]
+@pytest.mark.parametrize("peripheral", ["TIM", "SPI"])
+def test_clear_mask_correction_preserves_the_obligation_and_requires_the_verified_observation(tmp_path, monkeypatch, peripheral):
+    operation = f"HAL_{peripheral}_Configure"
+    register = f"{peripheral}_CTRL"
+    parent = "SWR-003"
+    expected_mask = "0x00001005"
+    initial = {"form": "when", "condition": "the input is valid", "requirements": [parent],
+               "response": "clear MODE and SEL before selecting the configuration",
+               "oracle": f"Observe {register} at the write. (REG & 0x7FU) == 0 (MODE and SEL cleared).",
+               "authority": "Delivered source and reference manual."}
+    fixed = {"response": initial["response"],
+             "oracle": initial["oracle"].replace("0x7F", expected_mask)}
+    group = {"register": register, "fields": [{"field": "MODE"}, {"field": "SEL"}], "expected_mask": expected_mask}
+    monkeypatch.setattr(design, "register_clear_groups", lambda *_: [group])
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": parent}]})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author"
+            if task == f"propose-uspec-{operation}":
+                answer = {"items": [initial]}
+            else:
+                assert task == f"correct-uspec-clear-mask-{operation}-1"
+                assert set(schema["properties"]) == {"response", "oracle"}
+                assert any(source["path"] == design.REGISTER_CLEAR_EVIDENCE for source in evidence)
+                assert verify({**fixed, "oracle": f"Observe that {register} changes."})[0].endswith(expected_mask)
+                assert verify({**fixed, "oracle": initial["oracle"]})[0].endswith(expected_mask)
+                answer = fixed
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    revised = design.spec_operation(Author(), {}, {}, operation, {"answer": {}})
+    assert revised["answer"]["items"] == [design.spec_item(operation, {**initial, **fixed})]
