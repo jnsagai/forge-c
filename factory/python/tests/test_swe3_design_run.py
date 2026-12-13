@@ -253,7 +253,8 @@ def test_uspec_transport_artifacts_get_a_field_scoped_author_correction(tmp_path
     ("TIM", (16, 2, 1, 0), (21, 20, 6, 5, 4), "0x00310077"),
     ("SPI", (10, 2, 1, 0), (23, 12, 11, 6, 4), "0x00801C57"),
 ])
-def test_swe3_register_clear_oracle_and_inspector_use_the_same_physical_bits(tmp_path, family, mode_bits, select_bits, expected):
+def test_swe3_register_clear_oracle_and_inspector_use_the_same_physical_bits(
+        tmp_path, monkeypatch, family, mode_bits, select_bits, expected):
     from hashlib import sha256
 
     from forge_factory.lrtx import swe3_design as design, swe3_review as review
@@ -306,6 +307,59 @@ def test_swe3_register_clear_oracle_and_inspector_use_the_same_physical_bits(tmp
             return {"answer": answer, "receipt_sha256": "inspected-source-mask"}
 
     assert review.inspect(Inspector(), spec, [("IQ-02", "Source conformance")], sources)["IQ-02"]["status"] == "FINDING"
+
+    helper = f"{family}_ApplyConfiguration"
+    update = (f"void {helper}(Handle *handle, const Config *config) {{ "
+              "value = handle->Instance->CTRL; "
+              f"value &= ~{register}_MODE; value |= config->Mode; "
+              f"value &= ~{register}_SEL; value |= config->Selection; "
+              "handle->Instance->CTRL = value; }")
+    direct = {"path": "driver.c", "locator": f"{operation}:L1-L5", "text": update}
+    delegated = {**direct, "text": f"{helper}(handle, config);",
+                 "support": [{**direct, "locator": f"{helper}:L6-L14"}]}
+    item = {"oracle": (f"In {helper}, (handle->Instance->CTRL & 0x7FU) equals config->Mode and "
+                       "(handle->Instance->CTRL & 0x1C0U) == config->Selection.")}
+    for operation_code in (direct, delegated):
+        bound = design.register_field_oracles(bundle, operation_code, item)
+        assert [row["symbol"] for row in bound] == [f"{register}_MODE", f"{register}_SEL"]
+        assert [row["mask"] for field in bound for row in field["fields"]] == [
+            sum(1 << bit for bit in mode_bits), sum(1 << bit for bit in select_bits)]
+        assert all(not row["correct"] for row in bound)
+        exact = {**item, "oracle": item["oracle"].replace("0x7F", bound[0]["expected_mask"]).replace(
+            "0x1C0", bound[1]["expected_mask"])}
+        assert all(row["correct"] for row in design.register_field_oracles(bundle, operation_code, exact))
+    assert design.register_field_oracles(bundle, {**delegated, "text": f"{helper}(other, config);"}, item) == []
+    assert design.register_field_oracles(bundle, delegated, {"oracle": item["oracle"].replace(helper, "the function")}) == []
+    assert design.register_field_oracles(bundle, delegated, {"oracle": item["oracle"].replace("CTRL", "OTHER")}) == []
+    nonmatching_fields = {**item, "oracle": item["oracle"].replace("config->", "other->")}
+    assert design.register_field_oracles(bundle, delegated, nonmatching_fields) == []
+    same_file = f"{update}\nvoid {operation}(Handle *handle, const Config *config) {{ {delegated['text']} }}\n"
+    (tmp_path / "driver.c").write_text(same_file)
+    with_source = {**bundle, "files": {**hashes, "driver.c": sha256(same_file.encode()).hexdigest()}}
+    excerpt = {**direct, "text": delegated["text"]}
+    assert [row["symbol"] for row in design.register_field_oracles(with_source, excerpt, item)] == [
+        f"{register}_MODE", f"{register}_SEL"]
+    row = {**item, "form": "unconditional", "condition": "", "response": "apply the configuration",
+           "authority": f"driver.c#{operation}:L1-L5", "requirements": ["SWR-003"]}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}], "code": excerpt})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author"
+            if task == f"propose-uspec-{operation}":
+                answer = {"items": [row]}
+            else:
+                assert task == f"bind-uspec-field-masks-{operation}-1"
+                assert verify({"check_1": "0x7F", "check_2": "0x1C0"})
+                answer = {key: rule["enum"][0] for key, rule in schema["properties"].items()}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    result = design.spec_operation(Author(), with_source, {}, operation, {"answer": {}})
+    assert result["answer"]["items"] == [design.spec_item(operation, {**row, "oracle": exact["oracle"]}, excerpt)]
 
 
 @pytest.mark.parametrize("mode", ["previous_excerpt", "new_excerpt", "new_verbatim"])
