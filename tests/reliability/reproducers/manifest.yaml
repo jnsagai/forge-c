@@ -3411,7 +3411,7 @@ reproducers:
   symptom_signature: the SWE.3 register mask validator ignores a correct zero check with exact fields in a delimited annotation
   observed_in: Omniverse2 TIM SWE.3 module run 06, the clock-source author submitted both correct masks in a different notation
   baseline_revision: 382bb4a2bb6a3336f192e410db8671e4be210162
-  fix_revision: 3d3f77fb710d5ac5fcf3f31319ddb5a7f26a29cf
+  fix_revision: ce71f2ff94c956799798607747affec4f02cfdee
   error_codes:
   - SWE3_USPEC_REGISTER_CLEAR_MASK
   operations:
