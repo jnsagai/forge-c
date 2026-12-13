@@ -1628,6 +1628,10 @@ def bind_static_elements(elements, types, identifiers, source_elements=()):
     for node in nodes:
         name = node["name"]
         operation = name.replace(".", "_")
+        if node["kind"] == "unit" and not node["members"] and operation in operations:
+            # SWU identifiers and delivered function identifiers are distinct. An
+            # empty extra node named after a function adds no structural content.
+            continue
         if node["kind"] == "helper" and operation in operations:
             members = node["members"]
             if name != operation:
@@ -2007,6 +2011,11 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
                 if source_elements and any(node["kind"] in {"type", "operation"} for node in members):
                     return ["SWE3_DIAGRAM_SOURCE_DECLARATION:use the supplied C operations and types as declared"]
                 members = bind_static_elements(members, types, static_identifiers, source_elements)
+            names = members if kind == "state" else [node["name"] for node in members]
+            duplicates = [f"SWE3_DIAGRAM_DUPLICATE_ELEMENT:{name[:90]}" for name, count in Counter(names).items()
+                          if count > 1]
+            if duplicates:
+                return duplicates
             try:
                 diagrams.element_names(kind, members)
             except ValueError as exc:

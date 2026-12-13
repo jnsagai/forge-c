@@ -1440,10 +1440,15 @@ def test_swe3_static_declaration_anchors_operations_and_types_to_the_delivered_s
                 assert verify({"elements": [authored_unit, {**authored_unit, "members": ["Different scope"]}]})[0].startswith(
                     "SWE3_DIAGRAM_DUPLICATE_ELEMENT"
                 )
+                distinct = {**extra, "name": "External helper"}
+                assert verify({"elements": [extra, extra, distinct, distinct]}) == [
+                    "SWE3_DIAGRAM_DUPLICATE_ELEMENT:Counter mode",
+                    "SWE3_DIAGRAM_DUPLICATE_ELEMENT:External helper",
+                ]
                 assert verify({"elements": [{**extra, "members": ["HAS_StatusTypeDef"]}]})[0].startswith(
                     "SWE3_DIAGRAM_UNDECLARED_TYPE"
                 )
-                answer = {"elements": [authored_unit, extra]}
+                answer = {"elements": [authored_unit, extra, {"kind": "unit", "name": op, "members": []}]}
             else:
                 assert verify({**links, "relationships": [{**links["relationships"][0], "relationship": "uses HAS_StateTypeDef"}]})
                 rejected = verify({**links, "relationships": [{**links["relationships"][0], "relationship": "writes HAS_STATE_RESET"}]})
@@ -1713,6 +1718,12 @@ def test_swe3_static_declaration_retains_the_sealed_operation_over_an_exact_help
     dotted_copy = {**copy, "name": dotted, "members": [copy["members"][0].replace(op, dotted)]}
     external = {**distinct, "name": "external.helper", "members": ["CR1.FLAG"]}
     assert design.bind_static_elements([unit, dotted_copy, external], {}, {}, declared) == [*declared, external]
+    placeholder = {"name": op, "kind": "unit", "members": []}
+    assert design.bind_static_elements([unit, placeholder, external], {}, {}, declared) == [*declared, external]
+    assert design.bind_static_elements([{**placeholder, "name": dotted}, external], {}, {}, declared) == [*declared, external]
+    informative = {**placeholder, "members": ["Alternative type ownership"]}
+    with pytest.raises(ValueError, match="SWE3_DIAGRAM_DUPLICATE_ELEMENT"):
+        diagrams.element_names("static", design.bind_static_elements([informative], {}, {}, declared))
     conflict = {**copy, "members": [f"int {op}({typedef} *instance)"]}
     with pytest.raises(ValueError, match="SWE3_DIAGRAM_DUPLICATE_ELEMENT"):
         diagrams.element_names("static", design.bind_static_elements([unit, conflict], {}, {}, declared))
