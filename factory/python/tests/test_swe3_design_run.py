@@ -285,6 +285,21 @@ def test_uspec_uses_the_base_verb_after_its_generated_modal(family, draft, expec
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_uspec_removes_the_extra_separator_before_the_generated_comma(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Start_DMA"
+    item = {"form": "where", "condition": "the transfer is configured; Length is between 1 and 65535;",
+            "response": "arm the transfer", "authority": "Delivered C L6-L8.",
+            "oracle": "Observe NDT=Length; preserve the transferred data.", "requirements": ["SWR-003"]}
+    rendered = design.spec_item(operation, item)
+    assert rendered == design.spec_item(operation, {**item, "condition": item["condition"].removesuffix(";")})
+    assert rendered["statement"] == (f"Where the transfer is configured; Length is between 1 and 65535, "
+                                      f"the {operation} function shall arm the transfer.")
+    assert rendered["oracle"] == item["oracle"] and rendered["authority"] == item["authority"]
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_operation_coverage_allows_an_architecture_derived_sibling(family):
     from forge_factory.lrtx import structured, swe3_design as design
     from forge_factory.lrtx.swe3_workproducts import operation_items

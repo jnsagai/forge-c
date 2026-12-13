@@ -114,9 +114,9 @@ SPECIFICATION_PLACEHOLDER = re.compile(r"<(?:string|integer|number|boolean|text|
 SPECIFICATION_RESPONSE_DELIMITER = re.compile(
     r"(?:(?<=\w)\s*\}\s*,\s*\{|\}\s*\}?\s*```\s*json\s*\{)\s*\.?\s*$", re.I,
 )
-# Remove a sentence period at the generated comma while preserving constants and abbreviations.
+# Remove a trailing clause separator at the generated comma while preserving constants and abbreviations.
 SPECIFICATION_CONDITION_TERMINATOR = re.compile(
-    r"(?P<end>[)\]]|(?<![\w.])[A-Za-z_]\w+)\.(?P<separator>, (?:then )?)$"
+    r"(?:(?P<end>[)\]]|(?<![\w.])[A-Za-z_]\w+)\.|(?<=[\w)\]]);)(?P<separator>, (?:then )?)$"
 )
 SPECIFICATION_MODAL_VERBS = {
     "accepts": "accept",
