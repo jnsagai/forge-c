@@ -285,6 +285,55 @@ def test_swe3_guided_review_requires_a_quotation_and_reuses_the_previous_format(
     assert calls == ([True, True] if mode == "previous_excerpt" else [True, True, False])
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_swe3_cannot_approve_dispatch_from_a_proven_weak_noop(tmp_path, family):
+    from hashlib import sha256
+
+    from forge_factory.lrtx import swe3_design as design, swe3_review as review
+
+    operation = f"HAL_{family}_DefaultCallback"
+    header = tmp_path / "vendor-definitions.h"
+    header.write_text("#define UNUSED(Arg) (void)Arg\n")
+    body = f"__weak void {operation}(Handle *handle) {{ UNUSED(handle); }}"
+    code = {"text": body, "path": "driver.c", "locator": f"{operation}:L10-L14", "sha256": sha256(body.encode()).hexdigest()}
+    bundle = {"source": tmp_path, "delivery": {"files": [{"path": header.name, "sha256": sha256(header.read_bytes()).hexdigest()}]},
+              "functions": {operation: {"returns": "void", "params": [{"name": "handle"}]}},
+              "catalog": {operation: code}}
+    item = {"statement": f"When the interrupt handler calls it, the {operation} function shall dispatch the default callback."}
+    claim = design.weak_callback_claim(bundle, operation, item)
+    assert claim["path"] == "driver.c" and claim["locator"] == code["locator"]
+    truthful = {"statement": f"The {operation} function shall return without invoking another callback."}
+    assert design.weak_callback_claim(bundle, operation, truthful) is None
+    code["text"] = f"__weak void {operation}(Handle *handle) {{ ActualDispatch(handle); }}"
+    assert design.weak_callback_claim(bundle, operation, item) is None
+    code["text"] = f"__weak void {operation}(Handle *handle) {{ UNUSED(handle->state); }}"
+    assert design.weak_callback_claim(bundle, operation, item) is None
+    code["text"] = body
+    original_macros = header.read_bytes()
+    header.write_bytes(original_macros + b"#undef UNUSED\n")
+    bundle["delivery"]["files"][0]["sha256"] = sha256(header.read_bytes()).hexdigest()
+    assert design.weak_callback_claim(bundle, operation, item) is None
+    header.write_bytes(original_macros)
+    bundle["delivery"]["files"][0]["sha256"] = sha256(original_macros).hexdigest()
+    spec = "USPEC-HAL-01-01001"
+    sources = review.specification_item_sources(bundle, operation, [], spec, item)
+    assert [row["path"] for row in sources] == [spec, design.WEAK_CALLBACK_EVIDENCE]
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            action = {"reference": "E02", "quotation": "The sealed default void function performs no call or dispatch.",
+                      "evaluation": "Compare the statement with the delivered weak body."}
+            passed = {**action, "status": "PASS", "classification": "NONE", "work_product": "NONE", "target": "", "action": ""}
+            assert verify({"IQ-02": passed}) == ["SWE3_REVIEW_WEAK_CALLBACK_EFFECT:IQ-02:the sealed weak body performs no callback dispatch"]
+            finding = {**action, "status": "FINDING", "classification": "TECHNICAL", "work_product": "USPEC", "target": spec,
+                       "action": "Describe the default callback as returning without dispatch."}
+            assert not verify({"IQ-02": finding})
+            return {"answer": {"IQ-02": finding}, "receipt_sha256": "exact-weak-callback-review"}
+
+    result = review.inspect(Inspector(), spec, [("IQ-02", "Verify delivered behavior")], sources)
+    assert result["IQ-02"]["status"] == "FINDING"
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design

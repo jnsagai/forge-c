@@ -50,6 +50,7 @@ NUMERIC_CLEAR_ORACLE = re.compile(
     r"\s*\((?P<fields>[^()\n]{1,250})\)", re.I,
 )
 REGISTER_CLEAR_EVIDENCE = "verified-register-clear-masks"
+WEAK_CALLBACK_EVIDENCE = "verified-weak-callback-body"
 BIT_MACRO_EXPANSIONS = {"SET_BIT": "(REG,BIT)((REG)|=(BIT))", "CLEAR_BIT": "(REG,BIT)((REG)&=~(BIT))"}
 C_LOCATOR = re.compile(
     r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
@@ -712,6 +713,9 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                 + register_scope_issues(bundle, op, item)
                 + oracle_instance_issues(bundle, op, item)
                 + direct_pointer_outcome_issues(bundle, op, item["statement"], item["oracle"]))
+    if weak_callback_claim(bundle, op, item):
+        behavior.append("SWE3_USPEC_WEAK_CALLBACK_EFFECT:the sealed weak body does not dispatch any callback. "
+                        "Specify the delivered body and leave dispatch by its caller or an override outside this obligation.")
     return masks + oracle + behavior + [
         issue for issue in names if issue.split(":", 2)[1] not in mask_names
     ]
@@ -1374,15 +1378,17 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 "Return exactly one corrected obligation for the original action. Keep other obligations out of this correction. "
                 if scoped else "Split separate supported actions into independently testable items, each with its own oracle. "
             )
-            clear_sources = []
+            correction_sources = []
             if "SWE3_USPEC_REGISTER_CLEAR_MASK" in issue_types:
-                clear_sources.append(tasks.source(REGISTER_CLEAR_EVIDENCE, register_clear_claims(bundle, op, row)))
+                correction_sources.append(tasks.source(REGISTER_CLEAR_EVIDENCE, register_clear_claims(bundle, op, row)))
+            if "SWE3_USPEC_WEAK_CALLBACK_EFFECT" in issue_types:
+                correction_sources.append(tasks.source(WEAK_CALLBACK_EVIDENCE, weak_callback_claim(bundle, op, spec_item(op, row))))
             fix = runner.perform(
                 "author",
                 f"amend-uspec-{op}-{index}",
                 f"Correct only this proposed obligation for {op}. Preserve all its supported behavior and parents. {scope}"
                 "Check the actual vendor code and hardware authority for each action. " + EARS_FORMAT,
-                [*material, tasks.source("item-to-correct", row), tasks.source("failed-checks", problems), *clear_sources],
+                [*material, tasks.source("item-to-correct", row), tasks.source("failed-checks", problems), *correction_sources],
                 tasks.obj(items=amendment),
                 verify_amendment,
                 criteria=author_rules(bundle),
@@ -1823,17 +1829,49 @@ def sequence_source_order_issues(messages, orders):
 
 
 @lru_cache(maxsize=8)
-def sealed_bit_definitions(source, headers):
+def sealed_macro_definitions(source, files):
     definitions = defaultdict(set)
     directive = re.compile(r"(?m)^\s*#\s*define[ \t]+([A-Za-z_]\w*)([^\n]*)")
-    for path, digest in headers:
+    for path, digest in files:
         raw = input_file(source, path).read_bytes()
         if sha256_bytes(raw) != digest:
             raise ValueError(f"SWE3_BIT_SOURCE_CHANGED:{path}")
-        if any(marker in raw for marker in (b"_Msk", b"SET_BIT", b"CLEAR_BIT")):
-            for name, body in directive.findall(strip_comments(raw.decode("utf-8"))):
+        if any(marker in raw for marker in (b"_Msk", b"SET_BIT", b"CLEAR_BIT", b"UNUSED")):
+            text = strip_comments(raw.decode("utf-8"))
+            for name, body in directive.findall(text):
                 definitions[name].add(re.sub(r"\s+", "", body))
+            if re.search(r"(?m)^[ \t]*#\s*undef[ \t]+UNUSED\b", text):
+                definitions["UNUSED"].add("#undef")
     return definitions
+
+
+def weak_callback_claim(bundle, op, item):
+    """Recognize a dispatch claim contradicted by a sealed, side-effect-free weak void definition."""
+    statement = item.get("statement", "")
+    response = re.search(rf"\b{re.escape(op)}(?:\s+function)?\s+shall\s+(.+)", statement, re.I)
+    if not response or not re.match(r"(?:dispatch|call|invoke)\b[^.!?;]*\b(?:callback|handler|routine|function)\b", response[1], re.I):
+        return None
+    code = bundle.get("catalog", {}).get(op)
+    signature = bundle.get("functions", {}).get(op, {})
+    if not code or "source" not in bundle or signature.get("returns") != "void":
+        return None
+    declaration, open_brace, rest = strip_comments(code["text"]).partition("{")
+    body, close_brace, trailing = rest.rpartition("}")
+    if (not open_brace or not close_brace or trailing.strip()
+            or not re.search(r"\b(?:__weak|__WEAK)\b|\b__attribute__\s*\(\(\s*weak\s*\)\)", declaration)):
+        return None
+    if not re.fullmatch(r"\s*(?:UNUSED\s*\(\s*[A-Za-z_]\w*\s*\)\s*;\s*)*(?:return\s*;\s*)?", body):
+        return None
+    unused = re.findall(r"\bUNUSED\s*\(\s*([A-Za-z_]\w*)\s*\)", body)
+    if unused:
+        files = tuple(sorted((row["path"], row["sha256"]) for row in bundle["delivery"]["files"] if row["path"].endswith((".c", ".h"))))
+        definitions = sealed_macro_definitions(bundle["source"], files).get("UNUSED", ())
+        if (not set(unused) <= {parameter["name"] for parameter in signature["params"]}
+                or len(definitions) != 1
+                or not re.fullmatch(r"\(([A-Za-z_]\w*)\)\(void\)(?:\1|\(\1\)|\(\(\1\)\))", next(iter(definitions)))):
+            return None
+    return {"operation": op, "path": code["path"], "locator": code["locator"], "source_sha256": code["sha256"],
+            "behavior": "The sealed default void function performs no call or dispatch. Assess the caller and any override separately."}
 
 
 @lru_cache(maxsize=8)
@@ -1890,7 +1928,7 @@ def register_clear_groups(bundle, op):
     if not sections or not any(row.get("discrete_fields") for _, row in sections):
         return []
     headers = tuple(sorted((row["path"], row["sha256"]) for row in bundle["delivery"]["files"] if row["path"].endswith(".h")))
-    definitions = sealed_bit_definitions(bundle["source"], headers)
+    definitions = sealed_macro_definitions(bundle["source"], headers)
     evidence = []
     for group in groups:
         details = []
@@ -1951,7 +1989,7 @@ def direct_bit_effects(bundle, contracts):
     if not any(writes.values()):
         return {}
     files = tuple(sorted((f["path"], f["sha256"]) for f in bundle["delivery"]["files"] if f["path"].endswith(".h")))
-    definitions = sealed_bit_definitions(bundle["source"], files)
+    definitions = sealed_macro_definitions(bundle["source"], files)
     known = {}
     for op, match in writes.items():
         if match is None:

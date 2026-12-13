@@ -7,8 +7,8 @@ from collections import Counter, defaultdict
 from ..common import load_yaml, sha256_bytes, sha256_file
 from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
-from .swe3_design import (REGISTER_CLEAR_EVIDENCE, assertion_evidence, bind_authority_digests,
-                          contradicts_register_clear_mask, op_material, register_clear_claims, rules)
+from .swe3_design import (REGISTER_CLEAR_EVIDENCE, WEAK_CALLBACK_EVIDENCE, assertion_evidence, bind_authority_digests,
+                          contradicts_register_clear_mask, op_material, register_clear_claims, rules, weak_callback_claim)
 from .swe3_handoff import SCOPES
 from .swe3_verification import UNIT_SPEC_BASELINES
 from .swe3_workproducts import unit_evidence
@@ -341,6 +341,8 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     errors.append("SWE3_REVIEW_FINDING_INCOMPLETE:" + key)
                 if finding and mask_claims and (expected := contradicts_register_clear_mask(mask_claims, row["action"])):
                     errors.append(f"SWE3_REVIEW_REGISTER_CLEAR_MASK:{key}:use the manual and delivered mask {expected}")
+                if key == "IQ-02" and WEAK_CALLBACK_EVIDENCE in source_paths and not finding:
+                    errors.append(f"SWE3_REVIEW_WEAK_CALLBACK_EFFECT:{key}:the sealed weak body performs no callback dispatch")
                 if presentation_source and finding and (
                     row["classification"] != "PRESENTATION" or row["work_product"] != "DECISION"
                     or row["target"] != presentation_source["path"] or row["quotation"] not in presentation_source["text"]
@@ -503,6 +505,8 @@ def specification_item_sources(bundle, op, sources, spec, item):
     result = [*sources, tasks.source(spec, item)]
     if claims := register_clear_claims(bundle, op, item):
         result.append(tasks.source(REGISTER_CLEAR_EVIDENCE, claims))
+    if weak_claim := weak_callback_claim(bundle, op, item):
+        result.append(tasks.source(WEAK_CALLBACK_EVIDENCE, weak_claim))
     return result
 
 
