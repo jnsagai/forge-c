@@ -92,6 +92,12 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .hall .name { font-size: 12px; color: var(--muted); }
 .hall .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; font-size: 12px; }
 .hall .facts b { font-family: var(--mono); font-weight: 500; display: block; font-size: 15px; }
+.hall-progress { display: grid; gap: 4px; min-width: 0; }
+.hall-progress .reading { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.hall-progress .reading strong { font-family: var(--mono); font-size: 14px; font-variant-numeric: tabular-nums; }
+.hall-progress .track { display: block; height: 4px; overflow: hidden; border-radius: 2px; background: var(--line); }
+.hall-progress .fill { display: block; height: 100%; background: var(--go); }
+.h-stopped .hall-progress .fill { background: var(--stop); }
 .hall .crates { display: flex; flex-wrap: wrap; gap: 4px; min-height: 18px; }
 .crate { font-family: var(--mono); font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--safety); color: var(--safety-ink); }
 .crate.idle { background: var(--lamp-off); color: var(--muted); }
@@ -887,6 +893,69 @@ function stationTile(st) {
 function hallTally(tally, label, description) {
   return tally ? `<div title="${description}"><span class="label">${label}</span><b>${tally.approved ?? "—"}/${tally.created ?? "—"}</b></div>` : "";
 }
+function completedFraction(done, total) {
+  return Number.isFinite(done) && Number.isFinite(total) && done >= 0 && total > 0 ? Math.min(done / total, 1) : 0;
+}
+function measuredCellFraction(cell) {
+  const bar = cell?.bar;
+  if (cell?.state === "done" || ["passed", "complete"].includes(bar?.step)) return 1;
+  if (bar?.kind === "measured") return completedFraction(bar.done, bar.total);
+  if (bar?.steps?.length) return completedFraction(bar.steps.filter((step) => step.status === "passed").length, bar.steps.length);
+  return 0;
+}
+function hallMilestones(hall) {
+  if (hall.swe2_progress?.cells.length) {
+    return hall.swe2_progress.cells.filter((cell) => cell.id !== "rework").map((cell) =>
+      cell.state === "complete" || cell.state === "skipped" ? 1 : completedFraction(cell.totals?.judged, cell.totals?.total));
+  }
+  if (hall.cells.some((cell) => cell.id === "swe3-intake")) {
+    return hall.cells.filter((cell) => cell.id !== "swe3-rework" && cell.state !== "idle").map((cell) => {
+      if (cell.state === "done") return 1;
+      if (cell.id === "swe3-specification") {
+        // The individual USPEC total grows with authoring. Use the fixed unit-set inventory.
+        const sets = cell.counters?.find(([label]) => label === "Unit specification sets reviewed");
+        const counts = /^(\d+)\s*\/\s*(\d+)$/.exec(sets?.[1] ?? "");
+        return counts ? completedFraction(Number(counts[1]), Number(counts[2])) : 0;
+      }
+      return measuredCellFraction(cell);
+    });
+  }
+  const cells = new Map(hall.cells.map((cell) => [cell.id, cell]));
+  if (!cells.has("author")) return [];
+  const frozen = measuredCellFraction(cells.get("freeze"));
+  const gate = cells.get("gate")?.bar;
+  const judged = ["PASS", "REWORK"].includes(gate?.decision);
+  const steps = [frozen || measuredCellFraction(cells.get("author")), frozen,
+    judged ? 1 : measuredCellFraction(cells.get("inspector")), gate?.step === "passed" ? 1 : 0];
+  if (cells.has("tools")) steps.push(measuredCellFraction(cells.get("tools")));
+  return steps;
+}
+function hallProgress(hall, focus) {
+  if (hall.id === "SHIP" || hall.state === "out") return "";
+  let value = null;
+  let label = "Progress";
+  let detail = "Waiting for progress evidence";
+  if (focus || hall.running.length === 1) {
+    if (["done", "carried"].includes(hall.state)) value = 100;
+    else if (hall.state === "pending") value = 0;
+    else {
+      const steps = hallMilestones(hall);
+      if (steps.length) {
+        value = Math.min(99, Math.floor(100 * steps.reduce((sum, step) => sum + step, 0) / steps.length));
+        detail = "Verified progress across equally weighted workflow milestones. Final acceptance completes the hall.";
+      }
+    }
+    if (value === 100) detail = hall.state === "carried" ? "Accepted evidence carried over from a previous order" : "Hall accepted for this order";
+    if (hall.state === "pending") detail = "The selected order has yet to reach this hall";
+  } else if (hall.entered > 0) {
+    label = "Orders passed";
+    value = Math.floor(100 * completedFraction(hall.passed, hall.entered));
+    detail = `${hall.passed} of ${hall.entered} orders passed this hall in the current shift`;
+  }
+  return `<span class="hall-progress" title="${esc(detail)}">
+    <span class="reading"><span class="label">${label}</span><strong>${value == null ? "—" : `${value}%`}</strong></span>
+    ${value == null ? "" : `<span class="track" aria-hidden="true"><span class="fill" style="width:${value}%"></span></span>`}</span>`;
+}
 function renderHalls(d) {
   const HALL_STATE = {working: "working", history: "history", idle: "idle", out: "out", pending: "waiting", carried: "done",
     done: "done", stopped: "stopped"};
@@ -903,7 +972,7 @@ function renderHalls(d) {
     const belt = halls[i + 1] ? `<div class="conveyor${h.running.length ? " moving" : ""}" aria-hidden="true"></div>` : "";
     return `<div class="hall-slot"><div class="hall-face"><button type="button" class="hall s-${HALL_STATE[h.state] || h.state} h-${h.state}" data-hall="${h.id}" aria-pressed="${h.id === selected}" aria-controls="hall-detail">
       <span class="top"><span><span class="code">${h.id}</span> <span class="name">${esc(h.name)}</span></span>${stack(true)}</span>
-      <span class="facts">${facts}</span>
+      <span class="facts">${facts}</span>${hallProgress(h, d.focus)}
       </button><div class="crates">${crates}</div></div>${belt}</div>`;
   }).join(""));
 }
