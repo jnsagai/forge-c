@@ -154,3 +154,26 @@ def test_faster_short_requests_alone_do_not_qualify_the_production_runtime(
         ("installed-1", 1, 262144, "installed", "f16"),
         ("candidate-2", 2, 262144, "candidate", "q8_0"),
     ] if concurrency else [])
+
+
+def test_optional_trial_drift_keeps_the_verified_worker_bootable(tmp_path, monkeypatch):
+    import runpy
+
+    from forge_factory.common import sha256_file
+
+    main = runpy.run_path(str(REPO_ROOT / "tools/swe3_batch_worker_start.py"))["main"]
+    worker, config = tmp_path / "worker.py", tmp_path / "config.json"
+    worker.write_text("# existing approved worker")
+    tasks.save(config, {"worker": str(worker), "worker_sha256": sha256_file(worker),
+                        "trial": str(tmp_path / "missing.py"), "trial_sha256": "a" * 64})
+    os = main.__globals__["os"]
+    started = []
+    monkeypatch.setattr(os, "execv", lambda exe, argv: started.append(argv[-1]))
+    main([str(config)])
+    assert started == [str(worker)]
+    with pytest.raises(ValueError, match="SWE3_BATCH_TRIAL_CHANGED"):
+        main(["--preflight", str(config)])
+    worker.write_text("# unexpected worker change")
+    with pytest.raises(ValueError, match="SWE3_BATCH_WORKER_CHANGED"):
+        main([str(config)])
+    assert started == [str(worker)]
