@@ -3156,3 +3156,16 @@ reproducers:
   - swe3.bind_static_elements
   root_cause: The author could redeclare a sealed C operation as an empty software-unit node, leaving two declarations of the same symbol.
   remedy: Retain the source-owned declaration, omit empty references to that same operation, and report genuine duplicate declarations together.
+- id: RPR-182
+  script: rpr182_swe3_pointer_writes.py
+  sha256: 02c80f302d481a26db2c27bf59ff87e7cf7a483b7529fb503a688f1ab9688b1c
+  symptom_signature: the SWE.3 author sees proven pointer writes only after a rejected contract
+  observed_in: Omniverse2 TIM SWE.3 module run 04, two first proposals rejected for writing through an input-only parameter
+  baseline_revision: fb0eed208cc8c69120f14b84b735b29fb65df383
+  fix_revision: c1468d7c947923ddd619552212dd6a8e4f09305b
+  error_codes:
+  - SWE3_PARAMETER_DIRECTION
+  operations:
+  - swe3.design_operation
+  root_cause: Contract validation identifies direct C pointer writes and the first author request omits those proven assignments.
+  remedy: Pass the same source-derived facts into the first proposal while revalidating and preserving any existing approved contract.
