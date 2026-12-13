@@ -3462,3 +3462,15 @@ reproducers:
   - swe3.compound_condition_fields
   root_cause: A redundant compound clause join triggered a full rewrite before the validator could expose the operation citation defect.
   remedy: Confirm the canonical join and the uniquely bound path, symbol and full line range while preserving behavior, verification and traces. Apply every existing validator.
+- id: RPR-204
+  script: rpr204_swe3_retry_keep_verified_draft.py
+  sha256: ef109f5960567aa213dca6b9975768145a0590ce332e4cedbd316068063990d3
+  symptom_signature: the SWE.3 author retry uses a regressed draft instead of verified progress
+  observed_in: Replayed against the Omniverse2 SWE.3 author task runner after investigating repeated amendments in TIM module run 08
+  baseline_revision: 4fe82b0f16b34c5e77c210edf1f9e5b466774eea
+  fix_revision: 18fb903e3e3b17b43be4d9644da62a9b10011d15
+  error_codes: []
+  operations:
+  - swe3.task_runner.perform
+  root_cause: The retry loop measured verified progress against the best set of findings while supplying and persisting the latest attempt even when it reintroduced a failure.
+  remedy: Continue from the draft with the strongest verified progress and its remaining findings. Keep rejected tries in the visit audit and preserve inspection independence.
