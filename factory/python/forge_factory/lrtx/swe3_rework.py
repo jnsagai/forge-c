@@ -105,12 +105,18 @@ def item_repair_brief(finding, interfaces, criteria):
     target = finding["scope_id"]
     item = interfaces["items"][target]
     operation = interfaces["operations"][item["operation"]]
+    target_label = re.fullmatch(rf"{re.escape(target)}(?:[\s.:]+(.+))?", finding["target"])
+    declared_fields = set(re.findall(r"\b\w+\b", target_label[1].casefold())) if target_label and target_label[1] else set()
+    named_fields = [field for field in ("statement", "oracle", "authority", "requirements") if field in declared_fields]
     quote = " ".join(finding["quotation"].split())
     matched_fields = [
         field for field in ("statement", "oracle", "authority")
         if quote and quote in " ".join(item[field].split())
     ]
     rule, = [rule for rule in criteria["uspec_quality"]["individual"] if rule["id"] == finding["check"]]
+    preserve = {"outside_scope": "Preserve specifications, diagrams and code outside the selected authorized target."}
+    if "requirements" not in named_fields:
+        preserve["swe1_trace"] = item["requirements"]
     return {
         "finding_id": finding["finding_id"],
         "criterion": {"id": rule["id"], "expected": rule["criterion"]},
@@ -119,6 +125,7 @@ def item_repair_brief(finding, interfaces, criteria):
         "unit": item["unit"],
         "operation": item["operation"],
         "reported_target": finding["target"],
+        "assigned_fields": named_fields or matched_fields,
         "fields_with_exact_quote": matched_fields,
         "inspector_observed": finding["evaluation"],
         "inspector_quote": finding["quotation"],
@@ -127,10 +134,8 @@ def item_repair_brief(finding, interfaces, criteria):
             "path": operation["path"], "locator": operation["locator"],
             "sha256": operation["source_sha256"], "item_authority": item["authority"],
         },
-        "preserve": {
-            "swe1_trace": item["requirements"],
-            "outside_scope": "Preserve specifications, diagrams and code outside the selected authorized target.",
-        },
+        "current_swe1_trace": item["requirements"],
+        "preserve": preserve,
         "recheck": finding["revalidation"],
     }
 

@@ -27,6 +27,7 @@ def test_item_repair_brief_binds_the_quote_source_trace_and_check(family):
     }
     brief = rework.item_repair_brief(finding, interfaces, criteria)
     assert brief["fields_with_exact_quote"] == ["statement"] and brief["inspector_quote"] == quote
+    assert brief["assigned_fields"] == ["statement"]
     assert brief["item"] == item_id and brief["operation"] == operation and brief["unit"] == unit
     assert brief["criterion"] == {"id": "IQ-05", "expected": criterion["criterion"]}
     assert brief["recheck"] == ["IQ-05"] and brief["preserve"]["swe1_trace"] == ["SWR-003"]
@@ -35,6 +36,14 @@ def test_item_repair_brief_binds_the_quote_source_trace_and_check(family):
     unmatched = rework.item_repair_brief({**finding, "quotation": "outside the frozen item"}, interfaces, criteria)
     assert unmatched["fields_with_exact_quote"] == []
     assert rework.item_repair_brief({**finding, "group": "units"}, interfaces, criteria) is None
+    trace_rule = {"id": "IQ-12", "criterion": "Keep the trace narrative and structured allocation consistent."}
+    criteria["uspec_quality"]["individual"].append(trace_rule)
+    trace_finding = {**finding, "check": "IQ-12", "target": f"{item_id} authority narrative and requirements field",
+                     "quotation": "Delivered C", "revalidation": ["IQ-12"]}
+    trace_brief = rework.item_repair_brief(trace_finding, interfaces, criteria)
+    assert trace_brief["assigned_fields"] == ["authority", "requirements"]
+    assert trace_brief["fields_with_exact_quote"] == ["authority"]
+    assert trace_brief["current_swe1_trace"] == ["SWR-003"] and "swe1_trace" not in trace_brief["preserve"]
 
 
 @pytest.mark.parametrize(("correction", "op"), [
