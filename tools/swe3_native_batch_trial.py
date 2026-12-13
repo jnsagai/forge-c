@@ -149,6 +149,19 @@ def expected_arguments(args, slots, context, mtp, cache):
     )
 
 
+def trial_environment(root, plan, name, context):
+    scratch = root / f"arm-state-{name}"
+    return {
+        **os.environ,
+        "FORGE_STATE_DIR": str(scratch),
+        "FORGE_DATA_ROOT": str(scratch),
+        "FORGE_LRTX_PROFILE": plan["profile"],
+        "FORGE_LRTX_CONTEXT_TOKENS": str(context),
+        "FORGE_GATEWAY_LIVE_TAP": "",
+        "FORGE_GATEWAY_ROUTES": "{}",
+    }
+
+
 def run_arm(root, cfg, plan, profile_data, gpu_id, name, slots, context, *, ollama, cache):
     arm_path = root / f"arm-{name}.json"
     status_path = root / "benchmark-status.json"
@@ -161,6 +174,7 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, name, slots, context, *, olla
     metrics = {"max_active": 0}
     memory = []
     sampling = threading.Event()
+    trial_env = trial_environment(root, plan, name, context)
 
     def observe_gpu():
         while not sampling.is_set():
@@ -171,7 +185,7 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, name, slots, context, *, olla
             sampling.wait(2)
 
     with ExitStack() as cleanup:
-        model_env = {**os.environ, **profile_data["runtime"]["ollama"], "OLLAMA_HOST": f"127.0.0.1:{PORTS[0]}",
+        model_env = {**trial_env, **profile_data["runtime"]["ollama"], "OLLAMA_HOST": f"127.0.0.1:{PORTS[0]}",
                      "OLLAMA_MODELS": cfg["models"], "OLLAMA_KEEP_ALIVE": "30m", "OLLAMA_DEBUG": "0",
                      "OLLAMA_NO_CLOUD": "1", "OLLAMA_KV_CACHE_TYPE": cache,
                      "CUDA_VISIBLE_DEVICES": gpu_id, "OLLAMA_NUM_PARALLEL": str(slots),
@@ -185,7 +199,7 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, name, slots, context, *, olla
             raise ValueError("SWE3_BATCH_MODEL_DIGEST_CHANGED")
         reasoning = profile_data["gateway"]["reasoning"]
         for port, policy in ((PORTS[1], reasoning), (PORTS[2], {**reasoning, model: {"effort": "none"}})):
-            gateway_env = {**os.environ, "FORGE_STATE_DIR": str(root / f"meters-{name}-{port}"),
+            gateway_env = {**trial_env, "FORGE_STATE_DIR": str(root / f"meters-{name}-{port}"),
                            "FORGE_GATEWAY_REQUIRE_GPU": "1", "FORGE_GATEWAY_MAX_INFLIGHT": str(slots),
                            "FORGE_GATEWAY_MAX_QUEUE": str(slots), "FORGE_GATEWAY_MAX_WAIT_S": "60",
                            "FORGE_GATEWAY_DROP_RETRIES": "0", "FORGE_GATEWAY_REQUEST_TIMEOUT_S": "600",
@@ -206,7 +220,7 @@ def run_arm(root, cfg, plan, profile_data, gpu_id, name, slots, context, *, olla
         sampler = threading.Thread(target=observe_gpu, daemon=True)
         sampler.start()
         try:
-            env = {**os.environ, "FORGE_LRTX_GATEWAY_URL": f"http://127.0.0.1:{PORTS[1]}/v1",
+            env = {**trial_env, "FORGE_LRTX_GATEWAY_URL": f"http://127.0.0.1:{PORTS[1]}/v1",
                    "FORGE_SWE3_INSPECTOR_OUTPUT_RECOVERY_URL": f"http://127.0.0.1:{PORTS[2]}/v1"}
             subprocess.run([sys.executable, "-Bm", "forge_factory.lrtx.swe3_batch_comparison", "arm", cfg["plan"],
                             str(slots), str(context), str(arm_path)], env=env, check=True, timeout=ARM_TIMEOUT)

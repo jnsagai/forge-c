@@ -108,6 +108,17 @@ def test_native_batch_observes_distinct_tasks_in_gpu_slots(trial, concurrent):
     assert metrics["max_active"] == (2 if concurrent else 1)
 
 
+def test_native_trial_inherits_the_pinned_profile_without_the_live_state_or_raw_tap(tmp_path, trial, monkeypatch):
+    monkeypatch.setenv("FORGE_STATE_DIR", "/live-state")
+    monkeypatch.setenv("FORGE_GATEWAY_LIVE_TAP", "/live-tap")
+    config = trial.trial_environment(tmp_path, {"profile": "pinned-profile"}, "candidate-2", 131072)
+    assert config["FORGE_STATE_DIR"] == config["FORGE_DATA_ROOT"] == str(tmp_path / "arm-state-candidate-2")
+    assert config["FORGE_LRTX_PROFILE"] == "pinned-profile"
+    assert config["FORGE_LRTX_CONTEXT_TOKENS"] == "131072"
+    assert config["FORGE_GATEWAY_LIVE_TAP"] == ""
+    assert config["FORGE_GATEWAY_ROUTES"] == "{}"
+
+
 def test_native_batch_requires_the_existing_owner_release_proof(tmp_path, trial):
     import json
 
