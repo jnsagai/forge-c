@@ -128,6 +128,42 @@ def test_native_stage_rejects_a_module_profile_substitution(tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize("module", ["tim", "spi"])
+def test_staged_order_preserves_unchanged_specification_ids_after_a_single_split(tmp_path, module):
+    from forge_factory.lrtx import swe3_phase as phase
+    from forge_factory.lrtx.swe3_workproducts import operation_items
+
+    operation = f"HAL_{module.upper()}_Configure"
+    unit = {"id": "SWU-HAL-01", "operations": [{"operation": operation, "scenario": "SC-CONFIGURE"}]}
+    row, = unit["operations"]
+
+    def receipt(labels):
+        body = {"task": f"spec-{operation}", "key": tasks.identity(labels),
+                "answer": {"items": [{"statement": label, "requirements": ["SWR-003"]} for label in labels]}}
+        return {**body, "receipt_sha256": tasks.identity(body)}
+
+    earlier = receipt(["clear fields during initialization", "select internal clock", "release the lock"])
+    drafted = receipt(["clear selected fields", "clear the trigger selection", "select internal clock", "release the lock"])
+    output = phase.preserve_specification_positions(tmp_path, drafted, earlier)
+    old_items, new_items = (operation_items(unit, row, r, unit) for r in (earlier, output))
+    assert new_items["USPEC-HAL-01-01002"] == old_items["USPEC-HAL-01-01002"]
+    assert new_items["USPEC-HAL-01-01003"] == old_items["USPEC-HAL-01-01003"]
+    assert new_items["USPEC-HAL-01-01004"]["statement"] == "clear the trigger selection"
+    saved = tmp_path / "tasks" / output["task"] / (output["key"] + ".json")
+    assert tasks.checked_receipt(saved, output["key"]) == output
+    assert output["item_order_evidence"] == {
+        "draft_receipt": drafted["receipt_sha256"],
+        "previous_specification": earlier["receipt_sha256"],
+    }
+
+    for changed in (
+        receipt(["clear selected fields", "clear the trigger selection", "select internal clock", "release the new lock"]),
+        receipt(["clear selected fields", "clear the trigger selection", "release the lock", "select internal clock"]),
+        receipt(["clear selected fields", "select internal clock", "clear the trigger selection", "release the lock"]),
+    ):
+        assert phase.preserve_specification_positions(tmp_path, changed, earlier) == changed
+
+
+@pytest.mark.parametrize("module", ["tim", "spi"])
 def test_staged_order_checkpoints_each_units_work_and_publishes_separate_cells(tmp_path, monkeypatch, module):
     from types import SimpleNamespace
 

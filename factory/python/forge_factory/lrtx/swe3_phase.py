@@ -15,7 +15,7 @@ from . import swe3_order as orders
 from .swe2_acceptance import identity, lock, read
 from .swe3_handoff import review_profile
 from .swe3_sources import open_sources
-from .swe3_tasks import ContinueStage, TaskRunner, native_batch, save
+from .swe3_tasks import ContinueStage, TaskRunner, native_batch, previous_orders, save
 
 
 def publish(root, name, state, completed=0, total=1, *, keep_counts=False, **fields):
@@ -57,6 +57,57 @@ def checkpoint(root, order, scope, name, produce=None):
     body = {**binding, "evidence": result}
     save(path, {**body, "sha256": identity(body)})
     return result
+
+
+def preserve_specification_positions(root, receipt, prior):
+    """Keep earlier item IDs when one reviewed obligation expands into several."""
+    earlier = prior["answer"]["items"]
+    drafted = receipt["answer"]["items"]
+    if len(drafted) <= len(earlier):
+        return receipt
+    before = [identity(item) for item in earlier]
+    after = [identity(item) for item in drafted]
+    if len(set(before)) != len(before) or len(set(after)) != len(after):
+        return receipt
+    after_positions = {digest: index for index, digest in enumerate(after)}
+    matched = [after_positions.get(digest) for digest in before]
+    missing = [index for index, position in enumerate(matched) if position is None]
+    if len(missing) != 1:
+        return receipt
+    replaced, = missing
+    retained = [position for position in matched if position is not None]
+    if retained != sorted(retained):
+        return receipt
+    start = matched[replaced - 1] + 1 if replaced else 0
+    stop = matched[replaced + 1] if replaced + 1 < len(earlier) else len(drafted)
+    if stop - start != len(drafted) - len(earlier) + 1:
+        return receipt
+    # Keep one replacement at the original ordinal. Append the new siblings after the existing items.
+    matched[replaced] = start
+    items = [*(drafted[position] for position in matched), *drafted[start + 1:stop]]
+    if items == drafted:
+        return receipt
+    provenance = {"draft_receipt": receipt["receipt_sha256"], "previous_specification": prior["receipt_sha256"]}
+    body = {key: value for key, value in receipt.items() if key not in ("answer", "receipt_sha256", "key")}
+    body.update(answer={"items": items}, item_order_evidence=provenance, key=identity({**provenance, "items": items}))
+    sealed = {**body, "receipt_sha256": identity(body)}
+    save(root / "tasks" / sealed["task"] / (sealed["key"] + ".json"), sealed)
+    return sealed
+
+
+def prior_reviewed_specifications(root, order, unit, previous):
+    for ancestor in previous_orders(root, previous):
+        if ancestor == root:
+            continue
+        earlier = orders.load_order(ancestor)
+        if (
+            earlier["criteria_sha256"] != order["criteria_sha256"] or unit not in earlier["units"]
+            or not (ancestor / "stages" / f"unit-{unit['id']}-specification-review.json").is_file()
+        ):
+            continue
+        checkpoint(ancestor, earlier, unit["id"], "specification-review")
+        return checkpoint(ancestor, earlier, unit["id"], "specifications")
+    return {}
 
 
 def inspection_slots(runner):
@@ -162,12 +213,17 @@ def staged_design(root, order, bundle, criteria, runner):
 
         def author_specs():
             retained = design.inherited_reviewed_specs(root, order, bundle, unit_designs, runner.previous)
+            prior_items = prior_reviewed_specifications(root, order, unit, runner.previous)
             result = {}
             for op in operation_ids:
                 drafted = authored + sum(len(r["answer"]["items"]) for r in result.values())
                 publish(root, "specification", "RUNNING", reviewed, drafted, keep_counts=True, **progress, operation=op,
                         authored=drafted, reviewed=reviewed, approved=approved, findings=spec_findings)
-                result[op] = retained.get(op) or design.spec_operation(runner, bundle, unit, op, unit_designs[op])
+                if op in retained:
+                    result[op] = retained[op]
+                    continue
+                receipt = design.spec_operation(runner, bundle, unit, op, unit_designs[op])
+                result[op] = preserve_specification_positions(root, receipt, prior_items[op]) if op in prior_items else receipt
             return result
 
         specifications = checkpoint(root, order, uid, "specifications", author_specs)
