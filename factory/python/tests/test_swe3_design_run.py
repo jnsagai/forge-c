@@ -2767,6 +2767,24 @@ def test_uspec_citations_use_the_delivered_callable_and_constant_indices(family)
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE_DRIVER"])
+def test_uspec_oracle_source_range_is_bound_to_the_evidenced_c_excerpt(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"Driver_{family}_Read"
+    source = {"text": f"void {op}(void) {{ Observe(); }}", "path": "software/driver.c", "locator": f"{op}:L50-L70"}
+    oracle = "Observe the read. Locator: reference manual L40-L75; source register load L40-L75."
+    item = {"statement": f"The {op} function shall read the selected register.",
+            "authority": f"{op} register load L50-L70", "oracle": oracle}
+    issue, = design.specification_behavior_issues({}, op, item, source)
+    assert issue.startswith("SWE3_USPEC_ORACLE_REFERENCE:L40-L75:") and source["locator"] in issue
+    correct = {**item, "oracle": oracle.replace("source register load L40-L75", "source register load L55-L56")}
+    assert not design.specification_behavior_issues({}, op, correct, source)
+    assert not design.specification_behavior_issues({}, op, {**item, "authority": "Manual section 3."}, source)
+    helper = {"text": "void Support(void) {}", "path": "include/helper.h", "locator": "Support:L35-L80"}
+    assert not design.specification_behavior_issues({}, op, item, {**source, "support": [helper]})
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE_DRIVER"])
 def test_uspec_requires_the_source_return_literal_in_its_response_and_oracle(family):
     from forge_factory.lrtx import swe3_design as design
 

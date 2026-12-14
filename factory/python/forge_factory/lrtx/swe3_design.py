@@ -754,6 +754,26 @@ def c_symbol_reference_issues(text, operation_code, reason):
     return issues
 
 
+def oracle_source_range_issues(item, operation_code):
+    """Check a source-labeled range in the oracle's locator against its bound C evidence."""
+    locator = operation_code.get("locator", "")
+    operation, _, lines = locator.partition(":")
+    authority = item.get("authority", "")
+    if not C_IDENTIFIER.fullmatch(operation) or not re.fullmatch(r"L\d+-L\d+", lines):
+        return []
+    if not re.search(rf"\b{re.escape(operation)}\b[^;\n]*\b{re.escape(lines)}\b", authority):
+        return []
+    trailer = re.split(r"\blocator\s*:\s*", item["oracle"], maxsplit=1, flags=re.I)
+    if len(trailer) != 2:
+        return []
+    spans = [tuple(map(int, match.groups())) for excerpt in (operation_code, *operation_code.get("support", []))
+             if (match := re.search(r":L(\d+)-L(\d+)$", excerpt["locator"]))]
+    references = re.finditer(r"(?:^|;)\s*(?:delivered\s+)?source(?:\s+[A-Za-z_]\w*){0,4}\s+"
+                             r"(L(\d+)\s*[-–]\s*L(\d+))\s*(?=[.;]|$)", trailer[1], re.I)
+    return [f"SWE3_USPEC_ORACLE_REFERENCE:{ref[1]}:use a range from the supplied C evidence, such as {locator}."
+            for ref in references if not any(start <= int(ref[2]) <= int(ref[3]) <= end for start, end in spans)]
+
+
 def authority_issues(item, operation_code=None):
     if re.search(r"</?br\s*/?>", item["authority"], flags=re.I):
         return ["SWE3_USPEC_AUTHORITY_UNRESOLVED:remove the markup and give the exact supplied authority and locator"]
@@ -1161,6 +1181,8 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
     oracle = c_symbol_reference_issues(item["oracle"], operation_code, "SWE3_USPEC_ORACLE_REFERENCE")
+    if operation_code:
+        oracle.extend(oracle_source_range_issues(item, operation_code))
     oracle.extend(direct_bit_specification_issues(bundle, op, item))
     oracle.extend(f"SWE3_USPEC_REGISTER_CLEAR_MASK:{claim['register']}:{claim['written_mask']} conflicts with "
                   f"{claim['expected_mask']} from the manual and delivered mask definitions. "
