@@ -300,6 +300,20 @@ def test_uspec_removes_the_extra_separator_before_the_generated_comma(family):
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_uspec_keeps_each_exact_parent_once_without_changing_allocation(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Stop_DMA"
+    fields = {"form": "unconditional", "condition": "", "response": "stop the transfer", "oracle": "Observe the transfer.",
+              "authority": "Delivered C L6-L8.", "requirements": ["SWR-009", "SWR-003", "SWR-009", "SWR-003"]}
+    rendered = design.spec_item(operation, fields)
+    assert rendered == design.spec_item(operation, {**fields, "requirements": ["SWR-009", "SWR-003"]})
+    assert fields["requirements"] == ["SWR-009", "SWR-003", "SWR-009", "SWR-003"]
+    assert not design.specification_issues(operation, {"SWR-003", "SWR-009"}, {"items": [rendered]})
+    assert design.specification_issues(operation, {"SWR-009"}, {"items": [rendered]})
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_operation_coverage_allows_an_architecture_derived_sibling(family):
     from forge_factory.lrtx import structured, swe3_design as design
     from forge_factory.lrtx.swe3_workproducts import operation_items

@@ -178,7 +178,8 @@ def spec_item(operation, fields, operation_code=None):
     }
     if not parsed or parsed[0] != aim[form]:
         raise ValueError(f"SWE3_USPEC_FORM:{form}:supply a condition matching this EARS form")
-    return {"statement": statement, "oracle": fields["oracle"], "requirements": fields["requirements"],
+    parents = list(dict.fromkeys(fields["requirements"]))
+    return {"statement": statement, "oracle": fields["oracle"], "requirements": parents,
             "authority": bind_authority_digests(fields["authority"], operation_code)}
 
 
