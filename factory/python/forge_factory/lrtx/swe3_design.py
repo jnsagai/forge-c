@@ -130,7 +130,7 @@ SPECIFICATION_RESPONSE_DELIMITER = re.compile(
 )
 # Remove a trailing clause separator at the generated comma while preserving constants and abbreviations.
 SPECIFICATION_CONDITION_TERMINATOR = re.compile(
-    r"(?:(?P<end>[)\]]|(?<![\w.])[A-Za-z_]\w+)\.|(?<=[\w)\]]);)(?P<separator>, (?:then )?)$"
+    r"(?:(?P<end>[)\]}]|(?<![\w.])[A-Za-z_]\w+)\.|(?<=[\w)\]}]);)(?P<separator>, (?:then )?)$"
 )
 SPECIFICATION_MODAL_VERBS = {
     "accepts": "accept",

@@ -253,6 +253,8 @@ def test_typed_ears_response_does_not_change_the_condition_form(operation):
         ("HAL_TIM_SlaveConfig", "while", "ratio equals 1.", "While ratio equals 1.,"),
         ("HAL_SPI_Transfer", "when", "the US code is U.S.", "When the US code is U.S.,"),
         ("HAL_SPI_Transfer", "when", "the revision is 1.2 and TXE is set.", "When the revision is 1.2 and TXE is set,"),
+        ("FutureDriver_Stop", "when", "the channel is in {FIRST, SECOND}.", "When the channel is in {FIRST, SECOND},"),
+        ("FutureDriver_Stop", "if", "the channel is in {FIRST, SECOND};", "If the channel is in {FIRST, SECOND}, then"),
     ],
 )
 def test_typed_ears_removes_a_sentence_period_at_the_generated_clause_separator(operation, form, condition, expected_prefix):
