@@ -440,8 +440,10 @@ def test_atomicity_repair_replaces_only_the_named_item_and_appends_its_second_ob
     "Split into four separate USPEC entries, with an independent oracle for each.",
     "Restructure into a single scoped prohibition (e.g., shall not access any listed registers) "
     "or split into four separate USPECs, one per prohibition.",
+    "Split the compound effect constraint into separate USPEC entries (one per mechanism) "
+    "or restate it as one obligation.",
 ])
-def test_atomicity_repair_handles_all_four_explicit_obligations(tmp_path, monkeypatch, family, action):
+def test_atomicity_repair_handles_all_four_assigned_obligations(tmp_path, monkeypatch, family, action):
     from forge_factory.lrtx import structured
 
     unit, operation = "SWU-HAL-03", f"HAL_{family}_Start"
@@ -470,7 +472,9 @@ def test_atomicity_repair_handles_all_four_explicit_obligations(tmp_path, monkey
     })
     order = {"order_sha256": "order", "units": [{"id": unit, "operations": [{"operation": operation}]}]}
     finding = {"group": "items", "scope_id": target, "check": "IQ-05", "finding_id": f"items/{target}/IQ-05",
-               "required_action": action}
+               "work_product": "USPEC", "required_action": action,
+               "evaluation": "This bundles four independently judgeable negative obligations: "
+                             "(1) state unchanged, (2) no locking, (3) no callback, (4) status register unchanged."}
     plan = {"action": "SPLIT_USPEC", "target": target}
     bundle = {"manifest": {"code_mode": "READ_ONLY"}}
     monkeypatch.setattr(rework.design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}]})
@@ -513,6 +517,10 @@ def test_atomicity_repair_recognizes_an_explicit_refinement_count():
     assert rework.assigned_split_count({"required_action": "Do not rewrite or split into four separate USPECs."}) == 2
     ambiguous = "Rewrite as one obligation or split into four USPECs or split into three refinements."
     assert rework.assigned_split_count({"required_action": ambiguous}) == 2
+    partial = {"group": "items", "check": "IQ-05", "work_product": "USPEC",
+               "required_action": "Split into separate USPEC entries (one per mechanism).",
+               "evaluation": "It bundles five independently testable obligations: (1) state, (2) lock, (4) callback."}
+    assert rework.assigned_split_count(partial) == 2
 
 
 def test_next_rework_sees_the_actual_comparison_for_the_same_finding():

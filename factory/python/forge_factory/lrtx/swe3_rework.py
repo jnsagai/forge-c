@@ -62,7 +62,7 @@ def assigned_oracle_only(finding):
 
 
 def assigned_split_count(finding):
-    """Use the inspector's explicit split size and preserve the two-item default."""
+    """Use an explicit split size or the inspector's complete, assigned enumeration."""
     action = finding.get("required_action", finding.get("action", "")).strip()
     counts = {word: count for count, word in enumerate(
         ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), start=2,
@@ -79,6 +79,21 @@ def assigned_split_count(finding):
             return counts[count]
         if re.fullmatch(r"[2-9]|[1-9][0-9]", count):
             return int(count)
+    one_per = (r"Split\b[^.!?\n]{0,80}?\binto\s+separate\s+(?:USPEC\s+entries|USPECs?|obligations?)"
+               r"\s*[,(:-]\s*one\s+per\b")
+    if (finding.get("group") == "items" and finding.get("check") == "IQ-05"
+            and finding.get("work_product") == "USPEC" and re.match(one_per, action, re.I)):
+        list_assignment = re.search(
+            r"\b(\w+)\s+independently\s+(?:judgeable|testable|verifiable)\s+(?:negative\s+)?"
+            r"obligations\s*:\s*([^.!?\n]+)", finding.get("evaluation", ""), re.I,
+        )
+        if list_assignment:
+            labels = re.findall(r"(?<!\S)\(([1-9]\d?)\)\s+(?=\S)", list_assignment[2])
+            count = len(labels)
+            stated = list_assignment[1].casefold()
+            if (count > 2 and labels == [str(i) for i in range(1, count + 1)]
+                    and (counts.get(stated) == count or stated == str(count))):
+                return count
     return 2
 
 
