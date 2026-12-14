@@ -3712,3 +3712,17 @@ reproducers:
   - swe3.derived_trace_issues
   root_cause: The deterministic checker enforced the scenario locator and the operation-wide parent union but failed to compare a positive direct trace statement in an item's authority with its structured parents.
   remedy: Require every explicitly claimed direct refinement to be present in the item's structured links. Keep scenario-derived items and source context valid without inventing allocation.
+- id: RPR-222
+  script: rpr222_swe3_bare_schema_placeholders.py
+  sha256: b771dd8c7d18f48a01e7bcbffa61db75758231736c651c98e641db837fe34f52
+  symptom_signature: the SWE.3 checker accepts bare template labels as an EARS condition or response
+  observed_in: Omniverse2 TIM SWE.3 run 10 published the words placeholder and status as the only condition and action in its callback unregistration specification
+  baseline_revision: e87987398bf9a6adabfc96da0274ac9db60871f2
+  fix_revision: 53553146bb21c999ad4e127aeae0681ca4dfcbaa
+  error_codes:
+  - SWE3_USPEC_SCHEMA_PLACEHOLDER
+  operations:
+  - swe3.specification_issues
+  - swe3.spec_operation
+  root_cause: The factory accepted the EARS sentence structure and looked only for placeholders written with angle brackets, so bare template labels passed local validation.
+  remedy: Reject a bare template label occupying an entire EARS condition or response. Preserve source-backed phrases that contain the same words as part of a complete condition or observable action.
