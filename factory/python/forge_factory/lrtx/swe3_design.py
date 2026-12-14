@@ -513,13 +513,79 @@ def design_operation(runner, bundle, unit, op, repair=None):
                     "instruction": "The delivered C body assigns through these pointers. Classify them as inout "
                                    "when their incoming fields are also read, or as out otherwise.",
                 })]
-            result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria, repair=repair)
+            if repair is None and isinstance(runner, tasks.TaskRunner) and runner.previous:
+                result = recover_contract_identifiers(runner, task, op, signature, code, instructions, sources, schema,
+                                                      verify, criteria)
+            if result is None:
+                result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria, repair=repair)
     if prior is None:
         return result
     merged = {key: value for key, value in result.items() if key != "receipt_sha256"}
     merged.update(answer={**prior, **result["answer"]}, repair_receipt=result["receipt_sha256"],
                   prior_contract_sha256=identity(prior))
     return {**merged, "receipt_sha256": identity(merged)}
+
+
+def contract_identifier_replacements(op, signature, code, issues):
+    types = {match[1] for param in signature["params"] if (match := POINTER_TYPE.search(param["type"]))}
+    family = op.split("_")[1] if re.match(r"(?:HAL|LL)_[A-Z0-9]+_", op) else ""
+    selector = f"USE_HAL_{family}_REGISTER_CALLBACKS"
+    symbols = set(C_IDENTIFIER.findall(code))
+    replacements = {}
+    for issue in issues:
+        category, _, detail = issue.partition(":")
+        alias = detail.partition(":")[0]
+        if category == "SWE3_PARAMETER_TYPE_CASE":
+            candidates = {name for name in types if name.casefold() == alias.casefold()}
+            if len(candidates) != 1:
+                return {}
+            replacements[alias], = candidates
+        elif (category == "SWE3_VENDOR_IDENTIFIER" and family and selector in symbols
+              and alias not in symbols and alias.casefold() == f"USE_{family}_REGISTER_CALLBACKS".casefold()):
+            replacements[alias] = selector
+        else:
+            return {}
+    return replacements
+
+
+def recover_contract_identifiers(runner, task, op, signature, code, instructions, sources, schema, verify, criteria):
+    """Reuse a sealed draft only when exact source substitutions resolve every failed check."""
+    def candidate(doc):
+        replacements = contract_identifier_replacements(op, signature, code, verify(doc))
+        if not replacements:
+            return doc, {}
+        text = json.dumps(doc, ensure_ascii=False)
+        corrected = json.loads(C_IDENTIFIER.sub(lambda token: replacements.get(token[0], token[0]), text))
+        return corrected, replacements
+
+    def verify_draft(doc):
+        corrected, replacements = candidate(doc)
+        return verify(corrected) if replacements else ["SWE3_CONTRACT_IDENTIFIER_BINDING:no exact source-bound correction"]
+
+    draft = runner.perform("author", task, instructions, sources, schema, verify_draft, criteria=criteria, proposal_only=True)
+    if not draft:
+        return None
+    corrected, replacements = candidate(draft["answer"])
+    fields = {old: {"type": "string", "enum": [new]} for old, new in replacements.items()}
+
+    def confirm(answer):
+        return [] if answer["symbols"] == replacements and not verify(corrected) else [
+            "SWE3_CONTRACT_IDENTIFIER_BINDING:confirm the exact source-bound identifiers for the retained contract",
+        ]
+
+    confirmation = runner.perform(
+        "author", "bind-contract-identifiers-" + op,
+        "Confirm the exact delivered type and callback configuration symbol for the retained operation contract. "
+        "The factory applies only these whole-identifier corrections and revalidates the contract.",
+        [tasks.source("prior-contract-proposal", draft["proposal_sha256"]),
+         tasks.source("verified-contract-identifiers", replacements)],
+        tasks.obj(symbols=tasks.obj(**fields)), confirm, criteria=criteria, reserve=1500,
+    )
+    body = {key: value for key, value in draft.items() if key != "proposal_sha256"}
+    body.update(answer=corrected, prior_proposal=draft["proposal_sha256"], identifier_receipt=confirmation["receipt_sha256"])
+    result = {**body, "receipt_sha256": tasks.identity(body)}
+    tasks.save(runner.run / "tasks" / task / (result["key"] + ".json"), result)
+    return result
 
 
 def derived_trace_issues(item, scenario):

@@ -566,6 +566,54 @@ def test_vendor_identifier_feedback_names_only_an_unambiguous_delivered_spelling
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_operation_contract_reuses_a_draft_with_only_source_bound_identifier_fixes(tmp_path, monkeypatch, family):
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
+
+    op = f"HAL_{family}_Init"
+    typ, alias = f"{family}_HandleTypeDef", f"{family.title()}_HandleTypeDef"
+    macro, short = f"USE_HAL_{family}_REGISTER_CALLBACKS", f"USE_{family}_REGISTER_CALLBACKS"
+    code = f"void {op}({typ} *handle) {{\n#if {macro} == 1\n    handle->State = READY;\n#endif\n}}"
+    file = tmp_path / "driver.c"
+    file.write_text(code)
+    signature = {"params": [{"name": "handle", "type": f"{typ} *"}]}
+    bundle = {"source": tmp_path, "functions": {op: signature}, "catalog": {op: {"text": code}},
+              "delivery": {"files": [{"path": file.name, "sha256": sha256_file(file)}]}}
+    monkeypatch.setattr(design, "op_material", lambda *_: [tasks.source("delivered-C", code)])
+    draft = {"purpose": "Initialize the operation.",
+             "parameters": [{"name": "handle", "direction": "inout", "domain": f"{alias} pointer", "constraints": "Valid handle."}],
+             "ordered_behavior": [f"Set the state when {short} == 1."], "returned": "No status.",
+             "effects": "Only the selected state changes."}
+    seals = {"key": "d" * 64, "task": f"design-{op}", "answer": draft, "proposal_sha256": "sealed-proposal"}
+    asked = []
+
+    class Author(tasks.TaskRunner):
+        run = tmp_path
+        previous = tmp_path / "prior"
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author"
+            if kwargs.get("receipt_only"):
+                return None
+            asked.append(task)
+            if kwargs.get("proposal_only"):
+                assert not verify(draft)
+                assert verify({**draft, "ordered_behavior": [f"Call HAL_{family}_FakeOperation."]})
+                return seals
+            assert task == f"bind-contract-identifiers-{op}"
+            answer = {"symbols": {alias: typ, short: macro}}
+            assert verify({"symbols": {alias: alias, short: macro}}) and not verify(answer)
+            return {"receipt_sha256": "confirmed-identifiers", "answer": answer}
+
+    result = design.design_operation(Author.__new__(Author), bundle, {}, op)
+    assert asked == [f"design-{op}", f"bind-contract-identifiers-{op}"]
+    assert result["answer"] == {**draft, "parameters": [{**draft["parameters"][0], "domain": f"{typ} pointer"}],
+                                "ordered_behavior": [f"Set the state when {macro} == 1."]}
+    assert result["identifier_receipt"] == "confirmed-identifiers" and result["prior_proposal"] == "sealed-proposal"
+    assert tasks.checked_receipt(tmp_path / "tasks" / f"design-{op}" / (result["key"] + ".json"), result["key"]) == result
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_packet_metadata_hash_only_requires_a_scoped_authority_correction(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
 
