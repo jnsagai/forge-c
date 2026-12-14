@@ -1469,11 +1469,18 @@ def assertion_build_scope_issues(bundle, item, operation_code):
     )
     oracle_variant = re.match(r"\s*(?:compile|build)\b[^.;\n]{0,80}\b(?:with|under|using)\s+[`\"]?USE_FULL_ASSERT"
                               r"(?:\b[`\"]?\s+(?:enabled|defined)\b|\s*=\s*1\b)", item.get("oracle", ""), re.I)
-    if not (oracle_variant or (requests_assertion and variant)):
+    inconsistent_expansion = re.search(
+        r"\bno[- ]op\s+assert(?:ion)?\s+(?:build|variant)\s*\(\s*[`\"]?assert_param[`\"]?"
+        r"\s+(?:compiles|expands)\s+to\s+[^?;:\n]{1,80}\?[^:;\n]{1,80}:\s*\(?\s*[`\"]?assert_failed\b",
+        item["statement"] + "\n" + item.get("oracle", ""), re.I,
+    )
+    if not (oracle_variant or inconsistent_expansion or (requests_assertion and variant)):
         return []
     code = strip_comments(operation_code["text"])
     facts, _ = assertion_evidence(bundle, code)
-    if facts.get("assert_param_effect") != "NO_OP" or (not oracle_variant and re.search(r"\bassert_failed\s*\(", code)):
+    if facts.get("assert_param_effect") != "NO_OP":
+        return []
+    if not (oracle_variant or inconsistent_expansion) and re.search(r"\bassert_failed\s*\(", code):
         return []
     return ["SWE3_USPEC_ASSERTION_BUILD_SCOPE:the approved build expands assert_param to a no-op. "
             "Scope the obligation and its oracle to the approved build and the delivered invocation constraints."]

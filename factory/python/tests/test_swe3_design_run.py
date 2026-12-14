@@ -3422,6 +3422,32 @@ def test_uspec_normative_assertion_requires_an_approved_enabled_build(monkeypatc
     assert not design.assertion_build_scope_issues({}, alternate_oracle, code)
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE_DRIVER"])
+def test_uspec_noop_assertion_variant_cannot_claim_an_enabled_expansion(monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Start"
+    code = {"text": "assert_param(channel); return RESULT_OK;"}
+    enabled, inert = "(expr) ? (void)0U : assert_failed", "(void)0U"
+    condition = f"If the approved no-op assert variant (assert_param compiles to {enabled})"
+    item = {"statement": f"{condition}, then the {operation} function shall continue past the guard.",
+            "oracle": "Observe that the guard emits no call."}
+    approved = {"assert_param_effect": "NO_OP"}
+    monkeypatch.setattr(design, "assertion_evidence", lambda *_: (approved, []))
+    issue, = design.assertion_build_scope_issues({}, item, code)
+    assert issue.startswith("SWE3_USPEC_ASSERTION_BUILD_SCOPE:")
+    corrected = {**item, "statement": item["statement"].replace(enabled, inert)}
+    assert not design.assertion_build_scope_issues({}, corrected, code)
+    assert not design.assertion_build_scope_issues(
+        {}, {**item, "statement": item["statement"].replace("compiles to", "does not compile to")}, code,
+    )
+    wrong_oracle = {**corrected, "oracle": f"In the no-op assertion build (`assert_param` expands to {enabled})."}
+    assert design.assertion_build_scope_issues({}, wrong_oracle, code) == [issue]
+    assert design.assertion_build_scope_issues({}, item, {"text": code["text"] + "assert_failed(__FILE__, __LINE__);"}) == [issue]
+    approved["assert_param_effect"] = "CHECK_SELECTED_DEFINITION"
+    assert not design.assertion_build_scope_issues({}, item, code)
+
+
 def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_contract(monkeypatch):
     import json
     from copy import deepcopy
