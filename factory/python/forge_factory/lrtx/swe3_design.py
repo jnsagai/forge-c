@@ -6,6 +6,7 @@ import subprocess
 from collections import Counter, defaultdict
 from functools import lru_cache
 from html import unescape
+from os.path import commonprefix
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -1836,6 +1837,19 @@ def state_transition_issues(transitions):
     ]
 
 
+def state_inventory_issues(names, operations, functions):
+    """Keep operation and parameter names in transition labels and guards, where they belong."""
+    prefix = commonprefix(sorted(operations)).rpartition("_")[0] if len(operations) > 1 else ""
+    nonstates = set(operations)
+    if prefix:
+        nonstates.update(operation.removeprefix(prefix + "_") for operation in operations)
+    nonstates.update(parameter["name"] for operation in operations
+                     for parameter in functions.get(operation, {}).get("params", ()))
+    return [f"SWE3_DIAGRAM_NONSTATE_DECLARATION:{name}:remove the API or parameter from the state inventory and "
+            "use it in the transition label or guard when relevant"
+            for name in sorted(set(names) & nonstates)]
+
+
 def render_diagram(text):
     """Render a single self-contained diagram under PlantUML's secure profile."""
     lines = text.strip().splitlines()
@@ -2720,6 +2734,8 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
                 diagrams.element_names(kind, members)
             except ValueError as exc:
                 return [str(exc)]
+            if kind == "state":
+                return state_inventory_issues(names, contracts, (bundle or {}).get("functions", {}))
             if kind != "static":
                 return []
             issues = static_signature_type_issues(members, signatures)

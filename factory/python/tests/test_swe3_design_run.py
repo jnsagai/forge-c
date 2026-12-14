@@ -2954,6 +2954,41 @@ def test_state_view_retries_unlabelled_transitions_before_rendering(tmp_path, mo
     assert len(renders) == 1 and op in renders[0] and "placeholder" not in renders[0]
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_state_view_rejects_operation_and_parameter_names_before_binding_edges(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, tools
+
+    start, stop = f"HAL_{family}_Transfer_Start_DMA", f"HAL_{family}_Transfer_Stop"
+    contracts = {start: {}, stop: {}}
+    declared = ["Ready", "Busy"]
+    bundle = {"catalog": {operation: {"text": ""} for operation in contracts},
+              "functions": {operation: {"params": [{"name": "handle"}]} for operation in contracts}}
+    transitions = [{"source": "Ready", "target": "Busy", "relationship": f"{start} acquires handle"},
+                   {"source": "Busy", "target": "Ready", "relationship": f"{stop} releases handle"}]
+    rendered = []
+    monkeypatch.setattr(design, "render_diagram", lambda plantuml: rendered.append(plantuml))
+    monkeypatch.setattr(tools, "call", lambda *a: {"status": "PASS"})
+
+    class Author:
+        ws = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            if task.startswith("declare-"):
+                rejected = {"states": [*declared, start, "Start_DMA", "handle"]}
+                assert {issue.split(":")[1] for issue in verify(rejected)} == {start, "Start_DMA", "handle"}
+                answer = {"states": declared}
+            else:
+                assert schema["properties"]["transitions"]["items"]["properties"]["source"]["enum"] == [*declared, "INITIAL"]
+                answer = {"transitions": transitions, "rationale": "Calls are transition events."}
+            assert role == "author" and not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    result = design.design_view(Author(), {"id": "SWU-HAL-01", "responsibility": "Transfer state"},
+                                "state", contracts, bundle=bundle)
+    assert result["answer"]["states"] == declared and result["answer"]["transitions"] == transitions
+    assert start in rendered[0] and "handle" in rendered[0]
+
+
 def test_author_relationship_choices_bind_to_frozen_element_names():
     from forge_factory.lrtx import swe3_diagrams as diagrams
     from jsonschema import Draft202012Validator
