@@ -1220,6 +1220,31 @@ def test_swe3_source_revision_with_bare_locator_still_requires_the_exact_symbol(
     assert not design.authority_issues(unrelated, code)
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE"])
+def test_swe3_malformed_api_reference_binds_only_an_unambiguous_delivered_operation(tmp_path, family):
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_Start"
+    expected = f"HAL_{family}_Init"
+    missing_separator = f"hal{family}_Init"
+    wrong_case = f"hal_{family}_Init"
+    path = tmp_path / "driver.c"
+    path.write_text(f"void {op}(void) {{}}\nvoid {expected}(void) {{}}\n")
+    bundle = {"source": tmp_path, "delivery": {"files": [{"path": path.name, "sha256": sha256_file(path)}]},
+              "functions": {op: {}, expected: {}}}
+    for alias in (missing_separator, wrong_case):
+        issues = design.vendor_identifier_issues(bundle, op, {"condition": f"{alias} completed successfully."})
+        assert issues == [f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {expected}"]
+    ambiguous = {**bundle, "functions": {**bundle["functions"], f"HAL_{family}_I_nit": {}}}
+    assert not any("use the exact delivered identifier" in issue for issue in
+                   design.vendor_identifier_issues(ambiguous, op, {"condition": missing_separator}))
+    with path.open("a") as out:
+        out.write(f"void {missing_separator}(void) {{}}\n")
+    bundle["delivery"]["files"][0]["sha256"] = sha256_file(path)
+    assert not design.vendor_identifier_issues(bundle, op, {"condition": missing_separator})
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design

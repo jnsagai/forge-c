@@ -357,12 +357,13 @@ def sealed_vendor_identifiers(source, delivery, family):
         rf"\b(?:(?:_*[A-Z][A-Z0-9_]*_{family}|(?:HAL|LL|HAS){family}|{family}{family}|HAS)_[A-Za-z0-9_]+"
         r"|__[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+)\b"
     )
+    declarations = re.compile(names.pattern, re.IGNORECASE)
     found = set()
     for path, digest in delivery:
         raw = input_file(source, path).read_bytes()
         if sha256_bytes(raw) != digest:
             raise ValueError(f"SWE3_VENDOR_SOURCE_CHANGED:{path}")
-        found.update(names.findall(strip_comments(raw.decode("utf-8"))))
+        found.update(declarations.findall(strip_comments(raw.decode("utf-8"))))
     return names, frozenset(found)
 
 
@@ -375,8 +376,16 @@ def vendor_identifier_issues(bundle, op, contract):
     ))
     names, vendor = sealed_vendor_identifiers(bundle["source"], delivery, family[1])
     architecture = set(names.findall(json.dumps(bundle.get("handoff", {}).get("design", {}))))
-    cited = set(names.findall(json.dumps(contract)))
+    content = json.dumps(contract)
+    cited = set(names.findall(content))
     declared_operations = {op, *bundle.get("functions", {})}
+    operation_spellings = defaultdict(set)
+    for symbol in declared_operations:
+        if symbol.startswith(("HAL_", "LL_")):
+            operation_spellings[symbol.replace("_", "").casefold()].add(symbol)
+    for name in C_IDENTIFIER.findall(content):
+        if len(operation_spellings.get(name.replace("_", "").casefold(), ())) == 1:
+            cited.add(name)
     unknown = cited - vendor - architecture - declared_operations
     corrections = defaultdict(set)
     if unknown:
@@ -384,12 +393,13 @@ def vendor_identifier_issues(bundle, op, contract):
         for symbol in vendor:
             if symbol.casefold() in spellings:
                 corrections[symbol.casefold()].add(symbol)
-    return [
-        f"SWE3_VENDOR_IDENTIFIER:{name}:use the exact delivered identifier {next(iter(candidates))}"
-        if len(candidates := corrections[name.casefold()]) == 1
-        else f"SWE3_VENDOR_IDENTIFIER:{name}:use the exact sealed C or architecture identifier"
-        for name in sorted(unknown)
-    ]
+    issues = []
+    for name in sorted(unknown):
+        candidates = corrections.get(name.casefold()) or operation_spellings.get(name.replace("_", "").casefold(), ())
+        message = (f"use the exact delivered identifier {next(iter(candidates))}" if len(candidates) == 1
+                   else "use the exact sealed C or architecture identifier")
+        issues.append(f"SWE3_VENDOR_IDENTIFIER:{name}:{message}")
+    return issues
 
 
 def source_identifier_case_issues(text, expected, known, error):
