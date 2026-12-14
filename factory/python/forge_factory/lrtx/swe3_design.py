@@ -1103,7 +1103,8 @@ def specification_behavior_issues(bundle, op, item, operation_code):
         names.extend(f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {symbol}"
                      for alias, symbol in callback_identifier_bindings(operation_code, cited).items()
                      if alias.casefold() == symbol.casefold() and alias not in reported)
-    behavior = (assertion_return_issues(bundle, item, operation_code)
+    behavior = (assertion_build_scope_issues(bundle, item, operation_code)
+                + assertion_return_issues(bundle, item, operation_code)
                 + precondition_status_issues(bundle, op, item)
                 + counter_direction_issues(bundle, op, item)
                 + register_scope_issues(bundle, op, item)
@@ -1185,6 +1186,25 @@ def oracle_instance_issues(bundle, op, item):
         f"{rule['scope_label']} scope. Observe that instance's registers."
         for register in sorted(names)
     ]
+
+
+def assertion_build_scope_issues(bundle, item, operation_code):
+    """Keep a normative assertion obligation within the approved build configuration."""
+    if not operation_code:
+        return []
+    condition, _, response = item["statement"].partition(" shall ")
+    requests_assertion = re.match(r"\s*(?:invoke|call|execute)\s+(?:the\s+)?[`\"]?assert_failed\b", response, re.I)
+    variant = re.search(r"\b(?:USE_FULL_ASSERT|assert(?:ion)?[- ]enabled\s+(?:build|variant))\b", condition, re.I)
+    oracle_variant = re.match(r"\s*(?:compile|build)\b[^.;\n]{0,80}\b(?:with|under|using)\s+[`\"]?USE_FULL_ASSERT"
+                              r"(?:\b[`\"]?\s+(?:enabled|defined)\b|\s*=\s*1\b)", item.get("oracle", ""), re.I)
+    if not (oracle_variant or (requests_assertion and variant)):
+        return []
+    code = strip_comments(operation_code["text"])
+    facts, _ = assertion_evidence(bundle, code)
+    if facts.get("assert_param_effect") != "NO_OP" or (not oracle_variant and re.search(r"\bassert_failed\s*\(", code)):
+        return []
+    return ["SWE3_USPEC_ASSERTION_BUILD_SCOPE:the approved build expands assert_param to a no-op. "
+            "Scope the obligation and its oracle to the approved build and the delivered invocation constraints."]
 
 
 def assertion_return_issues(bundle, item, operation_code):
@@ -2132,7 +2152,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 required_parents = parents - {parent for other in other_items for parent in other["requirements"]}
             scoped = trace_only or (bool(issue_types.intersection({
                 "SWE3_USPEC_FORM", "SWE3_USPEC_CONDITION", "SWE3_USPEC_PRECONDITION_STATUS",
-                "SWE3_USPEC_SCHEMA_PLACEHOLDER",
+                "SWE3_USPEC_SCHEMA_PLACEHOLDER", "SWE3_USPEC_ASSERTION_BUILD_SCOPE",
             })) and not any("EARS_NOT_ATOMIC" in issue for issue in problems))
             amendment = tasks.array(spec_item_schema(parents), 1)
             if scoped:

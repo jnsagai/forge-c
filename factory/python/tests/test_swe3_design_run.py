@@ -2738,6 +2738,29 @@ def test_uspec_requires_the_source_return_literal_in_its_response_and_oracle(fam
     assert not design.specification_behavior_issues({}, operation, item, multiple)
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE_DRIVER"])
+def test_uspec_normative_assertion_requires_an_approved_enabled_build(monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Start"
+    code = {"text": "assert_param(channel); return RESULT_OK;"}
+    item = {"statement": f"When the assert-enabled variant is built (USE_FULL_ASSERT), the {operation} function shall "
+                         "invoke assert_failed for an invalid channel."}
+    approved = {"assert_param_effect": "NO_OP"}
+    monkeypatch.setattr(design, "assertion_evidence", lambda *_: (approved, []))
+    issue, = design.assertion_build_scope_issues({}, item, code)
+    assert issue.startswith("SWE3_USPEC_ASSERTION_BUILD_SCOPE:")
+    negative = {"statement": item["statement"].replace("shall invoke", "shall never invoke")}
+    assert not design.assertion_build_scope_issues({}, negative, code)
+    alternate_oracle = {**negative, "oracle": "Compile the unit with USE_FULL_ASSERT defined and call the operation."}
+    assert design.assertion_build_scope_issues({}, alternate_oracle, code) == [issue]
+    direct = {"text": code["text"] + "assert_failed(__FILE__, __LINE__);"}
+    assert not design.assertion_build_scope_issues({}, item, direct)
+    approved["assert_param_effect"] = "CHECK_SELECTED_DEFINITION"
+    assert not design.assertion_build_scope_issues({}, item, code)
+    assert not design.assertion_build_scope_issues({}, alternate_oracle, code)
+
+
 def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_contract(monkeypatch):
     import json
     from copy import deepcopy
