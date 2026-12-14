@@ -130,6 +130,51 @@ def test_module_completion_requires_a_reviewed_full_handoff():
     assert not accept(order, {**sealed, "holds": ["unresolved safety decision"]})
 
 
+def test_scoped_repair_confirms_each_qualified_task_for_an_arbitrary_operation(monkeypatch, tmp_path):
+    import importlib
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    repair = importlib.import_module("swe3_scoped_operation_repair")
+    main = "correct-uspec-references-FutureDriver_Transfer-2"
+    extra = "correct-uspec-references-FutureDriver_Transfer-4"
+    other = "correct-uspec-references-FutureDriver_Unrelated-2"
+    amendments = {main: {"authority": "first source"}, extra: {"oracle": "second source"}}
+    intent = {"task": main, "answer": amendments[main], "additional_answers": {extra: amendments[extra]}}
+    roles = {"author": "local-author", "inspector": "local-inspector"}
+    order = {"profile": "phase", "profile_sha256": "exact-profile", "roles": roles, "criteria_sha256": "criteria"}
+
+    def init(runner, *_):
+        runner.profile, runner.roles = {"_sha256": "exact-profile"}, roles
+
+    monkeypatch.setattr(repair.tasks.TaskRunner, "__init__", init)
+    calls = []
+
+    def perform(_, role, task, instructions, sources, schema, verify, **kwargs):
+        calls.append(task)
+        if not task.endswith("-qualified-repair"):
+            return {"receipt_sha256": "plain"}
+        expected = amendments[task.removesuffix("-qualified-repair")]
+        assert all(schema["properties"][key]["enum"] == [value] for key, value in expected.items())
+        assert not verify(expected)
+        assert verify({**expected, "protected_field": "changed"})
+        return {"receipt_sha256": identity(expected)}
+
+    monkeypatch.setattr(repair.tasks.TaskRunner, "perform", perform)
+    actor = repair.ScopedAuthor(tmp_path, tmp_path, order, intent)
+    for task in (main, other, extra):
+        fields = amendments.get(task, {})
+        schema = repair.tasks.obj(**{field: {"type": "string"} for field in fields})
+        actor.perform("author", task, "confirm", [], schema, lambda a: [] if a == fields else ["invalid"])
+    assert calls == [main + "-qualified-repair", other, extra + "-qualified-repair"]
+    assert {task: row["receipt_sha256"] for task, row in actor.corrected.items()} == {
+        task: identity(answer) for task, answer in amendments.items()
+    }
+    with pytest.raises(ValueError, match="SWE3_SCOPED_REPAIR_AUTHOR_ONLY"):
+        actor.perform("inspector", extra, "confirm", [], schema, lambda _: [])
+    with pytest.raises(ValueError, match="SWE3_SCOPED_REPAIR_ANSWER_SCOPE_INVALID"):
+        repair.ScopedAuthor(tmp_path, tmp_path, order, {**intent, "additional_answers": {main: amendments[main]}})
+
+
 def test_recovery_can_bind_an_independently_verified_rejected_regression(tmp_path, monkeypatch):
     from forge_factory.lrtx import swe3_disposition as gate
     from forge_factory.lrtx.swe2_acceptance import identity

@@ -49,18 +49,21 @@ class ScopedAuthor(tasks.TaskRunner):
         super().__init__(workspace, draft, order["profile"], order["criteria_sha256"])
         if self.profile["_sha256"] != order["profile_sha256"] or self.roles != order["roles"]:
             raise ValueError("SWE3_SCOPED_REPAIR_PROFILE_CHANGED")
-        self.intent = intent
-        self.corrected = None
+        additional = intent.get("additional_answers", {})
+        if not isinstance(additional, dict) or intent["task"] in additional:
+            raise ValueError("SWE3_SCOPED_REPAIR_ANSWER_SCOPE_INVALID")
+        self.answers = {intent["task"]: intent["answer"], **additional}
+        self.corrected = {}
 
     def perform(self, role, task, instructions, sources, schema, verify, **kwargs):
         if role != "author":
             raise ValueError("SWE3_SCOPED_REPAIR_AUTHOR_ONLY")
-        if task != self.intent["task"]:
+        if task not in self.answers:
             return super().perform(role, task, instructions, sources, schema, verify, **kwargs)
-        expected = self.intent["answer"]
+        expected = self.answers[task]
         if structured.validate(expected, schema) or verify(expected):
             raise ValueError("SWE3_SCOPED_REPAIR_QUALIFIED_ANSWER_REJECTED")
-        self.corrected = super().perform(
+        self.corrected[task] = super().perform(
             role, task + "-qualified-repair",
             "Confirm each supplied source-backed field in the assigned correction. Preserve every other field and operation.",
             [*sources, tasks.source("verified-scoped-repair", expected)],
@@ -68,7 +71,7 @@ class ScopedAuthor(tasks.TaskRunner):
             lambda answer: verify(answer) if answer == expected else ["SWE3_SCOPED_REPAIR_CHANGED_QUALIFIED_FIELDS"],
             **kwargs,
         )
-        return self.corrected
+        return self.corrected[task]
 
 
 def copy_operation_roles(origin, destination, operation):
@@ -88,7 +91,7 @@ def copy_operation_roles(origin, destination, operation):
                     shutil.copyfile(path, target)
 
 
-def publish_repair(detail, draft, order, checkpoint_scope, result, correction, intent):
+def publish_repair(detail, draft, order, checkpoint_scope, result, correction, intent, *, additional_corrections=None):
     """Publish the same operation checkpoint that the normal stage reads, using append-only receipt writes."""
     for path in sorted((draft / "tasks").glob("*/*.json")):
         if not re.fullmatch(r"[a-f0-9]{64}", path.stem):
@@ -106,6 +109,8 @@ def publish_repair(detail, draft, order, checkpoint_scope, result, correction, i
     proof = {"order": order["order_sha256"], "request": intent["request"], "scope": intent["scope"],
              "capa": intent["capa"], "runtime": intent["source"], "intent": intent["sha256"],
              "native": intent["native"], "receipt": result["receipt_sha256"], "correction": correction["receipt_sha256"]}
+    if additional_corrections:
+        proof["corrections"] = {task: receipt["receipt_sha256"] for task, receipt in additional_corrections.items()}
     tasks.save(detail / "draft-recovery" / intent["key"] / "qualified-operation.json", {**proof, "sha256": tasks.identity(proof)})
     assert phase.checkpoint(detail, order, checkpoint_scope, "operation-specifications", lambda: result) == result
     return proof
@@ -175,7 +180,7 @@ def repair(lane, detail, intent, auditor_root):
         copy_operation_roles(detail, draft, operation)
         runner = ScopedAuthor(workspace, draft, order, intent)
         result = design.spec_operation(runner, bundle, unit, operation, contract)
-        if not runner.corrected:
+        if runner.corrected.keys() != runner.answers.keys():
             raise ValueError("SWE3_SCOPED_REPAIR_DID_NOT_EXERCISE_ASSIGNED_TASK")
         previous = Path(order["previous"]) if order.get("previous") else None
         checked = next(phase.prior_reviewed_specifications(detail, order, unit, previous), None)
@@ -188,7 +193,8 @@ def repair(lane, detail, intent, auditor_root):
             result = phase.preserve_specification_positions(draft, result, older)
         if not active_order(lane, detail, order, intent) or checked_json(directory / "request.json") != request:
             raise ValueError("SWE3_SCOPED_REPAIR_REQUEST_CHANGED")
-        return publish_repair(detail, draft, order, name, result, runner.corrected, intent)
+        correction = runner.corrected.pop(intent["task"])
+        return publish_repair(detail, draft, order, name, result, correction, intent, additional_corrections=runner.corrected)
 
 
 def run_at_checkpoint(lane, detail, intent_path, intent, auditor, window_config):
