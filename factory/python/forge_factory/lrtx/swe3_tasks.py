@@ -169,6 +169,7 @@ class TaskRunner:
         fixed = set()
         recovery = getattr(self, "draft_recovery", None) if role == "author" else None
         grant = None
+        confirmation = None
 
         def packet(previous=None, issues=None, retained=False):
             correcting = role == "author" and bool(issues)
@@ -186,17 +187,24 @@ class TaskRunner:
             next_sources = sources
             reply_schema = schema
             task_instructions = instructions
-            if grant and "answer" in grant:
+            if confirmation:
                 next_sources = [*sources, source("validated-scoped-correction", {
-                    "correction": grant["correction"], "fields": grant["answer"],
+                    "correction": confirmation, "fields": grant["answer"],
                 })]
-                reply_schema = obj(correction={"enum": [grant["correction"]]}, accepted={"type": "boolean"})
+                reply_schema = obj(correction={"enum": [confirmation]}, accepted={"type": "boolean"})
                 task_instructions = (
                     "Review the supervisor's verified correction against the sealed evidence and assigned scope. "
                     "Return its exact correction identifier and whether you accept it. "
                     "The factory applies the verified fields only after you confirm them."
                 )
                 correction_criteria.append("Confirm only when the exact correction preserves the supported behavior and scope.")
+            elif grant and "answer" in grant:
+                next_sources = [*sources, source("validated-scoped-correction", grant["answer"])]
+                reply_schema = {**schema, "properties": {
+                    field: {**definition, "enum": [grant["answer"][field]]}
+                    for field, definition in schema["properties"].items()
+                }}
+                correction_criteria.append("Confirm the verified correction by returning the supplied field values exactly.")
             return structured.packet(
                 phase=PHASE,
                 role=agent,
@@ -269,6 +277,8 @@ class TaskRunner:
             grant = recovery.permission(key)
         if grant and "answer" in grant and (structured.validate(grant["answer"], schema) or verify(grant["answer"])):
             recovery.defer(task, key, best_proposal["proposal_sha256"], best_issues, grant)
+        if grant and any(isinstance(field, (dict, list)) for field in grant.get("answer", {}).values()):
+            confirmation = grant.get("correction")
         best = Counter(issues) if role == "author" and previous is not None else None
         best_draft, best_issues = previous, issues
         retained = False
@@ -301,9 +311,7 @@ class TaskRunner:
                 raise ContinueStage(identity(note))
             issues = list(ans["errors"])
             previous = ans.get("doc")
-            confirmation = None
-            if not issues and grant and "answer" in grant:
-                confirmation = grant["correction"]
+            if not issues and confirmation:
                 if previous == {"correction": confirmation, "accepted": True} and previous["accepted"] is True:
                     previous = grant["answer"]
                 else:
@@ -318,7 +326,8 @@ class TaskRunner:
                 # Preserve recoverable evidence while the validators run. This conveys no verification credit.
                 if role != "author" or best is None:
                     save(draft_path, proposal)
-                issues = verify(previous)
+                issues = (["SWE3_DRAFT_RECOVERY_CORRECTION_SCOPE:confirm the verified fields exactly"]
+                          if grant and "answer" in grant and previous != grant["answer"] else verify(previous))
             progress = False
             if role == "author" and proposal is not None:
                 if issues:
