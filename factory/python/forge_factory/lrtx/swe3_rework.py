@@ -67,10 +67,14 @@ def assigned_split_count(finding):
     counts = {word: count for count, word in enumerate(
         ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), start=2,
     )}
-    match = re.match(r"Split\b[^.!?\n]{0,80}?\binto\s+(\w+)\s+(?:(?:separate|atomic|independent)\s+)*"
-                     r"(?:USPECs?|statements?|obligations?|items?|refinements?)\b", action, re.I)
-    if match:
-        count = match[1].casefold()
+    split = (r"Split\b[^.!?\n]{0,80}?\binto\s+(\w+)\s+(?:(?:separate|atomic|independent)\s+)*"
+             r"(?:USPECs?|statements?|obligations?|items?|refinements?)\b")
+    explicit = re.match(split, action, re.I)
+    sizes = [explicit[1]] if explicit else []
+    if not explicit and re.match(r"(?:Restructure|Rewrite|Rephrase|Express|Consolidate)\b", action, re.I):
+        sizes = re.findall(r"\bor\s+" + split, action, re.I)
+    if len(sizes) == 1:
+        count = sizes[0].casefold()
         if count in counts:
             return counts[count]
         if re.fullmatch(r"[2-9]|[1-9][0-9]", count):
