@@ -908,6 +908,35 @@ def callback_identifier_bindings(operation_code, text):
     return aliases
 
 
+def default_hook_bindings(op, row, code):
+    """Bind default hook names only when the guard, delivered call, and spy agree."""
+    operation = re.fullmatch(r"(HAL|LL)_([A-Z0-9]+)_(.+)_(Init|DeInit)", op)
+    if not operation:
+        return {}
+    layer, family, mode, action = operation.groups()
+    selector = f"USE_{layer}_{family}_REGISTER_CALLBACKS"
+    if not re.fullmatch(rf"{selector}\s*(?:is defined as|==|=)\s*0", row["condition"].strip()):
+        return {}
+    symbol = f"{layer}_{family}_{mode}_Msp{action}"
+    alias = f"{layer}_{family}_Msp{action}"
+    branch = re.search(
+        rf"(?m)^[ \t]*#if[ \t]*\(?[ \t]*{selector}\s*==\s*1\b[^\n]*\n[^#]*"
+        rf"^[ \t]*#else[^\n]*\n\s*{symbol}\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*\)\s*;\s*#endif\b",
+        strip_comments(code),
+    )
+    if not branch or not re.search(rf"\bdefault\s+{alias}\s*\(\s*{branch['arg']}\s*\)", row["response"]):
+        return {}
+    if not re.search(rf"\bspy on the default\s+{alias}\b", row["oracle"]):
+        return {}
+    observation = re.search(
+        rf"\bspy recorded exactly one call to the default\s+({layer}_{family}_Msp\w+)\s*\(\s*{branch['arg']}\s*\)",
+        row["oracle"],
+    )
+    if not observation:
+        return {}
+    return {alias: symbol, observation[1]: symbol}
+
+
 def operation_identifier_bindings(op, material, text):
     """Resolve a repeated peripheral prefix only against the operation and its active assertion evidence."""
     layer, family, suffix = op.split("_", 2) if op.count("_") >= 2 else ("", "", "")
@@ -1501,11 +1530,18 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         identifier_forms = []
         aliases = {}
         additional = {}
-        if problems and mat.get("code") and issue_types <= {"SWE3_USPEC_FORM", "SWE3_VENDOR_IDENTIFIER"}:
+        default_hook = {}
+        if problems and mat.get("code") and issue_types <= {
+            "SWE3_USPEC_FORM", "SWE3_VENDOR_IDENTIFIER", "SWE3_USPEC_AUTHORITY_UNRESOLVED",
+        }:
             text = "\n".join(row[key] for key in ("condition", "response", "oracle", "authority"))
             aliases = callback_identifier_bindings(mat["code"], text)
             additional = operation_identifier_bindings(op, mat, text)
             aliases.update(additional)
+            default_hook = default_hook_bindings(op, row, mat["code"]["text"])
+            aliases.update(default_hook)
+            if "SWE3_USPEC_AUTHORITY_UNRESOLVED" in issue_types and not default_hook:
+                aliases = {}
             if aliases:
                 required = {f"symbol_{i}": value for i, value in enumerate(aliases.values(), 1)}
 
@@ -1592,14 +1628,15 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     return ["SWE3_USPEC_IDENTIFIER_BINDING:use the supplied exact source identifiers and a verified EARS form"]
                 return verify_rows({"items": [bound_identifiers(answer)]})
 
-            correction = "source-identifiers" if additional else "callbacks"
-            subject = "source identifiers" if additional else "callback configuration names"
+            source_names = additional or default_hook
+            correction = "source-identifiers" if source_names else "callbacks"
+            subject = "source identifiers" if source_names else "callback configuration names"
             fix = runner.perform(
                 "author", f"bind-uspec-{correction}-{op}-{index}",
                 f"Use the supplied exact {subject} and choose the matching EARS form. "
                 "Keep the existing operation, condition, behavior, test observation, source locators and requirement trace.",
                 [tasks.source("original-typed-obligation", row),
-                 tasks.source("verified-source-identifiers" if additional else "verified-callback-names", aliases),
+                 tasks.source("verified-source-identifiers" if source_names else "verified-callback-names", aliases),
                  tasks.source("verified-ears-forms", identifier_forms)],
                 tasks.obj(form={"enum": identifier_forms},
                           symbols=tasks.obj(**{key: {"enum": [value]} for key, value in required.items()})),
