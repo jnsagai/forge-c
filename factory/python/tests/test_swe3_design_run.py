@@ -78,6 +78,22 @@ def test_authority_digest_preserves_the_difference_between_an_excerpt_and_its_fi
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
+def test_short_explicit_source_digest_requires_a_resolvable_reference(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"Driver_{family}_Start"
+    source = {"path": "software/driver.c", "locator": f"{operation}:L10-L14"}
+    authority = "Reference manual ch.3; delivered source sha256 c4007 (callback path) L10-14"
+    issue, = design.specification_authority_issues({}, operation, {"authority": authority}, source)
+    assert issue.startswith("SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED:c4007:")
+    label = f"{source['path']}#{source['locator']}"
+    assert not design.specification_authority_issues({}, operation, {"authority": label}, source)
+    assert not design.specification_authority_issues({}, operation, {
+        "authority": f"{label}; reference manual review packet sha256 ab123",
+    }, source)
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 def test_fingerprinted_locator_recovers_symbol_spelling_from_the_delivered_excerpt(family):
     from forge_factory.common import sha256_bytes
     from forge_factory.lrtx import swe3_design as design

@@ -82,6 +82,10 @@ C_LOCATOR_DIGEST = re.compile(
     C_LOCATOR.pattern + r"(?P<digest_note>\s*\(\s*sha[- ]?256\s*[:=]?\s*(?P<digest>[0-9a-f]{8,64})\s*\))",
     re.IGNORECASE,
 )
+SHORT_SOURCE_DIGEST = re.compile(
+    r"\b(?:delivered\s+(?:source|file)|source\s+(?:file|excerpt))\s+sha[- ]?256\s*[:=]?\s*([0-9a-f]{1,7})\b",
+    re.IGNORECASE,
+)
 C_SYMBOL_REFERENCE = re.compile(
     r"(?P<file>[\w./-]+\.[ch])\b`?(?:\s*#\s*`?(?P<marked>(?!L\d+\b)[A-Za-z_]\w*)"
     r"|\s+`?(?P<bare>_[A-Za-z_]\w*|[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+))\b"
@@ -734,7 +738,11 @@ def authority_issues(item, operation_code=None):
         bounds = re.fullmatch(r"([^:]+):L(\d+)-L(\d+)", row["locator"])
         if bounds:
             locations.append((Path(row["path"]), bounds[1], int(bounds[2]), int(bounds[3])))
-    issues = []
+    issues = [
+        f"SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED:{digest}:use the exact supplied code locator. "
+        "If a SHA-256 reference is retained, bind it to that locator with the supplied digest."
+        for digest in SHORT_SOURCE_DIGEST.findall(item["authority"])
+    ]
     for cite in C_LOCATOR.finditer(item["authority"]):
         file, symbol = cite["file"], cite["symbol"]
         start, end = int(cite["start"]), int(cite["end"] or cite["start"])
