@@ -648,7 +648,8 @@ def design_operation(runner, bundle, unit, op, repair=None):
                     "instruction": "The delivered C body assigns through these pointers. Classify them as inout "
                                    "when their incoming fields are also read, or as out otherwise.",
                 })]
-            if repair is None and isinstance(runner, tasks.TaskRunner):
+            if (repair is None and isinstance(runner, tasks.TaskRunner)
+                    and (runner.previous or getattr(runner, "draft_recovery", None))):
                 result = recover_contract_identifiers(runner, task, op, signature, code, instructions, sources, schema,
                                                       verify, criteria)
             if result is None:
