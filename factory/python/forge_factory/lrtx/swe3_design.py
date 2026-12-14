@@ -741,19 +741,25 @@ def bind_authority_digests(authority, operation_code):
             if not location or not matches_c_file(Path(source["path"]), cite["file"]):
                 continue
             first, last = map(int, location.groups()[1:])
-            if not (first <= start <= end <= last) or cite["symbol"] not in (None, location[1]):
+            stated = cite["symbol"]
+            matching_spelling = stated is None or stated.replace("_", "").casefold() == location[1].replace("_", "").casefold()
+            if not (first <= start <= end <= last) or not matching_spelling:
                 continue
             if (start, end) == (first, last):
                 text = source["text"]
             else:
                 text = "\n".join(source["text"].splitlines()[start - first:end - first + 1])
-            known.update((kind, digest) for kind, digest in (
+            known.update((kind, digest, source["path"], location[1]) for kind, digest in (
                 ("delivered file", source["sha256"]), ("source excerpt", sha256_bytes(text.encode())),
             ) if digest.startswith(prefix))
         if len(known) != 1:
             raise ValueError("SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED:use the exact code locator and omit the unverified digest")
-        kind, digest = known.pop()
-        return authority[cite.start():cite.start("digest_note")] + f" ({kind} SHA-256 {digest})"
+        kind, digest, path, symbol = known.pop()
+        locator = authority[cite.start():cite.start("digest_note")]
+        if cite["symbol"] and cite["symbol"] != symbol:
+            bounds = f"L{start}-L{end}" if cite["end"] else f"L{start}"
+            locator = f"{path}#{symbol}:{bounds}"
+        return locator + f" ({kind} SHA-256 {digest})"
 
     return C_LOCATOR_DIGEST.sub(resolve, authority)
 

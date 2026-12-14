@@ -77,6 +77,25 @@ def test_authority_digest_preserves_the_difference_between_an_excerpt_and_its_fi
         design.bind_authority_digests(f"{label} (sha256 123456789abc)", source)
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
+def test_fingerprinted_locator_recovers_symbol_spelling_from_the_delivered_excerpt(family):
+    from forge_factory.common import sha256_bytes
+    from forge_factory.lrtx import swe3_design as design
+
+    symbol = f"Driver_{family}_Start"
+    text = f"void {symbol}(void) {{}}"
+    digest = sha256_bytes(text.encode())
+    path = "software/hal/driver.c"
+    source = {"path": path, "locator": f"{symbol}:L12-L12", "text": text, "sha256": sha256_bytes(("/* header */" + text).encode())}
+    alias = f"{path}#{symbol.casefold().replace('_', '')}:l12-l12"
+    assert design.bind_authority_digests(f"{alias} (sha256 {digest[:12]})", source) == (
+        f"{path}#{symbol}:L12-L12 (source excerpt SHA-256 {digest})"
+    )
+    for wrong in (f"{alias} (sha256 123456789abc)", f"{alias.replace('12', '13')} (sha256 {digest[:12]})"):
+        with pytest.raises(ValueError, match="SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED"):
+            design.bind_authority_digests(wrong, source)
+
+
 @pytest.mark.parametrize("peripheral", ["tim", "spi"])
 def test_uspec_citation_canonicalizes_only_a_uniquely_anchored_delivered_path(peripheral):
     from forge_factory.common import sha256_bytes
