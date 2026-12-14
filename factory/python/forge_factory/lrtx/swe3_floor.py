@@ -5,6 +5,7 @@ from functools import lru_cache
 from ..common import REPO_ROOT, load_yaml
 from .progress_api import _ts
 from .swe2_acceptance import identity, read
+from .swe3_task_recovery import summary as draft_recovery_summary
 
 PHASE = "SWE.3"
 PROFILE = REPO_ROOT / "specs/025-vendor-code-recovery/checklists/SWE.3.yaml"
@@ -84,6 +85,7 @@ def view(root, shift_start, focus):
     timeline = optional(root / "floor-progress.json")
     timeline[latest["stage"]] = latest
     state = latest["state"]
+    recovery = draft_recovery_summary(root, order)
     accepted = bool(
         final
         and not pilot
@@ -202,6 +204,22 @@ def view(root, shift_start, focus):
         if key == "handoff" and final:
             note = f"{final['phase_outcome']} · {final['passed']}/{final['total']} checks"
         counters = []
+        recent_recovery = [item for item in recovery if item["stage"] == key]
+        pending_recovery = [item for item in recent_recovery if item["state"] != "RECOVERED"]
+        if pending_recovery:
+            item = pending_recovery[0]
+            action = {
+                "REQUESTED": "Supervisor reviewing the scoped repair",
+                "REPAIR_ASSIGNED": "Supervisor assigned the scoped repair",
+                "NEEDS_VERIFIED_REPAIR": "Waiting for a verified maintainer correction",
+            }[item["state"]]
+            impact = "Unit review pending" if item["operation"] else "Dependent design review pending"
+            counters.extend([["Drafts awaiting recovery", str(len(pending_recovery))],
+                             ["Stalled task", item["task"]], ["Dependency impact", impact],
+                             ["Supervisor", action], ["Elapsed recovery", f"{item['seconds']} s"]])
+        elif recent_recovery:
+            counters.extend([["Drafts recovered in this order", str(len(recent_recovery))],
+                             ["Longest recovery", f"{max(item['seconds'] for item in recent_recovery)} s"]])
         if staged and key == "specification":
             counters.append(["Unit specification sets reviewed", f"{checked_sets}/{len(units)}"])
             if live_activity:
@@ -279,4 +297,5 @@ def view(root, shift_start, focus):
         "node": None,
         "phases": {**carried_input_phases(root, order), PHASE: phase},
         "swe3_cells": cells,
+        "draft_recovery": recovery,
     }

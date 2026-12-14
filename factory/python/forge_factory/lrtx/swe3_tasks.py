@@ -97,6 +97,7 @@ def previous_orders(current, previous):
 class TaskRunner:
     def __init__(self, ws: Path, run: Path, profile_id: str, criteria_sha: str, previous=None):
         self.ws, self.run, self.previous = ws, run, previous
+        self.draft_recovery = None
         self.profile = profile.load(profile_id)
         self.roles = profile.role_models(self.profile)
         runtime = self.profile["runtime"]
@@ -166,6 +167,8 @@ class TaskRunner:
             task_criteria.append("Complete this finding's checklist before moving on: " + str(repair))
 
         fixed = set()
+        recovery = getattr(self, "draft_recovery", None) if role == "author" else None
+        grant = None
 
         def packet(previous=None, issues=None, retained=False):
             correcting = role == "author" and bool(issues)
@@ -175,6 +178,15 @@ class TaskRunner:
                     "The last trial did not improve the verified checks. Continue from the supplied retained draft "
                     "and make the smallest correction that addresses its remaining checks."
                 )
+            if grant:
+                correction_criteria.append(
+                    "Resume the supervisor-assigned repair using the retained draft. Correct the listed fields from "
+                    "the sealed sources and preserve the existing behavior and unrelated approved material."
+                )
+            next_sources = sources
+            if grant and "answer" in grant:
+                next_sources = [*sources, source("validated-scoped-correction", grant["answer"])]
+                correction_criteria.append("Apply the verified maintainer correction using the assigned output schema.")
             return structured.packet(
                 phase=PHASE,
                 role=agent,
@@ -182,7 +194,7 @@ class TaskRunner:
                 task=task,
                 instructions=instructions,
                 criteria=[*task_criteria, *correction_criteria],
-                sources=sources,
+                sources=next_sources,
                 output_schema=schema,
                 previous=previous,
                 findings=issues,
@@ -196,6 +208,7 @@ class TaskRunner:
         path = self.run / "tasks" / task / (key + ".json")
         draft_path = self.run / "unverified-tasks" / task / (key + ".json")
         previous, issues = None, []
+        best_proposal = None
         expected = {"key": key, "task": task, "role": agent, "model": model, "skill": sk["sha256"]}
         for root in previous_orders(self.run, self.previous):
             record = None if proposal_only else checked_receipt(root / "tasks" / task / (key + ".json"), key)
@@ -207,6 +220,8 @@ class TaskRunner:
             ):
                 if root != self.run:
                     save(path, record)
+                if recovery:
+                    recovery.completed(key, record["receipt_sha256"])
                 return record
             if previous is not None and role != "author":
                 continue
@@ -225,6 +240,8 @@ class TaskRunner:
                         body = {k: v for k, v in draft.items() if k != "proposal_sha256"}
                         record = {**body, "receipt_sha256": identity(body)}
                         save(path, record)
+                        if recovery:
+                            recovery.completed(key, record["receipt_sha256"])
                         return record
                     if return_review_proposal:
                         if root != self.run:
@@ -232,23 +249,30 @@ class TaskRunner:
                         return draft
                     if previous is None or Counter(draft_issues) < Counter(issues):
                         previous, issues = proposed, draft_issues
+                        best_proposal = draft
         if receipt_only or proposal_only:
             return None
         batch = NATIVE_BATCH.get()
         if batch and batch.receipt and time.monotonic() >= batch.deadline:
             raise ContinueStage(batch.receipt)
+        if recovery:
+            grant = recovery.permission(key)
+        if grant and "answer" in grant and (structured.validate(grant["answer"], schema) or verify(grant["answer"])):
+            recovery.defer(task, key, best_proposal["proposal_sha256"], best_issues, grant)
         best = Counter(issues) if role == "author" and previous is not None else None
         best_draft, best_issues = previous, issues
         retained = False
-        remaining = 3
+        remaining = 1 if grant else 3
         n = 0
+        first_visit = max((int(file.stem.rsplit("-", 1)[1]) for file in path.parent.glob(f"{key}.visit-[0-9]*.json")),
+                          default=0) if recovery and recovery.scope else 0
         while remaining:
             n += 1
-            p = first if n == 1 and previous is None else packet(previous, issues, retained)
+            p = first if n == 1 and previous is None and not grant else packet(previous, issues, retained)
             budget = p["accounting"]["estimated_prompt_tokens"] + reserve
             if budget > self.context:
                 raise ValueError(f"SWE3_REPARTITION_REQUIRED:{task}:{budget}")
-            note = {"task": task, "role": agent, "model": model, "attempt": n, "at": utc_now(), "key": key}
+            note = {"task": task, "role": agent, "model": model, "attempt": first_visit + n, "at": utc_now(), "key": key}
             save(self.run / "activity.json", {**note, "state": "IN_FLIGHT"})
             # The configured factory gateway enforces local GPU residency and single-request admission.
             url = self.gateway
@@ -279,6 +303,7 @@ class TaskRunner:
                         save(draft_path, proposal)
                     if best is None or progress:
                         best, best_draft, best_issues = current, previous, issues
+                        best_proposal = proposal
                 elif best is not None:
                     save(draft_path, proposal)
             last_issues = issues
@@ -295,10 +320,12 @@ class TaskRunner:
                 verified_progress=progress,
                 **({"retained_verified_draft": True} if retained else {}),
             )
-            save(path.parent / f"{key}.visit-{n}.json", note)
+            save(path.parent / f"{key}.visit-{first_visit + n}.json", note)
             if not last_issues:
                 record = {**body, "receipt_sha256": identity(body)}
                 save(path, record)
+                if recovery:
+                    recovery.completed(key, record["receipt_sha256"])
                 if batch is not None:
                     batch.receipt = record["receipt_sha256"]
                 return record
@@ -306,4 +333,7 @@ class TaskRunner:
                 return {**body, "proposal_sha256": identity(body)}
             if any(e.startswith("CALL_REFUSED") and not any(x in e for x in ("EMPTY", "TIMEOUT")) for e in last_issues):
                 break
+        if recovery and recovery.scope and best_proposal and best_issues and not ans["errors"]:
+            save(draft_path, best_proposal)
+            recovery.defer(task, key, best_proposal["proposal_sha256"], best_issues, grant)
         raise ValueError(f"SWE3_TASK_REQUIRES_MAINTENANCE:{task}:" + ",".join(i[:130] for i in last_issues[:4]))

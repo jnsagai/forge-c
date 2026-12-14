@@ -1485,6 +1485,68 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
     return reusable
 
 
+def reference_repair_scope(row, issues):
+    """Return the affected fields and exact names that a reference repair may change."""
+    citation_fields = {
+        "SWE3_USPEC_AUTHORITY_UNRESOLVED": "authority",
+        "SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED": "authority",
+        "SWE3_USPEC_ARCHITECTURE_TRACE": "authority",
+        "SWE3_USPEC_ORACLE_REFERENCE": "oracle",
+        "SWE3_USPEC_ORACLE_SYMBOL_CASE": "oracle",
+    }
+    scope = {}
+    for issue in issues:
+        category, _, detail = issue.partition(":")
+        if category in citation_fields:
+            scope[citation_fields[category]] = None
+        elif category == "SWE3_VENDOR_IDENTIFIER":
+            name = detail.partition(":")[0]
+            fields = [field for field in ("condition", "response", "oracle") if name in C_IDENTIFIER.findall(row[field])]
+            if not fields:
+                return {}
+            for field in fields:
+                if scope.setdefault(field, set()) is not None:
+                    scope[field].add(name)
+        else:
+            return {}
+    return scope
+
+
+def identifier_changes_only(original, proposed, allowed):
+    before, after = (re.split(r"(\b[A-Za-z_]\w*\b)", field) for field in (original, proposed))
+    return len(before) == len(after) and all(
+        a == b or (index % 2 == 1 and a in allowed) for index, (a, b) in enumerate(zip(before, after))
+    )
+
+
+def operation_macro_bindings(operation_code, issues):
+    """Resolve an unknown double-underscore macro to a unique invocation with the same suffix."""
+    invocations = set(re.findall(r"\b(__[A-Z]+_[A-Z][A-Z0-9_]{4,})\s*\(", operation_code))
+    bindings = {}
+    for issue in issues:
+        check, _, detail = issue.partition(":")
+        name = detail.partition(":")[0]
+        match = re.fullmatch(r"__[A-Z]+_([A-Z][A-Z0-9_]{4,})", name)
+        if check != "SWE3_VENDOR_IDENTIFIER" or not match:
+            continue
+        choices = {macro for macro in invocations if macro[2:].partition("_")[2] == match[1]}
+        if len(choices) == 1 and name not in choices:
+            bindings[name], = choices
+    return bindings
+
+
+def retain_architecture_authority(original, correction, scenario, interfaces, *, derived):
+    """Keep the verified architecture references when correcting a vendor citation."""
+    existing = set(C_IDENTIFIER.findall(correction))
+    prior = set(C_IDENTIFIER.findall(original))
+    retained = []
+    if scenario and scenario not in existing and (derived or scenario in prior):
+        retained.append(f"Approved architecture scenario {scenario}.")
+    for interface in sorted((prior & interfaces) - existing):
+        retained.append(f"Approved interface {interface}.")
+    return " ".join([correction.rstrip(), *retained])
+
+
 def spec_operation(runner, bundle, unit, op, design, repair=None):
     mat = operation_sources(bundle, op)
     direct = {r["id"] for r in mat["direct"]}
@@ -1581,8 +1643,16 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             hook_aliases = (default_hook_bindings(op, row, mat["code"]["text"])
                             or registered_hook_bindings(op, row, mat["code"]["text"]))
             aliases.update(hook_aliases)
+            macro_aliases = {}
+            if issue_types == {"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_VENDOR_IDENTIFIER"}:
+                authority_names = set(C_IDENTIFIER.findall(row["authority"]))
+                macro_aliases = {wrong: exact for wrong, exact in operation_macro_bindings(mat["code"]["text"], problems).items()
+                                 if wrong in authority_names}
             if "SWE3_USPEC_AUTHORITY_UNRESOLVED" in issue_types and not hook_aliases:
-                aliases = {}
+                aliases = macro_aliases.copy()
+            else:
+                aliases.update(macro_aliases)
+            additional.update(macro_aliases)
             if aliases:
                 required = {f"symbol_{i}": value for i, value in enumerate(aliases.values(), 1)}
 
@@ -1762,17 +1832,26 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             proposed = {"items": [{**row, **fix["answer"]}]}
             corrections.append(fix["receipt_sha256"])
         elif problems and all(issue.startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:") for issue in problems):
+            known_interfaces = {entry["id"] for entry in bundle.get("handoff", {}).get("design", {}).get("interfaces", [])}
+
+            def bound_authority(answer):
+                return retain_architecture_authority(row["authority"], answer["authority"], scenario, known_interfaces,
+                                                     derived=bool(direct and not parents))
+
+            def verify_authority_scope(answer):
+                return verify_rows({"items": [{**row, "authority": bound_authority(answer)}]})
+
             fix = runner.perform(
                 "author",
                 f"attribute-uspec-{op}-{index}",
                 "Name the exact supplied source and locator that supports this USPEC's behavior. Return the authority field only.",
                 [*material, tasks.source("item-to-correct", row), tasks.source("failed-authority-check", problems)],
                 tasks.obj(authority=T),
-                check_authority,
+                verify_authority_scope,
                 criteria=author_rules(bundle),
                 repair=repair,
             )
-            proposed = {"items": [{**row, "authority": fix["answer"]["authority"]}]}
+            proposed = {"items": [{**row, "authority": bound_authority(fix["answer"])}]}
             corrections.append(fix["receipt_sha256"])
         elif problems and all(issue.startswith("SWE3_USPEC_RESPONSE_DELIMITER:") for issue in problems):
             clean_response = SPECIFICATION_RESPONSE_DELIMITER.sub("", row["response"]).strip().rstrip(".").rstrip()
@@ -1969,6 +2048,28 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 verify_field_masks, criteria=author_rules(bundle), reserve=1500, repair=repair,
             )
             proposed = {"items": [bound_oracle(fix["answer"])]}
+            corrections.append(fix["receipt_sha256"])
+        elif scope := reference_repair_scope(row, problems):
+            def verify_references(answer):
+                if set(answer) != scope.keys() or any(
+                    names is not None and not identifier_changes_only(row[field], answer[field], names)
+                    for field, names in scope.items()
+                ):
+                    return ["SWE3_USPEC_REFERENCE_REPAIR_SCOPE:change only the listed citations or exact identifiers"]
+                return verify_rows({"items": [{**row, **answer}]})
+
+            fix = runner.perform(
+                "author", f"correct-uspec-references-{op}-{index}",
+                "Correct only the listed source references using the sealed evidence. For an identifier-only field, "
+                "replace just the listed names with their exact source spelling. Preserve the existing observation and "
+                "behavior. The factory applies the repaired fields to the existing obligation and checks it again.",
+                [*material, tasks.source("fields-to-correct", {field: row[field] for field in scope}),
+                 tasks.source("identifier-only-fields", {field: sorted(names) for field, names in scope.items() if names is not None}),
+                 tasks.source("failed-reference-checks", problems)],
+                tasks.obj(**{field: T for field in sorted(scope)}), verify_references,
+                criteria=author_rules(bundle), reserve=1500, repair=repair,
+            )
+            proposed = {"items": [{**row, **fix["answer"]}]}
             corrections.append(fix["receipt_sha256"])
         elif problems:
             align_trace = bool(parents and EMPTY_TRACE_CLAIM.search(row["authority"]))

@@ -166,6 +166,7 @@ def verified_files(detail):
     ) if (detail / "revisions").is_dir() else []
     roots = [detail, *(p / "detailed-design" for p in revisions)]
     files = [p for root in roots for p in (root / "stages").glob("*.json")]
+    files.extend((detail / "draft-recovery").glob("*/*.json"))
     manifests = {root: list((root / "baselines").glob("*/baseline.json")) for root in roots}
     files.extend(p for group in manifests.values() for p in group)
     files.extend(p for p in (detail / "tasks").glob("*/*.json") if re.fullmatch(r"[a-f0-9]{64}", p.stem))

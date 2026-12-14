@@ -1,0 +1,148 @@
+"""Exercise same-order draft recovery at the staged SWE.3 entry point."""
+
+import pytest
+
+from forge_factory.lrtx import swe3_design, swe3_floor, swe3_order, swe3_phase, swe3_review, swe3_tasks as tasks
+from forge_factory.lrtx.swe3_handoff import review_profile
+from forge_factory.lrtx.swe3_task_recovery import dispatch, summary
+
+
+def test_macro_reference_repair_requires_a_unique_delivered_invocation():
+    issue = "SWE3_VENDOR_IDENTIFIER:__TYPED_RELEASE:use the exact sealed C identifier"
+    assert swe3_design.operation_macro_bindings("__VENDOR_RELEASE(handle);", [issue]) == {
+        "__TYPED_RELEASE": "__VENDOR_RELEASE",
+    }
+    assert swe3_design.operation_macro_bindings("__VENDOR_RELEASE;", [issue]) == {}
+    assert swe3_design.operation_macro_bindings("__VENDOR_RELEASE(handle); __OTHER_RELEASE(handle);", [issue]) == {}
+
+
+def test_authority_correction_retains_the_approved_scenario_and_prior_interfaces():
+    original = "SC_DRIVER_03. IF_DRIVER_LOCK. IF_UNAPPROVED."
+    approved = {"IF_DRIVER_LOCK", "IF_DRIVER_DMA"}
+    corrected = swe3_design.retain_architecture_authority(original, "Delivered function.", "SC_DRIVER_03", approved,
+                                                         derived=True)
+    assert corrected == "Delivered function. Approved architecture scenario SC_DRIVER_03. Approved interface IF_DRIVER_LOCK."
+    assert swe3_design.retain_architecture_authority(original, corrected, "SC_DRIVER_03", approved,
+                                                    derived=True) == corrected
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_stalled_draft_resumes_after_independent_work_without_reopening_approvals(tmp_path, monkeypatch, family):
+    work_order = f"WO-SWE3-{family}-RECOVERY-01"
+    root = tmp_path / work_order / "detailed-design"
+    units = [
+        {"id": "SWU-HAL-01", "component": f"HAL_{family}", "operations": [
+            {"operation": "Init", "scenario": "SC-01"}, {"operation": "Reset", "scenario": "SC-02"},
+        ]},
+        {"id": "SWU-LL-01", "component": f"LL_{family}", "operations": [
+            {"operation": "Enable", "scenario": "SC-03"},
+        ]},
+    ]
+    checks = review_profile()
+    body = {"work_order": work_order, "phase": "SWE.3", "through": "handoff", "scope_count": 3,
+            "units": units, "staged_review_version": 1,
+            "progress_steps": swe3_order.staged_progress(checks["progress"])}
+    order = {**body, "order_sha256": tasks.identity(body)}
+    tasks.save(root / "order.json", order)
+    tasks.save(root / "stages/decomposition.json", {"evidence": {"answer": {"units": [
+        {"id": unit["id"], "needs_activity": False, "needs_state": False} for unit in units
+    ]}}})
+    bundle = {"units": units, "functions": {op: {} for op in ("Init", "Reset", "Enable")},
+              "catalog": {op: {"path": f"{family.lower()}.c", "locator": op, "sha256": "seal"}
+                          for op in ("Init", "Reset", "Enable")}, "handoff": {"design": {"interfaces": {}}}}
+    workspace = root.parent / "workspace"
+    (workspace / ".forge-run").mkdir(parents=True)
+    (workspace / ".forge-run/fabro_run_id").write_text("native-original")
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = workspace, root, None
+    runner.roles, runner.intake = {"author": "local-author"}, {}
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "skill"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    calls = []
+
+    def author_response(packet, **kwargs):
+        calls.append(packet)
+        assigned = any("supervisor-assigned" in instruction for instruction in packet["criteria"])
+        corrected = any(row["path"] == "validated-scoped-correction" for row in packet["sources"])
+        repaired = corrected or (family == "TIM" and assigned)
+        return {"errors": [], "doc": {"authority": "sealed source" if repaired else "invented source"}}
+
+    def specification(run, _, unit, op, receipt):
+        authority = "sealed source"
+        if op == "Init":
+            fixed = run.perform("author", "attribute-init", "Correct one authority.", [], tasks.obj(authority=tasks.TEXT),
+                                lambda proposal: [] if proposal["authority"] == authority else
+                                ["SWE3_USPEC_AUTHORITY_UNRESOLVED:use the approved source"])
+            authority = fixed["answer"]["authority"]
+        return {"answer": {"items": [{"statement": op, "requirements": [], "authority": authority, "oracle": "Observe."}]}}
+
+    def item_review(_, __, operation, ___, items, *args, **kwargs):
+        calls.append(("inspect", operation))
+        return {key: {"IQ-01": {"status": "PASS"}} for key in items}
+
+    monkeypatch.setattr(tasks.structured, "call", author_response)
+    monkeypatch.setattr(swe3_phase.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(swe3_phase.design, "design_operation", lambda *a: {"answer": {}, "receipt_sha256": "contract"})
+    monkeypatch.setattr(swe3_phase.design, "inherited_reviewed_specs", lambda *a: {})
+    monkeypatch.setattr(swe3_phase.design, "spec_operation", specification)
+    monkeypatch.setattr(swe3_phase.design, "design_view", lambda *a, **k: {
+        "answer": {"plantuml": "@startuml\n@enduml\n", "rationale": "sealed"},
+    })
+    monkeypatch.setattr(swe3_review, "inspect_operation_items", item_review)
+    monkeypatch.setattr(swe3_review, "inspect_specification_set", lambda *a, **k: {"SQ-01": {"status": "PASS"}})
+    monkeypatch.setattr(swe3_review, "inspect_design_views", lambda *a, **k: {"view": {"status": "PASS"}})
+
+    with tasks.native_batch():
+        with pytest.raises(tasks.ContinueStage):
+            swe3_phase.staged_design(root, order, bundle, checks, runner)
+    assert (root / "stages/unit-SWU-HAL-01-Reset-operation-specifications.json").is_file()
+    assert not (root / "stages/unit-SWU-HAL-01-specification-review.json").exists()
+    approved_path = root / "stages/unit-SWU-LL-01-specification-review.json"
+    approved = approved_path.read_bytes()
+    assert len(calls) == 5 and calls[-2:] == [("inspect", "Reset"), ("inspect", "Enable")]
+    assert summary(root, order)[0]["state"] == "REQUESTED"
+    floor = swe3_floor.view(root, 0, work_order)
+    assert floor["state"] == "RUNNING" and floor["draft_recovery"][0]["operation"] == "Init"
+    assert not (root / "offline_gap.json").exists()
+    assert dispatch(root, order, "native-original") == 1
+    assert dispatch(root, order, "native-original") == 0
+    if family == "SPI":
+        with tasks.native_batch(), pytest.raises(tasks.ContinueStage):
+            swe3_phase.staged_design(root, order, bundle, checks, runner)
+        assert summary(root, order)[0]["state"] == "NEEDS_VERIFIED_REPAIR"
+        assert dispatch(root, order, "native-original") == 0
+        request_path, = (root / "draft-recovery").glob("*/request.json")
+        request = tasks.read(request_path)
+        correction = {"order": order["order_sha256"], "key": request["key"], "capa": "CAPA-TEST",
+                      "request": request["sha256"], "answer": {"authority": "sealed source"}}
+        correction_hash = tasks.identity(correction)
+        tasks.save(request_path.with_name("maintainer-correction.json"), {**correction, "sha256": correction_hash})
+
+        class Registry:
+            verified = False
+
+            def get(self, capa):
+                assert capa == "CAPA-TEST"
+                return {"root_cause_status": "VERIFIED" if self.verified else "HYPOTHESIS", "state": "EFFECTIVENESS_OBSERVING"}
+
+            def links(self, capa, kind):
+                assert capa == "CAPA-TEST"
+                return [work_order] if kind == "WORK_ORDER" else ["sha256:" + correction_hash]
+
+        registry = Registry()
+        assert dispatch(root, order, "native-original", registry) == 0
+        registry.verified = True
+        assert dispatch(root, order, "native-original", registry) == 1
+        assert dispatch(root, order, "native-original", registry) == 0
+    with tasks.native_batch():
+        result = swe3_phase.staged_design(root, order, bundle, checks, runner)
+    assert set(result["operations"]) == {"Init", "Reset", "Enable"}
+    assert summary(root, order)[0]["state"] == "RECOVERED"
+    assert approved_path.read_bytes() == approved and calls.count(("inspect", "Enable")) == 1
+    assert calls.count(("inspect", "Reset")) == 1
+    assert len(list((root / "tasks/attribute-init").glob("*.visit-*.json"))) == (4 if family == "TIM" else 5)
+    assert not (root / "offline_review.json").is_file()

@@ -136,6 +136,29 @@ def matches_failure(detail, change, reason, native=None):
                     and change["step"] == native["step"] and change["issue"] == "SWE3_NATIVE_WATCHDOG"
                     and reason == f"SWE3_NATIVE_WATCHDOG:{native['step']}:{native['idle_seconds']}"
                     and read(detail / "offline_gap.json").get("native_event") == native)
+    assembly = change.get("assembly_evidence")
+    if assembly:
+        op = assembly["operation"]
+        if (not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,150}", op) or change["issue"] != "SWE3_USPEC_ASSEMBLY"
+                or change["step"] not in {"detailed_design", "specification"}
+                or not reason.startswith(f"SWE3_USPEC_ASSEMBLY:{op}:")
+                or hashlib.sha256((detail / "offline_gap.json").read_bytes()).hexdigest() != assembly["gap_sha256"]):
+            return False
+        from forge_factory.lrtx.swe3_tasks import checked_receipt
+
+        records = assembly["prior_corrections"]
+        if not records:
+            return False
+        for task, signature in records.items():
+            if not re.fullmatch(r"attribute-uspec-" + re.escape(op) + r"-[1-9][0-9]*", task):
+                return False
+            key, seal = signature
+            if not re.fullmatch(r"[a-f0-9]{64}", key) or not re.fullmatch(r"[a-f0-9]{64}", seal):
+                return False
+            receipt = checked_receipt(detail / "tasks" / task / (key + ".json"), key)
+            if not receipt or receipt["receipt_sha256"] != seal or receipt["role"] != "swe3-author":
+                return False
+        return True
     evidence = change.get("tool_evidence")
     if evidence:
         digest, source, issue = evidence["sha256"], evidence["path"], change["issue"]
@@ -260,6 +283,8 @@ def corrected_request(lane, orders, prior, request, rid, native=None):
         raise ValueError("SWE3_REPAIR_SOURCE_OR_ORDER_ALREADY_USED")
     extra_evidence = ([f"verified-independent-finding:{observed_handoff['inspector_receipt']}"]
                       if observed_handoff and "rejected_attempt" in observed_handoff else [])
+    if assembly := change.get("assembly_evidence"):
+        extra_evidence = ["sha256:" + assembly["replay_sha256"]]
     if not qualified_capa(orders, prior.name, change["capa_id"], change["fix_revision"], change["source"], *extra_evidence):
         return None
     candidate = checked_source(lane, change["source"])
@@ -420,6 +445,38 @@ def module_accepted(order, verdict):
     )
 
 
+def dispatch_scoped_draft_repairs(lane, request, prior, rid):
+    detail = prior / "detailed-design"
+    pending = False
+    for path in (detail / "draft-recovery").glob("*/request.json"):
+        if (path.parent / "completed.json").exists():
+            continue
+        candidate = read(path)
+        grant_path = path.parent / "grant.json"
+        eligible = candidate.get("state") == "REQUESTED" or (path.parent / "maintainer-correction.json").is_file()
+        if eligible and (not grant_path.exists() or read(grant_path).get("request") != candidate.get("sha256")):
+            pending = True
+            break
+    if not pending:
+        return False
+    selected = checked_source(lane, request["source"])
+    if not (selected / "factory/python/forge_factory/lrtx/swe3_task_recovery.py").is_file():
+        raise ValueError("SWE3_DRAFT_RECOVERY_RUNTIME_UNBOUND")
+    code = (
+        "import sys; from pathlib import Path; "
+        "from forge_factory.lrtx.swe3_order import load_order; "
+        "from forge_factory.lrtx.swe3_task_recovery import dispatch; "
+        "from forge_factory.reliability.capa import CapaRegistry; "
+        "from forge_factory.reliability.policy import load; from forge_factory.reliability.store import CREStore; "
+        "root=Path(sys.argv[1]); registry=CapaRegistry(CREStore(),load()) if any(root.glob('draft-recovery/*/maintainer-correction.json')) else None; "
+        "print(dispatch(root, load_order(root), sys.argv[2], registry))"
+    )
+    environment = {**os.environ, "FORGE_REPO_ROOT": str(selected), "PYTHONPATH": str(selected / "factory/python")}
+    result = subprocess.check_output([sys.executable, "-B", "-c", code, str(detail), rid], env=environment,
+                                     text=True, timeout=30)
+    return int(result.strip()) > 0
+
+
 def intake(lane, supervisor, product):
     lane, supervisor = lane.resolve(), supervisor.resolve()
     continuation = lane / "window-continuation.json"
@@ -451,6 +508,8 @@ def intake(lane, supervisor, product):
     with sqlite3.connect(native_db.as_uri() + "?mode=ro", uri=True) as db:
         row = db.execute("SELECT status FROM runs WHERE id=?", (rid,)).fetchone()
         if not row or row[0] not in ("failed", "succeeded"):
+            if row and row[0] == "running" and dispatch_scoped_draft_repairs(lane, request, prior, rid):
+                return "SCOPED_DRAFT_REPAIR_DISPATCHED"
             return "AWAITING_NATIVE_MODULE" if module else "AWAITING_NATIVE_PILOT"
         if row[0] == "failed":
             native = native_watchdog(db, rid)

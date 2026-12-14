@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from contextvars import copy_context
@@ -17,7 +18,8 @@ from . import swe3_order as orders
 from .swe2_acceptance import identity, lock, read
 from .swe3_handoff import review_profile
 from .swe3_sources import open_sources
-from .swe3_tasks import ContinueStage, TaskRunner, checked_receipt, native_batch, previous_orders, save
+from .swe3_task_recovery import DeferredDraft, DraftRecovery, summary as recovery_summary
+from .swe3_tasks import NATIVE_BATCH, ContinueStage, TaskRunner, checked_receipt, native_batch, previous_orders, save
 
 
 def publish(root, name, state, completed=0, total=1, *, keep_counts=False, **fields):
@@ -322,6 +324,27 @@ def staged_design(root, order, bundle, criteria, runner):
     spec_findings = static_findings = dynamic_findings = 0
     accepted_static = accepted_dynamic = 0
     slots = inspection_slots(runner)
+    recovery = DraftRecovery(root, order) if NATIVE_BATCH.get() else None
+    deferred = []
+    if recovery:
+        runner.draft_recovery = recovery
+
+    def scoped_checkpoint(stage, unit, operation, label, produce, *, persist=False):
+        if not recovery:
+            return checkpoint(root, order, unit, label, produce) if persist else produce()
+        with recovery.scoped(stage, unit, operation):
+            try:
+                return checkpoint(root, order, f"{unit}-{operation}" if operation else unit, label, produce)
+            except DeferredDraft as blocked:
+                deferred.append(blocked.args[0])
+                return None
+
+    def complete_unit(unit, name, produce, total):
+        path = root / "stages" / f"unit-{unit}-{name}.json"
+        if not recovery or path.is_file():
+            return checkpoint(root, order, unit, name, produce)
+        result = produce()
+        return checkpoint(root, order, unit, name, lambda: result) if len(result) == total else result
 
     def findings(decisions):
         return sum(row["status"] == "FINDING" for row in decisions.values())
@@ -337,14 +360,18 @@ def staged_design(root, order, bundle, criteria, runner):
             for op in operation_ids:
                 publish(root, "detailed_design", "RUNNING", len(designs) + len(result), order["scope_count"], keep_counts=True,
                         **progress, operation=op)
-                result[op] = design.design_operation(runner, bundle, unit, op)
+                receipt = scoped_checkpoint("detailed_design", uid, op, "operation-contract",
+                                            lambda: design.design_operation(runner, bundle, unit, op))
+                if receipt is not None:
+                    result[op] = receipt
             return result
 
-        unit_designs = checkpoint(root, order, uid, "contracts", author_contracts)
+        unit_designs = complete_unit(uid, "contracts", author_contracts, len(operation_ids))
         designs.update(unit_designs)
         scoped_progress(root, "detailed_design", len(designs), order["scope_count"], unit=uid)
         contracts = {op: receipt["answer"] for op, receipt in unit_designs.items()}
-        records = {row["operation"]: operation_record(bundle, unit, row, unit_designs[row["operation"]]) for row in rows}
+        ready = [row for row in rows if row["operation"] in unit_designs]
+        records = {row["operation"]: operation_record(bundle, unit, row, unit_designs[row["operation"]]) for row in ready}
 
         def author_specs():
             retained = design.inherited_reviewed_specs(root, order, bundle, unit_designs, runner.previous)
@@ -352,38 +379,42 @@ def staged_design(root, order, bundle, criteria, runner):
             nearest = next(previous, None)
             prior_items, prior_verdicts = nearest[2:] if nearest else ({}, {})
             check_ids = {row["id"] for row in criteria["uspec_quality"]["individual"]}
-            pending = [row for row in rows if row["operation"] not in retained]
+            pending = [row for row in ready if row["operation"] not in retained]
             if pending and nearest:
                 retained.update(retained_unit_specifications(
                     root, bundle, unit, pending, original_units[uid], unit_designs, chain((nearest,), previous), check_ids,
                 ))
             result = {}
-            for row in rows:
+            for row in ready:
                 op = row["operation"]
                 drafted = authored + sum(len(r["answer"]["items"]) for r in result.values())
                 publish(root, "specification", "RUNNING", reviewed, drafted, keep_counts=True, **progress, operation=op,
                         authored=drafted, reviewed=reviewed, approved=approved, findings=spec_findings)
-                if op in retained:
-                    result[op] = retained[op]
-                    continue
-                receipt = design.spec_operation(runner, bundle, unit, op, unit_designs[op])
-                if op in prior_items:
-                    old_items = operation_items(unit, row, prior_items[op], original_units[uid])
-                    receipt = preserve_reviewed_specification_punctuation(root, bundle, op, receipt, old_items, prior_verdicts)
-                    receipt = preserve_specification_positions(root, receipt, prior_items[op])
-                result[op] = receipt
+
+                def author_operation():
+                    if op in retained:
+                        return retained[op]
+                    receipt = design.spec_operation(runner, bundle, unit, op, unit_designs[op])
+                    if op in prior_items:
+                        old_items = operation_items(unit, row, prior_items[op], original_units[uid])
+                        receipt = preserve_reviewed_specification_punctuation(root, bundle, op, receipt, old_items, prior_verdicts)
+                        receipt = preserve_specification_positions(root, receipt, prior_items[op])
+                    return receipt
+
+                receipt = scoped_checkpoint("specification", uid, op, "operation-specifications", author_operation)
+                if receipt is not None:
+                    result[op] = receipt
             return result
 
-        specifications = checkpoint(root, order, uid, "specifications", author_specs)
+        specifications = complete_unit(uid, "specifications", author_specs, len(operation_ids))
+        complete = len(specifications) == len(operation_ids)
         items = {
             row["operation"]: operation_items(unit, row, specifications[row["operation"]], original_units[uid])
-            for row in rows
+            for row in ready if row["operation"] in specifications
         }
         authored += sum(map(len, items.values()))
 
-        def review_specs():
-            entries = [(op, spec, item) for op in operation_ids for spec, item in items[op].items()]
-
+        def review_items(entries):
             def announce(job, checked):
                 op, spec, _ = job
                 publish(root, "specification", "RUNNING", reviewed + len(checked), authored,
@@ -398,7 +429,17 @@ def staged_design(root, order, bundle, criteria, runner):
                     runner, unit, op, records[op], {spec: item}, bundle, criteria, guided=True,
                 )
 
-            checked = independent_item_reviews(entries, slots, inspect, announce)
+            return independent_item_reviews(list(entries), slots, inspect, announce)
+
+        def review_specs():
+            entries = [(op, spec, item) for op, specifications in items.items() for spec, item in specifications.items()]
+            checked = {}
+            if recovery:
+                for op in items:
+                    partial = root / "stages" / f"unit-{uid}-{op}-independent-specification-review.json"
+                    if partial.is_file():
+                        checked.update(checkpoint(root, order, f"{uid}-{op}", "independent-specification-review"))
+            checked.update(review_items(entry for entry in entries if entry[1] not in checked))
             publish(root, "specification", "RUNNING", reviewed + len(checked), authored, keep_counts=True,
                     **progress, review_scope="Specification set", authored=authored, reviewed=reviewed + len(checked),
                     approved=approved + sum(not findings(rows) for rows in checked.values()),
@@ -408,12 +449,21 @@ def staged_design(root, order, bundle, criteria, runner):
             )
             return {"items": checked, "set": set_verdict}
 
-        uspec_review = checkpoint(root, order, uid, "specification-review", review_specs)
+        if complete:
+            uspec_review = checkpoint(root, order, uid, "specification-review", review_specs)
+        else:
+            reviewed_items = {}
+            for op, specifications in items.items():
+                reviewed_items.update(checkpoint(root, order, f"{uid}-{op}", "independent-specification-review",
+                    lambda: review_items((op, spec, item) for spec, item in specifications.items())))
+            uspec_review = {"items": reviewed_items, "set": {}}
         reviewed += len(uspec_review["items"])
         approved += sum(not findings(rows) for rows in uspec_review["items"].values())
         spec_findings += sum(findings(rows) for rows in uspec_review["items"].values()) + findings(uspec_review["set"])
         publish(root, "specification", "RUNNING", reviewed, authored, keep_counts=True,
                 authored=authored, reviewed=reviewed, approved=approved, findings=spec_findings, **progress)
+        if not complete:
+            continue
 
         def author_views(kinds, key, done, total, approved, unresolved):
             output = {}
@@ -442,18 +492,22 @@ def staged_design(root, order, bundle, criteria, runner):
                 bundle, criteria, static=static,
             )
 
-        static = checkpoint(root, order, uid, "static", lambda: author_views(
+        static = scoped_checkpoint("static_design", uid, None, "static", lambda: author_views(
             ("static",), "static_design", static_done, static_total, accepted_static, static_findings,
-        ))
+        ), persist=True)
+        if static is None:
+            continue
         static_result = checkpoint(root, order, uid, "static-review", lambda: check_views(static, True))
         static_done += len(static)
         static_findings += findings(static_result)
         accepted_static += int(not findings(static_result))
         scoped_progress(root, "static_design", static_done, static_total, unit=uid, view="static",
                         approved=accepted_static, findings=static_findings)
-        dynamic = checkpoint(root, order, uid, "dynamic", lambda: author_views(
+        dynamic = scoped_checkpoint("dynamic_design", uid, None, "dynamic", lambda: author_views(
             planned_dynamic[uid], "dynamic_design", dynamic_done, dynamic_total, accepted_dynamic, dynamic_findings,
-        ))
+        ), persist=True)
+        if dynamic is None:
+            continue
         dynamic_result = checkpoint(root, order, uid, "dynamic-review", lambda: check_views({**static, **dynamic}, False))
         dynamic_done += len(dynamic)
         dynamic_findings += findings(dynamic_result)
@@ -465,13 +519,31 @@ def staged_design(root, order, bundle, criteria, runner):
 
     for component in components:
         members = [unit for unit in units if unit["component"] == component]
+        if recovery and any(unit["id"] + "-static" not in views for unit in members):
+            continue
         comp = {"id": component, "responsibility": "Static component, unit and type relationships"}
         publish(root, "static_design", "RUNNING", static_done, static_total, keep_counts=True, component=component, view="static",
                 approved=accepted_static, findings=static_findings)
-        views[component + "-static"] = checkpoint(root, order, component, "static", lambda: design.design_view(
+        component_view = scoped_checkpoint("static_design", component, None, "static", lambda: design.design_view(
             runner, comp, "static", members, architecture=bundle["handoff"]["design"]["interfaces"],
-        ))
-        static_done += 1
+        ), persist=True)
+        if component_view is not None:
+            views[component + "-static"] = component_view
+            static_done += 1
+
+    if deferred:
+        pending = [row for row in recovery_summary(root, order) if row["state"] != "RECOVERED"]
+        if not pending:
+            raise ValueError("SWE3_DRAFT_RECOVERY_PENDING_WITHOUT_REQUEST")
+        current = pending[0]
+        stage_name = current["stage"]
+        counters = read(root / "floor-progress.json").get(stage_name, {})
+        publish(root, stage_name, "RECOVERING", counters.get("completed", 0), counters.get("total", 1), keep_counts=True,
+                unit=current["unit"], operation=current["operation"], stalled_task=current["task"],
+                authored=authored, reviewed=reviewed, approved=approved, findings=spec_findings)
+        time.sleep(30 if all(row["state"] == "NEEDS_VERIFIED_REPAIR" for row in pending) else 5)
+        raise ContinueStage(str(deferred[0]))
+
     publish(root, "static_design", "STAGE_COMPLETE", static_done, static_total,
             approved=accepted_static, findings=static_findings)
     publish(root, "dynamic_design", "STAGE_COMPLETE", dynamic_done, dynamic_total,

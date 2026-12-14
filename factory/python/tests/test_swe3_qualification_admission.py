@@ -90,6 +90,29 @@ def sealed_runtime(lane, contents):
     return source
 
 
+def test_assembly_repair_requires_the_exact_gap_and_sealed_author_corrections(tmp_path):
+    matches = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["matches_failure"]
+    operation = "Driver_DeInit"
+    task = f"attribute-uspec-{operation}-2"
+    key = identity(task)
+    receipt = {"key": key, "task": task, "role": "swe3-author", "answer": {"authority": "delivered source"}}
+    path = tmp_path / "tasks" / task / (key + ".json")
+    save(path, {**receipt, "receipt_sha256": identity(receipt)})
+    reason = f"SWE3_USPEC_ASSEMBLY:{operation}:SWE3_USPEC_ARCHITECTURE_TRACE"
+    gap = tmp_path / "offline_gap.json"
+    save(gap, {"reason": reason})
+    evidence = {"operation": operation, "gap_sha256": hashlib.sha256(gap.read_bytes()).hexdigest(),
+                "prior_corrections": {task: [key, identity(receipt)]}}
+    change = {"step": "detailed_design", "issue": "SWE3_USPEC_ASSEMBLY", "assembly_evidence": evidence}
+    assert matches(tmp_path, change, reason)
+    assert not matches(tmp_path, change, reason.replace(operation, "Other_DeInit"))
+    evidence["prior_corrections"][task][1] = "0" * 64
+    assert not matches(tmp_path, change, reason)
+    evidence["prior_corrections"][task][1] = identity(receipt)
+    save(gap, {"reason": reason, "unexpected": True})
+    assert not matches(tmp_path, change, reason)
+
+
 def test_module_completion_requires_a_reviewed_full_handoff():
     accept = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))["module_accepted"]
     order = {"pilot_operations": [], "through": "handoff", "scope_count": 228, "total_operations": 228}

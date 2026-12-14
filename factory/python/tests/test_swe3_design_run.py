@@ -1992,7 +1992,7 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
             tasks_seen.append(task)
             responses = {
                 f"propose-uspec-{op}": {"items": draft},
-                f"amend-uspec-{op}-1": {"items": [first]},
+                f"correct-uspec-references-{op}-1": {"response": first["response"]},
                 f"attribute-uspec-{op}-2": {"authority": op},
                 f"bind-uspec-citations-{op}-3": {"authority": canonical, "oracle_locator": canonical,
                     "symbols": {"symbol_1": "HAL_TIM_Base_MspDeInit", "symbol_2": "USE_HAL_TIM_REGISTER_CALLBACKS"}},
@@ -2006,7 +2006,7 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
 
     result = design.spec_operation(Author(), bundle, {}, op, {"answer": {}})
     assert result["answer"]["items"] == [design.spec_item(op, row) for row in (first, second, third, fourth, fifth, sixth)]
-    assert tasks_seen == [f"propose-uspec-{op}", f"amend-uspec-{op}-1", f"attribute-uspec-{op}-2",
+    assert tasks_seen == [f"propose-uspec-{op}", f"correct-uspec-references-{op}-1", f"attribute-uspec-{op}-2",
                           f"bind-uspec-citations-{op}-3", f"bind-uspec-citations-{op}-4", f"bind-uspec-citations-{op}-5",
                           f"correct-uspec-citation-fields-{op}-6"]
 
