@@ -7,6 +7,7 @@ import re
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from contextvars import copy_context
+from itertools import chain
 from pathlib import Path
 
 from ..common import utc_now
@@ -132,10 +133,9 @@ def prior_reviewed_specifications(root, order, unit, previous):
         contracts = {}
         if (ancestor / "stages" / f"unit-{unit['id']}-contracts.json").is_file():
             contracts = checkpoint(ancestor, earlier, unit["id"], "contracts")
-        return (
+        yield (
             ancestor, contracts, checkpoint(ancestor, earlier, unit["id"], "specifications"), reviewed["items"],
         )
-    return None, {}, {}, {}
 
 
 def canonicalize_reviewed_item(item, problems):
@@ -203,6 +203,29 @@ def retained_reviewed_specification(root, ancestor, bundle, operation, prior_con
         }
         return seal_specification_revision(root, specification, items, evidence)
     return specification
+
+
+def retained_unit_specifications(root, bundle, unit, rows, original_unit, contracts, previous, check_ids):
+    """Take the newest eligible checkpoint per operation across the verified lineage."""
+    from .swe3_workproducts import operation_items
+
+    retained = {}
+    for ancestor, prior_contracts, specifications, verdicts in previous:
+        for row in rows:
+            op = row["operation"]
+            if op in retained or op not in specifications:
+                continue
+            earlier = specifications[op]
+            old_items = operation_items(unit, row, earlier, original_unit)
+            receipt = retained_reviewed_specification(
+                root, ancestor, bundle, op, prior_contracts.get(op), contracts[op], earlier,
+                {spec: verdicts[spec] for spec in old_items if spec in verdicts}, check_ids,
+            )
+            if receipt is not None:
+                retained[op] = receipt
+        if len(retained) == len(rows):
+            break
+    return retained
 
 
 def checkpoint(root, order, scope, name, produce=None):
@@ -325,10 +348,15 @@ def staged_design(root, order, bundle, criteria, runner):
 
         def author_specs():
             retained = design.inherited_reviewed_specs(root, order, bundle, unit_designs, runner.previous)
-            ancestor, prior_contracts, prior_items, prior_verdicts = prior_reviewed_specifications(
-                root, order, unit, runner.previous,
-            )
+            previous = prior_reviewed_specifications(root, order, unit, runner.previous)
+            nearest = next(previous, None)
+            prior_items, prior_verdicts = nearest[2:] if nearest else ({}, {})
             check_ids = {row["id"] for row in criteria["uspec_quality"]["individual"]}
+            pending = [row for row in rows if row["operation"] not in retained]
+            if pending and nearest:
+                retained.update(retained_unit_specifications(
+                    root, bundle, unit, pending, original_units[uid], unit_designs, chain((nearest,), previous), check_ids,
+                ))
             result = {}
             for row in rows:
                 op = row["operation"]
@@ -338,18 +366,9 @@ def staged_design(root, order, bundle, criteria, runner):
                 if op in retained:
                     result[op] = retained[op]
                     continue
-                receipt = None
-                if op in prior_items:
-                    old_items = operation_items(unit, row, prior_items[op], original_units[uid])
-                    receipt = retained_reviewed_specification(
-                        root, ancestor, bundle, op, prior_contracts.get(op), unit_designs[op], prior_items[op],
-                        {spec: prior_verdicts[spec] for spec in old_items if spec in prior_verdicts}, check_ids,
-                    )
-                if receipt is not None:
-                    result[op] = receipt
-                    continue
                 receipt = design.spec_operation(runner, bundle, unit, op, unit_designs[op])
                 if op in prior_items:
+                    old_items = operation_items(unit, row, prior_items[op], original_units[uid])
                     receipt = preserve_reviewed_specification_punctuation(root, bundle, op, receipt, old_items, prior_verdicts)
                     receipt = preserve_specification_positions(root, receipt, prior_items[op])
                 result[op] = receipt
