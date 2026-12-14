@@ -1200,6 +1200,25 @@ def test_swe3_does_not_read_a_negative_return_clause_as_a_guarantee(namespace):
     assert design.uspec_return_claim_issues(code, conflicting)[0].startswith(expect)
 
 
+@pytest.mark.parametrize("module,field", [("TIM", "TIMx_CR1 CEN"), ("SPI", "SPI_CR1 SPE"), ("FutureDriver", "control->MODE")])
+def test_swe3_when_clause_cannot_assume_the_assignment_of_its_own_call(module, field):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{module}_Start"
+    action = f"the {operation} function shall set {field} to 1 after validating the input."
+    suspect = f"When {field} has been set to 1 by this call, {action}"
+    assert design.repeated_call_effect_issues(suspect)[0].startswith(f"SWE3_USPEC_CIRCULAR_TRIGGER:{field}:")
+    for precondition in (
+        f"the input is valid and {field} is 0",
+        f"{field} has been set to 1 by an earlier call",
+        f"the trace cannot show that {field} has been set to 1 by this call",
+        f"{field} has been set to 1 by this call or the device remains disabled",
+        f"OTHER_STATE has been set to 1 by this call",
+        f"{field} has been set to 0 by this call",
+    ):
+        assert not design.repeated_call_effect_issues(f"When {precondition}, {action}")
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 @pytest.mark.parametrize("separator", [" ", ""])
 def test_swe3_source_revision_with_bare_locator_still_requires_the_exact_symbol(family, separator):

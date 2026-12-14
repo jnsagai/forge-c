@@ -133,6 +133,9 @@ SPECIFICATION_BARE_RESPONSE = re.compile(r"placeholder|response|statement|status
 SPECIFICATION_RESPONSE_DELIMITER = re.compile(
     r"(?:(?<=\w)\s*\}\s*,\s*\{|\}\s*\}?\s*```\s*json\s*\{)\s*\.?\s*$", re.I,
 )
+ASSIGNMENT_TARGET = r"[A-Za-z_]\w*(?:(?:->|\.)[A-Za-z_]\w*)*(?:\s+[A-Z][A-Z0-9_]*)?"
+ASSIGNMENT_VALUE = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+|[A-Z][A-Z0-9_]*)"
+RESPONSE_ASSIGNMENT = re.compile(rf"(?i:^set)\s+({ASSIGNMENT_TARGET})\s+(?i:to)\s+({ASSIGNMENT_VALUE})\b")
 # Remove a trailing clause separator at the generated comma while preserving constants and abbreviations.
 SPECIFICATION_CONDITION_TERMINATOR = re.compile(
     r"(?:(?P<end>[)\]}]|(?<![\w.])[A-Za-z_]\w+)\.|(?<=[\w)\]}]);)(?P<separator>, (?:then )?)$"
@@ -1222,6 +1225,24 @@ def assertion_oracle_binding(row, material):
     return reference[0], candidates.pop()
 
 
+def repeated_call_effect_issues(statement):
+    """Reject a When clause that explicitly assumes the assignment required of this call."""
+    matched = ears.match(statement)
+    if not matched or matched[0] != "EVENT":
+        return []
+    _, clauses = matched
+    effect = RESPONSE_ASSIGNMENT.match(clauses["response"])
+    if not effect:
+        return []
+    target, value = effect.groups()
+    condition = (rf"^{re.escape(target)}\s+(?i:(?:has been|was) set to)\s+{re.escape(value)}\s+(?i:by this call)"
+                 r"(?=,|\s+(?i:and)\b|$)")
+    if not re.match(condition, clauses["pre"]) or re.search(r"\bor\b", clauses["pre"], re.I):
+        return []
+    return [f"SWE3_USPEC_CIRCULAR_TRIGGER:{target}:use the pre-call condition that triggers this assignment. "
+            "The When clause currently assumes the same effect of this call that the response requires."]
+
+
 def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
@@ -1249,7 +1270,8 @@ def specification_behavior_issues(bundle, op, item, operation_code):
         names.extend(f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {symbol}"
                      for alias, symbol in callback_identifier_bindings(operation_code, cited).items()
                      if alias.casefold() == symbol.casefold() and alias not in reported)
-    behavior = (assertion_build_scope_issues(bundle, item, operation_code)
+    behavior = (repeated_call_effect_issues(item["statement"])
+                + assertion_build_scope_issues(bundle, item, operation_code)
                 + assertion_return_issues(bundle, item, operation_code)
                 + precondition_status_issues(bundle, op, item)
                 + counter_direction_issues(bundle, op, item)
