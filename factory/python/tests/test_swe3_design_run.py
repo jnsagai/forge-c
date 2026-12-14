@@ -556,6 +556,23 @@ def test_source_identifier_bindings_require_a_matching_operation_or_disabled_ass
     assert not design.operation_identifier_bindings(op, {"code": code}, f"{old_assertion} unset.")
 
 
+@pytest.mark.parametrize("family,member", [("TIM", "IC"), ("SPI", "BUS"), ("FUTURE", "IO")])
+def test_swe3_binds_default_callback_case_from_the_exact_assigned_member(family, member):
+    from forge_factory.lrtx import swe3_design as design
+
+    field = f"{member}_MspDeInitCallback"
+    actual = f"HAL_{family}_{member}_MspDeInit"
+    alias = f"HAL_{family}_{member.lower()}_MspDeInit"
+    source = f"if (handle->{field} == NULL) {{ handle->{field} = {actual}; }}"
+    context = f"Assign the default {alias} to {field} when the member is null."
+    assert design.callback_identifier_bindings({"text": source}, context) == {alias: actual}
+    assert not design.callback_identifier_bindings({"text": source}, f"The caller invokes {alias}.")
+    assert not design.callback_identifier_bindings({"text": f"/* {source} */"}, context)
+    assert not design.callback_identifier_bindings({"text": source, "support": [{"text": f"void {alias}(void);"}]}, context)
+    unrelated = f"handle->{field} = applicationCallback;"
+    assert not design.callback_identifier_bindings({"text": unrelated}, f"Retain APPLICATIONCALLBACK in {field}.")
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_callback_macro_and_ears_form_are_rebound_without_rewriting_the_obligation(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design

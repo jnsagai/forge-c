@@ -1092,8 +1092,11 @@ def bound_specification_citations(row, operation_code):
 
 def callback_identifier_bindings(operation_code, text):
     families = set(re.findall(r"\bUSE_([A-Z0-9]+)_\1_REGISTER_CALLBACKS\b", text))
-    assigned = set(re.findall(r"->\s*Xfer\w*Callback\s*=\s*([A-Za-z_]\w*)\s*;",
-                              strip_comments(operation_code["text"])))
+    mentioned = set(C_IDENTIFIER.findall(text))
+    assignments = re.findall(r"->\s*([A-Za-z_]\w*Callback)\s*=\s*([A-Za-z_]\w*)\s*;",
+                             strip_comments(operation_code["text"]))
+    assigned = {callback for member, callback in assignments
+                if member.startswith("Xfer") or (member in mentioned and callback.startswith(("HAL_", "LL_")))}
     if not (families or assigned):
         return {}
     material = [operation_code, *operation_code.get("support", [])]
@@ -1104,7 +1107,7 @@ def callback_identifier_bindings(operation_code, text):
         alias = f"USE_{family}_{family}_REGISTER_CALLBACKS"
         if symbol in symbols and alias not in symbols:
             aliases[alias] = symbol
-    for spelling in sorted(set(C_IDENTIFIER.findall(text)) - symbols):
+    for spelling in sorted(mentioned - symbols):
         names = {name for name in assigned if name.casefold() == spelling.casefold()}
         if len(names) == 1:
             aliases[spelling], = names
