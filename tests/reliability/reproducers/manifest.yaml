@@ -3654,3 +3654,18 @@ reproducers:
   - swe3.recover_contract_identifiers
   root_cause: The factory consumed a complete proposal for each amendment and lacked a source-bound route for a reusable failed contract when every issue could be corrected by confirmed identifier substitutions.
   remedy: Recover the sealed proposal, validate exact type and selector substitutions, request a scoped author confirmation, then revalidate and publish the corrected contract without modifying other content.
+- id: RPR-218
+  script: rpr218_swe3_reviewed_checkpoint_reuse.py
+  sha256: 4fff60750ee981609780e9eb8014718e8892d713ff40c5716435a307c55aa47a
+  symptom_signature: a reviewed SWE.3 operation specification is reauthored when only its drafting prompt changes
+  observed_in: Omniverse2 TIM SWE.3 run 10 asked the author to recreate the previously reviewed error callback specifications after a drafting prompt and schema change
+  baseline_revision: dc2b090db6801eb8bcc03331a777ddc1509e68b6
+  fix_revision: b561c5c4efc2d655fcf67d08a7c279ab1594d4e4
+  error_codes:
+  - SWE3_USPEC_ARCHITECTURE_TRACE
+  operations:
+  - swe3.staged_design
+  - swe3.prior_reviewed_specifications
+  - swe3.retained_reviewed_specification
+  root_cause: The staged specification author path relied on the prior drafting task identity to reuse its answer. A generic wording or schema change invalidated that identity despite identical approved inputs and prior independent inspection.
+  remedy: Reuse the sealed specification when the operation contract matches, its item review is complete, and every specification passes the current deterministic checks. Keep ordinary independent inspection and exact evidence checks.
