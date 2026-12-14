@@ -3813,3 +3813,17 @@ reproducers:
   - swe3.spec_operation
   root_cause: The existing binding handled an unconditional default call in the disabled branch. It missed the same source-proven default when the enabled branch assigns it to a null callback and calls through that field.
   remedy: Offer the exact name when the enabled guard, null check, assignment target, indirect call, and spy agree. Preserve the existing condition, response behavior, and observation.
+- id: RPR-229
+  script: rpr229_swe3_registered_override_spy.py
+  sha256: e4cbca74c0dc641247f41895a09fe3c8e2d2912e90d8c6c6f7451e9f2ac0484f
+  symptom_signature: a SWE.3 preinstalled callback oracle cannot bind its separate default spy to the delivered hook
+  observed_in: Omniverse2 TIM SWE.3 run 15 rewrote a preinstalled callback specification after the oracle misnamed a separate default-hook spy. The valid delivered callback expression and existing authority did not need rewriting.
+  baseline_revision: 1f78dd1892bf0b995ce8ef3d1cbb8b7bdd82760a
+  fix_revision: 0b136b315bbc87078b8877870c24e84436fa1e1e
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.registered_hook_bindings
+  - swe3.spec_operation
+  root_cause: The registered callback binding required a null stored callback. When a distinct override was preinstalled, the separate spy on the default hook remained unbound.
+  remedy: Bind the oracle's explicitly separate default spy only when the enabled branch, non-null preinstalled callback, distinct override test setup, and observed source call agree. Preserve the normative statement, structured trace, and test scope for independent inspection.
