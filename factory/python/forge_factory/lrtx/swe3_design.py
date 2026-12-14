@@ -112,6 +112,11 @@ EARS_FORMAT = (
     "Choose directly allocated parent IDs only from the allowed list. Write the oracle and authoritative locator yourself."
 )
 SPECIFICATION_PLACEHOLDER = re.compile(r"<(?:string|integer|number|boolean|text|condition|response|statement|oracle|authority)>", re.I)
+SPECIFICATION_BARE_CONDITION = re.compile(
+    r"(?:\A|,)\s*(?:where|while|when|if)\s+(?:placeholder|condition|trigger|state|feature|tbd|todo)\s*,",
+    re.I,
+)
+SPECIFICATION_BARE_RESPONSE = re.compile(r"placeholder|response|statement|status|tbd|todo", re.I)
 SPECIFICATION_RESPONSE_DELIMITER = re.compile(
     r"(?:(?<=\w)\s*\}\s*,\s*\{|\}\s*\}?\s*```\s*json\s*\{)\s*\.?\s*$", re.I,
 )
@@ -615,6 +620,10 @@ def specification_issues(op, direct, doc, *, scenario=None):
             issues.append(f"SWE3_USPEC_DUPLICATE_OR_MULTILINE:{i}")
         placeholders = [field for field in ("statement", "oracle", "authority")
                         if SPECIFICATION_PLACEHOLDER.search(item.get(field, ""))]
+        bare_condition = SPECIFICATION_BARE_CONDITION.search(statement)
+        bare_response = match and SPECIFICATION_BARE_RESPONSE.fullmatch(match[1]["response"])
+        if "statement" not in placeholders and (bare_condition or bare_response):
+            placeholders.insert(0, "statement")
         if placeholders:
             issues.append(f"SWE3_USPEC_SCHEMA_PLACEHOLDER:{i}:replace the placeholders in "
                           f"{', '.join(placeholders)} with source-backed text")
