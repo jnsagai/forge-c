@@ -2844,8 +2844,19 @@ def bind_static_relationships(doc, signatures, elements, identifiers):
     relationships = []
     for row in doc["relationships"]:
         label = bind_static_identifiers(row["relationship"], identifiers)
+        edge = kind.get(row["source"]), kind.get(row["target"])
+        if edge == ("unit", "operation") and row["target"] in signatures:
+            operation = re.escape(row["target"])
+            duplicate = re.fullmatch(
+                rf"\s*(?P<label>(?i:contains|has operation|has_operations?))\s*;\s*(?i:sig|signature)\s*:"
+                rf"\s*[\w* \t]+[ \t]+{operation}\s*\([^();\r\n]*\)\s*",
+                label,
+            )
+            if duplicate:
+                # The operation node already displays the sealed C declaration.
+                label = duplicate["label"]
         tag, _, description = label.strip().partition(" ")
-        structural = labels.get((kind.get(row["source"]), kind.get(row["target"])))
+        structural = labels.get(edge)
         if structural:
             expected, prose = structural
             if tag in (expected, expected + "S") and tag.replace("_", "").casefold() not in identifiers:

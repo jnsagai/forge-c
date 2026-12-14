@@ -3135,6 +3135,31 @@ def test_swe3_static_relationship_labels_are_distinct_from_c_identifiers(tmp_pat
     )["relationships"] == protected
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "FUTURE_DRIVER"])
+def test_swe3_containment_uses_the_sealed_operation_declaration(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    uid, op = "SWU-LL-07", f"LL_{family}_Read"
+    response, unknown = f"{family}_StateTypeDef", f"{family}_StatteTypeDef"
+    signature = {"returns": response, "params": [{"type": "const DriverTypeDef *", "name": "instance"}]}
+    elements = [
+        {"name": uid, "kind": "unit", "members": []},
+        {"name": op, "kind": "operation", "members": [f"{response} {op}(const DriverTypeDef *instance)"]},
+    ]
+    edge = {"source": uid, "target": op, "relationship": f"contains; sig: {unknown} {op}(const DriverTypeDef)"}
+    out = design.bind_static_relationships({"relationships": [edge]}, {op: signature}, elements, {})
+    assert out["relationships"] == [{**edge, "relationship": "contains"}]
+    assert response in elements[1]["members"][0]
+    for protected in (
+        {**edge, "relationship": edge["relationship"].replace("contains", "exports a different ABI")},
+        {**edge, "relationship": edge["relationship"].replace(op, f"{op}Other")},
+        {**edge, "relationship": edge["relationship"] + "; available after initialization"},
+        {**edge, "source": op, "target": uid},
+    ):
+        out = design.bind_static_relationships({"relationships": [protected]}, {op: signature}, elements, {})
+        assert out["relationships"] == [protected]
+
+
 def test_swe3_static_relationship_task_gets_frozen_members_with_exact_vendor_type_spelling(tmp_path, monkeypatch):
     import json
     from forge_factory.lrtx import swe3_design as design, tools
