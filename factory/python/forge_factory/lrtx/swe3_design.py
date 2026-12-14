@@ -1447,7 +1447,12 @@ def assertion_build_scope_issues(bundle, item, operation_code):
         return []
     condition, _, response = item["statement"].partition(" shall ")
     requests_assertion = re.match(r"\s*(?:invoke|call|execute)\s+(?:the\s+)?[`\"]?assert_failed\b", response, re.I)
-    variant = re.search(r"\b(?:USE_FULL_ASSERT|assert(?:ion)?[- ]enabled\s+(?:build|variant))\b", condition, re.I)
+    variant = re.search(
+        r"\b(?:USE_FULL_ASSERT|assert(?:ion)?[- ]enabled\s+(?:build|variant))\b"
+        r"|\bassert_param\b\s+(?:is\s+)?(?:compiled|configured)\b[^;\n]{0,100}"
+        r"\b(?:invokes?|calls?|executes?)\s+[`\"]?assert_failed\b",
+        condition, re.I,
+    )
     oracle_variant = re.match(r"\s*(?:compile|build)\b[^.;\n]{0,80}\b(?:with|under|using)\s+[`\"]?USE_FULL_ASSERT"
                               r"(?:\b[`\"]?\s+(?:enabled|defined)\b|\s*=\s*1\b)", item.get("oracle", ""), re.I)
     if not (oracle_variant or (requests_assertion and variant)):

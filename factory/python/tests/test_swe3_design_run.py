@@ -3376,14 +3376,22 @@ def test_uspec_normative_assertion_requires_an_approved_enabled_build(monkeypatc
     monkeypatch.setattr(design, "assertion_evidence", lambda *_: (approved, []))
     issue, = design.assertion_build_scope_issues({}, item, code)
     assert issue.startswith("SWE3_USPEC_ASSERTION_BUILD_SCOPE:")
+    described = {"statement": f"When assert_param is compiled so that an invalid channel invokes assert_failed, "
+                             f"the {operation} function shall invoke assert_failed before writing state."}
+    assert design.assertion_build_scope_issues({}, described, code) == [issue]
     negative = {"statement": item["statement"].replace("shall invoke", "shall never invoke")}
     assert not design.assertion_build_scope_issues({}, negative, code)
+    assert not design.assertion_build_scope_issues(
+        {}, {"statement": described["statement"].replace("shall invoke", "shall never invoke")}, code,
+    )
     alternate_oracle = {**negative, "oracle": "Compile the unit with USE_FULL_ASSERT defined and call the operation."}
     assert design.assertion_build_scope_issues({}, alternate_oracle, code) == [issue]
     direct = {"text": code["text"] + "assert_failed(__FILE__, __LINE__);"}
     assert not design.assertion_build_scope_issues({}, item, direct)
+    assert not design.assertion_build_scope_issues({}, described, direct)
     approved["assert_param_effect"] = "CHECK_SELECTED_DEFINITION"
     assert not design.assertion_build_scope_issues({}, item, code)
+    assert not design.assertion_build_scope_issues({}, described, code)
     assert not design.assertion_build_scope_issues({}, alternate_oracle, code)
 
 
