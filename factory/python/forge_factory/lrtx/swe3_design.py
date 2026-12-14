@@ -82,7 +82,8 @@ C_LOCATOR = re.compile(
     r"\s*[:#,]?\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b"
 )
 LABELED_C_LOCATOR = re.compile(
-    r"(?i:\b(?:delivered\s+)?C\s+(?:revision|source|implementation)\s+(?:of\s+)?)"
+    r"(?i:\b(?:delivered\s+)?C\s+(?:revision|source|implementation))"
+    r"(?:\s+(?i:of\s+)?|(?=[A-Za-z]+_))"
     r"(?P<locator>(?P<symbol>[A-Za-z_]\w*)\s*:\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b)"
 )
 C_LOCATOR_DIGEST = re.compile(

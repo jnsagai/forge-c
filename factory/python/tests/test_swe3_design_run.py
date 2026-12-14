@@ -1201,7 +1201,8 @@ def test_swe3_does_not_read_a_negative_return_clause_as_a_guarantee(namespace):
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
-def test_swe3_source_revision_with_bare_locator_still_requires_the_exact_symbol(family):
+@pytest.mark.parametrize("separator", [" ", ""])
+def test_swe3_source_revision_with_bare_locator_still_requires_the_exact_symbol(family, separator):
     from forge_factory.lrtx import swe3_design as design
 
     op = f"HAL_{family}_Start"
@@ -1209,7 +1210,7 @@ def test_swe3_source_revision_with_bare_locator_still_requires_the_exact_symbol(
     helper = f"HAL_{family}_Dispatch"
     code = {"path": "software/driver.c", "locator": f"{op}:L50-L60", "text": "Status start(void) { return HAL_OK; }",
             "support": [{"path": "software/driver.c", "locator": f"{helper}:L80-L88", "text": "Status dispatch(void);"}]}
-    item = {"authority": f"Architecture decision SC_UNIT_04; delivered C revision {previous}:L50-L60."}
+    item = {"authority": f"Architecture decision SC_UNIT_04; delivered C revision{separator}{previous}:L50-L60."}
     bad, = design.specification_authority_issues({}, op, item, code)
     assert bad.startswith(f"SWE3_USPEC_AUTHORITY_UNRESOLVED:{previous}:L50-L60 ")
     assert f"software/driver.c#{op}:L50-L60" in bad
