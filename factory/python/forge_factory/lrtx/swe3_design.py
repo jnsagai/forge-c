@@ -1087,6 +1087,14 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     names = vendor_identifier_issues(bundle, op, (item["statement"], "" if oracle else item["oracle"]))
     if operation_code:
         cited = item["statement"] + "\n" + item["oracle"]
+        code = strip_comments(operation_code["text"])
+        invocations = set(re.findall(r"\b([A-Za-z_]\w*_[A-Za-z0-9_]+)\s*\(", code)) - {op}
+        known = {*C_IDENTIFIER.findall(code), *bundle.get("functions", {})}
+        for excerpt in operation_code.get("support", []):
+            known.update(C_IDENTIFIER.findall(strip_comments(excerpt["text"])))
+        reported = {issue.split(":", 2)[1] for issue in names}
+        names.extend(issue for issue in source_identifier_case_issues(cited, invocations, known, "SWE3_VENDOR_IDENTIFIER")
+                     if issue.split(":", 2)[1] not in reported)
         reported = {issue.split(":", 2)[1] for issue in names}
         names.extend(f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {symbol}"
                      for alias, symbol in callback_identifier_bindings(operation_code, cited).items()

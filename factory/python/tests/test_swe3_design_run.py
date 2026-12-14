@@ -2704,6 +2704,22 @@ def test_author_preserves_delivered_identifier_case_in_oracles_and_parameter_dom
     assert not design.parameter_type_case_issues(signature, [{"name": "instance", "domain": correct_domain}])
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE_DRIVER"])
+def test_author_checks_case_of_delivered_macro_invocations_without_a_family_prefix_rule(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Reset"
+    exact, alias = f"{family}_STATE_SET_ALL", f"{family}_STATE_SET_all"
+    code = {"text": f"void {operation}(void) {{ {exact}(object, 0); }}", "path": "driver.c", "locator": operation}
+    row = {"statement": f"The operation shall execute {alias}.", "oracle": f"Observe the call to {alias}."}
+    issue = f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {exact}"
+    assert design.specification_behavior_issues({}, operation, row, code) == [issue]
+    assert not design.specification_behavior_issues({}, operation, {key: value.replace(alias, exact) for key, value in row.items()}, code)
+    assert not design.specification_behavior_issues({}, operation, row, {**code, "support": [{"text": f"#define {alias}(a,b) 0"}]})
+    unused = {**code, "text": f"void {operation}(void) {{ /* {exact}(object, 0); */ }}"}
+    assert not design.specification_behavior_issues({}, operation, row, unused)
+
+
 def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_contract(monkeypatch):
     import json
     from copy import deepcopy
