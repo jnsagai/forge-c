@@ -355,9 +355,18 @@ def vendor_identifier_issues(bundle, op, contract):
     architecture = set(names.findall(json.dumps(bundle.get("handoff", {}).get("design", {}))))
     cited = set(names.findall(json.dumps(contract)))
     declared_operations = {op, *bundle.get("functions", {})}
+    unknown = cited - vendor - architecture - declared_operations
+    corrections = defaultdict(set)
+    if unknown:
+        spellings = {name.casefold() for name in unknown}
+        for symbol in vendor:
+            if symbol.casefold() in spellings:
+                corrections[symbol.casefold()].add(symbol)
     return [
-        f"SWE3_VENDOR_IDENTIFIER:{name}:use the exact sealed C or architecture identifier"
-        for name in sorted(cited - vendor - architecture - declared_operations)
+        f"SWE3_VENDOR_IDENTIFIER:{name}:use the exact delivered identifier {next(iter(candidates))}"
+        if len(candidates := corrections[name.casefold()]) == 1
+        else f"SWE3_VENDOR_IDENTIFIER:{name}:use the exact sealed C or architecture identifier"
+        for name in sorted(unknown)
     ]
 
 

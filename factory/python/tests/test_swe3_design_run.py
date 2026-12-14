@@ -543,6 +543,29 @@ def test_callback_case_mismatch_reaches_the_source_bound_repair(tmp_path, monkey
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_vendor_identifier_feedback_names_only_an_unambiguous_delivered_spelling(tmp_path, family):
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Start"
+    exact, wrong = f"HAL_{family}_IC_MspInit", f"HAL_{family}_ic_MspInit"
+    path = tmp_path / "driver.c"
+    path.write_text(f"void {exact}(void) {{}}\nvoid {operation}(void) {{}}\n")
+    bundle = {"source": tmp_path, "delivery": {"files": [{"path": path.name, "sha256": sha256_file(path)}]}}
+    item = {"ownership": f"Call {wrong} from the configured platform provider."}
+    assert design.vendor_identifier_issues(bundle, operation, item) == [
+        f"SWE3_VENDOR_IDENTIFIER:{wrong}:use the exact delivered identifier {exact}",
+    ]
+    assert not design.vendor_identifier_issues(bundle, operation, {"ownership": exact})
+    with path.open("a") as source:
+        source.write(f"void HAL_{family}_Ic_MspInit(void) {{}}\n")
+    bundle["delivery"]["files"][0]["sha256"] = sha256_file(path)
+    assert design.vendor_identifier_issues(bundle, operation, item) == [
+        f"SWE3_VENDOR_IDENTIFIER:{wrong}:use the exact sealed C or architecture identifier",
+    ]
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_packet_metadata_hash_only_requires_a_scoped_authority_correction(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
 
