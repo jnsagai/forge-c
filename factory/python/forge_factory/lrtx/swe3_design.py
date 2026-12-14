@@ -1491,6 +1491,13 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             revised = remove_misattributed_packet_digest(row["authority"], mat.get("code"), material)
             if revised != row["authority"] and not verify_rows({"items": [{**row, "authority": revised}]}):
                 authority = revised
+        scenario_authority = None
+        if issue_types == {"SWE3_USPEC_ARCHITECTURE_TRACE"} and scenario and not parents:
+            prior_authority = row["authority"].rstrip()
+            separator = " " if prior_authority.endswith(".") else ". "
+            revised = f"{prior_authority}{separator}Approved architecture scenario {scenario}."
+            if not verify_rows({"items": [{**row, "authority": revised}]}):
+                scenario_authority = revised
         identifier_forms = []
         aliases = {}
         additional = {}
@@ -1516,7 +1523,23 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     allowed = single_ears_forms(row["condition"])
                 identifier_forms = [form for form in allowed
                                      if not verify_rows({"items": [bound_identifiers({"form": form, "symbols": required})]})]
-        if authority is not None:
+        if scenario_authority is not None:
+            def verify_scenario(answer):
+                if answer != {"authority": scenario_authority}:
+                    return ["SWE3_USPEC_ARCHITECTURE_TRACE:use the approved scenario citation with the original authority"]
+                return verify_rows({"items": [{**row, **answer}]})
+
+            fix = runner.perform(
+                "author", f"bind-uspec-scenario-{op}-{index}",
+                "Confirm the verified architecture scenario citation in the authority. "
+                "Keep the EARS statement, oracle, and direct parent links unchanged.",
+                [tasks.source("prior-authority", row["authority"]), tasks.source("verified-scenario-authority", scenario_authority)],
+                tasks.obj(authority={"type": "string", "enum": [scenario_authority]}),
+                verify_scenario, criteria=author_rules(bundle), reserve=1500, repair=repair,
+            )
+            proposed = {"items": [{**row, **fix["answer"]}]}
+            corrections.append(fix["receipt_sha256"])
+        elif authority is not None:
             def verify_authority(answer):
                 if answer != {"authority": authority}:
                     return ["SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED:retain the verified C locator without the unrelated digest"]
