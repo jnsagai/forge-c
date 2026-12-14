@@ -1245,6 +1245,39 @@ def test_swe3_malformed_api_reference_binds_only_an_unambiguous_delivered_operat
     assert not design.vendor_identifier_issues(bundle, op, {"condition": missing_separator})
 
 
+def test_retained_assertion_repair_specifies_the_approved_build_before_authoring(tmp_path, monkeypatch):
+    from forge_factory.lrtx import swe3_design as design, swe3_phase as phase
+
+    op = "HAL_FutureDriver_Start"
+    code = {"path": "software/driver.c", "locator": f"{op}:L50-L60",
+            "text": "Status start(Handle *ptr) { assert_param(valid(ptr)); return HAL_OK; }"}
+    original = {"statement": f"When USE_FULL_ASSERT is enabled, the {op} function shall call assert_failed.",
+                "oracle": "Observe the optional assertion hook.", "requirements": ["SWR-003"],
+                "authority": f"{code['path']}#{code['locator']}"}
+    fixed = {"form": "when", "condition": "the approved build receives a supported instance",
+             "response": "leave the assertion predicate unevaluated",
+             "oracle": "Inspect the approved preprocessing result for an empty assertion expansion.",
+             "requirements": ["SWR-003"], "authority": original["authority"]}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {
+        "direct": [{"id": "SWR-003"}], "code": code, "assertions": {"assert_param_effect": "NO_OP"},
+    })
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author" and task == f"amend-retained-uspec-{op}-1"
+            assert "only the approved build in each normative item" in prompt
+            assert "approved preprocessed implementation" in prompt
+            answer = {"items": [fixed]}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": "assertion-scope-repair"}
+
+    earlier = {"task": f"spec-{op}", "receipt_sha256": "earlier-role-receipt"}
+    plan = (earlier, [original], {0: ["SWE3_USPEC_ASSERTION_BUILD_SCOPE:use the approved build"]})
+    result = phase.repair_retained_specifications(tmp_path, Author(), {}, {}, op, {"answer": {}}, plan)
+    assert result["answer"]["items"] == [design.spec_item(op, fixed, code)]
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design

@@ -250,6 +250,14 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
     for index, issues in failures.items():
         original = prior_items[index]
         parents = set(original["requirements"])
+        guidance = ""
+        if (material.get("assertions", {}).get("assert_param_effect") == "NO_OP"
+                and any(issue.startswith("SWE3_USPEC_ASSERTION_BUILD_SCOPE:") for issue in issues)):
+            guidance = (
+                "Describe only the approved build in each normative item. Verify the no-op by inspecting the "
+                "approved preprocessed implementation. Preserve the supported invocation precondition. "
+                "Record optional build behavior as design context when applicable. "
+            )
 
         def verify(answer):
             try:
@@ -271,7 +279,7 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
             "author", f"amend-retained-uspec-{operation}-{index + 1}",
             "Correct only the inherited specification against the supplied implementation and failed checks. "
             "Preserve its supported behavior, parent requirements and test intent. "
-            "If distinct actions require separate test oracles, supply separate clauses. " + design.EARS_FORMAT,
+            "If distinct actions require separate test oracles, supply separate clauses. " + guidance + design.EARS_FORMAT,
             [*sources, tasks.source("inherited-specification", original), tasks.source("failed-checks", issues)],
             tasks.obj(items=tasks.array(design.spec_item_schema(parents), 1)), verify, criteria=design.author_rules(bundle),
         )
