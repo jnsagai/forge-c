@@ -3638,3 +3638,19 @@ reproducers:
   - swe3.vendor_identifier_issues
   root_cause: The checker had the sealed declaration inventory but told the author only that its supplied spelling was invalid.
   remedy: Include the exact spelling when only one delivered identifier matches case-insensitively. Keep the existing rejection and require the author to address any ambiguous spelling or behavioral discrepancy.
+- id: RPR-217
+  script: rpr217_swe3_contract_identifier_recovery.py
+  sha256: 5423ee1990b5f2b67a1bf3e6d1178d9bae5f18b25b30a213b77950aaa1d18397
+  symptom_signature: a sealed SWE.3 operation draft with two exact identifier fixes cannot be recovered as a scoped correction
+  observed_in: Omniverse2 TIM SWE.3 run 09 stopped with both the handle typedef case and shortened callback selector unresolved in the input-capture initialization contract
+  baseline_revision: c06531f1e03a6579edcb83c76fd8ca9599cf8bf7
+  fix_revision: 4de644d62491fbc9ccc240bd97af5adbd2d5ed76
+  error_codes:
+  - SWE3_PARAMETER_TYPE_CASE
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.design_operation
+  - swe3.contract_identifier_replacements
+  - swe3.recover_contract_identifiers
+  root_cause: The factory consumed a complete proposal for each amendment and lacked a source-bound route for a reusable failed contract when every issue could be corrected by confirmed identifier substitutions.
+  remedy: Recover the sealed proposal, validate exact type and selector substitutions, request a scoped author confirmation, then revalidate and publish the corrected contract without modifying other content.
