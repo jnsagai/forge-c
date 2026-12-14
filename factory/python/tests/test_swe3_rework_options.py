@@ -442,6 +442,7 @@ def test_atomicity_repair_replaces_only_the_named_item_and_appends_its_second_ob
     "or split into four separate USPECs, one per prohibition.",
     "Split the compound effect constraint into separate USPEC entries (one per mechanism) "
     "or restate it as one obligation.",
+    "Split into four separate ARCHITECTURE_REFINEMENT statements, one per obligation.",
 ])
 def test_atomicity_repair_handles_all_four_assigned_obligations(tmp_path, monkeypatch, family, action):
     from forge_factory.lrtx import structured
@@ -513,6 +514,7 @@ def test_atomicity_repair_handles_all_four_assigned_obligations(tmp_path, monkey
 def test_atomicity_repair_recognizes_an_explicit_refinement_count():
     action = "Split USPEC-HAL-03-10024 into three separate refinements: (1) handle, (2) instance, (3) DMA handle."
     assert rework.assigned_split_count({"required_action": action}) == 3
+    assert rework.assigned_split_count({"required_action": "Split into five separate SWR_REFINEMENT obligations."}) == 5
     assert rework.assigned_split_count({"required_action": "Split the item into independently testable statements."}) == 2
     assert rework.assigned_split_count({"required_action": "Do not rewrite or split into four separate USPECs."}) == 2
     ambiguous = "Rewrite as one obligation or split into four USPECs or split into three refinements."

@@ -67,7 +67,8 @@ def assigned_split_count(finding):
     counts = {word: count for count, word in enumerate(
         ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), start=2,
     )}
-    split = (r"Split\b[^.!?\n]{0,80}?\binto\s+(\w+)\s+(?:(?:separate|atomic|independent)\s+)*"
+    split = (r"Split\b[^.!?\n]{0,80}?\binto\s+(\w+)\s+"
+             r"(?:(?:separate|atomic|independent|ARCHITECTURE_REFINEMENT|SWR_REFINEMENT)\s+)*"
              r"(?:USPECs?|statements?|obligations?|items?|refinements?)\b")
     explicit = re.match(split, action, re.I)
     sizes = [explicit[1]] if explicit else []
