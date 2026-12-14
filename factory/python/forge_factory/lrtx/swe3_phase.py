@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import re
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from contextvars import copy_context
@@ -15,7 +16,7 @@ from . import swe3_order as orders
 from .swe2_acceptance import identity, lock, read
 from .swe3_handoff import review_profile
 from .swe3_sources import open_sources
-from .swe3_tasks import ContinueStage, TaskRunner, native_batch, previous_orders, save
+from .swe3_tasks import ContinueStage, TaskRunner, checked_receipt, native_batch, previous_orders, save
 
 
 def publish(root, name, state, completed=0, total=1, *, keep_counts=False, **fields):
@@ -123,12 +124,51 @@ def prior_reviewed_specifications(root, order, unit, previous):
         earlier = orders.load_order(ancestor)
         if (
             earlier["criteria_sha256"] != order["criteria_sha256"] or unit not in earlier["units"]
+            or earlier.get("module_rules_sha256") != order.get("module_rules_sha256")
             or not (ancestor / "stages" / f"unit-{unit['id']}-specification-review.json").is_file()
         ):
             continue
         reviewed = checkpoint(ancestor, earlier, unit["id"], "specification-review")
-        return checkpoint(ancestor, earlier, unit["id"], "specifications"), reviewed["items"]
-    return {}, {}
+        contracts = {}
+        if (ancestor / "stages" / f"unit-{unit['id']}-contracts.json").is_file():
+            contracts = checkpoint(ancestor, earlier, unit["id"], "contracts")
+        return (
+            ancestor, contracts, checkpoint(ancestor, earlier, unit["id"], "specifications"), reviewed["items"],
+        )
+    return None, {}, {}, {}
+
+
+def retained_reviewed_specification(root, ancestor, bundle, operation, prior_contract, current_contract,
+                                    specification, item_verdicts, check_ids):
+    """Keep reviewed USPEC evidence across prompt changes when its bound design and current checks agree."""
+    if not specification or not prior_contract or prior_contract["answer"] != current_contract["answer"]:
+        return None
+    if not check_ids or not item_verdicts or any(set(rows) != check_ids for rows in item_verdicts.values()):
+        return None
+    if not any(all(row["status"] in ("PASS", "JUSTIFIED") for row in rows.values()) for rows in item_verdicts.values()):
+        return None
+    task, key = specification["task"], specification["key"]
+    if task != f"spec-{operation}" or not re.fullmatch(r"[a-f0-9]{64}", key):
+        return None
+    relative = Path("tasks") / task / (key + ".json")
+    if checked_receipt(ancestor / relative, key) != specification:
+        return None
+    material = design.operation_sources(bundle, operation)
+    direct = {req["id"] for req in material["direct"]}
+    items = specification["answer"]["items"]
+    if len(items) != len(item_verdicts) or design.specification_issues(
+        operation, direct, {"items": items}, scenario=material.get("scenario", {}).get("element"),
+    ):
+        return None
+    if any(
+        len(item["requirements"]) != len(set(item["requirements"]))
+        or design.specification_authority_issues(bundle, operation, item, material.get("code"))
+        or design.specification_behavior_issues(bundle, operation, item, material.get("code"))
+        for item in items
+    ):
+        return None
+    save(root / relative, specification)
+    return specification
 
 
 def checkpoint(root, order, scope, name, produce=None):
@@ -251,7 +291,10 @@ def staged_design(root, order, bundle, criteria, runner):
 
         def author_specs():
             retained = design.inherited_reviewed_specs(root, order, bundle, unit_designs, runner.previous)
-            prior_items, prior_verdicts = prior_reviewed_specifications(root, order, unit, runner.previous)
+            ancestor, prior_contracts, prior_items, prior_verdicts = prior_reviewed_specifications(
+                root, order, unit, runner.previous,
+            )
+            check_ids = {row["id"] for row in criteria["uspec_quality"]["individual"]}
             result = {}
             for row in rows:
                 op = row["operation"]
@@ -261,9 +304,18 @@ def staged_design(root, order, bundle, criteria, runner):
                 if op in retained:
                     result[op] = retained[op]
                     continue
-                receipt = design.spec_operation(runner, bundle, unit, op, unit_designs[op])
+                receipt = None
                 if op in prior_items:
                     old_items = operation_items(unit, row, prior_items[op], original_units[uid])
+                    receipt = retained_reviewed_specification(
+                        root, ancestor, bundle, op, prior_contracts.get(op), unit_designs[op], prior_items[op],
+                        {spec: prior_verdicts[spec] for spec in old_items if spec in prior_verdicts}, check_ids,
+                    )
+                if receipt is not None:
+                    result[op] = receipt
+                    continue
+                receipt = design.spec_operation(runner, bundle, unit, op, unit_designs[op])
+                if op in prior_items:
                     receipt = preserve_reviewed_specification_punctuation(root, bundle, op, receipt, old_items, prior_verdicts)
                     receipt = preserve_specification_positions(root, receipt, prior_items[op])
                 result[op] = receipt
