@@ -3597,3 +3597,16 @@ reproducers:
   - swe3.rework.assigned_split_count
   root_cause: The explicit split parser recognized items and obligations but not the inspector's use of refinements for the resulting USPECs.
   remedy: Carry the explicitly requested count when the inspector calls the resulting pieces refinements. Retain the same scope and review checks.
+- id: RPR-214
+  script: rpr214_swe3_duplicate_parent_links.py
+  sha256: 622e5651dcfbed85efd8160b3018808a7bc6d525409cce0c8579f8d8a91e6901
+  symptom_signature: a SWE.3 specification exports repeated copies of the same SWE.1 parent link
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-12 finding on encoder DMA stop item 10023 and the same duplicate array on neighboring item 10024
+  baseline_revision: 56aa54aab3f060b25112ae370d1c66bbb49a8255
+  fix_revision: 877fb38202bfe37eb8ad2834a5dff10206a62baf
+  error_codes:
+  - IQ-12
+  operations:
+  - swe3.spec_item
+  root_cause: The typed renderer copied the ordered parent list verbatim even when it contained multiple copies of the same allocated ID.
+  remedy: Emit a single copy of each exact parent ID in its original first-seen order and retain all direct scope validation and independent inspection.
