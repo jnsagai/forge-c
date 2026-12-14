@@ -181,23 +181,24 @@ def retained_reviewed_specification(root, ancestor, bundle, operation, prior_con
     if len(prior_items) != len(item_verdicts):
         return None
 
-    def item_issues(item):
+    def item_issues(index, item):
         return (design.specification_authority_issues(bundle, operation, item, code)
-                + design.specification_behavior_issues(bundle, operation, item, code))
+                + design.specification_behavior_issues(bundle, operation, item, code)
+                + design.empty_trace_claim_issues(item, index + 1))
 
     items, failures = [], {}
     for index, item in enumerate(prior_items):
-        issues = item_issues(item)
+        issues = item_issues(index, item)
         revised = canonicalize_reviewed_item(item, issues) if code else item
         if revised != item:
-            issues = item_issues(revised)
+            issues = item_issues(index, revised)
         if len(revised["requirements"]) != len(set(revised["requirements"])):
             return None
         if issues:
             failures[index] = issues
         items.append(revised)
     if design.specification_issues(
-        operation, direct, {"items": items}, scenario=material.get("scenario", {}).get("element"),
+        operation, direct, {"items": items}, scenario=material.get("scenario", {}).get("element"), amended_items=(),
     ):
         return None
     if failures:
@@ -250,6 +251,9 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
     for index, issues in failures.items():
         original = prior_items[index]
         parents = set(original["requirements"])
+        trace_only = bool(design.empty_trace_claim_issues(original, index + 1)) and all(
+            issue.startswith("SWE3_USPEC_DIRECT_TRACE:") for issue in issues
+        )
         guidance = ""
         if (material.get("assertions", {}).get("assert_param_effect") == "NO_OP"
                 and any(issue.startswith("SWE3_USPEC_ASSERTION_BUILD_SCOPE:") for issue in issues)):
@@ -258,18 +262,28 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
                 "approved preprocessed implementation. Preserve the supported invocation precondition. "
                 "Record optional build behavior as design context when applicable. "
             )
+        if trace_only:
+            guidance = ("Correct only the trace for this item. Keep the statement and test oracle unchanged. "
+                        "Retain a direct parent only when the approved allocation supports this obligation. "
+                        "If the behavior is scenario-derived, cite the approved scenario and keep direct coverage "
+                        "for the operation across its specifications. ")
 
         def verify(answer):
             try:
                 replacements = [design.spec_item(operation, fields, code) for fields in answer["items"]]
             except ValueError as exc:
                 return [str(exc)]
-            if not replacements or {parent for item in replacements for parent in item["requirements"]} != parents:
+            selected = {parent for item in replacements for parent in item["requirements"]}
+            if not replacements or (not trace_only and selected != parents):
                 return ["SWE3_USPEC_INHERITED_PARENT_SCOPE:preserve the assigned direct requirement links"]
+            if trace_only and (len(replacements) != 1 or not selected <= parents or any(
+                replacements[0][field] != original[field] for field in ("statement", "oracle")
+            )):
+                return ["SWE3_USPEC_INHERITED_TRACE_SCOPE:change only the affected item's authority and direct parent links"]
             proposed = list(items)
             proposed[index] = replacements[0]
             problems = design.specification_issues(operation, direct, {"items": [*proposed, *added, *replacements[1:]]},
-                                                   scenario=scenario)
+                                                   scenario=scenario, amended_items=replacements)
             for item in replacements:
                 problems.extend(design.specification_authority_issues(bundle, operation, item, code))
                 problems.extend(design.specification_behavior_issues(bundle, operation, item, code))

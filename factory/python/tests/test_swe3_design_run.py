@@ -1136,6 +1136,58 @@ def test_retained_operation_repairs_only_the_specification_with_stale_evidence(t
     assert tasks.checked_receipt(root / "tasks" / body["task"] / (result["key"] + ".json"), result["key"]) == result
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
+def test_swe3_retained_trace_repairs_only_contradictory_allocations(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, swe3_phase as phase, swe3_tasks as tasks
+
+    operation = f"HAL_{family}_Reset"
+    code = {"path": "software/driver.c", "locator": f"{operation}:L10-L14", "text": "void reset(void) { clear(); }"}
+    scenario = "SC_UNIT_01"
+    authority = f"{code['path']}#{code['locator']}"
+    contract = {"answer": {"effects": "Clear the selected flag."}}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {
+        "direct": [{"id": "SWR-003"}], "code": code, "scenario": {"element": scenario},
+    })
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    rows = [
+        {"form": "when", "condition": f"reset path {i} is selected", "response": "clear the flag",
+         "oracle": "Observe the flag clear.", "requirements": ["SWR-003"],
+         "authority": authority if i == 1 else authority + ". Implementation-derived, so the requirements list is empty."}
+        for i in range(1, 4)
+    ]
+    items = [design.spec_item(operation, fields, code) for fields in rows]
+    task = f"spec-{operation}"
+    key = "a" * 64
+    body = {"task": task, "key": key, "answer": {"items": items}, "role": "swe3-author"}
+    prior = {**body, "receipt_sha256": tasks.identity(body)}
+    before, after = tmp_path / "previous", tmp_path / "current"
+    tasks.save(before / "tasks" / task / (key + ".json"), prior)
+    verdicts = {f"spec-{i}": {"IQ-04": {"status": "PASS"}} for i in range(3)}
+    plans = {}
+    assert phase.retained_reviewed_specification(after, before, {}, operation, contract, contract, prior,
+                                                verdicts, {"IQ-04"}, plans) is None
+    assert list(plans[operation][2]) == [1, 2]
+    calls = []
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            calls.append(task)
+            assert role == "author" and "Correct only the trace for this item" in prompt
+            old = rows[int(task.rsplit("-", 1)[1]) - 1]
+            corrected = {**old, "requirements": [], "authority": authority + f". Approved architecture scenario {scenario}."}
+            assert verify({"items": [old]})
+            assert verify({"items": [{**corrected, "oracle": "Observe a different flag."}]})
+            assert verify({"items": [{**corrected, "requirements": ["SWR-004"]}]})
+            assert not verify({"items": [corrected]})
+            return {"answer": {"items": [corrected]}, "receipt_sha256": task}
+
+    result = phase.repair_retained_specifications(after, Author(), {}, {}, operation, contract, plans[operation])
+    assert calls == [f"amend-retained-uspec-{operation}-{i}" for i in (2, 3)]
+    assert result["answer"]["items"][0] == items[0]
+    assert [row["requirements"] for row in result["answer"]["items"]] == [["SWR-003"], [], []]
+    assert not design.specification_issues(operation, {"SWR-003"}, result["answer"], scenario=scenario)
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE"])
 def test_swe3_binds_an_exact_callback_guard_without_rewriting_observations(tmp_path, monkeypatch, family):
     from forge_factory.common import sha256_file

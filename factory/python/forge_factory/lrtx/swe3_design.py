@@ -757,6 +757,13 @@ EMPTY_TRACE_CLAIM = re.compile(
 )
 
 
+def empty_trace_claim_issues(item, position):
+    if item["requirements"] and EMPTY_TRACE_CLAIM.search(item["authority"]):
+        return [f"SWE3_USPEC_DIRECT_TRACE:{position}:the authority describes the direct trace as empty. "
+                "Align the structured parents and the authority with the approved allocation."]
+    return []
+
+
 def specification_issues(op, direct, doc, *, scenario=None, amended_items=None):
     """Check operation coverage and leave untouched empty-trace findings to their own rework."""
     issues, allocated, observed = [], set(), set()
@@ -787,10 +794,8 @@ def specification_issues(op, direct, doc, *, scenario=None, amended_items=None):
         for parent in sorted({claim.upper() for claim in DIRECT_TRACE_CLAIM.findall(item["authority"])} - refs):
             issues.append(f"SWE3_USPEC_DIRECT_TRACE:{parent}:the authority claims a direct refinement absent from its trace. "
                           "For a scenario-derived obligation, cite the scenario and describe the SWR as context.")
-        if (refs and (amended_items is None or item in amended_items)
-                and EMPTY_TRACE_CLAIM.search(item["authority"])):
-            issues.append(f"SWE3_USPEC_DIRECT_TRACE:{i}:the authority describes the direct trace as empty. "
-                          "Align the structured parents and the authority with the approved allocation.")
+        if amended_items is None or item in amended_items:
+            issues.extend(empty_trace_claim_issues(item, i))
         if direct:
             issues.extend(derived_trace_issues(item, scenario))
         allocated.update(refs)
