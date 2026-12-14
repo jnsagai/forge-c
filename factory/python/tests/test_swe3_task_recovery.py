@@ -1,7 +1,10 @@
 """Exercise same-order draft recovery at the staged SWE.3 entry point."""
 
+import runpy
+
 import pytest
 
+from forge_factory.common import REPO_ROOT
 from forge_factory.lrtx import swe3_design, swe3_floor, swe3_order, swe3_phase, swe3_review, swe3_tasks as tasks
 from forge_factory.lrtx.swe3_handoff import review_profile
 from forge_factory.lrtx.swe3_task_recovery import dispatch, summary
@@ -34,8 +37,36 @@ def test_reference_repair_can_include_an_independently_rejected_oracle():
     assert swe3_design.reference_repair_scope(row, issues) == {}
 
 
-@pytest.mark.parametrize("family", ["TIM", "SPI"])
-def test_stalled_draft_resumes_after_independent_work_without_reopening_approvals(tmp_path, monkeypatch, family):
+def test_qualified_operation_publishes_only_new_receipts_and_one_checkpoint(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    publish = runpy.run_path(str(REPO_ROOT / "tools/swe3_scoped_operation_repair.py"))["publish_repair"]
+    detail, staged = tmp_path / "detail", tmp_path / "staged"
+    key = tasks.identity("correction")
+    proposal = {"key": key, "task": "correct-reference", "role": "swe3-author", "answer": {"authority": "verified"}}
+    correction = {**proposal, "receipt_sha256": tasks.identity(proposal)}
+    relative = f"tasks/correct-reference/{key}.json"
+    unrelated = detail / "stages/unit-SWU-Other-specification-review.json"
+    tasks.save(unrelated, {"evidence": "prior independent review"})
+    before = unrelated.read_bytes()
+    order = {"order_sha256": tasks.identity("order")}
+    intent = {"request": "current request", "scope": {"unit": "SWU-01", "operation": "Init"}, "capa": "CAPA-TEST",
+              "source": "qualified runtime", "sha256": "qualified intent", "native": "original run", "key": key}
+    result = {"receipt_sha256": tasks.identity("validated specification")}
+    tasks.save(staged / relative, correction)
+    proof = publish(detail, staged, order, "SWU-01-Init", result, correction, intent)
+    assert proof["native"] == "original run" and proof["receipt"] == result["receipt_sha256"]
+    assert swe3_phase.checkpoint(detail, order, "SWU-01-Init", "operation-specifications") == result
+    assert unrelated.read_bytes() == before and not (detail / "offline_review.json").exists()
+    replacement = {**proposal, "answer": {"authority": "different"}}
+    tasks.save(staged / relative, {**replacement, "receipt_sha256": tasks.identity(replacement)})
+    with pytest.raises(ValueError, match="SWE3_SCOPED_REPAIR_WOULD_REPLACE_RECEIPT"):
+        publish(detail, staged, order, "SWU-01-Init", result, correction, intent)
+    assert tasks.read(detail / relative) == correction
+
+
+@pytest.mark.parametrize(("family", "requires_maintainer"), [("TIM", False), ("SPI", True), ("NEW_DRIVER", False)])
+def test_stalled_draft_resumes_after_independent_work_without_reopening_approvals(tmp_path, monkeypatch, family,
+                                                                                requires_maintainer):
     work_order = f"WO-SWE3-{family}-RECOVERY-01"
     root = tmp_path / work_order / "detailed-design"
     units = [
@@ -76,7 +107,7 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
         calls.append(packet)
         assigned = any("supervisor-assigned" in instruction for instruction in packet["criteria"])
         corrected = any(row["path"] == "validated-scoped-correction" for row in packet["sources"])
-        repaired = corrected or (family == "TIM" and assigned)
+        repaired = corrected or (assigned and not requires_maintainer)
         return {"errors": [], "doc": {"authority": "sealed source" if repaired else "invented source"}}
 
     def specification(run, _, unit, op, receipt):
@@ -118,7 +149,7 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
     assert not (root / "offline_gap.json").exists()
     assert dispatch(root, order, "native-original") == 1
     assert dispatch(root, order, "native-original") == 0
-    if family == "SPI":
+    if requires_maintainer:
         with tasks.native_batch(), pytest.raises(tasks.ContinueStage):
             swe3_phase.staged_design(root, order, bundle, checks, runner)
         assert summary(root, order)[0]["state"] == "NEEDS_VERIFIED_REPAIR"
@@ -152,5 +183,5 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
     assert summary(root, order)[0]["state"] == "RECOVERED"
     assert approved_path.read_bytes() == approved and calls.count(("inspect", "Enable")) == 1
     assert calls.count(("inspect", "Reset")) == 1
-    assert len(list((root / "tasks/attribute-init").glob("*.visit-*.json"))) == (4 if family == "TIM" else 5)
+    assert len(list((root / "tasks/attribute-init").glob("*.visit-*.json"))) == (5 if requires_maintainer else 4)
     assert not (root / "offline_review.json").is_file()

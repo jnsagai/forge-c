@@ -48,6 +48,8 @@ def protected_changes(base: str, candidate: str, globs: list[str], repo: Path = 
 
 SHARED_FACTORY_PATHS = ("factory/python/forge_factory", ".fabro/skills", "factory/skills", "workflows")
 SHARED_FACTORY_POLICY = "config/factory/*-policy.yaml"
+SHARED_FACTORY_TOOLS = ("tools/swe3_qualification_admission.py", "tools/swe3_qualification_window.py",
+                        "tools/swe3_scoped_operation_repair.py")
 
 
 def _peripheral_token(modules):
@@ -69,7 +71,8 @@ def module_specializations(base: str, candidate: str, repo: Path = REPO_ROOT) ->
     token = _peripheral_token(modules)
     patch = subprocess.run(
         ["git", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-         "--unified=0", base, candidate, "--", *SHARED_FACTORY_PATHS, ":(glob)" + SHARED_FACTORY_POLICY],
+         "--unified=0", base, candidate, "--", *SHARED_FACTORY_PATHS, *SHARED_FACTORY_TOOLS,
+         ":(glob)" + SHARED_FACTORY_POLICY],
         cwd=repo, capture_output=True, text=True, check=True, timeout=120,
     ).stdout
     found = set()
@@ -93,7 +96,7 @@ def runtime_module_specializations(previous: Path, candidate: Path, changed: lis
     found = set()
     for path in changed:
         policy = Path(path).parent.as_posix() == "config/factory" and fnmatch.fnmatch(path, SHARED_FACTORY_POLICY)
-        if not (policy or path.startswith(tuple(prefix + "/" for prefix in SHARED_FACTORY_PATHS))):
+        if not (policy or path in SHARED_FACTORY_TOOLS or path.startswith(tuple(prefix + "/" for prefix in SHARED_FACTORY_PATHS))):
             continue
         before, after = previous / path, candidate / path
         if not after.is_file():

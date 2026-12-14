@@ -58,7 +58,7 @@ def checked_source(lane, name):
     return selected
 
 
-def runtime_changes(lane, previous, candidate):
+def runtime_changes(lane, previous, candidate, *, auditor_root=None):
     manifests = []
     for source in (previous, candidate):
         manifest = lane / f"overlay-{source.name.removeprefix('source-')}.sha256"
@@ -73,7 +73,9 @@ def runtime_changes(lane, previous, candidate):
         "from forge_factory.reliability.protect import runtime_module_specializations; "
         "print(json.dumps(runtime_module_specializations(Path(sys.argv[1]), Path(sys.argv[2]), json.load(sys.stdin))))"
     )
-    inspected = subprocess.run([sys.executable, "-B", "-P", "-c", check, str(previous), str(candidate)],
+    environment = None if auditor_root is None else {**os.environ, "FORGE_REPO_ROOT": str(auditor_root),
+                                                     "PYTHONPATH": str(auditor_root / "factory/python")}
+    inspected = subprocess.run([sys.executable, "-B", "-P", "-c", check, str(previous), str(candidate)], env=environment,
                                input=json.dumps(sorted(changed)), capture_output=True, text=True, check=True, timeout=60)
     findings = json.loads(inspected.stdout)
     if findings:
