@@ -3684,3 +3684,17 @@ reproducers:
   - swe3.canonicalize_reviewed_item
   root_cause: Whole-operation checkpoint reuse discards a reviewed operation when the current validation identifies an exact identifier case discrepancy or earlier duplicated trace metadata.
   remedy: Normalize only the uniquely verified delivered spelling and identical duplicate parent IDs. Seal the precise changed item ordinals and require current deterministic validation and independent inspection.
+- id: RPR-220
+  script: rpr220_swe3_register_scope_exclusion.py
+  sha256: 9761d0469cacdcc8ae89701d3b7b0370d0176e8ecc4ee2e2bacd69394ba1b901
+  symptom_signature: the SWE.3 register scope checker treats an oracle citation exclusion as an access
+  observed_in: Omniverse2 TIM SWE.3 run 10 rejected the period elapsed callback oracle because its reference-manual citation explicitly excluded CCMR3
+  baseline_revision: 09cb11f406f4e994ceb346c97c7537bbb3b94f97
+  fix_revision: 35570dbbffff8da7d5eacbb44d1d6935a5e1e3d5
+  error_codes:
+  - SWE3_USPEC_REGISTER_SCOPE
+  operations:
+  - swe3.register_scope_issues
+  - swe3.register_scope_fields
+  root_cause: The register scope scanner treated a standalone negative citation in the oracle as a positive register observation and could request changes to an unaffected evidence field.
+  remedy: Accept the exact standalone oracle exclusion phrase while continuing to reject positive references to unsupported registers. Preserve the authoritative register inventory and the independent review.
