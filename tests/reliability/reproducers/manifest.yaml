@@ -3669,3 +3669,18 @@ reproducers:
   - swe3.retained_reviewed_specification
   root_cause: The staged specification author path relied on the prior drafting task identity to reuse its answer. A generic wording or schema change invalidated that identity despite identical approved inputs and prior independent inspection.
   remedy: Reuse the sealed specification when the operation contract matches, its item review is complete, and every specification passes the current deterministic checks. Keep ordinary independent inspection and exact evidence checks.
+- id: RPR-219
+  script: rpr219_swe3_reviewed_checkpoint_normalization.py
+  sha256: b1d7c49ea59a0ec2f1b12dda27bf0aa49260be1e0278b78e88a01327af1968a9
+  symptom_signature: a reviewed SWE.3 checkpoint is discarded for an exact source spelling or duplicate parent
+  observed_in: Omniverse2 TIM SWE.3 run 09 encoder DMA specification checkpoints needed only the delivered callback spelling or removal of repeated identical SWE.1 IDs
+  baseline_revision: 0f6ac8290fbde7b7bc4e72dfa7718917ae19ffdc
+  fix_revision: 60be8075b67f0445b133aaadc801cb509213be30
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  - SWE3_DIRECT_REQUIREMENTS
+  operations:
+  - swe3.retained_reviewed_specification
+  - swe3.canonicalize_reviewed_item
+  root_cause: Whole-operation checkpoint reuse discards a reviewed operation when the current validation identifies an exact identifier case discrepancy or earlier duplicated trace metadata.
+  remedy: Normalize only the uniquely verified delivered spelling and identical duplicate parent IDs. Seal the precise changed item ordinals and require current deterministic validation and independent inspection.
