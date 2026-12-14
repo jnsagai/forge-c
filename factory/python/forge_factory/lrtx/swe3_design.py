@@ -81,6 +81,10 @@ C_LOCATOR = re.compile(
     r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
     r"\s*[:#,]?\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b"
 )
+LABELED_C_LOCATOR = re.compile(
+    r"(?i:\b(?:delivered\s+)?C\s+(?:revision|source|implementation)\s+(?:of\s+)?)"
+    r"(?P<locator>(?P<symbol>[A-Za-z_]\w*)\s*:\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b)"
+)
 C_LOCATOR_DIGEST = re.compile(
     C_LOCATOR.pattern + r"(?P<digest_note>\s*\(\s*sha[- ]?256\s*[:=]?\s*(?P<digest>[0-9a-f]{8,64})\s*\))",
     re.IGNORECASE,
@@ -820,17 +824,20 @@ def authority_issues(item, operation_code=None):
         "If a SHA-256 reference is retained, bind it to that locator with the supplied digest."
         for digest in SHORT_SOURCE_DIGEST.findall(item["authority"])
     ]
-    for cite in C_LOCATOR.finditer(item["authority"]):
-        file, symbol = cite["file"], cite["symbol"]
+    text = item["authority"]
+    for cite in [*C_LOCATOR.finditer(text), *LABELED_C_LOCATOR.finditer(text)]:
+        fields = cite.groupdict()
+        file, symbol = fields.get("file"), cite["symbol"]
         start, end = int(cite["start"]), int(cite["end"] or cite["start"])
         if any(
-            matches_c_file(path, file)
+            (file is None or matches_c_file(path, file))
             and (symbol is None or symbol == name) and first <= start <= end <= last
             for path, name, first, last in locations
         ):
             continue
         available = ", ".join(f"{path}#{name}:L{first}-L{last}" for path, name, first, last in locations)
-        issues.append(f"SWE3_USPEC_AUTHORITY_UNRESOLVED:{cite[0]} does not resolve in the supplied C excerpts. Use {available}")
+        cited = fields.get("locator", cite[0])
+        issues.append(f"SWE3_USPEC_AUTHORITY_UNRESOLVED:{cited} does not resolve in the supplied C excerpts. Use {available}")
     return issues
 
 

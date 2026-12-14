@@ -1200,6 +1200,25 @@ def test_swe3_does_not_read_a_negative_return_clause_as_a_guarantee(namespace):
     assert design.uspec_return_claim_issues(code, conflicting)[0].startswith(expect)
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
+def test_swe3_source_revision_with_bare_locator_still_requires_the_exact_symbol(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_Start"
+    previous = f"HAL_{family}_Init"
+    helper = f"HAL_{family}_Dispatch"
+    code = {"path": "software/driver.c", "locator": f"{op}:L50-L60", "text": "Status start(void) { return HAL_OK; }",
+            "support": [{"path": "software/driver.c", "locator": f"{helper}:L80-L88", "text": "Status dispatch(void);"}]}
+    item = {"authority": f"Architecture decision SC_UNIT_04; delivered C revision {previous}:L50-L60."}
+    bad, = design.specification_authority_issues({}, op, item, code)
+    assert bad.startswith(f"SWE3_USPEC_AUTHORITY_UNRESOLVED:{previous}:L50-L60 ")
+    assert f"software/driver.c#{op}:L50-L60" in bad
+    valid = {"authority": f"Delivered C revision {op}:L50-L58. See C source {helper}:L80-L88."}
+    assert not design.specification_authority_issues({}, op, valid, code)
+    unrelated = {"authority": f"Architecture decision {previous}:L50-L60."}
+    assert not design.authority_issues(unrelated, code)
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design
