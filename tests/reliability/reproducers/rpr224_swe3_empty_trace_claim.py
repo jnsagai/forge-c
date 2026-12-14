@@ -34,6 +34,13 @@ def exercise(family):
     assert not check({**item, "authority": f"{scenario}; the requirements list is empty only in the debug example."})
     assert not check({**item, "authority": f"{scenario}; the requirements list is not empty."})
     assert any(issue.startswith(ERROR) for issue in check({**item, "authority": f"{scenario}. Requirements array is empty."}))
+    corrected = {**item, "requirements": []}
+    pending = {**item, "statement": f"The {operation} function shall keep the remaining channels idle."}
+    all_items = {"items": [corrected, pending, allocated]}
+    assert not design.specification_issues(operation, {parent}, all_items, scenario=scenario, amended_items=[corrected])
+    assert any(issue.startswith(ERROR) for issue in design.specification_issues(
+        operation, {parent}, all_items, scenario=scenario, amended_items=[pending],
+    ))
     return False
 
 

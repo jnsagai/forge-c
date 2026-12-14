@@ -266,6 +266,52 @@ def test_uspec_transport_artifacts_get_a_field_scoped_author_correction(tmp_path
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
+@pytest.mark.parametrize("covered_elsewhere", [True, False])
+def test_uspec_trace_alignment_preserves_operation_coverage(tmp_path, monkeypatch, family, covered_elsewhere):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_Configure"
+    parent = "SWR-029"
+    scenario = f"SC_{family}_01"
+    draft = {"form": "unconditional", "condition": "", "response": "leave the handle ready",
+             "requirements": [parent], "oracle": "Read the handle state at return. Expect READY.",
+             "authority": f"{scenario}; the requirements list is empty."}
+    direct = {**draft, "response": "configure the selected channel",
+              "authority": f"{scenario}; refines directly allocated {parent}."}
+    derived = {**draft, "requirements": []}
+    aligned = derived if covered_elsewhere else {**draft, "authority": direct["authority"]}
+    authored = [draft, direct] if covered_elsewhere else [draft]
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {
+        "direct": [{"id": parent}], "scenario": {"element": scenario},
+    })
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    calls = []
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            calls.append(task)
+            if task == f"propose-uspec-{op}":
+                answer = {"items": authored}
+            else:
+                assert task == f"amend-uspec-{op}-1"
+                assert bool(verify({"items": [derived]})) is not covered_elsewhere
+                assert verify({"items": [{**aligned, "response": "return HAL_OK"}]})[0].startswith(
+                    "SWE3_USPEC_AMENDMENT_SCOPE:")
+                assert verify({"items": [{**aligned, "requirements": ["SWR-999"]}]})[0].startswith(
+                    "SWE3_USPEC_DIRECT_TRACE:")
+                answer = {"items": [aligned]}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    result = design.spec_operation(Author(), {}, {}, op, {"answer": {}})
+    expected = [aligned, direct] if covered_elsewhere else [aligned]
+    assert result["answer"]["items"] == [design.spec_item(op, item) for item in expected]
+    assert calls == [f"propose-uspec-{op}", f"amend-uspec-{op}-1"]
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
 @pytest.mark.parametrize(("draft", "expected"), [
     ("suppresses the unused-argument warning", "suppress the unused-argument warning"),
     ("leaves the handle unchanged", "leave the handle unchanged"),

@@ -537,7 +537,9 @@ def repair_one(ws, root, order, bundle, runner, finding, plan, stamp):
                 amended, changed = revision(answer)
             except ValueError as exc:
                 return [str(exc)]
-            issues = design.specification_issues(op, direct, {"items": changed}, scenario=source.get("scenario", {}).get("element"))
+            issues = design.specification_issues(
+                op, direct, {"items": changed}, scenario=source.get("scenario", {}).get("element"), amended_items=amended,
+            )
             for item in amended:
                 issues.extend(design.specification_authority_issues(bundle, op, item, source.get("code")))
                 issues.extend(design.specification_behavior_issues(bundle, op, item, source.get("code")))

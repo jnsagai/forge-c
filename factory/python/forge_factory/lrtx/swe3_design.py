@@ -612,7 +612,8 @@ EMPTY_TRACE_CLAIM = re.compile(
 )
 
 
-def specification_issues(op, direct, doc, *, scenario=None):
+def specification_issues(op, direct, doc, *, scenario=None, amended_items=None):
+    """Check operation coverage and leave untouched empty-trace findings to their own rework."""
     issues, allocated, observed = [], set(), set()
     for i, item in enumerate(doc["items"], 1):
         statement = item["statement"]
@@ -641,7 +642,8 @@ def specification_issues(op, direct, doc, *, scenario=None):
         for parent in sorted({claim.upper() for claim in DIRECT_TRACE_CLAIM.findall(item["authority"])} - refs):
             issues.append(f"SWE3_USPEC_DIRECT_TRACE:{parent}:the authority claims a direct refinement absent from its trace. "
                           "For a scenario-derived obligation, cite the scenario and describe the SWR as context.")
-        if refs and EMPTY_TRACE_CLAIM.search(item["authority"]):
+        if (refs and (amended_items is None or item in amended_items)
+                and EMPTY_TRACE_CLAIM.search(item["authority"])):
             issues.append(f"SWE3_USPEC_DIRECT_TRACE:{i}:the authority describes the direct trace as empty. "
                           "Align the structured parents and the authority with the approved allocation.")
         if direct:
@@ -1447,7 +1449,8 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         repair=repair,
     )
     items, corrections, excluded, seen = [], [], [], set()
-    for index, row in enumerate(result["answer"]["items"], 1):
+    drafts = result["answer"]["items"]
+    for index, row in enumerate(drafts, 1):
         if scope := unsupported_specification_scope(row, op, mat, unsupported_invocation):
             excluded.append({"entry": index, "proposal": identity(row), **scope})
             continue
@@ -1852,10 +1855,17 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             proposed = {"items": [bound_oracle(fix["answer"])]}
             corrections.append(fix["receipt_sha256"])
         elif problems:
-            scoped = bool(issue_types.intersection({
+            align_trace = bool(parents and EMPTY_TRACE_CLAIM.search(row["authority"]))
+            trace_only = align_trace and issue_types == {"SWE3_USPEC_DIRECT_TRACE"}
+            required_parents = parents
+            if align_trace:
+                other_items = [*items, *(other for other in drafts[index:]
+                                         if not unsupported_specification_scope(other, op, mat, unsupported_invocation))]
+                required_parents = parents - {parent for other in other_items for parent in other["requirements"]}
+            scoped = trace_only or (bool(issue_types.intersection({
                 "SWE3_USPEC_FORM", "SWE3_USPEC_CONDITION", "SWE3_USPEC_PRECONDITION_STATUS",
                 "SWE3_USPEC_SCHEMA_PLACEHOLDER",
-            })) and not any("EARS_NOT_ATOMIC" in issue for issue in problems)
+            })) and not any("EARS_NOT_ATOMIC" in issue for issue in problems))
             amendment = tasks.array(spec_item_schema(parents), 1)
             if scoped:
                 amendment["maxItems"] = 1
@@ -1863,6 +1873,14 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             def verify_amendment(answer):
                 if scoped and len(answer["items"]) != 1:
                     return ["SWE3_USPEC_AMENDMENT_SCOPE:fix the assigned obligation without introducing other behaviors"]
+                if align_trace:
+                    selected = {parent for item in answer["items"] for parent in item["requirements"]}
+                    if not required_parents <= selected <= parents:
+                        return ["SWE3_USPEC_DIRECT_TRACE:preserve the operation's approved parent coverage"]
+                    if trace_only and any(answer["items"][0][field] != row[field]
+                                          for field in ("form", "condition", "response", "oracle")):
+                        return ["SWE3_USPEC_AMENDMENT_SCOPE:change only the requirement links and authority"]
+                    return verify_rows(answer, selected)
                 return verify_rows(answer)
 
             scope = (
@@ -1870,6 +1888,14 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 if scoped else "Split separate supported actions into independently testable items, each with its own oracle. "
             )
             correction_sources = []
+            parent_scope = "Preserve all its supported behavior and parents. "
+            if align_trace:
+                parent_scope = (
+                    "Align its authority and requirement links with the approved allocation. "
+                    "Keep every required parent listed in the correction evidence. An architecture-derived "
+                    "obligation with no direct parent must cite its approved scenario. "
+                )
+                correction_sources.append(tasks.source("required-direct-parents", sorted(required_parents)))
             if "SWE3_USPEC_REGISTER_CLEAR_MASK" in issue_types:
                 correction_sources.append(tasks.source(REGISTER_CLEAR_EVIDENCE, register_clear_claims(bundle, op, row)))
             if "SWE3_USPEC_REGISTER_FIELD_MASK" in issue_types:
@@ -1879,7 +1905,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             fix = runner.perform(
                 "author",
                 f"amend-uspec-{op}-{index}",
-                f"Correct only this proposed obligation for {op}. Preserve all its supported behavior and parents. {scope}"
+                f"Correct only this proposed obligation for {op}. {parent_scope}{scope}"
                 "Check the actual vendor code and hardware authority for each action. " + EARS_FORMAT,
                 [*material, tasks.source("item-to-correct", row), tasks.source("failed-checks", problems), *correction_sources],
                 tasks.obj(items=amendment),
