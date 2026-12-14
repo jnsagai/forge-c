@@ -1,5 +1,6 @@
 """Exercise same-order draft recovery at the staged SWE.3 entry point."""
 
+import json
 import runpy
 import subprocess
 import time
@@ -10,6 +11,40 @@ from forge_factory.common import REPO_ROOT
 from forge_factory.lrtx import swe3_design, swe3_floor, swe3_order, swe3_phase, swe3_review, swe3_tasks as tasks
 from forge_factory.lrtx.swe3_handoff import review_profile
 from forge_factory.lrtx.swe3_task_recovery import dispatch, summary
+
+
+@pytest.mark.parametrize("response", [
+    {"correction": "f" * 64, "accepted": False},
+    {"correction": "f" * 64, "accepted": 1},
+    {"correction": "0" * 64, "accepted": True},
+    {"correction": "f" * 64, "accepted": True, "authority": "different"},
+])
+def test_swe3_verified_correction_requires_an_exact_author_confirmation(tmp_path, monkeypatch, response):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
+    runner.roles, runner.intake = {"author": "local-author"}, {}
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+
+    class Recovery:
+        scope = {"operation": "Unit_Reset"}
+
+        def permission(self, key):
+            return {"correction": "f" * 64, "answer": {"authority": "sealed source"}}
+
+        def completed(self, key, receipt):
+            pytest.fail("an unconfirmed correction must not be completed")
+
+    runner.draft_recovery = Recovery()
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "skill"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    monkeypatch.setattr(tasks.structured, "call", lambda *a, **k: {"errors": [], "doc": response})
+    with pytest.raises(ValueError, match="SWE3_DRAFT_RECOVERY_CORRECTION_SCOPE"):
+        runner.perform("author", "attribute-init", "Correct one authority.", [], tasks.obj(authority=tasks.TEXT),
+                       lambda answer: [])
+    assert not list((tmp_path / "tasks/attribute-init").glob("[a-f0-9]" * 64 + ".json"))
 
 
 def test_scoped_repair_summary_recognizes_exact_consumed_author_checkpoint(tmp_path):
@@ -220,10 +255,15 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
     def author_response(packet, **kwargs):
         calls.append(packet)
         assigned = any("supervisor-assigned" in instruction for instruction in packet["criteria"])
-        corrected = any(row["path"] == "validated-scoped-correction" for row in packet["sources"])
-        if corrected:
-            assert packet["output_schema"]["properties"]["authority"]["enum"] == ["sealed source"]
-        repaired = corrected or (assigned and not requires_maintainer)
+        corrections = [row for row in packet["sources"] if row["path"] == "validated-scoped-correction"]
+        if corrections:
+            correction, = corrections
+            doc = json.loads(correction["text"])
+            assert doc["fields"] == {"authority": "sealed source"}
+            assert set(packet["output_schema"]["properties"]) == {"correction", "accepted"}
+            assert packet["output_schema"]["properties"]["correction"]["enum"] == [doc["correction"]]
+            return {"errors": [], "doc": {"correction": doc["correction"], "accepted": True}}
+        repaired = assigned and not requires_maintainer
         return {"errors": [], "doc": {"authority": "sealed source" if repaired else "invented source"}}
 
     def specification(run, _, unit, op, receipt):
@@ -303,4 +343,9 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
     assert approved_path.read_bytes() == approved and calls.count(("inspect", "Enable")) == 1
     assert calls.count(("inspect", "Reset")) == calls.count(("inspect", "ReadState")) == 1
     assert len(list((root / "tasks/attribute-init").glob("*.visit-*.json"))) == (5 if requires_maintainer else 4)
+    receipt, = (root / "tasks/attribute-init").glob("[a-f0-9]" * 64 + ".json")
+    saved = tasks.checked_receipt(receipt, receipt.stem)
+    assert saved["answer"] == {"authority": "sealed source"}
+    if requires_maintainer:
+        assert saved["confirmed_correction"] == correction_hash
     assert not (root / "offline_review.json").is_file()

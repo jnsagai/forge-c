@@ -185,19 +185,24 @@ class TaskRunner:
                 )
             next_sources = sources
             reply_schema = schema
+            task_instructions = instructions
             if grant and "answer" in grant:
-                next_sources = [*sources, source("validated-scoped-correction", grant["answer"])]
-                reply_schema = {**schema, "properties": {
-                    field: {**definition, "enum": [grant["answer"][field]]}
-                    for field, definition in schema["properties"].items()
-                }}
-                correction_criteria.append("Confirm the verified correction by returning the supplied field values exactly.")
+                next_sources = [*sources, source("validated-scoped-correction", {
+                    "correction": grant["correction"], "fields": grant["answer"],
+                })]
+                reply_schema = obj(correction={"enum": [grant["correction"]]}, accepted={"type": "boolean"})
+                task_instructions = (
+                    "Review the supervisor's verified correction against the sealed evidence and assigned scope. "
+                    "Return its exact correction identifier and whether you accept it. "
+                    "The factory applies the verified fields only after you confirm them."
+                )
+                correction_criteria.append("Confirm only when the exact correction preserves the supported behavior and scope.")
             return structured.packet(
                 phase=PHASE,
                 role=agent,
                 model=model,
                 task=task,
-                instructions=instructions,
+                instructions=task_instructions,
                 criteria=[*task_criteria, *correction_criteria],
                 sources=next_sources,
                 output_schema=reply_schema,
@@ -296,17 +301,26 @@ class TaskRunner:
                 raise ContinueStage(identity(note))
             issues = list(ans["errors"])
             previous = ans.get("doc")
+            confirmation = None
+            if not issues and grant and "answer" in grant:
+                confirmation = grant["correction"]
+                if previous == {"correction": confirmation, "accepted": True} and previous["accepted"] is True:
+                    previous = grant["answer"]
+                else:
+                    issues = ["SWE3_DRAFT_RECOVERY_CORRECTION_SCOPE:confirm the verified correction identifier"]
             retained = False
+            proposal = None
             if not issues:
                 body = {**expected, "packet": p["input_hash"], "at": utc_now(), "answer": previous}
+                if confirmation:
+                    body["confirmed_correction"] = confirmation
                 proposal = {**body, "proposal_sha256": identity(body)}
                 # Preserve recoverable evidence while the validators run. This conveys no verification credit.
                 if role != "author" or best is None:
                     save(draft_path, proposal)
-                issues = (["SWE3_DRAFT_RECOVERY_CORRECTION_SCOPE:confirm the verified fields exactly"]
-                          if grant and "answer" in grant and previous != grant["answer"] else verify(previous))
+                issues = verify(previous)
             progress = False
-            if role == "author" and not ans["errors"]:
+            if role == "author" and proposal is not None:
                 if issues:
                     current = Counter(issues)
                     progress = best is not None and current < best
