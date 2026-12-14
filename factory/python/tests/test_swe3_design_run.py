@@ -77,6 +77,27 @@ def test_authority_digest_preserves_the_difference_between_an_excerpt_and_its_fi
         design.bind_authority_digests(f"{label} (sha256 123456789abc)", source)
 
 
+def test_swe3_authority_recognizes_the_bound_parent_excerpt_of_a_cited_range():
+    from forge_factory.common import sha256_bytes
+    from forge_factory.lrtx import swe3_design as design
+
+    lines = ["void Driver_Stop(void) {", "    disable();", "    reset();", "}"]
+    exact = "\n".join(lines)
+    parent = sha256_bytes(exact.encode())
+    cited = sha256_bytes("\n".join(lines[1:3]).encode())
+    code = {"path": "software/driver.c", "locator": "Driver_Stop:L10-L13", "text": exact,
+            "sha256": sha256_bytes(("/* available source */\n" + exact).encode())}
+    ref = "driver.c#Driver_Stop:L11-L12"
+    assert design.bind_authority_digests(f"{ref} (sha256 {parent[:12]})", code) == f"{ref} (source excerpt SHA-256 {cited})"
+    assert design.bind_authority_digests(f"{ref} (sha256 {cited[:12]})", code) == f"{ref} (source excerpt SHA-256 {cited})"
+    for locator in ("driver.c#Driver_Stop:L11-L14", "other.c#Driver_Stop:L11-L12", "driver.c#Driver_Start:L11-L12"):
+        with pytest.raises(ValueError, match="SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED"):
+            design.bind_authority_digests(f"{locator} (sha256 {parent[:12]})", code)
+    incomplete = {**code, "locator": "Driver_Stop:L10-L14"}
+    with pytest.raises(ValueError, match="SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED"):
+        design.bind_authority_digests(f"{ref} (sha256 {parent[:12]})", incomplete)
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 def test_short_explicit_source_digest_requires_a_resolvable_reference(family):
     from forge_factory.lrtx import swe3_design as design

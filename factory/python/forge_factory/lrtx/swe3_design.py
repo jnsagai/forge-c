@@ -912,7 +912,7 @@ def bind_authority_digests(authority, operation_code):
     def resolve(cite):
         prefix = cite["digest"].lower()
         start, end = int(cite["start"]), int(cite["end"] or cite["start"])
-        known = set()
+        known, narrower = set(), set()
         for source in sources:
             location = re.fullmatch(r"([^:]+):L(\d+)-L(\d+)", source["locator"])
             if not location or not matches_c_file(Path(source["path"]), cite["file"]):
@@ -926,9 +926,16 @@ def bind_authority_digests(authority, operation_code):
                 text = source["text"]
             else:
                 text = "\n".join(source["text"].splitlines()[start - first:end - first + 1])
+            excerpt_digest = sha256_bytes(text.encode())
             known.update((kind, digest, source["path"], location[1]) for kind, digest in (
-                ("delivered file", source["sha256"]), ("source excerpt", sha256_bytes(text.encode())),
+                ("delivered file", source["sha256"]), ("source excerpt", excerpt_digest),
             ) if digest.startswith(prefix))
+            if ((start, end) != (first, last) and (stated is None or stated == location[1])
+                    and len(source["text"].splitlines()) == last - first + 1
+                    and sha256_bytes(source["text"].encode()).startswith(prefix)):
+                narrower.add(("source excerpt", excerpt_digest, source["path"], location[1]))
+        if not known:
+            known = narrower
         if len(known) != 1:
             raise ValueError("SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED:use the exact code locator and omit the unverified digest")
         kind, digest, path, symbol = known.pop()
