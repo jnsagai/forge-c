@@ -210,6 +210,7 @@ def run_at_checkpoint(lane, detail, intent_path, intent, auditor, window_config)
                 or tasks.read(station.marker)["phase"] != "IDLE" or native_status(lane, run) != "running"):
             raise ValueError("SWE3_SCOPED_REPAIR_SAFE_CHECKPOINT_UNAVAILABLE")
         authorize_runtime(lane, detail, order, intent, auditor)
+        ScopedAuthor(detail.parent / "workspace", detail, order, intent)
         window = station.window()
         if not window or window["deadline"] < time.time() + 1800:
             raise ValueError("SWE3_SCOPED_REPAIR_WINDOW_TOO_SHORT")

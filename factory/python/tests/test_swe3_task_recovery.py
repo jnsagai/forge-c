@@ -122,12 +122,24 @@ def test_qualified_checkpoint_slot_releases_the_same_native_run_after_a_failed_r
     monkeypatch.setattr(window, "native_status", lambda lane, rid: status["state"])
     monkeypatch.setitem(entry.__globals__, "load_order", lambda path: {"work_order": "original-order"})
     monkeypatch.setitem(entry.__globals__, "authorize_runtime", lambda *a: None)
+    gateway = {"configured": False}
+
+    def preflight(*_):
+        if not gateway["configured"]:
+            raise ValueError("SWE3_LOCAL_GPU_GATEWAY_REQUIRED")
+
+    monkeypatch.setitem(entry.__globals__, "ScopedAuthor", preflight)
 
     def failed_repair(command, **kwargs):
         assert status["state"] == "paused" and command[0] == "nsenter"
         raise subprocess.CalledProcessError(1, command)
 
     monkeypatch.setattr(subprocess, "run", failed_repair)
+    with pytest.raises(ValueError, match="SWE3_LOCAL_GPU_GATEWAY_REQUIRED"):
+        entry(tmp_path, tmp_path, tmp_path / "intent.json", {"native": native, "checkpoint_slot": native},
+              tmp_path, tmp_path / "window.json")
+    assert not controls and status["state"] == "running"
+    gateway["configured"] = True
     with pytest.raises(subprocess.CalledProcessError):
         entry(tmp_path, tmp_path, tmp_path / "intent.json", {"native": native, "checkpoint_slot": native},
               tmp_path, tmp_path / "window.json")
