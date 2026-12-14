@@ -2739,6 +2739,29 @@ def test_uspec_requires_the_source_return_literal_in_its_response_and_oracle(fam
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE_DRIVER"])
+def test_uspec_validates_the_return_domain_of_an_initialized_local_status(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Start"
+    code = (f"Status {operation}(void) {{ Status result = RESULT_OK; if (busy) return RESULT_BUSY; "
+            "if (invalid) result = RESULT_ERROR; return result; }")
+    item = {"statement": f"When busy, the {operation} function shall return UNKNOWN_BUSY.",
+            "oracle": "UNKNOWN_BUSY is returned before the register is written."}
+    corrected = {field: text.replace("UNKNOWN_BUSY", "RESULT_BUSY") for field, text in item.items()}
+    assert design.finite_return_statuses(code) == {"RESULT_OK", "RESULT_BUSY", "RESULT_ERROR"}
+    for candidate in (item, {**corrected, "oracle": item["oracle"]}, {**corrected, "statement": item["statement"]}):
+        issue, = design.uspec_return_claim_issues(code, candidate)
+        assert issue.startswith("SWE3_USPEC_UNSUPPORTED_RETURN:UNKNOWN_BUSY:") and "RESULT_BUSY" in issue
+    assert not design.uspec_return_claim_issues(code, corrected)
+    assert not design.uspec_return_claim_issues(code, {
+        **corrected, "statement": f"When busy, the {operation} function shall never return UNKNOWN_BUSY.",
+    })
+    external = code.replace("return result;", "externally_update(&result); return result;")
+    assert not design.finite_return_statuses(external)
+    assert not design.uspec_return_claim_issues(external, item)
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE_DRIVER"])
 def test_uspec_normative_assertion_requires_an_approved_enabled_build(monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design
 

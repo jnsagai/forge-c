@@ -33,6 +33,7 @@ TYPEDEF_NAME = re.compile(r"\b[A-Za-z_]\w*TypeDef\b")
 TYPEDEF_BODY = re.compile(r"\btypedef\s+(?:enum|struct)\b[^;{}]*\{([^{}]*)\}\s+([A-Za-z_]\w*TypeDef)\s*;")
 TYPEDEF_FIELD = re.compile(r"\b([A-Za-z_]\w*TypeDef)(?:\s*\*+\s*|\s+)([A-Za-z_]\w*)\s*(?:\[[^\]\n]+\])?\s*;")
 C_IDENTIFIER = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+STATUS_LITERAL = r"[A-Z][A-Z0-9_]*_[A-Z][A-Z0-9_]*"
 TYPED_DECLARATION = re.compile(
     r"(?m)^[ \t]*((?:(?:const|volatile|__IO|__I|__O|__IM|__OM|__IOM)\s+)*"
     r"(?:[A-Za-z_]\w*TypeDef|u?int(?:8|16|32|64)_t)"
@@ -405,33 +406,70 @@ def parameter_type_case_issues(signature, parameters):
     ]
 
 
+def claimed_return_statuses(claims, oracle, literal=STATUS_LITERAL):
+    status = rf"[`\"]?({literal})\b"
+    pattern = rf"(?i:\breturn(?:s|ing)?(?:\s+(?:the\s+)?status)?\s+){status}"
+    found = set()
+    for text in (*claims, oracle):
+        for result in re.finditer(pattern, text):
+            context = text[max(0, result.start() - 70):result.start()]
+            if not re.search(
+                r"\b(?:not|never|cannot|neither|without)\s+(?:[A-Za-z]+\s+){0,3}$", context, re.I,
+            ):
+                found.add(result[1])
+    capture = (r"(?i:\breturn(?:ed)?\s+[A-Za-z_]\w*\s+and\s+(?:assert|check|verify|expect)\s+"
+               r"(?:that\s+)?it\s+(?:equals|is)\s+)")
+    found.update(re.findall(capture + status, oracle))
+    found.update(re.findall(rf"[`\"]?\b({literal})\b[`\"]?\s+(?i:is returned)\b", oracle))
+    return found
+
+
 def contract_return_claim_issues(operation_code, *claims, oracle="", error="SWE3_CONTRACT_UNSUPPORTED_RETURN"):
     """Reject an additional guaranteed status when the sealed operation has one literal return."""
     returns = {result.strip() for result in re.findall(r"\breturn\s*([^;]*);", strip_comments(operation_code))}
     if len(returns) != 1:
         return []
     actual, = returns
-    if not re.fullmatch(r"[A-Z][A-Z0-9_]*_[A-Z][A-Z0-9_]*", actual):
+    if not re.fullmatch(STATUS_LITERAL, actual):
         return []
     family = re.escape(actual.partition("_")[0])
-    status = rf"[`\"]?({family}_[A-Z0-9_]+)\b"
-    pattern = rf"(?i:\breturn(?:s|ing)?(?:\s+(?:the\s+)?status)?\s+){status}"
-    unsupported = set()
-    for text in (*claims, oracle):
-        for result in re.finditer(pattern, text):
-            context = text[max(0, result.start() - 70):result.start()]
-            if result[1] != actual and not re.search(
-                r"\b(?:not|never|cannot|neither|without)\s+(?:[A-Za-z]+\s+){0,3}$", context, re.I,
-            ):
-                unsupported.add(result[1])
-    capture = (r"(?i:\breturn(?:ed)?\s+[A-Za-z_]\w*\s+and\s+(?:assert|check|verify|expect)\s+"
-               r"(?:that\s+)?it\s+(?:equals|is)\s+)")
-    unsupported.update(result for result in re.findall(capture + status, oracle) if result != actual)
+    unsupported = claimed_return_statuses(claims, oracle, family + r"_[A-Z0-9_]+") - {actual}
     return [
         f"{error}:{status}:the sealed operation has only the literal {actual} return. "
         "Document the caller precondition and the actual delivery behavior without promising an additional return."
         for status in sorted(unsupported)
     ]
+
+
+def finite_return_statuses(code):
+    """Use direct literals and initialized locals whose only references assign or return literals."""
+    returns = list(re.finditer(r"\breturn\s*([^;]*?)[ \t\r\n]*;", code))
+    values = {row[1] for row in returns if re.fullmatch(STATUS_LITERAL, row[1])}
+    locals_to_check = {row[1] for row in returns} - values
+    for name in locals_to_check:
+        if not re.fullmatch(r"[a-z_]\w*", name):
+            return set()
+        token = r"\b" + re.escape(name) + r"\b"
+        assignments = list(re.finditer(rf"({token})\s*=\s*({STATUS_LITERAL})\s*;", code))
+        initialized = re.search(rf"\b[A-Za-z_]\w*\s+{token}\s*=\s*{STATUS_LITERAL}\s*;", code)
+        bound = {row.start(1) for row in returns if row[1] == name} | {row.start(1) for row in assignments}
+        if not initialized or bound != {match.start() for match in re.finditer(token, code)}:
+            return set()
+        values.update(row[2] for row in assignments)
+    return values
+
+
+def uspec_return_claim_issues(operation_code, item):
+    checks = contract_return_claim_issues(operation_code, item["statement"], oracle=item["oracle"],
+                                         error="SWE3_USPEC_UNSUPPORTED_RETURN")
+    if checks:
+        return checks
+    claims = claimed_return_statuses((item["statement"],), item["oracle"])
+    actual = finite_return_statuses(strip_comments(operation_code)) if claims else set()
+    if len(actual) < 2:
+        return []
+    return [f"SWE3_USPEC_UNSUPPORTED_RETURN:{claim}:use the delivered status for the applicable branch. "
+            f"The sealed operation returns only {', '.join(sorted(actual))}." for claim in sorted(claims - actual)]
 
 
 def design_operation(runner, bundle, unit, op, repair=None):
@@ -1111,8 +1149,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                 + oracle_instance_issues(bundle, op, item)
                 + direct_pointer_outcome_issues(bundle, op, item["statement"], item["oracle"]))
     if operation_code:
-        behavior.extend(contract_return_claim_issues(operation_code["text"], item["statement"], oracle=item["oracle"],
-                                                     error="SWE3_USPEC_UNSUPPORTED_RETURN"))
+        behavior.extend(uspec_return_claim_issues(operation_code["text"], item))
     if weak_callback_claim(bundle, op, item):
         behavior.append("SWE3_USPEC_WEAK_CALLBACK_EFFECT:the sealed weak body does not dispatch any callback. "
                         "Specify the delivered body and leave dispatch by its caller or an override outside this obligation.")
