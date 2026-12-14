@@ -3743,14 +3743,15 @@ reproducers:
   remedy: Select the nearest eligible checkpoint for each operation in the verified lineage. Use current deterministic validation, unchanged contracts and normal independent inspection.
 - id: RPR-224
   script: rpr224_swe3_empty_trace_claim.py
-  sha256: 457ab489887d87e45c639422018c8ab83836eded960fcae3ee832cd25c066a8c
+  sha256: 4845f24182ccfa21c47a3ac1b303b6a4b838b96238708fdd02c1259f5be24f52
   symptom_signature: the SWE.3 checker accepts a populated direct trace explicitly described as empty
   observed_in: Omniverse2 TIM SWE.3 run 11 retained two unit specifications whose authority described their trace list as empty while their structured links included a SWE.1 parent. The independent set review flagged the mismatch.
   baseline_revision: 31e7711e0007c6c6a81357906c8fb7fba76f1d9d
-  fix_revision: c39c1a1409ce4f5e32bc4a208c68873989ab3c51
+  fix_revision: 2007ce6b48915b6ac93393fa7492960581ec53e5
   error_codes:
   - SWE3_USPEC_DIRECT_TRACE
   operations:
   - swe3.specification_issues
+  - swe3.spec_operation
   root_cause: The deterministic validator checked explicit positive refinement claims and operation-level trace coverage. It missed a literal assertion that an item's populated direct trace list was empty.
-  remedy: Reject an explicit empty-list assertion when the same item has structured direct links. Keep qualified statements about other variants and independent review of semantic trace narratives.
+  remedy: Reject an explicit empty-list assertion when the same item has structured direct links. Correct the item's authority and links within that finding's scope and preserve the operation's full parent coverage. Keep independent review of semantic trace narratives.
