@@ -595,6 +595,13 @@ def derived_trace_issues(item, scenario):
     return [f"SWE3_USPEC_ARCHITECTURE_TRACE:cite the approved architecture scenario{approved}"]
 
 
+DIRECT_TRACE_CLAIM = re.compile(
+    r"(?:\A|[.;\n])\s*(?:(?:this (?:item|specification|obligation))\s+(?:is\s+)?)?"
+    r"(?:derived from|refines)\s+(?:the\s+)?directly allocated\s+(SWR-\d+)\b",
+    re.I,
+)
+
+
 def specification_issues(op, direct, doc, *, scenario=None):
     issues, allocated, observed = [], set(), set()
     for i, item in enumerate(doc["items"], 1):
@@ -617,6 +624,9 @@ def specification_issues(op, direct, doc, *, scenario=None):
         refs = set(item["requirements"])
         if not refs <= direct:
             issues.append(f"SWE3_USPEC_PARENT:{i}:choose from {sorted(direct)}")
+        for parent in sorted({claim.upper() for claim in DIRECT_TRACE_CLAIM.findall(item["authority"])} - refs):
+            issues.append(f"SWE3_USPEC_DIRECT_TRACE:{parent}:the authority claims a direct refinement absent from its trace. "
+                          "For a scenario-derived obligation, cite the scenario and describe the SWR as context.")
         if direct:
             issues.extend(derived_trace_issues(item, scenario))
         allocated.update(refs)
