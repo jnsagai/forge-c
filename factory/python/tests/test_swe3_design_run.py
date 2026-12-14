@@ -1004,6 +1004,52 @@ def test_swe3_cannot_approve_dispatch_from_a_proven_weak_noop(tmp_path, family):
     assert result["IQ-02"]["status"] == "FINDING"
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
+def test_swe3_reopens_only_source_correctness_for_a_disproved_return(monkeypatch, family):
+    from forge_factory.lrtx import swe3_review as review, swe3_tasks as tasks
+
+    operation = f"HAL_{family}_Reset"
+    code = {"path": "driver.c", "locator": f"{operation}:L10-L14", "sha256": "a" * 64,
+            "text": f"Status {operation}(void) {{ return HAL_OK; }}"}
+    contract = {"path": code["path"], "locator": code["locator"], "source_sha256": code["sha256"]}
+    bundle = {"catalog": {operation: code}}
+    profile = {"uspec_quality": {"individual": [{"id": "IQ-01"}, {"id": "IQ-02"}]}}
+    scope = "USPEC-HAL-01-01001"
+    item = {"statement": f"The {operation} function shall return HAL_OK.",
+            "oracle": "The sole return statement yields HAL_STATUS_OK. No branch stores or returns HAL_ERROR."}
+    monkeypatch.setattr(review, "op_material", lambda *_: [tasks.source("delivered-C", code["text"])])
+    monkeypatch.setattr(review, "register_clear_groups", lambda *_: ())
+    good = {"status": "PASS", "classification": "NONE", "work_product": "NONE", "target": "", "action": "",
+            "reference": "E01", "quotation": "return HAL_OK;", "evaluation": "Check the delivered return."}
+    focused = []
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assigned = set(schema["properties"])
+            if task == f"inspect-{scope}-1":
+                assert kwargs["receipt_only"] and assigned == {"IQ-01", "IQ-02"}
+                assert not verify({key: good for key in assigned})
+                return {"answer": {key: good for key in assigned}, "receipt_sha256": "original-review"}
+            assert role == "inspector" and assigned == {"IQ-02"}
+            assert any("has only the literal HAL_OK return" in row["text"] for row in evidence)
+            assert verify({"IQ-02": good})[0].startswith("SWE3_REVIEW_RETURN_SOURCE_MISMATCH:IQ-02:")
+            finding = {**good, "status": "FINDING", "classification": "TECHNICAL", "work_product": "USPEC",
+                       "target": scope, "action": "Use HAL_OK in the expected return of the oracle."}
+            assert not verify({"IQ-02": finding})
+            focused.append(task)
+            return {"answer": {"IQ-02": finding}, "receipt_sha256": "focused-review"}
+
+    result = review.inspect_operation_items(Inspector(), {}, operation, contract, {scope: item}, bundle, profile, guided=True)
+    assert result[scope]["IQ-01"]["receipt"] == "original-review"
+    assert result[scope]["IQ-02"]["receipt"] == "focused-review" and focused == [f"inspect-{scope}-92"]
+    corrected = {**item, "oracle": item["oracle"].replace("HAL_STATUS_OK", "HAL_OK")}
+    assert review.inspect_operation_items(Inspector(), {}, operation, contract, {scope: corrected}, bundle, profile,
+                                          guided=True)[scope]["IQ-02"]["receipt"] == "original-review"
+    wrong_file = {**contract, "source_sha256": "b" * 64}
+    assert review.inspect_operation_items(Inspector(), {}, operation, wrong_file, {scope: item}, bundle, profile,
+                                          guided=True)[scope]["IQ-02"]["receipt"] == "original-review"
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design

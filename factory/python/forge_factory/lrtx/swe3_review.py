@@ -9,7 +9,7 @@ from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
 from .swe3_design import (REGISTER_CLEAR_EVIDENCE, WEAK_CALLBACK_EVIDENCE, assertion_evidence, bind_authority_digests,
                           contradicts_register_clear_mask, op_material, register_clear_claims, register_clear_groups,
-                          rules, weak_callback_claim)
+                          rules, uspec_return_claim_issues, weak_callback_claim)
 from .swe3_handoff import SCOPES
 from .swe3_verification import UNIT_SPEC_BASELINES
 from .swe3_workproducts import unit_evidence
@@ -20,6 +20,7 @@ DYNAMIC_VIEW_CHECKS = ("S3-DD-02", "S3-DD-05")
 SET_CONFIGURATION_CHECK = "SQ-09"
 VENDOR_NAMING_PROPERTY = "ISO6-8.4.5-E"
 VENDOR_NAMING_EVIDENCE = "prior-vendor-naming-dispositions"
+RETURN_SOURCE_EVIDENCE = "verified-operation-return-mismatches"
 METHOD_FOLLOWUP_CHECKS = ("S3-CO-01", "S3-RV-01")
 DELIVERY_SCRATCH_INCLUDE = re.compile(r"^-I/(?:[^/]+/)*forge-bf-build-[a-z0-9_]{8}(?=/|$)")
 DISPOSITION = tasks.obj(
@@ -334,6 +335,8 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
         paired_correction = any(s["path"] == "assigned-local-correction-and-regression-evidence" for s in evidence)
         source_by_reference = {f"E{index:02d}": source["path"] for index, source in enumerate(evidence, 1)}
         source_paths = set(source_by_reference.values())
+        return_mismatches = next((json.loads(s["text"])["diagnostics"] for s in evidence
+                                  if s["path"] == RETURN_SOURCE_EVIDENCE), ())
         sources = [tasks.source(f"E{n:02d}", s["path"] + "\n" + s["text"]) for n, s in enumerate(evidence, 1)]
         refs = {f"E{n:02d}": " ".join(s["text"].split()) for n, s in enumerate(evidence, 1)}
         macro_sources = continued_macro_sources(evidence) if guided else {}
@@ -383,6 +386,12 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                     errors.append(f"SWE3_REVIEW_REGISTER_CLEAR_MASK:{key}:use the manual and delivered mask {expected}")
                 if key == "IQ-02" and WEAK_CALLBACK_EVIDENCE in source_paths and not finding:
                     errors.append(f"SWE3_REVIEW_WEAK_CALLBACK_EFFECT:{key}:the sealed weak body performs no callback dispatch")
+                if key == "IQ-02" and return_mismatches and (
+                    not finding or row["classification"] != "TECHNICAL"
+                    or row["work_product"] != "USPEC" or row["target"] != scope
+                ):
+                    errors.append(f"SWE3_REVIEW_RETURN_SOURCE_MISMATCH:{key}:"
+                                  f"record the affected USPEC's source contradiction. {return_mismatches[0]}")
                 if presentation_source and finding and (
                     row["classification"] != "PRESENTATION" or row["work_product"] != "DECISION"
                     or row["target"] != presentation_source["path"] or row["quotation"] not in presentation_source["text"]
@@ -535,11 +544,20 @@ def specification_digest_evidence(bundle, op, operation, item):
 
 
 def inspect_specification(runner, scope, checks, sources, *, guided, digests=None, prior_scope=None,
-                          register_field_groups=()):
+                          register_field_groups=(), return_evidence=None):
     trace = [(key, detail + " Compare digests only against their declared scope in the verified C fingerprint evidence."
               if key == "IQ-12" and digests else detail) for key, detail in checks]
     trace_check = [row for row in trace if row[0] == "IQ-12"]
+    return_check = [row for row in checks if row[0] == "IQ-02"] if return_evidence else []
     field_evidence = {"register_field_groups": register_field_groups} if register_field_groups else {}
+    current_sources = [*sources, digests] if digests else sources
+
+    def retain_with_current_return_review(retained):
+        if return_check:
+            retained.update(inspect(runner, scope, return_check, [*sources, return_evidence],
+                                    first=92, guided=guided, **field_evidence))
+        return retained
+
     if guided:
         if prior_scope and trace_check:
             prior_sources, prior_digests = prior_scope
@@ -549,17 +567,23 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
                                    guided=True, receipt_only=True, **field_evidence)
             if previous is not None:
                 # Only the independently reviewed digest annotation changed. Preserve every other criterion.
-                return {**previous, **inspect(runner, scope, trace_check, [*sources, digests], first=91, guided=True,
-                                              **field_evidence)}
+                previous.update(inspect(runner, scope, trace_check, current_sources, first=91, guided=True,
+                                        **field_evidence))
+                return retain_with_current_return_review(previous)
         retained = inspect(runner, scope, checks, sources, batch=12, receipt_only=True, **field_evidence)
+        if retained is None and return_check:
+            retained = inspect(runner, scope, trace, current_sources, batch=12, guided=True, receipt_only=True,
+                               **field_evidence)
         if retained is not None:
             prior_trace = retained.get("IQ-12", {})
             feedback = " ".join(prior_trace.get(key, "") for key in ("evaluation", "action"))
             if digests and prior_trace.get("status") == "FINDING" and re.search(r"\b(?:sha[- ]?256|hash)\b", feedback, re.I):
                 retained.update(inspect(runner, scope, trace_check,
                                         [*sources, digests], first=91, guided=True, **field_evidence))
-            return retained
-    return inspect(runner, scope, trace, [*sources, digests] if digests else sources, batch=12, guided=guided, **field_evidence)
+            return retain_with_current_return_review(retained)
+    if return_check:
+        current_sources = [*current_sources, return_evidence]
+    return inspect(runner, scope, trace, current_sources, batch=12, guided=guided, **field_evidence)
 
 
 def specification_item_sources(bundle, op, sources, spec, item):
@@ -569,6 +593,21 @@ def specification_item_sources(bundle, op, sources, spec, item):
     if weak_claim := weak_callback_claim(bundle, op, item):
         result.append(tasks.source(WEAK_CALLBACK_EVIDENCE, weak_claim))
     return result
+
+
+def specification_return_evidence(bundle, op, operation, item):
+    """Expose a disproved return claim against the same implementation the contract references."""
+    code = bundle.get("catalog", {}).get(op)
+    if not code or any(operation.get(field) != code[bound] for field, bound in
+                       (("path", "path"), ("locator", "locator"), ("source_sha256", "sha256"))):
+        return None
+    contradictions = uspec_return_claim_issues(code["text"], item)
+    if contradictions:
+        return tasks.source(RETURN_SOURCE_EVIDENCE, {
+            "operation": op, "path": code["path"], "locator": code["locator"], "source_sha256": code["sha256"],
+            "diagnostics": contradictions,
+        })
+    return None
 
 
 def inspect_operation_items(runner, unit, op, operation, items, bundle, profile, *, guided):
@@ -592,7 +631,8 @@ def inspect_operation_items(runner, unit, op, operation, items, bundle, profile,
                     prior_scope = (specification_item_sources(bundle, op, sources, spec, prior), prior_digests)
         verdicts[spec] = inspect_specification(runner, spec, checks, item_sources,
                                               guided=guided, digests=digests, prior_scope=prior_scope,
-                                              register_field_groups=register_field_groups)
+                                              register_field_groups=register_field_groups,
+                                              return_evidence=specification_return_evidence(bundle, op, operation, item))
     return verdicts
 
 
