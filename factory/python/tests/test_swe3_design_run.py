@@ -1089,6 +1089,53 @@ def test_malformed_complex_form_allows_independent_actions_to_be_split(tmp_path,
     assert output["answer"]["items"] == [design.spec_item(op, item, code) for item in split]
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
+def test_retained_operation_repairs_only_the_specification_with_stale_evidence(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, swe3_phase as phase, swe3_tasks as tasks
+
+    op = f"HAL_{family}_Reset"
+    code = {"path": "software/driver.c", "locator": f"{op}:L50-L60", "text": "Status reset(void) { return HAL_OK; }"}
+    bundle = {}
+    contract = {"answer": {"returned": "The operation returns HAL_OK."}}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}], "code": code})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    common = {"form": "when", "requirements": ["SWR-003"], "authority": f"{code['path']}#{code['locator']}"}
+    typed = [
+        {**common, "condition": "the caller completes reset", "response": "return HAL_OK", "oracle": "Observe the returned HAL_OK."},
+        {**common, "condition": "the caller resets the requested instance", "response": "return HAL_OK",
+         "oracle": "Observe the return statement yields HAL_STATUS_OK."},
+        {**common, "condition": "the caller resets after initialization", "response": "return HAL_OK",
+         "oracle": "Observe the literal return HAL_OK."},
+    ]
+    earlier = [design.spec_item(op, row, code) for row in typed]
+    body = {"task": f"spec-{op}", "key": "1" * 64, "answer": {"items": earlier}, "role": "swe3-author"}
+    sealed = {**body, "receipt_sha256": tasks.identity(body)}
+    ancestor, root = tmp_path / "old", tmp_path / "new"
+    tasks.save(ancestor / "tasks" / body["task"] / (body["key"] + ".json"), sealed)
+    verdicts = {f"spec-{i}": {"IQ-02": {"status": "PASS", "receipt": str(i)}} for i in range(len(earlier))}
+    planned = {}
+    assert phase.retained_reviewed_specification(root, ancestor, bundle, op, contract, contract, sealed,
+                                                verdicts, {"IQ-02"}, planned) is None
+    assert list(planned[op][2]) == [1]
+    calls = []
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            calls.append(task)
+            assert role == "author" and verify({"items": [typed[1]]})
+            change = {**typed[1], "oracle": "Observe the return statement yields HAL_OK."}
+            result = {"items": [change]}
+            assert not verify(result)
+            return {"answer": result, "receipt_sha256": "corrected-second-item"}
+
+    result = phase.repair_retained_specifications(root, Author(), bundle, {}, op, contract, planned[op])
+    assert calls == [f"amend-retained-uspec-{op}-2"]
+    assert result["answer"]["items"][::2] == earlier[::2]
+    assert result["answer"]["items"][1]["oracle"] == "Observe the return statement yields HAL_OK."
+    assert result["inherited_specification_correction"]["author_receipts"] == {"2": "corrected-second-item"}
+    assert tasks.checked_receipt(root / "tasks" / body["task"] / (result["key"] + ".json"), result["key"]) == result
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design

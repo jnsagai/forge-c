@@ -12,7 +12,7 @@ from itertools import chain
 from pathlib import Path
 
 from ..common import utc_now
-from . import swe3_design as design
+from . import swe3_design as design, swe3_tasks as tasks
 from . import swe3_module
 from . import swe3_order as orders
 from .swe2_acceptance import identity, lock, read
@@ -127,6 +127,7 @@ def prior_reviewed_specifications(root, order, unit, previous):
         earlier = orders.load_order(ancestor)
         if (
             earlier["criteria_sha256"] != order["criteria_sha256"] or unit not in earlier["units"]
+            or earlier["input_receipt"] != order["input_receipt"] or earlier["roles"] != order["roles"]
             or earlier.get("module_rules_sha256") != order.get("module_rules_sha256")
             or not (ancestor / "stages" / f"unit-{unit['id']}-specification-review.json").is_file()
         ):
@@ -159,7 +160,7 @@ def canonicalize_reviewed_item(item, problems):
 
 
 def retained_reviewed_specification(root, ancestor, bundle, operation, prior_contract, current_contract,
-                                    specification, item_verdicts, check_ids):
+                                    specification, item_verdicts, check_ids, repair_plans=None):
     """Keep reviewed USPEC evidence across prompt changes when its bound design and current checks agree."""
     if not specification or not prior_contract or prior_contract["answer"] != current_contract["answer"]:
         return None
@@ -184,18 +185,24 @@ def retained_reviewed_specification(root, ancestor, bundle, operation, prior_con
         return (design.specification_authority_issues(bundle, operation, item, code)
                 + design.specification_behavior_issues(bundle, operation, item, code))
 
-    items = []
-    for item in prior_items:
+    items, failures = [], {}
+    for index, item in enumerate(prior_items):
         issues = item_issues(item)
         revised = canonicalize_reviewed_item(item, issues) if code else item
         if revised != item:
             issues = item_issues(revised)
-        if issues or len(revised["requirements"]) != len(set(revised["requirements"])):
+        if len(revised["requirements"]) != len(set(revised["requirements"])):
             return None
+        if issues:
+            failures[index] = issues
         items.append(revised)
     if design.specification_issues(
         operation, direct, {"items": items}, scenario=material.get("scenario", {}).get("element"),
     ):
+        return None
+    if failures:
+        if repair_plans is not None and code and len(failures) < len(items):
+            repair_plans.setdefault(operation, (specification, items, failures))
         return None
     save(root / relative, specification)
     if items != prior_items:
@@ -207,7 +214,7 @@ def retained_reviewed_specification(root, ancestor, bundle, operation, prior_con
     return specification
 
 
-def retained_unit_specifications(root, bundle, unit, rows, original_unit, contracts, previous, check_ids):
+def retained_unit_specifications(root, bundle, unit, rows, original_unit, contracts, previous, check_ids, repair_plans=None):
     """Take the newest eligible checkpoint per operation across the verified lineage."""
     from .swe3_workproducts import operation_items
 
@@ -215,19 +222,66 @@ def retained_unit_specifications(root, bundle, unit, rows, original_unit, contra
     for ancestor, prior_contracts, specifications, verdicts in previous:
         for row in rows:
             op = row["operation"]
-            if op in retained or op not in specifications:
+            if op in retained or (repair_plans is not None and op in repair_plans) or op not in specifications:
                 continue
             earlier = specifications[op]
             old_items = operation_items(unit, row, earlier, original_unit)
             receipt = retained_reviewed_specification(
                 root, ancestor, bundle, op, prior_contracts.get(op), contracts[op], earlier,
-                {spec: verdicts[spec] for spec in old_items if spec in verdicts}, check_ids,
+                {spec: verdicts[spec] for spec in old_items if spec in verdicts}, check_ids, repair_plans,
             )
             if receipt is not None:
                 retained[op] = receipt
         if len(retained) == len(rows):
             break
     return retained
+
+
+def repair_retained_specifications(root, runner, bundle, unit, operation, contract, plan):
+    """Reauthor only rows that fail current checks while retaining the other USPECs and their IDs."""
+    earlier, prior_items, failures = plan
+    items, added = list(prior_items), []
+    material = design.operation_sources(bundle, operation)
+    code = material["code"]
+    direct = {row["id"] for row in material["direct"]}
+    scenario = material.get("scenario", {}).get("element")
+    sources = [*design.op_material(bundle, unit, operation), tasks.source("approved-design-input", contract["answer"])]
+    author_receipts = {}
+    for index, issues in failures.items():
+        original = prior_items[index]
+        parents = set(original["requirements"])
+
+        def verify(answer):
+            try:
+                replacements = [design.spec_item(operation, fields, code) for fields in answer["items"]]
+            except ValueError as exc:
+                return [str(exc)]
+            if not replacements or {parent for item in replacements for parent in item["requirements"]} != parents:
+                return ["SWE3_USPEC_INHERITED_PARENT_SCOPE:preserve the assigned direct requirement links"]
+            proposed = list(items)
+            proposed[index] = replacements[0]
+            problems = design.specification_issues(operation, direct, {"items": [*proposed, *added, *replacements[1:]]},
+                                                   scenario=scenario)
+            for item in replacements:
+                problems.extend(design.specification_authority_issues(bundle, operation, item, code))
+                problems.extend(design.specification_behavior_issues(bundle, operation, item, code))
+            return problems
+
+        receipt = runner.perform(
+            "author", f"amend-retained-uspec-{operation}-{index + 1}",
+            "Correct only the inherited specification against the supplied implementation and failed checks. "
+            "Preserve its supported behavior, parent requirements and test intent. "
+            "If distinct actions require separate test oracles, supply separate clauses. " + design.EARS_FORMAT,
+            [*sources, tasks.source("inherited-specification", original), tasks.source("failed-checks", issues)],
+            tasks.obj(items=tasks.array(design.spec_item_schema(parents), 1)), verify, criteria=design.author_rules(bundle),
+        )
+        replacements = [design.spec_item(operation, fields, code) for fields in receipt["answer"]["items"]]
+        items[index] = replacements[0]
+        added.extend(replacements[1:])
+        author_receipts[str(index + 1)] = receipt["receipt_sha256"]
+    return seal_specification_revision(root, earlier, [*items, *added], {
+        "inherited_specification_correction": {"previous": earlier["receipt_sha256"], "author_receipts": author_receipts},
+    })
 
 
 def checkpoint(root, order, scope, name, produce=None):
@@ -375,6 +429,7 @@ def staged_design(root, order, bundle, criteria, runner):
 
         def author_specs():
             retained = design.inherited_reviewed_specs(root, order, bundle, unit_designs, runner.previous)
+            repair_plans = {}
             previous = prior_reviewed_specifications(root, order, unit, runner.previous)
             nearest = next(previous, None)
             prior_items, prior_verdicts = nearest[2:] if nearest else ({}, {})
@@ -383,6 +438,7 @@ def staged_design(root, order, bundle, criteria, runner):
             if pending and nearest:
                 retained.update(retained_unit_specifications(
                     root, bundle, unit, pending, original_units[uid], unit_designs, chain((nearest,), previous), check_ids,
+                    repair_plans,
                 ))
             result = {}
             for row in ready:
@@ -394,6 +450,9 @@ def staged_design(root, order, bundle, criteria, runner):
                 def author_operation():
                     if op in retained:
                         return retained[op]
+                    if op in repair_plans:
+                        return repair_retained_specifications(root, runner, bundle, unit, op, unit_designs[op],
+                                                              repair_plans[op])
                     receipt = design.spec_operation(runner, bundle, unit, op, unit_designs[op])
                     if op in prior_items:
                         old_items = operation_items(unit, row, prior_items[op], original_units[uid])
