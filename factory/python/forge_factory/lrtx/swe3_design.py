@@ -34,6 +34,9 @@ TYPEDEF_BODY = re.compile(r"\btypedef\s+(?:enum|struct)\b[^;{}]*\{([^{}]*)\}\s+(
 TYPEDEF_FIELD = re.compile(r"\b([A-Za-z_]\w*TypeDef)(?:\s*\*+\s*|\s+)([A-Za-z_]\w*)\s*(?:\[[^\]\n]+\])?\s*;")
 C_IDENTIFIER = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 STATUS_LITERAL = r"[A-Z][A-Z0-9_]*_[A-Z][A-Z0-9_]*"
+INDEXED_CALL = re.compile(
+    r"\b([A-Za-z_]\w*)\s*\(\s*([A-Za-z_]\w*)\s*->\s*([A-Za-z_]\w*)\s*\[\s*([^\]]+?)\s*\]"
+)
 TYPED_DECLARATION = re.compile(
     r"(?m)^[ \t]*((?:(?:const|volatile|__IO|__I|__O|__IM|__OM|__IOM)\s+)*"
     r"(?:[A-Za-z_]\w*TypeDef|u?int(?:8|16|32|64)_t)"
@@ -393,6 +396,33 @@ def source_identifier_case_issues(text, expected, known, error):
         for actual in sorted(spellings)
         if actual != symbol and actual.casefold() == symbol.casefold()
     ]
+
+
+def invocation_case_issues(bundle, operation, operation_code, text, error):
+    code = strip_comments(operation_code.get("text", ""))
+    calls = set(re.findall(r"\b([A-Za-z_]\w*_[A-Za-z0-9_]+)\s*\(", code)) - {operation}
+    known = {*C_IDENTIFIER.findall(code), *bundle.get("functions", {})}
+    for excerpt in operation_code.get("support", []):
+        known.update(C_IDENTIFIER.findall(strip_comments(excerpt["text"])))
+    return source_identifier_case_issues(text, calls, known, error)
+
+
+def indexed_call_issues(operation_code, text):
+    """Check a quoted call's index only where the delivered call uses explicit constants."""
+    references = INDEXED_CALL.findall(text)
+    if not references:
+        return []
+    indices = defaultdict(set)
+    for callee, handle, member, index in INDEXED_CALL.findall(strip_comments(operation_code.get("text", ""))):
+        indices[callee.casefold(), handle, member].add(index)
+    issues = []
+    for callee, handle, member, index in references:
+        domain = indices.get((callee.casefold(), handle, member))
+        if (domain and index not in domain and re.fullmatch(STATUS_LITERAL + "x?", index)
+                and all(re.fullmatch(STATUS_LITERAL, value) for value in domain)):
+            issues.append(f"SWE3_USPEC_CALL_INDEX:{index}:use the exact delivered index for the applicable branch "
+                          f"from {', '.join(sorted(domain))}.")
+    return list(dict.fromkeys(issues))
 
 
 def parameter_type_case_issues(signature, parameters):
@@ -858,12 +888,17 @@ def specification_mask_issues(item, operation_code):
 
 
 def specification_authority_issues(bundle, op, item, operation_code):
-    return authority_issues(item, operation_code) or c_symbol_reference_issues(
-        item["authority"], operation_code, "SWE3_USPEC_AUTHORITY_UNRESOLVED"
-    ) or [
-        issue.replace("SWE3_VENDOR_IDENTIFIER:", "SWE3_USPEC_AUTHORITY_UNRESOLVED:", 1)
-        for issue in vendor_identifier_issues(bundle, op, item["authority"])
-    ]
+    text = item["authority"]
+    error = "SWE3_USPEC_AUTHORITY_UNRESOLVED"
+    issues = authority_issues(item, operation_code) or c_symbol_reference_issues(text, operation_code, error)
+    if issues:
+        return issues
+    issues = [issue.replace("SWE3_VENDOR_IDENTIFIER:", error + ":", 1)
+              for issue in vendor_identifier_issues(bundle, op, text)]
+    if operation_code:
+        issues.extend(invocation_case_issues(bundle, op, operation_code, text, error))
+        issues.extend(indexed_call_issues(operation_code, text))
+    return list(dict.fromkeys(issues))
 
 
 def compound_condition_fields(row, operation_code):
@@ -1140,13 +1175,8 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     names = vendor_identifier_issues(bundle, op, (item["statement"], "" if oracle else item["oracle"]))
     if operation_code:
         cited = item["statement"] + "\n" + item["oracle"]
-        code = strip_comments(operation_code["text"])
-        invocations = set(re.findall(r"\b([A-Za-z_]\w*_[A-Za-z0-9_]+)\s*\(", code)) - {op}
-        known = {*C_IDENTIFIER.findall(code), *bundle.get("functions", {})}
-        for excerpt in operation_code.get("support", []):
-            known.update(C_IDENTIFIER.findall(strip_comments(excerpt["text"])))
         reported = {issue.split(":", 2)[1] for issue in names}
-        names.extend(issue for issue in source_identifier_case_issues(cited, invocations, known, "SWE3_VENDOR_IDENTIFIER")
+        names.extend(issue for issue in invocation_case_issues(bundle, op, operation_code, cited, "SWE3_VENDOR_IDENTIFIER")
                      if issue.split(":", 2)[1] not in reported)
         reported = {issue.split(":", 2)[1] for issue in names}
         names.extend(f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {symbol}"
@@ -1161,6 +1191,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                 + direct_pointer_outcome_issues(bundle, op, item["statement"], item["oracle"]))
     if operation_code:
         behavior.extend(uspec_return_claim_issues(operation_code["text"], item))
+        behavior.extend(indexed_call_issues(operation_code, cited))
     if weak_callback_claim(bundle, op, item):
         behavior.append("SWE3_USPEC_WEAK_CALLBACK_EFFECT:the sealed weak body does not dispatch any callback. "
                         "Specify the delivered body and leave dispatch by its caller or an override outside this obligation.")

@@ -2737,6 +2737,34 @@ def test_author_checks_case_of_delivered_macro_invocations_without_a_family_pref
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE_DRIVER"])
+def test_uspec_citations_use_the_delivered_callable_and_constant_indices(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"Driver_{family}_Stop"
+    callee, alias = f"{family}_DMA_Abort", f"{family}_Dma_Abort"
+    indices = [f"{family}_DMA_CH1", f"{family}_DMA_CH2"]
+    calls = [f"{callee}(handle->buffers[{index}])" for index in indices]
+    absent = "MISSING_DMA_CHx"
+    code = {"text": f"void {operation}(Handle *handle) {{ {calls[0]}; {calls[1]}; }}",
+            "path": "software/driver.c", "locator": f"{operation}:L10-L14"}
+    item = {"authority": f"Delivered source calls {calls[0]}.", "oracle": f"Observe {calls[1]}.",
+            "statement": f"The {operation} function shall call {callee} for each selected channel."}
+    authority = {**item, "authority": item["authority"].replace(callee, alias).replace(indices[0], absent)}
+    issues = design.specification_authority_issues({}, operation, authority, code)
+    assert f"SWE3_USPEC_AUTHORITY_UNRESOLVED:{alias}:use the exact delivered identifier {callee}" in issues
+    assert any(issue.startswith(f"SWE3_USPEC_CALL_INDEX:{absent}:") and all(index in issue for index in indices)
+               for issue in issues)
+    oracle = {**item, "oracle": item["oracle"].replace(indices[1], absent)}
+    issue, = design.specification_behavior_issues({}, operation, oracle, code)
+    assert issue.startswith(f"SWE3_USPEC_CALL_INDEX:{absent}:")
+    assert not design.specification_authority_issues({}, operation, item, code)
+    assert not design.specification_behavior_issues({}, operation, item, code)
+    for selector in ("selected", "index_map[selected]"):
+        dynamic = {**code, "text": code["text"].replace(indices[1], selector)}
+        assert not design.specification_behavior_issues({}, operation, oracle, dynamic)
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE_DRIVER"])
 def test_uspec_requires_the_source_return_literal_in_its_response_and_oracle(family):
     from forge_factory.lrtx import swe3_design as design
 
