@@ -2720,6 +2720,24 @@ def test_author_checks_case_of_delivered_macro_invocations_without_a_family_pref
     assert not design.specification_behavior_issues({}, operation, row, unused)
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE_DRIVER"])
+def test_uspec_requires_the_source_return_literal_in_its_response_and_oracle(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Reset"
+    actual, invented = "RESULT_OK", "RESULT_STATUS_OK"
+    code = {"text": f"Status {operation}(void) {{ return {actual}; }}", "path": "driver.c", "locator": operation}
+    item = {"statement": f"The operation shall return {invented}.", "oracle": f"Capture the returned Status and assert it equals {invented}."}
+    fixed = {field: text.replace(invented, actual) for field, text in item.items()}
+    for candidate in (item, {**fixed, "statement": item["statement"]}, {**fixed, "oracle": item["oracle"]}):
+        issue, = design.specification_behavior_issues({}, operation, candidate, code)
+        assert issue.startswith(f"SWE3_USPEC_UNSUPPORTED_RETURN:{invented}:") and actual in issue
+    assert not design.specification_behavior_issues({}, operation, fixed, code)
+    assert not design.specification_behavior_issues({}, operation, {**fixed, "statement": f"The operation shall not return {invented}."}, code)
+    multiple = {**code, "text": f"Status {operation}(void) {{ if (flag) return {actual}; return {invented}; }}"}
+    assert not design.specification_behavior_issues({}, operation, item, multiple)
+
+
 def test_full_whole_design_packets_keep_every_criterion_and_unabridged_boundary_contract(monkeypatch):
     import json
     from copy import deepcopy

@@ -405,7 +405,7 @@ def parameter_type_case_issues(signature, parameters):
     ]
 
 
-def contract_return_claim_issues(operation_code, *claims):
+def contract_return_claim_issues(operation_code, *claims, oracle="", error="SWE3_CONTRACT_UNSUPPORTED_RETURN"):
     """Reject an additional guaranteed status when the sealed operation has one literal return."""
     returns = {result.strip() for result in re.findall(r"\breturn\s*([^;]*);", strip_comments(operation_code))}
     if len(returns) != 1:
@@ -414,17 +414,21 @@ def contract_return_claim_issues(operation_code, *claims):
     if not re.fullmatch(r"[A-Z][A-Z0-9_]*_[A-Z][A-Z0-9_]*", actual):
         return []
     family = re.escape(actual.partition("_")[0])
-    pattern = rf"(?i:\breturn(?:s|ing)?(?:\s+(?:the\s+)?status)?\s+)[`\"]?({family}_[A-Z0-9_]+)\b"
+    status = rf"[`\"]?({family}_[A-Z0-9_]+)\b"
+    pattern = rf"(?i:\breturn(?:s|ing)?(?:\s+(?:the\s+)?status)?\s+){status}"
     unsupported = set()
-    for text in claims:
+    for text in (*claims, oracle):
         for result in re.finditer(pattern, text):
             context = text[max(0, result.start() - 70):result.start()]
             if result[1] != actual and not re.search(
                 r"\b(?:not|never|cannot|neither|without)\s+(?:[A-Za-z]+\s+){0,3}$", context, re.I,
             ):
                 unsupported.add(result[1])
+    capture = (r"(?i:\breturn(?:ed)?\s+[A-Za-z_]\w*\s+and\s+(?:assert|check|verify|expect)\s+"
+               r"(?:that\s+)?it\s+(?:equals|is)\s+)")
+    unsupported.update(result for result in re.findall(capture + status, oracle) if result != actual)
     return [
-        f"SWE3_CONTRACT_UNSUPPORTED_RETURN:{status}:the sealed operation has only the literal {actual} return. "
+        f"{error}:{status}:the sealed operation has only the literal {actual} return. "
         "Document the caller precondition and the actual delivery behavior without promising an additional return."
         for status in sorted(unsupported)
     ]
@@ -1105,6 +1109,9 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                 + register_scope_issues(bundle, op, item)
                 + oracle_instance_issues(bundle, op, item)
                 + direct_pointer_outcome_issues(bundle, op, item["statement"], item["oracle"]))
+    if operation_code:
+        behavior.extend(contract_return_claim_issues(operation_code["text"], item["statement"], oracle=item["oracle"],
+                                                     error="SWE3_USPEC_UNSUPPORTED_RETURN"))
     if weak_callback_claim(bundle, op, item):
         behavior.append("SWE3_USPEC_WEAK_CALLBACK_EFFECT:the sealed weak body does not dispatch any callback. "
                         "Specify the delivered body and leave dispatch by its caller or an override outside this obligation.")
@@ -1528,7 +1535,7 @@ def reference_repair_scope(row, issues, register_fields=()):
         category, _, detail = issue.partition(":")
         if category in citation_fields:
             scope[citation_fields[category]] = None
-        elif category == "SWE3_VENDOR_IDENTIFIER":
+        elif category in {"SWE3_VENDOR_IDENTIFIER", "SWE3_USPEC_UNSUPPORTED_RETURN"}:
             name = detail.partition(":")[0]
             fields = [field for field in ("condition", "response", "oracle") if name in C_IDENTIFIER.findall(row[field])]
             if not fields:
