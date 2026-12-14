@@ -1219,6 +1219,29 @@ def test_swe3_when_clause_cannot_assume_the_assignment_of_its_own_call(module, f
         assert not design.repeated_call_effect_issues(f"When {precondition}, {action}")
 
 
+@pytest.mark.parametrize("operation,register,bit", [
+    ("HAL_TIM_Start", "TIMx_CR1", "CEN"), ("HAL_SPI_Start", "SPI_CR1", "SPE"),
+    ("FutureDriver_Start", "control->DEV_CFG", "ENABLE"),
+])
+def test_swe3_uspec_oracle_cannot_expect_a_change_in_a_preserved_register(operation, register, bit):
+    from forge_factory.lrtx import swe3_design as design
+
+    statement = (
+        f"When the input is invalid, the {operation} function shall return DRIVER_ERROR and leave "
+        f"the handle state, OTHER_REG and {register} unchanged."
+    )
+    broken = f"Call the operation with invalid input; assert the return is DRIVER_ERROR and {register} {bit} changed from its pre-call value."
+    issue, = design.preserved_register_oracle_issues({"statement": statement, "oracle": broken})
+    assert issue.startswith(f"SWE3_USPEC_ORACLE_CHANGE_CONTRADICTION:{register} {bit}:")
+    for oracle in (
+        f"Assert that {register} {bit} did not change from its pre-call value.",
+        f"Assert no {register} {bit} changed from its pre-call value.",
+        f"Verify whether {register} {bit} changed from its pre-call value in the diagnostic capture.",
+        f"Confirm SOME_OTHER_REG {bit} changed from its pre-call value.",
+    ):
+        assert not design.preserved_register_oracle_issues({"statement": statement, "oracle": oracle})
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 @pytest.mark.parametrize("separator", [" ", ""])
 def test_swe3_source_revision_with_bare_locator_still_requires_the_exact_symbol(family, separator):

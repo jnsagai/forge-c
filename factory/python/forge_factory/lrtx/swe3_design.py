@@ -136,6 +136,12 @@ SPECIFICATION_RESPONSE_DELIMITER = re.compile(
 ASSIGNMENT_TARGET = r"[A-Za-z_]\w*(?:(?:->|\.)[A-Za-z_]\w*)*(?:\s+[A-Z][A-Z0-9_]*)?"
 ASSIGNMENT_VALUE = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+|[A-Z][A-Z0-9_]*)"
 RESPONSE_ASSIGNMENT = re.compile(rf"(?i:^set)\s+({ASSIGNMENT_TARGET})\s+(?i:to)\s+({ASSIGNMENT_VALUE})\b")
+UNCHANGED_RESPONSE = re.compile(r"(?:^|\band\s+)leave\s+([^.;]+?)\s+unchanged$", re.I)
+PRESERVED_REGISTER = re.compile(r"(?:[A-Za-z_]\w*->)*[A-Za-z]\w*_[A-Za-z_0-9]+")
+ORACLE_REGISTER_CHANGE = re.compile(
+    rf"(?:^|,\s*|(?i:\b(?:and|that)\s+))(?i:the\s+)?({PRESERVED_REGISTER.pattern})"
+    r"(?:\s+([A-Z][A-Z0-9_]*))?\s+(?i:changed from its pre[- ]call value)\b",
+)
 # Remove a trailing clause separator at the generated comma while preserving constants and abbreviations.
 SPECIFICATION_CONDITION_TERMINATOR = re.compile(
     r"(?:(?P<end>[)\]}]|(?<![\w.])[A-Za-z_]\w+)\.|(?<=[\w)\]}]);)(?P<separator>, (?:then )?)$"
@@ -1243,6 +1249,28 @@ def repeated_call_effect_issues(statement):
             "The When clause currently assumes the same effect of this call that the response requires."]
 
 
+def preserved_register_oracle_issues(item):
+    """Detect an oracle that expects a change in a register the same item preserves."""
+    statement = ears.match(item["statement"])
+    preserved = UNCHANGED_RESPONSE.search(statement[1]["response"]) if statement else None
+    if not preserved:
+        return []
+    registers = {part for part in re.split(r"\s*,\s*|\s+and\s+", preserved[1]) if PRESERVED_REGISTER.fullmatch(part)}
+    if not registers:
+        return []
+    conflicts = set()
+    for step in re.split(r"[;\n]|(?<=\.)\s+", item["oracle"]):
+        expectation = re.match(r"\s*(?:and\s+|then\s+)?(?:assert|confirm|expect|verify)\s+(.+)", step, re.I)
+        if not expectation or re.search(r"\b(?:if|whether|unless|should|would|false|not true)\b", expectation[1], re.I):
+            continue
+        for register, field in ORACLE_REGISTER_CHANGE.findall(expectation[1]):
+            if register in registers:
+                conflicts.add(" ".join(filter(None, (register, field))))
+    return [f"SWE3_USPEC_ORACLE_CHANGE_CONTRADICTION:{target}:observe its pre-call value unchanged as required "
+            "by the same specification. Keep the error-path setup and expected outcomes consistent."
+            for target in sorted(conflicts)]
+
+
 def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
@@ -1271,6 +1299,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                      for alias, symbol in callback_identifier_bindings(operation_code, cited).items()
                      if alias.casefold() == symbol.casefold() and alias not in reported)
     behavior = (repeated_call_effect_issues(item["statement"])
+                + preserved_register_oracle_issues(item)
                 + assertion_build_scope_issues(bundle, item, operation_code)
                 + assertion_return_issues(bundle, item, operation_code)
                 + precondition_status_issues(bundle, op, item)
