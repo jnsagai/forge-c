@@ -3698,3 +3698,17 @@ reproducers:
   - swe3.register_scope_fields
   root_cause: The register scope scanner treated a standalone negative citation in the oracle as a positive register observation and could request changes to an unaffected evidence field.
   remedy: Accept the exact standalone oracle exclusion phrase while continuing to reject positive references to unsupported registers. Preserve the authoritative register inventory and the independent review.
+- id: RPR-221
+  script: rpr221_swe3_direct_trace_claim.py
+  sha256: 5baa99f1953be1d38a8f0bbca7f2915d4f541df23c1bb8bc6c5317e266385137
+  symptom_signature: the SWE.3 checker accepts an explicit direct refinement claim absent from its structured trace
+  observed_in: Omniverse2 TIM SWE.3 run 10 accepted the trace criterion for an architecture-derived input-capture callback specification whose authority explicitly claimed refinement of an unlinked SWE.1 requirement
+  baseline_revision: c001651506899b7ecec0988e39409a38a4b8dada
+  fix_revision: f872b987b95490efc464ed399a40e455a20f3222
+  error_codes:
+  - SWE3_USPEC_DIRECT_TRACE
+  operations:
+  - swe3.specification_issues
+  - swe3.derived_trace_issues
+  root_cause: The deterministic checker enforced the scenario locator and the operation-wide parent union but failed to compare a positive direct trace statement in an item's authority with its structured parents.
+  remedy: Require every explicitly claimed direct refinement to be present in the item's structured links. Keep scenario-derived items and source context valid without inventing allocation.
