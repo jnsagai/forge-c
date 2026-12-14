@@ -818,7 +818,7 @@ def compound_condition_fields(row, operation_code):
     original = row["condition"]
     if row["form"] != "complex" or not re.match(r"\s*(?:where|while)\s", original, re.I):
         return {}
-    condition, joins = re.subn(r",\s+and\s+(?=(?:when|while|if)\b)", ", ", original, flags=re.I)
+    condition, joins = re.subn(r"(?:,\s*|\s+)and\s+(?=(?:when|while|if)\b)", ", ", original, flags=re.I)
     if joins != 1:
         return {}
     fields = {"condition": condition}
@@ -837,6 +837,21 @@ def compound_condition_fields(row, operation_code):
             fields["authority"] = (
                 original_authority[:reference.start()] + f"{path}#{locator[0]}" + original_authority[reference.end():]
             )
+            break
+        if not symbol or not re.fullmatch(r"__[A-Z][A-Z0-9_]*_[A-Z]{5,}", symbol):
+            continue
+        suffix = symbol.rsplit("_", 1)[1]
+        candidates = set()
+        for excerpt in operation_code.get("support", []):
+            location = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", excerpt["locator"])
+            if (location and matches_c_file(Path(excerpt["path"]), reference["file"])
+                    and location[1].startswith("__") and location[1].rsplit("_", 1)[-1] == suffix
+                    and (reference["start"], reference["end"]) == location.group(2, 3)):
+                candidates.add(f"{excerpt['path']}#{excerpt['locator']}")
+        if len(candidates) == 1:
+            corrected, = candidates
+            original_authority = row["authority"]
+            fields["authority"] = original_authority[:reference.start()] + corrected + original_authority[reference.end():]
             break
     return fields
 

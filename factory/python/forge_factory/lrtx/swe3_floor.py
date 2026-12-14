@@ -205,7 +205,12 @@ def view(root, shift_start, focus):
             note = f"{final['phase_outcome']} · {final['passed']}/{final['total']} checks"
         counters = []
         recent_recovery = [item for item in recovery if item["stage"] == key]
-        pending_recovery = [item for item in recent_recovery if item["state"] != "RECOVERED"]
+        recovered = [item for item in recent_recovery if item["state"] == "RECOVERED"]
+        ready = [item for item in recent_recovery if item["state"] == "REPAIR_READY"]
+        pending_recovery = [item for item in recent_recovery if item["state"] not in {"RECOVERED", "REPAIR_READY"}]
+        if ready:
+            counters.extend([["Verified drafts ready", str(len(ready))],
+                             ["Ready for the active run", ready[0]["operation"] or ready[0]["unit"]]])
         if pending_recovery:
             item = pending_recovery[0]
             action = {
@@ -217,9 +222,9 @@ def view(root, shift_start, focus):
             counters.extend([["Drafts awaiting recovery", str(len(pending_recovery))],
                              ["Stalled task", item["task"]], ["Dependency impact", impact],
                              ["Supervisor", action], ["Elapsed recovery", f"{item['seconds']} s"]])
-        elif recent_recovery:
-            counters.extend([["Drafts recovered in this order", str(len(recent_recovery))],
-                             ["Longest recovery", f"{max(item['seconds'] for item in recent_recovery)} s"]])
+        if recovered:
+            counters.extend([["Drafts recovered in this order", str(len(recovered))],
+                             ["Longest recovery", f"{max(item['seconds'] for item in recovered)} s"]])
         if staged and key == "specification":
             counters.append(["Unit specification sets reviewed", f"{checked_sets}/{len(units)}"])
             if live_activity:

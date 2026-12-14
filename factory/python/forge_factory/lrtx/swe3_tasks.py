@@ -184,9 +184,14 @@ class TaskRunner:
                     "the sealed sources and preserve the existing behavior and unrelated approved material."
                 )
             next_sources = sources
+            reply_schema = schema
             if grant and "answer" in grant:
                 next_sources = [*sources, source("validated-scoped-correction", grant["answer"])]
-                correction_criteria.append("Apply the verified maintainer correction using the assigned output schema.")
+                reply_schema = {**schema, "properties": {
+                    field: {**definition, "enum": [grant["answer"][field]]}
+                    for field, definition in schema["properties"].items()
+                }}
+                correction_criteria.append("Confirm the verified correction by returning the supplied field values exactly.")
             return structured.packet(
                 phase=PHASE,
                 role=agent,
@@ -195,7 +200,7 @@ class TaskRunner:
                 instructions=instructions,
                 criteria=[*task_criteria, *correction_criteria],
                 sources=next_sources,
-                output_schema=schema,
+                output_schema=reply_schema,
                 previous=previous,
                 findings=issues,
                 output_reserve=reserve,
@@ -265,7 +270,7 @@ class TaskRunner:
         remaining = 1 if grant else 3
         n = 0
         first_visit = max((int(file.stem.rsplit("-", 1)[1]) for file in path.parent.glob(f"{key}.visit-[0-9]*.json")),
-                          default=0) if recovery and recovery.scope else 0
+                          default=0) if batch or (recovery and recovery.scope) else 0
         while remaining:
             n += 1
             p = first if n == 1 and previous is None and not grant else packet(previous, issues, retained)
@@ -283,6 +288,12 @@ class TaskRunner:
                         raise ValueError("SWE3_RECOVERY_GATEWAY_CHANGED_HOST")
                     url = answer_url
             ans = structured.call(p, url=url, stream=False)
+            if batch and ans["errors"] == ["CALL_REFUSED:admission_wait_timeout"]:
+                note.update(result="WAITING_FOR_GATEWAY", packet=p["input_hash"], wall_ms=ans.get("wall_ms"))
+                save(path.parent / f"{key}.visit-{first_visit + n}.json", note)
+                save(self.run / "activity.json", {**note, "state": "WAITING_FOR_GATEWAY"})
+                time.sleep(10)
+                raise ContinueStage(identity(note))
             issues = list(ans["errors"])
             previous = ans.get("doc")
             retained = False
@@ -292,7 +303,8 @@ class TaskRunner:
                 # Preserve recoverable evidence while the validators run. This conveys no verification credit.
                 if role != "author" or best is None:
                     save(draft_path, proposal)
-                issues = verify(previous)
+                issues = (["SWE3_DRAFT_RECOVERY_CORRECTION_SCOPE:confirm the verified fields exactly"]
+                          if grant and "answer" in grant and previous != grant["answer"] else verify(previous))
             progress = False
             if role == "author" and not ans["errors"]:
                 if issues:

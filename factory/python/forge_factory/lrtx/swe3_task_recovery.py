@@ -170,8 +170,21 @@ def summary(root, order):
             continue
         grant = _read(path.parent / "grant.json", order["order_sha256"], key)
         completed = _read(path.parent / "completed.json", order["order_sha256"], key)
-        state = ("RECOVERED" if completed else "REPAIR_ASSIGNED" if grant and grant["request"] == request["sha256"]
-                 else request["state"])
+        ready = False
+        qualified = path.parent / "qualified-operation.json"
+        if not completed and qualified.is_file():
+            proof = read(qualified)
+            body = {name: value for name, value in proof.items() if name != "sha256"}
+            scope = request["scope"]
+            stage = root / "stages" / f"unit-{scope['unit']}-{scope['operation']}-operation-specifications.json"
+            if (not qualified.is_symlink() and proof.get("sha256") == identity(body) and proof["scope"] == scope
+                    and proof["order"] == order["order_sha256"] and proof["request"] == request["sha256"]
+                    and stage.is_file() and not stage.is_symlink()):
+                checkpoint = read(stage)
+                ready = (checkpoint.get("sha256") == identity({name: value for name, value in checkpoint.items() if name != "sha256"})
+                         and checkpoint["order"] == order["order_sha256"] and checkpoint["evidence"]["receipt_sha256"] == proof["receipt"])
+        state = ("RECOVERED" if completed else "REPAIR_READY" if ready else "REPAIR_ASSIGNED"
+                 if grant and grant["request"] == request["sha256"] else request["state"])
         rows.append({**request["scope"], "task": request["task"], "state": state,
                      "checks": list(dict.fromkeys(issue.partition(":")[0] for issue in request["issues"])),
                      "seconds": completed["seconds"] if completed else max(0, round(time.time() - request["started_epoch"]))})

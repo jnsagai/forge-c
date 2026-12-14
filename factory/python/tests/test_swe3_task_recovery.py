@@ -1,6 +1,8 @@
 """Exercise same-order draft recovery at the staged SWE.3 entry point."""
 
 import runpy
+import subprocess
+import time
 
 import pytest
 
@@ -37,6 +39,30 @@ def test_reference_repair_can_include_an_independently_rejected_oracle():
     assert swe3_design.reference_repair_scope(row, issues) == {}
 
 
+def test_native_gateway_contention_yields_with_the_same_task_checkpoint(tmp_path, monkeypatch):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.run, runner.ws, runner.previous = tmp_path, tmp_path, None
+    runner.roles, runner.intake = {"author": "local-author"}, {}
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "fixture"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    candidates = iter([{"errors": ["CALL_REFUSED:admission_wait_timeout"]}, {"errors": [], "doc": {"authority": "sealed"}}])
+    monkeypatch.setattr(tasks.structured, "call", lambda *a, **k: next(candidates))
+    monkeypatch.setattr(tasks.time, "sleep", lambda seconds: None)
+    with tasks.native_batch(), pytest.raises(tasks.ContinueStage):
+        runner.perform("author", "bind-authority", "Cite the source", [], tasks.obj(authority=tasks.TEXT), lambda _: [])
+    assert not list((tmp_path / "tasks/bind-authority").glob("*.visit-2.json"))
+    assert tasks.read(tmp_path / "activity.json")["state"] == "WAITING_FOR_GATEWAY"
+    with tasks.native_batch():
+        receipt = runner.perform("author", "bind-authority", "Cite the source", [], tasks.obj(authority=tasks.TEXT), lambda _: [])
+    assert receipt["answer"] == {"authority": "sealed"}
+    attempts = sorted((tmp_path / "tasks/bind-authority").glob("*.visit-*.json"))
+    assert [tasks.read(path)["result"] for path in attempts] == ["WAITING_FOR_GATEWAY", "VALID"]
+
+
 def test_qualified_operation_publishes_only_new_receipts_and_one_checkpoint(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
     publish = runpy.run_path(str(REPO_ROOT / "tools/swe3_scoped_operation_repair.py"))["publish_repair"]
@@ -62,6 +88,50 @@ def test_qualified_operation_publishes_only_new_receipts_and_one_checkpoint(tmp_
     with pytest.raises(ValueError, match="SWE3_SCOPED_REPAIR_WOULD_REPLACE_RECEIPT"):
         publish(detail, staged, order, "SWU-01-Init", result, correction, intent)
     assert tasks.read(detail / relative) == correction
+
+
+def test_qualified_checkpoint_slot_releases_the_same_native_run_after_a_failed_repair(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    import swe3_qualification_window as window
+
+    entry = runpy.run_path(str(REPO_ROOT / "tools/swe3_scoped_operation_repair.py"))["run_at_checkpoint"]
+    native = "native-id"
+    marker = tmp_path / "continuation.json"
+    tasks.save(marker, {"phase": "IDLE"})
+    controls = []
+    status = {"state": "running"}
+
+    class Station:
+        lane = worker = tmp_path
+        marker = tmp_path / "continuation.json"
+
+        def __init__(self, _):
+            pass
+
+        def native_pid(self):
+            return 42
+
+        def window(self):
+            return {"deadline": time.time() + 3600}
+
+        def control(self, action, rid):
+            controls.append((action, rid))
+            status["state"] = "paused" if action == "pause" else "running"
+
+    monkeypatch.setattr(window, "Station", Station)
+    monkeypatch.setattr(window, "native_status", lambda lane, rid: status["state"])
+    monkeypatch.setitem(entry.__globals__, "load_order", lambda path: {"work_order": "original-order"})
+    monkeypatch.setitem(entry.__globals__, "authorize_runtime", lambda *a: None)
+
+    def failed_repair(command, **kwargs):
+        assert status["state"] == "paused" and command[0] == "nsenter"
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(subprocess, "run", failed_repair)
+    with pytest.raises(subprocess.CalledProcessError):
+        entry(tmp_path, tmp_path, tmp_path / "intent.json", {"native": native, "checkpoint_slot": native},
+              tmp_path, tmp_path / "window.json")
+    assert controls == [("pause", native), ("unpause", native)] and status["state"] == "running"
 
 
 @pytest.mark.parametrize(("family", "requires_maintainer"), [("TIM", False), ("SPI", True), ("NEW_DRIVER", False)])
@@ -107,6 +177,8 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
         calls.append(packet)
         assigned = any("supervisor-assigned" in instruction for instruction in packet["criteria"])
         corrected = any(row["path"] == "validated-scoped-correction" for row in packet["sources"])
+        if corrected:
+            assert packet["output_schema"]["properties"]["authority"]["enum"] == ["sealed source"]
         repaired = corrected or (assigned and not requires_maintainer)
         return {"errors": [], "doc": {"authority": "sealed source" if repaired else "invented source"}}
 

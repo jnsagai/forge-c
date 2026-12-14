@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import sqlite3
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -35,8 +37,9 @@ def active_order(lane, detail, order, intent):
     dispatched = tasks.read(worker / "done" / command.name)
     database = worker / "fabro/storage/db/fabro.sqlite3"
     with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as db:
-        running = db.execute("SELECT status FROM runs WHERE id=?", (intent["native"],)).fetchone() == ("running",)
-    return (running and order["work_order"] == issued["work_order"] and issued["source"] == intent["previous_source"]
+        native = db.execute("SELECT status FROM runs WHERE id=?", (intent["native"],)).fetchone()
+    eligible = native == ("running",) or (native == ("paused",) and intent.get("checkpoint_slot") == intent["native"])
+    return (eligible and order["work_order"] == issued["work_order"] and issued["source"] == intent["previous_source"]
             and intent["native"] == dispatched["fabro_run_id"] == (workspace / ".forge-run/fabro_run_id").read_text().strip()
             and not any((detail / terminal).exists() for terminal in ("offline_gap.json", "offline_review.json")))
 
@@ -72,7 +75,8 @@ def copy_operation_roles(origin, destination, operation):
     for folder in ("tasks", "unverified-tasks"):
         mark = "receipt_sha256" if folder == "tasks" else "proposal_sha256"
         for path in (origin / folder).glob("*/*.json"):
-            if not re.search(rf"(?:^|-){re.escape(operation)}(?:$|-\d+$)", path.parent.name) or not re.fullmatch(r"[a-f0-9]{64}", path.stem):
+            if (not re.search(rf"(?:^|-){re.escape(operation)}(?:$|-\d+(?:-qualified-repair)?$)", path.parent.name)
+                    or not re.fullmatch(r"[a-f0-9]{64}", path.stem)):
                 continue
             if tasks.checked_receipt(path, path.stem, seal=mark):
                 target = destination / path.relative_to(origin)
@@ -107,17 +111,13 @@ def publish_repair(detail, draft, order, checkpoint_scope, result, correction, i
     return proof
 
 
-def repair(lane, detail, intent, auditor_root):
-    order = load_order(detail)
-    workspace = detail.parent / "workspace"
-    scope = intent["scope"]
-    operation = scope["operation"]
+def authorize_runtime(lane, detail, order, intent, auditor_root):
     auditor = auditor_root / "factory/python/forge_factory/reliability/protect.py"
     admission = Path(__file__).with_name("swe3_qualification_admission.py")
     if any(intent[key] != sha256_file(path) for key, path in
            (("executor", Path(__file__)), ("admission", admission), ("auditor", auditor))):
         raise ValueError("SWE3_SCOPED_REPAIR_CONTROLLER_CHANGED")
-    if (intent["order"] != order["order_sha256"] or scope["stage"] != "specification"
+    if (intent["order"] != order["order_sha256"] or intent["scope"]["stage"] != "specification"
             or not active_order(lane, detail, order, intent)):
         raise ValueError("SWE3_SCOPED_REPAIR_ORDER_NOT_ACTIVE")
     if review_profile()["sha256"] != order["criteria_sha256"]:
@@ -129,6 +129,14 @@ def repair(lane, detail, intent, auditor_root):
     if not qualified_capa(detail.parent.parent, order["work_order"], intent["capa"], intent["revision"],
                           intent["source"], "sha256:" + intent["sha256"]):
         raise ValueError("SWE3_SCOPED_REPAIR_CAPA_UNQUALIFIED")
+
+
+def repair(lane, detail, intent, auditor_root):
+    order = load_order(detail)
+    workspace = detail.parent / "workspace"
+    scope = intent["scope"]
+    operation = scope["operation"]
+    authorize_runtime(lane, detail, order, intent, auditor_root)
     if not re.fullmatch(r"[a-f0-9]{64}", intent["key"]):
         raise ValueError("SWE3_SCOPED_REPAIR_KEY_INVALID")
     directory = detail / "draft-recovery" / intent["key"]
@@ -160,6 +168,10 @@ def repair(lane, detail, intent, auditor_root):
 
         draft = directory / "qualified-attempts" / intent["sha256"]
         draft.mkdir(parents=True, exist_ok=True)
+        if predecessor := intent.get("previous_attempt"):
+            if not re.fullmatch(r"[a-f0-9]{64}", predecessor) or predecessor == intent["sha256"]:
+                raise ValueError("SWE3_SCOPED_REPAIR_PREDECESSOR_INVALID")
+            copy_operation_roles(draft.with_name(predecessor), draft, operation)
         copy_operation_roles(detail, draft, operation)
         runner = ScopedAuthor(workspace, draft, order, intent)
         result = design.spec_operation(runner, bundle, unit, operation, contract)
@@ -179,14 +191,61 @@ def repair(lane, detail, intent, auditor_root):
         return publish_repair(detail, draft, order, name, result, runner.corrected, intent)
 
 
+def run_at_checkpoint(lane, detail, intent_path, intent, auditor, window_config):
+    """Use Fabro's safe checkpoint pause to give the repair an uncontended model slot."""
+    from swe3_qualification_window import Station, native_status
+
+    station = Station(window_config)
+    run = intent["native"]
+    with (station.worker / ".admission.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        order = load_order(detail)
+        if (station.lane != lane or intent.get("checkpoint_slot") != run
+                or tasks.read(station.marker)["phase"] != "IDLE" or native_status(lane, run) != "running"):
+            raise ValueError("SWE3_SCOPED_REPAIR_SAFE_CHECKPOINT_UNAVAILABLE")
+        authorize_runtime(lane, detail, order, intent, auditor)
+        window = station.window()
+        if not window or window["deadline"] < time.time() + 1800:
+            raise ValueError("SWE3_SCOPED_REPAIR_WINDOW_TOO_SHORT")
+        station.control("pause", run)
+        print("QUALIFIED_OPERATION_AWAITING_NATIVE_CHECKPOINT", run, flush=True)
+        try:
+            while native_status(lane, run) == "running":
+                time.sleep(5)
+            if native_status(lane, run) != "paused" or not station.native_pid():
+                raise ValueError("SWE3_SCOPED_REPAIR_NATIVE_CHECKPOINT_UNAVAILABLE")
+            print("QUALIFIED_OPERATION_CHECKPOINT_SLOT", run, flush=True)
+            subprocess.run(["nsenter", "--preserve-credentials", "--target", str(station.native_pid()), "--user", "--net",
+                            sys.executable, "-B", __file__, str(lane), str(detail), str(intent_path),
+                            "--auditor-root", str(auditor)], check=True, timeout=900)
+        finally:
+            if native_status(lane, run) == "paused":
+                for retry in range(3):
+                    try:
+                        station.control("unpause", run)
+                        print("QUALIFIED_OPERATION_RESUMED_NATIVE_RUN", run, flush=True)
+                        break
+                    except (ValueError, OSError, subprocess.SubprocessError):
+                        if native_status(lane, run) == "running":
+                            break
+                        if retry == 2:
+                            raise
+                        time.sleep(3)
+
+
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("lane", type=Path)
     cli.add_argument("detail", type=Path)
     cli.add_argument("intent", type=Path)
     cli.add_argument("--auditor-root", required=True, type=Path)
+    cli.add_argument("--window-config", type=Path)
     args = cli.parse_args()
     intent = checked_json(args.intent)
+    if args.window_config:
+        run_at_checkpoint(args.lane.resolve(), args.detail.resolve(), args.intent.resolve(), intent,
+                          args.auditor_root.resolve(), args.window_config.resolve())
+        raise SystemExit(0)
     for attempt in range(1, 5):
         try:
             proof = repair(args.lane.resolve(), args.detail.resolve(), intent, args.auditor_root.resolve())

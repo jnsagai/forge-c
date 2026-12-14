@@ -96,6 +96,20 @@ def test_fingerprinted_locator_recovers_symbol_spelling_from_the_delivered_excer
             design.bind_authority_digests(wrong, source)
 
 
+def test_compound_ears_repair_can_preserve_a_supporting_macro_citation():
+    from forge_factory.lrtx import swe3_design as design
+
+    row = {"form": "complex", "condition": "where the device is enabled and if the output remains active",
+           "authority": "software/hal/driver.h#__WRONG_DISABLE:L7-L11 and the approved reference manual"}
+    macro = {"path": "software/hal/driver.h", "locator": "__DRIVER_DISABLE:L7-L11"}
+    code = {"path": "software/hal/driver.c", "locator": "Driver_Stop:L20-L30", "support": [macro]}
+    corrected = {"condition": "where the device is enabled, if the output remains active",
+                 "authority": "software/hal/driver.h#__DRIVER_DISABLE:L7-L11 and the approved reference manual"}
+    assert design.compound_condition_fields(row, code) == corrected
+    code["support"].append({**macro, "locator": "__OTHER_DISABLE:L7-L11"})
+    assert design.compound_condition_fields(row, code) == {"condition": corrected["condition"]}
+
+
 @pytest.mark.parametrize("peripheral", ["tim", "spi"])
 def test_uspec_citation_canonicalizes_only_a_uniquely_anchored_delivered_path(peripheral):
     from forge_factory.common import sha256_bytes
