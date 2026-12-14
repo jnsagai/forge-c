@@ -1007,7 +1007,10 @@ def register_scope_issues(bundle, op, item):
     rule = swe3_module.rules(bundle).get("register_scope")
     if not rule:
         return []
-    mentions = re.findall(rule["mention_pattern"], item["statement"] + "\n" + item["oracle"])
+    stem = re.escape(rule["register_stem"])
+    # A standalone exclusion in an oracle citation states the register boundary.
+    oracle = re.sub(rf"\(\s*no\s+{stem}\d+\s*\)", "", item["oracle"], flags=re.IGNORECASE)
+    mentions = re.findall(rule["mention_pattern"], item["statement"] + "\n" + oracle)
     registers = register_scope(bundle, op, rule) if mentions else frozenset()
     references = {f"{rule['register_stem']}{part}" for first, last in mentions for part in (first, last) if part}
     unsupported = sorted(references - registers)
@@ -1019,10 +1022,13 @@ def register_scope_issues(bundle, op, item):
 
 def register_scope_fields(bundle, op, row):
     """Identify the authored fields that contain registers outside the selected hardware scope."""
-    return {
-        field: T for field in ("condition", "response", "oracle")
-        if register_scope_issues(bundle, op, {"statement": row[field], "oracle": ""})
-    }
+    fields = {}
+    for field in ("condition", "response", "oracle"):
+        evidence = {"statement": "", "oracle": ""}
+        evidence["oracle" if field == "oracle" else "statement"] = row[field]
+        if register_scope_issues(bundle, op, evidence):
+            fields[field] = T
+    return fields
 
 
 def oracle_instance_issues(bundle, op, item):
