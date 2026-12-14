@@ -2734,6 +2734,10 @@ def test_uspec_requires_the_source_return_literal_in_its_response_and_oracle(fam
         assert issue.startswith(f"SWE3_USPEC_UNSUPPORTED_RETURN:{invented}:") and actual in issue
     assert not design.specification_behavior_issues({}, operation, fixed, code)
     assert not design.specification_behavior_issues({}, operation, {**fixed, "statement": f"The operation shall not return {invented}."}, code)
+    tail_oracle = "The sole return statement yields RESULT_STATUS_OK. Assert no statement in the body stores or returns RESULT_ERROR or RESULT_BUSY."
+    issue, = design.uspec_return_claim_issues(code["text"], {**fixed, "oracle": tail_oracle})
+    assert issue.startswith(f"SWE3_USPEC_UNSUPPORTED_RETURN:{invented}:")
+    assert not design.uspec_return_claim_issues(code["text"], {**fixed, "oracle": tail_oracle.replace(invented, actual)})
     multiple = {**code, "text": f"Status {operation}(void) {{ if (flag) return {actual}; return {invented}; }}"}
     assert not design.specification_behavior_issues({}, operation, item, multiple)
 

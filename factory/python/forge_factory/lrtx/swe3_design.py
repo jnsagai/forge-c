@@ -408,14 +408,17 @@ def parameter_type_case_issues(signature, parameters):
 
 def claimed_return_statuses(claims, oracle, literal=STATUS_LITERAL):
     status = rf"[`\"]?({literal})\b"
-    pattern = rf"(?i:\breturn(?:s|ing)?(?:\s+(?:the\s+)?status)?\s+){status}"
+    pattern = rf"(?i:\breturn(?:s|ing|\s+statement\s+yields)?(?:\s+(?:the\s+)?status)?\s+){status}"
+    negated_return = (
+        r"(?:\b(?:not|never|cannot|neither|without)\s+(?:[A-Za-z]+\s+){0,3}"
+        r"|\bno\s+(?:statement|branch|path|instruction)\b(?:\s+[A-Za-z_]+){0,6}"
+        r"\s+(?:sets?|stores?|assigns?|writes?)\s+or\s+)$"
+    )
     found = set()
     for text in (*claims, oracle):
         for result in re.finditer(pattern, text):
             context = text[max(0, result.start() - 70):result.start()]
-            if not re.search(
-                r"\b(?:not|never|cannot|neither|without)\s+(?:[A-Za-z]+\s+){0,3}$", context, re.I,
-            ):
+            if not re.search(negated_return, context, re.I):
                 found.add(result[1])
     capture = (r"(?i:\breturn(?:ed)?\s+[A-Za-z_]\w*\s+and\s+(?:assert|check|verify|expect)\s+"
                r"(?:that\s+)?it\s+(?:equals|is)\s+)")
