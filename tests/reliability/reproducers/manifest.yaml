@@ -3625,3 +3625,16 @@ reproducers:
   - swe3.state_inventory_issues
   root_cause: State inventory validation checked text labels and uniqueness but let the author make named operations and formal arguments immutable state endpoints.
   remedy: Reject exact operation names, aliases derived from the common operation prefix, and delivered parameter names at declaration time. Keep their use in transitions and the requirement to connect all states.
+- id: RPR-216
+  script: rpr216_swe3_vendor_case_feedback.py
+  sha256: 421dde4fd69b918489ad19ac4eb688083fd159525beb70f95b2aefdf3d5993b0
+  symptom_signature: a SWE.3 vendor case mismatch omits the unique exact delivered spelling from its repair instruction
+  observed_in: Omniverse2 TIM SWE.3 run 09 first input-capture initialization contract retry contains two case-mismatched callback names
+  baseline_revision: 646e1e38bfe6348b428d5c617c18be475daaaa65
+  fix_revision: bf9e902355658eca598f3bc7d3037dcb9fc70657
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.vendor_identifier_issues
+  root_cause: The checker had the sealed declaration inventory but told the author only that its supplied spelling was invalid.
+  remedy: Include the exact spelling when only one delivered identifier matches case-insensitively. Keep the existing rejection and require the author to address any ambiguous spelling or behavioral discrepancy.
