@@ -179,10 +179,24 @@ def repair(lane, detail, intent, auditor_root):
             copy_operation_roles(draft.with_name(predecessor), draft, operation)
         copy_operation_roles(detail, draft, operation)
         runner = ScopedAuthor(workspace, draft, order, intent)
-        result = design.spec_operation(runner, bundle, unit, operation, contract)
+        previous = Path(order["previous"]) if order.get("previous") else None
+        if intent["task"].startswith("amend-retained-uspec-"):
+            original_unit, = [entry for entry in bundle["units"] if entry["id"] == unit["id"]]
+            plans = {}
+            phase.retained_unit_specifications(
+                draft, bundle, unit, [row], original_unit, {operation: contract},
+                phase.prior_reviewed_specifications(detail, order, unit, previous),
+                {row["id"] for row in review_profile()["uspec_quality"]["individual"]}, plans,
+            )
+            plan = plans.get(operation)
+            eligible = {f"amend-retained-uspec-{operation}-{index + 1}" for index in plan[2]} if plan else set()
+            if intent["task"] not in eligible or not runner.answers.keys() <= eligible:
+                raise ValueError("SWE3_SCOPED_REPAIR_INHERITED_PLAN_CHANGED")
+            result = phase.repair_retained_specifications(draft, runner, bundle, unit, operation, contract, plan)
+        else:
+            result = design.spec_operation(runner, bundle, unit, operation, contract)
         if runner.corrected.keys() != runner.answers.keys():
             raise ValueError("SWE3_SCOPED_REPAIR_DID_NOT_EXERCISE_ASSIGNED_TASK")
-        previous = Path(order["previous"]) if order.get("previous") else None
         checked = next(phase.prior_reviewed_specifications(detail, order, unit, previous), None)
         if checked and operation in checked[2]:
             older_unit, = [entry for entry in bundle["units"] if entry["id"] == unit["id"]]

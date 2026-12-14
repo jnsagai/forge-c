@@ -175,6 +175,55 @@ def test_scoped_repair_confirms_each_qualified_task_for_an_arbitrary_operation(m
         repair.ScopedAuthor(tmp_path, tmp_path, order, {**intent, "additional_answers": {main: amendments[main]}})
 
 
+def test_scoped_repair_replays_the_inherited_operation_plan(monkeypatch, tmp_path):
+    import importlib
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    repair = importlib.import_module("swe3_scoped_operation_repair")
+    op = "FutureDriver_Reset"
+    uid = "SWU-LL-07"
+    task = f"amend-retained-uspec-{op}-2"
+    unit = {"id": uid, "operations": [{"operation": op}]}
+    order = {"order_sha256": "a" * 64, "input_receipt": "b" * 64, "architecture": tmp_path, "source": tmp_path,
+             "units": [unit]}
+    detail = tmp_path / "order/detailed-design"
+    key = "c" * 64
+    scope = {"stage": "specification", "unit": uid, "operation": op}
+    body = {"scope": scope, "task": task, "state": "NEEDS_VERIFIED_REPAIR", "order": order["order_sha256"]}
+    request = {**body, "sha256": identity(body)}
+    repair.tasks.save(detail / "draft-recovery" / key / "request.json", request)
+    intent = {"key": key, "scope": scope, "task": task, "request": request["sha256"], "sha256": "d" * 64}
+    plan = ({"answer": {}}, [{"statement": "earlier"}], {1: ["stale evidence"]})
+    contract = {"answer": "sealed contract"}
+    bundle = {"units": [unit], "handoff": {"receipt_sha256": order["input_receipt"]}}
+    monkeypatch.setattr(repair, "load_order", lambda *_: order)
+    monkeypatch.setattr(repair, "authorize_runtime", lambda *_: None)
+    monkeypatch.setattr(repair, "active_order", lambda *_: True)
+    monkeypatch.setattr(repair, "open_sources", lambda *_: bundle)
+    monkeypatch.setattr(repair, "review_profile", lambda: {"uspec_quality": {"individual": [{"id": "IQ-02"}]}})
+    monkeypatch.setattr(repair.phase, "checkpoint", lambda *_: {op: contract})
+    monkeypatch.setattr(repair.phase, "prior_reviewed_specifications", lambda *_: iter(()))
+    monkeypatch.setattr(repair.phase, "retained_unit_specifications", lambda *args: args[-1].update({op: plan}))
+    monkeypatch.setattr(repair.design, "spec_operation", lambda *_: pytest.fail("the full operation was reauthored"))
+
+    class Author:
+        def __init__(self, _workspace, _draft, _order, selected):
+            self.answers = {task: {}, **selected.get("additional_answers", {})}
+            self.corrected = {}
+
+    def replay(_draft, runner, _bundle, _unit, operation, supplied_contract, selected_plan):
+        assert operation == op and supplied_contract is contract and selected_plan is plan
+        runner.corrected[task] = {"receipt_sha256": "scoped-repair"}
+        return "corrected-candidate"
+
+    monkeypatch.setattr(repair, "ScopedAuthor", Author)
+    monkeypatch.setattr(repair.phase, "repair_retained_specifications", replay)
+    monkeypatch.setattr(repair, "publish_repair", lambda *args, **_: args[4])
+    assert repair.repair(tmp_path, detail, intent, tmp_path) == "corrected-candidate"
+    with pytest.raises(ValueError, match="SWE3_SCOPED_REPAIR_INHERITED_PLAN_CHANGED"):
+        repair.repair(tmp_path, detail, {**intent, "additional_answers": {f"amend-retained-uspec-{op}-4": {}}}, tmp_path)
+
+
 def test_recovery_can_bind_an_independently_verified_rejected_regression(tmp_path, monkeypatch):
     from forge_factory.lrtx import swe3_disposition as gate
     from forge_factory.lrtx.swe2_acceptance import identity
