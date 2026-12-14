@@ -1668,6 +1668,21 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             )
             proposed = {"items": [{**row, **fix["answer"]}]}
             corrections.append(fix["receipt_sha256"])
+        elif scenario and issue_types == {"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_USPEC_ARCHITECTURE_TRACE"}:
+            def verify_scenario_source(answer):
+                return verify_rows({"items": [{**row, **answer}]})
+
+            fix = runner.perform(
+                "author", f"attribute-uspec-scenario-{op}-{index}",
+                "Correct only the authority field. Cite the approved architecture scenario and the supplied source "
+                "locator that supports this observation. Correct or omit an unresolved interface reference as the "
+                "applicable evidence warrants. Keep the existing statement, observation, and parent links.",
+                [*material, tasks.source("prior-authority", row["authority"]),
+                 tasks.source("approved-scenario", scenario), tasks.source("failed-authority-checks", problems)],
+                tasks.obj(authority=T), verify_scenario_source, criteria=author_rules(bundle), reserve=1500, repair=repair,
+            )
+            proposed = {"items": [{**row, **fix["answer"]}]}
+            corrections.append(fix["receipt_sha256"])
         elif problems and all(issue.startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:") for issue in problems):
             fix = runner.perform(
                 "author",
