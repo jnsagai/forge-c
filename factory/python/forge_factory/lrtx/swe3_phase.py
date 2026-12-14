@@ -414,14 +414,16 @@ def staged_design(root, order, bundle, criteria, runner):
         }
         authored += sum(map(len, items.values()))
 
-        def review_items(entries):
+        def publish_reviews(checked, **scope):
+            publish(root, "specification", "RUNNING", reviewed + len(checked), authored, keep_counts=True,
+                    **progress, **scope, authored=authored, reviewed=reviewed + len(checked),
+                    approved=approved + sum(not findings(rows) for rows in checked.values()),
+                    findings=spec_findings + sum(findings(rows) for rows in checked.values()))
+
+        def review_items(entries, retained):
             def announce(job, checked):
                 op, spec, _ = job
-                publish(root, "specification", "RUNNING", reviewed + len(checked), authored,
-                        keep_counts=True, **progress, operation=op, inspection_slots=slots,
-                        specification=spec, authored=authored, reviewed=reviewed + len(checked),
-                        approved=approved + sum(not findings(rows) for rows in checked.values()),
-                        findings=spec_findings + sum(findings(rows) for rows in checked.values()))
+                publish_reviews(retained | checked, operation=op, inspection_slots=slots, specification=spec)
 
             def inspect(job):
                 op, spec, item = job
@@ -439,11 +441,8 @@ def staged_design(root, order, bundle, criteria, runner):
                     partial = root / "stages" / f"unit-{uid}-{op}-independent-specification-review.json"
                     if partial.is_file():
                         checked.update(checkpoint(root, order, f"{uid}-{op}", "independent-specification-review"))
-            checked.update(review_items(entry for entry in entries if entry[1] not in checked))
-            publish(root, "specification", "RUNNING", reviewed + len(checked), authored, keep_counts=True,
-                    **progress, review_scope="Specification set", authored=authored, reviewed=reviewed + len(checked),
-                    approved=approved + sum(not findings(rows) for rows in checked.values()),
-                    findings=spec_findings + sum(findings(rows) for rows in checked.values()))
+            checked.update(review_items((entry for entry in entries if entry[1] not in checked), checked))
+            publish_reviews(checked, review_scope="Specification set")
             set_verdict = review.inspect_specification_set(
                 runner, unit, items, bundle, criteria, guided=True, staged=True, item_verdicts=checked,
             )
@@ -455,7 +454,8 @@ def staged_design(root, order, bundle, criteria, runner):
             reviewed_items = {}
             for op, specifications in items.items():
                 reviewed_items.update(checkpoint(root, order, f"{uid}-{op}", "independent-specification-review",
-                    lambda: review_items((op, spec, item) for spec, item in specifications.items())))
+                    lambda: review_items(((op, spec, item) for spec, item in specifications.items()), reviewed_items)))
+                publish_reviews(reviewed_items, operation=op, inspection_slots=slots)
             uspec_review = {"items": reviewed_items, "set": {}}
         reviewed += len(uspec_review["items"])
         approved += sum(not findings(rows) for rows in uspec_review["items"].values())

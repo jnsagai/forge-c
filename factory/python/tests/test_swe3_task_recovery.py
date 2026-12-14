@@ -154,13 +154,14 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
     units = [
         {"id": "SWU-HAL-01", "component": f"HAL_{family}", "operations": [
             {"operation": "Init", "scenario": "SC-01"}, {"operation": "Reset", "scenario": "SC-02"},
+            {"operation": "ReadState", "scenario": "SC-04"},
         ]},
         {"id": "SWU-LL-01", "component": f"LL_{family}", "operations": [
             {"operation": "Enable", "scenario": "SC-03"},
         ]},
     ]
     checks = review_profile()
-    body = {"work_order": work_order, "phase": "SWE.3", "through": "handoff", "scope_count": 3,
+    body = {"work_order": work_order, "phase": "SWE.3", "through": "handoff", "scope_count": 4,
             "units": units, "staged_review_version": 1,
             "progress_steps": swe3_order.staged_progress(checks["progress"])}
     order = {**body, "order_sha256": tasks.identity(body)}
@@ -168,9 +169,9 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
     tasks.save(root / "stages/decomposition.json", {"evidence": {"answer": {"units": [
         {"id": unit["id"], "needs_activity": False, "needs_state": False} for unit in units
     ]}}})
-    bundle = {"units": units, "functions": {op: {} for op in ("Init", "Reset", "Enable")},
+    bundle = {"units": units, "functions": {op: {} for op in ("Init", "Reset", "ReadState", "Enable")},
               "catalog": {op: {"path": f"{family.lower()}.c", "locator": op, "sha256": "seal"}
-                          for op in ("Init", "Reset", "Enable")}, "handoff": {"design": {"interfaces": {}}}}
+                          for op in ("Init", "Reset", "ReadState", "Enable")}, "handoff": {"design": {"interfaces": {}}}}
     workspace = root.parent / "workspace"
     (workspace / ".forge-run").mkdir(parents=True)
     (workspace / ".forge-run/fabro_run_id").write_text("native-original")
@@ -205,6 +206,9 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
 
     def item_review(_, __, operation, ___, items, *args, **kwargs):
         calls.append(("inspect", operation))
+        if operation == "ReadState":
+            progress = tasks.read(root / "floor-progress.json")["specification"]
+            assert (progress["operation"], progress["reviewed"], progress["approved"]) == ("ReadState", 1, 1)
         return {key: {"IQ-01": {"status": "PASS"}} for key in items}
 
     monkeypatch.setattr(tasks.structured, "call", author_response)
@@ -226,7 +230,7 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
     assert not (root / "stages/unit-SWU-HAL-01-specification-review.json").exists()
     approved_path = root / "stages/unit-SWU-LL-01-specification-review.json"
     approved = approved_path.read_bytes()
-    assert len(calls) == 5 and calls[-2:] == [("inspect", "Reset"), ("inspect", "Enable")]
+    assert len(calls) == 6 and calls[-3:] == [("inspect", "Reset"), ("inspect", "ReadState"), ("inspect", "Enable")]
     assert summary(root, order)[0]["state"] == "REQUESTED"
     floor = swe3_floor.view(root, 0, work_order)
     assert floor["state"] == "RUNNING" and floor["draft_recovery"][0]["operation"] == "Init"
@@ -263,9 +267,9 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
         assert dispatch(root, order, "native-original", registry) == 0
     with tasks.native_batch():
         result = swe3_phase.staged_design(root, order, bundle, checks, runner)
-    assert set(result["operations"]) == {"Init", "Reset", "Enable"}
+    assert set(result["operations"]) == {"Init", "Reset", "ReadState", "Enable"}
     assert summary(root, order)[0]["state"] == "RECOVERED"
     assert approved_path.read_bytes() == approved and calls.count(("inspect", "Enable")) == 1
-    assert calls.count(("inspect", "Reset")) == 1
+    assert calls.count(("inspect", "Reset")) == calls.count(("inspect", "ReadState")) == 1
     assert len(list((root / "tasks/attribute-init").glob("*.visit-*.json"))) == (5 if requires_maintainer else 4)
     assert not (root / "offline_review.json").is_file()
