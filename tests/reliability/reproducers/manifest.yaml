@@ -3726,3 +3726,18 @@ reproducers:
   - swe3.spec_operation
   root_cause: The factory accepted the EARS sentence structure and looked only for placeholders written with angle brackets, so bare template labels passed local validation.
   remedy: Reject a bare template label occupying an entire EARS condition or response. Preserve source-backed phrases that contain the same words as part of a complete condition or observable action.
+- id: RPR-223
+  script: rpr223_swe3_older_reviewed_checkpoint.py
+  sha256: a92f6965f0441f09fcfb6d187bff884fb6b9c997493b008127f9c4f5bcb2527e
+  symptom_signature: the newest rejected SWE.3 operation shadows an older eligible reviewed checkpoint
+  observed_in: Omniverse2 TIM SWE.3 run 10 replaced eight independently approved unregistration specifications from run 09 with one rejected template item despite the same sealed operation contract
+  baseline_revision: 2d854825d990f63cff862464fd0d245499c89468
+  fix_revision: 27d6e5c3c4a4157090adf2bdfb6c02739fb0003c
+  error_codes:
+  - SWE3_USPEC_SCHEMA_PLACEHOLDER
+  operations:
+  - swe3.prior_reviewed_specifications
+  - swe3.retained_unit_specifications
+  - swe3.staged_design
+  root_cause: The reuse path evaluated only the newest unit checkpoint, even when one operation in that checkpoint had no approved specifications and an older order retained checked evidence.
+  remedy: Select the nearest eligible checkpoint for each operation in the verified lineage. Use current deterministic validation, unchanged contracts and normal independent inspection.
