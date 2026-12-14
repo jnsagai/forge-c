@@ -3755,3 +3755,17 @@ reproducers:
   - swe3.spec_operation
   root_cause: The deterministic validator checked explicit positive refinement claims and operation-level trace coverage. It missed a literal assertion that an item's populated direct trace list was empty.
   remedy: Reject an explicit empty-list assertion when the same item has structured direct links. Correct the item's authority and links within that finding's scope and preserve the operation's full parent coverage. Keep independent review of semantic trace narratives.
+- id: RPR-225
+  script: rpr225_swe3_scenario_citation_scope.py
+  sha256: b0ab2f7fe158972b02db54040b21cedb3a9652606f36aae2ae445f628db2649f
+  symptom_signature: a missing SWE.3 scenario citation sends the author back to rewrite a valid EARS statement
+  observed_in: Omniverse2 TIM SWE.3 run 11 stopped after three malformed EARS repairs on one specification originally rejected only for a missing approved architecture scenario citation.
+  baseline_revision: 04f2089b70e276aa2694aee17ae4e272b2cfa19d
+  fix_revision: 88d1a9dc9725e73ea8cd326ab8f0a3739c2ea02b
+  error_codes:
+  - SWE3_USPEC_ARCHITECTURE_TRACE
+  - SWE3_USPEC_FORM
+  operations:
+  - swe3.spec_operation
+  root_cause: The per-item repair used the full structured obligation even though only its architecture citation failed validation.
+  remedy: Confirm the exact approved scenario in the authority field when that is the only issue and the amended item passes validation. Preserve the existing condition, response, oracle, and direct parent links for independent inspection.
