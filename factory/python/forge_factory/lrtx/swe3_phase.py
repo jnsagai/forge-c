@@ -138,6 +138,24 @@ def prior_reviewed_specifications(root, order, unit, previous):
     return None, {}, {}, {}
 
 
+def canonicalize_reviewed_item(item, problems):
+    """Apply mechanical corrections supported by the same frozen inputs."""
+    spellings = {}
+    for problem in problems:
+        match = re.fullmatch(
+            r"(?:SWE3_VENDOR_IDENTIFIER|SWE3_USPEC_AUTHORITY_UNRESOLVED):"
+            r"([A-Za-z_]\w*):use the exact delivered identifier ([A-Za-z_]\w*)", problem,
+        )
+        if not match or match[1].casefold() != match[2].casefold() or spellings.get(match[1], match[2]) != match[2]:
+            return item
+        spellings[match[1]] = match[2]
+    revision = {**item, "requirements": list(dict.fromkeys(item["requirements"]))}
+    if spellings:
+        for field in ("statement", "authority", "oracle"):
+            revision[field] = design.C_IDENTIFIER.sub(lambda token: spellings.get(token[0], token[0]), item[field])
+    return revision
+
+
 def retained_reviewed_specification(root, ancestor, bundle, operation, prior_contract, current_contract,
                                     specification, item_verdicts, check_ids):
     """Keep reviewed USPEC evidence across prompt changes when its bound design and current checks agree."""
@@ -155,19 +173,35 @@ def retained_reviewed_specification(root, ancestor, bundle, operation, prior_con
         return None
     material = design.operation_sources(bundle, operation)
     direct = {req["id"] for req in material["direct"]}
-    items = specification["answer"]["items"]
-    if len(items) != len(item_verdicts) or design.specification_issues(
+    prior_items = specification["answer"]["items"]
+    code = material.get("code")
+    if len(prior_items) != len(item_verdicts):
+        return None
+
+    def item_issues(item):
+        return (design.specification_authority_issues(bundle, operation, item, code)
+                + design.specification_behavior_issues(bundle, operation, item, code))
+
+    items = []
+    for item in prior_items:
+        issues = item_issues(item)
+        revised = canonicalize_reviewed_item(item, issues) if code else item
+        if revised != item:
+            issues = item_issues(revised)
+        if issues or len(revised["requirements"]) != len(set(revised["requirements"])):
+            return None
+        items.append(revised)
+    if design.specification_issues(
         operation, direct, {"items": items}, scenario=material.get("scenario", {}).get("element"),
     ):
         return None
-    if any(
-        len(item["requirements"]) != len(set(item["requirements"]))
-        or design.specification_authority_issues(bundle, operation, item, material.get("code"))
-        or design.specification_behavior_issues(bundle, operation, item, material.get("code"))
-        for item in items
-    ):
-        return None
     save(root / relative, specification)
+    if items != prior_items:
+        evidence = {
+            "prior_reviewed_specification": specification["receipt_sha256"],
+            "normalized_items": [i for i, (before, after) in enumerate(zip(prior_items, items), 1) if before != after],
+        }
+        return seal_specification_revision(root, specification, items, evidence)
     return specification
 
 
