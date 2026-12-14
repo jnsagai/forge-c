@@ -1485,7 +1485,7 @@ def inherited_reviewed_specs(root, order, bundle, designs, previous):
     return reusable
 
 
-def reference_repair_scope(row, issues):
+def reference_repair_scope(row, issues, register_fields=()):
     """Return the affected fields and exact names that a reference repair may change."""
     citation_fields = {
         "SWE3_USPEC_AUTHORITY_UNRESOLVED": "authority",
@@ -1507,6 +1507,8 @@ def reference_repair_scope(row, issues):
             for field in fields:
                 if scope.setdefault(field, set()) is not None:
                     scope[field].add(name)
+        elif category == "SWE3_USPEC_REGISTER_SCOPE" and register_fields:
+            scope.update(dict.fromkeys(register_fields))
         else:
             return {}
     return scope
@@ -1588,11 +1590,18 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         parents = set(row["requirements"])
 
         def verify_rows(doc, expected_parents=parents):
-            try:
-                rendered = [spec_item(op, fields, mat.get("code")) for fields in doc["items"]]
-            except ValueError as exc:
-                return [str(exc)]
-            problems = specification_issues(op, expected_parents, {"items": rendered}, scenario=scenario)
+            rendered, problems = [], []
+            for fields in doc["items"]:
+                try:
+                    item = spec_item(op, fields, mat.get("code"))
+                except ValueError as exc:
+                    if not str(exc).startswith("SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED:"):
+                        return [*problems, str(exc)]
+                    # Check the independent fields without normalizing the unresolved citation.
+                    problems.append(str(exc))
+                    item = spec_item(op, fields)
+                rendered.append(item)
+            problems.extend(specification_issues(op, expected_parents, {"items": rendered}, scenario=scenario))
             for item in rendered:
                 if direct and not expected_parents:
                     problems.extend(derived_trace_issues(item, scenario))
@@ -2049,7 +2058,8 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             )
             proposed = {"items": [bound_oracle(fix["answer"])]}
             corrections.append(fix["receipt_sha256"])
-        elif scope := reference_repair_scope(row, problems):
+        elif scope := reference_repair_scope(row, problems, register_scope_fields(bundle, op, row)
+                                             if "SWE3_USPEC_REGISTER_SCOPE" in issue_types else ()):
             def verify_references(answer):
                 if set(answer) != scope.keys() or any(
                     names is not None and not identifier_changes_only(row[field], answer[field], names)
@@ -2058,11 +2068,16 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     return ["SWE3_USPEC_REFERENCE_REPAIR_SCOPE:change only the listed citations or exact identifiers"]
                 return verify_rows({"items": [{**row, **answer}]})
 
+            register_guidance = (
+                " Use only registers supported for the operation. For a no-access check, observe the "
+                "delivered function's accesses without adding register reads."
+                if "SWE3_USPEC_REGISTER_SCOPE" in issue_types else ""
+            )
             fix = runner.perform(
                 "author", f"correct-uspec-references-{op}-{index}",
                 "Correct only the listed source references using the sealed evidence. For an identifier-only field, "
                 "replace just the listed names with their exact source spelling. Preserve the existing observation and "
-                "behavior. The factory applies the repaired fields to the existing obligation and checks it again.",
+                "behavior. The factory applies the repaired fields to the existing obligation and checks it again." + register_guidance,
                 [*material, tasks.source("fields-to-correct", {field: row[field] for field in scope}),
                  tasks.source("identifier-only-fields", {field: sorted(names) for field, names in scope.items() if names is not None}),
                  tasks.source("failed-reference-checks", problems)],

@@ -26,6 +26,14 @@ def test_authority_correction_retains_the_approved_scenario_and_prior_interfaces
                                                     derived=True) == corrected
 
 
+def test_reference_repair_can_include_an_independently_rejected_oracle():
+    row = {"authority": "Unresolved source digest.", "oracle": "Observe the unsupported register."}
+    issues = ["SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED:use the approved source",
+              "SWE3_USPEC_REGISTER_SCOPE:choose registers from the approved input"]
+    assert swe3_design.reference_repair_scope(row, issues, {"oracle"}) == {"authority": None, "oracle": None}
+    assert swe3_design.reference_repair_scope(row, issues) == {}
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_stalled_draft_resumes_after_independent_work_without_reopening_approvals(tmp_path, monkeypatch, family):
     work_order = f"WO-SWE3-{family}-RECOVERY-01"
