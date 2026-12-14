@@ -191,6 +191,10 @@ def spec_item(operation, fields, operation_code=None):
         "complex": "COMPLEX",
     }
     if not parsed or parsed[0] != aim[form]:
+        if form == "complex":
+            raise ValueError("SWE3_USPEC_FORM:complex:use a Where feature and/or a While state, followed by "
+                             "one final When or If clause. Separate the EARS clauses with commas. Use a "
+                             "conjunction inside the final clause for additional conditions on that same action.")
         raise ValueError(f"SWE3_USPEC_FORM:{form}:supply a condition matching this EARS form")
     parents = list(dict.fromkeys(fields["requirements"]))
     return {"statement": statement, "oracle": fields["oracle"], "requirements": parents,
@@ -1793,9 +1797,11 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         proposed = {"items": [row]}
         problems = verify_rows(proposed)
         issue_types = {issue.partition(":")[0] for issue in problems}
+        split_actions = (issue_types == {"SWE3_USPEC_FORM"} and row["form"] == "complex"
+                         and re.search(r";\s+[a-z]+\s+\w", row["response"]))
         forms = []
         compound_fields = {}
-        if issue_types == {"SWE3_USPEC_FORM"} and row["form"] == "complex":
+        if issue_types == {"SWE3_USPEC_FORM"} and row["form"] == "complex" and not split_actions:
             forms = [form for form in single_ears_forms(row["condition"])
                      if not verify_rows({"items": [{**row, "form": form}]})]
             candidate = compound_condition_fields(row, mat.get("code"))
@@ -1821,7 +1827,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         aliases = {}
         additional = {}
         hook_aliases = {}
-        if problems and mat.get("code") and issue_types <= {
+        if problems and not split_actions and mat.get("code") and issue_types <= {
             "SWE3_USPEC_FORM", "SWE3_VENDOR_IDENTIFIER", "SWE3_USPEC_AUTHORITY_UNRESOLVED",
         }:
             text = "\n".join(row[key] for key in ("condition", "response", "oracle", "authority"))
@@ -2273,15 +2279,17 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 other_items = [*items, *(other for other in drafts[index:]
                                          if not unsupported_specification_scope(other, op, mat, unsupported_invocation))]
                 required_parents = parents - {parent for other in other_items for parent in other["requirements"]}
-            scoped = trace_only or (bool(issue_types.intersection({
+            scoped = trace_only or (not split_actions and bool(issue_types.intersection({
                 "SWE3_USPEC_FORM", "SWE3_USPEC_CONDITION", "SWE3_USPEC_PRECONDITION_STATUS",
                 "SWE3_USPEC_SCHEMA_PLACEHOLDER", "SWE3_USPEC_ASSERTION_BUILD_SCOPE",
             })) and not any("EARS_NOT_ATOMIC" in issue for issue in problems))
-            amendment = tasks.array(spec_item_schema(parents), 1)
+            amendment = tasks.array(spec_item_schema(parents), 2 if split_actions else 1)
             if scoped:
                 amendment["maxItems"] = 1
 
             def verify_amendment(answer):
+                if split_actions and len(answer["items"]) < 2:
+                    return ["SWE3_USPEC_AMENDMENT_SCOPE:preserve the separate observable actions as separate obligations"]
                 if scoped and len(answer["items"]) != 1:
                     return ["SWE3_USPEC_AMENDMENT_SCOPE:fix the assigned obligation without introducing other behaviors"]
                 if align_trace:
@@ -2298,6 +2306,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 "Return exactly one corrected obligation for the original action. Keep other obligations out of this correction. "
                 if scoped else "Split separate supported actions into independently testable items, each with its own oracle. "
             )
+            if split_actions:
+                scope += ("Use the source-backed guard for each action. Preserve ordering that affects verification. "
+                          "Keep conditional effects in their own branch and retain the original requirements trace. ")
             correction_sources = []
             parent_scope = "Preserve all its supported behavior and parents. "
             if align_trace:

@@ -1050,6 +1050,45 @@ def test_swe3_reopens_only_source_correctness_for_a_disproved_return(monkeypatch
                                           guided=True)[scope]["IQ-02"]["receipt"] == "original-review"
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
+def test_malformed_complex_form_allows_independent_actions_to_be_split(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_Dispatch"
+    code = {"path": "software/driver.c", "locator": f"{op}:L50-L60", "text": f"void {op}(void) {{ clear(); notify(); }}"}
+    original = {"form": "complex", "condition": "Where event mode is enabled; when an event arrives; if delivery is enabled",
+                "response": "clear the pending flag; notify the caller",
+                "oracle": "Observe the flag clear and the notification.",
+                "authority": f"{code['path']}#{code['locator']}", "requirements": ["SWR-003"]}
+    split = [
+        {**original, "condition": "Where event mode is enabled, when an event arrives", "response": "clear the pending flag",
+         "oracle": "Observe the pending flag clear."},
+        {**original, "condition": "Where event mode is enabled, when an event arrives and delivery is enabled",
+         "response": "notify the caller", "oracle": "Observe the caller receive the notification."},
+    ]
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            if task == f"propose-uspec-{op}":
+                answer = {"items": [original]}
+            else:
+                assert task == f"amend-uspec-{op}-1"
+                assert "maxItems" not in schema["properties"]["items"]
+                failed, = (row["text"] for row in evidence if row["path"] == "failed-checks")
+                assert "one final When or If clause" in failed
+                assert "source-backed guard for each action" in prompt
+                answer = {"items": split}
+            assert role == "author" and not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}], "code": code})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    output = design.spec_operation(Author(), {}, {}, op, {"answer": {}})
+    assert output["answer"]["items"] == [design.spec_item(op, item, code) for item in split]
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design
