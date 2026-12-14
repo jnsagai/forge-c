@@ -3783,3 +3783,18 @@ reproducers:
   - swe3.spec_operation
   root_cause: The existing authority-only route did not handle a simultaneous scenario citation issue, even though both failures belonged to the same authority field.
   remedy: Request one corrected authority field in this case and apply the full item validator to it. Preserve the EARS statement, oracle, and parent links for subsequent independent inspection.
+- id: RPR-227
+  script: rpr227_swe3_default_hook_binding.py
+  sha256: 1a47bef4d1c48e2090d5f21131f98b44afde672f45d3d1a806030fc4071d3191
+  symptom_signature: a SWE.3 default callback alias lacks a scoped repair from the delivered registration branch
+  observed_in: Omniverse2 TIM SWE.3 run 13 rewrote a deinitialization callback specification whose response, authority, and test spy used names that differed from the default hook in sealed C.
+  baseline_revision: 803a05dc3c5b4e1fd018f6f518d00f2f1d18c2c6
+  fix_revision: 9ee67035f89b6d076603cfa0984dee7c34226ed5
+  error_codes:
+  - SWE3_USPEC_AUTHORITY_UNRESOLVED
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.default_hook_bindings
+  - swe3.spec_operation
+  root_cause: The factory recognized callback configuration names and assigned DMA callback spellings. It lacked a binding for the default platform hook when the compiled registration branch and named spy established its exact identity.
+  remedy: Offer a source-bound replacement only when the disabled registration guard, default call, and single observed spy agree. Revalidate the unchanged obligation, oracle, and trace after the identifier edit.
