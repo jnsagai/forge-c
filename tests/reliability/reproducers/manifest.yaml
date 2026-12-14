@@ -3769,3 +3769,17 @@ reproducers:
   - swe3.spec_operation
   root_cause: The per-item repair used the full structured obligation even though only its architecture citation failed validation.
   remedy: Confirm the exact approved scenario in the authority field when that is the only issue and the amended item passes validation. Preserve the existing condition, response, oracle, and direct parent links for independent inspection.
+- id: RPR-226
+  script: rpr226_swe3_scenario_and_authority_scope.py
+  sha256: f6539612f470466ed773ef7fae621c098a10239130a7c4754a75a5eb53af9fb7
+  symptom_signature: a SWE.3 authority with two citation defects requests a full obligation rewrite
+  observed_in: Omniverse2 TIM SWE.3 run 12 reopened a valid input-capture deinitialization specification after its authority contained an unresolved interface and omitted the approved scenario. The resulting broad repairs introduced unresolved references in additional draft items.
+  baseline_revision: 57ac7bc3aa6277f7f64997a86c1e3bea0292b041
+  fix_revision: 9b72d9a845f5670abebbd57d8040aebb2f488981
+  error_codes:
+  - SWE3_USPEC_ARCHITECTURE_TRACE
+  - SWE3_USPEC_AUTHORITY_UNRESOLVED
+  operations:
+  - swe3.spec_operation
+  root_cause: The existing authority-only route did not handle a simultaneous scenario citation issue, even though both failures belonged to the same authority field.
+  remedy: Request one corrected authority field in this case and apply the full item validator to it. Preserve the EARS statement, oracle, and parent links for subsequent independent inspection.
