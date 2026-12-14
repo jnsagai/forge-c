@@ -1136,6 +1136,53 @@ def test_retained_operation_repairs_only_the_specification_with_stale_evidence(t
     assert tasks.checked_receipt(root / "tasks" / body["task"] / (result["key"] + ".json"), result["key"]) == result
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE"])
+def test_swe3_binds_an_exact_callback_guard_without_rewriting_observations(tmp_path, monkeypatch, family):
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_Start"
+    short, actual = f"USE_{family}_REGISTER_CALLBACKS", f"USE_HAL_{family}_REGISTER_CALLBACKS"
+    path = tmp_path / "software" / "driver.c"
+    path.parent.mkdir()
+    path.write_text(f"void {op}(void) {{\n#if ({actual} == 1)\n dispatch();\n#endif\n}}\n")
+    rel = str(path.relative_to(tmp_path))
+    code = {"path": rel, "locator": f"{op}:L1-L5", "text": path.read_text()}
+    bundle = {"source": tmp_path, "delivery": {"files": [{"path": rel, "sha256": sha256_file(path)}]},
+              "catalog": {op: code}}
+    draft = {"form": "when", "condition": "callback delivery is configured",
+             "response": "invoke the configured callback", "requirements": ["SWR-003"],
+             "authority": f"{rel}#{op}:L1-L5 illustrates the {short} branch.",
+             "oracle": f"In the {short} variant, observe the configured callback once."}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}], "code": code})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    calls = []
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            calls.append(task)
+            if task == f"propose-uspec-{op}":
+                answer = {"items": [draft]}
+            else:
+                assert task == f"bind-uspec-source-identifiers-{op}-1"
+                answer = {"form": "when", "symbols": {"symbol_1": actual}}
+                assert verify({**answer, "symbols": {"symbol_1": short}})
+            assert role == "author" and not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    result = design.spec_operation(Author(), bundle, {}, op, {"answer": {}})
+    fixed = {**draft, **{key: draft[key].replace(short, actual) for key in ("authority", "oracle")}}
+    assert result["answer"]["items"] == [design.spec_item(op, fixed, code)]
+    assert calls[-1] == f"bind-uspec-source-identifiers-{op}-1"
+    issue = f"SWE3_VENDOR_IDENTIFIER:{short}:use the exact sealed C or architecture identifier"
+    assert not design.operation_macro_bindings(code["text"] + f"\n#if ({short} == 1)\n#endif", [issue])
+    assert not design.operation_macro_bindings(
+        code["text"] + f"\n#if (USE_LL_{family}_REGISTER_CALLBACKS == 1)\n#endif", [issue],
+    )
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design

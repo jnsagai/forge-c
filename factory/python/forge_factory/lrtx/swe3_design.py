@@ -1705,16 +1705,27 @@ def identifier_changes_only(original, proposed, allowed):
 
 
 def operation_macro_bindings(operation_code, issues):
-    """Resolve an unknown double-underscore macro to a unique invocation with the same suffix."""
-    invocations = set(re.findall(r"\b(__[A-Z]+_[A-Z][A-Z0-9_]{4,})\s*\(", operation_code))
+    """Resolve an unknown macro only against an unambiguous invocation or delivered build guard."""
+    code = strip_comments(operation_code)
+    invocations = set(re.findall(r"\b(__[A-Z]+_[A-Z][A-Z0-9_]{4,})\s*\(", code))
+    actual = set(C_IDENTIFIER.findall(code))
+    guards = defaultdict(set)
+    for expression in re.findall(r"(?m)^[ \t]*#[ \t]*(?:if|elif)\b([^\n]*)", code):
+        for symbol in C_IDENTIFIER.findall(expression):
+            match = re.fullmatch(r"USE_(?:HAL|LL)_([A-Z][A-Z0-9_]*)_REGISTER_CALLBACKS", symbol)
+            if match:
+                guards[f"USE_{match[1]}_REGISTER_CALLBACKS"].add(symbol)
     bindings = {}
     for issue in issues:
         check, _, detail = issue.partition(":")
         name = detail.partition(":")[0]
         match = re.fullmatch(r"__[A-Z]+_([A-Z][A-Z0-9_]{4,})", name)
-        if check != "SWE3_VENDOR_IDENTIFIER" or not match:
+        if check != "SWE3_VENDOR_IDENTIFIER":
             continue
-        choices = {macro for macro in invocations if macro[2:].partition("_")[2] == match[1]}
+        if match:
+            choices = {macro for macro in invocations if macro[2:].partition("_")[2] == match[1]}
+        else:
+            choices = guards.get(name, ()) if name not in actual else ()
         if len(choices) == 1 and name not in choices:
             bindings[name], = choices
     return bindings
