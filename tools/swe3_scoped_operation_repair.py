@@ -109,11 +109,44 @@ def publish_repair(detail, draft, order, checkpoint_scope, result, correction, i
     proof = {"order": order["order_sha256"], "request": intent["request"], "scope": intent["scope"],
              "capa": intent["capa"], "runtime": intent["source"], "intent": intent["sha256"],
              "native": intent["native"], "receipt": result["receipt_sha256"], "correction": correction["receipt_sha256"]}
+    if "revalidated_item" in intent:
+        proof["revalidated_item"] = intent["revalidated_item"]["item_sha256"]
     if additional_corrections:
         proof["corrections"] = {task: receipt["receipt_sha256"] for task, receipt in additional_corrections.items()}
     tasks.save(detail / "draft-recovery" / intent["key"] / "qualified-operation.json", {**proof, "sha256": tasks.identity(proof)})
     assert phase.checkpoint(detail, order, checkpoint_scope, "operation-specifications", lambda: result) == result
     return proof
+
+
+def revalidated_author_receipt(draft, order, bundle, operation, intent, result):
+    """Revalidate the same role-authored item when the correction changes only its validator."""
+    proof = intent["revalidated_item"]
+    ordinal = re.fullmatch(r"correct-uspec-references-" + re.escape(operation) + r"-([1-9][0-9]*)", intent["task"])
+    key = proof.get("proposal_key", "")
+    if not ordinal or not re.fullmatch(r"[a-f0-9]{64}", key) or intent["answer"] or intent.get("additional_answers"):
+        raise ValueError("SWE3_SCOPED_REPAIR_REVALIDATION_SCOPE_INVALID")
+    task = f"propose-uspec-{operation}"
+    receipt = tasks.checked_receipt(draft / "tasks" / task / (key + ".json"), key)
+    if (
+        not receipt or receipt["task"] != task or receipt["role"] != "swe3-author"
+        or receipt["model"] != order["roles"]["author"]
+        or receipt["receipt_sha256"] != proof.get("proposal_receipt")
+        or result.get("authored_receipt") != receipt["receipt_sha256"]
+    ):
+        raise ValueError("SWE3_SCOPED_REPAIR_REVALIDATION_AUTHOR_UNBOUND")
+    source = design.operation_sources(bundle, operation)["code"]
+    index = int(ordinal[1]) - 1
+    typed = receipt["answer"]["items"]
+    if index >= len(typed) or any(source.get(field) != proof.get(field) for field in ("path", "locator", "sha256")):
+        raise ValueError("SWE3_SCOPED_REPAIR_REVALIDATION_SOURCE_CHANGED")
+    item = design.spec_item(operation, typed[index], source)
+    if (
+        tasks.identity(item) != proof.get("item_sha256") or result["answer"]["items"].count(item) != 1
+        or design.specification_authority_issues(bundle, operation, item, source)
+        or design.specification_behavior_issues(bundle, operation, item, source)
+    ):
+        raise ValueError("SWE3_SCOPED_REPAIR_REVALIDATED_ITEM_CHANGED")
+    return receipt
 
 
 def authorize_runtime(lane, detail, order, intent, auditor_root):
@@ -195,7 +228,10 @@ def repair(lane, detail, intent, auditor_root):
             result = phase.repair_retained_specifications(draft, runner, bundle, unit, operation, contract, plan)
         else:
             result = design.spec_operation(runner, bundle, unit, operation, contract)
-        if runner.corrected.keys() != runner.answers.keys():
+        revalidation = "revalidated_item" in intent
+        if revalidation and runner.corrected:
+            raise ValueError("SWE3_SCOPED_REPAIR_REVALIDATION_CHANGED_AUTHORED_FIELDS")
+        if not revalidation and runner.corrected.keys() != runner.answers.keys():
             raise ValueError("SWE3_SCOPED_REPAIR_DID_NOT_EXERCISE_ASSIGNED_TASK")
         checked = next(phase.prior_reviewed_specifications(detail, order, unit, previous), None)
         if checked and operation in checked[2]:
@@ -207,7 +243,8 @@ def repair(lane, detail, intent, auditor_root):
             result = phase.preserve_specification_positions(draft, result, older)
         if not active_order(lane, detail, order, intent) or checked_json(directory / "request.json") != request:
             raise ValueError("SWE3_SCOPED_REPAIR_REQUEST_CHANGED")
-        correction = runner.corrected.pop(intent["task"])
+        correction = (revalidated_author_receipt(draft, order, bundle, operation, intent, result) if revalidation
+                      else runner.corrected.pop(intent["task"]))
         return publish_repair(detail, draft, order, name, result, correction, intent, additional_corrections=runner.corrected)
 
 

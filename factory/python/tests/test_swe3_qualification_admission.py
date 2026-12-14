@@ -224,6 +224,36 @@ def test_scoped_repair_replays_the_inherited_operation_plan(monkeypatch, tmp_pat
         repair.repair(tmp_path, detail, {**intent, "additional_answers": {f"amend-retained-uspec-{op}-4": {}}}, tmp_path)
 
 
+def test_scoped_validator_recovery_reuses_only_the_exact_role_authored_item(monkeypatch, tmp_path):
+    import importlib
+
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    repair = importlib.import_module("swe3_scoped_operation_repair")
+    op = "FutureDriver_Reset"
+    key = "a" * 64
+    operation = {"path": "software/driver.c", "locator": f"{op}:L50-L60", "sha256": "b" * 64,
+                 "text": "Status reset(void) { return HAL_OK; }"}
+    typed = {"form": "unconditional", "condition": "", "response": "return HAL_OK", "oracle": "Observe HAL_OK.",
+             "authority": f"{operation['path']}#{operation['locator']}", "requirements": []}
+    item = repair.design.spec_item(op, typed, operation)
+    task = f"propose-uspec-{op}"
+    body = {"task": task, "role": "swe3-author", "model": "author", "key": key, "answer": {"items": [typed]}}
+    record = {**body, "receipt_sha256": identity(body)}
+    repair.tasks.save(tmp_path / "tasks" / task / (key + ".json"), record)
+    proof = {"proposal_key": key, "proposal_receipt": record["receipt_sha256"], "item_sha256": identity(item),
+             **{k: operation[k] for k in ("path", "locator", "sha256")}}
+    intent = {"task": f"correct-uspec-references-{op}-1", "answer": {}, "revalidated_item": proof}
+    order = {"roles": {"author": "author"}}
+    result = {"authored_receipt": record["receipt_sha256"], "answer": {"items": [item]}}
+    monkeypatch.setattr(repair.design, "operation_sources", lambda *_: {"code": operation})
+    assert repair.revalidated_author_receipt(tmp_path, order, {}, op, intent, result) == record
+    changed = {**result, "answer": {"items": [{**item, "oracle": "Observe a different result."}]}}
+    with pytest.raises(ValueError, match="SWE3_SCOPED_REPAIR_REVALIDATED_ITEM_CHANGED"):
+        repair.revalidated_author_receipt(tmp_path, order, {}, op, intent, changed)
+    with pytest.raises(ValueError, match="SWE3_SCOPED_REPAIR_REVALIDATION_AUTHOR_UNBOUND"):
+        repair.revalidated_author_receipt(tmp_path, {"roles": {"author": "other"}}, {}, op, intent, result)
+
+
 def test_recovery_can_bind_an_independently_verified_rejected_regression(tmp_path, monkeypatch):
     from forge_factory.lrtx import swe3_disposition as gate
     from forge_factory.lrtx.swe2_acceptance import identity
