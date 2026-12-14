@@ -1205,6 +1205,51 @@ def test_swe3_contract_repairs_only_a_uniquely_bound_called_identifier(module, c
     assert not design.contract_identifier_replacements(operation, signature, source, [binding, "NEW_DEFECT:answer"])
 
 
+def test_swe3_bound_contract_receipt_completes_its_original_scoped_recovery(tmp_path):
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
+    from forge_factory.lrtx.swe3_task_recovery import DeferredDraft, DraftRecovery, summary
+
+    operation = "HAL_FUTURE_Shutdown"
+    task = f"design-{operation}"
+    actual, typo = "HAL_FUTURE_MspRelease", "HAL_FUTUREMspRelease"
+    source = f"void {operation}(HandleTypeDef *handle) {{ {actual}(handle); }}"
+    signature = {"params": [{"type": "HandleTypeDef *"}]}
+    issue = f"SWE3_VENDOR_IDENTIFIER:{typo}:use the exact delivered identifier {actual}"
+    order = {"order_sha256": "a" * 64, "work_order": "WO-TEST"}
+    key = "b" * 64
+    answer = {"behavior": f"Call {typo} and leave the device disabled."}
+    raw = {"key": key, "task": task, "role": "swe3-author", "answer": answer}
+    draft = {**raw, "proposal_sha256": tasks.identity(raw)}
+    tasks.save(tmp_path / "unverified-tasks" / task / (key + ".json"), draft)
+    recovery = DraftRecovery(tmp_path, order)
+
+    class Author:
+        run = tmp_path
+        draft_recovery = recovery
+
+        def perform(self, role, name, instructions, sources, schema, verify, **options):
+            assert role == "author" and not (self.run / "tasks" / task / (key + ".json")).exists()
+            if options.get("proposal_only"):
+                assert name == task and not verify(answer)
+                return draft
+            assert name == "bind-contract-identifiers-" + operation
+            confirmed = {"symbols": {typo: actual}}
+            assert not verify(confirmed)
+            return {"answer": confirmed, "receipt_sha256": "author-identifier-confirmation"}
+
+    with recovery.scoped("detailed_design", "SWU-HAL-01", operation):
+        with pytest.raises(DeferredDraft):
+            recovery.defer(task, key, draft["proposal_sha256"], [issue], None)
+        assert summary(tmp_path, order)[0]["state"] == "REQUESTED"
+        receipt = design.recover_contract_identifiers(
+            Author(), task, operation, signature, source, "Repair the retained contract", [], design.DESIGN,
+            lambda fields: [issue] if typo in fields["behavior"] else [], [],
+        )
+    assert receipt["answer"] == {"behavior": answer["behavior"].replace(typo, actual)}
+    assert tasks.checked_receipt(tmp_path / "tasks" / task / (key + ".json"), key) == receipt
+    assert summary(tmp_path, order)[0]["state"] == "RECOVERED"
+
+
 @pytest.mark.parametrize("namespace", ["HAL", "SPI_STATUS", "FUTURE_STATUS"])
 def test_swe3_does_not_read_a_negative_return_clause_as_a_guarantee(namespace):
     from forge_factory.lrtx import swe3_design as design

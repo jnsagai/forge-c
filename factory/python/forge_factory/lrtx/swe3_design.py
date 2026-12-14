@@ -648,7 +648,7 @@ def design_operation(runner, bundle, unit, op, repair=None):
                     "instruction": "The delivered C body assigns through these pointers. Classify them as inout "
                                    "when their incoming fields are also read, or as out otherwise.",
                 })]
-            if repair is None and isinstance(runner, tasks.TaskRunner) and runner.previous:
+            if repair is None and isinstance(runner, tasks.TaskRunner):
                 result = recover_contract_identifiers(runner, task, op, signature, code, instructions, sources, schema,
                                                       verify, criteria)
             if result is None:
@@ -731,6 +731,9 @@ def recover_contract_identifiers(runner, task, op, signature, code, instructions
     body.update(answer=corrected, prior_proposal=draft["proposal_sha256"], identifier_receipt=confirmation["receipt_sha256"])
     result = {**body, "receipt_sha256": tasks.identity(body)}
     tasks.save(runner.run / "tasks" / task / (result["key"] + ".json"), result)
+    recovery = getattr(runner, "draft_recovery", None)
+    if recovery and recovery.scope:
+        recovery.completed(result["key"], result["receipt_sha256"])
     return result
 
 
