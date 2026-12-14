@@ -12,6 +12,37 @@ from forge_factory.lrtx.swe3_handoff import review_profile
 from forge_factory.lrtx.swe3_task_recovery import dispatch, summary
 
 
+def test_scoped_repair_summary_recognizes_exact_consumed_author_checkpoint(tmp_path):
+    order = {"order_sha256": "a" * 64}
+    key = "b" * 64
+    unit, operation = "SWU-LL-07", "Driver_Stop"
+    scope = {"stage": "specification", "unit": unit, "operation": operation}
+    recovery = tmp_path / "draft-recovery" / key
+    request = {"order": order["order_sha256"], "key": key, "scope": scope, "task": "correct-source-reference",
+               "issues": ["SWE3_USPEC_AUTHORITY_UNRESOLVED:missing locator"], "started_epoch": time.time() - 30,
+               "state": "NEEDS_VERIFIED_REPAIR"}
+    request["sha256"] = tasks.identity(request)
+    tasks.save(recovery / "request.json", request)
+    repaired = {"receipt_sha256": "c" * 64}
+    proof = {"order": order["order_sha256"], "request": request["sha256"], "scope": scope, "receipt": repaired["receipt_sha256"]}
+    proof["sha256"] = tasks.identity(proof)
+    tasks.save(recovery / "qualified-operation.json", proof)
+    swe3_phase.checkpoint(tmp_path, order, f"{unit}-{operation}", "operation-specifications", lambda: repaired)
+    assert summary(tmp_path, order)[0]["state"] == "REPAIR_READY"
+
+    aggregate = tmp_path / "stages" / f"unit-{unit}-specifications.json"
+    swe3_phase.checkpoint(tmp_path, order, unit, "specifications", lambda: {operation: {"receipt_sha256": "d" * 64}})
+    assert summary(tmp_path, order)[0]["state"] == "REPAIR_READY"
+    aggregate.unlink()
+    swe3_phase.checkpoint(tmp_path, order, unit, "specifications", lambda: {operation: repaired})
+    assert summary(tmp_path, order)[0]["state"] == "RECOVERED"
+    assert not (recovery / "completed.json").exists()
+    damaged = tasks.read(aggregate)
+    damaged["sha256"] = "e" * 64
+    tasks.save(aggregate, damaged)
+    assert summary(tmp_path, order)[0]["state"] == "REPAIR_READY"
+
+
 def test_macro_reference_repair_requires_a_unique_delivered_invocation():
     issue = "SWE3_VENDOR_IDENTIFIER:__TYPED_RELEASE:use the exact sealed C identifier"
     assert swe3_design.operation_macro_bindings("__VENDOR_RELEASE(handle);", [issue]) == {

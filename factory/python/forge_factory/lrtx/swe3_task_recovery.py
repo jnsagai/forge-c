@@ -171,6 +171,7 @@ def summary(root, order):
         grant = _read(path.parent / "grant.json", order["order_sha256"], key)
         completed = _read(path.parent / "completed.json", order["order_sha256"], key)
         ready = False
+        consumed_at = None
         qualified = path.parent / "qualified-operation.json"
         if not completed and qualified.is_file():
             proof = read(qualified)
@@ -183,9 +184,20 @@ def summary(root, order):
                 checkpoint = read(stage)
                 ready = (checkpoint.get("sha256") == identity({name: value for name, value in checkpoint.items() if name != "sha256"})
                          and checkpoint["order"] == order["order_sha256"] and checkpoint["evidence"]["receipt_sha256"] == proof["receipt"])
-        state = ("RECOVERED" if completed else "REPAIR_READY" if ready else "REPAIR_ASSIGNED"
+                if ready:
+                    from .swe3_phase import checkpoint as read_checkpoint
+
+                    aggregate = root / "stages" / f"unit-{scope['unit']}-specifications.json"
+                    try:
+                        receipts = read_checkpoint(root, order, scope["unit"], "specifications")
+                        if receipts[scope["operation"]]["receipt_sha256"] == proof["receipt"]:
+                            consumed_at = aggregate.stat().st_mtime
+                    except (OSError, ValueError, TypeError, KeyError):
+                        pass
+        state = ("RECOVERED" if completed or consumed_at is not None else "REPAIR_READY" if ready else "REPAIR_ASSIGNED"
                  if grant and grant["request"] == request["sha256"] else request["state"])
+        elapsed = completed["seconds"] if completed else max(0, round((consumed_at or time.time()) - request["started_epoch"]))
         rows.append({**request["scope"], "task": request["task"], "state": state,
                      "checks": list(dict.fromkeys(issue.partition(":")[0] for issue in request["issues"])),
-                     "seconds": completed["seconds"] if completed else max(0, round(time.time() - request["started_epoch"]))})
+                     "seconds": elapsed})
     return rows
