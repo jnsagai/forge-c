@@ -3584,3 +3584,16 @@ reproducers:
   - swe3.rework.self_check
   root_cause: The repair schema and scope gate assume every split produces one new obligation regardless of the explicit instruction.
   remedy: Bind the candidate and checkoff to the requested count while preserving neighboring item IDs and the exact union of parent allocations. Preserve the existing two-item scope when no larger count is explicit.
+- id: RPR-213
+  script: rpr213_swe3_split_refinement_count.py
+  sha256: 3285c791c5ffbdf17b660e6c899fa0e8ac9a426893eb41a2b843256a7ae2fe86
+  symptom_signature: a SWE.3 atomicity finding explicitly requesting three refinements reverts to a two-item split
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-05 finding on encoder DMA stop item 10024
+  baseline_revision: 1ddc2762e44a2333d066153b13c8957d2f0bf137
+  fix_revision: c15bdc449838abce858d471c4c4138fb40ddf898
+  error_codes:
+  - SWE3_ASSIGNED_OBLIGATIONS_REQUIRED
+  operations:
+  - swe3.rework.assigned_split_count
+  root_cause: The explicit split parser recognized items and obligations but not the inspector's use of refinements for the resulting USPECs.
+  remedy: Carry the explicitly requested count when the inspector calls the resulting pieces refinements. Retain the same scope and review checks.
