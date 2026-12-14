@@ -501,6 +501,12 @@ def test_atomicity_repair_handles_all_four_explicit_obligations(tmp_path, monkey
         rework.self_check(Author(), plan, finding, before, tmp_path, tmp_path, evidence, {})
 
 
+def test_atomicity_repair_recognizes_an_explicit_refinement_count():
+    action = "Split USPEC-HAL-03-10024 into three separate refinements: (1) handle, (2) instance, (3) DMA handle."
+    assert rework.assigned_split_count({"required_action": action}) == 3
+    assert rework.assigned_split_count({"required_action": "Split the item into independently testable statements."}) == 2
+
+
 def test_next_rework_sees_the_actual_comparison_for_the_same_finding():
     target = "items/USPEC-HAL-10-01002/IQ-02"
     regression = "units/SWU-HAL-10/S3-DD-02"

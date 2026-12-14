@@ -68,7 +68,7 @@ def assigned_split_count(finding):
         ("two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"), start=2,
     )}
     match = re.match(r"Split\b[^.!?\n]{0,80}?\binto\s+(\w+)\s+(?:(?:separate|atomic|independent)\s+)*"
-                     r"(?:USPECs?|statements?|obligations?|items?)\b", action, re.I)
+                     r"(?:USPECs?|statements?|obligations?|items?|refinements?)\b", action, re.I)
     if match:
         count = match[1].casefold()
         if count in counts:
