@@ -1183,6 +1183,23 @@ def test_swe3_binds_an_exact_callback_guard_without_rewriting_observations(tmp_p
     )
 
 
+@pytest.mark.parametrize("namespace", ["HAL", "SPI_STATUS", "FUTURE_STATUS"])
+def test_swe3_does_not_read_a_negative_return_clause_as_a_guarantee(namespace):
+    from forge_factory.lrtx import swe3_design as design
+
+    okay, error, busy = (f"{namespace}_{status}" for status in ("OK", "ERROR", "BUSY"))
+    code = f"Status start(void) {{ if (invalid()) return {error}; return {okay}; }}"
+    negative = f"The function shall leave the state unchanged and neither acquire __HAL_LOCK nor return {busy}."
+    item = {"statement": negative, "oracle": f"Observe the result on both {okay} and {error} paths."}
+    expect = f"SWE3_USPEC_UNSUPPORTED_RETURN:{busy}:"
+    assert not design.uspec_return_claim_issues(code, item)
+    assert not design.uspec_return_claim_issues(f"Status start(void) {{ return {okay}; }}", item)
+    positive = {**item, "statement": f"The function shall leave the state unchanged and return {busy}."}
+    assert design.uspec_return_claim_issues(code, positive)[0].startswith(expect)
+    conflicting = {**item, "oracle": f"When the input is invalid, the function returns {busy}."}
+    assert design.uspec_return_claim_issues(code, conflicting)[0].startswith(expect)
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design

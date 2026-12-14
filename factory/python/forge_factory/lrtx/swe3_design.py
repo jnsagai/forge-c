@@ -449,6 +449,7 @@ def claimed_return_statuses(claims, oracle, literal=STATUS_LITERAL):
     pattern = rf"(?i:\breturn(?:s|ing|\s+statement\s+yields)?(?:\s+(?:the\s+)?status)?\s+){status}"
     negated_return = (
         r"(?:\b(?:not|never|cannot|neither|without)\s+(?:[A-Za-z]+\s+){0,3}"
+        r"|\bnor\s+"
         r"|\bno\s+(?:statement|branch|path|instruction)\b(?:\s+[A-Za-z_]+){0,6}"
         r"\s+(?:sets?|stores?|assigns?|writes?)\s+or\s+)$"
     )
