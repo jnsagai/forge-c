@@ -605,6 +605,11 @@ DIRECT_TRACE_CLAIM = re.compile(
     r"(?:derived from|refines)\s+(?:the\s+)?directly allocated\s+(SWR-\d+)\b",
     re.I,
 )
+EMPTY_TRACE_CLAIM = re.compile(
+    r"(?:\A|[.;\n]|,\s+so)\s*(?:the\s+)?requirements\s+(?:list|array|field)\s+is\s+empty"
+    r"(?=\s*(?:[.;\n]|\Z))",
+    re.I,
+)
 
 
 def specification_issues(op, direct, doc, *, scenario=None):
@@ -636,6 +641,9 @@ def specification_issues(op, direct, doc, *, scenario=None):
         for parent in sorted({claim.upper() for claim in DIRECT_TRACE_CLAIM.findall(item["authority"])} - refs):
             issues.append(f"SWE3_USPEC_DIRECT_TRACE:{parent}:the authority claims a direct refinement absent from its trace. "
                           "For a scenario-derived obligation, cite the scenario and describe the SWR as context.")
+        if refs and EMPTY_TRACE_CLAIM.search(item["authority"]):
+            issues.append(f"SWE3_USPEC_DIRECT_TRACE:{i}:the authority describes the direct trace as empty. "
+                          "Align the structured parents and the authority with the approved allocation.")
         if direct:
             issues.extend(derived_trace_issues(item, scenario))
         allocated.update(refs)
