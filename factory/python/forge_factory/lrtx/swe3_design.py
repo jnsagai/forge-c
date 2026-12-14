@@ -944,23 +944,34 @@ def default_hook_bindings(op, row, code):
 
 
 def registered_hook_bindings(op, row, code):
-    """Bind the default assigned to a null callback in the enabled branch."""
+    """Bind the registered callback's default assignment or its separate oracle spy."""
     if not (names := platform_hook_names(op)):
         return {}
     selector, symbol, alias = names
     transition = re.fullmatch(
-        rf"{selector}\s*(?:is defined as|==|=)\s*1\s+and\s+([A-Za-z_]\w*)->([A-Za-z_]\w*)\s+is\s+NULL",
+        rf"{selector}\s*(?:is defined as|==|=)\s*1\s+and\s+([A-Za-z_]\w*)->([A-Za-z_]\w*)\s+is\s+(not\s+)?NULL",
         row["condition"].strip(),
     )
     if not transition:
         return {}
-    handle, member = transition.groups()
+    handle, member, preinstalled = transition.groups()
     field = rf"{handle}\s*->\s*{member}"
     branch = re.search(rf"(?m)^[ \t]*#if[ \t]*\(?[ \t]*{selector}\s*==\s*1\b[^\n]*\n([^#]*)^[ \t]*#else\b",
                        strip_comments(code))
     source = (rf"\bif\s*\(\s*{field}\s*==\s*NULL\s*\)\s*\{{\s*{field}\s*=\s*{symbol}\s*;\s*\}}"
               rf"\s*{field}\s*\(\s*{handle}\s*\)\s*;")
-    if (branch and re.search(source, branch[1]) and re.search(rf"\bassign\s+{alias}\s+to\s+{field}\b", row["response"])
+    if not branch or not re.search(source, branch[1]):
+        return {}
+    if preinstalled:
+        family_prefix = alias.rpartition("_Msp")[0]
+        observe = re.search(rf"\bdefault\s+({family_prefix}_Msp\w+)\s+spy\s+recorded\s+none\b", row["oracle"])
+        if (observe and observe[1] != symbol
+                and re.search(rf"\b(?i:pre[- ]install a distinct application override as)\s+{field}\b", row["oracle"])
+                and re.search(rf"\bcall the application-provided\s+{field}\s*\(\s*{handle}\s*\)", row["response"])
+                and all(observe[1] not in C_IDENTIFIER.findall(row[key]) for key in ("condition", "response", "authority"))):
+            return {observe[1]: symbol}
+        return {}
+    if (re.search(rf"\bassign\s+{alias}\s+to\s+{field}\b", row["response"])
             and re.search(rf"\bspy on the default\s+{alias}\b", row["oracle"])):
         return {alias: symbol}
     return {}
