@@ -825,6 +825,24 @@ def c_symbol_reference_issues(text, operation_code, reason):
     return issues
 
 
+def c_excerpt_locations(operation_code):
+    return [
+        (Path(excerpt["path"]), span[1], int(span[2]), int(span[3]))
+        for excerpt in (operation_code, *operation_code.get("support", []))
+        if (span := re.fullmatch(r"([^:]+):L(\d+)-L(\d+)", excerpt["locator"]))
+    ]
+
+
+def resolves_c_locator(cite, locations):
+    file, symbol = cite.groupdict().get("file"), cite["symbol"]
+    start, end = int(cite["start"]), int(cite["end"] or cite["start"])
+    return any(
+        (file is None or matches_c_file(path, file))
+        and (symbol is None or symbol == name) and first <= start <= end <= last
+        for path, name, first, last in locations
+    )
+
+
 def oracle_source_range_issues(item, operation_code):
     """Check a source-labeled range in the oracle's locator against its bound C evidence."""
     locator = operation_code.get("locator", "")
@@ -837,12 +855,19 @@ def oracle_source_range_issues(item, operation_code):
     trailer = re.split(r"\blocator\s*:\s*", item["oracle"], maxsplit=1, flags=re.I)
     if len(trailer) != 2:
         return []
-    spans = [tuple(map(int, match.groups())) for excerpt in (operation_code, *operation_code.get("support", []))
-             if (match := re.search(r":L(\d+)-L(\d+)$", excerpt["locator"]))]
+    locations = c_excerpt_locations(operation_code)
     references = re.finditer(r"(?:^|;)\s*(?:delivered\s+)?source(?:\s+[A-Za-z_]\w*){0,4}\s+"
                              r"(L(\d+)\s*[-–]\s*L(\d+))\s*(?=[.;]|$)", trailer[1], re.I)
-    return [f"SWE3_USPEC_ORACLE_REFERENCE:{ref[1]}:use a range from the supplied C evidence, such as {locator}."
-            for ref in references if not any(start <= int(ref[2]) <= int(ref[3]) <= end for start, end in spans)]
+    issues = [f"SWE3_USPEC_ORACLE_REFERENCE:{ref[1]}:use a range from the supplied C evidence, such as {locator}."
+              for ref in references
+              if not any(first <= int(ref[2]) <= int(ref[3]) <= last for _, _, first, last in locations)]
+    named_references = re.finditer(r"\b(?i:delivered)\s+(?P<location>" + C_LOCATOR.pattern + ")", trailer[1])
+    issues.extend(
+        f"SWE3_USPEC_ORACLE_REFERENCE:{ref['location']}:use the path and lines from the same supplied C excerpt, "
+        f"such as {operation_code['path']}#{locator}."
+        for ref in named_references if not resolves_c_locator(ref, locations)
+    )
+    return issues
 
 
 def authority_issues(item, operation_code=None):
@@ -854,11 +879,7 @@ def authority_issues(item, operation_code=None):
         return ["SWE3_USPEC_AUTHORITY_UNRESOLVED:give an exact supplied manual section, delivered source locator or reviewed architecture decision"]
     if not operation_code:
         return []
-    locations = []
-    for row in [operation_code, *operation_code.get("support", [])]:
-        bounds = re.fullmatch(r"([^:]+):L(\d+)-L(\d+)", row["locator"])
-        if bounds:
-            locations.append((Path(row["path"]), bounds[1], int(bounds[2]), int(bounds[3])))
+    locations = c_excerpt_locations(operation_code)
     issues = [
         f"SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED:{digest}:use the exact supplied code locator. "
         "If a SHA-256 reference is retained, bind it to that locator with the supplied digest."
@@ -866,17 +887,10 @@ def authority_issues(item, operation_code=None):
     ]
     text = item["authority"]
     for cite in [*C_LOCATOR.finditer(text), *LABELED_C_LOCATOR.finditer(text)]:
-        fields = cite.groupdict()
-        file, symbol = fields.get("file"), cite["symbol"]
-        start, end = int(cite["start"]), int(cite["end"] or cite["start"])
-        if any(
-            (file is None or matches_c_file(path, file))
-            and (symbol is None or symbol == name) and first <= start <= end <= last
-            for path, name, first, last in locations
-        ):
+        if resolves_c_locator(cite, locations):
             continue
         available = ", ".join(f"{path}#{name}:L{first}-L{last}" for path, name, first, last in locations)
-        cited = fields.get("locator", cite[0])
+        cited = cite.groupdict().get("locator", cite[0])
         issues.append(f"SWE3_USPEC_AUTHORITY_UNRESOLVED:{cited} does not resolve in the supplied C excerpts. Use {available}")
     return issues
 

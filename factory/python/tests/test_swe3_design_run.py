@@ -3320,6 +3320,33 @@ def test_uspec_oracle_source_range_is_bound_to_the_evidenced_c_excerpt(family):
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE_DRIVER"])
+def test_uspec_oracle_delivered_file_and_lines_must_resolve_to_one_excerpt(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"Driver_{family}_Read"
+    name = f"vendor_{family.lower()}_driver.c"
+    wrong_file = name.replace("_driver", "")
+    helper = {"text": "void Support(void) {}", "path": "include/helper.h", "locator": "Support:L10-L30"}
+    source = {
+        "text": f"void {op}(void) {{ Observe(); }}", "path": f"software/{name}",
+        "locator": f"{op}:L50-L70", "support": [helper],
+    }
+    item = {
+        "statement": f"The {op} function shall read the selected register.",
+        "authority": f"software/{name}#{op}:L50-L70",
+        "oracle": f"Observe the read. Locator: configured unit test, delivered {name}:L65; "
+                  "delivered helper.h#Support:L12-L20.",
+    }
+    assert not design.specification_behavior_issues({}, op, item, source)
+    for bad_locator in (f"{wrong_file}:L65", f"{name}:L20", "helper.h:L65"):
+        broken = {**item, "oracle": item["oracle"].replace(f"{name}:L65", bad_locator)}
+        issue, = design.specification_behavior_issues({}, op, broken, source)
+        assert issue.startswith(f"SWE3_USPEC_ORACLE_REFERENCE:{bad_locator}:") and source["path"] in issue
+    test_only = {**item, "oracle": f"Observe the read. Locator: unit test {wrong_file}:L65."}
+    assert not design.specification_behavior_issues({}, op, test_only, source)
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE_DRIVER"])
 def test_uspec_requires_the_source_return_literal_in_its_response_and_oracle(family):
     from forge_factory.lrtx import swe3_design as design
 
