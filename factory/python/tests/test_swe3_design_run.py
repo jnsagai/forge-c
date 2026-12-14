@@ -1183,6 +1183,28 @@ def test_swe3_binds_an_exact_callback_guard_without_rewriting_observations(tmp_p
     )
 
 
+@pytest.mark.parametrize("module,contact", [("TIM", "IC"), ("SPI", "BUS"), ("FUTURE", "IO")])
+def test_swe3_contract_repairs_only_a_uniquely_bound_called_identifier(module, contact):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{module}_{contact}_DeInit"
+    called = f"HAL_{module}_{contact}_MspDeInit"
+    alias = f"HAL_{module}{contact}_MspDeInit"
+    signature = {"params": [{"name": "handle", "type": "HandleTypeDef *"}]}
+    binding = f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {called}"
+    source = f"void {operation}(HandleTypeDef *handle) {{ {called}(handle); }}"
+    assert design.contract_identifier_replacements(operation, signature, source, [binding]) == {alias: called}
+    for ineligible in (
+        f"void {operation}(HandleTypeDef *handle) {{ /* {called}(handle); */ }}",
+        f"void {operation}(HandleTypeDef *handle) {{ {called}(handle); {alias}(handle); }}",
+        f"void {operation}(HandleTypeDef *handle) {{ {called}(handle); HAL_{module}{contact}_Msp_DeInit(handle); }}",
+    ):
+        assert not design.contract_identifier_replacements(operation, signature, ineligible, [binding])
+    ambiguous = f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact sealed C or architecture identifier"
+    assert not design.contract_identifier_replacements(operation, signature, source, [ambiguous])
+    assert not design.contract_identifier_replacements(operation, signature, source, [binding, "NEW_DEFECT:answer"])
+
+
 @pytest.mark.parametrize("namespace", ["HAL", "SPI_STATUS", "FUTURE_STATUS"])
 def test_swe3_does_not_read_a_negative_return_clause_as_a_guarantee(namespace):
     from forge_factory.lrtx import swe3_design as design

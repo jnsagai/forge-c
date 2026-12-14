@@ -665,11 +665,13 @@ def contract_identifier_replacements(op, signature, code, issues):
     types = {match[1] for param in signature["params"] if (match := POINTER_TYPE.search(param["type"]))}
     family = op.split("_")[1] if re.match(r"(?:HAL|LL)_[A-Z0-9]+_", op) else ""
     selector = f"USE_HAL_{family}_REGISTER_CALLBACKS"
+    code = strip_comments(code)
     symbols = set(C_IDENTIFIER.findall(code))
+    calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", code.partition("{")[2]))
     replacements = {}
     for issue in issues:
         category, _, detail = issue.partition(":")
-        alias = detail.partition(":")[0]
+        alias, _, guidance = detail.partition(":")
         if category == "SWE3_PARAMETER_TYPE_CASE":
             candidates = {name for name in types if name.casefold() == alias.casefold()}
             if len(candidates) != 1:
@@ -678,6 +680,15 @@ def contract_identifier_replacements(op, signature, code, issues):
         elif (category == "SWE3_VENDOR_IDENTIFIER" and family and selector in symbols
               and alias not in symbols and alias.casefold() == f"USE_{family}_REGISTER_CALLBACKS".casefold()):
             replacements[alias] = selector
+        elif category == "SWE3_VENDOR_IDENTIFIER" and alias not in symbols:
+            spelling = alias.replace("_", "").casefold()
+            candidates = {name for name in calls if name.replace("_", "").casefold() == spelling}
+            if len(candidates) != 1:
+                return {}
+            called, = candidates
+            if guidance != f"use the exact delivered identifier {called}":
+                return {}
+            replacements[alias] = called
         else:
             return {}
     return replacements
