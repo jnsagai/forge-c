@@ -908,17 +908,22 @@ def callback_identifier_bindings(operation_code, text):
     return aliases
 
 
-def default_hook_bindings(op, row, code):
-    """Bind default hook names only when the guard, delivered call, and spy agree."""
+def platform_hook_names(op):
     operation = re.fullmatch(r"(HAL|LL)_([A-Z0-9]+)_(.+)_(Init|DeInit)", op)
     if not operation:
-        return {}
+        return None
     layer, family, mode, action = operation.groups()
-    selector = f"USE_{layer}_{family}_REGISTER_CALLBACKS"
+    return (f"USE_{layer}_{family}_REGISTER_CALLBACKS", f"{layer}_{family}_{mode}_Msp{action}",
+            f"{layer}_{family}_Msp{action}")
+
+
+def default_hook_bindings(op, row, code):
+    """Bind default hook names only when the guard, delivered call, and spy agree."""
+    if not (names := platform_hook_names(op)):
+        return {}
+    selector, symbol, alias = names
     if not re.fullmatch(rf"{selector}\s*(?:is defined as|==|=)\s*0", row["condition"].strip()):
         return {}
-    symbol = f"{layer}_{family}_{mode}_Msp{action}"
-    alias = f"{layer}_{family}_Msp{action}"
     branch = re.search(
         rf"(?m)^[ \t]*#if[ \t]*\(?[ \t]*{selector}\s*==\s*1\b[^\n]*\n[^#]*"
         rf"^[ \t]*#else[^\n]*\n\s*{symbol}\s*\(\s*(?P<arg>[A-Za-z_]\w*)\s*\)\s*;\s*#endif\b",
@@ -928,13 +933,37 @@ def default_hook_bindings(op, row, code):
         return {}
     if not re.search(rf"\bspy on the default\s+{alias}\b", row["oracle"]):
         return {}
+    family_prefix = alias.rpartition("_Msp")[0]
     observation = re.search(
-        rf"\bspy recorded exactly one call to the default\s+({layer}_{family}_Msp\w+)\s*\(\s*{branch['arg']}\s*\)",
+        rf"\bspy recorded exactly one call to the default\s+({family_prefix}_Msp\w+)\s*\(\s*{branch['arg']}\s*\)",
         row["oracle"],
     )
     if not observation:
         return {}
     return {alias: symbol, observation[1]: symbol}
+
+
+def registered_hook_bindings(op, row, code):
+    """Bind the default assigned to a null callback in the enabled branch."""
+    if not (names := platform_hook_names(op)):
+        return {}
+    selector, symbol, alias = names
+    transition = re.fullmatch(
+        rf"{selector}\s*(?:is defined as|==|=)\s*1\s+and\s+([A-Za-z_]\w*)->([A-Za-z_]\w*)\s+is\s+NULL",
+        row["condition"].strip(),
+    )
+    if not transition:
+        return {}
+    handle, member = transition.groups()
+    field = rf"{handle}\s*->\s*{member}"
+    branch = re.search(rf"(?m)^[ \t]*#if[ \t]*\(?[ \t]*{selector}\s*==\s*1\b[^\n]*\n([^#]*)^[ \t]*#else\b",
+                       strip_comments(code))
+    source = (rf"\bif\s*\(\s*{field}\s*==\s*NULL\s*\)\s*\{{\s*{field}\s*=\s*{symbol}\s*;\s*\}}"
+              rf"\s*{field}\s*\(\s*{handle}\s*\)\s*;")
+    if (branch and re.search(source, branch[1]) and re.search(rf"\bassign\s+{alias}\s+to\s+{field}\b", row["response"])
+            and re.search(rf"\bspy on the default\s+{alias}\b", row["oracle"])):
+        return {alias: symbol}
+    return {}
 
 
 def operation_identifier_bindings(op, material, text):
@@ -1530,7 +1559,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         identifier_forms = []
         aliases = {}
         additional = {}
-        default_hook = {}
+        hook_aliases = {}
         if problems and mat.get("code") and issue_types <= {
             "SWE3_USPEC_FORM", "SWE3_VENDOR_IDENTIFIER", "SWE3_USPEC_AUTHORITY_UNRESOLVED",
         }:
@@ -1538,9 +1567,10 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             aliases = callback_identifier_bindings(mat["code"], text)
             additional = operation_identifier_bindings(op, mat, text)
             aliases.update(additional)
-            default_hook = default_hook_bindings(op, row, mat["code"]["text"])
-            aliases.update(default_hook)
-            if "SWE3_USPEC_AUTHORITY_UNRESOLVED" in issue_types and not default_hook:
+            hook_aliases = (default_hook_bindings(op, row, mat["code"]["text"])
+                            or registered_hook_bindings(op, row, mat["code"]["text"]))
+            aliases.update(hook_aliases)
+            if "SWE3_USPEC_AUTHORITY_UNRESOLVED" in issue_types and not hook_aliases:
                 aliases = {}
             if aliases:
                 required = {f"symbol_{i}": value for i, value in enumerate(aliases.values(), 1)}
@@ -1628,7 +1658,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     return ["SWE3_USPEC_IDENTIFIER_BINDING:use the supplied exact source identifiers and a verified EARS form"]
                 return verify_rows({"items": [bound_identifiers(answer)]})
 
-            source_names = additional or default_hook
+            source_names = additional or hook_aliases
             correction = "source-identifiers" if source_names else "callbacks"
             subject = "source identifiers" if source_names else "callback configuration names"
             fix = runner.perform(
