@@ -1207,6 +1207,32 @@ def operation_identifier_bindings(op, material, text):
     return bindings
 
 
+def bound_oracle_operation(op, material, row, issues):
+    """Resolve an omitted API segment only for an explicitly bound test invocation."""
+    code = material.get("code") or {}
+    signature = material.get("signature") or {}
+    parts = op.split("_")
+    if (len(parts) < 4 or signature.get("name") != op or code.get("locator", "").partition(":")[0] != op
+            or parts[0] not in {"HAL", "LL"}):
+        return {}
+    explicit = re.findall(r"(?i:\bRun:\s*)(?:[A-Za-z_]\w*\s*=\s*)?([A-Za-z_]\w*)\s*\(([^()]*)\)", row["oracle"])
+    if len(explicit) != 1:
+        return {}
+    alias, actuals = explicit[0]
+    missing = {"_".join(parts[:index] + parts[index + 1:]) for index in range(2, len(parts) - 1)}
+    issue = f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact sealed C or architecture identifier"
+    if alias not in missing or issue not in issues or alias in C_IDENTIFIER.findall(strip_comments(code["text"])):
+        return {}
+    operands = [value.strip() for value in actuals.split(",")]
+    parameters = [param["name"] for param in signature["params"]]
+    citations = list(C_LOCATOR.finditer(row["authority"]))
+    if (len(operands) != len(parameters) or sum(actual == declared for actual, declared in zip(operands, parameters)) < 2
+            or not any(ref["symbol"] == op and matches_c_file(Path(code["path"]), ref["file"]) for ref in citations)
+            or sum(C_IDENTIFIER.findall(row[field]).count(alias) for field in ("condition", "response", "authority", "oracle")) != 1):
+        return {}
+    return {alias: op}
+
+
 def bound_citation_symbols(row, operation_code, oracle_suffix, interfaces):
     code = strip_comments(operation_code["text"])
     text = row["response"] + "\n" + row["oracle"]
@@ -1937,6 +1963,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             text = "\n".join(row[key] for key in ("condition", "response", "oracle", "authority"))
             aliases = callback_identifier_bindings(mat["code"], text)
             additional = operation_identifier_bindings(op, mat, text)
+            additional.update(bound_oracle_operation(op, mat, row, problems))
             aliases.update(additional)
             hook_aliases = (default_hook_bindings(op, row, mat["code"]["text"])
                             or registered_hook_bindings(op, row, mat["code"]["text"]))

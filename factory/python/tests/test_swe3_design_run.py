@@ -556,6 +556,34 @@ def test_source_identifier_bindings_require_a_matching_operation_or_disabled_ass
     assert not design.operation_identifier_bindings(op, {"code": code}, f"{old_assertion} unset.")
 
 
+@pytest.mark.parametrize("family,mode", [("TIM", "IC"), ("SPI", "BUS"), ("FUTURE", "IO")])
+def test_swe3_binds_a_single_missing_segment_in_the_operation_under_test(family, mode):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_{mode}_Start_DMA"
+    short = f"HAL_{family}_Start_DMA"
+    path = "software/driver.c"
+    locator = f"{operation}:L10-L14"
+    code = {"path": path, "locator": locator, "text": f"void {operation}(Handle *handle, unsigned channel, void *data, unsigned length) {{}}"}
+    material = {"code": code, "signature": {"name": operation, "params": [
+        {"name": name} for name in ("handle", "channel", "data", "length")
+    ]}}
+    row = {"authority": f"{path}#{locator}", "condition": "the driver is initialized", "response": "start the transfer",
+           "oracle": f"Run: status = {short}(handle, SELECTED_CHANNEL, data, length). Verify the returned status."}
+    issue = f"SWE3_VENDOR_IDENTIFIER:{short}:use the exact sealed C or architecture identifier"
+    assert design.bound_oracle_operation(operation, material, row, [issue]) == {short: operation}
+    assert not design.bound_oracle_operation(operation, material, row, [])
+    assert not design.bound_oracle_operation(operation, {**material, "code": {**code, "text": code["text"] + f"\nvoid {short}(void);"}}, row, [issue])
+    for changed in (
+        {"authority": f"software/other.c#{locator}"},
+        {"oracle": f"Prepare by calling {short}(handle, SELECTED_CHANNEL, data, length)."},
+        {"oracle": f"Run: {short}(handle, SELECTED_CHANNEL, extra)."},
+        {"oracle": f"Run: {short}(dev, SELECTED_CHANNEL, buffer, length)."},
+        {"response": f"call {short} before starting the transfer"},
+    ):
+        assert not design.bound_oracle_operation(operation, material, {**row, **changed}, [issue])
+
+
 @pytest.mark.parametrize("family,member", [("TIM", "IC"), ("SPI", "BUS"), ("FUTURE", "IO")])
 def test_swe3_binds_default_callback_case_from_the_exact_assigned_member(family, member):
     from forge_factory.lrtx import swe3_design as design
