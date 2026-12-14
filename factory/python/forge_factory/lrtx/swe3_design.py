@@ -1856,6 +1856,18 @@ def identifier_changes_only(original, proposed, allowed):
     )
 
 
+def expand_reference_identifiers(row, answer, scope):
+    """Keep the original field when the author provides one unambiguous replacement identifier."""
+    restored = dict(answer)
+    for field, names in scope.items():
+        if names and len(names) == 1 and C_IDENTIFIER.fullmatch(answer[field]):
+            old, = names
+            restored[field] = C_IDENTIFIER.sub(
+                lambda token: answer[field] if token[0] == old else token[0], row[field],
+            )
+    return restored
+
+
 def operation_macro_bindings(operation_code, issues):
     """Resolve an unknown macro only against an unambiguous invocation or delivered build guard."""
     code = strip_comments(operation_code)
@@ -2410,12 +2422,15 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         elif scope := reference_repair_scope(row, problems, register_scope_fields(bundle, op, row)
                                              if "SWE3_USPEC_REGISTER_SCOPE" in issue_types else ()):
             def verify_references(answer):
-                if set(answer) != scope.keys() or any(
-                    names is not None and not identifier_changes_only(row[field], answer[field], names)
+                if set(answer) != scope.keys():
+                    return ["SWE3_USPEC_REFERENCE_REPAIR_SCOPE:change only the listed citations or exact identifiers"]
+                restored = expand_reference_identifiers(row, answer, scope)
+                if any(
+                    names is not None and not identifier_changes_only(row[field], restored[field], names)
                     for field, names in scope.items()
                 ):
                     return ["SWE3_USPEC_REFERENCE_REPAIR_SCOPE:change only the listed citations or exact identifiers"]
-                return verify_rows({"items": [{**row, **answer}]})
+                return verify_rows({"items": [{**row, **restored}]})
 
             register_guidance = (
                 " Use only registers supported for the operation. For a no-access check, observe the "
@@ -2433,7 +2448,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 tasks.obj(**{field: T for field in sorted(scope)}), verify_references,
                 criteria=author_rules(bundle), reserve=1500, repair=repair,
             )
-            proposed = {"items": [{**row, **fix["answer"]}]}
+            proposed = {"items": [{**row, **expand_reference_identifiers(row, fix["answer"], scope)}]}
             corrections.append(fix["receipt_sha256"])
         elif problems:
             align_trace = bool(parents and EMPTY_TRACE_CLAIM.search(row["authority"]))

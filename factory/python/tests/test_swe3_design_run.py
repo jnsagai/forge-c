@@ -2519,7 +2519,8 @@ def test_swe3_contract_checks_vendor_symbols_without_rejecting_architecture_ids(
     assert design.design_operation(Author(), bundle, {}, op)["answer"] == corrected
 
 
-def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, monkeypatch):
+@pytest.mark.parametrize("compact", [False, True])
+def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, monkeypatch, compact):
     from hashlib import sha256
 
     from forge_factory.lrtx import swe3_design as design
@@ -2578,7 +2579,9 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
             tasks_seen.append(task)
             responses = {
                 f"propose-uspec-{op}": {"items": draft},
-                f"correct-uspec-references-{op}-1": {"response": first["response"]},
+                f"correct-uspec-references-{op}-1": {
+                    "response": "HAL_TIM_Base_MspDeInit" if compact else first["response"],
+                },
                 f"attribute-uspec-{op}-2": {"authority": op},
                 f"bind-uspec-citations-{op}-3": {"authority": canonical, "oracle_locator": canonical,
                     "symbols": {"symbol_1": "HAL_TIM_Base_MspDeInit", "symbol_2": "USE_HAL_TIM_REGISTER_CALLBACKS"}},
@@ -2595,6 +2598,25 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
     assert tasks_seen == [f"propose-uspec-{op}", f"correct-uspec-references-{op}-1", f"attribute-uspec-{op}-2",
                           f"bind-uspec-citations-{op}-3", f"bind-uspec-citations-{op}-4", f"bind-uspec-citations-{op}-5",
                           f"correct-uspec-citation-fields-{op}-6"]
+
+
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "FUTURE_DRIVER"])
+def test_swe3_compact_reference_replies_expand_only_one_listed_identifier(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    old, correct = f"{family}_STATTE_READY", f"{family}_STATE_READY"
+    prior = {"response": f"preserve {old} and {old}_LATCH.",
+             "oracle": f"Observe state equals {old}.", "authority": "Delivered source."}
+    compact = {"response": correct, "oracle": correct, "authority": "Unrelated"}
+    scope = {"response": {old}, "oracle": {old}, "authority": None}
+    restored = design.expand_reference_identifiers(prior, compact, scope)
+    assert restored == {"response": f"preserve {correct} and {old}_LATCH.",
+                        "oracle": f"Observe state equals {correct}.", "authority": "Unrelated"}
+    for field in ("response", "oracle"):
+        assert design.identifier_changes_only(prior[field], restored[field], scope[field])
+    assert design.expand_reference_identifiers(prior, {"response": correct}, {"response": {old, "OTHER"}}) == {
+        "response": correct,
+    }
 
 
 def test_swe3_citation_without_line_numbers_resolves_in_the_named_c_file():
