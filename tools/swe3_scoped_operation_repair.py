@@ -134,16 +134,23 @@ def revalidated_author_receipt(draft, order, bundle, operation, intent, result):
         or result.get("authored_receipt") != receipt["receipt_sha256"]
     ):
         raise ValueError("SWE3_SCOPED_REPAIR_REVALIDATION_AUTHOR_UNBOUND")
-    source = design.operation_sources(bundle, operation)["code"]
+    material = design.operation_sources(bundle, operation)
+    source = material["code"]
     index = int(ordinal[1]) - 1
     typed = receipt["answer"]["items"]
     if index >= len(typed) or any(source.get(field) != proof.get(field) for field in ("path", "locator", "sha256")):
         raise ValueError("SWE3_SCOPED_REPAIR_REVALIDATION_SOURCE_CHANGED")
     item = design.spec_item(operation, typed[index], source)
+    candidate = item
+    scenario = material.get("scenario", {}).get("element")
+    if item not in result["answer"]["items"] and scenario and not item["requirements"] and design.derived_trace_issues(item, scenario):
+        authority = item["authority"].rstrip()
+        separator = " " if authority.endswith(".") else ". "
+        candidate = {**item, "authority": f"{authority}{separator}Approved architecture scenario {scenario}."}
     if (
-        tasks.identity(item) != proof.get("item_sha256") or result["answer"]["items"].count(item) != 1
-        or design.specification_authority_issues(bundle, operation, item, source)
-        or design.specification_behavior_issues(bundle, operation, item, source)
+        tasks.identity(item) != proof.get("item_sha256") or result["answer"]["items"].count(candidate) != 1
+        or design.specification_authority_issues(bundle, operation, candidate, source)
+        or design.specification_behavior_issues(bundle, operation, candidate, source)
     ):
         raise ValueError("SWE3_SCOPED_REPAIR_REVALIDATED_ITEM_CHANGED")
     return receipt

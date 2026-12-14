@@ -247,6 +247,17 @@ def test_scoped_validator_recovery_reuses_only_the_exact_role_authored_item(monk
     result = {"authored_receipt": record["receipt_sha256"], "answer": {"items": [item]}}
     monkeypatch.setattr(repair.design, "operation_sources", lambda *_: {"code": operation})
     assert repair.revalidated_author_receipt(tmp_path, order, {}, op, intent, result) == record
+    scenario = "SC_FUTURE_09"
+    monkeypatch.setattr(repair.design, "operation_sources", lambda *_: {"code": operation, "scenario": {"element": scenario}})
+    cited = {**item, "authority": f"{item['authority']}. Approved architecture scenario {scenario}."}
+    assert repair.revalidated_author_receipt(
+        tmp_path, order, {}, op, intent, {**result, "answer": {"items": [cited]}},
+    ) == record
+    unsupported_citation = {**cited, "authority": cited["authority"].replace(scenario, "SC_OTHER_09")}
+    with pytest.raises(ValueError, match="SWE3_SCOPED_REPAIR_REVALIDATED_ITEM_CHANGED"):
+        repair.revalidated_author_receipt(
+            tmp_path, order, {}, op, intent, {**result, "answer": {"items": [unsupported_citation]}},
+        )
     changed = {**result, "answer": {"items": [{**item, "oracle": "Observe a different result."}]}}
     with pytest.raises(ValueError, match="SWE3_SCOPED_REPAIR_REVALIDATED_ITEM_CHANGED"):
         repair.revalidated_author_receipt(tmp_path, order, {}, op, intent, changed)
