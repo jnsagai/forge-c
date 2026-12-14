@@ -3798,3 +3798,18 @@ reproducers:
   - swe3.spec_operation
   root_cause: The factory recognized callback configuration names and assigned DMA callback spellings. It lacked a binding for the default platform hook when the compiled registration branch and named spy established its exact identity.
   remedy: Offer a source-bound replacement only when the disabled registration guard, default call, and single observed spy agree. Revalidate the unchanged obligation, oracle, and trace after the identifier edit.
+- id: RPR-228
+  script: rpr228_swe3_registered_hook_binding.py
+  sha256: 6a8157345c04434e7614a47f13a8a99c6b3ac4308b6a19d6470466d83e8109ae
+  symptom_signature: a SWE.3 registered callback alias does not reach the exact source-name repair
+  observed_in: Omniverse2 TIM SWE.3 run 14 accepted the disabled-registration hook correction, then reopened the enabled-registration specification for a matching alias in a verified null-callback assignment.
+  baseline_revision: 5840088f3a2e89a265940fbfdc31e03323107aad
+  fix_revision: f0a9e1240afe7d0e1774b3144c64335337581b9b
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  - SWE3_USPEC_FORM
+  operations:
+  - swe3.registered_hook_bindings
+  - swe3.spec_operation
+  root_cause: The existing binding handled an unconditional default call in the disabled branch. It missed the same source-proven default when the enabled branch assigns it to a null callback and calls through that field.
+  remedy: Offer the exact name when the enabled guard, null check, assignment target, indirect call, and spy agree. Preserve the existing condition, response behavior, and observation.
