@@ -3610,3 +3610,18 @@ reproducers:
   - swe3.spec_item
   root_cause: The typed renderer copied the ordered parent list verbatim even when it contained multiple copies of the same allocated ID.
   remedy: Emit a single copy of each exact parent ID in its original first-seen order and retain all direct scope validation and independent inspection.
+- id: RPR-215
+  script: rpr215_swe3_nonstate_inventory.py
+  sha256: c1f1bf1836bc639da5635d158cd9b13176b5f9f36a5f2b242b0c7868953487dc
+  symptom_signature: the SWE.3 state diagram freezes operation names and formal parameters in the state inventory
+  observed_in: Omniverse2 TIM SWE.3 run 09 encoder state declaration contains operation aliases and parameter identifiers followed by disconnected-state rejection
+  baseline_revision: d67a3b4147c31f2c6378da9094db570ecc91b98f
+  fix_revision: 85f06efa90a6ee90e8b2cff0f95221f0f29c83d5
+  error_codes:
+  - SWE3_DIAGRAM_UNCONNECTED_STATES
+  - SWE3_DIAGRAM_NONSTATE_DECLARATION
+  operations:
+  - swe3.design_view
+  - swe3.state_inventory_issues
+  root_cause: State inventory validation checked text labels and uniqueness but let the author make named operations and formal arguments immutable state endpoints.
+  remedy: Reject exact operation names, aliases derived from the common operation prefix, and delivered parameter names at declaration time. Keep their use in transitions and the requirement to connect all states.
