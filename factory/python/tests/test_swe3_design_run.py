@@ -662,6 +662,40 @@ def test_vendor_identifier_feedback_names_only_an_unambiguous_delivered_spelling
     ]
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "FUTURE"])
+def test_contract_feedback_names_the_unique_delivered_sibling_operation(tmp_path, monkeypatch, family):
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_design as design
+
+    op, sibling, alternate = (f"HAL_{family}_Start", f"HAL_{family}_Dispatch", f"LL_{family}_Dispatch")
+    alias = f"{family}_{family}_Dispatch"
+    path = tmp_path / "driver.c"
+    bodies = {name: f"void {name}(void) {{}}" for name in (op, sibling, alternate)}
+    path.write_text("\n".join(bodies.values()))
+    bundle = {"source": tmp_path, "delivery": {"files": [{"path": path.name, "sha256": sha256_file(path)}]},
+              "functions": {name: {"name": name, "params": []} for name in bodies},
+              "catalog": {name: {"text": body, "locator": f"{name}:L{i}-L{i}"}
+                          for i, (name, body) in enumerate(bodies.items(), 1)}}
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    draft = {"parameters": [], "ordered_behavior": ["Complete the event."],
+             "returned": f"Any follow-up processing may be done by {alias}."}
+
+    class Author:
+        def __init__(self, hint):
+            self.hint = hint
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            issue, = verify(draft)
+            assert issue.startswith(f"SWE3_VENDOR_IDENTIFIER:{alias}:")
+            assert (f"verified sibling operation {sibling}" in issue) == self.hint
+            answer = {**draft, "returned": draft["returned"].replace(alias, sibling)}
+            assert not verify(answer)
+            return {"answer": answer}
+
+    design.design_operation(Author(True), bundle, {"operations": [{"operation": op}, {"operation": sibling}]}, op)
+    design.design_operation(Author(False), bundle, {"operations": [{"operation": name} for name in bodies]}, op)
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_operation_contract_reuses_a_draft_with_only_source_bound_identifier_fixes(tmp_path, monkeypatch, family):
     from forge_factory.common import sha256_file

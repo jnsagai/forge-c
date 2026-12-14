@@ -509,11 +509,26 @@ def uspec_return_claim_issues(operation_code, item):
             f"The sealed operation returns only {', '.join(sorted(actual))}." for claim in sorted(claims - actual)]
 
 
+def sibling_operation_names(bundle, unit, current):
+    """Resolve a duplicated namespace only to a unique delivered operation in the same unit."""
+    candidates = defaultdict(set)
+    for member in unit.get("operations", ()):
+        name = member["operation"]
+        parts = name.split("_", 2)
+        if (len(parts) != 3 or name == current or name not in bundle["functions"]
+                or bundle["catalog"].get(name, {}).get("locator", "").partition(":")[0] != name):
+            continue
+        _, namespace, method = parts
+        candidates[f"{namespace}_{namespace}_{method}".casefold()].add(name)
+    return {alias: next(iter(names)) for alias, names in candidates.items() if len(names) == 1}
+
+
 def design_operation(runner, bundle, unit, op, repair=None):
     signature = bundle["functions"][op]
     code = strip_comments(bundle["catalog"][op]["text"])
     interfaces = sorted({row["id"] for row in bundle.get("handoff", {}).get("design", {}).get("interfaces", ())
                          if isinstance(row, dict) and row.get("id")})
+    sibling_names = sibling_operation_names(bundle, unit, op)
     directly_written = {
         param["name"] for param in signature["params"]
         if "*" in param["type"] and re.search(
@@ -540,6 +555,13 @@ def design_operation(runner, bundle, unit, op, repair=None):
             if not any(character.isalpha() for character in step)
         )
         cited_identifiers = vendor_identifier_issues(bundle, op, doc)
+        for index, issue in enumerate(cited_identifiers):
+            category, name, message = issue.split(":", 2)
+            if (message == "use the exact sealed C or architecture identifier"
+                    and (sibling := sibling_names.get(name.casefold()))):
+                cited_identifiers[index] = (f"{category}:{name}:refer to the verified sibling operation {sibling} "
+                                            "only when supported by the sealed evidence. Preserve the distinction "
+                                            "between this operation and any separately invoked service.")
         if interfaces:
             cited_identifiers = [
                 f"{issue.rsplit(':', 1)[0]}:choose an applicable sealed interface from "
