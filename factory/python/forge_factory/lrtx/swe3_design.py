@@ -1209,19 +1209,30 @@ def bound_support_citation_pair(row, operation_code):
     if any(authority_ref[field] != oracle_ref[field] for field in fields):
         return None
     shorthand = Path(authority_ref["file"])
-    symbol, misspelling = authority_ref["symbol"], oracle_ref["symbol"]
-    if (shorthand.parent != Path(".") or shorthand.suffix != ".h" or not symbol or not misspelling
-            or not any(symbol[:i] + symbol[i + 1:] == misspelling for i in range(len(symbol)))):
+    cited = {authority_ref["symbol"], oracle_ref["symbol"]}
+    if shorthand.parent != Path(".") or shorthand.suffix != ".h" or None in cited:
         return None
     begin, end = int(authority_ref["start"]), int(authority_ref["end"] or authority_ref["start"])
-    matching = {f"{path.as_posix()}#{name}:L{first}-L{last}" for path, name, first, last in locations
-                if path.suffix == ".h" and path.stem.startswith(shorthand.stem + "_")
-                and (name, first, last) == (symbol, begin, end)}
+    source_code = strip_comments(operation_code["text"]).partition("{")[2]
+    matching = set()
+    for path, name, first, last in locations:
+        if path.suffix != ".h" or not path.stem.startswith(shorthand.stem + "_") or (first, last) != (begin, end):
+            continue
+        spellings = {name, *(name[:i] + name[i + 1:] for i in range(len(name)))}
+        if not cited <= spellings:
+            continue
+        if name not in cited and (len(cited) != 1 or not re.search(rf"\b{re.escape(name)}\s*\(", source_code)):
+            continue
+        matching.add((f"{path.as_posix()}#{name}:L{first}-L{last}", name))
     if len(matching) != 1:
         return None
-    locator, = matching
+    (locator, symbol), = matching
     corrected = {field: row[field][:cite.start()] + locator + row[field][cite.end():]
                  for field, cite in (("authority", authority_ref), ("oracle", oracle_ref))}
+    aliases = cited - {symbol}
+    for field in ("condition", "response"):
+        if field in row and aliases.intersection(C_IDENTIFIER.findall(row[field])):
+            corrected[field] = C_IDENTIFIER.sub(lambda token: symbol if token[0] in aliases else token[0], row[field])
     return locator, corrected
 
 
@@ -2281,7 +2292,8 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             )
             proposed = {"items": [bound_row(fix["answer"])]}
             corrections.append(fix["receipt_sha256"])
-        elif (issue_types == {"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_USPEC_ORACLE_REFERENCE"}
+        elif ({"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_USPEC_ORACLE_REFERENCE"} <= issue_types
+              <= {"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_USPEC_ORACLE_REFERENCE", "SWE3_VENDOR_IDENTIFIER"}
               and (support := bound_support_citation_pair(row, mat.get("code")))
               and not verify_rows({"items": [{**row, **support[1]}]})):
             target, corrected_fields = support
@@ -2294,7 +2306,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             fix = runner.perform(
                 "author", f"bind-uspec-support-citation-{op}-{index}",
                 "Confirm the exact delivered header locator that supports the two assigned source references. "
-                "The factory replaces only those two citations and preserves the other evidence and obligation.",
+                "The factory replaces only those two citations and preserves the other evidence and obligation."
+                + (" It also binds the same misspelled C symbol in the affected clause."
+                   if {"condition", "response"}.intersection(corrected_fields) else ""),
                 [*material, tasks.source("item-to-correct", row), tasks.source("verified-header-locator", target)],
                 tasks.obj(locator={"type": "string", "enum": [target]}), verify_support_citation,
                 criteria=author_rules(bundle), reserve=1500, repair=repair,

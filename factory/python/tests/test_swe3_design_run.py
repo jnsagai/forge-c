@@ -123,6 +123,16 @@ def test_swe3_binds_damaged_support_citations_without_rewriting_valid_neighbors(
     second_header = {**current, "support": [*current["support"],
                      {**current["support"][0], "path": "software/hal/driver_hal_alternate.h"}]}
     assert design.bound_support_citation_pair(row, second_header) is None
+    damaged = {**row, "authority": row["authority"].replace(wrong, misspelling),
+               "condition": f"the channel remains enabled when {macro.replace('__HAL', '__AL')} executes",
+               "response": "preserve the control register"}
+    assert design.bound_support_citation_pair(damaged, current) is None
+    invoked = {**current, "text": f"void {op}(Handle *handle) {{ {macro}(handle); }}"}
+    assert design.bound_support_citation_pair(damaged, invoked) == (actual, {
+        "authority": damaged["authority"].replace(misspelling, actual),
+        "oracle": damaged["oracle"].replace(misspelling, actual),
+        "condition": f"the channel remains enabled when {macro} executes",
+    })
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
