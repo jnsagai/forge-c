@@ -898,6 +898,51 @@ def test_operation_contract_reuses_a_draft_with_only_source_bound_identifier_fix
     assert tasks.checked_receipt(tmp_path / "tasks" / f"design-{op}" / (result["key"] + ".json"), result["key"]) == result
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_operation_contract_confirms_own_name_bound_by_delivered_excerpt(tmp_path, monkeypatch, family):
+    from forge_factory.common import sha256_bytes
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
+
+    op, alias = f"HAL_{family}_Gate_Stop", f"HAL_{family}_Date_Stop"
+    file = tmp_path / "driver.c"
+    code = f"void {op}(void) {{\n    disable_gate();\n}}"
+    file.write_text("\n" * 10 + code)
+    excerpt = sha256_bytes(code.encode())[:12]
+    source = {"path": file.name, "locator": f"{op}:L11-L13", "text": code,
+              "sha256": sha256_bytes(file.read_bytes())}
+    bundle = {"source": tmp_path, "functions": {op: {"params": []}}, "catalog": {op: source},
+              "delivery": {"files": [{"path": file.name, "sha256": source["sha256"]}]}}
+    monkeypatch.setattr(design, "op_material", lambda *_: [tasks.source("delivered-C", code)])
+    draft = {"purpose": f"Detailed unit design for {alias}.", "parameters": [],
+             "applicability": f"Delivered function {file.name}#{alias} L11-L13 (sha256 {excerpt}).",
+             "ordered_behavior": ["Disable the gate."], "returned": "No status.", "effects": "Only the gate changes."}
+    seal = {"key": "e" * 64, "task": f"design-{op}", "answer": draft, "proposal_sha256": "sealed-proposal"}
+
+    class Author(tasks.TaskRunner):
+        run = tmp_path
+        previous = tmp_path / "prior"
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author"
+            if kwargs.get("receipt_only"):
+                return None
+            if kwargs.get("proposal_only"):
+                assert not verify(draft)
+                assert verify({**draft, "applicability": draft["applicability"].replace(excerpt, "0" * 12)})
+                assert verify({**draft, "applicability": draft["applicability"].replace("L13", "L12")})
+                assert verify({**draft, "ordered_behavior": [f"Call {alias}()."]})
+                return seal
+            assert task == f"bind-contract-identifiers-{op}" and "cited owning operation" in prompt
+            reply = {"symbols": {alias: op}}
+            assert not verify(reply)
+            return {"receipt_sha256": "confirmed-identifier", "answer": reply}
+
+    result = design.design_operation(Author.__new__(Author), bundle, {}, op)
+    assert result["answer"] == {**draft, "purpose": draft["purpose"].replace(alias, op),
+                                "applicability": draft["applicability"].replace(alias, op)}
+    assert result["identifier_receipt"] == "confirmed-identifier"
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_packet_metadata_hash_only_requires_a_scoped_authority_correction(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks

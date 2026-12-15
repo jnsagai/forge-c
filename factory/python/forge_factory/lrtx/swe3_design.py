@@ -632,7 +632,8 @@ def lock_acquisition_issues(op, text, excluded):
 
 def design_operation(runner, bundle, unit, op, repair=None):
     signature = bundle["functions"][op]
-    code = strip_comments(bundle["catalog"][op]["text"])
+    operation_code = bundle["catalog"][op]
+    code = strip_comments(operation_code["text"])
     excluded_locks = source_bound_lock_exclusions(bundle, op, code)
     interfaces = sorted({row["id"] for row in bundle.get("handoff", {}).get("design", {}).get("interfaces", ())
                          if isinstance(row, dict) and row.get("id")})
@@ -666,7 +667,10 @@ def design_operation(runner, bundle, unit, op, repair=None):
         for index, issue in enumerate(cited_identifiers):
             category, name, message = issue.split(":", 2)
             if message == "use the exact sealed C or architecture identifier":
-                hint = contract_identifier_hint(op, signature, code, name, issue, sibling_names)
+                if binds_own_contract_citation(op, operation_code, doc, name):
+                    hint = f"use {op} for the exact cited owning operation"
+                else:
+                    hint = contract_identifier_hint(op, signature, code, name, issue, sibling_names)
                 if hint:
                     cited_identifiers[index] = f"{category}:{name}:{hint}"
         if interfaces:
@@ -742,6 +746,31 @@ def design_operation(runner, bundle, unit, op, repair=None):
     return {**merged, "receipt_sha256": identity(merged)}
 
 
+def binds_own_contract_citation(op, operation_code, contract, alias):
+    """Use a sealed file, full line range and digest to identify a malformed owning reference."""
+    locator = re.fullmatch(r"([^:]+):L(\d+)-L(\d+)", operation_code.get("locator", ""))
+    if not locator or locator[1] != op:
+        return False
+    declaration_fields = {"purpose", "applicability"}
+    if any(alias in C_IDENTIFIER.findall(json.dumps(value)) for name, value in contract.items()
+           if name not in declaration_fields):
+        return False
+    citations = [cite for field in sorted(declaration_fields) for cite in C_LOCATOR_DIGEST.finditer(contract.get(field, ""))
+                 if cite["symbol"] == alias]
+    if len(citations) != 1:
+        return False
+    cite = citations[0]
+    digest = cite["digest"].lower()
+    return (
+        len(digest) >= 12
+        and (cite["start"], cite["end"]) == (locator[2], locator[3])
+        and matches_c_file(Path(operation_code["path"]), cite["file"])
+        and any(value.startswith(digest) for value in (
+            operation_code["sha256"], sha256_bytes(operation_code["text"].encode()),
+        ))
+    )
+
+
 def contract_identifier_replacements(op, signature, code, issues):
     types = {match[1] for param in signature["params"] if (match := POINTER_TYPE.search(param["type"]))}
     family = op.split("_")[1] if re.match(r"(?:HAL|LL)_[A-Z0-9]+_", op) else ""
@@ -762,6 +791,9 @@ def contract_identifier_replacements(op, signature, code, issues):
               and alias not in symbols and alias.casefold() == f"USE_{family}_REGISTER_CALLBACKS".casefold()):
             replacements[alias] = selector
         elif category == "SWE3_VENDOR_IDENTIFIER" and alias not in symbols:
+            if op in symbols and guidance == f"use {op} for the exact cited owning operation":
+                replacements[alias] = op
+                continue
             spelling = alias.replace("_", "").casefold()
             candidates = {name for name in calls if name.replace("_", "").casefold() == spelling}
             if len(candidates) != 1:
@@ -821,10 +853,13 @@ def recover_contract_identifiers(runner, task, op, signature, code, instructions
             "SWE3_CONTRACT_IDENTIFIER_BINDING:confirm the exact source-bound identifiers for the retained contract",
         ]
 
+    confirmation_instruction = (
+        "Confirm the exact delivered identifier for the cited owning operation. " if op in replacements.values() else
+        "Confirm the exact delivered type and callback configuration symbol for the retained operation contract. "
+    )
     confirmation = runner.perform(
         "author", "bind-contract-identifiers-" + op,
-        "Confirm the exact delivered type and callback configuration symbol for the retained operation contract. "
-        "The factory applies only these whole-identifier corrections and revalidates the contract.",
+        confirmation_instruction + "The factory applies only these whole-identifier corrections and revalidates the contract.",
         [tasks.source("prior-contract-proposal", draft["proposal_sha256"]),
          tasks.source("verified-contract-identifiers", replacements)],
         tasks.obj(symbols=tasks.obj(**fields)), confirm, criteria=criteria, reserve=1500,
