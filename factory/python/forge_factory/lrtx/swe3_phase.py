@@ -459,7 +459,7 @@ def independent_item_reviews(entries, slots, inspect, announce):
 
 def staged_design(root, order, bundle, criteria, runner):
     from . import swe3_review as review
-    from .swe3_checkpoint_import import has_checkpoint, import_checkpoints, imported_item_verdicts
+    from .swe3_checkpoint_import import REGISTER_REPAIR_FRONTIER, has_checkpoint, import_checkpoints, imported_item_verdicts
     from .swe3_workproducts import operation_items, operation_record
 
     imported_units = import_checkpoints(root, order, bundle, criteria, runner) if NATIVE_BATCH.get() else {}
@@ -541,6 +541,8 @@ def staged_design(root, order, bundle, criteria, runner):
         contracts = {op: receipt["answer"] for op, receipt in unit_designs.items()}
         ready = [row for row in rows if row["operation"] in unit_designs]
         records = {row["operation"]: operation_record(bundle, unit, row, unit_designs[row["operation"]]) for row in ready}
+        frontiers = {op: checkpoint(root, order, f"{uid}-{op}", REGISTER_REPAIR_FRONTIER)
+                     for op in records if has_checkpoint(root, f"{uid}-{op}", REGISTER_REPAIR_FRONTIER)}
 
         def author_specs():
             retained = design.inherited_reviewed_specs(root, order, bundle, unit_designs, runner.previous)
@@ -567,6 +569,10 @@ def staged_design(root, order, bundle, criteria, runner):
                 def author_operation():
                     if op in retained:
                         return retained[op]
+                    if op in frontiers:
+                        frontier = frontiers[op]
+                        plan = frontier["previous"], frontier["archived_items"], dict(frontier["failures"])
+                        return repair_retained_specifications(root, runner, bundle, unit, op, unit_designs[op], plan)
                     if op in repair_plans:
                         return repair_retained_specifications(root, runner, bundle, unit, op, unit_designs[op],
                                                               repair_plans[op])
@@ -589,6 +595,8 @@ def staged_design(root, order, bundle, criteria, runner):
             for row in ready if row["operation"] in specifications
         }
         authored += sum(map(len, items.values()))
+        partial = {op: frontier for op, frontier in frontiers.items() if op not in items}
+        authored += sum(len(frontier["items"]) for frontier in partial.values())
 
         def publish_reviews(checked, **scope):
             publish_specifications(
@@ -620,6 +628,12 @@ def staged_design(root, order, bundle, criteria, runner):
                         retained[op] = checkpoint(root, order, scope, "independent-specification-review")
                     else:
                         retained[op] = imported_item_verdicts(root, order, scope, specifications[op], items[op])
+                        if op in frontiers:
+                            frontier = frontiers[op]
+                            retained[op].update({
+                                spec: verdict for spec, verdict in frontier["verdicts"].items()
+                                if items[op].get(spec) == frontier["items"][spec]
+                            })
             return retained
 
         def review_specs():
@@ -637,6 +651,8 @@ def staged_design(root, order, bundle, criteria, runner):
         else:
             retained = retained_reviews()
             reviewed_items = {spec: decisions for verdicts in retained.values() for spec, decisions in verdicts.items()}
+            for frontier in partial.values():
+                reviewed_items.update(frontier["verdicts"])
             for op, operation_specs in items.items():
                 retained_operation = retained.get(op, {})
                 pending = [(op, spec, item) for spec, item in operation_specs.items() if spec not in retained_operation]

@@ -525,6 +525,71 @@ def test_swe3_checkpoint_rebinds_only_the_archived_owning_invocation(tmp_path, m
     assert replay_authored_specifications(earlier, {}, runner, unit, operation, contract, [(old_root, earlier)]) is None
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_import_preserves_exact_siblings_of_a_register_scope_repair(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx.swe3_checkpoint_import import REGISTER_REPAIR_FRONTIER, import_unit
+
+    root, previous = tmp_path / "new" / "detailed-design", tmp_path / "old" / "detailed-design"
+    op = f"HAL_{family}_Stop"
+    uid = "SWU-HAL-01"
+    scope = f"{uid}-{op}"
+    unit = {"id": uid, "operations": [{"operation": op, "scenario": "SC_01"}]}
+    order = {"order_sha256": tasks.identity("new"), "units": [unit], "roles": {"author": "author"},
+             "previous": str(previous), "input_receipt": "architecture", "profile_sha256": "profile",
+             "criteria_sha256": "criteria"}
+    earlier = {**order, "order_sha256": tasks.identity("old"), "previous": None}
+    monkeypatch.setattr(swe3_order, "load_order", {root: order, previous: earlier}.__getitem__)
+    code = {"path": "driver.c", "locator": f"{op}:L10-L14", "sha256": "a" * 64}
+    bundle = {"catalog": {op: code}, "functions": {op: op}}
+    criteria = {"uspec_quality": {"individual": [{"id": "IQ-01"}]}}
+    contract = {"answer": {}, "receipt_sha256": "c" * 64}
+    rows = [{"statement": f"The {op} function shall {response}.", "requirements": [],
+             "authority": f"Delivered C driver.c#{code['locator']}.", "oracle": oracle}
+            for response, oracle in [("disable the channel", "Observe the channel state."),
+                                     ("preserve the optional bit", "Read OPTION."),
+                                     ("return HAL_OK", "Observe the returned status.")]]
+    receipt = {"task": f"spec-{op}", "role": "swe3-author", "model": "author", "key": tasks.identity(rows),
+               "answer": {"items": rows}}
+    receipt["receipt_sha256"] = tasks.identity(receipt)
+    receipt_file = previous / "tasks" / receipt["task"] / f"{receipt['key']}.json"
+    tasks.save(receipt_file, receipt)
+    swe3_phase.checkpoint(previous, earlier, scope, "operation-contract", lambda: contract)
+    swe3_phase.checkpoint(previous, earlier, scope, "operation-specifications", lambda: receipt)
+    runner = type("Replay", (), {"run": root, "previous": previous})()
+    monkeypatch.setattr(swe3_design, "design_operation", lambda *_: contract)
+    monkeypatch.setattr(swe3_design, "inherited_reviewed_specs", lambda *_: {})
+    monkeypatch.setattr(swe3_design, "operation_sources", lambda *_: {"code": code, "direct": []})
+    monkeypatch.setattr(swe3_design, "specification_authority_issues", lambda *_: [])
+    failure = "SWE3_USPEC_REGISTER_MAP_ACCESS:OPTION:read is out of approved scope"
+
+    def register_issues(bundle, operation, item, source):
+        return [failure] if item["oracle"] == "Read OPTION." else []
+
+    monkeypatch.setattr(swe3_design, "register_map_access_issues", register_issues)
+    monkeypatch.setattr(swe3_design, "specification_behavior_issues", register_issues)
+
+    def replay(*_):
+        raise tasks.CheckpointImportMiss("new author correction is required")
+
+    monkeypatch.setattr(swe3_design, "spec_operation", replay)
+    ids = {"USPEC-HAL-01-01001", "USPEC-HAL-01-01003"}
+
+    def cached(_, __, ___, ____, items, *args, reuse_only=False, **kwargs):
+        assert reuse_only and items.keys() == ids
+        return {key: {"IQ-01": {"status": "PASS"}} for key in items}
+
+    monkeypatch.setattr(swe3_review, "inspect_operation_items", cached)
+    with tasks.importing_checkpoints():
+        counts = import_unit(root, order, bundle, criteria, runner, unit, unit, [(previous, earlier)])
+    assert counts == {"contracts": 1, "authored": 2, "reviewed": 2, "approved": 2, "findings": 0}
+    frontier = swe3_phase.checkpoint(root, order, scope, REGISTER_REPAIR_FRONTIER)
+    assert frontier["items"].keys() == ids and frontier["verdicts"].keys() == ids
+    assert dict(frontier["failures"]) == {1: [failure]}
+    assert frontier["previous"] == receipt and tasks.read(receipt_file) == receipt
+    assert not (root / "stages" / f"unit-{scope}-operation-specifications.json").exists()
+    assert not (root / "stages" / f"unit-{uid}-specification-review.json").exists()
+
+
 @pytest.mark.parametrize("error_type", [TimeoutError, ConnectionRefusedError])
 def test_swe3_structured_call_only_tags_an_actual_timeout(monkeypatch, error_type):
     import urllib.error

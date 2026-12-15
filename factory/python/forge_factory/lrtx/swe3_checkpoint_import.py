@@ -12,6 +12,7 @@ from .swe3_workproducts import operation_items, operation_record
 
 COUNTS = ("contracts", "authored", "reviewed", "approved", "findings")
 AUTHOR_EVIDENCE_BINDINGS = ("input_receipt", "profile_sha256", "criteria_sha256", "roles", "module_rules_sha256")
+REGISTER_REPAIR_FRONTIER = "register-repair-frontier"
 
 
 def has_checkpoint(root, scope, step):
@@ -27,6 +28,54 @@ def imported_item_verdicts(root, order, scope, specification, items):
     if saved["specification"] != specification["receipt_sha256"] or not saved["items"].keys() <= items.keys():
         raise ValueError(f"SWE3_IMPORTED_ITEM_VERDICTS_CHANGED:{scope}")
     return saved["items"]
+
+
+def archived_register_repair(order, bundle, unit, operation, contract, ancestors):
+    """Use a sealed operation as a repair baseline when a register check affects individual items."""
+    from . import swe3_phase as phase
+
+    scope = f"{unit['id']}-{operation}"
+    for ancestor, earlier in ancestors:
+        if (unit not in earlier["units"] or any(earlier.get(key) != order.get(key) for key in AUTHOR_EVIDENCE_BINDINGS)
+                or not has_checkpoint(ancestor, scope, "operation-specifications")):
+            continue
+        if has_checkpoint(ancestor, scope, "operation-contract"):
+            prior_contract = phase.checkpoint(ancestor, earlier, scope, "operation-contract")
+        elif has_checkpoint(ancestor, unit["id"], "contracts"):
+            prior_contract = phase.checkpoint(ancestor, earlier, unit["id"], "contracts").get(operation)
+        else:
+            continue
+        if not prior_contract or prior_contract["answer"] != contract["answer"]:
+            continue
+        previous = phase.checkpoint(ancestor, earlier, scope, "operation-specifications")
+        task, key = previous.get("task", ""), previous.get("key", "")
+        if (task != f"spec-{operation}" or not re.fullmatch(r"[a-f0-9]{64}", key)
+                or previous.get("role") != "swe3-author" or previous.get("model") != order["roles"]["author"]
+                or tasks.checked_receipt(ancestor / "tasks" / task / (key + ".json"), key) != previous):
+            continue
+        material = design.operation_sources(bundle, operation)
+        code = material.get("code")
+        if not code:
+            return None
+        items = [design.bind_operation_template(item, operation, code) for item in previous["answer"]["items"]]
+        failures = {index: issues for index, item in enumerate(items)
+                    if (issues := design.register_map_access_issues(bundle, operation, item, code))}
+        if not failures:
+            return None
+        for index, item in enumerate(items):
+            issues = (design.specification_authority_issues(bundle, operation, item, code)
+                      + design.specification_behavior_issues(bundle, operation, item, code)
+                      + design.empty_trace_claim_issues(item, index + 1))
+            if issues:
+                failures[index] = list(dict.fromkeys([*failures.get(index, ()), *issues]))
+        direct = {req["id"] for req in material["direct"]}
+        if (len(failures) == len(items)
+                or design.specification_issues(operation, direct, {"items": items},
+                                                scenario=material.get("scenario", {}).get("element"), amended_items=())
+                or design.direct_error_return_coverage_issues(operation, material["direct"], items, code)):
+            return None
+        return previous, items, failures
+    return None
 
 
 def replay_authored_specifications(order, bundle, runner, unit, operation, contract, ancestors):
@@ -139,11 +188,24 @@ def import_unit(root, order, bundle, criteria, runner, unit, original, ancestors
             )):
                 ready[op] = rebuilt
 
-    specifications, items, reviews = {}, {}, {}
+    specifications, items, reviews, partial = {}, {}, {}, {}
     for row in rows:
         op = row["operation"]
         scope = f"{uid}-{op}"
         if op not in ready and not has_checkpoint(root, scope, "operation-specifications"):
+            plan = archived_register_repair(order, bundle, unit, op, contracts[op], ancestors)
+            if plan:
+                previous, archived_items, failures = plan
+                mapped = operation_items(unit, row, {"answer": {"items": archived_items}}, original)
+                clean = {key: item for index, (key, item) in enumerate(mapped.items()) if index not in failures}
+                retained = review.inspect_operation_items(
+                    runner, unit, op, operation_record(bundle, unit, row, contracts[op]),
+                    clean, bundle, criteria, guided=True, reuse_only=True,
+                )
+                partial[op] = phase.checkpoint(root, order, scope, REGISTER_REPAIR_FRONTIER, lambda: {
+                    "previous": previous, "archived_items": archived_items, "failures": sorted(failures.items()),
+                    "items": clean, "verdicts": retained,
+                })
             continue
         specifications[op] = phase.checkpoint(root, order, scope, "operation-specifications", lambda: ready[op])
         items[op] = operation_items(unit, row, specifications[op], original)
@@ -167,6 +229,8 @@ def import_unit(root, order, bundle, criteria, runner, unit, original, ancestors
     if len(specifications) == len(operations):
         phase.checkpoint(root, order, uid, "specifications", lambda: specifications)
     judged = {spec: decisions for verdicts in reviews.values() for spec, decisions in verdicts.items()}
+    for frontier in partial.values():
+        judged.update(frontier["verdicts"])
     set_verdict = {}
     if len(reviews) == len(operations) and all(review.keys() == items[op].keys() for op, review in reviews.items()):
         try:
@@ -181,7 +245,8 @@ def import_unit(root, order, bundle, criteria, runner, unit, original, ancestors
             pass
 
     return {
-        "contracts": len(contracts), "authored": sum(map(len, items.values())), "reviewed": len(judged),
+        "contracts": len(contracts), "authored": sum(map(len, items.values()))
+        + sum(len(frontier["items"]) for frontier in partial.values()), "reviewed": len(judged),
         "approved": sum(all(check["status"] in {"PASS", "JUSTIFIED"} for check in decisions.values())
                         for decisions in judged.values()),
         "findings": sum(check["status"] == "FINDING" for decisions in [*judged.values(), set_verdict]
