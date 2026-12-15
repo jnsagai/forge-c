@@ -107,6 +107,24 @@ def test_swe3_contract_identifier_retry_cannot_rewrite_unaffected_fields(tmp_pat
 
 
 @pytest.mark.parametrize("family", ["TIMER", "SERIAL", "ANALOG"])
+def test_swe3_bound_operation_locator_requires_matching_source_digest(family):
+    from hashlib import sha256
+
+    op = f"HAL_{family}_PlatformDeInit"
+    code = {"path": "software/hal/driver.c", "locator": f"{op}:L18-L23", "text": f"void {op}(void) {{}}"}
+    digest = sha256(code["text"].encode()).hexdigest()[:12]
+    original = f"Approved callback E02; software/driver.c#{op} sha256 {digest}"
+    issue = f"SWE3_USPEC_AUTHORITY_UNRESOLVED:software/driver.c#{op}"
+    correct = f"{code['path']}#{code['locator']}"
+    assert swe3_design.bound_digest_authority_locator(original, code, [issue]) == (
+        correct, f"Approved callback E02; {correct} sha256 {digest}",
+    )
+    assert not swe3_design.bound_digest_authority_locator(original.replace(digest, "a" * 12), code, [issue])
+    assert not swe3_design.bound_digest_authority_locator(original.replace("#" + op, "#Other"), code, [issue])
+    assert not swe3_design.bound_digest_authority_locator(original, code, [issue, "SWE3_USPEC_FORM"])
+
+
+@pytest.mark.parametrize("family", ["TIMER", "SERIAL", "ANALOG"])
 def test_swe3_flags_only_unambiguous_delivered_constant_casing(family):
     op = f"HAL_{family}_Start"
     state, misspelled_state = f"HAL_{family}_STATE_RESET", f"Hal_{family}_STATE_RESET"

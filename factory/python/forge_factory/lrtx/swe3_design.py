@@ -1062,6 +1062,25 @@ def bound_delivered_oracle_locator(item, operation_code, issues):
     return original, f"{path}#{symbol}:{lines}"
 
 
+def bound_digest_authority_locator(authority, operation_code, issues):
+    """Resolve a mispathed citation to the owning operation when its excerpt digest agrees."""
+    if not operation_code or len(issues) != 1 or not issues[0].startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:"):
+        return None
+    path = Path(operation_code["path"])
+    locator = re.fullmatch(r"([A-Za-z_]\w*):L\d+-L\d+", operation_code["locator"])
+    references = list(C_SYMBOL_REFERENCE.finditer(authority))
+    if not locator or len(references) != 1:
+        return None
+    cited, = references
+    if cited["marked"] != locator[1] or Path(cited["file"]).name != path.name or cited["file"] == path.as_posix():
+        return None
+    digest = re.match(r"\s+(?:excerpt\s+)?sha[- ]?256\s*[:=]?\s*([0-9a-f]{12,64})\b", authority[cited.end():], re.I)
+    if not digest or not sha256_bytes(operation_code["text"].encode()).startswith(digest[1].lower()):
+        return None
+    exact = f"{path.as_posix()}#{locator[0]}"
+    return exact, authority[:cited.start()] + exact + authority[cited.end():]
+
+
 def authority_placeholder(text):
     authority = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
     placeholders = {"", "n a", "na", "none", "tbd", "todo", "unused", "unused removed", "unknown", "placeholder", "not available"}
@@ -2677,6 +2696,26 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 tasks.obj(authority=T), verify_scenario_source, criteria=author_rules(bundle), reserve=1500, repair=repair,
             )
             proposed = {"items": [{**row, **fix["answer"]}]}
+            corrections.append(fix["receipt_sha256"])
+        elif ((binding := bound_digest_authority_locator(row["authority"], mat.get("code"), problems))
+              and not verify_rows({"items": [{**row, "authority": binding[1]}]})):
+            exact, authority = binding
+
+            def verify_bound_authority(answer):
+                if answer != {"locator": exact}:
+                    return ["SWE3_USPEC_CITATION_BINDING:confirm the digest-verified operation locator"]
+                return verify_rows({"items": [{**row, "authority": authority}]})
+
+            fix = runner.perform(
+                "author", f"bind-uspec-authority-locator-{op}-{index}",
+                "Confirm the delivered operation locator verified by the existing excerpt digest. "
+                "The factory changes only that citation and retains the statement, oracle and allocation.",
+                [tasks.source("prior-authority", row["authority"]),
+                 tasks.source("verified-operation-locator", {"locator": exact, "excerpt": mat["code"]["text"]})],
+                tasks.obj(locator={"type": "string", "enum": [exact]}), verify_bound_authority,
+                criteria=author_rules(bundle), reserve=1500, repair=repair, request_timeout=120,
+            )
+            proposed = {"items": [{**row, "authority": authority}]}
             corrections.append(fix["receipt_sha256"])
         elif problems and all(issue.startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:") for issue in problems):
             known_interfaces = {entry["id"] for entry in bundle.get("handoff", {}).get("design", {}).get("interfaces", [])}
