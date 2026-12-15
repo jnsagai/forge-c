@@ -81,6 +81,9 @@ PROPOSED_ZERO_FIELD_CHECK = re.compile(
 REGISTER_CLEAR_EVIDENCE = "verified-register-clear-masks"
 REGISTER_FIELD_EVIDENCE = "verified-register-field-masks"
 WEAK_CALLBACK_EVIDENCE = "verified-weak-callback-body"
+EVENT_ISOLATION_CONDITION = re.compile(r"\bno other enabled(?: [a-z]+){0,2} events? (?:is|are) pending\b", re.I)
+EACH_PENDING_EVENT = re.compile(r"\b(?:each|every) enabled and pending(?: [a-z]+){0,2} events?\b", re.I)
+SINGLE_EVENT_SCOPE = re.compile(r"\b(?:exactly|at most|only) one (?:enabled )?(?:[a-z]+ ){0,2}event\b", re.I)
 BIT_MACRO_EXPANSIONS = {"SET_BIT": "(REG,BIT)((REG)|=(BIT))", "CLEAR_BIT": "(REG,BIT)((REG)&=~(BIT))"}
 C_LOCATOR = re.compile(
     r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
@@ -1544,6 +1547,23 @@ def unsupported_pointer_obligation_issues(item):
             "as a design limitation outside the normative obligation."]
 
 
+def event_isolation_condition_issues(bundle, op, item):
+    """Keep a single-event test setup outside a refinement that must cover each pending event."""
+    statement = ears.match(item["statement"])
+    if not statement or not EVENT_ISOLATION_CONDITION.search(statement[1].string[:statement[1].start("system")]):
+        return []
+    requirements = bundle.get("requirements", {})
+    parents = {parent: requirements[parent] for parent in item.get("requirements", ())
+               if parent in requirements and op in requirements[parent].get("operations", ())}
+    for requirement in parents.values():
+        scope = f"{requirement.get('statement', '')}\n{requirement.get('precondition') or ''}"
+        if EVENT_ISOLATION_CONDITION.search(scope) or SINGLE_EVENT_SCOPE.search(scope):
+            return []
+    return [f"SWE3_USPEC_EVENT_TEST_ISOLATION:{parent}:the approved parent applies to each enabled and pending event. "
+            "Keep the actual event guard in the statement and put single-event test setup in the oracle."
+            for parent, requirement in parents.items() if EACH_PENDING_EVENT.search(requirement.get("statement", ""))]
+
+
 def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
@@ -1574,6 +1594,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     behavior = (repeated_call_effect_issues(item["statement"])
                 + preserved_register_oracle_issues(item)
                 + unsupported_pointer_obligation_issues(item)
+                + event_isolation_condition_issues(bundle, op, item)
                 + assertion_build_scope_issues(bundle, item, operation_code)
                 + assertion_return_issues(bundle, item, operation_code)
                 + precondition_status_issues(bundle, op, item)
@@ -2690,7 +2711,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 required_parents = parents - {parent for other in other_items for parent in other["requirements"]}
             scoped = trace_only or (not split_actions and bool(issue_types.intersection({
                 "SWE3_USPEC_FORM", "SWE3_USPEC_CONDITION", "SWE3_USPEC_PRECONDITION_STATUS",
-                "SWE3_USPEC_SCHEMA_PLACEHOLDER", "SWE3_USPEC_ASSERTION_BUILD_SCOPE",
+                "SWE3_USPEC_SCHEMA_PLACEHOLDER", "SWE3_USPEC_ASSERTION_BUILD_SCOPE", "SWE3_USPEC_EVENT_TEST_ISOLATION",
             })) and not any("EARS_NOT_ATOMIC" in issue for issue in problems))
             amendment = tasks.array(spec_item_schema(parents), 2 if split_actions else 1)
             if scoped:

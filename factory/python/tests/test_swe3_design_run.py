@@ -1372,6 +1372,26 @@ def test_swe3_scopes_invalid_field_aliases_to_the_cited_manual_table(document, o
     assert not design.manual_field_alias_issues(authority, [both_fields])
 
 
+@pytest.mark.parametrize("family", ["Timer", "Serial"])
+def test_swe3_keeps_single_event_test_setup_out_of_the_normative_trigger(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_Dispatch"
+    parent = {"operations": [op], "statement": f"The {family} driver shall dispatch each enabled and pending event."}
+    setup = ", and no other enabled event is pending"
+    item = {"statement": f"When the receive event is enabled and pending{setup}, the {op} function shall dispatch it.",
+            "oracle": "Disable other events for this test and observe the receive callback.", "requirements": ["SWR-003"]}
+    bundle = {"requirements": {"SWR-003": parent}}
+    issues = design.specification_behavior_issues(bundle, op, item, None)
+    assert len(issues) == 1 and issues[0].startswith("SWE3_USPEC_EVENT_TEST_ISOLATION:SWR-003:")
+    assert not design.event_isolation_condition_issues(bundle, op, {**item, "statement": item["statement"].replace(setup, "")})
+    assert not design.event_isolation_condition_issues(bundle, op, {**item, "requirements": []})
+    explicit = {"requirements": {"SWR-003": {**parent, "precondition": "No other enabled event is pending"}}}
+    assert not design.event_isolation_condition_issues(explicit, op, item)
+    explicit["requirements"]["SWR-003"]["precondition"] = "Exactly one enabled event is pending"
+    assert not design.event_isolation_condition_issues(explicit, op, item)
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 def test_retained_operation_repairs_only_the_specification_with_stale_evidence(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design, swe3_phase as phase, swe3_tasks as tasks
