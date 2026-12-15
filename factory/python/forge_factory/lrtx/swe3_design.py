@@ -1968,6 +1968,27 @@ def bound_paired_operation_case(bundle, operation, code, draft, issues):
     return bound
 
 
+def bound_unranged_operation_authority(bundle, operation, code, draft, issues):
+    """Resolve an owning-function citation whose bare identifier lost a separator."""
+    if not code or not (authority := draft.get("authority")) or len(issues) != 1:
+        return None
+    location = re.fullmatch(r"([A-Za-z_]\w*):L\d+-L\d+", code["locator"])
+    cited = C_SYMBOL_REFERENCE.fullmatch(authority.strip())
+    if not location or location[1] != operation or not cited or not cited["marked"]:
+        return None
+    alias = cited["marked"]
+    path = Path(code["path"])
+    if (alias == operation or cited["file"] not in {path.name, path.as_posix()}
+            or issues != c_symbol_reference_issues(authority, code, "SWE3_USPEC_AUTHORITY_UNRESOLVED")):
+        return None
+    symbols = {operation, *bundle.get("functions", {})}
+    symbols.update(source["locator"].partition(":")[0] for source in code.get("support", ()))
+    normalized_alias = alias.replace("_", "").casefold()
+    if {symbol for symbol in symbols if symbol.replace("_", "").casefold() == normalized_alias} != {operation}:
+        return None
+    return f"{path.as_posix()}#{location[0]}"
+
+
 def bound_oracle_operation_separator(operation, code, draft, issues):
     """Restore the owning C identifier when an oracle's locator splits it with a dot."""
     if not code or not draft.get("oracle") or len(issues) != 1 or code["locator"].partition(":")[0] != operation:
@@ -3352,7 +3373,16 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             )
             retry = {}
             if isinstance(runner, tasks.TaskRunner):
-                retry["verified_retry"] = lambda draft, pending: bound_paired_operation_case(bundle, op, mat.get("code"), draft, pending)
+                def verify_reference_bindings(draft, pending):
+                    code = mat.get("code")
+                    if exact := bound_unranged_operation_authority(bundle, op, code, draft, pending):
+                        interfaces = {entry["id"] for entry in bundle.get("handoff", {}).get("design", {}).get("interfaces", [])}
+                        authority = retain_architecture_authority(row["authority"], exact, scenario, interfaces,
+                                                                 derived=bool(direct and not parents))
+                        return {**draft, "authority": authority}
+                    return bound_paired_operation_case(bundle, op, code, draft, pending)
+
+                retry["verified_retry"] = verify_reference_bindings
             fix = runner.perform(
                 "author", f"correct-uspec-references-{op}-{index}",
                 "Correct only the listed source references using the sealed evidence. For an identifier-only field, "

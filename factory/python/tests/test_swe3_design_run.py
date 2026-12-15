@@ -5339,3 +5339,26 @@ def test_swe3_records_an_unselected_assertion_build_as_applicability(tmp_path, m
     assert design.unsupported_assertion_variant(alternate, {**material, "assertions": {}}) is None
     direct_call = {**code, "text": code["text"].replace("assert_param(Check())", "assert_failed(0, 0)")}
     assert design.unsupported_assertion_variant(alternate, {**material, "code": direct_call}) is None
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_reference_repair_can_bind_an_unranged_owning_operation(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Start_DMA"
+    malformed = f"HAL_{family}Start_DMA"
+    code = {"path": "drivers/peripheral.c", "locator": f"{operation}:L10-L14",
+            "text": f"int {operation}(void) {{ return HAL_OK; }}"}
+    bundle = {"functions": {operation: {}}}
+    draft = {"authority": f"peripheral.c#{malformed}", "oracle": "observe HAL_OK"}
+    diagnostics = design.c_symbol_reference_issues(draft["authority"], code, "SWE3_USPEC_AUTHORITY_UNRESOLVED")
+    assert len(diagnostics) == 1
+    assert design.bound_unranged_operation_authority(bundle, operation, code, draft, diagnostics) == (
+        f"drivers/peripheral.c#{operation}:L10-L14"
+    )
+    assert design.bound_unranged_operation_authority(bundle, operation, code, draft, [*diagnostics, "unrelated"]) is None
+    assert design.bound_unranged_operation_authority({"functions": {malformed: {}}}, operation, code, draft, diagnostics) is None
+    for different in (f"unrelated/peripheral.c#{malformed}", f"peripheral.c#{malformed}:L4-L8",
+                      f"peripheral.c#{malformed} and another claim", f"peripheral.c#HAL_{family}_Stop_DMA"):
+        changed_issues = design.c_symbol_reference_issues(different, code, "SWE3_USPEC_AUTHORITY_UNRESOLVED")
+        assert design.bound_unranged_operation_authority(bundle, operation, code, {**draft, "authority": different}, changed_issues) is None
