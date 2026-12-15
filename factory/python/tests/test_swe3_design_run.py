@@ -5298,22 +5298,31 @@ def test_swe3_weak_callback_repair_confines_the_author_to_the_delivered_body(tmp
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
-def test_swe3_records_an_unselected_assertion_build_as_applicability(tmp_path, monkeypatch, family):
+@pytest.mark.parametrize("cites_evaluating_definition", [False, True])
+def test_swe3_records_an_unselected_assertion_build_as_applicability(tmp_path, monkeypatch, family, cites_evaluating_definition):
     from forge_factory.lrtx import swe3_design as design
 
     operation = f"HAL_{family}_Init"
     scenario = f"SC_{family}_01"
     macro = {"path": "config.h", "locator": "assert_param:L3-L3", "text": "#define assert_param(expr) ((void)0U)"}
-    code = {"path": "driver.c", "locator": f"{operation}:L10-L14", "support": [macro],
+    enabled = {"path": "config.h", "locator": "assert_param:L2-L2",
+               "text": "#define assert_param(expr) ((expr) ? (void)0U : assert_failed(__FILE__, __LINE__))"}
+    code = {"path": "driver.c", "locator": f"{operation}:L10-L14", "support": [macro, enabled],
             "text": f"int {operation}(void) {{ assert_param(Check()); return HAL_OK; }}"}
     material = {"direct": [], "scenario": {"element": scenario}, "code": code,
-                "assertions": {"assert_param_effect": "NO_OP"}}
+                "assertions": {"assert_param_effect": "NO_OP", "definition_conditions": {
+                    "config.h#assert_param:L2-L2": [["ifdef", "USE_FULL_ASSERT", "then"]],
+                }}}
     authority = f"Approved architecture scenario {scenario} and driver.c#{code['locator']}."
     supported = {"form": "unconditional", "condition": "", "response": "return HAL_OK",
                  "requirements": [], "authority": authority, "oracle": "Observe HAL_OK on return."}
     alternate = {**supported, "form": "where",
                  "condition": "the build enables assert (USE_FULL_ASSERT defined, assert_param expands to L2) and the input is invalid",
                  "response": "invoke assert_failed at the failing predicate", "oracle": "Observe the assertion hook."}
+    if cites_evaluating_definition:
+        alternate.update(form="if", response="terminate via assert_failed at the failing predicate",
+                         condition="the build defines USE_FULL_ASSERT (assert_param expands per L2 to the evaluating form) "
+                         "and the input is invalid")
     monkeypatch.setattr(design, "operation_sources", lambda *_: material)
     monkeypatch.setattr(design, "op_material", lambda *_: [])
 
@@ -5335,6 +5344,11 @@ def test_swe3_records_an_unselected_assertion_build_as_applicability(tmp_path, m
     }
     assert design.unsupported_assertion_variant({**alternate, "requirements": ["SWR-002"]}, material) is None
     assert design.unsupported_assertion_variant({**alternate, "condition": "USE_FULL_ASSERT is not defined"}, material) is None
+    assert design.unsupported_assertion_variant({**alternate, "condition": alternate["condition"] + " or the input is empty"},
+                                                material) is None
+    if cites_evaluating_definition:
+        assert design.unsupported_assertion_variant({**alternate, "condition": alternate["condition"].replace("L2", "L3")},
+                                                    material) is None
     assert design.unsupported_assertion_variant({**alternate, "response": "invoke assert_failed and return HAL_ERROR"}, material) is None
     assert design.unsupported_assertion_variant(alternate, {**material, "assertions": {}}) is None
     direct_call = {**code, "text": code["text"].replace("assert_param(Check())", "assert_failed(0, 0)")}

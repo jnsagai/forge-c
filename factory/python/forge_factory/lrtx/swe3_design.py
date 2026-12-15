@@ -2861,20 +2861,35 @@ def unsupported_assertion_variant(row, material):
     """Record an unselected assertion build without prescribing its behavior in the approved configuration."""
     scenario = material.get("scenario", {}).get("element")
     code = material.get("code")
-    if (row["requirements"] or row["form"] != "where" or not scenario or not code
-            or material.get("assertions", {}).get("assert_param_effect") != "NO_OP"):
+    assertions = material.get("assertions", {})
+    if (row["requirements"] or row["form"] not in {"if", "where"} or not scenario or not code
+            or assertions.get("assert_param_effect") != "NO_OP"):
         return None
-    condition = re.sub(r"^\s*where\s+", "", row["condition"], flags=re.I)
+    condition = re.sub(r"^\s*(?:where|if)\s+", "", row["condition"], flags=re.I)
+    if re.search(r"\bor\b|\|\|", condition, re.I):
+        return None
     guard = re.split(r"\s+and\s+", condition, maxsplit=1, flags=re.I)[0].strip()
     selected = r"USE_FULL_ASSERT\s+(?:is\s+)?(?:defined|enabled)"
     variant = (rf"(?:{selected}|the build enables assert(?:ion)?s?\s*\(\s*{selected}"
                r"(?:,\s*assert_param expands to L\d+)?\s*\))")
-    if not re.fullmatch(variant, guard, re.I):
+    cited = re.fullmatch(r"the build defines USE_FULL_ASSERT\s*\(assert_param expands per L(\d+) to the evaluating form\)",
+                         guard, re.I)
+    if cited:
+        definitions = assertions.get("definition_conditions", {})
+        if not any(
+            entry["locator"].startswith(f"assert_param:L{cited[1]}-")
+            and ("ifdef", "USE_FULL_ASSERT", "then") in map(tuple, definitions.get(f"{entry['path']}#{entry['locator']}", ()))
+            and re.search(r"\bassert_failed\s*\(", strip_comments(entry["text"]))
+            for entry in code.get("support", ())
+        ):
+            return None
+    elif not re.fullmatch(variant, guard, re.I):
         return None
     response = row["response"].strip().rstrip(".")
-    if (not re.fullmatch(r"(?:invoke|call|execute)\s+(?:the\s+)?assert_failed\b[^.;\n]*", response, re.I)
+    clean = strip_comments(code["text"])
+    if (not re.fullmatch(r"(?:invoke|call|execute|terminate via)\s+(?:the\s+)?assert_failed\b[^.;\n]*", response, re.I)
             or re.search(r"\b(?:and|or)\b", response, re.I)
-            or re.search(r"\bassert_failed\s*\(", strip_comments(code["text"]))):
+            or not ASSERT_CALL.search(clean) or re.search(r"\bassert_failed\s*\(", clean)):
         return None
     selected_macros = [entry for entry in code.get("support", ())
                        if entry["locator"].startswith("assert_param:")
