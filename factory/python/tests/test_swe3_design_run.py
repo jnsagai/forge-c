@@ -1201,6 +1201,51 @@ def test_swe3_reopens_only_source_correctness_for_a_disproved_return(monkeypatch
                                           guided=True)[scope]["IQ-02"]["receipt"] == "original-review"
 
 
+@pytest.mark.parametrize("family", ["Counter", "Serial"])
+def test_swe3_reopens_source_correctness_for_a_normative_undefined_pointer_invocation(monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, swe3_review as review, swe3_tasks as tasks
+
+    operation = f"HAL_{family}_Reset"
+    code = {"path": "driver.c", "locator": f"{operation}:L10-L14", "sha256": "a" * 64,
+            "text": f"void {operation}(Handle *handle) {{ handle->State = READY; }}"}
+    contract = {"path": code["path"], "locator": code["locator"], "source_sha256": code["sha256"]}
+    bundle = {"catalog": {operation: code}}
+    profile = {"uspec_quality": {"individual": [{"id": "IQ-01"}, {"id": "IQ-02"}]}}
+    scope = "USPEC-HAL-01-01001"
+    item = {
+        "statement": f"If handle is NULL, then the {operation} function shall dereference handle to reset State.",
+        "oracle": "A null handle causes undefined behavior. Record this as a design limitation.",
+    }
+    assert design.unsupported_pointer_obligation_issues(item)
+    safe = {**item, "statement": f"If handle is NULL, then the {operation} function shall return without access."}
+    assert not design.unsupported_pointer_obligation_issues(safe)
+    safe = {**item, "statement": f"When the handle is valid, the {operation} function shall dereference handle to reset State."}
+    assert not design.unsupported_pointer_obligation_issues(safe)
+    monkeypatch.setattr(review, "op_material", lambda *_: [tasks.source("delivered-C", code["text"])])
+    monkeypatch.setattr(review, "register_clear_groups", lambda *_: ())
+    good = {"status": "PASS", "classification": "NONE", "work_product": "NONE", "target": "", "action": "",
+            "reference": "E01", "quotation": "handle->State = READY;", "evaluation": "Check the delivered operation."}
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assigned = set(schema["properties"])
+            if task == f"inspect-{scope}-1":
+                assert kwargs["receipt_only"] and assigned == {"IQ-01", "IQ-02"}
+                assert not verify({key: good for key in assigned})
+                return {"answer": {key: good for key in assigned}, "receipt_sha256": "original-review"}
+            assert role == "inspector" and assigned == {"IQ-02"} and task == f"inspect-{scope}-94"
+            assert any("invocation as undefined" in source["text"] for source in evidence)
+            assert verify({"IQ-02": good})[0].startswith("SWE3_REVIEW_UNDEFINED_POINTER_OBLIGATION:IQ-02:")
+            finding = {**good, "status": "FINDING", "classification": "TECHNICAL", "work_product": "USPEC",
+                       "target": scope, "action": "State the supported caller precondition."}
+            assert not verify({"IQ-02": finding})
+            return {"answer": {"IQ-02": finding}, "receipt_sha256": "focused-review"}
+
+    result = review.inspect_operation_items(Inspector(), {}, operation, contract, {scope: item}, bundle, profile, guided=True)
+    assert result[scope]["IQ-01"]["receipt"] == "original-review"
+    assert result[scope]["IQ-02"]["receipt"] == "focused-review"
+
+
 @pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "FUTURE_DRIVER"])
 def test_swe3_named_api_refinement_preserves_an_explicit_parent_error_branch(family):
     from forge_factory.lrtx import swe3_design as design

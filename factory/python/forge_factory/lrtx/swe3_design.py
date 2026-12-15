@@ -1495,6 +1495,24 @@ def preserved_register_oracle_issues(item):
             for target in sorted(conflicts)]
 
 
+def unsupported_pointer_obligation_issues(item):
+    """Keep an invocation documented as undefined outside the normative contract."""
+    statement = ears.match(item.get("statement", ""))
+    if not statement or statement[0] not in {"UNWANTED", "EVENT", "COMPLEX"}:
+        return []
+    clauses = statement[1]
+    precondition = clauses.string[:clauses.start("system")]
+    if not re.search(r"\b(?:is|equals)\s+(?:unsupported\s+or\s+)?NULL\b", precondition, re.I):
+        return []
+    if not re.match(r"(?:dereference\b|pass\s+(?:a\s+)?NULL\b)", clauses["response"], re.I):
+        return []
+    if not re.search(r"\bundefined behaviou?r\b", item.get("oracle", ""), re.I):
+        return []
+    return ["SWE3_USPEC_UNDEFINED_POINTER_OBLIGATION:the same oracle describes the required null-pointer "
+            "invocation as undefined. State the supported caller precondition and record the undefined invocation "
+            "as a design limitation outside the normative obligation."]
+
+
 def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
@@ -1524,6 +1542,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                      if alias.casefold() == symbol.casefold() and alias not in reported)
     behavior = (repeated_call_effect_issues(item["statement"])
                 + preserved_register_oracle_issues(item)
+                + unsupported_pointer_obligation_issues(item)
                 + assertion_build_scope_issues(bundle, item, operation_code)
                 + assertion_return_issues(bundle, item, operation_code)
                 + precondition_status_issues(bundle, op, item)

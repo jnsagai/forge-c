@@ -9,7 +9,8 @@ from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
 from .swe3_design import (REGISTER_CLEAR_EVIDENCE, WEAK_CALLBACK_EVIDENCE, assertion_evidence, authority_placeholder,
                           bind_authority_digests, contradicts_register_clear_mask, op_material, register_clear_claims,
-                          register_clear_groups, rules, uspec_return_claim_issues, weak_callback_claim)
+                          register_clear_groups, rules, unsupported_pointer_obligation_issues, uspec_return_claim_issues,
+                          weak_callback_claim)
 from .swe3_handoff import SCOPES
 from .swe3_verification import UNIT_SPEC_BASELINES
 from .swe3_workproducts import unit_evidence
@@ -22,6 +23,7 @@ VENDOR_NAMING_PROPERTY = "ISO6-8.4.5-E"
 VENDOR_NAMING_EVIDENCE = "prior-vendor-naming-dispositions"
 RETURN_SOURCE_EVIDENCE = "verified-operation-return-mismatches"
 AUTHORITY_PLACEHOLDER_EVIDENCE = "verified-missing-uspec-authority"
+UNSUPPORTED_POINTER_EVIDENCE = "verified-undefined-pointer-obligation"
 METHOD_FOLLOWUP_CHECKS = ("S3-CO-01", "S3-RV-01")
 DELIVERY_SCRATCH_INCLUDE = re.compile(r"^-I/(?:[^/]+/)*forge-bf-build-[a-z0-9_]{8}(?=/|$)")
 DISPOSITION = tasks.obj(
@@ -393,6 +395,12 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                 ):
                     errors.append(f"SWE3_REVIEW_RETURN_SOURCE_MISMATCH:{key}:"
                                   f"record the affected USPEC's source contradiction. {return_mismatches[0]}")
+                if key == "IQ-02" and UNSUPPORTED_POINTER_EVIDENCE in source_paths and (
+                    not finding or row["classification"] not in {"TECHNICAL", "SAFETY"}
+                    or row["work_product"] != "USPEC" or row["target"] != scope
+                ):
+                    errors.append(f"SWE3_REVIEW_UNDEFINED_POINTER_OBLIGATION:{key}:record the conflict between "
+                                  "the normative invocation and its documented undefined effect in this USPEC.")
                 if key == "IQ-12" and AUTHORITY_PLACEHOLDER_EVIDENCE in source_paths and (
                     not finding or row["classification"] != "MISSING_EVIDENCE"
                     or row["work_product"] != "USPEC" or row["target"] != scope
@@ -555,19 +563,23 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
     trace = [(key, detail + " Compare digests only against their declared scope in the verified C fingerprint evidence."
               if key == "IQ-12" and digests else detail) for key, detail in checks]
     trace_check = [row for row in trace if row[0] == "IQ-12"]
-    return_check = [row for row in checks if row[0] == "IQ-02"] if return_evidence else []
+    undefined_pointer = any(source["path"] == UNSUPPORTED_POINTER_EVIDENCE for source in sources)
+    behavior_check = [row for row in checks if row[0] == "IQ-02"] if return_evidence or undefined_pointer else []
     field_evidence = {"register_field_groups": register_field_groups} if register_field_groups else {}
     current_sources = [*sources, digests] if digests else sources
-    reusable_sources = [source for source in sources if source["path"] != AUTHORITY_PLACEHOLDER_EVIDENCE]
-    authority_check = trace_check if len(reusable_sources) < len(sources) else []
+    reusable_sources = [source for source in sources if source["path"] not in {
+        AUTHORITY_PLACEHOLDER_EVIDENCE, UNSUPPORTED_POINTER_EVIDENCE,
+    }]
+    authority_check = trace_check if any(source["path"] == AUTHORITY_PLACEHOLDER_EVIDENCE for source in sources) else []
 
     def retain_with_targeted_reviews(retained):
         if authority_check:
             retained.update(inspect(runner, scope, authority_check, current_sources, first=93,
                                     guided=guided, **field_evidence))
-        if return_check:
-            retained.update(inspect(runner, scope, return_check, [*sources, return_evidence],
-                                    first=92, guided=guided, **field_evidence))
+        if behavior_check:
+            evidence = [*sources, return_evidence] if return_evidence else sources
+            retained.update(inspect(runner, scope, behavior_check, evidence,
+                                    first=94 if undefined_pointer else 92, guided=guided, **field_evidence))
         return retained
 
     if guided:
@@ -583,7 +595,7 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
                                         **field_evidence))
                 return retain_with_targeted_reviews(previous)
         retained = inspect(runner, scope, checks, reusable_sources, batch=12, receipt_only=True, **field_evidence)
-        if retained is None and return_check:
+        if retained is None and behavior_check:
             retained = inspect(runner, scope, trace, current_sources, batch=12, guided=True, receipt_only=True,
                                **field_evidence)
         if retained is not None:
@@ -593,7 +605,7 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
                 retained.update(inspect(runner, scope, trace_check,
                                         [*sources, digests], first=91, guided=True, **field_evidence))
             return retain_with_targeted_reviews(retained)
-    if return_check:
+    if return_evidence and behavior_check:
         current_sources = [*current_sources, return_evidence]
     return inspect(runner, scope, trace, current_sources, batch=12, guided=guided, **field_evidence)
 
@@ -606,6 +618,8 @@ def specification_item_sources(bundle, op, sources, spec, item):
             "reason": "The authority is a placeholder or empty. The allocated parent or oracle does not supply "
                       "the missing normative source citation for this item.",
         }))
+    if issues := unsupported_pointer_obligation_issues(item):
+        result.append(tasks.source(UNSUPPORTED_POINTER_EVIDENCE, {"uspec": spec, "diagnostics": issues}))
     if claims := register_clear_claims(bundle, op, item):
         result.append(tasks.source(REGISTER_CLEAR_EVIDENCE, claims))
     if weak_claim := weak_callback_claim(bundle, op, item):
