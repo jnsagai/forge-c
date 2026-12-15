@@ -1708,6 +1708,33 @@ def build_variant_response_issues(item):
     return []
 
 
+def bind_draft_uspec_identifiers(draft, bindings):
+    corrected = {**draft, "items": [
+        {field: C_IDENTIFIER.sub(lambda token: bindings.get(token[0], token[0]), value)
+         if field in {"condition", "response", "oracle"} else value
+         for field, value in row.items()} for row in draft["items"]
+    ]}
+    return corrected if corrected != draft else None
+
+
+def bound_amendment_identifier_case(code, draft, issues):
+    """Keep authored clauses when the only missing evidence is exact delivered symbol casing."""
+    if not code or not draft.get("items") or not issues:
+        return None
+    symbols = set(C_IDENTIFIER.findall(strip_comments(code["text"])))
+    bindings = {}
+    for issue in issues:
+        match = re.fullmatch(r"SWE3_VENDOR_IDENTIFIER:([A-Za-z_]\w*):use the exact delivered identifier ([A-Za-z_]\w*)", issue)
+        if not match:
+            return None
+        alias, exact = match.groups()
+        if alias.casefold() != exact.casefold() or alias in symbols or exact not in symbols:
+            return None
+        if bindings.setdefault(alias, exact) != exact:
+            return None
+    return bind_draft_uspec_identifiers(draft, bindings)
+
+
 def bound_variant_retry(original, code, draft, issues):
     """Repair exact C symbol bindings in a two-variant draft without changing its test intent."""
     rows = draft.get("items", ())
@@ -1740,12 +1767,7 @@ def bound_variant_retry(original, code, draft, issues):
             return None
         if bindings.setdefault(alias, replacement) != replacement:
             return None
-    corrected = {**draft, "items": [
-        {field: C_IDENTIFIER.sub(lambda token: bindings.get(token[0], token[0]), value)
-         if field in {"condition", "response", "oracle"} else value
-         for field, value in row.items()} for row in rows
-    ]}
-    return corrected if corrected != draft else None
+    return bind_draft_uspec_identifiers(draft, bindings)
 
 
 def specification_behavior_issues(bundle, op, item, operation_code):
@@ -2967,8 +2989,11 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 if needs_scenario:
                     instructions += " Cite the supplied approved architecture scenario in the authority of each derived clause."
                     sources.append(tasks.source("approved-architecture-scenario", scenario))
+                retry = {}
+                if isinstance(runner, tasks.TaskRunner):
+                    retry["verified_retry"] = lambda draft, pending: bound_amendment_identifier_case(mat.get("code"), draft, pending)
                 fix = runner.perform("author", task, instructions, sources, schema, verify_amendment,
-                                     criteria=rules, repair=repair)
+                                     criteria=rules, repair=repair, **retry)
             proposed = fix["answer"]
             corrections.append(fix["receipt_sha256"])
         rendered = [spec_item(op, fields, mat.get("code")) for fields in proposed["items"]]

@@ -107,6 +107,25 @@ def test_swe3_contract_identifier_retry_cannot_rewrite_unaffected_fields(tmp_pat
 
 
 @pytest.mark.parametrize("family", ["TIMER", "SERIAL", "ANALOG"])
+def test_swe3_source_case_amendment_preserves_other_scope(family):
+    callback = f"{family}_DispatchCallback"
+    alias = callback.lower()
+    code = {"text": f"void Dispatch(void) {{ {callback}(); }}"}
+    item = {"form": "when", "condition": "the dispatch request is pending",
+            "response": f"call {alias}", "oracle": f"Observe {alias} once.",
+            "authority": f"Recorded alias {alias}", "requirements": ["SWR-002"]}
+    draft = {"items": [item, {**item, "response": "preserve the completion status", "oracle": "Read the status."}]}
+    issue = f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {callback}"
+    expected = {"items": [{**item, "response": f"call {callback}", "oracle": f"Observe {callback} once."}, draft["items"][1]]}
+    assert swe3_design.bound_amendment_identifier_case(code, draft, [issue]) == expected
+    assert swe3_design.bound_amendment_identifier_case(code, draft, [issue, "SWE3_USPEC_FORM"]) is None
+    ambiguous = {"text": code["text"] + f"\nvoid {alias}(void) {{}}"}
+    assert swe3_design.bound_amendment_identifier_case(ambiguous, draft, [issue]) is None
+    missing = {"text": "void Dispatch(void) { Report(); }"}
+    assert swe3_design.bound_amendment_identifier_case(missing, draft, [issue]) is None
+
+
+@pytest.mark.parametrize("family", ["TIMER", "SERIAL", "ANALOG"])
 @pytest.mark.parametrize("accept", [True, False, None])
 def test_swe3_variant_retry_confirms_exact_source_bindings(tmp_path, monkeypatch, family, accept):
     runner = object.__new__(tasks.TaskRunner)
