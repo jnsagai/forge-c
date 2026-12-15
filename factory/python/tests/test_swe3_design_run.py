@@ -1311,6 +1311,45 @@ def test_malformed_complex_form_allows_independent_actions_to_be_split(tmp_path,
     assert output["answer"]["items"] == [design.spec_item(op, item, code) for item in split]
 
 
+@pytest.mark.parametrize("family", ["Timer", "Serial"])
+def test_swe3_gives_first_ears_amendment_the_required_architecture_citation(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_Dispatch"
+    scenario = f"SC_{family}_EVENT"
+    code = {"path": "software/driver.c", "locator": f"{op}:L50-L60", "text": f"void {op}(void) {{ clear(); dispatch(); }}"}
+    authority = f"{code['path']}#{code['locator']}"
+    direct = {"form": "when", "condition": "the interrupt is enabled", "response": "clear the pending flag",
+              "oracle": "Observe the pending flag clear.", "authority": authority, "requirements": ["SWR-003"]}
+    derived = {"form": "complex", "condition": "when an event arrives, and where dispatch is enabled",
+               "response": "dispatch the pending event", "oracle": "Observe the pending event being delivered.",
+               "authority": authority, "requirements": []}
+    fixed = {**derived, "form": "when", "condition": "a pending event arrives while dispatch is enabled",
+             "authority": f"{authority}. Approved architecture scenario {scenario}."}
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author"
+            if task == f"propose-uspec-{op}":
+                answer = {"items": [direct, derived]}
+            else:
+                assert task == f"amend-uspec-{op}-2" and "Cite the supplied approved architecture scenario" in prompt
+                trace, = [source["text"] for source in evidence if source["path"] == "approved-architecture-scenario"]
+                assert trace == scenario
+                assert verify({"items": [{**fixed, "authority": authority}]})[0].startswith("SWE3_USPEC_ARCHITECTURE_TRACE:")
+                answer = {"items": [fixed]}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    monkeypatch.setattr(design, "operation_sources",
+                        lambda *_: {"direct": [{"id": "SWR-003"}], "code": code, "scenario": {"element": scenario}})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    output = design.spec_operation(Author(), {}, {}, op, {"answer": {}})
+    assert output["answer"]["items"] == [design.spec_item(op, item, code) for item in (direct, fixed)]
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 def test_retained_operation_repairs_only_the_specification_with_stale_evidence(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design, swe3_phase as phase, swe3_tasks as tasks

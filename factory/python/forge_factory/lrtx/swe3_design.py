@@ -2701,17 +2701,26 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 correction_sources.append(tasks.source(REGISTER_FIELD_EVIDENCE, register_field_oracles(bundle, mat.get("code"), row)))
             if "SWE3_USPEC_WEAK_CALLBACK_EFFECT" in issue_types:
                 correction_sources.append(tasks.source(WEAK_CALLBACK_EVIDENCE, weak_callback_claim(bundle, op, spec_item(op, row))))
-            fix = runner.perform(
-                "author",
-                f"amend-uspec-{op}-{index}",
+            task = f"amend-uspec-{op}-{index}"
+            instructions = (
                 f"Correct only this proposed obligation for {op}. {parent_scope}{scope}"
-                "Check the actual vendor code and hardware authority for each action. " + EARS_FORMAT,
-                [*material, tasks.source("item-to-correct", row), tasks.source("failed-checks", problems), *correction_sources],
-                tasks.obj(items=amendment),
-                verify_amendment,
-                criteria=author_rules(bundle),
-                repair=repair,
+                "Check the actual vendor code and hardware authority for each action. " + EARS_FORMAT
             )
+            sources = [*material, tasks.source("item-to-correct", row), tasks.source("failed-checks", problems),
+                       *correction_sources]
+            schema = tasks.obj(items=amendment)
+            rules = author_rules(bundle)
+            fix = None
+            needs_scenario = direct and scenario and not parents
+            if needs_scenario and isinstance(runner, tasks.TaskRunner):
+                fix = runner.perform("author", task, instructions, sources, schema, verify_amendment,
+                                     criteria=rules, repair=repair, receipt_only=True)
+            if fix is None:
+                if needs_scenario:
+                    instructions += " Cite the supplied approved architecture scenario in the authority of each derived clause."
+                    sources.append(tasks.source("approved-architecture-scenario", scenario))
+                fix = runner.perform("author", task, instructions, sources, schema, verify_amendment,
+                                     criteria=rules, repair=repair)
             proposed = fix["answer"]
             corrections.append(fix["receipt_sha256"])
         rendered = [spec_item(op, fields, mat.get("code")) for fields in proposed["items"]]
