@@ -1397,6 +1397,34 @@ def test_swe3_contract_repairs_only_a_uniquely_bound_called_identifier(module, c
     assert not design.contract_identifier_replacements(operation, signature, source, [binding, "NEW_DEFECT:answer"])
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "FUTURE"])
+def test_swe3_contract_feedback_explains_mixed_identifier_findings(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Mode_Configure"
+    selector = f"USE_HAL_{family}_REGISTER_CALLBACKS"
+    aliases = [f"USE_{family}_REGISTER_CALLBACKS", f"HAL_{family}_STATE_", f"HAL_{family}_Configure", "Unknown_Callback"]
+    code = f"""void {operation}(HandleTypeDef *handle) {{
+#if {selector} == 1
+    ConfigureCallback(handle);
+#endif
+    handle->State = HAL_{family}_STATE_READY;
+    handle->State = HAL_{family}_STATE_BUSY;
+}}"""
+    signature = {"params": [{"type": "HandleTypeDef *"}]}
+    issues = [f"SWE3_VENDOR_IDENTIFIER:{name}:use the exact sealed C or architecture identifier" for name in aliases]
+    assert not design.contract_identifier_replacements(operation, signature, code, issues)
+    hints = [design.contract_identifier_hint(operation, signature, code, name, issue, {})
+             for name, issue in zip(aliases, issues)]
+    assert hints[0] == f"use the exact delivered identifier {selector}"
+    assert hints[1].endswith(f"HAL_{family}_STATE_BUSY, HAL_{family}_STATE_READY.")
+    assert hints[2].startswith(f"use {operation} for references to this operation's own behavior.")
+    assert hints[3] is None
+    assert design.contract_identifier_hint(operation, signature, code, aliases[3], issues[3],
+                                           {aliases[3].casefold(): "VerifiedSibling"}).startswith(
+        "refer to the verified sibling operation VerifiedSibling")
+
+
 def test_swe3_bound_contract_receipt_completes_its_original_scoped_recovery(tmp_path):
     from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
     from forge_factory.lrtx.swe3_task_recovery import DeferredDraft, DraftRecovery, summary

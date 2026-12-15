@@ -640,11 +640,10 @@ def design_operation(runner, bundle, unit, op, repair=None):
         cited_identifiers = vendor_identifier_issues(bundle, op, doc)
         for index, issue in enumerate(cited_identifiers):
             category, name, message = issue.split(":", 2)
-            if (message == "use the exact sealed C or architecture identifier"
-                    and (sibling := sibling_names.get(name.casefold()))):
-                cited_identifiers[index] = (f"{category}:{name}:refer to the verified sibling operation {sibling} "
-                                            "only when supported by the sealed evidence. Preserve the distinction "
-                                            "between this operation and any separately invoked service.")
+            if message == "use the exact sealed C or architecture identifier":
+                hint = contract_identifier_hint(op, signature, code, name, issue, sibling_names)
+                if hint:
+                    cited_identifiers[index] = f"{category}:{name}:{hint}"
         if interfaces:
             cited_identifiers = [
                 f"{issue.rsplit(':', 1)[0]}:choose an applicable sealed interface from "
@@ -749,6 +748,27 @@ def contract_identifier_replacements(op, signature, code, issues):
         else:
             return {}
     return replacements
+
+
+def contract_identifier_hint(op, signature, code, name, issue, sibling_names):
+    """Explain each independently resolvable draft issue even when another identifier is ambiguous."""
+    if replacement := contract_identifier_replacements(op, signature, code, [issue]).get(name):
+        return f"use the exact delivered identifier {replacement}"
+    if sibling := sibling_names.get(name.casefold()):
+        return (f"refer to the verified sibling operation {sibling} only when supported by the sealed evidence. "
+                "Preserve the distinction between this operation and any separately invoked service.")
+    if name.endswith("_"):
+        members = sorted({symbol for symbol in C_IDENTIFIER.findall(code) if symbol.startswith(name) and symbol != name})
+        if 0 < len(members) <= 8:
+            return (f"this is an incomplete identifier. Use the complete applicable symbols from the delivered body: "
+                    f"{', '.join(members)}.")
+    operation_parts = op.split("_", 2)
+    if len(operation_parts) == 3:
+        namespace, family, suffix = operation_parts
+        if "_" in suffix and name == f"{namespace}_{family}_{suffix.rsplit('_', 1)[-1]}":
+            return (f"use {op} for references to this operation's own behavior. "
+                    "Use a separate service name only when the delivered source shows that call.")
+    return None
 
 
 def recover_contract_identifiers(runner, task, op, signature, code, instructions, sources, schema, verify, criteria):
