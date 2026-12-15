@@ -5362,3 +5362,24 @@ def test_swe3_reference_repair_can_bind_an_unranged_owning_operation(family):
                       f"peripheral.c#{malformed} and another claim", f"peripheral.c#HAL_{family}_Stop_DMA"):
         changed_issues = design.c_symbol_reference_issues(different, code, "SWE3_USPEC_AUTHORITY_UNRESOLVED")
         assert design.bound_unranged_operation_authority(bundle, operation, code, {**draft, "authority": different}, changed_issues) is None
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_attribution_restores_only_the_owning_operation_case(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Stop_DMA"
+    alias = f"HAL_{family.lower()}_Stop_DMA"
+    code = {"path": "drivers/peripheral.c", "locator": f"{operation}:L10-L14", "text": f"int {operation}(void) {{}}"}
+    draft = {"authority": f"peripheral.c#{alias}:L10-L14"}
+    original = design.authority_issues(draft, code)
+    assert len(original) == 1
+    assert design.bound_ranged_authority_case(operation, code, draft, original) == {
+        "authority": f"drivers/peripheral.c#{operation}:L10-L14",
+    }
+    for different in (f"unrelated/peripheral.c#{alias}:L10-L14", f"peripheral.c#{alias}:L11-L12",
+                      f"peripheral.c#{alias}:L9-L13", f"peripheral.c#HAL_{family}_Start_DMA:L10-L14"):
+        changed = {"authority": different}
+        assert design.bound_ranged_authority_case(operation, code, changed, design.authority_issues(changed, code)) is None
+    ambiguous = {**code, "support": [{**code, "locator": f"{alias}:L20-L24"}]}
+    assert design.bound_ranged_authority_case(operation, ambiguous, draft, design.authority_issues(draft, ambiguous)) is None

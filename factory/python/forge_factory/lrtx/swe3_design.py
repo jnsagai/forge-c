@@ -1989,6 +1989,24 @@ def bound_unranged_operation_authority(bundle, operation, code, draft, issues):
     return f"{path.as_posix()}#{location[0]}"
 
 
+def bound_ranged_authority_case(operation, code, draft, issues):
+    """Restore the case of the owning identifier in an otherwise exact authority locator."""
+    if not code or not (authority := draft.get("authority")) or len(issues) != 1:
+        return None
+    location = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", code["locator"])
+    cited = C_LOCATOR.fullmatch(authority.strip())
+    if not location or location[1] != operation or not cited or not cited["symbol"]:
+        return None
+    alias = cited["symbol"]
+    path = Path(code["path"])
+    if (alias == operation or alias.casefold() != operation.casefold()
+            or cited["file"] not in {path.name, path.as_posix()} or (cited["start"], cited["end"]) != location.group(2, 3)
+            or any(source["locator"].partition(":")[0] == alias for source in code.get("support", ()))
+            or issues != authority_issues(draft, code)):
+        return None
+    return {**draft, "authority": f"{path.as_posix()}#{location[0]}"}
+
+
 def bound_oracle_operation_separator(operation, code, draft, issues):
     """Restore the owning C identifier when an oracle's locator splits it with a dot."""
     if not code or not draft.get("oracle") or len(issues) != 1 or code["locator"].partition(":")[0] != operation:
@@ -3127,6 +3145,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             def verify_authority_scope(answer):
                 return verify_rows({"items": [{**row, "authority": bound_authority(answer)}]})
 
+            retry = {}
+            if isinstance(runner, tasks.TaskRunner):
+                retry["verified_retry"] = lambda draft, pending: bound_ranged_authority_case(op, mat.get("code"), draft, pending)
             fix = runner.perform(
                 "author",
                 f"attribute-uspec-{op}-{index}",
@@ -3136,6 +3157,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 verify_authority_scope,
                 criteria=author_rules(bundle),
                 repair=repair,
+                **retry,
             )
             proposed = {"items": [{**row, "authority": bound_authority(fix["answer"])}]}
             corrections.append(fix["receipt_sha256"])
