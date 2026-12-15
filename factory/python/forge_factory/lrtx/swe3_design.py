@@ -1191,6 +1191,40 @@ def bound_specification_citations(row, operation_code):
     return next(iter(candidates)), row["oracle"][:oracle.start(1)], oracle[1][oracle_ref.end():]
 
 
+def bound_support_citation_pair(row, operation_code):
+    """Repair the same damaged header citation in two fields while preserving their other citations."""
+    if not operation_code:
+        return None
+    oracle = re.search(r"\bLocator\s*:\s*", row["oracle"], re.I)
+    if not oracle:
+        return None
+    locations = c_excerpt_locations(operation_code)
+    authority_refs = [cite for cite in C_LOCATOR.finditer(row["authority"]) if not resolves_c_locator(cite, locations)]
+    oracle_refs = [cite for cite in C_LOCATOR.finditer(row["oracle"], oracle.end())
+                   if not resolves_c_locator(cite, locations)]
+    if len(authority_refs) != 1 or len(oracle_refs) != 1:
+        return None
+    authority_ref, oracle_ref = authority_refs[0], oracle_refs[0]
+    fields = ("file", "start", "end")
+    if any(authority_ref[field] != oracle_ref[field] for field in fields):
+        return None
+    shorthand = Path(authority_ref["file"])
+    symbol, misspelling = authority_ref["symbol"], oracle_ref["symbol"]
+    if (shorthand.parent != Path(".") or shorthand.suffix != ".h" or not symbol or not misspelling
+            or not any(symbol[:i] + symbol[i + 1:] == misspelling for i in range(len(symbol)))):
+        return None
+    begin, end = int(authority_ref["start"]), int(authority_ref["end"] or authority_ref["start"])
+    matching = {f"{path.as_posix()}#{name}:L{first}-L{last}" for path, name, first, last in locations
+                if path.suffix == ".h" and path.stem.startswith(shorthand.stem + "_")
+                and (name, first, last) == (symbol, begin, end)}
+    if len(matching) != 1:
+        return None
+    locator, = matching
+    corrected = {field: row[field][:cite.start()] + locator + row[field][cite.end():]
+                 for field, cite in (("authority", authority_ref), ("oracle", oracle_ref))}
+    return locator, corrected
+
+
 def callback_identifier_bindings(operation_code, text):
     families = set(re.findall(r"\bUSE_([A-Z0-9]+)_\1_REGISTER_CALLBACKS\b", text))
     mentioned = set(C_IDENTIFIER.findall(text))
@@ -2246,6 +2280,26 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 criteria=author_rules(bundle), repair=repair,
             )
             proposed = {"items": [bound_row(fix["answer"])]}
+            corrections.append(fix["receipt_sha256"])
+        elif (issue_types == {"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_USPEC_ORACLE_REFERENCE"}
+              and (support := bound_support_citation_pair(row, mat.get("code")))
+              and not verify_rows({"items": [{**row, **support[1]}]})):
+            target, corrected_fields = support
+
+            def verify_support_citation(answer):
+                if answer != {"locator": target}:
+                    return ["SWE3_USPEC_CITATION_BINDING:confirm the verified header locator for both citations"]
+                return verify_rows({"items": [{**row, **corrected_fields}]})
+
+            fix = runner.perform(
+                "author", f"bind-uspec-support-citation-{op}-{index}",
+                "Confirm the exact delivered header locator that supports the two assigned source references. "
+                "The factory replaces only those two citations and preserves the other evidence and obligation.",
+                [*material, tasks.source("item-to-correct", row), tasks.source("verified-header-locator", target)],
+                tasks.obj(locator={"type": "string", "enum": [target]}), verify_support_citation,
+                criteria=author_rules(bundle), reserve=1500, repair=repair,
+            )
+            proposed = {"items": [{**row, **corrected_fields}]}
             corrections.append(fix["receipt_sha256"])
         elif issue_types == {"SWE3_USPEC_AUTHORITY_UNRESOLVED", "SWE3_USPEC_ORACLE_REFERENCE"}:
             def verify_citation_fields(answer):

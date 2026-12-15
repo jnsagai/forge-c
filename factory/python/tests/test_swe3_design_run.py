@@ -98,6 +98,33 @@ def test_swe3_authority_recognizes_the_bound_parent_excerpt_of_a_cited_range():
         design.bind_authority_digests(f"{ref} (sha256 {parent[:12]})", incomplete)
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "FUTURE_DRIVER"])
+def test_swe3_binds_damaged_support_citations_without_rewriting_valid_neighbors(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op, macro = f"{family}_Disable", f"__HAL_{family}_DISABLE"
+    shorthand = "driver_hal.h"
+    exact_path = f"software/hal/driver_hal_{family.lower()}.h"
+    actual = f"{exact_path}#{macro}:L60-L66"
+    current = {"path": "software/hal/driver.c", "locator": f"{op}:L10-L14", "text": f"{macro}(handle);",
+               "support": [{"path": exact_path, "locator": f"{macro}:L60-L66", "text": f"#define {macro}(x) (x)"}]}
+    main = f"{current['path']}#{current['locator']}"
+    wrong = f"{shorthand}#{macro}:L60-L66"
+    misspelling = f"{shorthand}#{macro.replace('__HAL', '__AL')}:L60-L66"
+    row = {"authority": f"Reviewed scenario SC-01; {wrong}; {main}",
+           "oracle": f"Observe the disabled state. Locator: {misspelling}; {main}."}
+    assert design.bound_support_citation_pair(row, current) == (actual, {
+        "authority": row["authority"].replace(wrong, actual), "oracle": row["oracle"].replace(misspelling, actual),
+    })
+    unrelated = {**row, "oracle": row["oracle"].replace("L60-L66", "L61-L66")}
+    assert design.bound_support_citation_pair(unrelated, current) is None
+    conflicting = {**row, "oracle": row["oracle"].replace("__AL_", "__XX_")}
+    assert design.bound_support_citation_pair(conflicting, current) is None
+    second_header = {**current, "support": [*current["support"],
+                     {**current["support"][0], "path": "software/hal/driver_hal_alternate.h"}]}
+    assert design.bound_support_citation_pair(row, second_header) is None
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 def test_short_explicit_source_digest_requires_a_resolvable_reference(family):
     from forge_factory.lrtx import swe3_design as design
