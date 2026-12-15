@@ -5383,3 +5383,18 @@ def test_swe3_attribution_restores_only_the_owning_operation_case(family):
         assert design.bound_ranged_authority_case(operation, code, changed, design.authority_issues(changed, code)) is None
     ambiguous = {**code, "support": [{**code, "locator": f"{alias}:L20-L24"}]}
     assert design.bound_ranged_authority_case(operation, ambiguous, draft, design.authority_issues(draft, ambiguous)) is None
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_inline_template_token_is_rejected_before_review(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Configure"
+    row = {"form": "if", "condition": f"{operation} is called with an enabled handle",
+           "response": "return HAL_OK", "requirements": [], "authority": "Delivered implementation.",
+           "oracle": "Observe HAL_OK on return."}
+    for token in ("@argop@", "@OPERATION@", "@function@"):
+        invalid = {**row, "condition": row["condition"].replace(operation, token)}
+        issues = design.specification_issues(operation, set(), {"items": [design.spec_item(operation, invalid)]})
+        assert any(issue.startswith("SWE3_USPEC_SCHEMA_PLACEHOLDER:1:") for issue in issues)
+    assert not design.specification_issues(operation, set(), {"items": [design.spec_item(operation, row)]})
