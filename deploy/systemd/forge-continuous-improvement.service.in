@@ -1,0 +1,17 @@
+[Unit]
+Description=Forge-C continuous improvement agent
+After=network.target
+
+[Service]
+Type=simple
+Environment=@FORGE_PYTHONPATH@
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=@FORGE_PYTHON@ -m forge_factory.lrtx.continuous_improvement --config @FORGE_IMPROVEMENT_CONFIG@ run
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+UMask=0077
+Nice=10
+
+[Install]
+WantedBy=default.target
