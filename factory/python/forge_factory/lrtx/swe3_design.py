@@ -159,6 +159,7 @@ EARS_FORMAT = (
     "Choose directly allocated parent IDs only from the allowed list. Write the oracle and authoritative locator yourself."
 )
 SPECIFICATION_PLACEHOLDER = re.compile(r"<(?:string|integer|number|boolean|text|condition|response|statement|oracle|authority)>", re.I)
+SPECIFICATION_EMPTY_DRAFT_FIELD = re.compile(r"(?:[.\s…]+|placeholder|tbd|todo)", re.I)
 SPECIFICATION_BARE_CONDITION = re.compile(
     r"(?:\A|,)\s*(?:where|while|when|if)\s+(?:placeholder|condition|trigger|state|feature|tbd|todo)\s*,",
     re.I,
@@ -2637,6 +2638,11 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         return specification_authority_issues(bundle, op, item, mat.get("code"))
 
     def covers_parents(doc):
+        content = (row[field].strip() for row in doc["items"] for field in ("response", "oracle", "authority"))
+        if all(SPECIFICATION_EMPTY_DRAFT_FIELD.fullmatch(text) or SPECIFICATION_PLACEHOLDER.fullmatch(text)
+               for text in content):
+            return ["SWE3_USPEC_PROPOSAL_EMPTY:replace the template with supported obligations for this operation. "
+                    "Give every submitted obligation its own behavior, test oracle and exact source locator."]
         allocated = {parent for row in doc["items"] for parent in row["requirements"]}
         if allocated != direct:
             return ["SWE3_DIRECT_REQUIREMENTS:cover exactly " + ", ".join(sorted(direct))]
