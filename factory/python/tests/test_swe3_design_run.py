@@ -475,6 +475,8 @@ def test_uspec_trace_alignment_preserves_operation_coverage(tmp_path, monkeypatc
     ("returns void", "return void"),
     ("accepts an operation handle", "accept an operation handle"),
     ("returns_error when the status is invalid", "returns_error when the status is invalid"),
+    ("do not acquire the caller's lock", "not acquire the caller's lock"),
+    ("record the 'do not start' reason", "record the 'do not start' reason"),
 ])
 def test_uspec_uses_the_base_verb_after_its_generated_modal(family, draft, expected):
     from forge_factory.lrtx import swe3_design as design

@@ -212,7 +212,8 @@ def spec_item(operation, fields, operation_code=None):
     response = fields["response"].strip().rstrip(".").rstrip()
     # Remove only the identical structural wrapper. A different actor or second obligation still fails validation.
     response = re.sub(rf"^(?i:the\s+){re.escape(operation)}(?i:\s+function\s+shall)\s+", "", response, count=1)
-    # Only repair known inflections immediately after the generated modal.
+    # Normalize only the start of the response after the generated modal.
+    response = re.sub(r"^do\s+not\s+(?=[a-z])", "not ", response, count=1, flags=re.I)
     if first := re.match(r"[a-z]+(?=\s)", response):
         response = SPECIFICATION_MODAL_VERBS.get(first[0], first[0]) + response[first.end():]
     if not response:
