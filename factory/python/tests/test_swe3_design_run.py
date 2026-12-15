@@ -4298,6 +4298,46 @@ def test_state_view_requires_transitions_for_each_declared_state():
     assert diagram_source(view).count("-->") == 4
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_state_view_tracks_progress_per_disconnected_state(tmp_path, monkeypatch, family):
+    from collections import Counter
+
+    from forge_factory.lrtx import swe3_design as design, tools
+
+    init = f"HAL_{family}_Init"
+    ready, pending, unlocked = f"HAL_{family}_READY", f"HAL_{family}_QUEUE_PENDING", f"HAL_{family}_UNLOCKED"
+    bundle = {"catalog": {init: {"text": f"dev->State = {ready}; dev->QueueState = {pending}; dev->Lock = {unlocked};"}}}
+    transitions = [
+        {"source": "INITIAL", "target": state, "relationship": f"{init} initializes {member} to {state}"}
+        for state, member in ((ready, "State"), (pending, "QueueState"), (unlocked, "Lock"))
+    ]
+    renders = []
+    monkeypatch.setattr(design, "render_diagram", lambda diagram: renders.append(diagram))
+    monkeypatch.setattr(tools, "call", lambda *a: {"status": "PASS"})
+
+    class Author:
+        ws = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            if task.startswith("declare-"):
+                answer = {"states": [ready, pending, unlocked]}
+            else:
+                answer = {"transitions": transitions, "rationale": "Separate members have independent initializations."}
+                both = verify({**answer, "transitions": transitions[:1]})
+                one = verify({**answer, "transitions": transitions[:2]})
+                assert Counter(one) < Counter(both)
+                assert len(one) == 1 and f":{unlocked}:" in one[0] and "assigns this value to Lock" in one[0]
+                assert any(f":{pending}:" in issue and "assigns this value to QueueState" in issue for issue in both)
+                assert renders == []
+            assert role == "author" and not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    result = design.design_view(Author(), {"id": "SWU-HAL-01", "responsibility": "Handle initialization"},
+                                "state", {init: {}}, bundle=bundle)
+    assert result["answer"]["transitions"] == transitions
+    assert len(renders) == 1
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
 def test_state_view_retries_unlabelled_transitions_before_rendering(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design, tools

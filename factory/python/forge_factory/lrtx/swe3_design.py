@@ -2867,11 +2867,15 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
     return receipt
 
 
+def unconnected_states(states, transitions):
+    connected = {row[key] for row in transitions for key in ("source", "target")}
+    return sorted(set(states) - connected)
+
+
 def diagram_source(answer):
     """Keep authored PlantUML statements intact, with transport-independent physical lines."""
     if "states" in answer:
-        connected = {row[key] for row in answer["transitions"] for key in ("source", "target")}
-        if missing := sorted(set(answer["states"]) - connected):
+        if missing := unconnected_states(answer["states"], answer["transitions"]):
             raise ValueError(
                 "SWE3_DIAGRAM_UNCONNECTED_STATES:"
                 + ", ".join(missing)
@@ -2901,6 +2905,21 @@ def state_transition_issues(transitions):
         if " ".join(re.findall(r"[a-z0-9]+", row["relationship"].casefold())) in filler
         or not re.search(r"\w", row["relationship"])
     ]
+
+
+def state_connection_issues(states, transitions, constants):
+    """Keep every disconnected state independently actionable throughout retries."""
+    issues = []
+    for state in unconnected_states(states, transitions):
+        members = [member for member, values in constants.items() if state in values]
+        detail = (
+            f" The delivered code assigns this value to {members[0]}. "
+            "Show a transition or initialization for that member's own lifecycle."
+            if len(members) == 1 else ""
+        )
+        issues.append(f"SWE3_DIAGRAM_UNCONNECTED_STATES:{state}:add a source-supported transition with its "
+                      f"trigger, guard and effect.{detail}")
+    return issues
 
 
 def state_inventory_issues(names, operations, functions):
@@ -3800,8 +3819,12 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
 
     def verify(doc):
         try:
-            if kind == "state" and (issues := state_transition_issues(doc.get("transitions", ()))):
-                return issues
+            if kind == "state":
+                transitions = doc.get("transitions", ())
+                issues = state_transition_issues(transitions)
+                issues.extend(state_connection_issues(elements.get("states", ()), transitions, constants))
+                if issues:
+                    return issues
             if source_elements:
                 doc = bind_static_relationships(doc, signatures, elements["elements"], static_identifiers)
                 issues = [issue for edge in doc["relationships"] for issue in lock_acquisition_issues(
