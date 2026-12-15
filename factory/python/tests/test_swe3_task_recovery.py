@@ -11,7 +11,7 @@ from forge_factory.common import REPO_ROOT
 from forge_factory.lrtx import swe3_design, swe3_floor, swe3_order, swe3_phase, swe3_review, swe3_tasks as tasks
 from forge_factory.lrtx.swe3_checkpoint_import import import_checkpoints
 from forge_factory.lrtx.swe3_handoff import review_profile
-from forge_factory.lrtx.swe3_task_recovery import DraftRecovery, dispatch, summary
+from forge_factory.lrtx.swe3_task_recovery import DeferredDraft, DraftRecovery, dispatch, summary
 
 
 def test_swe3_checkpoint_import_cannot_submit_a_missing_model_task(tmp_path, monkeypatch):
@@ -423,6 +423,47 @@ def test_swe3_interrupted_scoped_retry_defers_the_same_verified_draft(tmp_path, 
     assert len(list((tmp_path / "tasks/design-Transfer_Stop").glob("*.json"))) == 3
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_reference_repair_timeout_preserves_its_draft(tmp_path, monkeypatch, family):
+    operation = f"HAL_{family}_Reset"
+    task = f"correct-uspec-references-{operation}-2"
+    order = {"order_sha256": "1" * 64, "work_order": "WO-scoped-reference"}
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
+    runner.roles, runner.intake = {"author": "local-author"}, {}
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    recovery = runner.draft_recovery = DraftRecovery(tmp_path, order)
+    schema = tasks.obj(authority=tasks.TEXT)
+    draft = {"authority": f"{operation} at a mistyped locator"}
+    issues = ["SWE3_USPEC_AUTHORITY_UNRESOLVED:use the exact sealed locator"]
+    replies = iter(({"errors": [], "doc": draft},
+                    {"errors": ["CALL_FAILED:timed out"], "doc": None, "timed_out": True}))
+    timeouts = []
+
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "fixture"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+
+    def call(packet, *, timeout=None, **_):
+        assert packet["output_schema"] == schema
+        timeouts.append(timeout)
+        return next(replies)
+
+    monkeypatch.setattr(tasks.structured, "call", call)
+    with recovery.scoped("specification", f"{family}-UNIT", operation), pytest.raises(DeferredDraft) as stopped:
+        runner.perform("author", task, "Correct the supplied authority reference.", [], schema,
+                       lambda _: issues, reserve=1500, request_timeout=180)
+
+    request_path = stopped.value.args[0]
+    request = tasks.read(request_path)
+    assert timeouts == [180, 180]
+    assert request["state"] == "REQUESTED" and request["issues"] == issues
+    proposal = request_path.parent / f"proposal-{request['proposal']}.json"
+    assert tasks.checked_receipt(proposal, request["key"], seal="proposal_sha256")["answer"] == draft
+
+
 @pytest.mark.parametrize("error_type", [TimeoutError, ConnectionRefusedError])
 def test_swe3_structured_call_only_tags_an_actual_timeout(monkeypatch, error_type):
     import urllib.error
@@ -729,7 +770,11 @@ def test_swe3_verified_correction_requires_an_exact_author_confirmation(tmp_path
         **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
     })
     monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
-    monkeypatch.setattr(tasks.structured, "call", lambda *a, **k: {"errors": [], "doc": response})
+    def call(packet, *, timeout=None, **_):
+        assert timeout == 180 and packet["output_reserve"] == 1500
+        return {"errors": [], "doc": response}
+
+    monkeypatch.setattr(tasks.structured, "call", call)
     def run():
         return runner.perform("author", "attribute-init", "Correct one authority.", [],
                               tasks.obj(items=tasks.array(tasks.TEXT, 1)), lambda answer: [])

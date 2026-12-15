@@ -3235,6 +3235,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                  tasks.source("failed-reference-checks", problems)],
                 tasks.obj(**{field: T for field in sorted(scope)}), verify_references,
                 criteria=author_rules(bundle), reserve=1500, repair=repair,
+                request_timeout=tasks.SCOPED_AUTHOR_REPAIR_TIMEOUT,
                 **retry,
             )
             proposed = {"items": [{**row, **expand_reference_identifiers(row, fix["answer"], scope)}]}

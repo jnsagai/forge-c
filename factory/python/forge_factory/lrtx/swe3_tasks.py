@@ -236,7 +236,7 @@ class TaskRunner:
                 output_schema=reply_schema,
                 previous=None if verified else previous,
                 findings=issues,
-                output_reserve=min(reserve, 1500) if verified else reserve,
+                output_reserve=min(reserve, 1500) if verified or confirmation else reserve,
                 sources_first=role == "inspector",
                 **({"keep_fixed": {"findings": sorted(fixed)}} if correcting and fixed else {}),
             )
@@ -348,7 +348,7 @@ class TaskRunner:
                 if affected and set(affected) < schema["properties"].keys():
                     fields = affected
             p = first if n == 1 and previous is None and not grant else packet(previous, issues, retained, fields, verified)
-            budget = p["accounting"]["estimated_prompt_tokens"] + (min(reserve, 1500) if verified else reserve)
+            budget = p["accounting"]["estimated_prompt_tokens"] + (min(reserve, 1500) if verified or confirmation else reserve)
             if budget > self.context:
                 raise ValueError(f"SWE3_REPARTITION_REQUIRED:{task}:{budget}")
             note = {"task": task, "role": agent, "model": model, "attempt": first_visit + n, "at": utc_now(), "key": key}
@@ -362,7 +362,8 @@ class TaskRunner:
                         raise ValueError("SWE3_RECOVERY_GATEWAY_CHANGED_HOST")
                     url = answer_url
             timeout = request_timeout
-            scoped = bool(fields or verified)
+            expressly_bounded = role == "author" and (request_timeout is not None or confirmation is not None)
+            scoped = bool(fields or verified or expressly_bounded)
             if scoped and (timeout is None or timeout > SCOPED_AUTHOR_REPAIR_TIMEOUT):
                 timeout = SCOPED_AUTHOR_REPAIR_TIMEOUT
             call_options = {"timeout": timeout} if timeout is not None else {}
@@ -427,7 +428,8 @@ class TaskRunner:
                 retained = previous != best_draft or issues != best_issues
                 previous, issues = best_draft, best_issues
             remaining = 3 if progress else remaining - 1
-            if verified and (scoped_timeout or scoped_truncation) and recovery and recovery.scope:
+            interrupted = scoped_timeout or scoped_truncation
+            if (verified or expressly_bounded) and interrupted and recovery and recovery.scope and best_proposal:
                 remaining = 0
             terminal_call = any(e.startswith("CALL_REFUSED") and not any(x in e for x in ("EMPTY", "TIMEOUT"))
                                 for e in last_issues)
@@ -462,7 +464,6 @@ class TaskRunner:
             if checkpoint_retry:
                 save(self.run / "activity.json", {**note, "state": "RETRY_CHECKPOINT"})
                 raise ContinueStage(best_proposal["proposal_sha256"])
-        interrupted = scoped_timeout or scoped_truncation
         if recovery and recovery.scope and best_proposal and best_issues and (not ans["errors"] or interrupted):
             save(draft_path, best_proposal)
             recovery.defer(task, key, best_proposal["proposal_sha256"], best_issues, grant)
