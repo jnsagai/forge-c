@@ -1764,6 +1764,25 @@ def bound_amendment_identifier_case(code, draft, issues):
     return bind_draft_uspec_identifiers(draft, bindings)
 
 
+def bound_register_oracle_operation_case(bundle, operation, code, draft, issues):
+    """Keep the corrected register oracle and bind case aliases to delivered operations."""
+    oracle = draft.get("oracle")
+    if not code or not oracle or len(issues) != 2:
+        return None
+    own = source_identifier_case_issues(oracle, {operation}, {operation}, "SWE3_USPEC_ORACLE_SYMBOL_CASE")
+    if not own or sorted(issues) != sorted(own + c_symbol_reference_issues(oracle, code, "SWE3_USPEC_ORACLE_REFERENCE")):
+        return None
+    cited = list(C_SYMBOL_REFERENCE.finditer(oracle))
+    own_alias = own[0].split(":", 2)[1]
+    if (len(own) != 1
+            or not any(ref["marked"] == own_alias and matches_c_file(Path(code["path"]), ref["file"]) for ref in cited)):
+        return None
+    known = {operation, *bundle.get("functions", {})}
+    aliases = source_identifier_case_issues(oracle, known, known, "SWE3_USPEC_ORACLE_SYMBOL_CASE")
+    fixed = {issue.split(":", 2)[1]: issue.rsplit(" ", 1)[1] for issue in aliases}
+    return {**draft, "oracle": C_IDENTIFIER.sub(lambda token: fixed.get(token[0], token[0]), oracle)}
+
+
 def bound_variant_retry(original, code, draft, issues):
     """Repair exact C symbol bindings in a two-variant draft without changing its test intent."""
     rows = draft.get("items", ())
@@ -2817,6 +2836,11 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     return scope_issues
                 return verify_rows({"items": [{**row, **answer}]})
 
+            retry = {}
+            if isinstance(runner, tasks.TaskRunner):
+                retry["verified_retry"] = lambda draft, pending: bound_register_oracle_operation_case(
+                    bundle, op, mat.get("code"), draft, pending,
+                )
             fix = runner.perform(
                 "author",
                 f"correct-uspec-register-scope-{op}-{index}",
@@ -2833,6 +2857,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 criteria=author_rules(bundle),
                 reserve=1500,
                 repair=repair,
+                **retry,
             )
             proposed = {"items": [{**row, **fix["answer"]}]}
             corrections.append(fix["receipt_sha256"])

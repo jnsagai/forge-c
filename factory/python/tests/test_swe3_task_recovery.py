@@ -107,6 +107,29 @@ def test_swe3_contract_identifier_retry_cannot_rewrite_unaffected_fields(tmp_pat
 
 
 @pytest.mark.parametrize("family", ["TIMER", "SERIAL", "ANALOG"])
+def test_swe3_register_oracle_retry_keeps_observation_and_scope(family):
+    operation = f"HAL_{family}_PlatformDeInit"
+    caller = f"HAL_{family}_DeInit"
+    code = {"path": "software/driver.c", "locator": f"{operation}:L10-L14",
+            "text": f"void {operation}(void) {{}}"}
+    bundle = {"functions": {caller: {}}}
+    oracle = f"Observe software/driver.c#{operation.lower()} with no register access during {caller.lower()}."
+    draft = {"oracle": oracle, "response": "leave the register unchanged"}
+    error = "SWE3_USPEC_ORACLE_SYMBOL_CASE"
+    issues = (
+        swe3_design.source_identifier_case_issues(oracle, {operation}, {operation}, error)
+        + swe3_design.c_symbol_reference_issues(oracle, code, "SWE3_USPEC_ORACLE_REFERENCE")
+    )
+    expected = {**draft, "oracle": oracle.replace(operation.lower(), operation).replace(caller.lower(), caller)}
+    assert len(issues) == 2
+    assert swe3_design.bound_register_oracle_operation_case(bundle, operation, code, draft, issues) == expected
+    assert not swe3_design.bound_register_oracle_operation_case(bundle, operation, code, draft, issues[:1])
+    assert not swe3_design.bound_register_oracle_operation_case(
+        bundle, operation, code, draft, [issues[0], "SWE3_USPEC_ORACLE_REFERENCE:another.c"],
+    )
+
+
+@pytest.mark.parametrize("family", ["TIMER", "SERIAL", "ANALOG"])
 def test_swe3_bound_operation_locator_requires_matching_source_digest(family):
     from hashlib import sha256
 
