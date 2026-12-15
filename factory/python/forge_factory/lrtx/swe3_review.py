@@ -3,6 +3,7 @@
 import json
 import re
 from collections import Counter, defaultdict
+from functools import lru_cache
 
 from ..common import load_yaml, sha256_bytes, sha256_file
 from . import swe3_tasks as tasks
@@ -559,7 +560,7 @@ def specification_digest_evidence(bundle, op, operation, item):
 
 
 def inspect_specification(runner, scope, checks, sources, *, guided, digests=None, prior_scope=None,
-                          register_field_groups=(), return_evidence=None):
+                          register_field_groups=(), return_evidence=None, prior_design_sources=()):
     trace = [(key, detail + " Compare digests only against their declared scope in the verified C fingerprint evidence."
               if key == "IQ-12" and digests else detail) for key, detail in checks]
     trace_check = [row for row in trace if row[0] == "IQ-12"]
@@ -598,6 +599,24 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
         if retained is None and behavior_check:
             retained = inspect(runner, scope, trace, current_sources, batch=12, guided=True, receipt_only=True,
                                **field_evidence)
+        if retained is None and prior_design_sources:
+            retained = inspect(runner, scope, trace, current_sources, batch=12, guided=True, receipt_only=True,
+                               **field_evidence)
+            for receipt, design_source in prior_design_sources:
+                if retained is not None:
+                    break
+                earlier = [design_source if source["path"] == "unit-design" else source for source in reusable_sources]
+                alternate = inspect(runner, scope, checks, earlier, batch=12, receipt_only=True, **field_evidence)
+                if alternate is None:
+                    if digests:
+                        earlier.append(digests)
+                    alternate = inspect(runner, scope, trace, earlier, batch=12, guided=True, receipt_only=True,
+                                        **field_evidence)
+                if alternate is not None and not any(
+                    receipt[:12] in row.get(field, "") for row in alternate.values()
+                    for field in ("quotation", "evaluation", "action", "target")
+                ):
+                    retained = alternate
         if retained is not None:
             prior_trace = retained.get("IQ-12", {})
             feedback = " ".join(prior_trace.get(key, "") for key in ("evaluation", "action"))
@@ -643,11 +662,49 @@ def specification_return_evidence(bundle, op, operation, item):
     return None
 
 
+@lru_cache(maxsize=256)
+def prior_operation_contracts(root, previous, unit, operation):
+    """Read immutable operation-contract checkpoints from the verified order lineage."""
+    from .swe3_order import load_order
+    from .swe3_phase import checkpoint
+
+    scope = f"{unit}-{operation}"
+    contracts = []
+    for ancestor in tasks.previous_orders(root, previous):
+        if ancestor == root:
+            continue
+        earlier = load_order(ancestor)
+        if (ancestor / "stages" / f"unit-{scope}-operation-contract.json").is_file():
+            receipt = checkpoint(ancestor, earlier, scope, "operation-contract")
+        elif (ancestor / "stages" / f"unit-{unit}-contracts.json").is_file():
+            receipt = checkpoint(ancestor, earlier, unit, "contracts").get(operation)
+        else:
+            continue
+        if not receipt or receipt["receipt_sha256"] != identity({
+            key: value for key, value in receipt.items() if key != "receipt_sha256"
+        }):
+            continue
+        contracts.append(receipt)
+    return tuple(contracts)
+
+
+def equivalent_design_sources(runner, unit, op, operation):
+    if (not isinstance(runner, tasks.TaskRunner) or not runner.previous
+            or "design_receipt" not in operation or "detailed_design" not in operation):
+        return ()
+    old_ids = dict.fromkeys(
+        receipt["receipt_sha256"] for receipt in prior_operation_contracts(runner.run, runner.previous, unit["id"], op)
+        if receipt["answer"] == operation["detailed_design"] and receipt["receipt_sha256"] != operation["design_receipt"]
+    )
+    return tuple((receipt, tasks.source("unit-design", {**operation, "design_receipt": receipt})) for receipt in old_ids)
+
+
 def inspect_operation_items(runner, unit, op, operation, items, bundle, profile, *, guided):
     if not items:
         return {}
     checks = [(row["id"], str(row)) for row in profile["uspec_quality"]["individual"]]
     sources = [*op_material(bundle, unit, op), tasks.source("unit-design", operation)]
+    prior_design_sources = equivalent_design_sources(runner, unit, op, operation) if guided else ()
     register_field_groups = register_clear_groups(bundle, op)
     verdicts = {}
     for spec, item in items.items():
@@ -665,7 +722,8 @@ def inspect_operation_items(runner, unit, op, operation, items, bundle, profile,
         verdicts[spec] = inspect_specification(runner, spec, checks, item_sources,
                                               guided=guided, digests=digests, prior_scope=prior_scope,
                                               register_field_groups=register_field_groups,
-                                              return_evidence=specification_return_evidence(bundle, op, operation, item))
+                                              return_evidence=specification_return_evidence(bundle, op, operation, item),
+                                              prior_design_sources=prior_design_sources)
     return verdicts
 
 

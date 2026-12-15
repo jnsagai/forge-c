@@ -805,6 +805,53 @@ def test_typed_source_digests_are_verified_and_reinspect_only_the_affected_trace
 
 
 @pytest.mark.parametrize("peripheral", ["TIM", "SPI"])
+@pytest.mark.parametrize("case", ["same-contract", "changed-contract", "cites-previous-receipt"])
+def test_swe3_retains_independent_item_verdicts_after_equivalent_contract_reseal(tmp_path, monkeypatch, peripheral, case):
+    from forge_factory.lrtx import swe3_order as orders, swe3_phase as phase
+
+    root, previous = tmp_path / "current", tmp_path / "previous"
+    active = {"order_sha256": tasks.identity("current")}
+    earlier = {"order_sha256": tasks.identity("previous")}
+    runner = object.__new__(tasks.TaskRunner)
+    runner.previous, runner.run = previous, root
+    unit = {"id": "SWU-HAL-01"}
+    name = f"HAL_{peripheral}_Stop"
+    scope = "USPEC-HAL-01-01001"
+    payload = {"answer": {"effect": "Stop the peripheral."}, "task": f"design-{name}", "at": "original"}
+    original = {**payload, "receipt_sha256": tasks.identity(payload)}
+    original_id = original["receipt_sha256"]
+    phase.checkpoint(previous, earlier, f"{unit['id']}-{name}", "operation-contract", lambda: original)
+    monkeypatch.setattr(tasks, "previous_orders", lambda *args: iter((root, previous)))
+    monkeypatch.setattr(orders, "load_order", lambda path: earlier if path == previous else active)
+    monkeypatch.setattr(review, "op_material", lambda *_: [])
+    monkeypatch.setattr(review, "register_clear_groups", lambda *_: ())
+    operation = {"design_receipt": "a" * 64, "detailed_design": original["answer"]}
+    if case == "changed-contract":
+        operation["detailed_design"] = {"effect": "Stop the peripheral and raise an interrupt."}
+    old_verdict = {"status": "PASS", "receipt": "previous-independent-review",
+                   "quotation": original_id[:12] if case == "cites-previous-receipt" else "Stop the peripheral."}
+    fresh_verdict = {"status": "PASS", "receipt": "current-independent-review"}
+    seen = []
+
+    def inspect(_, __, checks, inputs, **kwargs):
+        source = json.loads(next(item["text"] for item in inputs if item["path"] == "unit-design"))
+        lookup = kwargs.get("receipt_only", False)
+        seen.append((source["design_receipt"], lookup))
+        if source["design_receipt"] == original_id:
+            assert lookup and source["detailed_design"] == original["answer"]
+            return {"IQ-01": old_verdict}
+        return None if lookup else {"IQ-01": fresh_verdict}
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    profile = {"uspec_quality": {"individual": [{"id": "IQ-01"}]}}
+    item = {"statement": f"The {name} function shall stop the peripheral.", "oracle": "Observe control state."}
+    result = review.inspect_operation_items(runner, unit, name, operation, {scope: item}, {}, profile, guided=True)[scope]
+    assert result["IQ-01"] == (old_verdict if case == "same-contract" else fresh_verdict)
+    assert any(receipt == original_id for receipt, _ in seen) == (case != "changed-contract")
+    assert any(not lookup for _, lookup in seen) == (case != "same-contract")
+
+
+@pytest.mark.parametrize("peripheral", ["TIM", "SPI"])
 def test_digest_annotation_reuses_only_independently_reviewed_unchanged_criteria(tmp_path, monkeypatch, peripheral):
     from forge_factory.common import sha256_bytes
 
