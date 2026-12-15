@@ -5247,3 +5247,51 @@ def test_assertion_bound_claim_reopens_only_the_affected_condition(family, field
         other = {**macro, "text": f"#define {predicate}(handle, __VALUE__) {different_expression}"}
         assert not design.assertion_predicate_bound_issues({**code, "support": [other]}, item)
     assert not design.assertion_predicate_bound_issues({**code, "support": [macro, macro]}, item)
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_weak_callback_repair_confines_the_author_to_the_delivered_body(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_DefaultCallback"
+    scenario = f"SC_{family}_01"
+    body = f"__weak void {operation}(void) {{ }}"
+    code = {"text": body, "path": "driver.c", "locator": f"{operation}:L10-L14",
+            "sha256": design.sha256_bytes(body.encode())}
+    (tmp_path / code["path"]).write_text(body)
+    bundle = {"source": tmp_path, "delivery": {"files": [{"path": code["path"], "sha256": code["sha256"]}]},
+              "functions": {operation: {"returns": "void", "params": []}},
+              "handoff": {"design": {"scenarios": [{"element": scenario}]}},
+              "catalog": {operation: code}}
+    authority = f"Approved architecture scenario {scenario} and driver.c#{code['locator']}."
+    raw = {"form": "unconditional", "condition": "", "response": "dispatch the default callback",
+           "requirements": [], "authority": authority, "oracle": "Observe the default callback call."}
+    revised = {**raw, "response": "return without dispatching a callback",
+               "oracle": "Inspect the delivered function body and confirm it contains no callback call."}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {
+        "direct": [], "scenario": {"element": scenario}, "code": code,
+    })
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    calls = []
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kw):
+            assert role == "author"
+            calls.append(task)
+            if task.startswith("propose-uspec-"):
+                answer = {"items": [raw]}
+            else:
+                assert schema["properties"]["items"]["maxItems"] == 1
+                assert f"driver.c#{code['locator']}" in prompt and "application overrides" in prompt
+                assert any(source["path"] == design.WEAK_CALLBACK_EVIDENCE for source in evidence)
+                extra = {**revised, "response": "leave the peripheral state unchanged"}
+                assert verify({"items": [revised, extra]})[0].startswith("SWE3_USPEC_AMENDMENT_SCOPE:")
+                answer = {"items": [revised]}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    result = design.spec_operation(Author(), bundle, {}, operation, {"answer": {}})
+    assert calls == [f"propose-uspec-{operation}", f"amend-uspec-{operation}-1"]
+    assert result["answer"]["items"] == [design.spec_item(operation, revised, code)]

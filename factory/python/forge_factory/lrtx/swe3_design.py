@@ -3343,6 +3343,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             scoped = trace_only or (not split_actions and not build_variant_scope and bool(issue_types.intersection({
                 "SWE3_USPEC_FORM", "SWE3_USPEC_CONDITION", "SWE3_USPEC_PRECONDITION_STATUS",
                 "SWE3_USPEC_SCHEMA_PLACEHOLDER", "SWE3_USPEC_ASSERTION_BUILD_SCOPE", "SWE3_USPEC_EVENT_TEST_ISOLATION",
+                "SWE3_USPEC_WEAK_CALLBACK_EFFECT",
             })) and not any("EARS_NOT_ATOMIC" in issue for issue in problems))
             amendment = tasks.array(spec_item_schema(parents), 2 if split_actions else 1)
             if scoped:
@@ -3387,7 +3388,10 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             if "SWE3_USPEC_REGISTER_FIELD_MASK" in issue_types:
                 correction_sources.append(tasks.source(REGISTER_FIELD_EVIDENCE, register_field_oracles(bundle, mat.get("code"), row)))
             if "SWE3_USPEC_WEAK_CALLBACK_EFFECT" in issue_types:
-                correction_sources.append(tasks.source(WEAK_CALLBACK_EVIDENCE, weak_callback_claim(bundle, op, spec_item(op, row))))
+                evidence = weak_callback_claim(bundle, op, spec_item(op, row))
+                correction_sources.append(tasks.source(WEAK_CALLBACK_EVIDENCE, evidence))
+                scope += (f"Verify only the delivered weak function body at {evidence['path']}#{evidence['locator']}. "
+                          "Leave the caller's dispatch, application overrides, and their hardware or locking effects outside this obligation. ")
             task = f"amend-uspec-{op}-{index}"
             instructions = (
                 f"Correct only this proposed obligation for {op}. {parent_scope}{scope}"
