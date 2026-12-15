@@ -256,32 +256,55 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
         trace_only = bool(design.empty_trace_claim_issues(original, index + 1)) and all(
             issue.startswith("SWE3_USPEC_DIRECT_TRACE:") for issue in issues
         )
-        guidance = ""
+        item_schema = design.spec_item_schema(parents)
+        correction_sources = []
+        brief = (
+            "Correct only the inherited specification against the supplied implementation and failed checks. "
+            "Preserve its supported behavior, parent requirements and test intent. "
+            "If distinct actions require separate test oracles, supply separate clauses. "
+        )
         if (material.get("assertions", {}).get("assert_param_effect") == "NO_OP"
                 and any(issue.startswith("SWE3_USPEC_ASSERTION_BUILD_SCOPE:") for issue in issues)):
-            guidance = (
+            brief += (
                 "Describe only the approved build in each normative item. Verify the no-op by inspecting the "
                 "approved preprocessed implementation. Preserve the supported invocation precondition. "
                 "Record optional build behavior as design context when applicable. "
             )
         if trace_only:
-            guidance = ("Correct only the trace for this item. Keep the statement and test oracle unchanged. "
-                        "Retain a direct parent only when the approved allocation supports this obligation. "
-                        "If the behavior is scenario-derived, cite the approved scenario and keep direct coverage "
-                        "for the operation across its specifications. ")
+            sibling_parents = {
+                parent for sibling_index, sibling in enumerate([*items, *added]) if sibling_index != index
+                for parent in sibling["requirements"]
+            }
+            required_parents = parents - sibling_parents
+            brief = (
+                "Correct the authority and direct parent links for this inherited obligation using the supplied "
+                "allocation. Keep the required parent links listed in the correction evidence. Keep other links "
+                "only when the allocation directly supports this obligation. Cite the approved architecture "
+                "scenario for an obligation without direct parents. The factory preserves the statement and oracle."
+            )
+            correction_sources.append(tasks.source("required-direct-parents", sorted(required_parents)))
+            fields = item_schema["properties"]
+            schema = tasks.obj(authority=fields["authority"], requirements=fields["requirements"])
+        else:
+            schema = tasks.obj(items=tasks.array(item_schema, 1))
+            brief += design.EARS_FORMAT
+
+        def replacement_items(answer):
+            if trace_only:
+                return [{**original, "requirements": list(dict.fromkeys(answer["requirements"])),
+                         "authority": design.bind_authority_digests(answer["authority"], code)}]
+            return [design.spec_item(operation, fields, code) for fields in answer["items"]]
 
         def verify(answer):
             try:
-                replacements = [design.spec_item(operation, fields, code) for fields in answer["items"]]
+                replacements = replacement_items(answer)
             except ValueError as exc:
                 return [str(exc)]
             selected = {parent for item in replacements for parent in item["requirements"]}
             if not replacements or (not trace_only and selected != parents):
                 return ["SWE3_USPEC_INHERITED_PARENT_SCOPE:preserve the assigned direct requirement links"]
-            if trace_only and (len(replacements) != 1 or not selected <= parents or any(
-                replacements[0][field] != original[field] for field in ("statement", "oracle")
-            )):
-                return ["SWE3_USPEC_INHERITED_TRACE_SCOPE:change only the affected item's authority and direct parent links"]
+            if trace_only and not required_parents <= selected <= parents:
+                return ["SWE3_USPEC_INHERITED_PARENT_SCOPE:preserve the operation's approved parent coverage"]
             proposed = list(items)
             proposed[index] = replacements[0]
             problems = design.specification_issues(operation, direct, {"items": [*proposed, *added, *replacements[1:]]},
@@ -292,14 +315,11 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
             return problems
 
         receipt = runner.perform(
-            "author", f"amend-retained-uspec-{operation}-{index + 1}",
-            "Correct only the inherited specification against the supplied implementation and failed checks. "
-            "Preserve its supported behavior, parent requirements and test intent. "
-            "If distinct actions require separate test oracles, supply separate clauses. " + guidance + design.EARS_FORMAT,
-            [*sources, tasks.source("inherited-specification", original), tasks.source("failed-checks", issues)],
-            tasks.obj(items=tasks.array(design.spec_item_schema(parents), 1)), verify, criteria=design.author_rules(bundle),
+            "author", f"amend-retained-uspec-{operation}-{index + 1}", brief,
+            [*sources, tasks.source("inherited-specification", original), tasks.source("failed-checks", issues),
+             *correction_sources], schema, verify, criteria=design.author_rules(bundle),
         )
-        replacements = [design.spec_item(operation, fields, code) for fields in receipt["answer"]["items"]]
+        replacements = replacement_items(receipt["answer"])
         items[index] = replacements[0]
         added.extend(replacements[1:])
         author_receipts[str(index + 1)] = receipt["receipt_sha256"]

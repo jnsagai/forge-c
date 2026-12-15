@@ -1,15 +1,75 @@
 """The SWE.3 operation named by a USPEC survives the SWE.4 handoff."""
+import json
 from pathlib import Path
 
 import pytest
+from jsonschema import ValidationError, validate
 
 from forge_factory.inspection import swtrace, uspec_plan
+from forge_factory.lrtx import swe3_design, swe3_phase
 
 
 def specifications(ws: Path, text: str):
     path = ws / swtrace.UNITS_MD
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text)
+
+
+@pytest.mark.parametrize(("family", "sibling_covers_parent"), [("TIM", True), ("SPI", False)])
+def test_inherited_trace_repair_exposes_only_links_and_authority(tmp_path, monkeypatch, family, sibling_covers_parent):
+    operation = f"HAL_{family}_ReadStatus"
+    scenario = f"SC_{family}_READ"
+    parent = "SWR-010"
+    source = {"path": f"software/{family.lower()}.c", "locator": f"{operation}:L10-L14",
+              "text": f"int {operation}(int ready) {{ return ready ? 1 : 0; }}"}
+    material = {"code": source, "direct": [{"id": parent}], "scenario": {"element": scenario}}
+    monkeypatch.setattr(swe3_design, "operation_sources", lambda bundle, op: material)
+    monkeypatch.setattr(swe3_design, "op_material", lambda bundle, unit, op: [])
+    original = {
+        "statement": f"When the ready flag is set, the {operation} function shall return 1.",
+        "authority": f"Approved scenario {scenario}. The requirements list is empty.",
+        "oracle": "Observe a return value of 1 after setting the ready flag.",
+        "requirements": [parent],
+    }
+    sibling = {
+        "statement": f"When the ready flag is clear, the {operation} function shall return 0.",
+        "authority": f"Approved scenario {scenario}.",
+        "oracle": "Observe a return value of 0 after clearing the ready flag.",
+        "requirements": [parent] if sibling_covers_parent else [],
+    }
+    expected_parents = [] if sibling_covers_parent else [parent]
+
+    class Runner:
+        def perform(self, role, task, brief, sources, schema, verify, **kwargs):
+            assert role == "author"
+            assert task == f"amend-retained-uspec-{operation}-1"
+            assert set(schema["properties"]) == {"authority", "requirements"}
+            assert "separate clauses" not in brief
+            required = next(row for row in sources if row["path"] == "required-direct-parents")
+            assert json.loads(required["text"]) == expected_parents
+            changed = {"requirements": [], "authority": f"Approved scenario {scenario}."}
+            with pytest.raises(ValidationError):
+                validate({**changed, "oracle": "Use a different stimulus."}, schema)
+            with pytest.raises(ValidationError):
+                validate({**changed, "requirements": ["SWR-099"]}, schema)
+            if not sibling_covers_parent:
+                assert verify(changed) == [
+                    "SWE3_USPEC_INHERITED_PARENT_SCOPE:preserve the operation's approved parent coverage"
+                ]
+            changed["requirements"] = expected_parents
+            validate(changed, schema)
+            assert not verify(changed)
+            return {"answer": changed, "receipt_sha256": "a" * 64}
+
+    earlier = {"task": f"spec-{operation}", "receipt_sha256": "b" * 64}
+    issues = swe3_design.empty_trace_claim_issues(original, 1)
+    repaired = swe3_phase.repair_retained_specifications(
+        tmp_path, Runner(), {}, {"id": "SWU-HAL-01"}, operation, {"answer": {}},
+        (earlier, [original, sibling], {0: issues}),
+    )
+    updated, retained = repaired["answer"]["items"]
+    assert updated == {**original, "authority": f"Approved scenario {scenario}.", "requirements": expected_parents}
+    assert retained == sibling
 
 
 GROUP = """## SWU-HAL-01: Base timer lifecycle

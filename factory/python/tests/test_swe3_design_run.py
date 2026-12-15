@@ -1349,19 +1349,22 @@ def test_swe3_retained_trace_repairs_only_contradictory_allocations(tmp_path, mo
     class Author:
         def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
             calls.append(task)
-            assert role == "author" and "Correct only the trace for this item" in prompt
-            old = rows[int(task.rsplit("-", 1)[1]) - 1]
-            corrected = {**old, "requirements": [], "authority": authority + f". Approved architecture scenario {scenario}."}
-            assert verify({"items": [old]})
-            assert verify({"items": [{**corrected, "oracle": "Observe a different flag."}]})
-            assert verify({"items": [{**corrected, "requirements": ["SWR-004"]}]})
-            assert not verify({"items": [corrected]})
-            return {"answer": {"items": [corrected]}, "receipt_sha256": task}
+            assert role == "author" and set(schema["properties"]) == {"authority", "requirements"}
+            old = items[int(task.rsplit("-", 1)[1]) - 1]
+            unresolved = {field: old[field] for field in ("authority", "requirements")}
+            corrected = {"requirements": [], "authority": authority + f". Approved architecture scenario {scenario}."}
+            assert verify(unresolved)
+            assert verify({**corrected, "requirements": ["SWR-004"]})
+            assert not verify(corrected)
+            return {"answer": corrected, "receipt_sha256": task}
 
     result = phase.repair_retained_specifications(after, Author(), {}, {}, operation, contract, plans[operation])
     assert calls == [f"amend-retained-uspec-{operation}-{i}" for i in (2, 3)]
     assert result["answer"]["items"][0] == items[0]
     assert [row["requirements"] for row in result["answer"]["items"]] == [["SWR-003"], [], []]
+    for before_item, after_item in zip(items, result["answer"]["items"], strict=True):
+        assert before_item["statement"] == after_item["statement"]
+        assert before_item["oracle"] == after_item["oracle"]
     assert not design.specification_issues(operation, {"SWR-003"}, result["answer"], scenario=scenario)
 
 
