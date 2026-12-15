@@ -788,8 +788,11 @@ def design_operation(runner, bundle, unit, op, repair=None):
                 })]
             if (repair is None and isinstance(runner, tasks.TaskRunner)
                     and (runner.previous or getattr(runner, "draft_recovery", None))):
-                result = recover_contract_identifiers(runner, task, op, signature, code, instructions, sources, schema,
-                                                      verify, criteria)
+                result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria,
+                                        receipt_only=True)
+                if result is None:
+                    result = recover_contract_identifiers(runner, task, op, signature, code, instructions, sources,
+                                                          schema, verify, criteria)
             if result is None:
                 retry = {"retry_fields": contract_identifier_fields} if isinstance(runner, tasks.TaskRunner) and prior is None else {}
                 result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria, repair=repair, **retry)

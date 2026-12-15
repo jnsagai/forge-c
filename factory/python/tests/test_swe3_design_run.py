@@ -1801,6 +1801,42 @@ def test_swe3_contract_recovers_a_unique_owning_operation_spelling(family, servi
     )
 
 
+@pytest.mark.parametrize(("family", "service"), [("TIM", "IC"), ("SPI", "BUS"), ("ADC", "GROUP")])
+def test_swe3_retains_valid_contract_before_attempting_to_repair_older_draft(tmp_path, monkeypatch, family, service):
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
+
+    operation = f"HAL_{family}_{service}_MspInit"
+    alias = f"HAL_{family}{service}MspInit"
+    code = f"__weak void {operation}(HandleTypeDef *handle) {{ UNUSED(handle); }}"
+    path = tmp_path / "driver.c"
+    path.write_text(code)
+    signature = {"name": operation, "params": [{"name": "handle", "type": "HandleTypeDef *"}]}
+    bundle = {
+        "source": tmp_path, "delivery": {"files": [{"path": path.name, "sha256": sha256_file(path)}]},
+        "catalog": {operation: {"text": code}}, "functions": {operation: signature},
+    }
+    valid = {"parameters": [{"name": "handle", "direction": "in"}], "purpose": f"{operation} is a weak hook."}
+    sealed = {"answer": valid, "receipt_sha256": "already-validated"}
+    draft = {"answer": {**valid, "purpose": f"{alias} is a weak hook."}, "proposal_sha256": "older-draft"}
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+
+    class Author(tasks.TaskRunner):
+        def __init__(self):
+            self.previous = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            if kwargs.get("receipt_only"):
+                assert not verify(valid)
+                return sealed if "Bind preconditions" in prompt else None
+            if kwargs.get("proposal_only"):
+                assert not verify(draft["answer"])
+                return draft
+            raise tasks.CheckpointImportMiss(task)
+
+    assert design.design_operation(Author(), bundle, {}, operation) == sealed
+
+
 @pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "FUTURE"])
 def test_swe3_contract_feedback_explains_mixed_identifier_findings(family):
     from forge_factory.lrtx import swe3_design as design
