@@ -10,6 +10,7 @@ from .swe3_workproducts import operation_items, operation_record
 
 
 COUNTS = ("contracts", "authored", "reviewed", "approved", "findings")
+AUTHOR_EVIDENCE_BINDINGS = ("input_receipt", "profile_sha256", "criteria_sha256", "roles", "module_rules_sha256")
 
 
 def has_checkpoint(root, scope, step):
@@ -25,6 +26,34 @@ def imported_item_verdicts(root, order, scope, specification, items):
     if saved["specification"] != specification["receipt_sha256"] or not saved["items"].keys() <= items.keys():
         raise ValueError(f"SWE3_IMPORTED_ITEM_VERDICTS_CHANGED:{scope}")
     return saved["items"]
+
+
+def replay_authored_specifications(order, bundle, runner, unit, operation, contract, ancestors):
+    """Rebuild an unfinished unit's archived author receipt using the current validators."""
+    from . import swe3_phase as phase
+
+    uid = unit["id"]
+    scope = f"{uid}-{operation}"
+    archived = []
+    for ancestor, earlier in ancestors:
+        if (unit not in earlier["units"] or has_checkpoint(ancestor, uid, "specification-review")
+                or any(earlier.get(key) != order.get(key) for key in AUTHOR_EVIDENCE_BINDINGS)
+                or not has_checkpoint(ancestor, scope, "operation-specifications")):
+            continue
+        if (has_checkpoint(ancestor, scope, "operation-contract")
+                and phase.checkpoint(ancestor, earlier, scope, "operation-contract")["answer"] == contract["answer"]):
+            archived.append(phase.checkpoint(ancestor, earlier, scope, "operation-specifications"))
+    if not archived:
+        return None
+    try:
+        rebuilt = design.spec_operation(runner, bundle, unit, operation, contract)
+    except tasks.CheckpointImportMiss:
+        return None
+    except ValueError as exc:
+        if not str(exc).startswith("SWE3_USPEC_ASSEMBLY:"):
+            raise
+        return None
+    return rebuilt if rebuilt in archived else None
 
 
 def import_unit(root, order, bundle, criteria, runner, unit, original, ancestors):
@@ -71,6 +100,12 @@ def import_unit(root, order, bundle, criteria, runner, unit, original, ancestors
             phase.prior_reviewed_specifications(root, order, unit, runner.previous),
             {row["id"] for row in criteria["uspec_quality"]["individual"]},
         ))
+        for row in pending:
+            op = row["operation"]
+            if op not in ready and (rebuilt := replay_authored_specifications(
+                order, bundle, runner, unit, op, contracts[op], ancestors,
+            )):
+                ready[op] = rebuilt
 
     specifications, items, reviews = {}, {}, {}
     for row in rows:

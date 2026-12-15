@@ -359,6 +359,66 @@ def test_swe3_structured_call_only_tags_an_actual_timeout(monkeypatch, error_typ
 
 
 @pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
+def test_swe3_successor_replays_authored_specs_without_awarding_inspection_credit(tmp_path, monkeypatch, family):
+    root = tmp_path / "current" / "detailed-design"
+    previous = tmp_path / "prior" / "detailed-design"
+    exact, missing, changed, future = (f"{family}_{operation}" for operation in ("Start", "Stop", "Reset", "Query"))
+    operations = (exact, missing, changed, future)
+    uid = "SWU-HAL-01"
+    unit = {"id": uid, "component": f"HAL_{family}", "operations": [
+        {"operation": operation, "scenario": f"SC_{index}"} for index, operation in enumerate(operations, 1)
+    ]}
+    order = {"order_sha256": tasks.identity("new"), "work_order": "new", "scope_count": len(operations), "units": [unit],
+             "previous": str(previous),
+             "input_receipt": "architecture", "profile_sha256": "profile", "criteria_sha256": "criteria",
+             "roles": {"author": "author", "inspector": "inspector"}}
+    earlier = {**order, "order_sha256": tasks.identity("earlier"), "work_order": "earlier", "previous": None}
+    bundle = {"units": [unit], "functions": {op: op for op in operations}, "handoff": {"design": {"interfaces": {}}},
+              "catalog": {op: {"path": "driver.c", "sha256": "c" * 64, "locator": op} for op in operations}}
+    criteria = {"uspec_quality": {"individual": [{"id": "IQ-01"}]}}
+    runner = object.__new__(tasks.TaskRunner)
+    runner.previous = previous
+    contract = {"answer": {}, "receipt_sha256": "a" * 64}
+    author = {"answer": {"items": [{"statement": "Device behavior", "requirements": []}]}, "receipt_sha256": "b" * 64}
+    for op in operations:
+        scope = f"{uid}-{op}"
+        swe3_phase.checkpoint(previous, earlier, scope, "operation-contract", lambda: contract)
+        if op != future:
+            swe3_phase.checkpoint(previous, earlier, scope, "operation-specifications", lambda: author)
+
+    replayed, inspected = [], []
+
+    def replay(_, __, ___, op, current):
+        assert tasks.CHECKPOINT_IMPORT.get() and current == contract
+        replayed.append(op)
+        if op == missing:
+            raise tasks.CheckpointImportMiss(op)
+        return author if op == exact else {**author, "receipt_sha256": "d" * 64}
+
+    def inspection(_, __, op, *args, reuse_only=False, **kwargs):
+        assert reuse_only
+        inspected.append(op)
+        return {}
+
+    monkeypatch.setattr(swe3_order, "load_order", {root: order, previous: earlier}.__getitem__)
+    monkeypatch.setattr(swe3_design, "design_operation", lambda *args: contract)
+    monkeypatch.setattr(swe3_design, "inherited_reviewed_specs", lambda *args: {})
+    monkeypatch.setattr(swe3_design, "spec_operation", replay)
+    monkeypatch.setattr(swe3_review, "inspect_operation_items", inspection)
+    with tasks.native_batch():
+        imported = import_checkpoints(root, order, bundle, criteria, runner)
+
+    assert replayed == [exact, missing, changed]
+    assert inspected == [exact]
+    assert imported[uid] == {"contracts": 4, "authored": 1, "reviewed": 0, "approved": 0, "findings": 0}
+    assert swe3_phase.checkpoint(root, order, f"{uid}-{exact}", "operation-specifications") == author
+    assert {path.name for path in (root / "stages").glob("*-operation-specifications.json")} == {
+        f"unit-{uid}-{exact}-operation-specifications.json",
+    }
+    assert not list((root / "stages").glob("*review.json"))
+
+
+@pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
 @pytest.mark.parametrize("partial", [False, True])
 def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, monkeypatch, family, partial):
     root = tmp_path / "current" / "detailed-design"
