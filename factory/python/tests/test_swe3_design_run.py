@@ -3112,7 +3112,9 @@ def test_swe3_static_relationship_labels_are_distinct_from_c_identifiers(tmp_pat
     (tmp_path / "device.h").write_text(header)
     bundle = {"source": tmp_path, "functions": {op: {"returns": "void", "params": [
         {"type": f"{typedef} *", "name": "instance"},
-    ]}}, "handoff": {"design": {}}, "catalog": {op: {"text": header}},
+    ]}}, "handoff": {"design": {"interfaces": [
+        {"id": "IF_TEST_LOCK", "contract": f"{op} does not acquire __CALLER_LOCK."},
+    ]}}, "catalog": {op: {"text": header}},
         "delivery": {"files": [{"path": "device.h", "sha256": sha256(header.encode()).hexdigest()}]}}
     links = {"rationale": "Source-backed dependencies.", "relationships": [
         {"source": uid, "target": op, "relationship": "HAS_OPERATION Implements the enable operation."},
@@ -3135,6 +3137,11 @@ def test_swe3_static_relationship_labels_are_distinct_from_c_identifiers(tmp_pat
                 {**links["relationships"][0], "relationship": "HAS_OPERATION writes HAS_STATE_RESET"},
             ]}
             assert verify(invalid) == ["SWE3_VENDOR_IDENTIFIER:HAS_STATE_RESET:use the exact sealed C or architecture identifier"]
+            lock_claim = {**links, "relationships": [
+                {"source": op, "target": "CTRL", "relationship": "acquires __CALLER_LOCK while accessing the register"},
+            ]}
+            issue, = verify(lock_claim)
+            assert issue.startswith(f"SWE3_LOCK_ACQUISITION_SCOPE:{op}:__CALLER_LOCK:")
             return {"answer": links, "receipt_sha256": "relationships"}
 
     result = design.design_view(Author(), {"id": uid, "responsibility": "Enable"}, "static", {op: {}}, bundle=bundle)
@@ -3155,6 +3162,27 @@ def test_swe3_static_relationship_labels_are_distinct_from_c_identifiers(tmp_pat
         {"relationships": protected}, bundle["functions"],
         [*result["answer"]["elements"], {"name": "Other_TypeDef", "kind": "type"}], {},
     )["relationships"] == protected
+
+
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "FUTURE_DRIVER"])
+def test_swe3_direct_lock_claim_agrees_with_operation_specific_interface_and_source(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"Read_{family}"
+    code = "void read(void) { read_register(); }"
+    bundle = {"handoff": {"design": {"interfaces": [{
+        "contract": f"{op} does not acquire __INBOUND_LOCK. The caller may hold __OTHER_LOCK."
+    }]}}}
+    excluded = design.source_bound_lock_exclusions(bundle, op, code)
+    assert excluded == ["__INBOUND_LOCK"]
+    wrong = "The handler acquires __INBOUND_LOCK before reading state."
+    issue, = design.lock_acquisition_issues(op, wrong, excluded)
+    assert issue.startswith(f"SWE3_LOCK_ACQUISITION_SCOPE:{op}:__INBOUND_LOCK:")
+    assert not design.lock_acquisition_issues(op, "The handler does not acquire __INBOUND_LOCK.", excluded)
+    assert not design.lock_acquisition_issues(op, "The caller acquires __INBOUND_LOCK.", excluded)
+    assert not design.lock_acquisition_issues(op, wrong.replace("__INBOUND_LOCK", "__OTHER_LOCK"), excluded)
+    assert not design.source_bound_lock_exclusions(bundle, f"{op}Alternate", code)
+    assert not design.source_bound_lock_exclusions(bundle, op, code.replace("read_register()", "__INBOUND_LOCK(ctx)"))
 
 
 @pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "FUTURE_DRIVER"])

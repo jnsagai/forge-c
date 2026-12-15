@@ -552,9 +552,28 @@ def sibling_operation_names(bundle, unit, current):
     return {alias: next(iter(names)) for alias, names in candidates.items() if len(names) == 1}
 
 
+def source_bound_lock_exclusions(bundle, op, code):
+    """Use only an operation-specific lock exclusion that agrees with the delivered body."""
+    clause = re.compile(rf"\b{re.escape(op)}\b\s+(?i:does\s+not\s+acquire)\s+`?(_+[A-Z][A-Z0-9_]+)\b")
+    interfaces = bundle.get("handoff", {}).get("design", {}).get("interfaces", ())
+    names = {name for row in interfaces if isinstance(row, dict) for name in clause.findall(row.get("contract", ""))}
+    return sorted(name for name in names if not re.search(rf"\b{re.escape(name)}\s*\(", code))
+
+
+def lock_acquisition_issues(op, text, excluded):
+    subject = rf"(?:^\s*|\b(?:{re.escape(op)}|(?i:the (?:handler|function|operation)))\s+)"
+    return [
+        f"SWE3_LOCK_ACQUISITION_SCOPE:{op}:{name}:the approved interface excludes this lock acquisition "
+        "and the delivered operation does not invoke it."
+        for name in excluded
+        if re.search(rf"{subject}(?i:acquires?)\s+`?{re.escape(name)}\b", text)
+    ]
+
+
 def design_operation(runner, bundle, unit, op, repair=None):
     signature = bundle["functions"][op]
     code = strip_comments(bundle["catalog"][op]["text"])
+    excluded_locks = source_bound_lock_exclusions(bundle, op, code)
     interfaces = sorted({row["id"] for row in bundle.get("handoff", {}).get("design", {}).get("interfaces", ())
                          if isinstance(row, dict) and row.get("id")})
     sibling_names = sibling_operation_names(bundle, unit, op)
@@ -598,6 +617,7 @@ def design_operation(runner, bundle, unit, op, repair=None):
                 if issue.startswith("SWE3_VENDOR_IDENTIFIER:IF_") else issue for issue in cited_identifiers
             ]
         return (issues + parameter_type_case_issues(signature, doc["parameters"]) + cited_identifiers
+                + lock_acquisition_issues(op, doc.get("concurrency", ""), excluded_locks)
                 + direct_pointer_outcome_issues(bundle, op, doc.get("failure_paths", "")))
 
     instructions = (
@@ -3361,6 +3381,11 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
     bit_effects = source_bits if kind == "static" else {}
     sequence_spellings = sequence_identifier_spellings(bundle, contracts, source_bits) if kind == "sequence" else {}
     signatures = {op: bundle["functions"][op] for op in contracts} if bundle is not None and kind == "static" else {}
+    catalog = (bundle or {}).get("catalog", {})
+    excluded_locks = {
+        op: source_bound_lock_exclusions(bundle, op, strip_comments(catalog[op]["text"]))
+        for op in signatures if op in catalog
+    }
     typedefs, type_evidence = static_type_evidence(bundle, signatures) if kind == "static" and signatures else (None, {})
     static_identifiers = static_identifier_bindings(bundle, signatures, typedefs)
     source_elements = source_static_elements(unit, signatures, type_evidence)
@@ -3372,6 +3397,11 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
                 return issues
             if source_elements:
                 doc = bind_static_relationships(doc, signatures, elements["elements"], static_identifiers)
+                issues = [issue for edge in doc["relationships"] for issue in lock_acquisition_issues(
+                    edge["source"], edge["relationship"], excluded_locks.get(edge["source"], ()),
+                )]
+                if issues:
+                    return issues
             if sequence_spellings:
                 doc = bind_sequence_identifiers(doc, sequence_spellings)
             text = diagram_source({**elements, **doc})
