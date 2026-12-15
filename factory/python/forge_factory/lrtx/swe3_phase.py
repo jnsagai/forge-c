@@ -259,6 +259,7 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
         oracle_only = bool(issues) and all(issue.startswith("SWE3_USPEC_ORACLE_CHANGE_CONTRADICTION:") for issue in issues)
         locator_binding = design.bound_delivered_oracle_locator(original, code, issues)
         authority_binding = design.bound_manual_field_authority(original["authority"], bundle.get("authorities", ()), issues)
+        event_binding = design.bound_event_isolation_statement(bundle, operation, original, issues)
         item_schema = design.spec_item_schema(parents)
         correction_sources = []
         brief = (
@@ -311,6 +312,13 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
             )
             correction_sources.append(tasks.source("verified-manual-authority", authority_binding))
             schema = tasks.obj(authority={"type": "string", "enum": [authority_binding]})
+        elif event_binding:
+            brief = (
+                "Confirm the statement that preserves the delivered event guard and applies it in the parent requirement's scope. "
+                "The factory retains the existing isolated test setup in the oracle, the authority and the parent links."
+            )
+            correction_sources.append(tasks.source("verified-event-statement", event_binding))
+            schema = tasks.obj(statement={"type": "string", "enum": [event_binding]})
         else:
             schema = tasks.obj(items=tasks.array(item_schema, 1))
             brief += design.EARS_FORMAT
@@ -325,6 +333,8 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
                 return [{**original, "oracle": original["oracle"].replace(damaged, answer["locator"], 1)}]
             if authority_binding:
                 return [{**original, "authority": answer["authority"]}]
+            if event_binding:
+                return [{**original, "statement": answer["statement"]}]
             return [design.spec_item(operation, fields, code) for fields in answer["items"]]
 
         def verify(answer):
@@ -332,6 +342,8 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
                 return ["SWE3_USPEC_ORACLE_REFERENCE:use the exact locator bound to the existing citation"]
             if authority_binding and answer["authority"] != authority_binding:
                 return ["SWE3_USPEC_MANUAL_FIELD_ALIAS:use the exact field and retain the existing manual citation"]
+            if event_binding and answer["statement"] != event_binding:
+                return ["SWE3_USPEC_EVENT_TEST_ISOLATION:confirm the statement derived from the approved parent"]
             try:
                 replacements = replacement_items(answer)
             except ValueError as exc:

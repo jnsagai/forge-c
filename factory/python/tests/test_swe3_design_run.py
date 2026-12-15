@@ -1443,9 +1443,9 @@ def test_swe3_scopes_invalid_field_aliases_to_the_cited_manual_table(tmp_path, m
     assert revised["answer"]["items"] == [{**original, "authority": corrected}]
 
 
-@pytest.mark.parametrize("family", ["Timer", "Serial"])
-def test_swe3_keeps_single_event_test_setup_out_of_the_normative_trigger(family):
-    from forge_factory.lrtx import swe3_design as design
+@pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
+def test_swe3_keeps_single_event_test_setup_out_of_the_normative_trigger(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, swe3_phase as phase
 
     op = f"HAL_{family}_Dispatch"
     parent = {"operations": [op], "statement": f"The {family} driver shall dispatch each enabled and pending event."}
@@ -1461,6 +1461,30 @@ def test_swe3_keeps_single_event_test_setup_out_of_the_normative_trigger(family)
     assert not design.event_isolation_condition_issues(explicit, op, item)
     explicit["requirements"]["SWR-003"]["precondition"] = "Exactly one enabled event is pending"
     assert not design.event_isolation_condition_issues(explicit, op, item)
+    assert design.bound_event_isolation_statement(explicit, op, item, issues) is None
+    assert design.bound_event_isolation_statement(bundle, op, {**item, "oracle": "Observe the callback."}, issues) is None
+
+    code = {"path": "software/driver.c", "locator": f"{op}:L50-L60", "text": f"void {op}(void) {{}}"}
+    item.update(oracle="Set the receive event and leave all other events disabled. Observe the receive callback.",
+                authority=f"{code['path']}#{code['locator']}.")
+    corrected = item["statement"].replace(setup, "")
+    assert design.bound_event_isolation_statement(bundle, op, item, issues) == corrected
+    assert design.bound_event_isolation_statement(bundle, op, item, [*issues, "SWE3_USPEC_FORM:repair scope"]) is None
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}], "code": code})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kw):
+            assert role == "author" and task == f"amend-retained-uspec-{op}-1"
+            assert set(schema["properties"]) == {"statement"}
+            assert schema["properties"]["statement"]["enum"] == [corrected]
+            assert verify({"statement": item["statement"]}) and not verify({"statement": corrected})
+            return {"answer": {"statement": corrected}, "receipt_sha256": "event-scope-confirmation"}
+
+    prior = {"task": f"spec-{op}", "receipt_sha256": "earlier-specification"}
+    revised = phase.repair_retained_specifications(tmp_path, Author(), bundle, {}, op, {"answer": {}},
+                                                   (prior, [item], {0: issues}))
+    assert revised["answer"]["items"] == [{**item, "statement": corrected}]
 
 
 @pytest.mark.parametrize("document,peripheral,heading,priority_type", [

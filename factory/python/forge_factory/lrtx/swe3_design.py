@@ -82,6 +82,7 @@ REGISTER_CLEAR_EVIDENCE = "verified-register-clear-masks"
 REGISTER_FIELD_EVIDENCE = "verified-register-field-masks"
 WEAK_CALLBACK_EVIDENCE = "verified-weak-callback-body"
 EVENT_ISOLATION_CONDITION = re.compile(r"\bno other enabled(?: [a-z]+){0,2} events? (?:is|are) pending\b", re.I)
+EVENT_ISOLATION_ORACLE = re.compile(r"\ball other events\s+(?:are\s+)?(?:disabled|unenabled|masked|not pending|unpending)\b", re.I)
 EACH_PENDING_EVENT = re.compile(r"\b(?:each|every) enabled and pending(?: [a-z]+){0,2} events?\b", re.I)
 SINGLE_EVENT_SCOPE = re.compile(r"\b(?:exactly|at most|only) one (?:enabled )?(?:[a-z]+ ){0,2}event\b", re.I)
 BUILD_DEFINITION_CONDITION = re.compile(r"\b(?i:build\s+defines\s+)`?[A-Z][A-Z0-9_]*_[A-Z0-9_]+\b")
@@ -1674,6 +1675,23 @@ def event_isolation_condition_issues(bundle, op, item):
     return [f"SWE3_USPEC_EVENT_TEST_ISOLATION:{parent}:the approved parent applies to each enabled and pending event. "
             "Keep the actual event guard in the statement and put single-event test setup in the oracle."
             for parent, requirement in parents.items() if EACH_PENDING_EVENT.search(requirement.get("statement", ""))]
+
+
+def bound_event_isolation_statement(bundle, op, item, issues):
+    """Remove a test-only conjunct when the existing oracle already specifies isolation."""
+    if not issues or issues != event_isolation_condition_issues(bundle, op, item):
+        return None
+    oracle = item["oracle"]
+    if not (EVENT_ISOLATION_CONDITION.search(oracle) or EVENT_ISOLATION_ORACLE.search(oracle)):
+        return None
+    clauses = ears.match(item["statement"])[1]
+    prefix = clauses.string[:clauses.start("system")]
+    suffix = r"(?=\s*,\s*(?:then\s+)?the\s*$)"
+    revised, count = re.subn(r"(?:,\s*|\s+)and\s+" + EVENT_ISOLATION_CONDITION.pattern + suffix, "", prefix, flags=re.I)
+    if count != 1:
+        return None
+    statement = item["statement"].replace(prefix, revised, 1)
+    return statement if ears.match(statement) else None
 
 
 def build_variant_response_issues(item):
