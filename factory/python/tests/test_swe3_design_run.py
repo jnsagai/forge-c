@@ -3186,6 +3186,66 @@ def test_swe3_direct_lock_claim_agrees_with_operation_specific_interface_and_sou
 
 
 @pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "FUTURE_DRIVER"])
+def test_swe3_helper_register_claims_use_delivered_writes(tmp_path, family):
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_design as design
+
+    op, helper = f"{family}_Start", f"{family}_Configure"
+    header = tmp_path / "device.h"
+    header.write_text(f"""typedef struct {{
+    volatile uint32_t CONTROL;
+    volatile uint32_t DATA;
+    volatile uint32_t CHANNEL1;
+    volatile uint32_t CHANNEL2;
+    volatile uint32_t CHANNEL3;
+}} {family}_TypeDef;
+#define INSTANCE_READY(PERIPH) (((PERIPH) == INSTANCE1) || \\
+                               ((PERIPH) == INSTANCE2))
+#define SET_BIT(REG, BIT) ((REG) |= (BIT))
+""")
+    main = f"""void {op}(Handle *handle)
+{{
+    {helper}(handle->instance, handle->value);
+}}
+"""
+    implementation = f"""static void {helper}({family}_TypeDef *port, uint32_t value)
+{{
+    uint32_t snapshot;
+    snapshot = port->CONTROL;
+    if (INSTANCE_READY(port)) {{
+        port->DATA = value;
+        port->CHANNEL1 = snapshot;
+    }}
+    SET_BIT(port->CONTROL, ENABLE_FLAG);
+}}
+"""
+    source = tmp_path / "driver.c"
+    source.write_text(main + implementation)
+    code = {"path": source.name, "text": main, "sha256": sha256_file(source)}
+    bundle = {"source": tmp_path, "catalog": {op: code}, "delivery": {"files": [
+        {"path": header.name, "sha256": sha256_file(header)}, {"path": source.name, "sha256": code["sha256"]},
+    ]}}
+    good = {"effects": f"{helper} writes the value into CONTROL/DATA/CHANNEL1."}
+    bad = {"effects": f"{helper} places the value into CONTROL/DATA/CHANNEL1-3."}
+    assert not design.helper_register_claim_issues(bundle, op, good)
+    problem, = design.helper_register_claim_issues(bundle, op, bad)
+    assert problem.startswith(f"SWE3_HELPER_REGISTER_SCOPE:{helper}:driver.c#{helper}:L5-L")
+    assert "writes only CHANNEL1, CONTROL, DATA through port" in problem
+    assert "unsupported effects CHANNEL2, CHANNEL3" in problem
+    assert design.helper_register_claim_issues(bundle, op, {"ordered_behavior": [f"{helper} writes CONTROL/CHANNEL2."]})
+    assert not design.helper_register_claim_issues(bundle, op, {"effects": f"{helper} reads CONTROL/DATA/CHANNEL1-3."})
+    assert not design.helper_register_claim_issues(bundle, op, {"effects": f"{helper} writes no values into CONTROL/CHANNEL2."})
+    assert not design.helper_register_claim_issues(bundle, op, {"effects": f"Unrelated fills CONTROL/DATA/CHANNEL1-3."})
+    assert not design.helper_register_claim_issues(bundle, op, {"effects": f"{helper} writes the value into CONTROL/FLAGS."})
+
+    for indirect in ("external_write(port);", "another_instance->CHANNEL2 = value;"):
+        source.write_text(main + implementation.replace("SET_BIT", f"{indirect}\n    SET_BIT"))
+        code["sha256"] = sha256_file(source)
+        bundle["delivery"]["files"][1]["sha256"] = code["sha256"]
+        assert not design.helper_register_claim_issues(bundle, op, {"effects": f"{helper} writes CONTROL/CHANNEL2."})
+
+
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "FUTURE_DRIVER"])
 def test_swe3_containment_uses_the_sealed_operation_declaration(family):
     from forge_factory.lrtx import swe3_design as design
 

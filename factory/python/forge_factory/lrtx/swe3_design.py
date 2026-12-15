@@ -46,6 +46,11 @@ DIRECT_BIT_WRITE = re.compile(
     r"\{\s*(SET_BIT|CLEAR_BIT)\s*\(\s*\w+\s*->\s*(\w+)\s*,\s*([A-Z][A-Z0-9_]+)\s*\)\s*;\s*\}\s*$"
 )
 REGISTER_PATH = r"[A-Za-z_]\w*(?:\s*->\s*[A-Za-z_]\w*)+"
+HELPER_REGISTER_CLAIM = re.compile(
+    r"\b(?P<helper>[A-Za-z_]\w*)\s+(?i:(?:places|copies|loads|writes|sets|programs)\b"
+    r"(?:\s+(?P<transfer>[^.;\n]{1,112}?)\s+(?:into|to))?\s+)(?P<registers>[A-Z][A-Z0-9_]*(?:-\d{1,2})?"
+    r"(?:\s*/\s*[A-Z][A-Z0-9_]*(?:-\d{1,2})?)+)\b"
+)
 REGISTER_CLEAR_SEQUENCE = re.compile(
     rf"\b(?P<temporary>[A-Za-z_]\w*)\s*=\s*(?P<read>{REGISTER_PATH})\s*;\s*"
     r"(?P<clear>(?:(?P=temporary)\s*&=\s*~\s*\(\s*[A-Z][A-Z0-9_]*(?:\s*\|\s*[A-Z][A-Z0-9_]*)*\s*\)\s*;\s*)+)"
@@ -620,6 +625,7 @@ def design_operation(runner, bundle, unit, op, repair=None):
             ]
         return (issues + parameter_type_case_issues(signature, doc["parameters"]) + cited_identifiers
                 + lock_acquisition_issues(op, doc.get("concurrency", ""), excluded_locks)
+                + helper_register_claim_issues(bundle, op, doc)
                 + direct_pointer_outcome_issues(bundle, op, doc.get("failure_paths", "")))
 
     instructions = (
@@ -3005,15 +3011,17 @@ def sequence_source_order_issues(messages, orders):
 
 
 @lru_cache(maxsize=8)
-def sealed_macro_definitions(source, files):
+def sealed_macro_definitions(source, files, *, join_continuations=False):
     definitions = defaultdict(set)
     directive = re.compile(r"(?m)^\s*#\s*define[ \t]+([A-Za-z_]\w*)([^\n]*)")
     for path, digest in files:
         raw = input_file(source, path).read_bytes()
         if sha256_bytes(raw) != digest:
             raise ValueError(f"SWE3_BIT_SOURCE_CHANGED:{path}")
-        if any(marker in raw for marker in (b"_Msk", b"SET_BIT", b"CLEAR_BIT", b"UNUSED")):
+        if join_continuations or any(marker in raw for marker in (b"_Msk", b"SET_BIT", b"CLEAR_BIT", b"UNUSED")):
             text = strip_comments(raw.decode("utf-8"))
+            if join_continuations:
+                text = re.sub(r"\\\r?\n", "", text)
             for name, body in directive.findall(text):
                 definitions[name].add(re.sub(r"\s+", "", body))
             if re.search(r"(?m)^[ \t]*#\s*undef[ \t]+UNUSED\b", text):
@@ -3143,10 +3151,104 @@ def sealed_same_file_functions(source, path, digest):
     functions = defaultdict(list)
     for function in index_c(text, path):
         if function.kind != "macro":
-            start, end, _ = c_definition_range(lines, code, function.line)
-            excerpt = {"text": function.body, "path": path, "locator": f"{function.name}:L{start}-L{end}"}
+            start, end, declaration = c_definition_range(lines, code, function.line)
+            excerpt = {"text": function.body, "path": path, "locator": f"{function.name}:L{start}-L{end}",
+                       "declaration": declaration}
             functions[function.name].append((function.params, excerpt))
     return functions
+
+
+def comparison_macro(definitions):
+    """Recognize full macro bodies that compare a receiver with named instance constants."""
+    for definition in definitions:
+        parts = re.fullmatch(r"\(([A-Za-z_]\w*)\)(.+)", definition)
+        if not parts or not all(
+            re.fullmatch(rf"{re.escape(parts[1])}==[A-Z][A-Z0-9_]*", term)
+            for term in re.split(r"\|\||&&", parts[2].replace("(", "").replace(")", ""))
+        ):
+            return False
+    return bool(definitions)
+
+
+def helper_receiver_writes(excerpt, receiver, members, macros):
+    """Collect writes only when every use of the receiver has a resolved scalar effect."""
+    body = excerpt["text"]
+    target = rf"\b{re.escape(receiver)}\s*->\s*(?P<member>[A-Za-z_]\w*)\b"
+    writes = set()
+    for macro, expansion in BIT_MACRO_EXPANSIONS.items():
+        if macros.get(macro) == {expansion}:
+            calls = re.compile(rf"\b{macro}\s*\(\s*{target}\s*,\s*[A-Za-z_0-9]+\s*\)\s*;")
+            writes.update(match["member"] for match in calls.finditer(body))
+            body = calls.sub("", body)
+    for macro in set(re.findall(rf"\b([A-Za-z_]\w*)\s*\(\s*{re.escape(receiver)}\s*\)", body)):
+        if comparison_macro(macros.get(macro, ())):
+            body = re.sub(rf"\b{macro}\s*\(\s*{re.escape(receiver)}\s*\)", "1", body)
+    receiver_name = re.compile(rf"\b{re.escape(receiver)}\b")
+    assignment = re.compile(rf"\s*{target}\s*(?:=(?!=)|[+\-*/%|&^]=|[<>]{{2}}=)\s*[^;]+;\s*")
+    read_member = re.compile(rf"\s*[A-Za-z_]\w*\s*=\s*{target}\s*;\s*")
+    for line in body.splitlines():
+        if not receiver_name.search(line):
+            continue
+        write = assignment.fullmatch(line)
+        access = write or read_member.fullmatch(line)
+        if not access or access["member"] not in members or len(receiver_name.findall(line)) != 1:
+            return None
+        if write:
+            writes.add(write["member"])
+    return writes if writes <= members else None
+
+
+def helper_register_claim_issues(bundle, op, contract):
+    """Keep an explicit helper register list grounded in the delivered helper rather than the interface inventory."""
+    clauses = [contract.get("effects", ""), *contract.get("ordered_behavior", ())]
+    claims = [(match["helper"], match["registers"]) for clause in clauses
+              for match in HELPER_REGISTER_CLAIM.finditer(clause)
+              if not re.search(r"\b(?:no|not|never|without)\b", match["transfer"] or "", re.I)]
+    if not claims or "source" not in bundle:
+        return []
+    operation = bundle["catalog"][op]
+    source, path = bundle["source"], operation["path"]
+    body = strip_comments(operation["text"]).partition("{")[2]
+    helpers = sealed_same_file_functions(source, path, operation["sha256"])
+    files = tuple(sorted((row["path"], row["sha256"]) for row in bundle["delivery"]["files"]
+                         if row["path"].endswith((".h", ".c"))))
+    issues = []
+    for helper, register_list in dict.fromkeys(claims):
+        if not re.search(rf"\b{re.escape(helper)}\s*\(\s*(?:{REGISTER_PATH}|[A-Za-z_]\w*)\s*[,)]", body):
+            continue
+        if len(helpers.get(helper, ())) != 1:
+            continue
+        (params, excerpt), = helpers[helper]
+        receiver_type = re.search(r"\(\s*(?:const\s+|volatile\s+)*([A-Za-z_]\w*)\s*\*\s*[A-Za-z_]\w*",
+                                  excerpt["declaration"])
+        if not params or not receiver_type:
+            continue
+        _, types = sealed_typedef_facts(source, files)
+        declarations = types.get(receiver_type[1], ())
+        if len(declarations) != 1:
+            continue
+        members = {declaration.split()[-1] for declaration in declarations[0]["declarations"]
+                   if re.fullmatch(r"(?:\w+\s+)*u?int(?:8|16|32|64)_t\s+[A-Z][A-Z0-9_]*", declaration)}
+        cited = set()
+        for token in re.split(r"\s*/\s*", register_list):
+            span = re.fullmatch(r"([A-Z][A-Z0-9_]*?)(\d{1,2})-(\d{1,2})", token)
+            if span and 0 <= int(span[3]) - int(span[2]) <= 16:
+                cited.update(f"{span[1]}{index}" for index in range(int(span[2]), int(span[3]) + 1))
+            else:
+                cited.add(token)
+        if not cited <= members:
+            continue
+        macros = sealed_macro_definitions(source, files, join_continuations=True)
+        writes = helper_receiver_writes(excerpt, params[0], members, macros)
+        if not writes or not cited & writes:
+            continue
+        unsupported = cited - writes - set(C_IDENTIFIER.findall(excerpt["text"]))
+        if not unsupported:
+            continue
+        issues.append(f"SWE3_HELPER_REGISTER_SCOPE:{helper}:{excerpt['path']}#{excerpt['locator']} writes only "
+                      f"{', '.join(sorted(writes))} through {params[0]}; remove unsupported effects "
+                      f"{', '.join(sorted(unsupported))} from the helper's register list. Preserve branch conditions.")
+    return issues
 
 
 def register_field_sources(bundle, operation_code, oracle):
