@@ -144,6 +144,7 @@ class TaskRunner:
         receipt_only=False,
         proposal_only=False,
         request_timeout=None,
+        retry_fields=None,
     ):
         if return_review_proposal and role != "inspector":
             raise ValueError("SWE3_ONLY_INSPECTOR_MAY_PARTITION_CHECKS")
@@ -153,13 +154,13 @@ class TaskRunner:
         try:
             return self._perform(
                 role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal,
-                receipt_only, proposal_only, request_timeout,
+                receipt_only, proposal_only, request_timeout, retry_fields,
             )
         finally:
             structured.RECOVERY_WORKSPACE.reset(binding)
 
     def _perform(self, role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal,
-                 receipt_only, proposal_only, request_timeout):
+                 receipt_only, proposal_only, request_timeout, retry_fields):
         if not re.fullmatch(r"[a-zA-Z0-9._-]{1,180}", task):
             raise ValueError("SWE3_INVALID_TASK_ID")
         model = self.roles[role]
@@ -186,7 +187,7 @@ class TaskRunner:
         grant = None
         confirmation = None
 
-        def packet(previous=None, issues=None, retained=False):
+        def packet(previous=None, issues=None, retained=False, fields=()):
             correcting = role == "author" and bool(issues)
             correction_criteria = list(AUTHOR_CORRECTION_CHECKLIST) if correcting else []
             if retained:
@@ -220,6 +221,9 @@ class TaskRunner:
                     for field, definition in schema["properties"].items()
                 }}
                 correction_criteria.append("Confirm the verified correction by returning the supplied field values exactly.")
+            elif fields:
+                reply_schema = obj(**{field: schema["properties"][field] for field in fields})
+                task_instructions += " Return only the named fields in the response schema. The factory preserves the remaining fields."
             return structured.packet(
                 phase=PHASE,
                 role=agent,
@@ -326,7 +330,12 @@ class TaskRunner:
 
         while remaining:
             n += 1
-            p = first if n == 1 and previous is None and not grant else packet(previous, issues, retained)
+            fields = ()
+            if role == "author" and retry_fields and previous is not None and issues and not (grant and "answer" in grant):
+                affected = retry_fields(previous, issues)
+                if affected and set(affected) < schema["properties"].keys():
+                    fields = affected
+            p = first if n == 1 and previous is None and not grant else packet(previous, issues, retained, fields)
             budget = p["accounting"]["estimated_prompt_tokens"] + reserve
             if budget > self.context:
                 raise ValueError(f"SWE3_REPARTITION_REQUIRED:{task}:{budget}")
@@ -351,7 +360,13 @@ class TaskRunner:
                 time.sleep(10)
                 raise ContinueStage(identity(note))
             issues = list(ans["errors"])
-            previous = ans.get("doc")
+            reply = ans.get("doc")
+            if not issues and fields:
+                if not isinstance(reply, dict) or set(reply) != set(fields):
+                    issues = ["SWE3_SCOPED_RETRY_FIELDS:provide exactly the affected fields"]
+                else:
+                    reply = {**previous, **reply}
+            previous = reply
             if not issues and confirmation:
                 if previous == {"correction": confirmation, "accepted": True} and previous["accepted"] is True:
                     previous = grant["answer"]

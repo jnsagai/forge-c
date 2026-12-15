@@ -64,6 +64,48 @@ def test_swe3_bounded_confirmation_retries_a_timeout_without_loosening_the_verif
     assert [tasks.read(path)["result"] for path in visits] == ["REVISE", "REVISE", "VALID"]
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_contract_identifier_retry_cannot_rewrite_unaffected_fields(tmp_path, monkeypatch, family):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
+    runner.roles, runner.intake = {"author": "local-author"}, {}
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "fixture"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    alias, op = f"__BA_{family}_DISABLE", f"HAL_{family}_Stop"
+    patch = {"ordered_behavior": [f"Call __HAL_{family}_DISABLE."], "verification_observations": "Observe the disable latch."}
+    draft = {"purpose": "Stop the selected channel.", "concurrency": "The caller owns serialization.",
+             "ordered_behavior": [f"Call {alias}."], "verification_observations": f"Check {alias}."}
+    accepted = {**draft, **patch}
+    schema = tasks.obj(purpose=tasks.TEXT, concurrency=tasks.TEXT,
+                       ordered_behavior=tasks.array(tasks.TEXT), verification_observations=tasks.TEXT)
+    issue = f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact sealed identifier"
+    assert not swe3_design.contract_identifier_fields(draft, [issue, "SWE3_RESPONSE_SCOPE:review the contract"])
+    assert not swe3_design.contract_identifier_fields(draft, [f"SWE3_VENDOR_IDENTIFIER:{op}:check source"])
+    replies = iter((draft, {**patch, "concurrency": "Discard the protected field."}, patch))
+    responses = []
+
+    def call(packet, **kwargs):
+        responses.append(packet["output_schema"])
+        return {"errors": [], "doc": next(replies)}
+
+    def verify(answer):
+        assert answer["concurrency"] == draft["concurrency"] and answer["purpose"] == draft["purpose"]
+        return [] if answer == accepted else [issue]
+
+    monkeypatch.setattr(tasks.structured, "call", call)
+    params = ("author", f"design-{op}", "Describe the delivered contract.", [], schema, verify)
+    receipt = runner.perform(*params, retry_fields=swe3_design.contract_identifier_fields)
+    assert receipt["answer"] == accepted
+    assert responses[0] == schema
+    assert responses[1:] == [tasks.obj(ordered_behavior=tasks.array(tasks.TEXT), verification_observations=tasks.TEXT)] * 2
+    assert runner.perform(*params) == receipt
+    assert len(responses) == 3
+
+
 @pytest.mark.parametrize("family", ["Timer", "Serial"])
 def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, monkeypatch, family):
     root, previous = tmp_path / "current", tmp_path / "prior"

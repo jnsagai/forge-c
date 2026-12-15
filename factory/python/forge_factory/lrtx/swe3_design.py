@@ -737,13 +737,29 @@ def design_operation(runner, bundle, unit, op, repair=None):
                 result = recover_contract_identifiers(runner, task, op, signature, code, instructions, sources, schema,
                                                       verify, criteria)
             if result is None:
-                result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria, repair=repair)
+                retry = {"retry_fields": contract_identifier_fields} if isinstance(runner, tasks.TaskRunner) and prior is None else {}
+                result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria, repair=repair, **retry)
     if prior is None:
         return result
     merged = {key: value for key, value in result.items() if key != "receipt_sha256"}
     merged.update(answer={**prior, **result["answer"]}, repair_receipt=result["receipt_sha256"],
                   prior_contract_sha256=identity(prior))
     return {**merged, "receipt_sha256": identity(merged)}
+
+
+def contract_identifier_fields(contract, issues):
+    """Freeze other fields when every failure names an identifier in this contract."""
+    aliases = set()
+    for issue in issues:
+        kind, _, detail = issue.partition(":")
+        name, _, _ = detail.partition(":")
+        if kind != "SWE3_VENDOR_IDENTIFIER" or not C_IDENTIFIER.fullmatch(name):
+            return ()
+        aliases.add(name)
+    localized = {field: aliases.intersection(C_IDENTIFIER.findall(json.dumps(value))) for field, value in contract.items()}
+    if aliases != set().union(*localized.values()):
+        return ()
+    return tuple(sorted(field for field, names in localized.items() if names))
 
 
 def binds_own_contract_citation(op, operation_code, contract, alias):
