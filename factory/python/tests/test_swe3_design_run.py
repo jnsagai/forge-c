@@ -5214,3 +5214,36 @@ def test_sequence_labels_bind_only_source_proven_identifier_spelling():
     ambiguous = {**functions, "LL_SPI_ENABLE": {}}
     spellings = design.sequence_identifier_spellings({"functions": ambiguous}, {op: {}}, {})
     assert design.bind_sequence_identifiers(answer, spellings) == answer
+
+
+@pytest.mark.parametrize("family,field", [("TIM", "Period"), ("SPI", "Prescaler"), ("ADC", "ConversionCount")])
+def test_assertion_bound_claim_reopens_only_the_affected_condition(family, field):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Init"
+    predicate = f"IS_{family}_{field.upper()}"
+    alias = predicate.lower()
+    raw_claim = f"{alias} does not reject {field} <= 0U"
+    row = {"form": "when", "condition": f"the approved build uses no-op assertions ({raw_claim})",
+           "response": "return HAL_OK", "requirements": [], "authority": "Source authority",
+           "oracle": f"Run {operation}(handle) and observe HAL_OK."}
+    shape = "((MODE(handle) == 1) ? (((__VALUE__) > 0U) && (__VALUE__ <= 16U)) : ((__VALUE__) > 0U))"
+    macro = {"path": "driver.h", "locator": f"{predicate}:L5-L6", "text": f"#define {predicate}(handle, __VALUE__) {shape}"}
+    code = {"text": f"void {operation}(void) {{ assert_param({predicate}(handle, handle->Init.{field})); }}",
+            "support": [macro]}
+    item = design.spec_item(operation, row)
+    issues = design.assertion_predicate_bound_issues(code, item)
+    assert len(issues) == 1 and issues[0].startswith(f"SWE3_USPEC_ASSERTION_PREDICATE:{predicate}:")
+    assert design.reference_repair_scope(row, [*issues, "SWE3_USPEC_AUTHORITY_UNRESOLVED:driver.c"]) == {
+        "condition": None, "authority": None,
+    }
+    corrected = {**row, "condition": f"the approved build uses no-op assertions and {field} is 0U"}
+    assert not design.assertion_predicate_bound_issues(code, design.spec_item(operation, corrected))
+    for different_expression in (
+        f"({shape} || MODE(handle) == 2)", f"({shape}, MODE(handle) == 2)",
+        "(MODE(handle) ? (__VALUE__ > 0U) : (__VALUE__ >= 0U))", "(__VALUE__ > 0UL)",
+        "(__VALUE__ > 0U ? (__VALUE__ <= 16U) : 1)",
+    ):
+        other = {**macro, "text": f"#define {predicate}(handle, __VALUE__) {different_expression}"}
+        assert not design.assertion_predicate_bound_issues({**code, "support": [other]}, item)
+    assert not design.assertion_predicate_bound_issues({**code, "support": [macro, macro]}, item)

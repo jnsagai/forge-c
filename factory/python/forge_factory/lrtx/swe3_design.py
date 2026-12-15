@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ..brownfield.api_index import _range as c_definition_range
-from ..brownfield.scope import index as index_c, strip_comments
+from ..brownfield.scope import _balanced, index as index_c, strip_comments
 from ..common import load_yaml, sha256_bytes
 from ..inspection import ears
 from ..inspection.views import plantuml_jar
@@ -135,6 +135,12 @@ VECTOR_TABLE_ENTRY = re.compile(
 ASSERT_CALL = re.compile(r"\bassert_param\s*\(")
 ASSERT_PREDICATE = re.compile(r"\bassert_param\s*\(\s*\(*\s*(IS_[A-Za-z0-9_]+)\s*\(")
 ASSERT_MACRO = re.compile(r"^\s*#\s*define\s+(assert_param|IS_[A-Za-z0-9_]+)\(")
+NONNEGATIVE_C_INTEGER = r"(?:0[xX][0-9a-fA-F]{1,16}|0|[1-9][0-9]{0,19})[uUlL]*"
+ASSERTION_BOUND_CLAIM = re.compile(
+    rf"\b(?P<predicate>IS_[A-Za-z_0-9]+)\s+does not reject\s+"
+    rf"(?P<operand>[A-Za-z_]\w*(?:(?:->|\.)[A-Za-z_]\w*)*)\s*<=\s*(?P<limit>{NONNEGATIVE_C_INTEGER})\b",
+    re.I,
+)
 FULL_ASSERT_DEFINE = re.compile(r"^\s*#\s*define\s+USE_FULL_ASSERT\b")
 CONDITIONAL_DIRECTIVE = re.compile(r"^\s*#\s*(ifdef|ifndef|if|else|elif|endif)\b(.*)$")
 DESIGN = tasks.obj(
@@ -2098,6 +2104,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                 + direct_pointer_outcome_issues(bundle, op, item["statement"], item["oracle"]))
     if operation_code:
         behavior.extend(uspec_return_claim_issues(operation_code["text"], item))
+        behavior.extend(assertion_predicate_bound_issues(operation_code, item))
         behavior.extend(indexed_call_issues(operation_code, cited))
     if weak_callback_claim(bundle, op, item):
         behavior.append("SWE3_USPEC_WEAK_CALLBACK_EFFECT:the sealed weak body does not dispatch any callback. "
@@ -2203,6 +2210,82 @@ def assertion_build_scope_issues(bundle, item, operation_code):
         return []
     return ["SWE3_USPEC_ASSERTION_BUILD_SCOPE:the approved build expands assert_param to a no-op. "
             "Scope the obligation and its oracle to the approved build and the delivered invocation constraints."]
+
+
+def assertion_expression_requires(expression, comparison):
+    """Prove a comparison is required by every possible true outcome of a C predicate."""
+    expression = expression.strip()
+    while expression.startswith("(") and _balanced(expression, 0, "(", ")") == len(expression):
+        expression = expression[1:-1].strip()
+    depth, operators = 0, []
+    for token in re.finditer(r"[()]|\|\||&&|[?:,]|(?<![=<>!])=(?!=)", expression):
+        if token[0] == "(":
+            depth += 1
+        elif token[0] == ")":
+            depth -= 1
+        elif depth == 0:
+            operators.append(token)
+    if depth or any(token[0] in {",", "="} for token in operators):
+        return False
+    ternary = [token for token in operators if token[0] in {"?", ":"}]
+    if ternary:
+        if ternary[0][0] != "?":
+            return False
+        nesting = 1
+        for token in ternary[1:]:
+            nesting += 1 if token[0] == "?" else -1
+            if not nesting:
+                return (assertion_expression_requires(expression[ternary[0].end():token.start()], comparison)
+                        and assertion_expression_requires(expression[token.end():], comparison))
+        return False
+    for operator, combine in (("||", all), ("&&", any)):
+        splits = [token for token in operators if token[0] == operator]
+        if splits:
+            starts = [0, *(token.end() for token in splits)]
+            ends = [*(token.start() for token in splits), len(expression)]
+            return combine(assertion_expression_requires(expression[start:end], comparison)
+                           for start, end in zip(starts, ends, strict=True))
+    return comparison.fullmatch(expression) is not None
+
+
+def assertion_predicate_bound_issues(operation_code, item):
+    """Detect a claimed exception to a bound proved by a delivered assertion-only predicate."""
+    condition = item["statement"].partition(" shall ")[0]
+    claims = list(ASSERTION_BOUND_CLAIM.finditer(condition))
+    if not claims:
+        return []
+    body = strip_comments(operation_code["text"])
+    issues = []
+    for claim in claims:
+        excerpts = [entry for entry in operation_code.get("support", ())
+                    if entry["locator"].partition(":")[0].casefold() == claim["predicate"].casefold()]
+        if len(excerpts) != 1:
+            continue
+        excerpt, = excerpts
+        predicate = excerpt["locator"].partition(":")[0]
+        calls = re.findall(rf"\bassert_param\s*\(\s*{re.escape(predicate)}\s*\(([^()]*)\)\s*\)", body)
+        definition = re.sub(r"\\\r?\n", " ", strip_comments(excerpt["text"])).strip()
+        macro = re.fullmatch(rf"#\s*define\s+{re.escape(predicate)}\(([^()]*)\)\s+([^'\"#]{{1,1000}})", definition)
+        if len(calls) != 1 or not macro:
+            continue
+        operand = claim["operand"].replace("->", ".")
+        arguments = [value.strip().replace("->", ".") for value in calls[0].split(",")]
+        formals = [value.strip() for value in macro[1].split(",")]
+        if len(arguments) != len(formals):
+            continue
+        matches = [formal for argument, formal in zip(arguments, formals, strict=True)
+                   if re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", argument)
+                   and (argument == operand or argument.endswith("." + operand))]
+        if len(matches) != 1 or not C_IDENTIFIER.fullmatch(matches[0]):
+            continue
+        formal = re.escape(matches[0])
+        literal = re.escape(claim["limit"])
+        comparison = re.compile(rf"(?:{formal}|\(\s*{formal}\s*\))\s*>\s*(?i:{literal}|\(\s*{literal}\s*\))")
+        if assertion_expression_requires(macro[2], comparison):
+            issues.append(f"SWE3_USPEC_ASSERTION_PREDICATE:{predicate}:the delivered predicate excludes "
+                          f"{claim['operand']} <= {claim['limit']}. Correct the condition using "
+                          f"{excerpt['path']}#{excerpt['locator']}. Separate predicate truth from the runtime build configuration.")
+    return list(dict.fromkeys(issues))
 
 
 def assertion_return_issues(bundle, item, operation_code):
@@ -2555,6 +2638,8 @@ def reference_repair_scope(row, issues, register_fields=()):
         category, _, detail = issue.partition(":")
         if category in citation_fields:
             scope[citation_fields[category]] = None
+        elif category == "SWE3_USPEC_ASSERTION_PREDICATE":
+            scope["condition"] = None
         elif category in {"SWE3_VENDOR_IDENTIFIER", "SWE3_USPEC_UNSUPPORTED_RETURN"}:
             name = detail.partition(":")[0]
             fields = [field for field in ("condition", "response", "oracle") if name in C_IDENTIFIER.findall(row[field])]
@@ -3222,6 +3307,11 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 "delivered function's accesses without adding register reads."
                 if "SWE3_USPEC_REGISTER_SCOPE" in issue_types else ""
             )
+            assertion_guidance = (
+                " The supplied predicate excludes the claimed input range. Correct the condition using the "
+                "delivered predicate and retain the runtime behavior of the approved assertion configuration."
+                if "SWE3_USPEC_ASSERTION_PREDICATE" in issue_types else ""
+            )
             retry = {}
             if isinstance(runner, tasks.TaskRunner):
                 retry["verified_retry"] = lambda draft, pending: bound_paired_operation_case(bundle, op, mat.get("code"), draft, pending)
@@ -3229,7 +3319,8 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 "author", f"correct-uspec-references-{op}-{index}",
                 "Correct only the listed source references using the sealed evidence. For an identifier-only field, "
                 "replace just the listed names with their exact source spelling. Preserve the existing observation and "
-                "behavior. The factory applies the repaired fields to the existing obligation and checks it again." + register_guidance,
+                "behavior. The factory applies the repaired fields to the existing obligation and checks it again."
+                + register_guidance + assertion_guidance,
                 [*material, tasks.source("fields-to-correct", {field: row[field] for field in scope}),
                  tasks.source("identifier-only-fields", {field: sorted(names) for field, names in scope.items() if names is not None}),
                  tasks.source("failed-reference-checks", problems)],
