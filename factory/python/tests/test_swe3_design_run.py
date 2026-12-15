@@ -3005,6 +3005,60 @@ def test_swe3_contract_checks_vendor_symbols_without_rejecting_architecture_ids(
     assert design.design_operation(Author(), bundle, {}, op)["answer"] == corrected
 
 
+@pytest.mark.parametrize(("family", "service"), [("TIM", "PWM"), ("SPI", "BUS"), ("ADC", "GROUP")])
+def test_swe3_contract_binds_mixed_case_macros_and_callback_references(tmp_path, monkeypatch, family, service):
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_{service}_DeInit"
+    selector = f"USE_HAL_{family}_REGISTER_CALLBACKS"
+    member = f"{service}_MspDeInitCallback"
+    code = (f"void {operation}(HandleTypeDef *handle) {{\n"
+            f"#if ({selector} == 1)\n"
+            f"    handle->{member}(handle);\n"
+            "#endif\n"
+            "    __HAL_UNLOCK(handle);\n}\n")
+    path = tmp_path / "driver.c"
+    path.write_text(code)
+    interface = f"IF_{family}_CALLBACK"
+    bundle = {
+        "source": tmp_path, "delivery": {"files": [{"path": path.name, "sha256": sha256_file(path)}]},
+        "functions": {operation: {"params": [{"name": "handle", "type": "HandleTypeDef *"}]}},
+        "catalog": {operation: {"text": code}},
+        "handoff": {"design": {"interfaces": [{"id": interface}]}},
+    }
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    contract = {
+        "parameters": [{"name": "handle", "direction": "inout"}],
+        "ordered_behavior": [f"With {selector}, call handle->{member}(handle) under {interface}."],
+        "concurrency": "Release the handle with __HAL_UNLOCK(handle).",
+    }
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author" and not verify(contract)
+            invalid = {
+                **contract,
+                "ordered_behavior": [
+                    f"With USE{service.lower()}_RegisterCallbacks, call handle->Garbled_MspDeInitCallback(handle) "
+                    f"under {interface.lower()}."
+                ],
+                "concurrency": "Release the handle with __fabricated_release(handle).",
+            }
+            issues = {issue.split(":", 2)[1]: issue for issue in verify(invalid)}
+            assert set(issues) == {f"USE{service.lower()}_RegisterCallbacks", "Garbled_MspDeInitCallback",
+                                   interface.lower(), "__fabricated_release"}
+            assert selector in issues[f"USE{service.lower()}_RegisterCallbacks"]
+            assert member in issues["Garbled_MspDeInitCallback"]
+            assert interface in issues[interface.lower()]
+            assert set(design.contract_identifier_fields(invalid, list(issues.values()))) == {
+                "ordered_behavior", "concurrency",
+            }
+            return {"answer": contract}
+
+    assert design.design_operation(Author(), bundle, {}, operation)["answer"] == contract
+
+
 @pytest.mark.parametrize("compact", [False, True])
 def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, monkeypatch, compact):
     from hashlib import sha256

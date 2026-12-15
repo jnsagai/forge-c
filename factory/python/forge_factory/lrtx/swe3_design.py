@@ -411,7 +411,7 @@ def sealed_vendor_identifiers(source, delivery, family):
     return names, frozenset(found)
 
 
-def vendor_identifier_issues(bundle, op, contract):
+def vendor_identifier_issues(bundle, op, contract, *, exact_contract_references=False):
     family = re.match(r"(?:HAL|LL)_([A-Z0-9]+)_", op)
     if not family or "source" not in bundle:
         return []
@@ -421,7 +421,8 @@ def vendor_identifier_issues(bundle, op, contract):
     names, vendor = sealed_vendor_identifiers(bundle["source"], delivery, family[1])
     architecture = set(names.findall(json.dumps(bundle.get("handoff", {}).get("design", {}))))
     content = json.dumps(contract)
-    cited = set(names.findall(content))
+    matcher = re.compile(names.pattern, re.IGNORECASE) if exact_contract_references else names
+    cited = set(matcher.findall(content))
     declared_operations = {op, *bundle.get("functions", {})}
     operation_spellings = defaultdict(set)
     for symbol in declared_operations:
@@ -434,7 +435,7 @@ def vendor_identifier_issues(bundle, op, contract):
     corrections = defaultdict(set)
     if unknown:
         spellings = {name.casefold() for name in unknown}
-        for symbol in vendor:
+        for symbol in vendor | (architecture if exact_contract_references else set()):
             if symbol.casefold() in spellings:
                 corrections[symbol.casefold()].add(symbol)
     issues = []
@@ -645,6 +646,40 @@ def lock_acquisition_issues(op, text, excluded):
     ]
 
 
+CALLBACK_SELECTOR = re.compile(r"\bUSE_?[A-Z0-9_]*REGISTER_?CALLBACKS\b", re.IGNORECASE)
+CALLBACK_MEMBER = re.compile(r"\b([A-Za-z_]\w*)\s*->\s*([A-Za-z_]\w*Callback)\b", re.IGNORECASE)
+
+
+def operation_callback_identifier_issues(signature, code, contract):
+    """Bind callback branch and handle references to the owning operation's C body."""
+    content = json.dumps(contract)
+    parameters = {row["name"] for row in signature["params"]}
+    source_members = defaultdict(set)
+    for parameter, name in CALLBACK_MEMBER.findall(code):
+        if parameter in parameters:
+            source_members[parameter, name.rsplit("_", 1)[-1].casefold()].add(name)
+
+    mismatches = defaultdict(set)
+    source_conditions = "\n".join(re.findall(r"^\s*#\s*(?:if|ifdef|ifndef|elif)\b[^\n]*", code, re.MULTILINE))
+    selectors = set(CALLBACK_SELECTOR.findall(source_conditions))
+    if len(selectors) == 1:
+        expected, = selectors
+        for name in set(CALLBACK_SELECTOR.findall(content)) - selectors:
+            if name.casefold() == expected.casefold() or not re.fullmatch(
+                    r"USE_(?:HAL|LL)_[A-Z][A-Z0-9_]*_REGISTER_CALLBACKS", name):
+                mismatches[name].add(expected)
+    for parameter, name in CALLBACK_MEMBER.findall(content):
+        candidates = source_members.get((parameter, name.rsplit("_", 1)[-1].casefold()), ())
+        if len(candidates) == 1 and name not in candidates:
+            mismatches[name].update(candidates)
+
+    return [
+        f"SWE3_VENDOR_IDENTIFIER:{name}:use the exact delivered callback identifier for this operation "
+        f"from {', '.join(sorted(expected))}"
+        for name, expected in sorted(mismatches.items())
+    ]
+
+
 def design_operation(runner, bundle, unit, op, repair=None):
     signature = bundle["functions"][op]
     operation_code = bundle["catalog"][op]
@@ -678,7 +713,11 @@ def design_operation(runner, bundle, unit, op, repair=None):
             for index, step in enumerate(doc.get("ordered_behavior", ()), 1)
             if not any(character.isalpha() for character in step)
         )
-        cited_identifiers = vendor_identifier_issues(bundle, op, doc)
+        cited_identifiers = vendor_identifier_issues(bundle, op, doc, exact_contract_references=True)
+        callbacks = operation_callback_identifier_issues(signature, code, doc)
+        callback_names = {issue.split(":", 2)[1] for issue in callbacks}
+        cited_identifiers = [issue for issue in cited_identifiers if issue.split(":", 2)[1] not in callback_names]
+        cited_identifiers.extend(callbacks)
         for index, issue in enumerate(cited_identifiers):
             category, name, message = issue.split(":", 2)
             if message == "use the exact sealed C or architecture identifier":
