@@ -17,6 +17,7 @@ from .swe2_acceptance import identity, read, write
 PHASE = "SWE.3"
 TEXT = {"type": "string", "minLength": 1}
 NATIVE_BATCH = ContextVar("swe3_native_batch", default=None)
+CHECKPOINT_IMPORT = ContextVar("swe3_checkpoint_import", default=False)
 AUTHOR_CORRECTION_CHECKLIST = (
     "Complete the validator's checklist for this exact task before submitting the correction.",
     "Check every listed failure against its supplied source and correct only its affected fields.",
@@ -26,6 +27,19 @@ AUTHOR_CORRECTION_CHECKLIST = (
 
 class ContinueStage(Exception):
     """Return control to Fabro between model tasks after recording independently verifiable work."""
+
+
+class CheckpointImportMiss(Exception):
+    """The current rule and evidence bindings require fresh work."""
+
+
+@contextmanager
+def importing_checkpoints():
+    token = CHECKPOINT_IMPORT.set(True)
+    try:
+        yield
+    finally:
+        CHECKPOINT_IMPORT.reset(token)
 
 
 @dataclass
@@ -270,6 +284,8 @@ class TaskRunner:
                         best_proposal = draft
         if receipt_only or proposal_only:
             return None
+        if CHECKPOINT_IMPORT.get():
+            raise CheckpointImportMiss(task)
         batch = NATIVE_BATCH.get()
         if batch and batch.receipt and time.monotonic() >= batch.deadline:
             raise ContinueStage(batch.receipt)

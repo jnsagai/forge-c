@@ -9,8 +9,82 @@ import pytest
 
 from forge_factory.common import REPO_ROOT
 from forge_factory.lrtx import swe3_design, swe3_floor, swe3_order, swe3_phase, swe3_review, swe3_tasks as tasks
+from forge_factory.lrtx.swe3_checkpoint_import import import_checkpoints
 from forge_factory.lrtx.swe3_handoff import review_profile
 from forge_factory.lrtx.swe3_task_recovery import dispatch, summary
+
+
+def test_swe3_checkpoint_import_cannot_submit_a_missing_model_task(tmp_path, monkeypatch):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
+    runner.roles, runner.intake = {"author": "local-author"}, {}
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "fixture"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kwargs: {**kwargs, "input_hash": tasks.identity(kwargs)})
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+
+    def forbid_call(*args, **kwargs):
+        pytest.fail("Checkpoint import called a model.")
+
+    monkeypatch.setattr(tasks.structured, "call", forbid_call)
+    with tasks.importing_checkpoints(), pytest.raises(tasks.CheckpointImportMiss, match="missing-author"):
+        runner.perform("author", "missing-author", "Author new material.", [], tasks.obj(text=tasks.TEXT), lambda _: [])
+    assert not (tmp_path / "activity.json").exists()
+
+
+@pytest.mark.parametrize("family", ["Timer", "Serial"])
+def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, monkeypatch, family):
+    root, previous = tmp_path / "current", tmp_path / "prior"
+    first, later = f"{family}_Init", f"{family}_Stop"
+    units = [
+        {"id": f"SWU-HAL-{index:02}", "operations": [{"operation": op, "scenario": f"SC_{index}"}]}
+        for index, op in enumerate((first, later), 1)
+    ]
+    order = {"order_sha256": tasks.identity("new"), "work_order": "new", "scope_count": 2, "units": units}
+    old = {**order, "order_sha256": tasks.identity("old"), "work_order": "old"}
+    bundle = {"units": units, "functions": {op: op for op in (first, later)},
+              "catalog": {op: {"path": "driver.c", "sha256": "c" * 64, "locator": op} for op in (first, later)}}
+    criteria = {"uspec_quality": {"individual": [{"id": "IQ-01"}], "set": [{"id": "SQ-01"}]}}
+    runner = object.__new__(tasks.TaskRunner)
+    runner.previous = previous
+    monkeypatch.setattr(tasks, "previous_orders", lambda *args: iter((root, previous)))
+    monkeypatch.setattr(swe3_order, "load_order", lambda path: old)
+    contract = {"answer": {}, "receipt_sha256": "a" * 64}
+    for unit in units:
+        op = unit["operations"][0]["operation"]
+        swe3_phase.checkpoint(previous, old, f"{unit['id']}-{op}", "operation-contract", lambda: contract)
+
+    def verify_contract(_, __, unit, op):
+        assert tasks.CHECKPOINT_IMPORT.get()
+        if op == first:
+            raise tasks.CheckpointImportMiss(op)
+        return contract
+
+    reusable = {"answer": {"items": [{"statement": "Stop updating the device.", "requirements": []}]},
+                "receipt_sha256": "b" * 64}
+    monkeypatch.setattr(swe3_design, "design_operation", verify_contract)
+    monkeypatch.setattr(swe3_design, "inherited_reviewed_specs", lambda *args: {later: reusable})
+    monkeypatch.setattr(swe3_review, "inspect_operation_items",
+                        lambda runner, unit, operation, contract, items, *args, **kwargs: {
+                            spec: {"IQ-01": {"status": "PASS"}} for spec in items
+                        })
+    monkeypatch.setattr(swe3_review, "inspect_specification_set", lambda *args, **kwargs: {"SQ-01": {"status": "PASS"}})
+    with tasks.native_batch(0), pytest.raises(tasks.ContinueStage):
+        import_checkpoints(root, order, bundle, criteria, runner)
+    assert not (root / "stages/unit-series-successor-import.json").exists()
+    with tasks.native_batch():
+        import_checkpoints(root, order, bundle, criteria, runner)
+
+    assert not (root / "stages" / f"unit-SWU-HAL-01-{first}-operation-contract.json").exists()
+    assert swe3_phase.checkpoint(root, order, "SWU-HAL-02", "specification-review") == {
+        "items": {"USPEC-HAL-02-01001": {"IQ-01": {"status": "PASS"}}}, "set": {"SQ-01": {"status": "PASS"}},
+    }
+    counts = swe3_phase.checkpoint(root, order, "series", "successor-import")
+    assert counts == {"contracts": 1, "authored": 1, "reviewed": 1, "approved": 1, "findings": 0}
+    assert tasks.read(root / "floor-progress.json")["specification"]["reviewed"] == 1
+    before = (root / "stages/unit-SWU-HAL-02-specification-review.json").read_bytes()
+    with tasks.native_batch(0):
+        import_checkpoints(root, order, bundle, criteria, runner)
+    assert (root / "stages/unit-SWU-HAL-02-specification-review.json").read_bytes() == before
 
 
 @pytest.mark.parametrize("response", [

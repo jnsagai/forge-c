@@ -1,0 +1,135 @@
+"""Revalidate independent SWE.3 checkpoints before a successor starts fresh work."""
+
+import time
+
+from . import swe3_design as design
+from . import swe3_order as orders
+from . import swe3_review as review
+from . import swe3_tasks as tasks
+from .swe3_workproducts import operation_items, operation_record
+
+
+COUNTS = ("contracts", "authored", "reviewed", "approved", "findings")
+
+
+def has_checkpoint(root, scope, step):
+    return (root / "stages" / f"unit-{scope}-{step}.json").is_file()
+
+
+def import_unit(root, order, bundle, criteria, runner, unit, original, ancestors):
+    from . import swe3_phase as phase
+
+    uid = unit["id"]
+    operations = unit["operations"]
+    archived = set()
+    for ancestor, earlier in ancestors:
+        if unit not in earlier["units"]:
+            continue
+        if has_checkpoint(ancestor, uid, "contracts"):
+            archived.update(phase.checkpoint(ancestor, earlier, uid, "contracts"))
+        for row in operations:
+            op = row["operation"]
+            if op not in archived and has_checkpoint(ancestor, f"{uid}-{op}", "operation-contract"):
+                phase.checkpoint(ancestor, earlier, f"{uid}-{op}", "operation-contract")
+                archived.add(op)
+
+    contracts = {}
+    for row in operations:
+        op = row["operation"]
+        scope = f"{uid}-{op}"
+        if op not in archived and not has_checkpoint(root, scope, "operation-contract"):
+            continue
+        try:
+            contracts[op] = phase.checkpoint(
+                root, order, scope, "operation-contract", lambda: design.design_operation(runner, bundle, unit, op),
+            )
+        except tasks.CheckpointImportMiss:
+            continue
+    if len(contracts) == len(operations):
+        phase.checkpoint(root, order, uid, "contracts", lambda: contracts)
+    if not contracts:
+        return dict.fromkeys(COUNTS, 0)
+
+    rows = [row for row in operations if row["operation"] in contracts]
+    ready = design.inherited_reviewed_specs(root, order, bundle, contracts, runner.previous)
+    pending = [row for row in rows if row["operation"] not in ready
+               and not has_checkpoint(root, f"{uid}-{row['operation']}", "operation-specifications")]
+    if pending:
+        ready.update(phase.retained_unit_specifications(
+            root, bundle, unit, pending, original, contracts,
+            phase.prior_reviewed_specifications(root, order, unit, runner.previous),
+            {row["id"] for row in criteria["uspec_quality"]["individual"]},
+        ))
+
+    specifications, items, reviews = {}, {}, {}
+    for row in rows:
+        op = row["operation"]
+        scope = f"{uid}-{op}"
+        if op not in ready and not has_checkpoint(root, scope, "operation-specifications"):
+            continue
+        specifications[op] = phase.checkpoint(root, order, scope, "operation-specifications", lambda: ready[op])
+        items[op] = operation_items(unit, row, specifications[op], original)
+        contract = operation_record(bundle, unit, row, contracts[op])
+        try:
+            reviews[op] = phase.checkpoint(
+                root, order, scope, "independent-specification-review",
+                lambda: review.inspect_operation_items(runner, unit, op, contract, items[op], bundle, criteria, guided=True),
+            )
+        except tasks.CheckpointImportMiss:
+            continue
+
+    if len(specifications) == len(operations):
+        phase.checkpoint(root, order, uid, "specifications", lambda: specifications)
+    judged = {spec: decisions for verdicts in reviews.values() for spec, decisions in verdicts.items()}
+    set_verdict = {}
+    if len(reviews) == len(operations):
+        try:
+            assessment = phase.checkpoint(
+                root, order, uid, "specification-review",
+                lambda: {"items": judged, "set": review.inspect_specification_set(
+                    runner, unit, items, bundle, criteria, guided=True, staged=True, item_verdicts=judged,
+                )},
+            )
+            judged, set_verdict = assessment["items"], assessment["set"]
+        except tasks.CheckpointImportMiss:
+            pass
+
+    return {
+        "contracts": len(contracts), "authored": sum(map(len, items.values())), "reviewed": len(judged),
+        "approved": sum(all(check["status"] in {"PASS", "JUSTIFIED"} for check in decisions.values())
+                        for decisions in judged.values()),
+        "findings": sum(check["status"] == "FINDING" for decisions in [*judged.values(), set_verdict]
+                        for check in decisions.values()),
+    }
+
+
+def import_checkpoints(root, order, bundle, criteria, runner):
+    """Run the regular validators and rebind their reusable results to this order."""
+    from . import swe3_phase as phase
+
+    scope, name = "series", "successor-import"
+    if not runner.previous:
+        return
+    if has_checkpoint(root, scope, name):
+        phase.checkpoint(root, order, scope, name)
+        return
+    ancestors = [(path, orders.load_order(path)) for path in tasks.previous_orders(root, runner.previous) if path != root]
+    originals = {unit["id"]: unit for unit in bundle["units"]}
+    counts = dict.fromkeys(COUNTS, 0)
+    batch = tasks.NATIVE_BATCH.get()
+    with tasks.importing_checkpoints():
+        for unit in order["units"]:
+            uid = unit["id"]
+            if batch and time.monotonic() >= batch.deadline and not has_checkpoint(root, uid, name):
+                raise tasks.ContinueStage(phase.identity({"order": order["order_sha256"], "imported": counts}))
+            imported = phase.checkpoint(
+                root, order, uid, name, lambda: import_unit(root, order, bundle, criteria, runner, unit, originals[uid], ancestors),
+            )
+            for key, value in imported.items():
+                counts[key] += value
+            if imported["contracts"]:
+                phase.publish(root, "detailed_design", "RUNNING", counts["contracts"], order["scope_count"], keep_counts=True)
+            if imported["authored"]:
+                phase.publish(root, "specification", "RUNNING", counts["reviewed"], counts["authored"], keep_counts=True,
+                              **{key: value for key, value in counts.items() if key != "contracts"})
+    phase.checkpoint(root, order, scope, name, lambda: counts)

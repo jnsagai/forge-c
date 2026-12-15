@@ -429,7 +429,11 @@ def independent_item_reviews(entries, slots, inspect, announce):
 
 def staged_design(root, order, bundle, criteria, runner):
     from . import swe3_review as review
+    from .swe3_checkpoint_import import import_checkpoints
     from .swe3_workproducts import operation_items, operation_record
+
+    if NATIVE_BATCH.get():
+        import_checkpoints(root, order, bundle, criteria, runner)
 
     layout = read(root / "stages/decomposition.json")["evidence"]["answer"]["units"]
     selections = {row["id"]: row for row in layout}
