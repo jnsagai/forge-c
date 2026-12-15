@@ -114,6 +114,54 @@ def test_short_explicit_source_digest_requires_a_resolvable_reference(family):
     }, source)
 
 
+@pytest.mark.parametrize("family, placeholder", [("COUNTER", "x"), ("SERIAL", "X.X."), ("FUTURE_DRIVER", "A")])
+def test_swe3_uspec_placeholder_authority_cannot_pass_authoring_or_inspection(family, placeholder):
+    from forge_factory.lrtx import swe3_design as design, swe3_review as review
+
+    operation = f"{family}_Read"
+    spec = "USPEC-HAL-01-01001"
+    code = {"path": "driver.c", "locator": f"{operation}:L10-L14", "text": f"void {operation}(void) {{}}"}
+    bundle = {"catalog": {operation: code}}
+    item = {"authority": placeholder, "statement": f"The {operation} function shall leave the state unchanged.",
+            "requirements": ["SWR-010"], "oracle": "Compare the state before and after the operation."}
+    issue, = design.specification_authority_issues(bundle, operation, item, code)
+    assert issue.startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:")
+    evidence = review.specification_item_sources(bundle, operation, [], spec, item)
+    assert [row["path"] for row in evidence] == [spec, review.AUTHORITY_PLACEHOLDER_EVIDENCE]
+
+    class Inspector:
+        def perform(self, role, task, prompt, sources, schema, verify, **kwargs):
+            passage = {"reference": "E02", "quotation": "The authority is a placeholder or empty.",
+                       "evaluation": "Review the source citation independently from the parent link."}
+            passed = {**passage, "status": "PASS", "classification": "NONE", "work_product": "NONE",
+                      "target": "", "action": ""}
+            if kwargs.get("receipt_only"):
+                if task == f"inspect-{spec}-93":
+                    return None
+                original = {**passed, "reference": "E01", "quotation": item["statement"]}
+                rows = {key: original for key in schema["properties"]}
+                assert not verify(rows)
+                return {"answer": rows, "receipt_sha256": "original-review"}
+            assert task in {f"inspect-{spec}-1", f"inspect-{spec}-93"}
+            assert set(schema["properties"]) == {"IQ-12"}
+            error, = verify({"IQ-12": passed})
+            assert error.startswith("SWE3_REVIEW_AUTHORITY_PLACEHOLDER:IQ-12:")
+            finding = {**passage, "status": "FINDING", "classification": "MISSING_EVIDENCE",
+                       "work_product": "USPEC", "target": spec, "action": "Cite the delivered operation."}
+            assert not verify({"IQ-12": finding})
+            return {"answer": {"IQ-12": finding}, "receipt_sha256": "placeholder-finding"}
+
+    result = review.inspect(Inspector(), spec, [("IQ-12", "Verify evidence traceability")], evidence)
+    assert result["IQ-12"]["status"] == "FINDING"
+    retained = review.inspect_specification(Inspector(), spec, [("IQ-01", "Verify identity"),
+                                            ("IQ-12", "Verify evidence traceability")], evidence, guided=True)
+    assert retained["IQ-01"]["receipt"] == "original-review"
+    assert retained["IQ-12"]["receipt"] == "placeholder-finding"
+    corrected = {**item, "authority": f"{code['path']}#{code['locator']}"}
+    assert not design.specification_authority_issues(bundle, operation, corrected, code)
+    assert [row["path"] for row in review.specification_item_sources(bundle, operation, [], spec, corrected)] == [spec]
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 def test_fingerprinted_locator_recovers_symbol_spelling_from_the_delivered_excerpt(family):
     from forge_factory.common import sha256_bytes

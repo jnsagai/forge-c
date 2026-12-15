@@ -7,9 +7,9 @@ from collections import Counter, defaultdict
 from ..common import load_yaml, sha256_bytes, sha256_file
 from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
-from .swe3_design import (REGISTER_CLEAR_EVIDENCE, WEAK_CALLBACK_EVIDENCE, assertion_evidence, bind_authority_digests,
-                          contradicts_register_clear_mask, op_material, register_clear_claims, register_clear_groups,
-                          rules, uspec_return_claim_issues, weak_callback_claim)
+from .swe3_design import (REGISTER_CLEAR_EVIDENCE, WEAK_CALLBACK_EVIDENCE, assertion_evidence, authority_placeholder,
+                          bind_authority_digests, contradicts_register_clear_mask, op_material, register_clear_claims,
+                          register_clear_groups, rules, uspec_return_claim_issues, weak_callback_claim)
 from .swe3_handoff import SCOPES
 from .swe3_verification import UNIT_SPEC_BASELINES
 from .swe3_workproducts import unit_evidence
@@ -21,6 +21,7 @@ SET_CONFIGURATION_CHECK = "SQ-09"
 VENDOR_NAMING_PROPERTY = "ISO6-8.4.5-E"
 VENDOR_NAMING_EVIDENCE = "prior-vendor-naming-dispositions"
 RETURN_SOURCE_EVIDENCE = "verified-operation-return-mismatches"
+AUTHORITY_PLACEHOLDER_EVIDENCE = "verified-missing-uspec-authority"
 METHOD_FOLLOWUP_CHECKS = ("S3-CO-01", "S3-RV-01")
 DELIVERY_SCRATCH_INCLUDE = re.compile(r"^-I/(?:[^/]+/)*forge-bf-build-[a-z0-9_]{8}(?=/|$)")
 DISPOSITION = tasks.obj(
@@ -392,6 +393,12 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                 ):
                     errors.append(f"SWE3_REVIEW_RETURN_SOURCE_MISMATCH:{key}:"
                                   f"record the affected USPEC's source contradiction. {return_mismatches[0]}")
+                if key == "IQ-12" and AUTHORITY_PLACEHOLDER_EVIDENCE in source_paths and (
+                    not finding or row["classification"] != "MISSING_EVIDENCE"
+                    or row["work_product"] != "USPEC" or row["target"] != scope
+                ):
+                    errors.append(f"SWE3_REVIEW_AUTHORITY_PLACEHOLDER:{key}:record the missing authority for {scope} "
+                                  "and request a source locator that supports the obligation.")
                 if presentation_source and finding and (
                     row["classification"] != "PRESENTATION" or row["work_product"] != "DECISION"
                     or row["target"] != presentation_source["path"] or row["quotation"] not in presentation_source["text"]
@@ -551,8 +558,13 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
     return_check = [row for row in checks if row[0] == "IQ-02"] if return_evidence else []
     field_evidence = {"register_field_groups": register_field_groups} if register_field_groups else {}
     current_sources = [*sources, digests] if digests else sources
+    reusable_sources = [source for source in sources if source["path"] != AUTHORITY_PLACEHOLDER_EVIDENCE]
+    authority_check = trace_check if len(reusable_sources) < len(sources) else []
 
-    def retain_with_current_return_review(retained):
+    def retain_with_targeted_reviews(retained):
+        if authority_check:
+            retained.update(inspect(runner, scope, authority_check, current_sources, first=93,
+                                    guided=guided, **field_evidence))
         if return_check:
             retained.update(inspect(runner, scope, return_check, [*sources, return_evidence],
                                     first=92, guided=guided, **field_evidence))
@@ -569,8 +581,8 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
                 # Only the independently reviewed digest annotation changed. Preserve every other criterion.
                 previous.update(inspect(runner, scope, trace_check, current_sources, first=91, guided=True,
                                         **field_evidence))
-                return retain_with_current_return_review(previous)
-        retained = inspect(runner, scope, checks, sources, batch=12, receipt_only=True, **field_evidence)
+                return retain_with_targeted_reviews(previous)
+        retained = inspect(runner, scope, checks, reusable_sources, batch=12, receipt_only=True, **field_evidence)
         if retained is None and return_check:
             retained = inspect(runner, scope, trace, current_sources, batch=12, guided=True, receipt_only=True,
                                **field_evidence)
@@ -580,7 +592,7 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
             if digests and prior_trace.get("status") == "FINDING" and re.search(r"\b(?:sha[- ]?256|hash)\b", feedback, re.I):
                 retained.update(inspect(runner, scope, trace_check,
                                         [*sources, digests], first=91, guided=True, **field_evidence))
-            return retain_with_current_return_review(retained)
+            return retain_with_targeted_reviews(retained)
     if return_check:
         current_sources = [*current_sources, return_evidence]
     return inspect(runner, scope, trace, current_sources, batch=12, guided=guided, **field_evidence)
@@ -588,6 +600,12 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
 
 def specification_item_sources(bundle, op, sources, spec, item):
     result = [*sources, tasks.source(spec, item)]
+    if "authority" in item and authority_placeholder(item["authority"]):
+        result.append(tasks.source(AUTHORITY_PLACEHOLDER_EVIDENCE, {
+            "uspec": spec, "authority": item["authority"],
+            "reason": "The authority is a placeholder or empty. The allocated parent or oracle does not supply "
+                      "the missing normative source citation for this item.",
+        }))
     if claims := register_clear_claims(bundle, op, item):
         result.append(tasks.source(REGISTER_CLEAR_EVIDENCE, claims))
     if weak_claim := weak_callback_claim(bundle, op, item):

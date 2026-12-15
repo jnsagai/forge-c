@@ -898,12 +898,16 @@ def oracle_source_range_issues(item, operation_code):
     return issues
 
 
+def authority_placeholder(text):
+    authority = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
+    placeholders = {"", "n a", "na", "none", "tbd", "todo", "unused", "unused removed", "unknown", "placeholder", "not available"}
+    return authority in placeholders or re.fullmatch(r"[a-z]|x(?:\s*x)+", authority) is not None
+
+
 def authority_issues(item, operation_code=None):
     if re.search(r"</?br\s*/?>", item["authority"], flags=re.I):
         return ["SWE3_USPEC_AUTHORITY_UNRESOLVED:remove the markup and give the exact supplied authority and locator"]
-    authority = re.sub(r"[^a-z0-9]+", " ", item["authority"].lower()).strip()
-    placeholders = {"", "n a", "na", "none", "tbd", "todo", "unused", "unused removed", "unknown", "placeholder", "not available"}
-    if authority in placeholders:
+    if authority_placeholder(item["authority"]):
         return ["SWE3_USPEC_AUTHORITY_UNRESOLVED:give an exact supplied manual section, delivered source locator or reviewed architecture decision"]
     if not operation_code:
         return []
