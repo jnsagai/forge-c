@@ -18,6 +18,7 @@ PHASE = "SWE.3"
 TEXT = {"type": "string", "minLength": 1}
 NATIVE_BATCH = ContextVar("swe3_native_batch", default=None)
 CHECKPOINT_IMPORT = ContextVar("swe3_checkpoint_import", default=False)
+SCOPED_AUTHOR_REPAIR_TIMEOUT = 180.0
 AUTHOR_CORRECTION_CHECKLIST = (
     "Complete the validator's checklist for this exact task before submitting the correction.",
     "Check every listed failure against its supplied source and correct only its affected fields.",
@@ -349,8 +350,12 @@ class TaskRunner:
                     if urlparse(answer_url).hostname != urlparse(self.gateway).hostname:
                         raise ValueError("SWE3_RECOVERY_GATEWAY_CHANGED_HOST")
                     url = answer_url
-            call_options = {"timeout": request_timeout} if request_timeout is not None else {}
+            timeout = request_timeout
+            if fields and (timeout is None or timeout > SCOPED_AUTHOR_REPAIR_TIMEOUT):
+                timeout = SCOPED_AUTHOR_REPAIR_TIMEOUT
+            call_options = {"timeout": timeout} if timeout is not None else {}
             ans = structured.call(p, url=url, stream=False, **call_options)
+            scoped_timeout = bool(fields) and ans.get("timed_out") is True
             if batch and ans["errors"] == ["CALL_REFUSED:admission_wait_timeout"]:
                 note.update(result="WAITING_FOR_GATEWAY", packet=p["input_hash"], wall_ms=ans.get("wall_ms"))
                 if role == "author" and best_proposal:
@@ -413,6 +418,7 @@ class TaskRunner:
                 result="REVISE" if last_issues else "VALID",
                 issues=[e.partition(":")[0] for e in last_issues[:8]],
                 verified_progress=progress,
+                **({"scoped_retry_timed_out": True} if scoped_timeout else {}),
                 **({"retained_verified_draft": True} if retained else {}),
             )
             if checkpoint_retry:
@@ -433,7 +439,7 @@ class TaskRunner:
             if checkpoint_retry:
                 save(self.run / "activity.json", {**note, "state": "RETRY_CHECKPOINT"})
                 raise ContinueStage(best_proposal["proposal_sha256"])
-        if recovery and recovery.scope and best_proposal and best_issues and not ans["errors"]:
+        if recovery and recovery.scope and best_proposal and best_issues and (not ans["errors"] or scoped_timeout):
             save(draft_path, best_proposal)
             recovery.defer(task, key, best_proposal["proposal_sha256"], best_issues, grant)
         raise ValueError(f"SWE3_TASK_REQUIRES_MAINTENANCE:{task}:" + ",".join(i[:130] for i in last_issues[:4]))

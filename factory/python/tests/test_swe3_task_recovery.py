@@ -106,6 +106,66 @@ def test_swe3_contract_identifier_retry_cannot_rewrite_unaffected_fields(tmp_pat
     assert len(responses) == 3
 
 
+def test_swe3_scoped_retry_deadline_defers_the_same_verified_draft(tmp_path, monkeypatch):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
+    runner.roles, runner.intake = {"author": "local-author"}, {}
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "fixture"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    alias = "__BA_TRANSFER_DISABLE"
+    draft = {"purpose": "Stop the channel.", "ordered_behavior": [f"Call {alias}."]}
+    failures = [f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact sealed identifier"]
+    timeouts, deferred = [], []
+
+    class Recovery:
+        scope = {"operation": "Transfer_Stop"}
+
+        def permission(self, key):
+            return None
+
+        def defer(self, task, key, fingerprint, issues, grant):
+            proposal = tasks.checked_receipt(runner.run / "unverified-tasks" / task / (key + ".json"),
+                                             key, seal="proposal_sha256")
+            assert proposal["answer"] == draft and proposal["proposal_sha256"] == fingerprint
+            deferred.append(issues)
+            raise RuntimeError("recovery scheduled")
+
+    def call(packet, *, timeout=None, **kw):
+        timeouts.append(timeout)
+        if timeout is None:
+            return {"errors": [], "doc": draft}
+        assert packet["output_schema"] == tasks.obj(ordered_behavior=tasks.array(tasks.TEXT))
+        return {"errors": ["CALL_FAILED:timed out"], "doc": None, "timed_out": True}
+
+    runner.draft_recovery = Recovery()
+    monkeypatch.setattr(tasks.structured, "call", call)
+    schema = tasks.obj(purpose=tasks.TEXT, ordered_behavior=tasks.array(tasks.TEXT))
+    with pytest.raises(RuntimeError, match="recovery scheduled"):
+        runner.perform("author", "design-Transfer_Stop", "Describe the delivered contract.", [], schema,
+                       lambda _: failures, retry_fields=swe3_design.contract_identifier_fields)
+    assert timeouts == [None, 180, 180]
+    assert deferred == [failures]
+    assert len(list((tmp_path / "tasks/design-Transfer_Stop").glob("*.json"))) == 3
+
+
+@pytest.mark.parametrize("error_type", [TimeoutError, ConnectionRefusedError])
+def test_swe3_structured_call_only_tags_an_actual_timeout(monkeypatch, error_type):
+    import urllib.error
+
+    def failed(*args, **kwargs):
+        raise urllib.error.URLError(error_type("fixture transport error"))
+
+    monkeypatch.setattr(tasks.structured.urllib.request, "urlopen", failed)
+    packet = {"model": "local", "_messages": [], "output_reserve": 40, "output_schema": tasks.obj(value=tasks.TEXT)}
+    reply = tasks.structured.call(packet, stream=False, url="http://127.0.0.1:8000/v1")
+    assert reply["errors"][0].startswith("CALL_FAILED:")
+    assert reply.get("timed_out", False) is (error_type is TimeoutError)
+
+
 @pytest.mark.parametrize("family", ["Timer", "Serial"])
 def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, monkeypatch, family):
     root, previous = tmp_path / "current", tmp_path / "prior"

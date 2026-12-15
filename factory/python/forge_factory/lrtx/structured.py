@@ -615,6 +615,9 @@ def call(
             "raw_chars": 0,
             "finish_reason": None,
         }
+        reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        if isinstance(reason, TimeoutError):
+            res["timed_out"] = True
         _capture(p, body, res, "".join(content) or None)
         return res
     text = "".join(content)
