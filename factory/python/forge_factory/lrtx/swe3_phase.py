@@ -599,6 +599,8 @@ def staged_design(root, order, bundle, criteria, runner):
             def announce(job, checked):
                 op, spec, _ = job
                 publish_reviews(retained | checked, operation=op, inspection_slots=slots, specification=spec)
+                if recovery and (grant := recovery.ready_verified_correction(deferred, uid)):
+                    raise ContinueStage(grant)
 
             def inspect(job):
                 op, spec, item = job

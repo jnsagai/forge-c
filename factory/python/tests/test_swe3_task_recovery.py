@@ -11,7 +11,7 @@ from forge_factory.common import REPO_ROOT
 from forge_factory.lrtx import swe3_design, swe3_floor, swe3_order, swe3_phase, swe3_review, swe3_tasks as tasks
 from forge_factory.lrtx.swe3_checkpoint_import import import_checkpoints
 from forge_factory.lrtx.swe3_handoff import review_profile
-from forge_factory.lrtx.swe3_task_recovery import dispatch, summary
+from forge_factory.lrtx.swe3_task_recovery import DraftRecovery, dispatch, summary
 
 
 def test_swe3_checkpoint_import_cannot_submit_a_missing_model_task(tmp_path, monkeypatch):
@@ -29,6 +29,77 @@ def test_swe3_checkpoint_import_cannot_submit_a_missing_model_task(tmp_path, mon
     with tasks.importing_checkpoints(), pytest.raises(tasks.CheckpointImportMiss, match="missing-author"):
         runner.perform("author", "missing-author", "Author new material.", [], tasks.obj(text=tasks.TEXT), lambda _: [])
     assert not (tmp_path / "activity.json").exists()
+
+
+@pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
+def test_swe3_ready_verified_correction_interrupts_only_between_items_of_the_same_unit(tmp_path, monkeypatch, family):
+    unit, operation = "SWU-HAL-01", f"{family}_Stop"
+    operations = (operation, f"{family}_Start", f"{family}_ReadState")
+    units = [{"id": unit, "component": f"HAL_{family}", "operations": [
+        {"operation": op, "scenario": f"SC-{index}"} for index, op in enumerate(operations, 1)
+    ]}]
+    order = {"order_sha256": tasks.identity(f"{family}-order"), "work_order": f"{family}-order", "units": units,
+             "scope_count": len(operations)}
+    bundle = {"units": units, "functions": {op: {} for op in operations}, "handoff": {"design": {"interfaces": {}}},
+              "catalog": {op: {"path": "driver.c", "sha256": "seal", "locator": op} for op in operations}}
+    criteria = {"uspec_quality": {"individual": [{"id": "IQ-01"}]}}
+    tasks.save(tmp_path / "stages/decomposition.json", {"evidence": {"answer": {"units": [
+        {"id": unit, "needs_activity": False, "needs_state": False},
+    ]}}})
+    runner = object.__new__(tasks.TaskRunner)
+    runner.previous = None
+    key = tasks.identity(f"{family}-repair")
+    task = f"amend-{operation}"
+    directory = tmp_path / "draft-recovery" / key
+    draft = {"key": key, "task": task, "role": "swe3-author", "answer": {"authority": "old locator"}}
+    fingerprint = tasks.identity(draft)
+    tasks.save(directory / f"proposal-{fingerprint}.json", {**draft, "proposal_sha256": fingerprint})
+    request = {"order": order["order_sha256"], "key": key, "state": "NEEDS_VERIFIED_REPAIR", "task": task,
+               "scope": {"stage": "specification", "unit": unit, "operation": operation}, "proposal": fingerprint}
+    request_path = directory / "request.json"
+    request_sha = tasks.identity(request)
+    tasks.save(request_path, {**request, "sha256": request_sha})
+    correction = {"order": order["order_sha256"], "key": key, "request": request_sha, "capa": "CAPA-TEST",
+                  "answer": {"authority": "sealed locator"}}
+    proof = tasks.identity(correction)
+    tasks.save(directory / "maintainer-correction.json", {**correction, "sha256": proof})
+    recovery = DraftRecovery(tmp_path, order)
+
+    class Registry:
+        def get(self, capa):
+            return {"root_cause_status": "VERIFIED", "state": "EFFECTIVENESS_OBSERVING"}
+
+        def links(self, capa, kind):
+            return [order["work_order"]] if kind == "WORK_ORDER" else ["sha256:" + proof]
+
+    assert recovery.ready_verified_correction([request_path], unit) is None
+    scanned = []
+
+    def author(local_runner, _bundle, _unit, selected, _contract):
+        if selected == operation:
+            local_runner.draft_recovery.permission(key)
+        return {"answer": {"items": [{"statement": selected, "requirements": []}]}}
+
+    def inspect(_runner, _unit, selected, _contract, items, *args, **kwargs):
+        scanned.append(selected)
+        if len(scanned) == 1:
+            assert dispatch(tmp_path, order, "same-run", Registry()) == 1
+        return {item: {"IQ-01": {"status": "PASS"}} for item in items}
+
+    monkeypatch.setattr(swe3_design, "design_operation", lambda *args: {"answer": {}, "receipt_sha256": "contract"})
+    monkeypatch.setattr(swe3_design, "inherited_reviewed_specs", lambda *args: {})
+    monkeypatch.setattr(swe3_design, "spec_operation", author)
+    monkeypatch.setattr(swe3_review, "inspect_operation_items", inspect)
+    with tasks.native_batch(), pytest.raises(tasks.ContinueStage, match=request_sha):
+        swe3_phase.staged_design(tmp_path, order, bundle, criteria, runner)
+    assert scanned == [operations[1]]
+    saved = swe3_phase.checkpoint(tmp_path, order, f"{unit}-{operations[1]}", "independent-specification-review")
+    assert all(row["IQ-01"]["status"] == "PASS" for row in saved.values())
+    assert recovery.ready_verified_correction([request_path], "SWU-HAL-02") is None
+    assert recovery.ready_verified_correction([], unit) is None
+    completed = {"order": order["order_sha256"], "key": key, "request": request_sha, "receipt": "author-confirmed"}
+    tasks.save(directory / "completed.json", {**completed, "sha256": tasks.identity(completed)})
+    assert recovery.ready_verified_correction([request_path], unit) is None
 
 
 def test_swe3_bounded_confirmation_retries_a_timeout_without_loosening_the_verifier(tmp_path, monkeypatch):

@@ -98,6 +98,24 @@ class DraftRecovery:
             grant = {**grant, "answer": correction["answer"]}
         return grant
 
+    def ready_verified_correction(self, deferred, unit):
+        """Find a verified grant for work deferred earlier in this unit's current pass."""
+        for path in dict.fromkeys(deferred):
+            path = Path(path)
+            key = path.parent.name
+            request = _read(path, self.order, key)
+            if (not request or request["state"] != "NEEDS_VERIFIED_REPAIR" or request["scope"]["unit"] != unit
+                    or _read(path.parent / "completed.json", self.order, key)):
+                continue
+            with self.scoped(**request["scope"]):
+                try:
+                    grant = self.permission(key)
+                except DeferredDraft:
+                    continue
+            if grant and grant["strategy"] == "VERIFIED_MAINTAINER_CORRECTION":
+                return request["sha256"]
+        return None
+
     def defer(self, task, key, proposal, issues, grant):
         if not self.scope or not proposal or not issues:
             return False
