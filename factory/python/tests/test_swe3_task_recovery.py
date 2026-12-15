@@ -4,6 +4,7 @@ import json
 import runpy
 import subprocess
 import time
+from pathlib import Path
 
 import pytest
 
@@ -523,6 +524,55 @@ def test_swe3_checkpoint_rebinds_only_the_archived_owning_invocation(tmp_path, m
     assert replay_authored_specifications(earlier, {}, runner, unit, operation, contract, [(old_root, earlier)]) == result
     author_path.unlink()
     assert replay_authored_specifications(earlier, {}, runner, unit, operation, contract, [(old_root, earlier)]) is None
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_reuses_sealed_authoring_when_a_task_prompt_changes(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx.swe3_checkpoint_import import replay_authored_specifications
+
+    root, ancestor = tmp_path / "new", tmp_path / "old"
+    operation = f"HAL_{family}_Enable"
+    unit = {"id": "SWU-HAL-01"}
+    scope = f"{unit['id']}-{operation}"
+    order = {"order_sha256": tasks.identity("old"), "units": [unit], "roles": {"author": "author"}}
+    contract = {"answer": {"purpose": "Enable the selected interface."}}
+    code = {"path": "driver.c", "locator": f"{operation}:L10-L14", "text": f"int {operation}(void) {{}}"}
+    item = {"statement": f"The {operation} function shall return HAL_OK.", "requirements": [],
+            "authority": f"Delivered source driver.c#{code['locator']}.", "oracle": "Observe HAL_OK on return."}
+    role = {"role": "swe3-author", "model": "author", "skill": "versioned-author-skill"}
+    proposal = {**role, "task": f"propose-uspec-{operation}", "answer": {"items": [item]}, "key": tasks.identity("proposal")}
+    proposal["receipt_sha256"] = tasks.identity(proposal)
+    correction = {**role, "task": f"correct-uspec-references-{operation}-1-qualified-repair",
+                  "answer": {"authority": item["authority"]}, "key": tasks.identity("correction")}
+    correction["receipt_sha256"] = tasks.identity(correction)
+    spec_key = {"proposal": proposal["receipt_sha256"], "corrections": [correction["receipt_sha256"]], "items": [item]}
+    specification = {**role, "task": f"spec-{operation}", "answer": {"items": [item]}, "key": tasks.identity(spec_key),
+                     "authored_receipt": spec_key["proposal"], "correction_receipts": spec_key["corrections"]}
+    specification["receipt_sha256"] = tasks.identity(specification)
+    swe3_phase.checkpoint(ancestor, order, scope, "operation-contract", lambda: contract)
+    swe3_phase.checkpoint(ancestor, order, scope, "operation-specifications", lambda: specification)
+    for receipt in (proposal, correction, specification):
+        tasks.save(ancestor / "tasks" / receipt["task"] / f"{receipt['key']}.json", receipt)
+
+    def replay(*_):
+        raise tasks.CheckpointImportMiss("new prompt")
+
+    monkeypatch.setattr(swe3_design, "spec_operation", replay)
+    monkeypatch.setattr(swe3_design, "operation_sources", lambda *_: {"code": code, "direct": []})
+    runner = type("Replay", (), {"run": root})()
+    ancestors = [(ancestor, order)]
+    assert replay_authored_specifications(order, {}, runner, unit, operation, contract, ancestors) == specification
+    corrections_path = Path("tasks") / correction["task"] / f"{correction['key']}.json"
+    assert tasks.read(root / corrections_path) == correction
+
+    def changed_behavior(*_):
+        return ["SWE3_USPEC_REGISTER_MAP_ACCESS:an invalid hardware access requires rework"]
+
+    with monkeypatch.context() as changes:
+        changes.setattr(swe3_design, "specification_behavior_issues", changed_behavior)
+        assert replay_authored_specifications(order, {}, runner, unit, operation, contract, ancestors) is None
+    (ancestor / corrections_path).unlink()
+    assert replay_authored_specifications(order, {}, runner, unit, operation, contract, ancestors) is None
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
