@@ -191,9 +191,10 @@ def retained_reviewed_specification(root, ancestor, bundle, operation, prior_con
 
     items, failures = [], {}
     for index, item in enumerate(prior_items):
-        issues = item_issues(index, item)
-        revised = canonicalize_reviewed_item(item, issues) if code else item
-        if revised != item:
+        rebound = design.bind_operation_template(item, operation, code)
+        issues = item_issues(index, rebound)
+        revised = canonicalize_reviewed_item(rebound, issues) if code else rebound
+        if revised != rebound:
             issues = item_issues(index, revised)
         if len(revised["requirements"]) != len(set(revised["requirements"])):
             return None

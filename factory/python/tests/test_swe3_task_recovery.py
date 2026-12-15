@@ -464,6 +464,53 @@ def test_swe3_reference_repair_timeout_preserves_its_draft(tmp_path, monkeypatch
     assert tasks.checked_receipt(proposal, request["key"], seal="proposal_sha256")["answer"] == draft
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_checkpoint_rebinds_only_the_archived_owning_invocation(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx.swe3_checkpoint_import import replay_authored_specifications
+
+    operation = f"HAL_{family}_Configure"
+    unit = {"id": f"{family}-UNIT"}
+    scope = f"{unit['id']}-{operation}"
+    locator = f"{operation}:L10-L14"
+    code = {"path": "driver.c", "locator": locator, "sha256": "a" * 64, "text": f"int {operation}(void) {{}}"}
+    row = {"form": "if", "condition": "@argop@ is called with an enabled handle",
+           "response": "return HAL_OK", "requirements": [], "authority": f"Delivered C driver.c#{locator}.",
+           "oracle": "Capture and observe HAL_OK on return."}
+    archived = swe3_design.spec_item(operation, row, code)
+    unaffected = swe3_design.spec_item(operation, {**row, "form": "unconditional", "condition": "",
+                                                   "response": "leave the register value unchanged"}, code)
+    assert "@argop@" in archived["statement"]
+    with tasks.importing_checkpoints():
+        rebound = swe3_design.spec_item(operation, row, code)
+        wrong_source = swe3_design.spec_item(operation, {**row, "authority": "Delivered C driver.c#Other:L10-L14."}, code)
+    assert rebound == {**archived, "statement": archived["statement"].replace("@argop@", operation, 1)}
+    assert "@argop@" in wrong_source["statement"]
+
+    def receipt(rows):
+        answer = {"items": rows}
+        body = {"answer": answer, "key": tasks.identity(answer), "task": f"spec-{operation}", "role": "swe3-author",
+                "authored_receipt": "sealed-proposal", "correction_receipts": []}
+        return {**body, "receipt_sha256": tasks.identity(body)}
+
+    prior = receipt([archived, unaffected])
+    rebuilt = receipt([rebound, unaffected])
+    earlier = {"order_sha256": "1" * 64, "units": [unit]}
+    old_root = tmp_path / "old"
+    contract = {"answer": {"purpose": "Own the delivered operation."}}
+    swe3_phase.checkpoint(old_root, earlier, scope, "operation-contract", lambda: contract)
+    swe3_phase.checkpoint(old_root, earlier, scope, "operation-specifications", lambda: prior)
+    runner = type("Replay", (), {"run": tmp_path / "new"})()
+    monkeypatch.setattr(swe3_design, "operation_sources", lambda *_: {"code": code})
+    monkeypatch.setattr(swe3_design, "spec_operation", lambda *_: rebuilt)
+    result = replay_authored_specifications(earlier, {}, runner, unit, operation, contract, [(old_root, earlier)])
+    assert result["answer"]["items"] == [rebound, unaffected]
+    assert result["bound_invocation_items"] == [1] and result["prior_authored_specification"] == prior["receipt_sha256"]
+    assert result["bound_source"] == f"driver.c#{locator}"
+    assert swe3_phase.checkpoint(old_root, earlier, scope, "operation-specifications") == prior
+    rebuilt = receipt([rebound, {**unaffected, "oracle": "A different test procedure."}])
+    assert replay_authored_specifications(earlier, {}, runner, unit, operation, contract, [(old_root, earlier)]) is None
+
+
 @pytest.mark.parametrize("error_type", [TimeoutError, ConnectionRefusedError])
 def test_swe3_structured_call_only_tags_an_actual_timeout(monkeypatch, error_type):
     import urllib.error

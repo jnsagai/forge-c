@@ -53,7 +53,30 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
         if not str(exc).startswith("SWE3_USPEC_ASSEMBLY:"):
             raise
         return None
-    return rebuilt if rebuilt in archived else None
+    if rebuilt in archived:
+        return rebuilt
+    if not any(design.SPECIFICATION_STATEMENT_PLACEHOLDER.search(item["statement"])
+               for previous in archived for item in previous["answer"]["items"]):
+        return None
+    code = design.operation_sources(bundle, operation).get("code")
+    keys = {"answer", "key", "receipt_sha256"}
+    rebuilt_binding = {key: value for key, value in rebuilt.items() if key not in keys}
+    for previous in archived:
+        if {key: value for key, value in previous.items() if key not in keys} != rebuilt_binding:
+            continue
+        earlier = previous["answer"]["items"]
+        bound = [design.bind_operation_template(item, operation, code) for item in earlier]
+        if bound == earlier or bound != rebuilt["answer"]["items"]:
+            continue
+        evidence = {
+            "prior_authored_specification": previous["receipt_sha256"],
+            "bound_invocation_items": [i for i, (before, after) in enumerate(zip(earlier, bound, strict=True), 1)
+                                       if before != after],
+            "bound_source": code["path"] + "#" + code["locator"],
+            "bound_source_sha256": code["sha256"],
+        }
+        return phase.seal_specification_revision(runner.run, previous, bound, evidence)
+    return None
 
 
 def import_unit(root, order, bundle, criteria, runner, unit, original, ancestors):

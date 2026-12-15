@@ -254,8 +254,27 @@ def spec_item(operation, fields, operation_code=None):
                              "conjunction inside the final clause for additional conditions on that same action.")
         raise ValueError(f"SWE3_USPEC_FORM:{form}:supply a condition matching this EARS form")
     parents = list(dict.fromkeys(fields["requirements"]))
-    return {"statement": statement, "oracle": fields["oracle"], "requirements": parents,
+    item = {"statement": statement, "oracle": fields["oracle"], "requirements": parents,
             "authority": bind_authority_digests(fields["authority"], operation_code)}
+    if tasks.CHECKPOINT_IMPORT.get():
+        return bind_operation_template(item, operation, operation_code)
+    return item
+
+
+def bind_operation_template(item, operation, code):
+    """Bind an archived invocation token to the same owning C operation it cites."""
+    if not code or code["locator"].partition(":")[0] != operation:
+        return item
+    statement = item["statement"]
+    token = re.match(r"(?:If|When)\s+(?P<token>@(?:argop|operation|function)@)(?=\s+is\s+(?:called|invoked)\b)", statement, re.I)
+    if not token or f"the {operation} function shall " not in statement:
+        return item
+    path = Path(code["path"])
+    source = [location for location in c_excerpt_locations(code) if location[:2] == (path, operation)]
+    if not any(cite["symbol"] == operation and resolves_c_locator(cite, source)
+               for cite in C_LOCATOR.finditer(item["authority"])):
+        return item
+    return {**item, "statement": statement[:token.start("token")] + operation + statement[token.end("token"):]}
 
 
 def single_ears_forms(condition):
