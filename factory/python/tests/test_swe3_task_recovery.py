@@ -106,6 +106,84 @@ def test_swe3_contract_identifier_retry_cannot_rewrite_unaffected_fields(tmp_pat
     assert len(responses) == 3
 
 
+@pytest.mark.parametrize("family", ["TIMER", "SERIAL", "ANALOG"])
+@pytest.mark.parametrize("accept", [True, False, None])
+def test_swe3_variant_retry_confirms_exact_source_bindings(tmp_path, monkeypatch, family, accept):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
+    runner.roles, runner.intake = {"author": "local-author"}, {}
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "fixture"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    op = f"HAL_{family}_Dispatch"
+    selector, alias = f"USE_HAL_{family}_REGISTER_CALLBACKS", f"USE_WRONG_{family}_REGISTER_CALLBACKS"
+    callback, misspelled = f"HAL_{family}_Callback", f"Hal_{family}_Callback"
+    original = {"statement": f"If the build defines {selector}, then the {op} function shall "
+                             f"use the installed callback in {selector} variant 1, or call {callback} in variant 0."}
+    code = {"text": f"#if ({selector} == 1)\nDispatchCallback();\n#else\n{callback}();\n#endif"}
+    fields = {"form": "where", "response": f"Call {misspelled}.", "oracle": f"Observe {misspelled} once.",
+              "authority": "Keep the verified locator.", "requirements": ["SWR-002"]}
+    draft = {"items": [{**fields, "condition": f"the build defines {alias} as {value}"} for value in (1, 0)]}
+    expected = {"items": [{**row, "condition": row["condition"].replace(alias, selector),
+                           "response": row["response"].replace(misspelled, callback),
+                           "oracle": row["oracle"].replace(misspelled, callback)} for row in draft["items"]]}
+    issues = [f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact sealed C or architecture identifier",
+              f"SWE3_VENDOR_IDENTIFIER:{misspelled}:use the exact delivered identifier {callback}"]
+    bind = lambda answer, pending: swe3_design.bound_variant_retry(original, code, answer, pending)
+    assert bind(draft, issues) == expected
+    assert bind(draft, [*issues, "SWE3_USPEC_FORM"]) is None
+    assert swe3_design.bound_variant_retry(original, {"text": (code["text"] + "\n") * 2}, draft, issues) is None
+    schema = tasks.obj(items=tasks.array(swe3_design.spec_item_schema({"SWR-002"}), 1))
+    packets = []
+
+    class Recovery:
+        scope = {"operation": op}
+
+        def permission(self, key):
+            return None
+
+        def defer(self, task, key, fingerprint, pending, grant):
+            path = tmp_path / "unverified-tasks" / task / (key + ".json")
+            retained = tasks.checked_receipt(path, key, seal="proposal_sha256")
+            assert retained["answer"] == draft and retained["proposal_sha256"] == fingerprint
+            assert pending == issues and grant is None
+            raise RuntimeError("verified draft preserved for recovery")
+
+    def call(packet, *, timeout=None, **kw):
+        packets.append(packet)
+        if len(packets) == 1:
+            return {"errors": [], "doc": draft}
+        if len(packets) == 2:
+            assert packet["previous"] is None and packet["output_reserve"] == 1500 and timeout == 180
+            correction, = packet["output_schema"]["properties"]["correction"]["enum"]
+            evidence = json.loads(packet["sources"][-1]["text"])
+            assert evidence == {"correction": correction, "fields": expected}
+            if accept is None:
+                return {"errors": ["CALL_FAILED:timed out"], "doc": None, "timed_out": True}
+            return {"errors": [], "doc": {"correction": correction, "accepted": accept}}
+        assert packet["output_schema"] == schema
+        return {"errors": [], "doc": expected}
+
+    monkeypatch.setattr(tasks.structured, "call", call)
+    def perform():
+        return runner.perform("author", f"split-{op}", "Separate the build variants.", [], schema,
+                              lambda answer: [] if answer == expected else issues, verified_retry=bind)
+
+    if accept is None:
+        runner.draft_recovery = Recovery()
+        with pytest.raises(RuntimeError, match="verified draft preserved for recovery"):
+            perform()
+        assert len(packets) == 2
+        return
+    receipt = perform()
+    assert receipt["answer"] == expected
+    assert ("confirmed_correction" in receipt) is accept
+    assert len(packets) == (2 if accept else 3)
+
+
 @pytest.mark.parametrize("interruption", [
     {"errors": ["CALL_FAILED:timed out"], "doc": None, "timed_out": True},
     {"errors": ["NOT_JSON", "OUTPUT_TRUNCATED_AT_RESERVE (repartition the task or raise the reserve)"],

@@ -146,6 +146,7 @@ class TaskRunner:
         proposal_only=False,
         request_timeout=None,
         retry_fields=None,
+        verified_retry=None,
     ):
         if return_review_proposal and role != "inspector":
             raise ValueError("SWE3_ONLY_INSPECTOR_MAY_PARTITION_CHECKS")
@@ -155,13 +156,13 @@ class TaskRunner:
         try:
             return self._perform(
                 role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal,
-                receipt_only, proposal_only, request_timeout, retry_fields,
+                receipt_only, proposal_only, request_timeout, retry_fields, verified_retry,
             )
         finally:
             structured.RECOVERY_WORKSPACE.reset(binding)
 
     def _perform(self, role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal,
-                 receipt_only, proposal_only, request_timeout, retry_fields):
+                 receipt_only, proposal_only, request_timeout, retry_fields, verified_retry):
         if not re.fullmatch(r"[a-zA-Z0-9._-]{1,180}", task):
             raise ValueError("SWE3_INVALID_TASK_ID")
         model = self.roles[role]
@@ -188,7 +189,7 @@ class TaskRunner:
         grant = None
         confirmation = None
 
-        def packet(previous=None, issues=None, retained=False, fields=()):
+        def packet(previous=None, issues=None, retained=False, fields=(), verified=None):
             correcting = role == "author" and bool(issues)
             correction_criteria = list(AUTHOR_CORRECTION_CHECKLIST) if correcting else []
             if retained:
@@ -204,16 +205,15 @@ class TaskRunner:
             next_sources = sources
             reply_schema = schema
             task_instructions = instructions
-            if confirmation:
-                next_sources = [*sources, source("validated-scoped-correction", {
-                    "correction": confirmation, "fields": grant["answer"],
-                })]
-                reply_schema = obj(correction={"enum": [confirmation]}, accepted={"type": "boolean"})
+            if confirmation or verified:
+                correction, answer = (confirmation, grant["answer"]) if confirmation else verified
+                next_sources = [*sources, source("validated-scoped-correction", {"correction": correction, "fields": answer})]
+                reply_schema = obj(correction={"enum": [correction]}, accepted={"type": "boolean"})
                 task_instructions = (
                     "Review the supervisor's verified correction against the sealed evidence and assigned scope. "
-                    "Return its exact correction identifier and whether you accept it. "
-                    "The factory applies the verified fields only after you confirm them."
-                )
+                    if confirmation else "Review the source-verified identifier corrections against the sealed evidence. "
+                ) + ("Return its exact correction identifier and whether you accept it. "
+                     "The factory applies the verified fields only after you confirm them.")
                 correction_criteria.append("Confirm only when the exact correction preserves the supported behavior and scope.")
             elif grant and "answer" in grant:
                 next_sources = [*sources, source("validated-scoped-correction", grant["answer"])]
@@ -234,9 +234,9 @@ class TaskRunner:
                 criteria=[*task_criteria, *correction_criteria],
                 sources=next_sources,
                 output_schema=reply_schema,
-                previous=previous,
+                previous=None if verified else previous,
                 findings=issues,
-                output_reserve=reserve,
+                output_reserve=min(reserve, 1500) if verified else reserve,
                 sources_first=role == "inspector",
                 **({"keep_fixed": {"findings": sorted(fixed)}} if correcting and fixed else {}),
             )
@@ -304,6 +304,7 @@ class TaskRunner:
         best = Counter(issues) if role == "author" and previous is not None else None
         best_draft, best_issues = previous, issues
         retained = False
+        attempted_corrections = set()
         remaining = 1 if grant else 3
         n = 0
         first_visit = max((int(file.stem.rsplit("-", 1)[1]) for file in path.parent.glob(f"{key}.visit-[0-9]*.json")),
@@ -323,21 +324,31 @@ class TaskRunner:
                     remaining = retry["remaining"]
                     fixed.update(retry["fixed"])
                     retained = retry["retained"]
+                    attempted_corrections.update(retry.get("attempted_corrections", ()))
 
         def remember_retry(note):
             retry = {"key": key, "attempt": note["attempt"], "proposal": best_proposal["proposal_sha256"],
                      "authorization": authorization, "remaining": remaining, "fixed": sorted(fixed), "retained": retained}
+            if attempted_corrections:
+                retry["attempted_corrections"] = sorted(attempted_corrections)
             note["native_retry"] = {**retry, "sha256": identity(retry)}
 
         while remaining:
             n += 1
             fields = ()
+            verified = None
+            if role == "author" and verified_retry and best_proposal and issues and not grant:
+                answer = verified_retry(previous, issues)
+                if answer and not structured.validate(answer, schema) and not verify(answer):
+                    correction = identity({"proposal": best_proposal["proposal_sha256"], "answer": answer})
+                    if correction not in attempted_corrections:
+                        verified = correction, answer
             if role == "author" and retry_fields and previous is not None and issues and not (grant and "answer" in grant):
                 affected = retry_fields(previous, issues)
                 if affected and set(affected) < schema["properties"].keys():
                     fields = affected
-            p = first if n == 1 and previous is None and not grant else packet(previous, issues, retained, fields)
-            budget = p["accounting"]["estimated_prompt_tokens"] + reserve
+            p = first if n == 1 and previous is None and not grant else packet(previous, issues, retained, fields, verified)
+            budget = p["accounting"]["estimated_prompt_tokens"] + (min(reserve, 1500) if verified else reserve)
             if budget > self.context:
                 raise ValueError(f"SWE3_REPARTITION_REQUIRED:{task}:{budget}")
             note = {"task": task, "role": agent, "model": model, "attempt": first_visit + n, "at": utc_now(), "key": key}
@@ -351,12 +362,13 @@ class TaskRunner:
                         raise ValueError("SWE3_RECOVERY_GATEWAY_CHANGED_HOST")
                     url = answer_url
             timeout = request_timeout
-            if fields and (timeout is None or timeout > SCOPED_AUTHOR_REPAIR_TIMEOUT):
+            scoped = bool(fields or verified)
+            if scoped and (timeout is None or timeout > SCOPED_AUTHOR_REPAIR_TIMEOUT):
                 timeout = SCOPED_AUTHOR_REPAIR_TIMEOUT
             call_options = {"timeout": timeout} if timeout is not None else {}
             ans = structured.call(p, url=url, stream=False, **call_options)
-            scoped_timeout = bool(fields) and ans.get("timed_out") is True
-            scoped_truncation = bool(fields) and ans.get("finish_reason") == "length"
+            scoped_timeout = scoped and ans.get("timed_out") is True
+            scoped_truncation = scoped and ans.get("finish_reason") == "length"
             if batch and ans["errors"] == ["CALL_REFUSED:admission_wait_timeout"]:
                 note.update(result="WAITING_FOR_GATEWAY", packet=p["input_hash"], wall_ms=ans.get("wall_ms"))
                 if role == "author" and best_proposal:
@@ -365,27 +377,30 @@ class TaskRunner:
                 save(self.run / "activity.json", {**note, "state": "WAITING_FOR_GATEWAY"})
                 time.sleep(10)
                 raise ContinueStage(identity(note))
+            if verified:
+                attempted_corrections.add(verified[0])
             issues = list(ans["errors"])
             if scoped_truncation and not issues:
                 issues = ["OUTPUT_TRUNCATED_AT_RESERVE"]
             reply = ans.get("doc")
-            if not issues and fields:
+            if not issues and fields and not verified:
                 if not isinstance(reply, dict) or set(reply) != set(fields):
                     issues = ["SWE3_SCOPED_RETRY_FIELDS:provide exactly the affected fields"]
                 else:
                     reply = {**previous, **reply}
             previous = reply
-            if not issues and confirmation:
-                if previous == {"correction": confirmation, "accepted": True} and previous["accepted"] is True:
-                    previous = grant["answer"]
+            confirmed = confirmation or (verified[0] if verified else None)
+            if not issues and confirmed:
+                if previous == {"correction": confirmed, "accepted": True} and previous["accepted"] is True:
+                    previous = grant["answer"] if confirmation else verified[1]
                 else:
                     issues = ["SWE3_DRAFT_RECOVERY_CORRECTION_SCOPE:confirm the verified correction identifier"]
             retained = False
             proposal = None
             if not issues:
                 body = {**expected, "packet": p["input_hash"], "at": utc_now(), "answer": previous}
-                if confirmation:
-                    body["confirmed_correction"] = confirmation
+                if confirmed:
+                    body["confirmed_correction"] = confirmed
                 proposal = {**body, "proposal_sha256": identity(body)}
                 # Preserve recoverable evidence while the validators run. This conveys no verification credit.
                 if role != "author" or best is None:
@@ -410,6 +425,8 @@ class TaskRunner:
                 retained = previous != best_draft or issues != best_issues
                 previous, issues = best_draft, best_issues
             remaining = 3 if progress else remaining - 1
+            if verified and (scoped_timeout or scoped_truncation) and recovery and recovery.scope:
+                remaining = 0
             terminal_call = any(e.startswith("CALL_REFUSED") and not any(x in e for x in ("EMPTY", "TIMEOUT"))
                                 for e in last_issues)
             checkpoint_retry = (batch and role == "author" and best_proposal and remaining and last_issues

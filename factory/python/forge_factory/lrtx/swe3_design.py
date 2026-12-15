@@ -1708,6 +1708,46 @@ def build_variant_response_issues(item):
     return []
 
 
+def bound_variant_retry(original, code, draft, issues):
+    """Repair exact C symbol bindings in a two-variant draft without changing its test intent."""
+    rows = draft.get("items", ())
+    form = ears.match(original["statement"])
+    if not code or len(rows) != 2 or not issues or not form:
+        return None
+    statement = form[1]
+    flags = re.findall(r"\bbuild\s+defines\s+`?(USE_HAL_[A-Z0-9_]+_REGISTER_CALLBACKS)\b",
+                       statement.string[:statement.start("system")], flags=re.I)
+    source = strip_comments(code["text"])
+    selectors = re.findall(r"(?m)^\s*#if\s*\(\s*(USE_HAL_[A-Z0-9_]+_REGISTER_CALLBACKS)\s*==\s*1\s*\)\s*$", source)
+    if len(flags) != 1 or selectors != flags:
+        return None
+    selector, = selectors
+    driver = selector.removeprefix("USE_HAL_")
+    symbols = set(C_IDENTIFIER.findall(source))
+    bindings = {}
+    for issue in issues:
+        kind, _, detail = issue.partition(":")
+        alias, _, guidance = detail.partition(":")
+        if kind != "SWE3_VENDOR_IDENTIFIER" or alias in symbols or not C_IDENTIFIER.fullmatch(alias):
+            return None
+        exact = guidance.removeprefix("use the exact delivered identifier ")
+        if exact in symbols and alias.casefold() == exact.casefold():
+            replacement = exact
+        elif (re.fullmatch(r"USE_[A-Z0-9_]+_" + re.escape(driver), alias)
+              and any(alias in C_IDENTIFIER.findall(row["condition"]) for row in rows)):
+            replacement = selector
+        else:
+            return None
+        if bindings.setdefault(alias, replacement) != replacement:
+            return None
+    corrected = {**draft, "items": [
+        {field: C_IDENTIFIER.sub(lambda token: bindings.get(token[0], token[0]), value)
+         if field in {"condition", "response", "oracle"} else value
+         for field, value in row.items()} for row in rows
+    ]}
+    return corrected if corrected != draft else None
+
+
 def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}

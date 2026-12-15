@@ -363,10 +363,14 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
                 problems.extend(design.specification_behavior_issues(bundle, operation, item, code))
             return problems
 
+        variant_retry = {}
+        if isinstance(runner, TaskRunner) and issues == design.build_variant_response_issues(original):
+            variant_retry["verified_retry"] = lambda draft, pending: design.bound_variant_retry(original, code, draft, pending)
         receipt = runner.perform(
             "author", f"amend-retained-uspec-{operation}-{index + 1}", brief,
             [*sources, tasks.source("inherited-specification", original), tasks.source("failed-checks", issues),
              *correction_sources], schema, verify, criteria=design.author_rules(bundle),
+            **variant_retry,
         )
         replacements = replacement_items(receipt["answer"])
         items[index] = replacements[0]
