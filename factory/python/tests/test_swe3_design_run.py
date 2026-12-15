@@ -1434,6 +1434,44 @@ def test_swe3_scopes_a_truncated_build_flag_to_the_oracle(family):
     assert not design.specification_behavior_issues({}, operation, quoted, None)
 
 
+@pytest.mark.parametrize("family", ["Timer", "Serial"])
+def test_swe3_asks_author_to_split_responses_for_distinct_build_variants(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_Dispatch"
+    macro = f"BUILD_{family.upper()}_CALLBACKS"
+    original = {"form": "if", "condition": f"the build defines {macro}", "requirements": ["SWR-003"],
+                "response": "install registered callbacks in variant 1, or call the default handler in variant 0",
+                "oracle": "Observe the selected callback path.", "authority": "Delivered source for this operation."}
+    variants = [
+        {**original, "form": "when", "condition": f"the build selects {macro} variant {variant}",
+         "response": response, "oracle": oracle}
+        for variant, response, oracle in [(1, "install registered callbacks", "Inspect the installed callbacks."),
+                                          (0, "call the default handler", "Observe the call to the default handler.")]
+    ]
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}]})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author"
+            if task == f"propose-uspec-{op}":
+                answer = {"items": [original]}
+            else:
+                assert task == f"amend-uspec-{op}-1" and "each supported build variant" in prompt
+                assert verify({"items": [original]})[0].startswith("SWE3_USPEC_BUILD_VARIANTS:")
+                answer = {"items": variants}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    output = design.spec_operation(Author(), {}, {}, op, {"answer": {}})
+    assert output["answer"]["items"] == [design.spec_item(op, item) for item in variants]
+    allowed = design.spec_item(op, {**original, "response": "accept the callback setting in variant 1, or variant 0"})
+    assert not design.build_variant_response_issues(allowed)
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 def test_retained_operation_repairs_only_the_specification_with_stale_evidence(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design, swe3_phase as phase, swe3_tasks as tasks

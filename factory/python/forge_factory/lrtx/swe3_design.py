@@ -84,6 +84,8 @@ WEAK_CALLBACK_EVIDENCE = "verified-weak-callback-body"
 EVENT_ISOLATION_CONDITION = re.compile(r"\bno other enabled(?: [a-z]+){0,2} events? (?:is|are) pending\b", re.I)
 EACH_PENDING_EVENT = re.compile(r"\b(?:each|every) enabled and pending(?: [a-z]+){0,2} events?\b", re.I)
 SINGLE_EVENT_SCOPE = re.compile(r"\b(?:exactly|at most|only) one (?:enabled )?(?:[a-z]+ ){0,2}event\b", re.I)
+BUILD_DEFINITION_CONDITION = re.compile(r"\b(?i:build\s+defines\s+)`?[A-Z][A-Z0-9_]*_[A-Z0-9_]+\b")
+ALTERNATIVE_BUILD_RESPONSES = re.compile(r"\bvariant\s+(\d+),\s+or\s+[a-z][a-z_]*\s+[^.;\n]*?\bvariant\s+(\d+)\b", re.I)
 BIT_MACRO_EXPANSIONS = {"SET_BIT": "(REG,BIT)((REG)|=(BIT))", "CLEAR_BIT": "(REG,BIT)((REG)&=~(BIT))"}
 C_LOCATOR = re.compile(
     r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
@@ -1607,6 +1609,20 @@ def event_isolation_condition_issues(bundle, op, item):
             for parent, requirement in parents.items() if EACH_PENDING_EVENT.search(requirement.get("statement", ""))]
 
 
+def build_variant_response_issues(item):
+    statement = ears.match(item["statement"])
+    if not statement:
+        return []
+    clauses = statement[1]
+    if not BUILD_DEFINITION_CONDITION.search(clauses.string[:clauses.start("system")]):
+        return []
+    arms = ALTERNATIVE_BUILD_RESPONSES.search(clauses["response"])
+    if arms and arms[1] != arms[2]:
+        return [f"SWE3_USPEC_BUILD_VARIANTS:separate the responses for build variants {arms[1]} and {arms[2]}. "
+                "State each applicable build selection in its own condition and give that response its own oracle."]
+    return []
+
+
 def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
@@ -1642,6 +1658,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                 + preserved_register_oracle_issues(item)
                 + unsupported_pointer_obligation_issues(item)
                 + event_isolation_condition_issues(bundle, op, item)
+                + build_variant_response_issues(item)
                 + assertion_build_scope_issues(bundle, item, operation_code)
                 + assertion_return_issues(bundle, item, operation_code)
                 + precondition_status_issues(bundle, op, item)
@@ -2758,7 +2775,8 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 other_items = [*items, *(other for other in drafts[index:]
                                          if not unsupported_specification_scope(other, op, mat, unsupported_invocation))]
                 required_parents = parents - {parent for other in other_items for parent in other["requirements"]}
-            scoped = trace_only or (not split_actions and bool(issue_types.intersection({
+            build_variant_scope = "SWE3_USPEC_BUILD_VARIANTS" in issue_types
+            scoped = trace_only or (not split_actions and not build_variant_scope and bool(issue_types.intersection({
                 "SWE3_USPEC_FORM", "SWE3_USPEC_CONDITION", "SWE3_USPEC_PRECONDITION_STATUS",
                 "SWE3_USPEC_SCHEMA_PLACEHOLDER", "SWE3_USPEC_ASSERTION_BUILD_SCOPE", "SWE3_USPEC_EVENT_TEST_ISOLATION",
             })) and not any("EARS_NOT_ATOMIC" in issue for issue in problems))
@@ -2788,6 +2806,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             if split_actions:
                 scope += ("Use the source-backed guard for each action. Preserve ordering that affects verification. "
                           "Keep conditional effects in their own branch and retain the original requirements trace. ")
+            if build_variant_scope:
+                scope += ("Give each supported build variant a distinct condition and its own test oracle. "
+                          "Use the approved configuration to decide which variants belong in the specification. ")
             correction_sources = []
             parent_scope = "Preserve all its supported behavior and parents. "
             if align_trace:
