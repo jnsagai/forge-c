@@ -1392,6 +1392,28 @@ def test_swe3_keeps_single_event_test_setup_out_of_the_normative_trigger(family)
     assert not design.event_isolation_condition_issues(explicit, op, item)
 
 
+@pytest.mark.parametrize("document,peripheral,heading,priority_type", [
+    ("RM1201", "TIMER", "NVIC position", "Settable"), ("RM2401", "SERIAL", "Vector position", "Configurable"),
+])
+def test_swe3_distinguishes_interrupt_vector_positions_from_the_priority_column(document, peripheral, heading, priority_type):
+    from forge_factory.lrtx import swe3_design as design
+
+    source = {"kind": "reference_manual", "path": f"inputs/{document}-vectors.md", "locator": "5.4.3",
+              "text": f"{heading}    Priority    Priority type    Acronym    Description    Address\n"
+                      f"22 29    {priority_type}    {peripheral}1    First global interrupt    0x0000 0098\n"
+                      f"23 30    {priority_type}    {peripheral}2    Second global interrupt    0x0000009C\n"}
+    oracle = f"Confirm the vectors ({document} §5.4.3, positions 29-30 at 0x0098-0x009C) target the entry."
+    item = {"statement": f"The HAL_{peripheral}_Dispatch function shall dispatch the pending interrupt.",
+            "oracle": oracle}
+    issues = design.specification_behavior_issues({"authorities": [source]}, f"HAL_{peripheral}_Dispatch", item, None)
+    assert issues == [f"SWE3_USPEC_VECTOR_POSITION:{document} §5.4.3 assigns vector positions 22-23 at offsets 0x0098-0x009C. "
+                      "The cited values are from the manual's separate priority column."]
+    assert design.reference_repair_scope(item, issues) == {"oracle": None}
+    assert not design.vector_position_issues(oracle.replace("29-30", "22-23"), [source])
+    assert not design.vector_position_issues(oracle.replace("5.4.3", "5.4.4"), [source])
+    assert not design.vector_position_issues(oracle.replace("0x009C", "0x00A0"), [source])
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 def test_retained_operation_repairs_only_the_specification_with_stale_evidence(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design, swe3_phase as phase, swe3_tasks as tasks

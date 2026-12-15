@@ -106,10 +106,21 @@ C_SYMBOL_REFERENCE = re.compile(
     r"(?P<file>[\w./-]+\.[ch])\b`?(?:\s*#\s*`?(?P<marked>(?!L\d+\b)[A-Za-z_]\w*)"
     r"|\s+`?(?P<bare>_[A-Za-z_]\w*|[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+))\b"
 )
-MANUAL_FIELD_ALIAS = re.compile(
+MANUAL_SECTION_REFERENCE = (
     r"\b(?P<document>[A-Z][A-Z0-9]*\d[A-Z0-9]*)\s+(?:Rev(?:ision)?\s+[\w.-]+\s+)?"
-    r"(?:§\s*|[Ss]ection\s+)(?P<section>\d+(?:\.\d+)+)\s+Table\s+(?P<table>\d+)"
+    r"(?:§\s*|[Ss]ection\s+)(?P<section>\d+(?:\.\d+)+)"
+)
+MANUAL_FIELD_ALIAS = re.compile(
+    MANUAL_SECTION_REFERENCE + r"\s+Table\s+(?P<table>\d+)"
     r"\s*\(\s*(?P<base>[A-Z][A-Z0-9_]{2,})(?P<first>[A-Z])\s*/\s*(?P=base)(?P<second>[A-Z])\s*\)"
+)
+VECTOR_POSITION_REFERENCE = re.compile(
+    MANUAL_SECTION_REFERENCE + r"\s*,\s*positions\s+(\d+)\s*[-–]\s*(\d+)\s+at\s+"
+    r"(0x[0-9A-Fa-f]+)\s*[-–]\s*(0x[0-9A-Fa-f]+)"
+)
+VECTOR_TABLE_ENTRY = re.compile(
+    r"(?m)^[ \t]*(\d+)[ \t]+(\d+)[ \t]+(?:Settable|Configurable)[ \t]+[A-Za-z_]\w*[ \t]+[^\r\n]*?"
+    r"(0x[0-9A-Fa-f]+(?:[ \t]+[0-9A-Fa-f]{4})?)[ \t]*$"
 )
 ASSERT_CALL = re.compile(r"\bassert_param\s*\(")
 ASSERT_PREDICATE = re.compile(r"\bassert_param\s*\(\s*\(*\s*(IS_[A-Za-z0-9_]+)\s*\(")
@@ -1119,17 +1130,21 @@ def specification_mask_issues(item, operation_code):
             for name, choices in specification_mask_choices(item, operation_code).items()]
 
 
+def cited_manual_sections(authorities, document, section):
+    return [source["text"] for source in authorities if source["kind"] == "reference_manual"
+            and source["locator"] == section
+            and re.match(rf"{re.escape(document)}(?:[-_.]|$)", Path(source["path"]).stem)]
+
+
 def manual_field_alias_issues(text, authorities):
     """Check near-identical alternatives only in the explicitly cited, sealed table."""
     issues = []
     for citation in MANUAL_FIELD_ALIAS.finditer(text):
         document, section, table, base, first, second = citation.groups()
-        supplied = [source for source in authorities if source["kind"] == "reference_manual"
-                    and source["locator"] == section
-                    and re.match(rf"{re.escape(document)}(?:[-_.]|$)", Path(source["path"]).stem)]
+        supplied = cited_manual_sections(authorities, document, section)
         if len(supplied) != 1:
             continue
-        sections = re.split(r"(?m)^[ \t]*Table[ \t]+(\d+)\.[ \t]*", supplied[0]["text"])
+        sections = re.split(r"(?m)^[ \t]*Table[ \t]+(\d+)\.[ \t]*", supplied[0])
         tables = [content for number, content in zip(sections[1::2], sections[2::2], strict=True) if number == table]
         if len(tables) != 1:
             continue
@@ -1140,6 +1155,30 @@ def manual_field_alias_issues(text, authorities):
             alias, = unsupported
             exact, = documented
             issues.append(f"SWE3_USPEC_MANUAL_FIELD_ALIAS:{alias}:use {exact} from {document} §{section} Table {table}.")
+    return list(dict.fromkeys(issues))
+
+
+def vector_position_issues(oracle, authorities):
+    """Detect a position range copied from the priority column at those exact offsets."""
+    issues = []
+    for citation in VECTOR_POSITION_REFERENCE.finditer(oracle):
+        document, section, first, last, start, end = citation.groups()
+        supplied = cited_manual_sections(authorities, document, section)
+        if (len(supplied) != 1 or not re.search(r"\b(?:NVIC|vector) position\b", supplied[0], re.I)
+                or not re.search(r"\bpriority\b", supplied[0], re.I)):
+            continue
+        vectors = defaultdict(set)
+        for position, priority, offset in VECTOR_TABLE_ENTRY.findall(supplied[0]):
+            vectors[int("".join(offset.split()), 16)].add((position, priority))
+        low, high = vectors[int(start, 16)], vectors[int(end, 16)]
+        if len(low) != 1 or len(high) != 1:
+            continue
+        (low_position, low_priority), = low
+        (high_position, high_priority), = high
+        if (first, last) == (low_priority, high_priority) != (low_position, high_position):
+            issues.append(f"SWE3_USPEC_VECTOR_POSITION:{document} §{section} assigns vector positions "
+                          f"{low_position}-{high_position} at offsets {start}-{end}. "
+                          "The cited values are from the manual's separate priority column.")
     return list(dict.fromkeys(issues))
 
 
@@ -1568,6 +1607,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
     oracle = c_symbol_reference_issues(item["oracle"], operation_code, "SWE3_USPEC_ORACLE_REFERENCE")
+    oracle.extend(vector_position_issues(item["oracle"], bundle.get("authorities", ())))
     if operation_code:
         oracle.extend(oracle_source_range_issues(item, operation_code))
     oracle.extend(direct_bit_specification_issues(bundle, op, item))
@@ -2054,6 +2094,7 @@ def reference_repair_scope(row, issues, register_fields=()):
         "SWE3_USPEC_MANUAL_FIELD_ALIAS": "authority",
         "SWE3_USPEC_ORACLE_REFERENCE": "oracle",
         "SWE3_USPEC_ORACLE_SYMBOL_CASE": "oracle",
+        "SWE3_USPEC_VECTOR_POSITION": "oracle",
     }
     scope = {}
     for issue in issues:
