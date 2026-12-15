@@ -359,6 +359,32 @@ def test_swe3_structured_call_only_tags_an_actual_timeout(monkeypatch, error_typ
 
 
 @pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
+def test_swe3_amendment_preserves_a_call_event_and_recovers_a_digest_bound_authority(family):
+    operation = f"HAL_{family}_Stop"
+    path = "software/driver.c"
+    locator = f"{operation}:L10-L14"
+    code = {"path": path, "locator": locator, "text": f"void {operation}(void) {{}}", "sha256": "a" * 64}
+    excerpt_digest = swe3_design.sha256_bytes(code["text"].encode())
+    alias = f"HAL_{family}_On Stop"
+    draft = {"form": "unconditional", "condition": "the operation runs on the selected port",
+             "response": "report the inactive state", "requirements": [],
+             "authority": f"{path}#{alias}:L10-L14 (SHA-256 {excerpt_digest[:12]})",
+             "oracle": f"Observe the inactive-state return at {path}#{operation}."}
+    with pytest.raises(ValueError, match="SWE3_USPEC_CONDITION:") as diagnostic:
+        swe3_design.spec_item(operation, draft, code)
+    issues = [str(diagnostic.value)]
+    revised = swe3_design.bound_amendment_invocation_event(operation, code, {"items": [draft]}, issues)["items"][0]
+    assert revised == {**draft, "form": "when", "authority": draft["authority"].replace(alias, operation)}
+    assert "source excerpt SHA-256 " + excerpt_digest in swe3_design.spec_item(operation, revised, code)["authority"]
+    feature = {**draft, "condition": "the hardware includes a selectable channel"}
+    assert swe3_design.bound_amendment_invocation_event(operation, code, {"items": [feature]}, issues) is None
+    stale = {**draft, "authority": draft["authority"].replace(excerpt_digest[:12], "b" * 12)}
+    assert swe3_design.bound_amendment_invocation_event(operation, code, {"items": [stale]}, issues)["items"][0] == {
+        **stale, "form": "when",
+    }
+
+
+@pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
 def test_swe3_amendment_repairs_an_ears_join_and_exact_paired_source_path(family):
     operation = f"HAL_{family}_Start"
     path = "software/driver.c"

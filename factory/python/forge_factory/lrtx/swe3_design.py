@@ -1794,6 +1794,33 @@ def bound_amendment_clause_join(operation, code, draft, issues):
     return {**draft, "items": rows} if rows != draft["items"] else None
 
 
+def bound_amendment_invocation_event(operation, code, draft, issues):
+    """Keep an explicit invocation condition and give it the EARS event form."""
+    if not draft.get("items") or not issues or any(not issue.startswith("SWE3_USPEC_CONDITION:") for issue in issues):
+        return None
+    rows = []
+    locator = re.fullmatch(r"([A-Za-z_]\w*):(L\d+-L\d+)", code["locator"]) if code else None
+    for row in draft["items"]:
+        if row["form"] != "unconditional" or not row["condition"].strip():
+            rows.append(row)
+            continue
+        if not re.match(r"^\s*the operation (?:runs on|is (?:called|invoked))\b", row["condition"], re.I):
+            return None
+        revised = {**row, "form": "when"}
+        if locator and locator[1] == operation:
+            path = code["path"]
+            malformed = re.compile(
+                rf"(?<![\w./-]){re.escape(path)}#[A-Za-z_]\w*(?: [A-Za-z_]\w*)+:{locator[2]}"
+                r"(?=\s*\(\s*sha[- ]?256\s*[:=]?\s*(?P<digest>[0-9a-f]{12,64})\s*\))", re.I,
+            )
+            cites = list(malformed.finditer(row["authority"]))
+            if len(cites) == 1 and sha256_bytes(code["text"].encode()).startswith(cites[0]["digest"].lower()):
+                cite, = cites
+                revised["authority"] = row["authority"][:cite.start()] + f"{path}#{locator[0]}" + row["authority"][cite.end():]
+        rows.append(revised)
+    return {**draft, "items": rows} if rows != draft["items"] else None
+
+
 def bound_register_oracle_operation_case(bundle, operation, code, draft, issues):
     """Keep the corrected register oracle and bind case aliases to delivered operations."""
     oracle = draft.get("oracle")
@@ -3144,6 +3171,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     retry["verified_retry"] = lambda draft, pending: (
                         bound_amendment_identifier_case(mat.get("code"), draft, pending)
                         or bound_amendment_clause_join(op, mat.get("code"), draft, pending)
+                        or bound_amendment_invocation_event(op, mat.get("code"), draft, pending)
                     )
                 fix = runner.perform("author", task, instructions, sources, schema, verify_amendment,
                                      criteria=rules, repair=repair, **retry)
