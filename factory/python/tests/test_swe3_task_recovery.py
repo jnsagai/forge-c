@@ -485,6 +485,11 @@ def test_swe3_checkpoint_rebinds_only_the_archived_owning_invocation(tmp_path, m
                                                       operation, code)
     assert rebound == {**archived, "statement": archived["statement"].replace("@argop@", operation, 1)}
     assert "@argop@" in wrong_source["statement"]
+    repeated = {**archived, "statement": f"When @argop@ sees the flag asserted at the @argop@ entry, "
+                f"the {operation} function shall preserve the recorded state."}
+    assert swe3_design.bind_operation_template(repeated, operation, code)["statement"] == (
+        repeated["statement"].replace("@argop@", operation)
+    )
 
     def receipt(rows):
         answer = {"items": rows}

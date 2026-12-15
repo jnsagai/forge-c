@@ -262,16 +262,17 @@ def bind_operation_template(item, operation, code):
     """Bind an archived invocation token to the same owning C operation it cites."""
     if not code or code["locator"].partition(":")[0] != operation:
         return item
-    statement = item["statement"]
-    token = re.match(r"(?:If|When)\s+(?P<token>@(?:argop|operation|function)@)(?=\s+is\s+(?:called|invoked)\b)", statement, re.I)
-    if not token or f"the {operation} function shall " not in statement:
+    prefix, actor, response = item["statement"].partition(f"the {operation} function shall ")
+    token = re.match(r"(?:If|When)\s+(?P<token>@(?:argop|operation|function)@)(?=\s)", prefix, re.I)
+    if not actor or not token:
         return item
     path = Path(code["path"])
     source = [location for location in c_excerpt_locations(code) if location[:2] == (path, operation)]
     if not any(cite["symbol"] == operation and resolves_c_locator(cite, source)
                for cite in C_LOCATOR.finditer(item["authority"])):
         return item
-    return {**item, "statement": statement[:token.start("token")] + operation + statement[token.end("token"):]}
+    condition = re.sub(re.escape(token["token"]), operation, prefix, flags=re.I)
+    return {**item, "statement": condition + actor + response}
 
 
 def single_ears_forms(condition):
