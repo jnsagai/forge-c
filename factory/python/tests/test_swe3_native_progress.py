@@ -110,6 +110,51 @@ def test_author_validation_retries_only_with_proven_fix_progress(tmp_path, monke
         assert work()["answer"] == {"value": "4"}
 
 
+@pytest.mark.parametrize("progress", [False, True])
+def test_native_author_yields_at_the_batch_deadline_and_retains_its_retry_budget(tmp_path, monkeypatch, progress):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path / "detail", None
+    runner.roles, runner.intake = {"author": "local"}, {}
+    runner.context, runner.gateway = 4096, "http://127.0.0.1"
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "skill"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    monkeypatch.setattr(tasks.time, "sleep", lambda seconds: None)
+    first_issues = ["FIELD_A:correct A", "FIELD_B:correct B"]
+    improved_issues = ["FIELD_B:correct B"]
+    outcomes = ["first", None, "improved", "first", "improved", "improved"] if progress else [
+        "first", None, "first", "first",
+    ]
+    calls = []
+
+    def answer(packet, **kwargs):
+        selected = outcomes[len(calls)]
+        calls.append(packet)
+        if selected is None:
+            return {"errors": ["CALL_REFUSED:admission_wait_timeout"]}
+        return {"errors": [], "doc": {"variant": selected}}
+
+    monkeypatch.setattr(tasks.structured, "call", answer)
+    for index in range(len(outcomes)):
+        expected = tasks.ContinueStage if index < len(outcomes) - 1 else ValueError
+        with tasks.native_batch(0), pytest.raises(expected):
+            runner.perform("author", "contract", "Repair the contract.", [], tasks.obj(variant=tasks.TEXT),
+                           lambda row: improved_issues if row["variant"] == "improved" else first_issues, reserve=32)
+        assert len(calls) == index + 1
+    paths = sorted((runner.run / "tasks" / "contract").glob("*.visit-*.json"))
+    visits = [tasks.read(path) for path in paths]
+    assert [visit["native_retry"]["remaining"] for visit in visits[:-1]] == (
+        [2, 2, 3, 2, 1] if progress else [2, 2, 1]
+    )
+    assert visits[1]["result"] == "WAITING_FOR_GATEWAY"
+    assert not any(len(path.stem) == 64 for path in (runner.run / "tasks" / "contract").glob("*.json"))
+    if progress:
+        assert calls[3]["previous"] == calls[4]["previous"] == {"variant": "improved"}
+        assert calls[3]["keep_fixed"] == calls[4]["keep_fixed"] == {"findings": ["FIELD_A:correct A"]}
+
+
 def test_repair_brief_plan_and_prior_results_are_structured_author_evidence(tmp_path, monkeypatch):
     runner = object.__new__(tasks.TaskRunner)
     runner.ws, runner.run, runner.previous = tmp_path, tmp_path / "detail", None

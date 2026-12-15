@@ -286,6 +286,27 @@ class TaskRunner:
         n = 0
         first_visit = max((int(file.stem.rsplit("-", 1)[1]) for file in path.parent.glob(f"{key}.visit-[0-9]*.json")),
                           default=0) if batch or (recovery and recovery.scope) else 0
+        authorization = (grant.get("request") or identity(grant)) if grant else None
+        if batch and role == "author" and best_proposal and first_visit:
+            last_visit = read(path.parent / f"{key}.visit-{first_visit}.json")
+            retry = last_visit.get("native_retry")
+            if retry:
+                binding = {"key": key, "attempt": first_visit, "proposal": best_proposal["proposal_sha256"],
+                           "authorization": authorization}
+                if all(retry.get(field) == value for field, value in binding.items()):
+                    sealed = {field: value for field, value in retry.items() if field != "sha256"}
+                    if (retry.get("sha256") != identity(sealed) or type(retry["remaining"]) is not int
+                            or not 1 <= retry["remaining"] <= 3):
+                        raise ValueError(f"SWE3_NATIVE_RETRY_CHECKPOINT_CHANGED:{task}")
+                    remaining = retry["remaining"]
+                    fixed.update(retry["fixed"])
+                    retained = retry["retained"]
+
+        def remember_retry(note):
+            retry = {"key": key, "attempt": note["attempt"], "proposal": best_proposal["proposal_sha256"],
+                     "authorization": authorization, "remaining": remaining, "fixed": sorted(fixed), "retained": retained}
+            note["native_retry"] = {**retry, "sha256": identity(retry)}
+
         while remaining:
             n += 1
             p = first if n == 1 and previous is None and not grant else packet(previous, issues, retained)
@@ -305,6 +326,8 @@ class TaskRunner:
             ans = structured.call(p, url=url, stream=False)
             if batch and ans["errors"] == ["CALL_REFUSED:admission_wait_timeout"]:
                 note.update(result="WAITING_FOR_GATEWAY", packet=p["input_hash"], wall_ms=ans.get("wall_ms"))
+                if role == "author" and best_proposal:
+                    remember_retry(note)
                 save(path.parent / f"{key}.visit-{first_visit + n}.json", note)
                 save(self.run / "activity.json", {**note, "state": "WAITING_FOR_GATEWAY"})
                 time.sleep(10)
@@ -346,6 +369,10 @@ class TaskRunner:
                 retained = previous != best_draft or issues != best_issues
                 previous, issues = best_draft, best_issues
             remaining = 3 if progress else remaining - 1
+            terminal_call = any(e.startswith("CALL_REFUSED") and not any(x in e for x in ("EMPTY", "TIMEOUT"))
+                                for e in last_issues)
+            checkpoint_retry = (batch and role == "author" and best_proposal and remaining and last_issues
+                                and not terminal_call and time.monotonic() >= batch.deadline)
             note.update(
                 wall_ms=ans.get("wall_ms"),
                 usage=ans.get("usage"),
@@ -355,6 +382,8 @@ class TaskRunner:
                 verified_progress=progress,
                 **({"retained_verified_draft": True} if retained else {}),
             )
+            if checkpoint_retry:
+                remember_retry(note)
             save(path.parent / f"{key}.visit-{first_visit + n}.json", note)
             if not last_issues:
                 record = {**body, "receipt_sha256": identity(body)}
@@ -366,8 +395,11 @@ class TaskRunner:
                 return record
             if return_review_proposal and not ans["errors"]:
                 return {**body, "proposal_sha256": identity(body)}
-            if any(e.startswith("CALL_REFUSED") and not any(x in e for x in ("EMPTY", "TIMEOUT")) for e in last_issues):
+            if terminal_call:
                 break
+            if checkpoint_retry:
+                save(self.run / "activity.json", {**note, "state": "RETRY_CHECKPOINT"})
+                raise ContinueStage(best_proposal["proposal_sha256"])
         if recovery and recovery.scope and best_proposal and best_issues and not ans["errors"]:
             save(draft_path, best_proposal)
             recovery.defer(task, key, best_proposal["proposal_sha256"], best_issues, grant)
