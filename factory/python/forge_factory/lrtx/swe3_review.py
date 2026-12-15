@@ -511,8 +511,47 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                         "Keep all other text and the same E source label. "
                     )
         if doc is None and (guided or not receipt_only):
-            doc = runner.perform("inspector", task, opening + citation + judgment, packet_sources, schema, verify,
-                                 **({"receipt_only": True} if receipt_only else {}), **arguments)
+            partition_path = None
+            partition = None
+            if len(section) > 1 and isinstance(runner, tasks.TaskRunner):
+                binding = {"task": task, "intake": runner.intake, "checks": section, "schema": schema,
+                           "sources": [(source["path"], source["sha256"]) for source in packet_sources],
+                           "item_wording_findings": sorted(open_item_wording), "register_field_groups": register_field_groups}
+                key = identity(binding)
+                partition_path = runner.run / "tasks" / task / (key + ".partition.json")
+                if partition_path.is_file():
+                    partition = read(partition_path)
+                    cause = partition.get("cause")
+                    body = {"task": task, "binding": key, "cause": cause}
+                    if (partition_path.is_symlink() or partition != {**body, "sha256": identity(body)}
+                            or cause not in {"NOT_JSON", "OUTPUT_TRUNCATED_AT_RESERVE"}):
+                        raise ValueError(f"SWE3_INSPECTION_PARTITION_CHANGED:{task}")
+            if partition is None:
+                try:
+                    doc = runner.perform("inspector", task, opening + citation + judgment, packet_sources, schema, verify,
+                                         **({"receipt_only": True} if receipt_only else {}), **arguments)
+                except ValueError as exc:
+                    prefix = f"SWE3_TASK_REQUIRES_MAINTENANCE:{task}:"
+                    reason = str(exc).removeprefix(prefix)
+                    cause = next((name for name in ("NOT_JSON", "OUTPUT_TRUNCATED_AT_RESERVE")
+                                  if reason == name or reason.startswith((name + ":", name + " "))), None)
+                    if receipt_only or partition_path is None or reason == str(exc) or cause is None:
+                        raise
+                    body = {"task": task, "binding": key, "cause": cause}
+                    partition = {**body, "sha256": identity(body)}
+                    tasks.save(partition_path, partition)
+            if partition is not None:
+                reduced = inspect(
+                    runner, scope, section, inputs, batch=(len(section) + 1) // 2, first=start + first, guided=guided,
+                    criterion_sources=criterion_sources, receipt_only=receipt_only, open_item_wording=open_item_wording,
+                    register_field_groups=register_field_groups,
+                )
+                if reduced is None:
+                    return None
+                result.update(reduced)
+                if on_batch is not None:
+                    on_batch(result.copy())
+                continue
         if doc is None:
             return None
         if "receipt_sha256" in doc:

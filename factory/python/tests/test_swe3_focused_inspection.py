@@ -804,6 +804,65 @@ def test_typed_source_digests_are_verified_and_reinspect_only_the_affected_trace
     assert [row[0] for row in calls[1][0]] == ["IQ-12"] and calls[1][1][-1] == proof
 
 
+@pytest.mark.parametrize("peripheral", ["Timer", "Serial"])
+def test_swe3_partitions_an_unreadable_inspection_and_resumes_verified_subsets(tmp_path, monkeypatch, peripheral):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.run, runner.intake = tmp_path, {"criteria": "frozen-checklist"}
+    scope = f"SWU-{peripheral}-set"
+    checks = [(f"SQ-0{i}", f"Check item {i}.") for i in range(1, 5)]
+    inputs = [tasks.source("evidence", "This supplied source supports the verified checks.")]
+    evidence = {"status": "PASS", "reference": "E01", "quotation": "This supplied source",
+                "evaluation": "Verified from the assigned source.", "classification": "NONE",
+                "work_product": "NONE", "target": "", "action": ""}
+    calls = []
+    saved = {}
+    interrupts = iter([True, False])
+
+    def perform(role, task, prompt, sources, schema, verify, **kwargs):
+        assigned = tuple(schema["properties"])
+        if kwargs.get("receipt_only"):
+            return saved.get(assigned)
+        calls.append(assigned)
+        if len(assigned) == 4:
+            raise ValueError(f"SWE3_TASK_REQUIRES_MAINTENANCE:{task}:NOT_JSON:Expecting ',' delimiter")
+        if assigned == ("SQ-03", "SQ-04") and next(interrupts):
+            raise tasks.ContinueStage("checkpoint")
+        proposed = {key: evidence for key in assigned}
+        assert not verify(proposed)
+        receipt = {"answer": proposed, "receipt_sha256": tasks.identity(proposed)}
+        saved[assigned] = receipt
+        return receipt
+
+    monkeypatch.setattr(runner, "perform", perform)
+    with pytest.raises(tasks.ContinueStage):
+        review.inspect(runner, scope, checks, inputs, first=21, guided=True)
+    markers = list((tmp_path / "tasks").glob("*/*.partition.json"))
+    assert len(markers) == 1 and tasks.read(markers[0])["cause"] == "NOT_JSON"
+    result = review.inspect(runner, scope, checks, inputs, first=21, guided=True)
+    assert list(result) == [key for key, _ in checks]
+    assert calls.count(("SQ-01", "SQ-02", "SQ-03", "SQ-04")) == 1
+    assert calls.count(("SQ-01", "SQ-02")) == 1
+    assert len({row["receipt"] for row in result.values()}) == 2
+    before = len(calls)
+    assert review.inspect(runner, scope, checks, inputs, first=21, guided=True, receipt_only=True) == result
+    assert len(calls) == before
+
+
+def test_swe3_uses_the_original_inspection_error_for_a_failed_validation(tmp_path, monkeypatch):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.run, runner.intake = tmp_path, {}
+
+    def perform(role, task, *args, **kwargs):
+        if not kwargs.get("receipt_only"):
+            raise ValueError(f"SWE3_TASK_REQUIRES_MAINTENANCE:{task}:SWE3_REVIEW_RETURN_SOURCE_MISMATCH:IQ-02")
+
+    monkeypatch.setattr(runner, "perform", perform)
+    with pytest.raises(ValueError, match="SWE3_REVIEW_RETURN_SOURCE_MISMATCH"):
+        review.inspect(runner, "item", [("IQ-01", "Trace"), ("IQ-02", "Correctness")],
+                       [tasks.source("source", "frozen source")], guided=True)
+    assert not list(tmp_path.rglob("*.partition.json"))
+
+
 @pytest.mark.parametrize("peripheral", ["TIM", "SPI"])
 @pytest.mark.parametrize("case", ["same-contract", "changed-contract", "cites-previous-receipt"])
 def test_swe3_retains_independent_item_verdicts_after_equivalent_contract_reseal(tmp_path, monkeypatch, peripheral, case):
