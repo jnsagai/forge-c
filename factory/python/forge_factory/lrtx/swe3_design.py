@@ -1193,9 +1193,8 @@ def cited_manual_sections(authorities, document, section):
             and re.match(rf"{re.escape(document)}(?:[-_.]|$)", Path(source["path"]).stem)]
 
 
-def manual_field_alias_issues(text, authorities):
-    """Check near-identical alternatives only in the explicitly cited, sealed table."""
-    issues = []
+def bound_manual_field_aliases(text, authorities):
+    """Resolve near-identical alternatives only in the cited, sealed table."""
     for citation in MANUAL_FIELD_ALIAS.finditer(text):
         document, section, table, base, first, second = citation.groups()
         supplied = cited_manual_sections(authorities, document, section)
@@ -1211,8 +1210,25 @@ def manual_field_alias_issues(text, authorities):
         if len(documented) == len(unsupported) == 1:
             alias, = unsupported
             exact, = documented
-            issues.append(f"SWE3_USPEC_MANUAL_FIELD_ALIAS:{alias}:use {exact} from {document} §{section} Table {table}.")
+            yield citation, alias, exact
+
+
+def manual_field_alias_issues(text, authorities):
+    issues = [f"SWE3_USPEC_MANUAL_FIELD_ALIAS:{alias}:use {exact} from {cite['document']} "
+              f"§{cite['section']} Table {cite['table']}."
+              for cite, alias, exact in bound_manual_field_aliases(text, authorities)]
     return list(dict.fromkeys(issues))
+
+
+def bound_manual_field_authority(authority, authorities, issues):
+    """Keep the verified manual citation and replace only its unsupported field alternatives."""
+    if not issues or issues != manual_field_alias_issues(authority, authorities):
+        return None
+    bindings = list(bound_manual_field_aliases(authority, authorities))
+    for citation, _, exact in reversed(bindings):
+        start, end = citation.start("base"), citation.end("second")
+        authority = authority[:start] + exact + authority[end:]
+    return authority
 
 
 def vector_position_issues(oracle, authorities):

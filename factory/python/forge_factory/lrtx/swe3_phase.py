@@ -258,6 +258,7 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
         )
         oracle_only = bool(issues) and all(issue.startswith("SWE3_USPEC_ORACLE_CHANGE_CONTRADICTION:") for issue in issues)
         locator_binding = design.bound_delivered_oracle_locator(original, code, issues)
+        authority_binding = design.bound_manual_field_authority(original["authority"], bundle.get("authorities", ()), issues)
         item_schema = design.spec_item_schema(parents)
         correction_sources = []
         brief = (
@@ -303,6 +304,13 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
             )
             correction_sources.append(tasks.source("verified-oracle-locator", {"previous": damaged, "locator": exact_locator}))
             schema = tasks.obj(locator={"type": "string", "enum": [exact_locator]})
+        elif authority_binding:
+            brief = (
+                "Confirm the field name from the cited reference-manual table. "
+                "The factory changes only that citation and retains the EARS statement, oracle and parent links."
+            )
+            correction_sources.append(tasks.source("verified-manual-authority", authority_binding))
+            schema = tasks.obj(authority={"type": "string", "enum": [authority_binding]})
         else:
             schema = tasks.obj(items=tasks.array(item_schema, 1))
             brief += design.EARS_FORMAT
@@ -315,11 +323,15 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
                 return [{**original, "oracle": answer["oracle"]}]
             if locator_binding:
                 return [{**original, "oracle": original["oracle"].replace(damaged, answer["locator"], 1)}]
+            if authority_binding:
+                return [{**original, "authority": answer["authority"]}]
             return [design.spec_item(operation, fields, code) for fields in answer["items"]]
 
         def verify(answer):
             if locator_binding and answer["locator"] != exact_locator:
                 return ["SWE3_USPEC_ORACLE_REFERENCE:use the exact locator bound to the existing citation"]
+            if authority_binding and answer["authority"] != authority_binding:
+                return ["SWE3_USPEC_MANUAL_FIELD_ALIAS:use the exact field and retain the existing manual citation"]
             try:
                 replacements = replacement_items(answer)
             except ValueError as exc:

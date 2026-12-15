@@ -1400,9 +1400,10 @@ def test_swe3_gives_first_ears_amendment_the_required_architecture_citation(tmp_
 
 @pytest.mark.parametrize("document,operation,field", [
     ("RM1201", "HAL_Timer_Dispatch", "CC2IE"), ("RM2401", "HAL_Serial_Dispatch", "RX2IE"),
+    ("RM3601", "HAL_Analog_Dispatch", "TR2IE"),
 ])
-def test_swe3_scopes_invalid_field_aliases_to_the_cited_manual_table(document, operation, field):
-    from forge_factory.lrtx import swe3_design as design
+def test_swe3_scopes_invalid_field_aliases_to_the_cited_manual_table(tmp_path, monkeypatch, document, operation, field):
+    from forge_factory.lrtx import swe3_design as design, swe3_phase as phase
 
     alias = field[:-1] + "H"
     source = {"kind": "reference_manual", "path": f"inputs/{document}-interface.md", "locator": "5.4.3",
@@ -1418,6 +1419,28 @@ def test_swe3_scopes_invalid_field_aliases_to_the_cited_manual_table(document, o
     assert not design.manual_field_alias_issues(authority.replace("Table 10", "Table 12"), [source])
     both_fields = {**source, "text": source["text"].replace(f"{field}   Enable", f"{field} or {alias}   Enable")}
     assert not design.manual_field_alias_issues(authority, [both_fields])
+    assert design.bound_manual_field_authority(authority, [both_fields], issues) is None
+    assert design.bound_manual_field_authority(authority, [source], [*issues, "SWE3_USPEC_FORM:repair scope"]) is None
+
+    corrected = authority.replace(f"{alias}/", "")
+    original = {"statement": f"When an event is pending, the {operation} function shall service that event.",
+                "requirements": ["SWR-003"], "authority": authority, "oracle": "Observe delivery of the pending event."}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}], "code": code})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kw):
+            assert role == "author" and task == f"amend-retained-uspec-{operation}-1"
+            assert set(schema["properties"]) == {"authority"}
+            assert schema["properties"]["authority"]["enum"] == [corrected]
+            assert verify({"authority": authority}) and verify({"authority": corrected.replace("Table 10", "Table 11")})
+            assert not verify({"authority": corrected})
+            return {"answer": {"authority": corrected}, "receipt_sha256": "manual-author-confirmation"}
+
+    prior = {"task": f"spec-{operation}", "receipt_sha256": "earlier-specification"}
+    revised = phase.repair_retained_specifications(tmp_path, Author(), bundle, {}, operation, {"answer": {}},
+                                                   (prior, [original], {0: issues}))
+    assert revised["answer"]["items"] == [{**original, "authority": corrected}]
 
 
 @pytest.mark.parametrize("family", ["Timer", "Serial"])
