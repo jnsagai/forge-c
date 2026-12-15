@@ -865,6 +865,12 @@ def contract_identifier_replacements(op, signature, code, issues):
                 replacements[alias] = op
                 continue
             spelling = alias.replace("_", "").casefold()
+            if signature.get("name") == op and guidance == f"use the exact delivered identifier {op}":
+                own_matches = {name for name in symbols if name.replace("_", "").casefold() == spelling}
+                if own_matches != {op}:
+                    return {}
+                replacements[alias] = op
+                continue
             candidates = {name for name in calls if name.replace("_", "").casefold() == spelling}
             if len(candidates) != 1:
                 return {}

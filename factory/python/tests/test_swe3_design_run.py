@@ -1781,6 +1781,26 @@ def test_swe3_contract_repairs_only_a_uniquely_bound_called_identifier(module, c
     assert not design.contract_identifier_replacements(operation, signature, source, [binding, "NEW_DEFECT:answer"])
 
 
+@pytest.mark.parametrize(("family", "service"), [("TIM", "PWM"), ("SPI", "BUS"), ("ADC", "GROUP")])
+def test_swe3_contract_recovers_a_unique_owning_operation_spelling(family, service):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_{service}_MspDeInit"
+    alias = f"HAL_{family}{service}MspDeInit"
+    signature = {"name": operation, "params": [{"name": "handle", "type": "HandleTypeDef *"}]}
+    code = f"__weak void {operation}(HandleTypeDef *handle) {{ UNUSED(handle); }}"
+    issue = f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {operation}"
+    assert design.contract_identifier_replacements(operation, signature, code, [issue]) == {alias: operation}
+    competing = f"HAL_{family}_{service}MspDeInit"
+    assert not design.contract_identifier_replacements(
+        operation, signature, code.replace("UNUSED(handle);", f"{competing}(handle);"), [issue],
+    )
+    assert not design.contract_identifier_replacements(operation, {**signature, "name": competing}, code, [issue])
+    assert not design.contract_identifier_replacements(
+        operation, signature, code, [issue.replace(alias, "Wrong_Service")],
+    )
+
+
 @pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "FUTURE"])
 def test_swe3_contract_feedback_explains_mixed_identifier_findings(family):
     from forge_factory.lrtx import swe3_design as design
