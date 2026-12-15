@@ -359,6 +359,23 @@ def test_swe3_structured_call_only_tags_an_actual_timeout(monkeypatch, error_typ
 
 
 @pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
+def test_swe3_oracle_locators_restore_the_exact_owning_c_operation(family):
+    operation = f"HAL_{family}_Stop_IT"
+    partial = f"HAL_{family}"
+    alias = f"{partial}.Stop_IT"
+    code = {"path": "software/driver.c", "locator": f"{operation}:L10-L14"}
+    broken = {"oracle": f"Observe the selected channel return. Locator: C source driver.c, {alias}."}
+    issues = [f"SWE3_VENDOR_IDENTIFIER:{partial}:use the exact sealed C or architecture identifier"]
+    bound = swe3_design.bound_oracle_operation_separator(operation, code, broken, issues)
+    assert bound == {"oracle": broken["oracle"].replace(alias, operation)}
+    wrong_file = {"oracle": broken["oracle"].replace("driver.c", "other.c")}
+    assert swe3_design.bound_oracle_operation_separator(operation, code, wrong_file, issues) is None
+    wrong_operation = {"oracle": broken["oracle"].replace("Stop_IT", "Start_IT")}
+    assert swe3_design.bound_oracle_operation_separator(operation, code, wrong_operation, issues) is None
+    assert swe3_design.bound_oracle_operation_separator(operation, code, broken, [*issues, "OTHER"]) is None
+
+
+@pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
 def test_swe3_amendment_preserves_a_call_event_and_recovers_a_digest_bound_authority(family):
     operation = f"HAL_{family}_Stop"
     path = "software/driver.c"

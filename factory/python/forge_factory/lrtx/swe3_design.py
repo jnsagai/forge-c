@@ -1879,6 +1879,24 @@ def bound_paired_operation_case(bundle, operation, code, draft, issues):
     return bound
 
 
+def bound_oracle_operation_separator(operation, code, draft, issues):
+    """Restore the owning C identifier when an oracle's locator splits it with a dot."""
+    if not code or not draft.get("oracle") or len(issues) != 1 or code["locator"].partition(":")[0] != operation:
+        return None
+    issue = re.fullmatch(r"SWE3_VENDOR_IDENTIFIER:([A-Za-z_]\w*):use the exact sealed C or architecture identifier", issues[0])
+    if not issue or not operation.startswith(issue[1] + "_"):
+        return None
+    alias = issue[1] + "." + operation[len(issue[1]) + 1:]
+    oracle = draft["oracle"]
+    location = re.search(r"\blocator\s*:\s*(?P<citation>[^\n]+)$", oracle, re.I)
+    if not location or not re.search(rf"(?<![\w.-]){re.escape(Path(code['path']).name)}\b", location["citation"]):
+        return None
+    spelled = rf"(?<![\w.]){re.escape(alias)}(?!\w|\.\w)"
+    if len(re.findall(spelled, oracle)) != 1 or not re.search(spelled, location["citation"]):
+        return None
+    return {**draft, "oracle": re.sub(spelled, operation, oracle, count=1)}
+
+
 def bound_variant_retry(original, code, draft, issues):
     """Repair exact C symbol bindings in a two-variant draft without changing its test intent."""
     rows = draft.get("items", ())
@@ -2903,6 +2921,11 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 def verify_oracle(answer):
                     return verify_rows({"items": [{**row, "oracle": answer["oracle"]}]})
 
+                retry = {}
+                if isinstance(runner, tasks.TaskRunner):
+                    retry["verified_retry"] = lambda draft, pending: bound_oracle_operation_separator(
+                        op, mat.get("code"), draft, pending,
+                    )
                 fix = runner.perform(
                     "author",
                     f"correct-uspec-oracle-{op}-{index}",
@@ -2914,6 +2937,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     criteria=author_rules(bundle),
                     reserve=1500,
                     repair=repair,
+                    **retry,
                 )
                 oracle = fix["answer"]["oracle"]
             proposed = {"items": [{**row, "oracle": oracle}]}
