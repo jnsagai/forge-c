@@ -5398,3 +5398,27 @@ def test_swe3_inline_template_token_is_rejected_before_review(family):
         issues = design.specification_issues(operation, set(), {"items": [design.spec_item(operation, invalid)]})
         assert any(issue.startswith("SWE3_USPEC_SCHEMA_PLACEHOLDER:1:") for issue in issues)
     assert not design.specification_issues(operation, set(), {"items": [design.spec_item(operation, row)]})
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_binds_split_operation_citation_only_with_its_exact_range(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Start_DMA"
+    alias = f"HAL_{family}Start DMA"
+    code = {"path": "drivers/peripheral.c", "locator": f"{operation}:L10-L14", "text": f"int {operation}(void) {{}}"}
+    bundle = {"functions": {operation: {}}}
+    draft = {"authority": f"Delivered peripheral.c#{alias}:L10-L14 (trigger branch). Approved architecture scenario SC_01.",
+             "condition": "the trigger build is selected"}
+
+    def bind(row, known=bundle):
+        issues = design.c_symbol_reference_issues(row["authority"], code, "SWE3_USPEC_AUTHORITY_UNRESOLVED")
+        return design.bound_split_operation_authority(known, operation, code, row, issues)
+
+    assert bind(draft) == (f"Delivered drivers/peripheral.c#{operation}:L10-L14 (trigger branch). "
+                           "Approved architecture scenario SC_01.")
+    assert bind(draft, {"functions": {operation: {}, f"HAL_{family}Start_DMA": {}}}) is None
+    for changed in (draft["authority"].replace("L10-L14", "L10-L13"),
+                    draft["authority"].replace("peripheral.c", "different/peripheral.c"),
+                    draft["authority"].replace("Start DMA", "Stop DMA")):
+        assert bind({**draft, "authority": changed}) is None

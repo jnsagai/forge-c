@@ -2001,12 +2001,39 @@ def bound_unranged_operation_authority(bundle, operation, code, draft, issues):
     if (alias == operation or cited["file"] not in {path.name, path.as_posix()}
             or issues != c_symbol_reference_issues(authority, code, "SWE3_USPEC_AUTHORITY_UNRESOLVED")):
         return None
-    symbols = {operation, *bundle.get("functions", {})}
-    symbols.update(source["locator"].partition(":")[0] for source in code.get("support", ()))
-    normalized_alias = alias.replace("_", "").casefold()
-    if {symbol for symbol in symbols if symbol.replace("_", "").casefold() == normalized_alias} != {operation}:
+    if not unambiguous_operation_spelling(bundle, operation, code, alias):
         return None
     return f"{path.as_posix()}#{location[0]}"
+
+
+def unambiguous_operation_spelling(bundle, operation, code, alias):
+    def normalized(name):
+        return re.sub(r"[_ \t]", "", name).casefold()
+
+    symbols = {operation, *bundle.get("functions", {})}
+    symbols.update(source["locator"].partition(":")[0] for source in code.get("support", ()))
+    return {symbol for symbol in symbols if normalized(symbol) == normalized(alias)} == {operation}
+
+
+def bound_split_operation_authority(bundle, operation, code, draft, issues):
+    """Restore a split owning identifier when its file and exact excerpt range agree."""
+    if not code or not (authority := draft.get("authority")) or len(issues) != 1:
+        return None
+    location = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", code["locator"])
+    if not location or location[1] != operation:
+        return None
+    path = Path(code["path"])
+    files = f"(?:{re.escape(path.as_posix())}|{re.escape(path.name)})"
+    matches = list(re.finditer(
+        rf"(?<![\w/.-]){files}#(?P<alias>[A-Za-z_]\w*(?:[ \t]+[A-Za-z_]\w*)+):L{location[2]}-L{location[3]}\b",
+        authority,
+    ))
+    if len(matches) != 1 or issues != c_symbol_reference_issues(authority, code, "SWE3_USPEC_AUTHORITY_UNRESOLVED"):
+        return None
+    reference, = matches
+    if not unambiguous_operation_spelling(bundle, operation, code, reference["alias"]):
+        return None
+    return authority[:reference.start()] + f"{path.as_posix()}#{location[0]}" + authority[reference.end():]
 
 
 def bound_ranged_authority_case(operation, code, draft, issues):
@@ -3417,7 +3444,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             if isinstance(runner, tasks.TaskRunner):
                 def verify_reference_bindings(draft, pending):
                     code = mat.get("code")
-                    if exact := bound_unranged_operation_authority(bundle, op, code, draft, pending):
+                    exact = (bound_unranged_operation_authority(bundle, op, code, draft, pending)
+                             or bound_split_operation_authority(bundle, op, code, draft, pending))
+                    if exact:
                         interfaces = {entry["id"] for entry in bundle.get("handoff", {}).get("design", {}).get("interfaces", [])}
                         authority = retain_architecture_authority(row["authority"], exact, scenario, interfaces,
                                                                  derived=bool(direct and not parents))
