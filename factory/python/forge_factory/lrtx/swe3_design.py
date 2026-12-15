@@ -1783,6 +1783,45 @@ def bound_register_oracle_operation_case(bundle, operation, code, draft, issues)
     return {**draft, "oracle": C_IDENTIFIER.sub(lambda token: fixed.get(token[0], token[0]), oracle)}
 
 
+def bound_paired_operation_case(bundle, operation, code, draft, issues):
+    """Keep the corrected authority and oracle when both cite the same mis-cased operation."""
+    if not code or set(draft) != {"authority", "oracle"} or len(issues) != 3:
+        return None
+    own = source_identifier_case_issues(draft["oracle"], {operation}, {operation}, "SWE3_USPEC_ORACLE_SYMBOL_CASE")
+    if len(own) != 1:
+        return None
+    auth = authority_issues(draft, code)
+    if sorted(issues) != sorted(own + auth + c_symbol_reference_issues(draft["oracle"], code, "SWE3_USPEC_ORACLE_REFERENCE")):
+        return None
+    alias = own[0].split(":", 2)[1]
+    bound = bound_register_oracle_operation_case(bundle, operation, code, draft, [issue for issue in issues if issue not in auth])
+    loc = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", code["locator"])
+    references = [ref for ref in C_LOCATOR.finditer(draft["authority"]) if ref["symbol"] == alias]
+    if not bound or not loc or len(references) != 1:
+        return None
+    reference, = references
+    if (loc[1] != operation or (reference["start"], reference["end"]) != loc.group(2, 3)
+            or not matches_c_file(Path(code["path"]), reference["file"])):
+        return None
+    bound["authority"] = re.sub(rf"\b{re.escape(alias)}\b", operation, draft["authority"])
+    remaining = vendor_identifier_issues(bundle, operation, bound["oracle"])
+    if not remaining:
+        return bound
+    if len(remaining) != 1:
+        return None
+    missing = re.fullmatch(r"SWE3_VENDOR_IDENTIFIER:(__[A-Z][A-Z0-9_]+):use the exact sealed C or architecture identifier",
+                           remaining[0])
+    if not missing:
+        return None
+    calls = set(re.findall(r"\b(__[A-Z][A-Z0-9_]+)\s*\(", strip_comments(code["text"])))
+    possible = {name for name in calls if any(name[:i] + name[i + 1:] == missing[1] for i in range(len(name)))}
+    if len(possible) != 1:
+        return None
+    exact, = possible
+    bound["oracle"] = re.sub(rf"\b{re.escape(missing[1])}\b", exact, bound["oracle"])
+    return bound
+
+
 def bound_variant_retry(original, code, draft, issues):
     """Repair exact C symbol bindings in a two-variant draft without changing its test intent."""
     rows = draft.get("items", ())
@@ -2978,6 +3017,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 "delivered function's accesses without adding register reads."
                 if "SWE3_USPEC_REGISTER_SCOPE" in issue_types else ""
             )
+            retry = {}
+            if isinstance(runner, tasks.TaskRunner):
+                retry["verified_retry"] = lambda draft, pending: bound_paired_operation_case(bundle, op, mat.get("code"), draft, pending)
             fix = runner.perform(
                 "author", f"correct-uspec-references-{op}-{index}",
                 "Correct only the listed source references using the sealed evidence. For an identifier-only field, "
@@ -2988,6 +3030,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                  tasks.source("failed-reference-checks", problems)],
                 tasks.obj(**{field: T for field in sorted(scope)}), verify_references,
                 criteria=author_rules(bundle), reserve=1500, repair=repair,
+                **retry,
             )
             proposed = {"items": [{**row, **expand_reference_identifiers(row, fix["answer"], scope)}]}
             corrections.append(fix["receipt_sha256"])

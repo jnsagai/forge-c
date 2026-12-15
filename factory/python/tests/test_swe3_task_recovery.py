@@ -107,6 +107,33 @@ def test_swe3_contract_identifier_retry_cannot_rewrite_unaffected_fields(tmp_pat
 
 
 @pytest.mark.parametrize("family", ["TIMER", "SERIAL", "ANALOG"])
+def test_swe3_paired_operation_casing_requires_exact_locator_and_unique_call(family, monkeypatch):
+    operation = f"HAL_{family}_Start"
+    alias = f"Hal_{family}_Start"
+    typo, exact = f"__HA_{family}_ENABLE", f"__HAL_{family}_ENABLE"
+    code = {"path": "software/driver.c", "locator": f"{operation}:L10-L14",
+            "text": f"void {operation}(void) {{ {exact}(); }}"}
+    draft = {"authority": f"Manual section 8 and software/driver.c#{alias}:L10-L14",
+             "oracle": f"Trace software/driver.c#{alias} and observe {typo}."}
+    expected = {"authority": draft["authority"].replace(alias, operation),
+                "oracle": draft["oracle"].replace(alias, operation).replace(typo, exact)}
+    issues = (
+        swe3_design.authority_issues(draft, code)
+        + swe3_design.c_symbol_reference_issues(draft["oracle"], code, "SWE3_USPEC_ORACLE_REFERENCE")
+        + swe3_design.source_identifier_case_issues(draft["oracle"], {operation}, {operation}, "SWE3_USPEC_ORACLE_SYMBOL_CASE")
+    )
+    assert len(issues) == 3
+    monkeypatch.setattr(swe3_design, "vendor_identifier_issues", lambda bundle, op, text: [
+        f"SWE3_VENDOR_IDENTIFIER:{typo}:use the exact sealed C or architecture identifier",
+    ] if typo in text else [])
+    assert swe3_design.bound_paired_operation_case({}, operation, code, draft, issues) == expected
+    ambiguous = {**code, "text": code["text"].replace(f"{exact}();", f"{exact}(); __HAX_{family}_ENABLE();")}
+    assert not swe3_design.bound_paired_operation_case({}, operation, ambiguous, draft, issues)
+    wrong_range = {**draft, "authority": draft["authority"].replace("L14", "L13")}
+    assert not swe3_design.bound_paired_operation_case({}, operation, code, wrong_range, issues)
+
+
+@pytest.mark.parametrize("family", ["TIMER", "SERIAL", "ANALOG"])
 def test_swe3_register_oracle_retry_keeps_observation_and_scope(family):
     operation = f"HAL_{family}_PlatformDeInit"
     caller = f"HAL_{family}_DeInit"
