@@ -256,6 +256,7 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
         trace_only = bool(design.empty_trace_claim_issues(original, index + 1)) and all(
             issue.startswith("SWE3_USPEC_DIRECT_TRACE:") for issue in issues
         )
+        oracle_only = bool(issues) and all(issue.startswith("SWE3_USPEC_ORACLE_CHANGE_CONTRADICTION:") for issue in issues)
         item_schema = design.spec_item_schema(parents)
         correction_sources = []
         brief = (
@@ -285,6 +286,14 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
             correction_sources.append(tasks.source("required-direct-parents", sorted(required_parents)))
             fields = item_schema["properties"]
             schema = tasks.obj(authority=fields["authority"], requirements=fields["requirements"])
+        elif oracle_only:
+            brief = (
+                "Correct the test oracle using the frozen specification and source. Set up the pre-call condition "
+                "described in the statement, observe the function's outcome, and compare the affected register "
+                "against its pre-call value. Keep the existing test evidence when it agrees with the specification. "
+                "The factory preserves the statement, authority and requirement links."
+            )
+            schema = tasks.obj(oracle=item_schema["properties"]["oracle"])
         else:
             schema = tasks.obj(items=tasks.array(item_schema, 1))
             brief += design.EARS_FORMAT
@@ -293,6 +302,8 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
             if trace_only:
                 return [{**original, "requirements": list(dict.fromkeys(answer["requirements"])),
                          "authority": design.bind_authority_digests(answer["authority"], code)}]
+            if oracle_only:
+                return [{**original, "oracle": answer["oracle"]}]
             return [design.spec_item(operation, fields, code) for fields in answer["items"]]
 
         def verify(answer):

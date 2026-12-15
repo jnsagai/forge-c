@@ -72,6 +72,46 @@ def test_inherited_trace_repair_exposes_only_links_and_authority(tmp_path, monke
     assert retained == sibling
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_inherited_register_check_repairs_the_oracle_without_rewriting_the_statement(tmp_path, monkeypatch, family):
+    operation = f"HAL_{family}_Start"
+    register = f"{family}_CR1"
+    scenario = f"SC_{family}_START"
+    source = {"path": "software/driver.c", "locator": f"{operation}:L10-L14",
+              "text": f"int {operation}(int ready) {{ if (!ready) return 1; {register} = 1; return 0; }}"}
+    material = {"code": source, "direct": [{"id": "SWR-010"}], "scenario": {"element": scenario}}
+    monkeypatch.setattr(swe3_design, "operation_sources", lambda bundle, op: material)
+    monkeypatch.setattr(swe3_design, "op_material", lambda bundle, unit, op: [])
+    original = {
+        "statement": f"When the input is busy, the {operation} function shall leave {register} unchanged.",
+        "authority": f"Approved scenario {scenario}.",
+        "oracle": f"Set the input busy and call {operation}. Assert {register} changed from its pre-call value.",
+        "requirements": ["SWR-010"],
+    }
+    fixed_oracle = f"Set the input busy and call {operation}. Assert {register} equals its pre-call value."
+
+    class Runner:
+        def perform(self, role, task, brief, sources, schema, verify, **kwargs):
+            assert role == "author" and task == f"amend-retained-uspec-{operation}-1"
+            assert set(schema["properties"]) == {"oracle"}
+            assert "separate clauses" not in brief
+            assert verify({"oracle": original["oracle"]})[0].startswith("SWE3_USPEC_ORACLE_CHANGE_CONTRADICTION")
+            answer = {"oracle": fixed_oracle}
+            with pytest.raises(ValidationError):
+                validate({**answer, "statement": "Replace the inherited behavior."}, schema)
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": "a" * 64}
+
+    earlier = {"task": f"spec-{operation}", "receipt_sha256": "b" * 64}
+    issues = swe3_design.preserved_register_oracle_issues(original)
+    assert len(issues) == 1
+    repaired = swe3_phase.repair_retained_specifications(
+        tmp_path, Runner(), {}, {"id": "SWU-HAL-01"}, operation, {"answer": {}},
+        (earlier, [original], {0: issues}),
+    )
+    assert repaired["answer"]["items"] == [{**original, "oracle": fixed_oracle}]
+
+
 GROUP = """## SWU-HAL-01: Base timer lifecycle
 - SWC: HAL_TIM
 - Functions: HAL_TIM_Base_Init, HAL_TIM_Base_DeInit
