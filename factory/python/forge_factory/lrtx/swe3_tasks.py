@@ -356,6 +356,7 @@ class TaskRunner:
             call_options = {"timeout": timeout} if timeout is not None else {}
             ans = structured.call(p, url=url, stream=False, **call_options)
             scoped_timeout = bool(fields) and ans.get("timed_out") is True
+            scoped_truncation = bool(fields) and ans.get("finish_reason") == "length"
             if batch and ans["errors"] == ["CALL_REFUSED:admission_wait_timeout"]:
                 note.update(result="WAITING_FOR_GATEWAY", packet=p["input_hash"], wall_ms=ans.get("wall_ms"))
                 if role == "author" and best_proposal:
@@ -365,6 +366,8 @@ class TaskRunner:
                 time.sleep(10)
                 raise ContinueStage(identity(note))
             issues = list(ans["errors"])
+            if scoped_truncation and not issues:
+                issues = ["OUTPUT_TRUNCATED_AT_RESERVE"]
             reply = ans.get("doc")
             if not issues and fields:
                 if not isinstance(reply, dict) or set(reply) != set(fields):
@@ -419,6 +422,7 @@ class TaskRunner:
                 issues=[e.partition(":")[0] for e in last_issues[:8]],
                 verified_progress=progress,
                 **({"scoped_retry_timed_out": True} if scoped_timeout else {}),
+                **({"scoped_retry_truncated": True} if scoped_truncation else {}),
                 **({"retained_verified_draft": True} if retained else {}),
             )
             if checkpoint_retry:
@@ -439,7 +443,8 @@ class TaskRunner:
             if checkpoint_retry:
                 save(self.run / "activity.json", {**note, "state": "RETRY_CHECKPOINT"})
                 raise ContinueStage(best_proposal["proposal_sha256"])
-        if recovery and recovery.scope and best_proposal and best_issues and (not ans["errors"] or scoped_timeout):
+        interrupted = scoped_timeout or scoped_truncation
+        if recovery and recovery.scope and best_proposal and best_issues and (not ans["errors"] or interrupted):
             save(draft_path, best_proposal)
             recovery.defer(task, key, best_proposal["proposal_sha256"], best_issues, grant)
         raise ValueError(f"SWE3_TASK_REQUIRES_MAINTENANCE:{task}:" + ",".join(i[:130] for i in last_issues[:4]))

@@ -106,7 +106,12 @@ def test_swe3_contract_identifier_retry_cannot_rewrite_unaffected_fields(tmp_pat
     assert len(responses) == 3
 
 
-def test_swe3_scoped_retry_deadline_defers_the_same_verified_draft(tmp_path, monkeypatch):
+@pytest.mark.parametrize("interruption", [
+    {"errors": ["CALL_FAILED:timed out"], "doc": None, "timed_out": True},
+    {"errors": ["NOT_JSON", "OUTPUT_TRUNCATED_AT_RESERVE (repartition the task or raise the reserve)"],
+     "doc": None, "finish_reason": "length"},
+])
+def test_swe3_interrupted_scoped_retry_defers_the_same_verified_draft(tmp_path, monkeypatch, interruption):
     runner = object.__new__(tasks.TaskRunner)
     runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
     runner.roles, runner.intake = {"author": "local-author"}, {}
@@ -139,7 +144,7 @@ def test_swe3_scoped_retry_deadline_defers_the_same_verified_draft(tmp_path, mon
         if timeout is None:
             return {"errors": [], "doc": draft}
         assert packet["output_schema"] == tasks.obj(ordered_behavior=tasks.array(tasks.TEXT))
-        return {"errors": ["CALL_FAILED:timed out"], "doc": None, "timed_out": True}
+        return interruption
 
     runner.draft_recovery = Recovery()
     monkeypatch.setattr(tasks.structured, "call", call)
