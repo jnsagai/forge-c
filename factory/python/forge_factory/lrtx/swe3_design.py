@@ -103,6 +103,11 @@ C_SYMBOL_REFERENCE = re.compile(
     r"(?P<file>[\w./-]+\.[ch])\b`?(?:\s*#\s*`?(?P<marked>(?!L\d+\b)[A-Za-z_]\w*)"
     r"|\s+`?(?P<bare>_[A-Za-z_]\w*|[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+))\b"
 )
+MANUAL_FIELD_ALIAS = re.compile(
+    r"\b(?P<document>[A-Z][A-Z0-9]*\d[A-Z0-9]*)\s+(?:Rev(?:ision)?\s+[\w.-]+\s+)?"
+    r"(?:§\s*|[Ss]ection\s+)(?P<section>\d+(?:\.\d+)+)\s+Table\s+(?P<table>\d+)"
+    r"\s*\(\s*(?P<base>[A-Z][A-Z0-9_]{2,})(?P<first>[A-Z])\s*/\s*(?P=base)(?P<second>[A-Z])\s*\)"
+)
 ASSERT_CALL = re.compile(r"\bassert_param\s*\(")
 ASSERT_PREDICATE = re.compile(r"\bassert_param\s*\(\s*\(*\s*(IS_[A-Za-z0-9_]+)\s*\(")
 ASSERT_MACRO = re.compile(r"^\s*#\s*define\s+(assert_param|IS_[A-Za-z0-9_]+)\(")
@@ -1111,14 +1116,40 @@ def specification_mask_issues(item, operation_code):
             for name, choices in specification_mask_choices(item, operation_code).items()]
 
 
+def manual_field_alias_issues(text, authorities):
+    """Check near-identical alternatives only in the explicitly cited, sealed table."""
+    issues = []
+    for citation in MANUAL_FIELD_ALIAS.finditer(text):
+        document, section, table, base, first, second = citation.groups()
+        supplied = [source for source in authorities if source["kind"] == "reference_manual"
+                    and source["locator"] == section
+                    and re.match(rf"{re.escape(document)}(?:[-_.]|$)", Path(source["path"]).stem)]
+        if len(supplied) != 1:
+            continue
+        sections = re.split(r"(?m)^[ \t]*Table[ \t]+(\d+)\.[ \t]*", supplied[0]["text"])
+        tables = [content for number, content in zip(sections[1::2], sections[2::2], strict=True) if number == table]
+        if len(tables) != 1:
+            continue
+        fields = set(C_IDENTIFIER.findall(tables[0]))
+        alternatives = {base + first, base + second}
+        documented, unsupported = alternatives & fields, alternatives - fields
+        if len(documented) == len(unsupported) == 1:
+            alias, = unsupported
+            exact, = documented
+            issues.append(f"SWE3_USPEC_MANUAL_FIELD_ALIAS:{alias}:use {exact} from {document} §{section} Table {table}.")
+    return list(dict.fromkeys(issues))
+
+
 def specification_authority_issues(bundle, op, item, operation_code):
     text = item["authority"]
     error = "SWE3_USPEC_AUTHORITY_UNRESOLVED"
     issues = authority_issues(item, operation_code) or c_symbol_reference_issues(text, operation_code, error)
+    aliases = manual_field_alias_issues(text, bundle.get("authorities", ()))
     if issues:
-        return issues
+        return [*issues, *aliases]
     issues = [issue.replace("SWE3_VENDOR_IDENTIFIER:", error + ":", 1)
               for issue in vendor_identifier_issues(bundle, op, text)]
+    issues.extend(aliases)
     if operation_code:
         issues.extend(invocation_case_issues(bundle, op, operation_code, text, error))
         issues.extend(indexed_call_issues(operation_code, text))
@@ -1999,6 +2030,7 @@ def reference_repair_scope(row, issues, register_fields=()):
         "SWE3_USPEC_AUTHORITY_UNRESOLVED": "authority",
         "SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED": "authority",
         "SWE3_USPEC_ARCHITECTURE_TRACE": "authority",
+        "SWE3_USPEC_MANUAL_FIELD_ALIAS": "authority",
         "SWE3_USPEC_ORACLE_REFERENCE": "oracle",
         "SWE3_USPEC_ORACLE_SYMBOL_CASE": "oracle",
     }

@@ -1350,6 +1350,28 @@ def test_swe3_gives_first_ears_amendment_the_required_architecture_citation(tmp_
     assert output["answer"]["items"] == [design.spec_item(op, item, code) for item in (direct, fixed)]
 
 
+@pytest.mark.parametrize("document,operation,field", [
+    ("RM1201", "HAL_Timer_Dispatch", "CC2IE"), ("RM2401", "HAL_Serial_Dispatch", "RX2IE"),
+])
+def test_swe3_scopes_invalid_field_aliases_to_the_cited_manual_table(document, operation, field):
+    from forge_factory.lrtx import swe3_design as design
+
+    alias = field[:-1] + "H"
+    source = {"kind": "reference_manual", "path": f"inputs/{document}-interface.md", "locator": "5.4.3",
+              "text": f"See Table 10 for signal mapping.\n\nTable 10. Interrupt routing\n{field}   Enable\n"
+                      f"\nTable 11. Alternate device\n{alias}   Enable\n"}
+    bundle = {"authorities": [source]}
+    code = {"path": "software/driver.c", "locator": f"{operation}:L50-L60", "text": f"void {operation}(void) {{}}"}
+    authority = f"{code['path']}#{code['locator']}; {document} §5.4.3 Table 10 ({alias}/{field})."
+    issues = design.specification_authority_issues(bundle, operation, {"authority": authority}, code)
+    assert issues == [f"SWE3_USPEC_MANUAL_FIELD_ALIAS:{alias}:use {field} from {document} §5.4.3 Table 10."]
+    assert design.reference_repair_scope({"authority": authority}, issues) == {"authority": None}
+    assert not design.manual_field_alias_issues(authority.replace(f"{alias}/", ""), [source])
+    assert not design.manual_field_alias_issues(authority.replace("Table 10", "Table 12"), [source])
+    both_fields = {**source, "text": source["text"].replace(f"{field}   Enable", f"{field} or {alias}   Enable")}
+    assert not design.manual_field_alias_issues(authority, [both_fields])
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 def test_retained_operation_repairs_only_the_specification_with_stale_evidence(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design, swe3_phase as phase, swe3_tasks as tasks
