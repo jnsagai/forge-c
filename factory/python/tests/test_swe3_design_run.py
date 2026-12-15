@@ -4328,6 +4328,14 @@ def test_state_view_tracks_progress_per_disconnected_state(tmp_path, monkeypatch
                 assert Counter(one) < Counter(both)
                 assert len(one) == 1 and f":{unlocked}:" in one[0] and "assigns this value to Lock" in one[0]
                 assert any(f":{pending}:" in issue and "assigns this value to QueueState" in issue for issue in both)
+                effect = f"{init} [State == {ready}] / QueueState = {pending}"
+                unrelated = {"source": ready, "target": pending, "relationship": effect}
+                cross = verify({**answer, "transitions": [transitions[0], unrelated, transitions[2]]})
+                assert len(cross) == 1 and cross[0].startswith(f"SWE3_DIAGRAM_CROSS_MEMBER_TRANSITION:{ready}:{pending}:")
+                with_effect = {"source": ready, "target": ready, "relationship": effect}
+                assert not design.state_cross_member_issues([with_effect], {"State": [ready], "QueueState": [pending]})
+                ambiguous = {"State": [ready], "QueueState": [pending], "Other": [pending]}
+                assert not design.state_cross_member_issues([unrelated], ambiguous)
                 assert renders == []
             assert role == "author" and not verify(answer)
             return {"answer": answer, "receipt_sha256": task}

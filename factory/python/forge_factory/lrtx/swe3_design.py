@@ -2922,6 +2922,24 @@ def state_connection_issues(states, transitions, constants):
     return issues
 
 
+def state_cross_member_issues(transitions, constants):
+    """Keep writes to another member in the effect, outside this state transition's endpoints."""
+    issues = []
+    for row in transitions:
+        start, end = row["source"], row["target"]
+        start_members = [member for member, values in constants.items() if start in values]
+        end_members = [member for member, values in constants.items() if end in values]
+        if len(start_members) != 1 or len(end_members) != 1 or start_members == end_members:
+            continue
+        before, after = start_members[0], end_members[0]
+        if (after, end) in DIAGRAM_ASSIGNMENT.findall(row["relationship"]):
+            issues.append(f"SWE3_DIAGRAM_CROSS_MEMBER_TRANSITION:{start}:{end}:{start} belongs to {before} "
+                          f"and {end} belongs to {after}. Record the {after} write as an effect on an actual "
+                          f"{before} transition, or represent it in a separate {after} transition with a "
+                          "source-supported origin. Preserve the operation, guards and written value.")
+    return list(dict.fromkeys(issues))
+
+
 def state_inventory_issues(names, operations, functions):
     """Keep operation and parameter names in transition labels and guards, where they belong."""
     prefix = commonprefix(sorted(operations)).rpartition("_")[0] if len(operations) > 1 else ""
@@ -3823,6 +3841,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
                 transitions = doc.get("transitions", ())
                 issues = state_transition_issues(transitions)
                 issues.extend(state_connection_issues(elements.get("states", ()), transitions, constants))
+                issues.extend(state_cross_member_issues(transitions, constants))
                 if issues:
                     return issues
             if source_elements:
