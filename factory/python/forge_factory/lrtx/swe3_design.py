@@ -466,6 +466,16 @@ def invocation_case_issues(bundle, operation, operation_code, text, error):
     return source_identifier_case_issues(text, calls, known, error)
 
 
+def source_constant_case_issues(operation_code, text):
+    """Bind mixed-case mentions of uppercase C identifiers used by the delivered operation."""
+    known = set(C_IDENTIFIER.findall(strip_comments(operation_code.get("text", ""))))
+    for excerpt in operation_code.get("support", []):
+        known.update(C_IDENTIFIER.findall(strip_comments(excerpt["text"])))
+    cited = {name.casefold() for name in C_IDENTIFIER.findall(text)}
+    constants = {name for name in known if "_" in name and name.isupper() and name.casefold() in cited}
+    return source_identifier_case_issues(text, constants, known, "SWE3_VENDOR_IDENTIFIER")
+
+
 def indexed_call_issues(operation_code, text):
     """Check a quoted call's index only where the delivered call uses explicit constants."""
     references = INDEXED_CALL.findall(text)
@@ -1795,6 +1805,9 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     if operation_code:
         cited = item["statement"] + "\n" + item["oracle"]
         reported = {issue.split(":", 2)[1] for issue in names}
+        names.extend(issue for issue in source_constant_case_issues(operation_code, cited)
+                     if issue.split(":", 2)[1] not in reported)
+        reported.update(issue.split(":", 2)[1] for issue in names)
         names.extend(issue for issue in invocation_case_issues(bundle, op, operation_code, cited, "SWE3_VENDOR_IDENTIFIER")
                      if issue.split(":", 2)[1] not in reported)
         reported = {issue.split(":", 2)[1] for issue in names}

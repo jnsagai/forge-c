@@ -107,6 +107,28 @@ def test_swe3_contract_identifier_retry_cannot_rewrite_unaffected_fields(tmp_pat
 
 
 @pytest.mark.parametrize("family", ["TIMER", "SERIAL", "ANALOG"])
+def test_swe3_flags_only_unambiguous_delivered_constant_casing(family):
+    op = f"HAL_{family}_Start"
+    state, misspelled_state = f"HAL_{family}_STATE_RESET", f"Hal_{family}_STATE_RESET"
+    code = {"path": "driver.c", "locator": f"{op}:L1-L5",
+            "text": f"void {op}(void) {{ if (h->State == {state}) {{ h->Lock = HAL_UNLOCKED; }} }}",
+            "support": [{"text": "/* HAL_COMMENT_ONLY is not an implemented identifier. */"}]}
+    item = {
+        "statement": f"When the handle state is {misspelled_state}, the {op} function shall initialize the lock.",
+        "oracle": f"Set the state to {state} and observe Hal_UNLOCKED after the call.",
+        "authority": f"driver.c#{op}:L1-L5", "requirements": [],
+    }
+    detected = swe3_design.specification_behavior_issues({}, op, item, code)
+    assert detected == [
+        f"SWE3_VENDOR_IDENTIFIER:{misspelled_state}:use the exact delivered identifier {state}",
+        "SWE3_VENDOR_IDENTIFIER:Hal_UNLOCKED:use the exact delivered identifier HAL_UNLOCKED",
+    ]
+    assert not swe3_design.source_constant_case_issues(code, f"{state} HAL_UNLOCKED Hal_COMMENT_ONLY")
+    ambiguous = {**code, "support": [{"text": f"#define {misspelled_state} 0"}]}
+    assert not swe3_design.source_constant_case_issues(ambiguous, f"{misspelled_state.lower()} Hal_UNKNOWN")
+
+
+@pytest.mark.parametrize("family", ["TIMER", "SERIAL", "ANALOG"])
 def test_swe3_source_case_amendment_preserves_other_scope(family):
     callback = f"{family}_DispatchCallback"
     alias = callback.lower()
