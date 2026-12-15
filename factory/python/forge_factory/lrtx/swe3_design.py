@@ -4243,6 +4243,9 @@ def static_signature_type_issues(elements, signatures):
     return list(dict.fromkeys(issues))
 
 
+DIAGRAM_RATIONALE_PLACEHOLDER = "SWE3_DIAGRAM_RATIONALE_PLACEHOLDER"
+
+
 def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None, bundle=None, prior_spelling=None):
     constants = view_member_constants(bundle, contracts) if bundle is not None and kind in ("activity", "sequence", "state") else {}
     types = view_pointer_types(bundle, contracts) if bundle is not None and kind in ("sequence", "static") else {}
@@ -4296,6 +4299,10 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
                 return issues
             if issues := diagram_api_spelling_issues(bundle, contracts, source_text):
                 return issues
+            rationale = re.sub(r"[\W_]+", " ", doc["rationale"].casefold()).strip()
+            if rationale in {"", "n a", "na", "none", "not allowed", "placeholder", "tbd", "todo"}:
+                return [f"{DIAGRAM_RATIONALE_PLACEHOLDER}:replace the rationale with a short explanation "
+                        "of the depicted structure or behavior grounded in the supplied evidence"]
             render_diagram(text)
         except ValueError as exc:
             return [str(exc)]
@@ -4436,6 +4443,13 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         names = diagrams.element_names(kind, elements[key])
         schema = diagrams.links_schema(kind, names)
         data.append(tasks.source("declared-elements", elements))
+
+    def rationale_retry(_previous, issues):
+        if issues and all(issue.startswith(f"{DIAGRAM_RATIONALE_PLACEHOLDER}:") for issue in issues):
+            return ("rationale",)
+        return ()
+
+    retry = {"retry_fields": rationale_retry} if isinstance(runner, tasks.TaskRunner) else {}
     result = runner.perform(
         "author",
         f"view-{unit['id']}-{kind}",
@@ -4452,6 +4466,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
         criteria=author_rules(bundle),
         reserve=6500,
         repair=repair,
+        **retry,
     )
     if declaration is None:
         return result

@@ -4571,6 +4571,56 @@ def test_author_relationship_choices_bind_to_frozen_element_names():
     assert not validator.is_valid({"relationships": [{**relation, "target": "unallocated"}], "rationale": "invented"})
 
 
+@pytest.mark.parametrize(("family", "placeholder"), [
+    ("TIM", "Not allowed"),
+    ("SPI", " N/A. "),
+    ("ADC", "TBD"),
+])
+def test_author_retries_only_the_diagram_rationale_before_rendering(tmp_path, monkeypatch, family, placeholder):
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks, tools
+
+    operation = f"HAL_{family}_Start"
+    transitions = [
+        {"source": "INITIAL", "target": "Ready", "relationship": "Initialize the handle"},
+        {"source": "Ready", "target": "Busy", "relationship": f"{operation} starts the operation"},
+    ]
+    rationale = "Start is not allowed in Busy because the operation already owns the handle."
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path / "detailed-design", None
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    runner.roles, runner.intake = {"author": "fixture"}, {}
+    renders = []
+    model_fields = []
+    monkeypatch.setattr(design, "render_diagram", renders.append)
+    monkeypatch.setattr(tools, "call", lambda *args: {"status": "PASS"})
+
+    def packet(**kwargs):
+        return {**kwargs, "accounting": {"estimated_prompt_tokens": 15}, "input_hash": "packet"}
+
+    def author(packet, **kwargs):
+        fields = packet["output_schema"]["required"]
+        model_fields.append(fields)
+        if fields == ["states"]:
+            answer = {"states": ["Ready", "Busy"]}
+        elif fields == ["transitions", "rationale"]:
+            answer = {"transitions": transitions, "rationale": placeholder}
+        else:
+            assert fields == ["rationale"] and not renders
+            assert packet["previous"]["transitions"] == transitions
+            assert packet["findings"][0].startswith(f"{design.DIAGRAM_RATIONALE_PLACEHOLDER}:")
+            answer = {"rationale": rationale}
+        return {"doc": answer, "errors": []}
+
+    monkeypatch.setattr(tasks.structured, "packet", packet)
+    monkeypatch.setattr(tasks.structured, "call", author)
+    unit = {"id": "SWU-HAL-01", "responsibility": "Operation state"}
+    accepted = design.design_view(runner, unit, "state", {operation: {}})
+    assert model_fields == [["states"], ["transitions", "rationale"], ["rationale"]]
+    assert accepted["answer"]["transitions"] == transitions
+    assert accepted["answer"]["rationale"] == rationale
+    assert len(renders) == 1
+
+
 def test_frozen_handoff_rejects_relabelled_source_even_if_artifacts_match(tmp_path):
     from forge_factory.common import sha256_bytes
     from forge_factory.lrtx.swe2_acceptance import identity
