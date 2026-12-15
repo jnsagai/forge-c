@@ -1417,6 +1417,23 @@ def test_swe3_distinguishes_interrupt_vector_positions_from_the_priority_column(
     assert not design.vector_position_issues(oracle.replace("0x009C", "0x00A0"), [source])
 
 
+@pytest.mark.parametrize("family", ["Timer", "Serial"])
+def test_swe3_scopes_a_truncated_build_flag_to_the_oracle(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Dispatch"
+    prefix = f"USE_{family.upper()}_"
+    item = {"statement": f"The {operation} function shall leave assertions disabled.",
+            "oracle": f"Enter with {prefix}'=unset and observe no assertion call."}
+    issues = design.specification_behavior_issues({}, operation, item, None)
+    assert len(issues) == 1 and issues[0].startswith(f"SWE3_USPEC_ORACLE_REFERENCE:{prefix}:")
+    assert design.reference_repair_scope(item, issues) == {"oracle": None}
+    corrected = {**item, "oracle": item["oracle"].replace(f"{prefix}'", "USE_FULL_ASSERT")}
+    assert not design.specification_behavior_issues({}, operation, corrected, None)
+    quoted = {**item, "oracle": item["oracle"].replace(f"{prefix}'", f"'{prefix}'")}
+    assert not design.specification_behavior_issues({}, operation, quoted, None)
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 def test_retained_operation_repairs_only_the_specification_with_stale_evidence(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design, swe3_phase as phase, swe3_tasks as tasks

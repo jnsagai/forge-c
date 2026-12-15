@@ -106,6 +106,9 @@ C_SYMBOL_REFERENCE = re.compile(
     r"(?P<file>[\w./-]+\.[ch])\b`?(?:\s*#\s*`?(?P<marked>(?!L\d+\b)[A-Za-z_]\w*)"
     r"|\s+`?(?P<bare>_[A-Za-z_]\w*|[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+))\b"
 )
+INCOMPLETE_ORACLE_BUILD_FLAG = re.compile(
+    r"(?<![\w`'\"])([A-Z][A-Z0-9_]+_)[`'\"]\s*=\s*(?i:unset|undefined|disabled)\b"
+)
 MANUAL_SECTION_REFERENCE = (
     r"\b(?P<document>[A-Z][A-Z0-9]*\d[A-Z0-9]*)\s+(?:Rev(?:ision)?\s+[\w.-]+\s+)?"
     r"(?:§\s*|[Ss]ection\s+)(?P<section>\d+(?:\.\d+)+)"
@@ -1608,6 +1611,9 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     masks = specification_mask_issues(item, operation_code)
     mask_names = {issue.split(":", 2)[1] for issue in masks}
     oracle = c_symbol_reference_issues(item["oracle"], operation_code, "SWE3_USPEC_ORACLE_REFERENCE")
+    oracle.extend(f"SWE3_USPEC_ORACLE_REFERENCE:{flag}:the build flag is incomplete. "
+                  "Use the exact identifier from the approved build configuration."
+                  for flag in dict.fromkeys(INCOMPLETE_ORACLE_BUILD_FLAG.findall(item["oracle"])))
     oracle.extend(vector_position_issues(item["oracle"], bundle.get("authorities", ())))
     if operation_code:
         oracle.extend(oracle_source_range_issues(item, operation_code))
