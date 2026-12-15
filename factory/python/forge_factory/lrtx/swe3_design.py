@@ -1897,6 +1897,41 @@ def bound_oracle_operation_separator(operation, code, draft, issues):
     return {**draft, "oracle": re.sub(spelled, operation, oracle, count=1)}
 
 
+def bound_guarded_clear_oracle(operation, code, original, draft, issues):
+    """Rebuild an unresolved clear oracle from one exact, invoked macro and its zero guards."""
+    if (not code or code["locator"].partition(":")[0] != operation or not draft.get("oracle") or not issues
+            or any(not issue.startswith("SWE3_USPEC_ORACLE_REFERENCE:") for issue in issues)):
+        return None
+    operation_source = strip_comments(code["text"])
+    attempted_symbols = set(C_IDENTIFIER.findall(draft["oracle"]))
+    declared_symbols = set(C_IDENTIFIER.findall(original["response"]))
+    choices = []
+    target = r"\((?P=arg)\)(?:->[A-Za-z_]\w*)+"
+    guard = rf"if\(\({target}&([A-Za-z_]\w*)\)==0[uUlL]*\)\{{"
+    clear = rf"{target}&=~\(([A-Za-z_]\w*)\);"
+    for helper in code.get("support", []):
+        name = helper["locator"].partition(":")[0]
+        if name not in declared_symbols or len(re.findall(rf"\b{re.escape(name)}\s*\(", operation_source)) != 1:
+            continue
+        macro = re.sub(r"\s+|\\\n", "", strip_comments(helper["text"]))
+        prefix = rf"#define{re.escape(name)}\((?P<arg>[A-Za-z_]\w*)\)do\{{"
+        if match := re.fullmatch(prefix + guard + guard + clear + r"\}\}\}while\(0\)", macro):
+            _, first, second, result = match.groups()
+            suffix = result.partition("_")[2].split("_")
+            spelling = r"[\s_]+".join(map(re.escape, suffix))
+            declared_clear = re.search(r"\bclear\b", original["response"], re.I) and (
+                result in declared_symbols or (len(suffix) > 1 and re.search(rf"\b{spelling}\b", original["response"]))
+            )
+            if first != second and result in attempted_symbols and declared_clear:
+                choices.append((helper, name, first, second, result))
+    if len(choices) != 1:
+        return None
+    helper, name, first, second, result = choices[0]
+    return {"oracle": f"Under the specification's call condition, reach {name} with {first} and {second} clear. "
+                      f"Observe that {result} is 0 after the helper call. Locator: delivered "
+                      f"{code['path']}#{code['locator']} and delivered {helper['path']}#{helper['locator']}."}
+
+
 def bound_variant_retry(original, code, draft, issues):
     """Repair exact C symbol bindings in a two-variant draft without changing its test intent."""
     rows = draft.get("items", ())
@@ -2923,8 +2958,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
 
                 retry = {}
                 if isinstance(runner, tasks.TaskRunner):
-                    retry["verified_retry"] = lambda draft, pending: bound_oracle_operation_separator(
-                        op, mat.get("code"), draft, pending,
+                    retry["verified_retry"] = lambda draft, pending: (
+                        bound_oracle_operation_separator(op, mat.get("code"), draft, pending)
+                        or bound_guarded_clear_oracle(op, mat.get("code"), row, draft, pending)
                     )
                 fix = runner.perform(
                     "author",

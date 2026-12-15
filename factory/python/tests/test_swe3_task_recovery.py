@@ -367,6 +367,35 @@ def test_swe3_structured_call_only_tags_an_actual_timeout(monkeypatch, error_typ
 
 
 @pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
+def test_swe3_guarded_clear_oracle_preserves_the_authored_effect_and_source_guards(family):
+    operation = f"HAL_{family}_Stop"
+    macro = f"__{family}_DISABLE"
+    result = f"{family}_CONTROL_ENABLE"
+    first, second = f"{family}_OUTPUT_FIRST_MASK", f"{family}_OUTPUT_SECOND_MASK"
+    helper = {"path": "software/driver.h", "locator": f"{macro}:L20-L28", "text": (
+        f"#define {macro}(DEVICE) do {{ \\\n"
+        f"  if (((DEVICE)->Instance->OUTPUT & {first}) == 0UL) {{ \\\n"
+        f"    if (((DEVICE)->Instance->OUTPUT & {second}) == 0UL) {{ \\\n"
+        f"      (DEVICE)->Instance->CONTROL &= ~({result}); \\\n"
+        "    } \\\n  } \\\n} while (0)"
+    )}
+    code = {"path": "software/driver.c", "locator": f"{operation}:L10-L14",
+            "text": f"void {operation}(Handle *instance) {{ {macro}(instance); }}", "support": [helper]}
+    original = {"response": f"clear CONTROL ENABLE via {macro}(instance)"}
+    draft = {"oracle": f"Observe {result} is 0 at the unknown locator driver.h#__DISABLEOLD."}
+    issues = ["SWE3_USPEC_ORACLE_REFERENCE:use the exact supplied macro reference"]
+    bound = swe3_design.bound_guarded_clear_oracle(operation, code, original, draft, issues)
+    assert bound == {"oracle": f"Under the specification's call condition, reach {macro} with {first} and {second} clear. "
+                               f"Observe that {result} is 0 after the helper call. Locator: delivered "
+                               f"software/driver.c#{operation}:L10-L14 and delivered software/driver.h#{macro}:L20-L28."}
+    different = {"response": original["response"].replace("ENABLE", "ACTIVE")}
+    assert swe3_design.bound_guarded_clear_oracle(operation, code, different, draft, issues) is None
+    wrong_guard = {**helper, "text": helper["text"].replace("== 0UL", "!= 0UL", 1)}
+    assert swe3_design.bound_guarded_clear_oracle(operation, {**code, "support": [wrong_guard]}, original, draft, issues) is None
+    assert swe3_design.bound_guarded_clear_oracle(operation, code, original, draft, [*issues, "OTHER"]) is None
+
+
+@pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
 def test_swe3_oracle_locators_restore_the_exact_owning_c_operation(family):
     operation = f"HAL_{family}_Stop_IT"
     partial = f"HAL_{family}"
