@@ -738,9 +738,11 @@ def equivalent_design_sources(runner, unit, op, operation):
     return tuple((receipt, tasks.source("unit-design", {**operation, "design_receipt": receipt})) for receipt in old_ids)
 
 
-def inspect_operation_items(runner, unit, op, operation, items, bundle, profile, *, guided):
+def inspect_operation_items(runner, unit, op, operation, items, bundle, profile, *, guided, reuse_only=False):
     if not items:
         return {}
+    if reuse_only and not tasks.CHECKPOINT_IMPORT.get():
+        raise ValueError("SWE3_PARTIAL_VERDICTS_REQUIRE_CHECKPOINT_IMPORT")
     checks = [(row["id"], str(row)) for row in profile["uspec_quality"]["individual"]]
     sources = [*op_material(bundle, unit, op), tasks.source("unit-design", operation)]
     prior_design_sources = equivalent_design_sources(runner, unit, op, operation) if guided else ()
@@ -758,11 +760,15 @@ def inspect_operation_items(runner, unit, op, operation, items, bundle, profile,
                 prior_digests = specification_digest_evidence(bundle, op, operation, prior)
                 if prior_digests:
                     prior_scope = (specification_item_sources(bundle, op, sources, spec, prior), prior_digests)
-        verdicts[spec] = inspect_specification(runner, spec, checks, item_sources,
-                                              guided=guided, digests=digests, prior_scope=prior_scope,
-                                              register_field_groups=register_field_groups,
-                                              return_evidence=specification_return_evidence(bundle, op, operation, item),
-                                              prior_design_sources=prior_design_sources)
+        try:
+            verdicts[spec] = inspect_specification(runner, spec, checks, item_sources,
+                                                  guided=guided, digests=digests, prior_scope=prior_scope,
+                                                  register_field_groups=register_field_groups,
+                                                  return_evidence=specification_return_evidence(bundle, op, operation, item),
+                                                  prior_design_sources=prior_design_sources)
+        except tasks.CheckpointImportMiss:
+            if not reuse_only:
+                raise
     return verdicts
 
 

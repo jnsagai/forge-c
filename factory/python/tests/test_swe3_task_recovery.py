@@ -291,7 +291,8 @@ def test_swe3_structured_call_only_tags_an_actual_timeout(monkeypatch, error_typ
 
 
 @pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
-def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, monkeypatch, family):
+@pytest.mark.parametrize("partial", [False, True])
+def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, monkeypatch, family, partial):
     root = tmp_path / "current" / "detailed-design"
     previous = tmp_path / "prior" / "detailed-design"
     first, later = f"{family}_Init", f"{family}_Stop"
@@ -327,10 +328,13 @@ def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, 
     reusable = specification(3)
     monkeypatch.setattr(swe3_design, "design_operation", verify_contract)
     monkeypatch.setattr(swe3_design, "inherited_reviewed_specs", lambda *args: {later: reusable})
-    monkeypatch.setattr(swe3_review, "inspect_operation_items",
-                        lambda runner, unit, operation, contract, items, *args, **kwargs: {
-                            spec: {"IQ-01": {"status": "PASS"}} for spec in items
-                        })
+    def review_cached(runner, unit, operation, contract, items, *args, reuse_only=False, **kwargs):
+        found = {spec: {"IQ-01": {"status": "PASS"}} for spec in items if not partial or not spec.endswith("003")}
+        if found.keys() != items.keys() and not reuse_only:
+            raise tasks.CheckpointImportMiss(operation)
+        return found
+
+    monkeypatch.setattr(swe3_review, "inspect_operation_items", review_cached)
     monkeypatch.setattr(swe3_review, "inspect_specification_set", lambda *args, **kwargs: {"SQ-01": {"status": "PASS"}})
     with tasks.native_batch(0), pytest.raises(tasks.ContinueStage):
         import_checkpoints(root, order, bundle, criteria, runner)
@@ -339,15 +343,27 @@ def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, 
         imported = import_checkpoints(root, order, bundle, criteria, runner)
 
     assert not (root / "stages" / f"unit-SWU-HAL-01-{first}-operation-contract.json").exists()
-    assert swe3_phase.checkpoint(root, order, "SWU-HAL-02", "specification-review") == {
-        "items": {f"USPEC-HAL-02-0100{index}": {"IQ-01": {"status": "PASS"}} for index in range(1, 4)},
-        "set": {"SQ-01": {"status": "PASS"}},
-    }
+    if partial:
+        scope, name = f"SWU-HAL-02-{later}", "imported-item-verdicts"
+        assert not (root / "stages/unit-SWU-HAL-02-specification-review.json").exists()
+        assert not (root / "stages" / f"unit-{scope}-independent-specification-review.json").exists()
+        assert swe3_phase.checkpoint(root, order, scope, name) == {
+            "specification": reusable["receipt_sha256"],
+            "items": {f"USPEC-HAL-02-0100{index}": {"IQ-01": {"status": "PASS"}} for index in range(1, 3)},
+        }
+    else:
+        scope, name = "SWU-HAL-02", "specification-review"
+        assert swe3_phase.checkpoint(root, order, scope, name) == {
+            "items": {f"USPEC-HAL-02-0100{index}": {"IQ-01": {"status": "PASS"}} for index in range(1, 4)},
+            "set": {"SQ-01": {"status": "PASS"}},
+        }
     counts = swe3_phase.checkpoint(root, order, "series", "successor-import")
-    assert counts == {"contracts": 1, "authored": 3, "reviewed": 3, "approved": 3, "findings": 0}
+    carried = 2 if partial else 3
+    assert counts == {"contracts": 1, "authored": 3, "reviewed": carried, "approved": carried, "findings": 0}
     assert imported == {"SWU-HAL-01": dict.fromkeys(counts, 0), "SWU-HAL-02": counts}
-    assert tasks.read(root / "floor-progress.json")["specification"]["reviewed"] == 3
-    before = (root / "stages/unit-SWU-HAL-02-specification-review.json").read_bytes()
+    assert tasks.read(root / "floor-progress.json")["specification"]["reviewed"] == carried
+    protected = root / "stages" / f"unit-{scope}-{name}.json"
+    before = protected.read_bytes()
     with tasks.native_batch(0):
         assert import_checkpoints(root, order, bundle, criteria, runner) == imported
 
@@ -357,7 +373,8 @@ def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, 
     status_samples = []
 
     def inspect_early(_, unit, operation, contract, items, *args, **kwargs):
-        assert operation == first
+        if operation != first:
+            assert partial and operation == later and set(items) == {"USPEC-HAL-02-01003"}
         status = tasks.read(root / "status.json")
         status_samples.append(tuple(status[key] for key in ("authored", "reviewed", "approved", "findings")))
         return {item: {"IQ-01": {"status": "FINDING" if item.endswith("001") else "PASS"}} for item in items}
@@ -370,10 +387,13 @@ def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, 
     monkeypatch.setattr(swe3_review, "inspect_design_views", lambda *args, **kwargs: {})
     with tasks.native_batch():
         swe3_phase.staged_design(root, order, bundle, criteria, runner)
-    assert status_samples == [(5, 3, 3, 0), (5, 4, 3, 1)]
+    expected_samples = [(5, carried, carried, 0), (5, carried + 1, carried, 1)]
+    if partial:
+        expected_samples.append((5, 4, 3, 1))
+    assert status_samples == expected_samples
     status = tasks.read(root / "floor-progress.json")["specification"]
     assert tuple(status[key] for key in ("authored", "reviewed", "approved", "findings")) == (5, 5, 4, 1)
-    assert (root / "stages/unit-SWU-HAL-02-specification-review.json").read_bytes() == before
+    assert protected.read_bytes() == before
 
 
 @pytest.mark.parametrize("response", [

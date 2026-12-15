@@ -16,6 +16,17 @@ def has_checkpoint(root, scope, step):
     return (root / "stages" / f"unit-{scope}-{step}.json").is_file()
 
 
+def imported_item_verdicts(root, order, scope, specification, items):
+    from . import swe3_phase as phase
+
+    if not has_checkpoint(root, scope, "imported-item-verdicts"):
+        return {}
+    saved = phase.checkpoint(root, order, scope, "imported-item-verdicts")
+    if saved["specification"] != specification["receipt_sha256"] or not saved["items"].keys() <= items.keys():
+        raise ValueError(f"SWE3_IMPORTED_ITEM_VERDICTS_CHANGED:{scope}")
+    return saved["items"]
+
+
 def import_unit(root, order, bundle, criteria, runner, unit, original, ancestors):
     from . import swe3_phase as phase
 
@@ -69,20 +80,28 @@ def import_unit(root, order, bundle, criteria, runner, unit, original, ancestors
             continue
         specifications[op] = phase.checkpoint(root, order, scope, "operation-specifications", lambda: ready[op])
         items[op] = operation_items(unit, row, specifications[op], original)
-        contract = operation_record(bundle, unit, row, contracts[op])
-        try:
-            reviews[op] = phase.checkpoint(
-                root, order, scope, "independent-specification-review",
-                lambda: review.inspect_operation_items(runner, unit, op, contract, items[op], bundle, criteria, guided=True),
-            )
-        except tasks.CheckpointImportMiss:
-            continue
+        if has_checkpoint(root, scope, "independent-specification-review"):
+            reviews[op] = phase.checkpoint(root, order, scope, "independent-specification-review")
+        else:
+            retained = imported_item_verdicts(root, order, scope, specifications[op], items[op])
+            if not retained:
+                contract = operation_record(bundle, unit, row, contracts[op])
+                retained = review.inspect_operation_items(
+                    runner, unit, op, contract, items[op], bundle, criteria, guided=True, reuse_only=True,
+                )
+                if retained.keys() == items[op].keys():
+                    phase.checkpoint(root, order, scope, "independent-specification-review", lambda: retained)
+                elif retained:
+                    phase.checkpoint(root, order, scope, "imported-item-verdicts", lambda: {
+                        "specification": specifications[op]["receipt_sha256"], "items": retained,
+                    })
+            reviews[op] = retained
 
     if len(specifications) == len(operations):
         phase.checkpoint(root, order, uid, "specifications", lambda: specifications)
     judged = {spec: decisions for verdicts in reviews.values() for spec, decisions in verdicts.items()}
     set_verdict = {}
-    if len(reviews) == len(operations):
+    if len(reviews) == len(operations) and all(review.keys() == items[op].keys() for op, review in reviews.items()):
         try:
             assessment = phase.checkpoint(
                 root, order, uid, "specification-review",

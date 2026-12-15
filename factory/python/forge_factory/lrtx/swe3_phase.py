@@ -458,7 +458,7 @@ def independent_item_reviews(entries, slots, inspect, announce):
 
 def staged_design(root, order, bundle, criteria, runner):
     from . import swe3_review as review
-    from .swe3_checkpoint_import import import_checkpoints
+    from .swe3_checkpoint_import import has_checkpoint, import_checkpoints, imported_item_verdicts
     from .swe3_workproducts import operation_items, operation_record
 
     imported_units = import_checkpoints(root, order, bundle, criteria, runner) if NATIVE_BATCH.get() else {}
@@ -612,9 +612,11 @@ def staged_design(root, order, bundle, criteria, runner):
             retained = {}
             if recovery:
                 for op in items:
-                    partial = root / "stages" / f"unit-{uid}-{op}-independent-specification-review.json"
-                    if partial.is_file():
-                        retained[op] = checkpoint(root, order, f"{uid}-{op}", "independent-specification-review")
+                    scope = f"{uid}-{op}"
+                    if has_checkpoint(root, scope, "independent-specification-review"):
+                        retained[op] = checkpoint(root, order, scope, "independent-specification-review")
+                    else:
+                        retained[op] = imported_item_verdicts(root, order, scope, specifications[op], items[op])
             return retained
 
         def review_specs():
@@ -632,11 +634,13 @@ def staged_design(root, order, bundle, criteria, runner):
         else:
             retained = retained_reviews()
             reviewed_items = {spec: decisions for verdicts in retained.values() for spec, decisions in verdicts.items()}
-            for op, specifications in items.items():
-                if op in retained:
+            for op, operation_specs in items.items():
+                retained_operation = retained.get(op, {})
+                pending = [(op, spec, item) for spec, item in operation_specs.items() if spec not in retained_operation]
+                if op in retained and not pending:
                     continue
                 reviewed_items.update(checkpoint(root, order, f"{uid}-{op}", "independent-specification-review",
-                    lambda: review_items(((op, spec, item) for spec, item in specifications.items()), reviewed_items)))
+                    lambda: retained_operation | review_items(pending, reviewed_items)))
                 publish_reviews(reviewed_items, operation=op, inspection_slots=slots)
             uspec_review = {"items": reviewed_items, "set": {}}
         reviewed += len(uspec_review["items"])
