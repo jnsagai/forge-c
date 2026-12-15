@@ -946,6 +946,35 @@ def oracle_source_range_issues(item, operation_code):
     return issues
 
 
+def bound_delivered_oracle_locator(item, operation_code, issues):
+    """Resolve one damaged delivered-file citation against the oracle's sealed operation."""
+    if not operation_code or len(issues) != 1 or issues != oracle_source_range_issues(item, operation_code):
+        return None
+    _, locator = re.split(r"\blocator\s*:\s*", item["oracle"], maxsplit=1, flags=re.I)
+    references = list(re.finditer(r"\b(?i:delivered)\s+(?P<location>" + C_LOCATOR.pattern + ")", locator))
+    if len(references) != 1:
+        return None
+    cite = references[0]
+    original = cite["location"]
+    if cite["symbol"] or item["oracle"].count(original) != 1:
+        return None
+    locations = c_excerpt_locations(operation_code)
+    path = Path(operation_code["path"])
+    symbol = operation_code["locator"].partition(":")[0]
+    if any(matches_c_file(source, cite["file"]) for source, *_ in locations):
+        return None
+    start, end = int(cite["start"]), int(cite["end"] or cite["start"])
+    containing = {(source, name) for source, name, first, last in locations if first <= start <= end <= last}
+    if containing != {(path, symbol)}:
+        return None
+    enclosed = [row for row in locations if row[:2] == (path, symbol)]
+    if not any(citation["symbol"] == symbol and resolves_c_locator(citation, enclosed)
+               for citation in C_LOCATOR.finditer(item["authority"])):
+        return None
+    lines = f"L{start}-L{end}" if start != end else f"L{start}"
+    return original, f"{path}#{symbol}:{lines}"
+
+
 def authority_placeholder(text):
     authority = re.sub(r"[^a-z0-9]+", " ", text.lower()).strip()
     placeholders = {"", "n a", "na", "none", "tbd", "todo", "unused", "unused removed", "unknown", "placeholder", "not available"}

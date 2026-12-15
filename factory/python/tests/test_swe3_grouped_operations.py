@@ -112,6 +112,47 @@ def test_inherited_register_check_repairs_the_oracle_without_rewriting_the_state
     assert repaired["answer"]["items"] == [{**original, "oracle": fixed_oracle}]
 
 
+@pytest.mark.parametrize("family", ["TIM", "SPI"])
+def test_inherited_oracle_binds_a_single_delivered_locator_and_preserves_its_observation(tmp_path, monkeypatch, family):
+    operation = f"HAL_{family}_Reset"
+    source = {"path": f"software/vendor_hal_{family.lower()}.c", "locator": f"{operation}:L10-L14",
+              "text": f"int {operation}(void) {{ return HAL_OK; }}"}
+    material = {"code": source, "direct": [{"id": "SWR-010"}], "scenario": {"element": f"SC_{family}_RESET"}}
+    monkeypatch.setattr(swe3_design, "operation_sources", lambda bundle, op: material)
+    monkeypatch.setattr(swe3_design, "op_material", lambda bundle, unit, op: [])
+    damaged = f"vendor_{family.lower()}.c:L12"
+    corrected = f"{source['path']}#{operation}:L12"
+    inherited = {
+        "statement": f"The {operation} function shall return HAL_OK.",
+        "authority": f"{source['path']}#{source['locator']}",
+        "oracle": f"Observe the returned HAL_OK. Locator: delivered {damaged}; approved static model.",
+        "requirements": ["SWR-010"],
+    }
+    found = swe3_design.oracle_source_range_issues(inherited, source)
+    assert len(found) == 1
+    assert swe3_design.bound_delivered_oracle_locator(inherited, source, found) == (damaged, corrected)
+    ambiguous = {**source, "support": [{**source, "path": "software/another.c", "locator": "another:L10-L14"}]}
+    assert swe3_design.bound_delivered_oracle_locator(inherited, ambiguous, found) is None
+
+    class Runner:
+        def perform(self, role, task, brief, sources, schema, verify, **kwargs):
+            assert role == "author" and task == f"amend-retained-uspec-{operation}-1"
+            assert set(schema["properties"]) == {"locator"}
+            answer = {"locator": corrected}
+            assert verify({"locator": f"{source['path']}#{operation}:L13"})
+            with pytest.raises(ValidationError):
+                validate({**answer, "oracle": "Remove the expected return value."}, schema)
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": "a" * 64}
+
+    earlier = {"task": f"spec-{operation}", "receipt_sha256": "b" * 64}
+    recovered = swe3_phase.repair_retained_specifications(
+        tmp_path, Runner(), {}, {"id": "SWU-HAL-01"}, operation, {"answer": {}},
+        (earlier, [inherited], {0: found}),
+    )
+    assert recovered["answer"]["items"] == [{**inherited, "oracle": inherited["oracle"].replace(damaged, corrected, 1)}]
+
+
 GROUP = """## SWU-HAL-01: Base timer lifecycle
 - SWC: HAL_TIM
 - Functions: HAL_TIM_Base_Init, HAL_TIM_Base_DeInit

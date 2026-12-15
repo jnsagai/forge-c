@@ -257,6 +257,7 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
             issue.startswith("SWE3_USPEC_DIRECT_TRACE:") for issue in issues
         )
         oracle_only = bool(issues) and all(issue.startswith("SWE3_USPEC_ORACLE_CHANGE_CONTRADICTION:") for issue in issues)
+        locator_binding = design.bound_delivered_oracle_locator(original, code, issues)
         item_schema = design.spec_item_schema(parents)
         correction_sources = []
         brief = (
@@ -294,6 +295,14 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
                 "The factory preserves the statement, authority and requirement links."
             )
             schema = tasks.obj(oracle=item_schema["properties"]["oracle"])
+        elif locator_binding:
+            damaged, exact_locator = locator_binding
+            brief = (
+                "Confirm the delivered C locator for the identified citation in this test oracle. "
+                "The factory replaces that citation and retains the rest of the oracle and specification."
+            )
+            correction_sources.append(tasks.source("verified-oracle-locator", {"previous": damaged, "locator": exact_locator}))
+            schema = tasks.obj(locator={"type": "string", "enum": [exact_locator]})
         else:
             schema = tasks.obj(items=tasks.array(item_schema, 1))
             brief += design.EARS_FORMAT
@@ -304,9 +313,13 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
                          "authority": design.bind_authority_digests(answer["authority"], code)}]
             if oracle_only:
                 return [{**original, "oracle": answer["oracle"]}]
+            if locator_binding:
+                return [{**original, "oracle": original["oracle"].replace(damaged, answer["locator"], 1)}]
             return [design.spec_item(operation, fields, code) for fields in answer["items"]]
 
         def verify(answer):
+            if locator_binding and answer["locator"] != exact_locator:
+                return ["SWE3_USPEC_ORACLE_REFERENCE:use the exact locator bound to the existing citation"]
             try:
                 replacements = replacement_items(answer)
             except ValueError as exc:
