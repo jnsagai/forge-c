@@ -1764,6 +1764,36 @@ def bound_amendment_identifier_case(code, draft, issues):
     return bind_draft_uspec_identifiers(draft, bindings)
 
 
+def bound_amendment_clause_join(operation, code, draft, issues):
+    """Repair the punctuation of a complex EARS amendment while preserving its predicates."""
+    if not draft.get("items") or not issues or any(not issue.startswith("SWE3_USPEC_FORM:complex:") for issue in issues):
+        return None
+    rows = []
+    for row in draft["items"]:
+        revised = row
+        try:
+            spec_item(operation, row)
+        except ValueError as exc:
+            if not str(exc).startswith("SWE3_USPEC_FORM:complex:"):
+                return None
+            join = compound_condition_fields(row, None)
+            if not join:
+                return None
+            revised = {**row, **join}
+            if code and code["locator"].partition(":")[0] == operation:
+                alias = f"inputs/{code['path']}"
+                authority = f"{alias}#{code['locator']}"
+                oracle_refs = [ref for ref in C_SYMBOL_REFERENCE.finditer(row["oracle"])
+                               if ref["file"] == alias and ref["marked"] == operation]
+                cites = [ref for ref in C_LOCATOR.finditer(row["authority"]) if ref[0] == authority]
+                if len(cites) == len(oracle_refs) == 1:
+                    for field, cite in (("authority", cites[0]), ("oracle", oracle_refs[0])):
+                        value = row[field]
+                        revised[field] = value[:cite.start()] + code["path"] + value[cite.start() + len(alias):]
+        rows.append(revised)
+    return {**draft, "items": rows} if rows != draft["items"] else None
+
+
 def bound_register_oracle_operation_case(bundle, operation, code, draft, issues):
     """Keep the corrected register oracle and bind case aliases to delivered operations."""
     oracle = draft.get("oracle")
@@ -3111,7 +3141,10 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     sources.append(tasks.source("approved-architecture-scenario", scenario))
                 retry = {}
                 if isinstance(runner, tasks.TaskRunner):
-                    retry["verified_retry"] = lambda draft, pending: bound_amendment_identifier_case(mat.get("code"), draft, pending)
+                    retry["verified_retry"] = lambda draft, pending: (
+                        bound_amendment_identifier_case(mat.get("code"), draft, pending)
+                        or bound_amendment_clause_join(op, mat.get("code"), draft, pending)
+                    )
                 fix = runner.perform("author", task, instructions, sources, schema, verify_amendment,
                                      criteria=rules, repair=repair, **retry)
             proposed = fix["answer"]

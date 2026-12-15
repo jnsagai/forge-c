@@ -359,6 +359,30 @@ def test_swe3_structured_call_only_tags_an_actual_timeout(monkeypatch, error_typ
 
 
 @pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
+def test_swe3_amendment_repairs_an_ears_join_and_exact_paired_source_path(family):
+    operation = f"HAL_{family}_Start"
+    path = "software/driver.c"
+    locator = f"{operation}:L10-L14"
+    code = {"path": path, "locator": locator, "text": f"void {operation}(void) {{}}", "sha256": "a" * 64}
+    broken = {"form": "complex", "condition": "where the device has a trigger, and if the port is enabled",
+              "response": "report the active state", "requirements": [],
+              "authority": f"inputs/{path}#{locator} (SHA-256 {code['sha256']})",
+              "oracle": f"Observe the active-state return at inputs/{path}#{operation}."}
+    with pytest.raises(ValueError, match="SWE3_USPEC_FORM:complex:") as diagnostic:
+        swe3_design.spec_item(operation, broken, code)
+    issues = [str(diagnostic.value)]
+    revised = swe3_design.bound_amendment_clause_join(operation, code, {"items": [broken]}, issues)["items"][0]
+    assert revised == {**broken, "condition": "where the device has a trigger, if the port is enabled",
+                       "authority": broken["authority"].removeprefix("inputs/"),
+                       "oracle": broken["oracle"].replace("inputs/", "", 1)}
+    assert "delivered file SHA-256 " + code["sha256"] in swe3_design.spec_item(operation, revised, code)["authority"]
+    assert swe3_design.bound_amendment_clause_join(operation, code, {"items": [broken]}, ["OTHER_ISSUE"]) is None
+    partial_citation = {**broken, "authority": broken["authority"].replace("L10-L14", "L10-L12")}
+    retained = swe3_design.bound_amendment_clause_join(operation, code, {"items": [partial_citation]}, issues)["items"][0]
+    assert retained["authority"] == partial_citation["authority"] and retained["oracle"] == partial_citation["oracle"]
+
+
+@pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
 def test_swe3_successor_replays_authored_specs_without_awarding_inspection_credit(tmp_path, monkeypatch, family):
     root = tmp_path / "current" / "detailed-design"
     previous = tmp_path / "prior" / "detailed-design"
