@@ -1,5 +1,7 @@
 """Conservation of reviewed unit ownership and dependency-bound SWE.3 checkpoints."""
 
+import json
+
 import pytest
 from forge_factory.lrtx import swe3_sources as sources
 
@@ -149,6 +151,25 @@ def test_short_explicit_source_digest_requires_a_resolvable_reference(family):
     assert not design.specification_authority_issues({}, operation, {
         "authority": f"{label}; reference manual review packet sha256 ab123",
     }, source)
+
+
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "ANALOG"])
+def test_swe3_review_points_to_ambiguous_negation_without_replacing_the_inspector_verdict(family):
+    from forge_factory.lrtx import swe3_review as review
+
+    operation = f"{family}_Read"
+    spec = "USPEC-HAL-01-01001"
+    prefix = f"When the device is enabled, the {operation} function shall "
+    ambiguous = {"statement": prefix + "invoke no input handling, no retry, fault or crash, and return void.",
+                 "oracle": "The observer expects neither a fault nor a crash."}
+    item, evidence = review.specification_item_sources({}, operation, [], spec, ambiguous)
+    assert item["path"] == spec
+    assert evidence["path"] == review.NEGATION_SCOPE_EVIDENCE
+    payload = json.loads(evidence["text"])
+    assert payload["criterion"] == "IQ-11" and payload["uspec"] == spec
+    assert payload["response_span"] in ambiguous["statement"] and "status" not in payload
+    clear = {**ambiguous, "statement": prefix + "not cause a fault or crash."}
+    assert [row["path"] for row in review.specification_item_sources({}, operation, [], spec, clear)] == [spec]
 
 
 @pytest.mark.parametrize("family, placeholder", [("COUNTER", "x"), ("SERIAL", "X.X."), ("FUTURE_DRIVER", "A")])

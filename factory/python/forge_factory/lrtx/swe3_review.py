@@ -25,6 +25,7 @@ VENDOR_NAMING_EVIDENCE = "prior-vendor-naming-dispositions"
 RETURN_SOURCE_EVIDENCE = "verified-operation-return-mismatches"
 AUTHORITY_PLACEHOLDER_EVIDENCE = "verified-missing-uspec-authority"
 UNSUPPORTED_POINTER_EVIDENCE = "verified-undefined-pointer-obligation"
+NEGATION_SCOPE_EVIDENCE = "verified-uspec-negation-scope"
 METHOD_FOLLOWUP_CHECKS = ("S3-CO-01", "S3-RV-01")
 DELIVERY_SCRATCH_INCLUDE = re.compile(r"^-I/(?:[^/]+/)*forge-bf-build-[a-z0-9_]{8}(?=/|$)")
 DISPOSITION = tasks.obj(
@@ -678,6 +679,17 @@ def specification_item_sources(bundle, op, sources, spec, item):
         }))
     if issues := unsupported_pointer_obligation_issues(item):
         result.append(tasks.source(UNSUPPORTED_POINTER_EVIDENCE, {"uspec": spec, "diagnostics": issues}))
+    response = re.search(r"\bshall\s+([^\n]+)", item.get("statement", ""), re.I)
+    if response and (span := re.search(
+        r"\b(?:invoke|execute|call)\s+no\s+[^,.;]+,\s*no\s+[^,.;]+,\s*"
+        r"(?:an?\s+)?(?:fault|crash|undefined behaviou?r)\b",
+        response[1], re.I,
+    )):
+        result.append(tasks.source(NEGATION_SCOPE_EVIDENCE, {
+            "uspec": spec, "criterion": "IQ-11", "response_span": span[0],
+            "reason": "Check whether the governing verb and negation apply unambiguously to every "
+                      "element of the list. Evaluate the statement as written even if the oracle clarifies the intent.",
+        }))
     if claims := register_clear_claims(bundle, op, item):
         result.append(tasks.source(REGISTER_CLEAR_EVIDENCE, claims))
     if weak_claim := weak_callback_claim(bundle, op, item):
