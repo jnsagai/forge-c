@@ -109,13 +109,17 @@ def import_checkpoints(root, order, bundle, criteria, runner):
 
     scope, name = "series", "successor-import"
     if not runner.previous:
-        return
+        return {}
     if has_checkpoint(root, scope, name):
         phase.checkpoint(root, order, scope, name)
-        return
+        return {
+            unit["id"]: phase.checkpoint(root, order, unit["id"], name)
+            for unit in order["units"]
+        }
     ancestors = [(path, orders.load_order(path)) for path in tasks.previous_orders(root, runner.previous) if path != root]
     originals = {unit["id"]: unit for unit in bundle["units"]}
     counts = dict.fromkeys(COUNTS, 0)
+    imported_units = {}
     batch = tasks.NATIVE_BATCH.get()
     with tasks.importing_checkpoints():
         for unit in order["units"]:
@@ -125,6 +129,7 @@ def import_checkpoints(root, order, bundle, criteria, runner):
             imported = phase.checkpoint(
                 root, order, uid, name, lambda: import_unit(root, order, bundle, criteria, runner, unit, originals[uid], ancestors),
             )
+            imported_units[uid] = imported
             for key, value in imported.items():
                 counts[key] += value
             if imported["contracts"]:
@@ -133,3 +138,4 @@ def import_checkpoints(root, order, bundle, criteria, runner):
                 phase.publish(root, "specification", "RUNNING", counts["reviewed"], counts["authored"], keep_counts=True,
                               **{key: value for key, value in counts.items() if key != "contracts"})
     phase.checkpoint(root, order, scope, name, lambda: counts)
+    return imported_units

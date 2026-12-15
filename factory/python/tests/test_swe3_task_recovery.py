@@ -171,36 +171,41 @@ def test_swe3_structured_call_only_tags_an_actual_timeout(monkeypatch, error_typ
     assert reply.get("timed_out", False) is (error_type is TimeoutError)
 
 
-@pytest.mark.parametrize("family", ["Timer", "Serial"])
+@pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
 def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, monkeypatch, family):
-    root, previous = tmp_path / "current", tmp_path / "prior"
+    root = tmp_path / "current" / "detailed-design"
+    previous = tmp_path / "prior" / "detailed-design"
     first, later = f"{family}_Init", f"{family}_Stop"
     units = [
-        {"id": f"SWU-HAL-{index:02}", "operations": [{"operation": op, "scenario": f"SC_{index}"}]}
+        {"id": f"SWU-HAL-{index:02}", "component": f"HAL_{family}",
+         "operations": [{"operation": op, "scenario": f"SC_{index}"}]}
         for index, op in enumerate((first, later), 1)
     ]
-    order = {"order_sha256": tasks.identity("new"), "work_order": "new", "scope_count": 2, "units": units}
-    old = {**order, "order_sha256": tasks.identity("old"), "work_order": "old"}
-    bundle = {"units": units, "functions": {op: op for op in (first, later)},
+    order = {"order_sha256": tasks.identity("new"), "work_order": "new", "scope_count": 2, "units": units,
+             "previous": str(previous), "input_receipt": "architecture", "profile_sha256": "profile",
+             "criteria_sha256": "criteria", "roles": {"author": "author", "inspector": "inspector"}}
+    old = {**order, "order_sha256": tasks.identity("old"), "work_order": "old", "previous": None}
+    bundle = {"units": units, "functions": {op: op for op in (first, later)}, "handoff": {"design": {"interfaces": {}}},
               "catalog": {op: {"path": "driver.c", "sha256": "c" * 64, "locator": op} for op in (first, later)}}
     criteria = {"uspec_quality": {"individual": [{"id": "IQ-01"}], "set": [{"id": "SQ-01"}]}}
     runner = object.__new__(tasks.TaskRunner)
     runner.previous = previous
-    monkeypatch.setattr(tasks, "previous_orders", lambda *args: iter((root, previous)))
-    monkeypatch.setattr(swe3_order, "load_order", lambda path: old)
+    monkeypatch.setattr(swe3_order, "load_order", {root: order, previous: old}.__getitem__)
     contract = {"answer": {}, "receipt_sha256": "a" * 64}
     for unit in units:
         op = unit["operations"][0]["operation"]
         swe3_phase.checkpoint(previous, old, f"{unit['id']}-{op}", "operation-contract", lambda: contract)
 
     def verify_contract(_, __, unit, op):
-        assert tasks.CHECKPOINT_IMPORT.get()
-        if op == first:
+        if op == first and tasks.CHECKPOINT_IMPORT.get():
             raise tasks.CheckpointImportMiss(op)
         return contract
 
-    reusable = {"answer": {"items": [{"statement": "Stop updating the device.", "requirements": []}]},
-                "receipt_sha256": "b" * 64}
+    def specification(count):
+        return {"answer": {"items": [{"statement": f"Device behavior {index}", "requirements": []}
+                                     for index in range(count)]}, "receipt_sha256": "b" * 64}
+
+    reusable = specification(3)
     monkeypatch.setattr(swe3_design, "design_operation", verify_contract)
     monkeypatch.setattr(swe3_design, "inherited_reviewed_specs", lambda *args: {later: reusable})
     monkeypatch.setattr(swe3_review, "inspect_operation_items",
@@ -212,18 +217,43 @@ def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, 
         import_checkpoints(root, order, bundle, criteria, runner)
     assert not (root / "stages/unit-series-successor-import.json").exists()
     with tasks.native_batch():
-        import_checkpoints(root, order, bundle, criteria, runner)
+        imported = import_checkpoints(root, order, bundle, criteria, runner)
 
     assert not (root / "stages" / f"unit-SWU-HAL-01-{first}-operation-contract.json").exists()
     assert swe3_phase.checkpoint(root, order, "SWU-HAL-02", "specification-review") == {
-        "items": {"USPEC-HAL-02-01001": {"IQ-01": {"status": "PASS"}}}, "set": {"SQ-01": {"status": "PASS"}},
+        "items": {f"USPEC-HAL-02-0100{index}": {"IQ-01": {"status": "PASS"}} for index in range(1, 4)},
+        "set": {"SQ-01": {"status": "PASS"}},
     }
     counts = swe3_phase.checkpoint(root, order, "series", "successor-import")
-    assert counts == {"contracts": 1, "authored": 1, "reviewed": 1, "approved": 1, "findings": 0}
-    assert tasks.read(root / "floor-progress.json")["specification"]["reviewed"] == 1
+    assert counts == {"contracts": 1, "authored": 3, "reviewed": 3, "approved": 3, "findings": 0}
+    assert imported == {"SWU-HAL-01": dict.fromkeys(counts, 0), "SWU-HAL-02": counts}
+    assert tasks.read(root / "floor-progress.json")["specification"]["reviewed"] == 3
     before = (root / "stages/unit-SWU-HAL-02-specification-review.json").read_bytes()
     with tasks.native_batch(0):
-        import_checkpoints(root, order, bundle, criteria, runner)
+        assert import_checkpoints(root, order, bundle, criteria, runner) == imported
+
+    tasks.save(root / "stages/decomposition.json", {"evidence": {"answer": {"units": [
+        {"id": unit["id"], "needs_activity": False, "needs_state": False} for unit in units
+    ]}}})
+    status_samples = []
+
+    def inspect_early(_, unit, operation, contract, items, *args, **kwargs):
+        assert operation == first
+        status = tasks.read(root / "status.json")
+        status_samples.append(tuple(status[key] for key in ("authored", "reviewed", "approved", "findings")))
+        return {item: {"IQ-01": {"status": "FINDING" if item.endswith("001") else "PASS"}} for item in items}
+
+    monkeypatch.setattr(swe3_design, "spec_operation", lambda *args: specification(2))
+    monkeypatch.setattr(swe3_design, "design_view", lambda *args, **kwargs: {
+        "answer": {"plantuml": "@startuml\n@enduml\n", "rationale": "Fixture evidence"},
+    })
+    monkeypatch.setattr(swe3_review, "inspect_operation_items", inspect_early)
+    monkeypatch.setattr(swe3_review, "inspect_design_views", lambda *args, **kwargs: {})
+    with tasks.native_batch():
+        swe3_phase.staged_design(root, order, bundle, criteria, runner)
+    assert status_samples == [(5, 3, 3, 0), (5, 4, 3, 1)]
+    status = tasks.read(root / "floor-progress.json")["specification"]
+    assert tuple(status[key] for key in ("authored", "reviewed", "approved", "findings")) == (5, 5, 4, 1)
     assert (root / "stages/unit-SWU-HAL-02-specification-review.json").read_bytes() == before
 
 

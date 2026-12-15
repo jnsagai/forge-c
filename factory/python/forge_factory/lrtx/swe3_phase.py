@@ -5,6 +5,7 @@ import json
 import os
 import re
 import time
+from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextlib import nullcontext
 from contextvars import copy_context
@@ -456,8 +457,10 @@ def staged_design(root, order, bundle, criteria, runner):
     from .swe3_checkpoint_import import import_checkpoints
     from .swe3_workproducts import operation_items, operation_record
 
-    if NATIVE_BATCH.get():
-        import_checkpoints(root, order, bundle, criteria, runner)
+    imported_units = import_checkpoints(root, order, bundle, criteria, runner) if NATIVE_BATCH.get() else {}
+    remaining_imports = Counter()
+    for imported in imported_units.values():
+        remaining_imports.update(imported)
 
     layout = read(root / "stages/decomposition.json")["evidence"]["answer"]["units"]
     selections = {row["id"]: row for row in layout}
@@ -501,9 +504,20 @@ def staged_design(root, order, bundle, criteria, runner):
 
     for unit in units:
         uid = unit["id"]
+        imported = Counter(imported_units.get(uid, {}))
+        remaining_imports.subtract(imported)
         rows = unit["operations"]
         operation_ids = [row["operation"] for row in rows]
         progress = {"unit": uid}
+
+        def publish_specifications(drafted, checked, accepted, unresolved, **scope):
+            # Imported checkpoints in later units are outside the live counters for this unit.
+            drafted += remaining_imports["authored"]
+            checked += remaining_imports["reviewed"]
+            accepted += remaining_imports["approved"]
+            unresolved += remaining_imports["findings"]
+            publish(root, "specification", "RUNNING", checked, drafted, keep_counts=True,
+                    authored=drafted, reviewed=checked, approved=accepted, findings=unresolved, **progress, **scope)
 
         def author_contracts():
             result = {}
@@ -539,9 +553,11 @@ def staged_design(root, order, bundle, criteria, runner):
             result = {}
             for row in ready:
                 op = row["operation"]
-                drafted = authored + sum(len(r["answer"]["items"]) for r in result.values())
-                publish(root, "specification", "RUNNING", reviewed, drafted, keep_counts=True, **progress, operation=op,
-                        authored=drafted, reviewed=reviewed, approved=approved, findings=spec_findings)
+                drafted = sum(len(r["answer"]["items"]) for r in result.values())
+                publish_specifications(
+                    authored + max(drafted, imported["authored"]), reviewed + imported["reviewed"],
+                    approved + imported["approved"], spec_findings + imported["findings"], operation=op,
+                )
 
                 def author_operation():
                     if op in retained:
@@ -570,10 +586,10 @@ def staged_design(root, order, bundle, criteria, runner):
         authored += sum(map(len, items.values()))
 
         def publish_reviews(checked, **scope):
-            publish(root, "specification", "RUNNING", reviewed + len(checked), authored, keep_counts=True,
-                    **progress, **scope, authored=authored, reviewed=reviewed + len(checked),
-                    approved=approved + sum(not findings(rows) for rows in checked.values()),
-                    findings=spec_findings + sum(findings(rows) for rows in checked.values()))
+            publish_specifications(
+                authored, reviewed + len(checked), approved + sum(not findings(rows) for rows in checked.values()),
+                spec_findings + sum(findings(rows) for rows in checked.values()), **scope,
+            )
 
         def review_items(entries, retained):
             def announce(job, checked):
@@ -588,14 +604,18 @@ def staged_design(root, order, bundle, criteria, runner):
 
             return independent_item_reviews(list(entries), slots, inspect, announce)
 
-        def review_specs():
-            entries = [(op, spec, item) for op, specifications in items.items() for spec, item in specifications.items()]
-            checked = {}
+        def retained_reviews():
+            retained = {}
             if recovery:
                 for op in items:
                     partial = root / "stages" / f"unit-{uid}-{op}-independent-specification-review.json"
                     if partial.is_file():
-                        checked.update(checkpoint(root, order, f"{uid}-{op}", "independent-specification-review"))
+                        retained[op] = checkpoint(root, order, f"{uid}-{op}", "independent-specification-review")
+            return retained
+
+        def review_specs():
+            entries = [(op, spec, item) for op, specifications in items.items() for spec, item in specifications.items()]
+            checked = {spec: decisions for verdicts in retained_reviews().values() for spec, decisions in verdicts.items()}
             checked.update(review_items((entry for entry in entries if entry[1] not in checked), checked))
             publish_reviews(checked, review_scope="Specification set")
             set_verdict = review.inspect_specification_set(
@@ -606,8 +626,11 @@ def staged_design(root, order, bundle, criteria, runner):
         if complete:
             uspec_review = checkpoint(root, order, uid, "specification-review", review_specs)
         else:
-            reviewed_items = {}
+            retained = retained_reviews()
+            reviewed_items = {spec: decisions for verdicts in retained.values() for spec, decisions in verdicts.items()}
             for op, specifications in items.items():
+                if op in retained:
+                    continue
                 reviewed_items.update(checkpoint(root, order, f"{uid}-{op}", "independent-specification-review",
                     lambda: review_items(((op, spec, item) for spec, item in specifications.items()), reviewed_items)))
                 publish_reviews(reviewed_items, operation=op, inspection_slots=slots)
@@ -615,8 +638,7 @@ def staged_design(root, order, bundle, criteria, runner):
         reviewed += len(uspec_review["items"])
         approved += sum(not findings(rows) for rows in uspec_review["items"].values())
         spec_findings += sum(findings(rows) for rows in uspec_review["items"].values()) + findings(uspec_review["set"])
-        publish(root, "specification", "RUNNING", reviewed, authored, keep_counts=True,
-                authored=authored, reviewed=reviewed, approved=approved, findings=spec_findings, **progress)
+        publish_specifications(authored, reviewed, approved, spec_findings)
         if not complete:
             continue
 
