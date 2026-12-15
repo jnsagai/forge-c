@@ -545,6 +545,34 @@ def uspec_return_claim_issues(operation_code, item):
             f"The sealed operation returns only {', '.join(sorted(actual))}." for claim in sorted(claims - actual)]
 
 
+def direct_error_return_coverage_issues(op, direct_requirements, items, operation_code):
+    """Keep a named API's expressly allocated error result when delivered code resolves its status."""
+    error_clause = r"(?<!\bnot )(?<!\bnever )(?<!\bcannot )\b(?:yields?|returns?)\s+an?\s+error\s+status\b"
+    named_call = rf"^When\s+{re.escape(op)}\s+is\s+called\b"
+    required = [row for row in direct_requirements if re.match(named_call, row.get("statement", ""), re.I)
+                and re.search(r"[;,]\s+[^.;:\n]{1,140}" + error_clause, row["statement"], re.I)]
+    if not required or not operation_code:
+        return []
+    statuses = finite_return_statuses(strip_comments(operation_code["text"]))
+    errors = {status for status in statuses if status.endswith("_ERROR")}
+    if len(statuses) < 2 or len(errors) != 1:
+        return []
+    expected, = errors
+    oracle_result = re.compile(r"\b(?:assert|verify|expect|check|confirm)\s+(?:that\s+)?(?:the\s+)?"
+                               r"return(?:\s+(?:value|status))?\s+(?:equals|is|==)\s+"
+                               + re.escape(expected) + r"\b", re.I)
+    covered = set()
+    for item in items:
+        response = item.get("statement", item.get("response", ""))
+        if (expected in claimed_return_statuses((response,), "")
+                or (re.search(error_clause, response, re.I) and oracle_result.search(item.get("oracle", "")))):
+            covered.update(item["requirements"])
+    return [f"SWE3_USPEC_REQUIRED_ERROR_BRANCH:{row['id']}:{op}:cover the allocated error path and its "
+            f"delivered {expected} result in an independently testable specification. "
+            "Keep the normal path and the approved callers' preconditions."
+            for row in required if row["id"] not in covered]
+
+
 def sibling_operation_names(bundle, unit, current):
     """Resolve a duplicated namespace only to a unique delivered operation in the same unit."""
     candidates = defaultdict(set)
@@ -1950,7 +1978,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
 
     def covers_parents(doc):
         allocated = {parent for row in doc["items"] for parent in row["requirements"]}
-        return [] if allocated == direct else ["SWE3_DIRECT_REQUIREMENTS:cover exactly " + ", ".join(sorted(direct))]
+        if allocated != direct:
+            return ["SWE3_DIRECT_REQUIREMENTS:cover exactly " + ", ".join(sorted(direct))]
+        return direct_error_return_coverage_issues(op, mat["direct"], doc["items"], mat.get("code"))
 
     material = [*op_material(bundle, unit, op), tasks.source("approved-design-input", design["answer"])]
     result = runner.perform(
@@ -2553,6 +2583,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         seen.update(item["statement"] for item in rendered)
 
     issues = specification_issues(op, direct, {"items": items}, scenario=scenario)
+    issues.extend(direct_error_return_coverage_issues(op, mat["direct"], items, mat.get("code")))
     if issues:
         raise ValueError(f"SWE3_USPEC_ASSEMBLY:{op}:" + ",".join(issues[:4]))
     combined = {k: v for k, v in result.items() if k not in ("answer", "receipt_sha256")}

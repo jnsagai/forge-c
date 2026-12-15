@@ -180,6 +180,8 @@ def retained_reviewed_specification(root, ancestor, bundle, operation, prior_con
     code = material.get("code")
     if len(prior_items) != len(item_verdicts):
         return None
+    if design.direct_error_return_coverage_issues(operation, material["direct"], prior_items, code):
+        return None
 
     def item_issues(index, item):
         return (design.specification_authority_issues(bundle, operation, item, code)

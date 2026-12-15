@@ -1164,6 +1164,32 @@ def test_swe3_reopens_only_source_correctness_for_a_disproved_return(monkeypatch
                                           guided=True)[scope]["IQ-02"]["receipt"] == "original-review"
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "FUTURE_DRIVER"])
+def test_swe3_named_api_refinement_preserves_an_explicit_parent_error_branch(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"{family}_Start"
+    code = {"text": f"Status {op}(bool ready) {{ if (!ready) return RESULT_ERROR; return RESULT_OK; }}"}
+    parent = {"id": "SWR-010", "statement": f"When {op} is called with an initialised handle, the driver shall "
+              "start transfer and return a status; a channel that is not ready yields an error status."}
+    success = {"requirements": [parent["id"]], "statement": f"When ready, the {op} function shall return RESULT_OK.",
+               "oracle": "Use a ready input and verify no branch returns RESULT_ERROR in this case."}
+    literal = {**success, "statement": f"If no channel is ready, then the {op} function shall return RESULT_ERROR.",
+               "oracle": "Verify that the return equals RESULT_ERROR."}
+    generic = {**literal, "statement": f"If no channel is ready, then the {op} function shall return an error status."}
+    issue, = design.direct_error_return_coverage_issues(op, [parent], [success], code)
+    assert issue.startswith(f"SWE3_USPEC_REQUIRED_ERROR_BRANCH:SWR-010:{op}:")
+    assert "RESULT_ERROR" in issue
+    assert not design.direct_error_return_coverage_issues(op, [parent], [success, literal], code)
+    assert not design.direct_error_return_coverage_issues(op, [parent], [success, generic], code)
+    assert design.direct_error_return_coverage_issues(op, [parent], [success, {**literal, "requirements": []}], code)
+    assert design.direct_error_return_coverage_issues(op, [parent], [success, {**generic, "oracle": success["oracle"]}], code)
+    excluded = {**parent, "statement": parent["statement"].replace("yields an error status", "never yields an error status")}
+    assert not design.direct_error_return_coverage_issues(op, [excluded], [success], code)
+    assert not design.direct_error_return_coverage_issues(op, [parent], [success], {"text": "return RESULT_OK;"})
+    assert not design.direct_error_return_coverage_issues(op + "Other", [parent], [success], code)
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "FutureDriver"])
 def test_malformed_complex_form_allows_independent_actions_to_be_split(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design
