@@ -3439,6 +3439,14 @@ def test_uspec_requires_the_source_return_literal_in_its_response_and_oracle(fam
     issue, = design.uspec_return_claim_issues(code["text"], {**fixed, "oracle": tail_oracle})
     assert issue.startswith(f"SWE3_USPEC_UNSUPPORTED_RETURN:{invented}:")
     assert not design.uspec_return_claim_issues(code["text"], {**fixed, "oracle": tail_oracle.replace(invented, actual)})
+    for negative in (
+        "Assert the result equals RESULT_OK and assert no branch returns RESULT_ERROR, RESULT_TIMEOUT or RESULT_BUSY.",
+        "Verify no path in this function returns RESULT_ERROR.",
+    ):
+        assert not design.uspec_return_claim_issues(code["text"], {**fixed, "oracle": negative})
+    positive = "If no branch is taken the function returns RESULT_ERROR."
+    issue, = design.uspec_return_claim_issues(code["text"], {**fixed, "oracle": positive})
+    assert issue.startswith("SWE3_USPEC_UNSUPPORTED_RETURN:RESULT_ERROR:")
     multiple = {**code, "text": f"Status {operation}(void) {{ if (flag) return {actual}; return {invented}; }}"}
     assert not design.specification_behavior_issues({}, operation, item, multiple)
 

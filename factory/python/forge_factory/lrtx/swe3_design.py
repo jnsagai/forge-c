@@ -474,6 +474,8 @@ def claimed_return_statuses(claims, oracle, literal=STATUS_LITERAL):
     negated_return = (
         r"(?:\b(?:not|never|cannot|neither|without)\s+(?:[A-Za-z]+\s+){0,3}"
         r"|\bnor\s+"
+        r"|\bno\s+(?:statement|branch|path|instruction)"
+        r"(?:\s+in\s+(?:this|the)\s+(?:function|operation|body|routine))?\s+"
         r"|\bno\s+(?:statement|branch|path|instruction)\b(?:\s+[A-Za-z_]+){0,6}"
         r"\s+(?:sets?|stores?|assigns?|writes?)\s+or\s+)$"
     )
