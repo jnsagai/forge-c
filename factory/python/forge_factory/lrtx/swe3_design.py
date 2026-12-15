@@ -2152,6 +2152,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     oracle.extend(vector_position_issues(item["oracle"], bundle.get("authorities", ())))
     if operation_code:
         oracle.extend(oracle_source_range_issues(item, operation_code))
+        oracle.extend(register_map_access_issues(bundle, op, item, operation_code))
     oracle.extend(direct_bit_specification_issues(bundle, op, item))
     oracle.extend(f"SWE3_USPEC_REGISTER_CLEAR_MASK:{claim['register']}:{claim['written_mask']} conflicts with "
                   f"{claim['expected_mask']} from the manual and delivered mask definitions. "
@@ -2234,15 +2235,72 @@ def register_scope_issues(bundle, op, item):
             f"specify {' and '.join(sorted(registers))}."]
 
 
-def register_scope_fields(bundle, op, row):
+def register_scope_fields(bundle, op, row, code=None):
     """Identify the authored fields that contain registers outside the selected hardware scope."""
     fields = {}
     for field in ("condition", "response", "oracle"):
         evidence = {"statement": "", "oracle": ""}
         evidence["oracle" if field == "oracle" else "statement"] = row[field]
-        if register_scope_issues(bundle, op, evidence):
+        if register_scope_issues(bundle, op, evidence) or register_map_access_issues(bundle, op, evidence, code):
             fields[field] = T
     return fields
+
+
+@lru_cache(maxsize=8)
+def scoped_register_inventory(source, path, digest, section, peripheral):
+    raw = input_file(source, path).read_bytes()
+    if sha256_bytes(raw) != digest:
+        raise ValueError(f"SWE3_HARDWARE_AUTHORITY_CHANGED:{path}")
+    text = raw.decode("utf-8")
+    headings = list(re.finditer(r"(?m)^#{2,6}\s+(?P<scope>\d+(?:\.\d+)+)\s+(?P<title>[^\n]+)$", text))
+    register = rf"\b{re.escape(peripheral)}[xX]?_([A-Z][A-Z0-9]*)\b"
+    children = [heading for heading in headings if heading["scope"].startswith(section + ".")]
+    maps = [heading for heading in children if re.search(r"\bregister map\b", heading["title"], re.I)]
+    if len(maps) != 1:
+        return frozenset()
+    table, = maps
+    following = next((heading.start() for heading in headings if heading.start() > table.start()), len(text))
+    description = text[table.end():following]
+    if (not re.search(r"Offset[ \t]+Register name", description, re.I)
+            or not re.search(r"register map and reset values", description, re.I)):
+        return frozenset()
+    mapped = frozenset(re.findall(register, description))
+    defined = frozenset(name for heading in children if heading != table for name in re.findall(register, heading["title"]))
+    return mapped if defined and mapped == defined else frozenset()
+
+
+def register_map_access_issues(bundle, op, item, code):
+    """Reject explicit register accesses contradicted by a complete scoped register map."""
+    rule = swe3_module.rules(bundle).get("register_scope")
+    peripheral = re.match(r"(?:HAL|LL)_([A-Z0-9]+)_", op)
+    if not rule or not peripheral or not code or not op.startswith(tuple(rule["operation_prefixes"])):
+        return []
+    digest = bundle.get("files", {}).get(rule["manual"])
+    section = rule.get("section")
+    if not digest or not section or "source" not in bundle:
+        return []
+    members = {member for source in (code, *code.get("support", [])) for member in
+               re.findall(r"\bInstance\s*->\s*([A-Z][A-Z0-9]*)\b", strip_comments(source["text"]))}
+    text = item["statement"] + "\n" + item["oracle"]
+    prefix = rf"{re.escape(peripheral[1])}[xX]?_"
+    access = re.compile(rf"\b(?i:read|write|set|clear|keep|program|access)\s+(?:(?i:the|register|bit)\s+)?"
+                        rf"(?:{prefix})?([A-Z][A-Z0-9_]*)\b")
+    referenced = set()
+    for match in access.finditer(text):
+        preceding = text[max(0, match.start() - 24):match.start()]
+        if re.search(r"\b(?:no|never|not|without|doesn't|don't)\s*$", preceding, re.I):
+            continue
+        name = match[1].partition("_")[0]
+        if name in members:
+            referenced.add(name)
+    if not referenced:
+        return []
+    mapped = scoped_register_inventory(bundle["source"], rule["manual"], digest, section, peripheral[1])
+    if not mapped:
+        return []
+    return [f"SWE3_USPEC_REGISTER_MAP_ACCESS:{register}:{rule['authority_label']} excludes this register. "
+            "Verify the delivered behavior without setting or reading this register on the approved instances."
+            for register in sorted(referenced - mapped)]
 
 
 def oracle_instance_issues(bundle, op, item):
@@ -2734,7 +2792,7 @@ def reference_repair_scope(row, issues, register_fields=()):
             for field in fields:
                 if scope.setdefault(field, set()) is not None:
                     scope[field].add(name)
-        elif category == "SWE3_USPEC_REGISTER_SCOPE" and register_fields:
+        elif category in {"SWE3_USPEC_REGISTER_SCOPE", "SWE3_USPEC_REGISTER_MAP_ACCESS"} and register_fields:
             scope.update(dict.fromkeys(register_fields))
         else:
             return {}
@@ -3417,8 +3475,10 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             )
             proposed = {"items": [bound_oracle(fix["answer"])]}
             corrections.append(fix["receipt_sha256"])
-        elif scope := reference_repair_scope(row, problems, register_scope_fields(bundle, op, row)
-                                             if "SWE3_USPEC_REGISTER_SCOPE" in issue_types else ()):
+        elif scope := reference_repair_scope(
+            row, problems, register_scope_fields(bundle, op, row, mat.get("code"))
+            if issue_types & {"SWE3_USPEC_REGISTER_SCOPE", "SWE3_USPEC_REGISTER_MAP_ACCESS"} else (),
+        ):
             def verify_references(answer):
                 if set(answer) != scope.keys():
                     return ["SWE3_USPEC_REFERENCE_REPAIR_SCOPE:change only the listed citations or exact identifiers"]
@@ -3433,13 +3493,15 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             register_guidance = (
                 " Use only registers supported for the operation. For a no-access check, observe the "
                 "delivered function's accesses without adding register reads."
-                if "SWE3_USPEC_REGISTER_SCOPE" in issue_types else ""
+                if issue_types & {"SWE3_USPEC_REGISTER_SCOPE", "SWE3_USPEC_REGISTER_MAP_ACCESS"} else ""
             )
             assertion_guidance = (
                 " The supplied predicate excludes the claimed input range. Correct the condition using the "
                 "delivered predicate and retain the runtime behavior of the approved assertion configuration."
                 if "SWE3_USPEC_ASSERTION_PREDICATE" in issue_types else ""
             )
+            if "SWE3_USPEC_REGISTER_MAP_ACCESS" in issue_types:
+                register_guidance += " Replace the unsupported access claim and its test steps using the supplied register map and C path."
             retry = {}
             if isinstance(runner, tasks.TaskRunner):
                 def verify_reference_bindings(draft, pending):

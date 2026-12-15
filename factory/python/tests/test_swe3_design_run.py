@@ -5422,3 +5422,37 @@ def test_swe3_binds_split_operation_citation_only_with_its_exact_range(family):
                     draft["authority"].replace("peripheral.c", "different/peripheral.c"),
                     draft["authority"].replace("Start DMA", "Stop DMA")):
         assert bind({**draft, "authority": changed}) is None
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_register_inventory_reopens_unsupported_access_and_its_oracle(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_Reset"
+    manual = "scoped-reference.md"
+    text = (f"### 4.5 Supported registers\n#### 4.5.1 Control ({family}x_CTRL)\n"
+            f"#### 4.5.2 Status ({family}x_STAT)\n#### 4.5.3 {family}x register map\n"
+            f"Table 7. {family} register map and reset values\nOffset   Register name\n"
+            f"0x00 {family}x_CTRL\n0x04 {family}x_STAT\n")
+    path = tmp_path / manual
+    path.write_text(text)
+    bundle = {"source": tmp_path, "files": {manual: design.sha256_bytes(text.encode())}}
+    rule = {"manual": manual, "section": "4.5", "operation_prefixes": [f"HAL_{family}_"],
+            "authority_label": "Reference manual register definitions for the approved devices",
+            "heading_pattern": r"(CFG\d+)", "mention_pattern": r"\bCFG(\d+)(?:-CFG(\d+))?\b", "register_stem": "CFG"}
+    monkeypatch.setattr(design.swe3_module, "rules", lambda *_: {"register_scope": rule})
+    code = {"text": "void Reset(Handle *h) { if (SupportsOptional(h)) { ClearOptional(h); } }",
+            "support": [{"text": "#define ClearOptional(h) ((h)->Instance->OPTION = 0U)"}]}
+    row = {"condition": "the supported hardware instance is selected", "response": "keep the OPTION_EN bit unchanged",
+           "oracle": f"Set {family}x_OPTION_EN and call {op}(h). Read OPTION back."}
+    issues = design.register_map_access_issues(bundle, op, {"statement": row["response"], "oracle": row["oracle"]}, code)
+    assert len(issues) == 1 and issues[0].startswith("SWE3_USPEC_REGISTER_MAP_ACCESS:OPTION:")
+    fields = design.register_scope_fields(bundle, op, row, code)
+    assert design.reference_repair_scope(row, issues, fields) == {"response": None, "oracle": None}
+    assert not design.register_map_access_issues(bundle, op, {"statement": "skip the optional helper",
+                                                     "oracle": "Do not read OPTION. Verify the helper is skipped."}, code)
+    assert not design.register_map_access_issues(bundle, op, {"statement": "read CTRL", "oracle": "Set CTRL_EN."}, code)
+    partial = text.replace(f"0x04 {family}x_STAT", "")
+    path.write_text(partial)
+    partial_bundle = {**bundle, "files": {manual: design.sha256_bytes(partial.encode())}}
+    assert not design.register_map_access_issues(partial_bundle, op, {"statement": row["response"], "oracle": row["oracle"]}, code)
