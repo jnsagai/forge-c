@@ -394,6 +394,8 @@ class TaskRunner:
                 if previous == {"correction": confirmed, "accepted": True} and previous["accepted"] is True:
                     previous = grant["answer"] if confirmation else verified[1]
                 else:
+                    if previous == {"correction": confirmed, "accepted": False} and previous["accepted"] is False:
+                        note["declined_verified_correction"] = confirmed
                     issues = ["SWE3_DRAFT_RECOVERY_CORRECTION_SCOPE:confirm the verified correction identifier"]
             retained = False
             proposal = None

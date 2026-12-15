@@ -216,7 +216,7 @@ def test_swe3_source_case_amendment_preserves_other_scope(family):
 
 
 @pytest.mark.parametrize("family", ["TIMER", "SERIAL", "ANALOG"])
-@pytest.mark.parametrize("accept", [True, False, None])
+@pytest.mark.parametrize("accept", [True, False, None, "wrong-correction"])
 def test_swe3_variant_retry_confirms_exact_source_bindings(tmp_path, monkeypatch, family, accept):
     runner = object.__new__(tasks.TaskRunner)
     runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
@@ -272,6 +272,8 @@ def test_swe3_variant_retry_confirms_exact_source_bindings(tmp_path, monkeypatch
             assert evidence == {"correction": correction, "fields": expected}
             if accept is None:
                 return {"errors": ["CALL_FAILED:timed out"], "doc": None, "timed_out": True}
+            if accept == "wrong-correction":
+                return {"errors": [], "doc": {"correction": "different-correction", "accepted": True}}
             return {"errors": [], "doc": {"correction": correction, "accepted": accept}}
         assert packet["output_schema"] == schema
         return {"errors": [], "doc": expected}
@@ -289,8 +291,14 @@ def test_swe3_variant_retry_confirms_exact_source_bindings(tmp_path, monkeypatch
         return
     receipt = perform()
     assert receipt["answer"] == expected
-    assert ("confirmed_correction" in receipt) is accept
-    assert len(packets) == (2 if accept else 3)
+    assert ("confirmed_correction" in receipt) == (accept is True)
+    assert len(packets) == (2 if accept is True else 3)
+    if accept is not True:
+        visit = next((tmp_path / "tasks" / f"split-{op}").glob("*.visit-2.json"))
+        record = tasks.read(visit)
+        assert record["issues"] == ["SWE3_DRAFT_RECOVERY_CORRECTION_SCOPE"]
+        correction, = packets[1]["output_schema"]["properties"]["correction"]["enum"]
+        assert record.get("declined_verified_correction") == (correction if accept is False else None)
 
 
 @pytest.mark.parametrize("interruption", [
@@ -634,6 +642,9 @@ def test_swe3_verified_correction_requires_an_exact_author_confirmation(tmp_path
         with pytest.raises(ValueError, match="SWE3_DRAFT_RECOVERY_CORRECTION_SCOPE"):
             run()
         assert not completed and not list((tmp_path / "tasks/attribute-init").glob("[a-f0-9]" * 64 + ".json"))
+        visit = next((tmp_path / "tasks" / "attribute-init").glob("*.visit-1.json"))
+        expected = "f" * 64 if response == {"correction": "f" * 64, "accepted": False} else None
+        assert tasks.read(visit).get("declined_verified_correction") == expected
 
 
 def test_scoped_repair_summary_recognizes_exact_consumed_author_checkpoint(tmp_path):
