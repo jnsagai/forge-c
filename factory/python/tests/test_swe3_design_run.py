@@ -5295,3 +5295,47 @@ def test_swe3_weak_callback_repair_confines_the_author_to_the_delivered_body(tmp
     result = design.spec_operation(Author(), bundle, {}, operation, {"answer": {}})
     assert calls == [f"propose-uspec-{operation}", f"amend-uspec-{operation}-1"]
     assert result["answer"]["items"] == [design.spec_item(operation, revised, code)]
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_records_an_unselected_assertion_build_as_applicability(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Init"
+    scenario = f"SC_{family}_01"
+    macro = {"path": "config.h", "locator": "assert_param:L3-L3", "text": "#define assert_param(expr) ((void)0U)"}
+    code = {"path": "driver.c", "locator": f"{operation}:L10-L14", "support": [macro],
+            "text": f"int {operation}(void) {{ assert_param(Check()); return HAL_OK; }}"}
+    material = {"direct": [], "scenario": {"element": scenario}, "code": code,
+                "assertions": {"assert_param_effect": "NO_OP"}}
+    authority = f"Approved architecture scenario {scenario} and driver.c#{code['locator']}."
+    supported = {"form": "unconditional", "condition": "", "response": "return HAL_OK",
+                 "requirements": [], "authority": authority, "oracle": "Observe HAL_OK on return."}
+    alternate = {**supported, "form": "where",
+                 "condition": "the build enables assert (USE_FULL_ASSERT defined, assert_param expands to L2) and the input is invalid",
+                 "response": "invoke assert_failed at the failing predicate", "oracle": "Observe the assertion hook."}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: material)
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+
+    class Author:
+        run = tmp_path
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **kw):
+            assert role == "author" and task == f"propose-uspec-{operation}"
+            assert verify({"items": [alternate]})[0].startswith("SWE3_USPEC_PROPOSAL_OUTSIDE_BUILD:")
+            answer = {"items": [supported, alternate]}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    result = design.spec_operation(Author(), {}, {}, operation, {"answer": {}})
+    assert result["answer"]["items"] == [design.spec_item(operation, supported, code)]
+    (exclusion,) = result["excluded_proposals"]
+    assert {k: exclusion[k] for k in ("entry", "proposal", "parent", "source")} == {
+        "entry": 2, "proposal": design.identity(alternate), "parent": scenario, "source": "config.h#assert_param:L3-L3",
+    }
+    assert design.unsupported_assertion_variant({**alternate, "requirements": ["SWR-002"]}, material) is None
+    assert design.unsupported_assertion_variant({**alternate, "condition": "USE_FULL_ASSERT is not defined"}, material) is None
+    assert design.unsupported_assertion_variant({**alternate, "response": "invoke assert_failed and return HAL_ERROR"}, material) is None
+    assert design.unsupported_assertion_variant(alternate, {**material, "assertions": {}}) is None
+    direct_call = {**code, "text": code["text"].replace("assert_param(Check())", "assert_failed(0, 0)")}
+    assert design.unsupported_assertion_variant(alternate, {**material, "code": direct_call}) is None

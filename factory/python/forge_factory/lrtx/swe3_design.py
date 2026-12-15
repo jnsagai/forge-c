@@ -2713,6 +2713,41 @@ def retain_architecture_authority(original, correction, scenario, interfaces, *,
     return " ".join([correction.rstrip(), *retained])
 
 
+def unsupported_assertion_variant(row, material):
+    """Record an unselected assertion build without prescribing its behavior in the approved configuration."""
+    scenario = material.get("scenario", {}).get("element")
+    code = material.get("code")
+    if (row["requirements"] or row["form"] != "where" or not scenario or not code
+            or material.get("assertions", {}).get("assert_param_effect") != "NO_OP"):
+        return None
+    condition = re.sub(r"^\s*where\s+", "", row["condition"], flags=re.I)
+    guard = re.split(r"\s+and\s+", condition, maxsplit=1, flags=re.I)[0].strip()
+    selected = r"USE_FULL_ASSERT\s+(?:is\s+)?(?:defined|enabled)"
+    variant = (rf"(?:{selected}|the build enables assert(?:ion)?s?\s*\(\s*{selected}"
+               r"(?:,\s*assert_param expands to L\d+)?\s*\))")
+    if not re.fullmatch(variant, guard, re.I):
+        return None
+    response = row["response"].strip().rstrip(".")
+    if (not re.fullmatch(r"(?:invoke|call|execute)\s+(?:the\s+)?assert_failed\b[^.;\n]*", response, re.I)
+            or re.search(r"\b(?:and|or)\b", response, re.I)
+            or re.search(r"\bassert_failed\s*\(", strip_comments(code["text"]))):
+        return None
+    selected_macros = [entry for entry in code.get("support", ())
+                       if entry["locator"].startswith("assert_param:")
+                       and re.fullmatch(r"\s*#\s*define\s+assert_param\([^)]*\)\s+\(\(void\)0U?\)\s*", entry["text"])]
+    if len(selected_macros) != 1:
+        return None
+    macro, = selected_macros
+    return {
+        "parent": scenario,
+        "precondition": "the approved build selects the no-op assert_param definition",
+        "scenario": guard,
+        "source": f"{macro['path']}#{macro['locator']}",
+        "decision": "The assertion-enabled build is outside the approved build configuration. "
+                    "The supplied operation contains no direct assert_failed call.",
+    }
+
+
 def spec_operation(runner, bundle, unit, op, design, repair=None):
     mat = operation_sources(bundle, op)
     direct = {r["id"] for r in mat["direct"]}
@@ -2728,6 +2763,8 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                for text in content):
             return ["SWE3_USPEC_PROPOSAL_EMPTY:replace the template with supported obligations for this operation. "
                     "Give every submitted obligation its own behavior, test oracle and exact source locator."]
+        if all(unsupported_assertion_variant(row, mat) for row in doc["items"]):
+            return ["SWE3_USPEC_PROPOSAL_OUTSIDE_BUILD:include an obligation for the approved build with no-op assertions."]
         allocated = {parent for row in doc["items"] for parent in row["requirements"]}
         if allocated != direct:
             return ["SWE3_DIRECT_REQUIREMENTS:cover exactly " + ", ".join(sorted(direct))]
@@ -2755,7 +2792,8 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
     items, corrections, excluded, seen = [], [], [], set()
     drafts = result["answer"]["items"]
     for index, row in enumerate(drafts, 1):
-        if scope := unsupported_specification_scope(row, op, mat, unsupported_invocation):
+        if scope := (unsupported_specification_scope(row, op, mat, unsupported_invocation)
+                     or unsupported_assertion_variant(row, mat)):
             excluded.append({"entry": index, "proposal": identity(row), **scope})
             continue
         parents = set(row["requirements"])
