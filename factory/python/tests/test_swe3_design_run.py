@@ -741,6 +741,7 @@ def test_callback_macro_and_ears_form_are_rebound_without_rewriting_the_obligati
                 answer = {"items": [row]}
             else:
                 assert task == f"bind-uspec-callbacks-{op}-1"
+                assert kwargs["request_timeout"] == 120
                 assert verify({"form": "where", "symbols": {"symbol_1": original}})
                 assert verify({"form": "when", "symbols": {"symbol_1": vendor}})
                 answer = {"form": "where", "symbols": {"symbol_1": vendor}}

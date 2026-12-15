@@ -143,6 +143,7 @@ class TaskRunner:
         return_review_proposal=False,
         receipt_only=False,
         proposal_only=False,
+        request_timeout=None,
     ):
         if return_review_proposal and role != "inspector":
             raise ValueError("SWE3_ONLY_INSPECTOR_MAY_PARTITION_CHECKS")
@@ -152,13 +153,13 @@ class TaskRunner:
         try:
             return self._perform(
                 role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal,
-                receipt_only, proposal_only,
+                receipt_only, proposal_only, request_timeout,
             )
         finally:
             structured.RECOVERY_WORKSPACE.reset(binding)
 
     def _perform(self, role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal,
-                 receipt_only, proposal_only):
+                 receipt_only, proposal_only, request_timeout):
         if not re.fullmatch(r"[a-zA-Z0-9._-]{1,180}", task):
             raise ValueError("SWE3_INVALID_TASK_ID")
         model = self.roles[role]
@@ -339,7 +340,8 @@ class TaskRunner:
                     if urlparse(answer_url).hostname != urlparse(self.gateway).hostname:
                         raise ValueError("SWE3_RECOVERY_GATEWAY_CHANGED_HOST")
                     url = answer_url
-            ans = structured.call(p, url=url, stream=False)
+            call_options = {"timeout": request_timeout} if request_timeout is not None else {}
+            ans = structured.call(p, url=url, stream=False, **call_options)
             if batch and ans["errors"] == ["CALL_REFUSED:admission_wait_timeout"]:
                 note.update(result="WAITING_FOR_GATEWAY", packet=p["input_hash"], wall_ms=ans.get("wall_ms"))
                 if role == "author" and best_proposal:

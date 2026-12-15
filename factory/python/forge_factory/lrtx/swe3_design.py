@@ -2392,6 +2392,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 tasks.obj(form={"enum": identifier_forms},
                           symbols=tasks.obj(**{key: {"enum": [value]} for key, value in required.items()})),
                 verify_identifier_bindings, criteria=author_rules(bundle), reserve=1500, repair=repair,
+                request_timeout=120,
             )
             proposed = {"items": [bound_identifiers(fix["answer"])]}
             corrections.append(fix["receipt_sha256"])

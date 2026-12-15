@@ -31,6 +31,39 @@ def test_swe3_checkpoint_import_cannot_submit_a_missing_model_task(tmp_path, mon
     assert not (tmp_path / "activity.json").exists()
 
 
+def test_swe3_bounded_confirmation_retries_a_timeout_without_loosening_the_verifier(tmp_path, monkeypatch):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
+    runner.roles, runner.intake = {"author": "local-author"}, {}
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "fixture"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    expected = {"form": "where", "symbols": {"symbol_1": "SERIAL_EVENT_CALLBACK"}}
+    schema = tasks.obj(form={"enum": ["where"]}, symbols=tasks.obj(symbol_1={"enum": ["SERIAL_EVENT_CALLBACK"]}))
+    replies = iter(({"errors": ["CALL_FAILED:timed out"], "doc": None},
+                    {"errors": [], "doc": {"form": "when", "symbols": expected["symbols"]}},
+                    {"errors": [], "doc": expected}))
+    timeouts = []
+
+    def call(packet, *, timeout, **kwargs):
+        assert packet["output_schema"] == schema
+        timeouts.append(timeout)
+        return next(replies)
+
+    monkeypatch.setattr(tasks.structured, "call", call)
+    task = "bind-uspec-callbacks-Hal_Serial_Dispatch-1"
+    receipt = runner.perform("author", task, "Confirm the exact vendor symbol and valid form.", [], schema,
+                             lambda answer: [] if answer == expected else ["SWE3_USPEC_IDENTIFIER_BINDING"],
+                             reserve=1500, request_timeout=120)
+    assert receipt["answer"] == expected
+    assert timeouts == [120, 120, 120]
+    visits = sorted((tmp_path / "tasks" / task).glob("*.visit-*.json"))
+    assert [tasks.read(path)["result"] for path in visits] == ["REVISE", "REVISE", "VALID"]
+
+
 @pytest.mark.parametrize("family", ["Timer", "Serial"])
 def test_swe3_successor_imports_a_later_unit_before_an_earlier_repair(tmp_path, monkeypatch, family):
     root, previous = tmp_path / "current", tmp_path / "prior"
