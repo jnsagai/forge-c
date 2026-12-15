@@ -420,9 +420,10 @@ def vendor_identifier_issues(bundle, op, contract, *, exact_contract_references=
     ))
     names, vendor = sealed_vendor_identifiers(bundle["source"], delivery, family[1])
     architecture = set(names.findall(json.dumps(bundle.get("handoff", {}).get("design", {}))))
-    content = json.dumps(contract)
-    matcher = re.compile(names.pattern, re.IGNORECASE) if exact_contract_references else names
-    cited = set(matcher.findall(content))
+    content = json.dumps(contract, ensure_ascii=False)
+    cited = set(names.findall(content))
+    if exact_contract_references:
+        cited.update(re.findall(r"\b(__[A-Za-z][A-Za-z0-9]*(?:_[A-Za-z0-9]+)+)\s*\(", content))
     declared_operations = {op, *bundle.get("functions", {})}
     operation_spellings = defaultdict(set)
     for symbol in declared_operations:
@@ -435,7 +436,7 @@ def vendor_identifier_issues(bundle, op, contract, *, exact_contract_references=
     corrections = defaultdict(set)
     if unknown:
         spellings = {name.casefold() for name in unknown}
-        for symbol in vendor | (architecture if exact_contract_references else set()):
+        for symbol in vendor:
             if symbol.casefold() in spellings:
                 corrections[symbol.casefold()].add(symbol)
     issues = []
@@ -674,8 +675,7 @@ def operation_callback_identifier_issues(signature, code, contract):
             mismatches[name].update(candidates)
 
     return [
-        f"SWE3_VENDOR_IDENTIFIER:{name}:use the exact delivered callback identifier for this operation "
-        f"from {', '.join(sorted(expected))}"
+        f"SWE3_VENDOR_IDENTIFIER:{name}:use the exact delivered identifier {', '.join(sorted(expected))}"
         for name, expected in sorted(mismatches.items())
     ]
 

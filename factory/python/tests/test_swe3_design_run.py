@@ -3037,20 +3037,32 @@ def test_swe3_contract_binds_mixed_case_macros_and_callback_references(tmp_path,
     class Author:
         def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
             assert role == "author" and not verify(contract)
+            short_selector = f"USE_{family}_REGISTER_CALLBACKS"
+            previous_format = {
+                **contract,
+                "ordered_behavior": [contract["ordered_behavior"][0].replace(selector, short_selector)],
+            }
+            assert verify(previous_format) == [
+                f"SWE3_VENDOR_IDENTIFIER:{short_selector}:use the exact delivered identifier {selector}",
+            ]
             invalid = {
                 **contract,
                 "ordered_behavior": [
-                    f"With USE{service.lower()}_RegisterCallbacks, call handle->Garbled_MspDeInitCallback(handle) "
-                    f"under {interface.lower()}."
+                    f"With USE{service.lower()}_RegisterCallbacks, call handle->Garbled_MspDeInitCallback(handle)."
                 ],
                 "concurrency": "Release the handle with __fabricated_release(handle).",
             }
             issues = {issue.split(":", 2)[1]: issue for issue in verify(invalid)}
             assert set(issues) == {f"USE{service.lower()}_RegisterCallbacks", "Garbled_MspDeInitCallback",
-                                   interface.lower(), "__fabricated_release"}
+                                   "__fabricated_release"}
             assert selector in issues[f"USE{service.lower()}_RegisterCallbacks"]
             assert member in issues["Garbled_MspDeInitCallback"]
-            assert interface in issues[interface.lower()]
+            punctuation = {
+                **contract,
+                "ordered_behavior": [f"See §{interface} for the caller's constraints."],
+                "concurrency": "The caller manages its own __HAL_LOCKed state.",
+            }
+            assert not verify(punctuation)
             assert set(design.contract_identifier_fields(invalid, list(issues.values()))) == {
                 "ordered_behavior", "concurrency",
             }
