@@ -154,6 +154,31 @@ def test_short_explicit_source_digest_requires_a_resolvable_reference(family):
 
 
 @pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "ANALOG"])
+def test_swe3_quoted_authority_must_resolve_and_repair_requires_the_exact_excerpt(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"{family}_Read"
+    code = {"path": "software/driver.c", "locator": f"{operation}:L10-L14", "text": f"void {operation}(void) {{}}",
+            "sha256": "a" * 64}
+    digest = design.sha256_bytes(code["text"].encode())[:12]
+    corrupted = f"software/drivver.c#'Unreadable {family} function':L10-L14 (SHA-256 {digest}); scenario SC-1."
+    failures = design.authority_issues({"authority": corrupted}, code)
+    assert len(failures) == 1 and failures[0].startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:software/drivver.c#")
+    locator = f"software/driver.c#{operation}:L10-L14"
+    assert design.bound_digest_authority_locator(corrupted, code, failures) == (
+        locator, f"{locator} (SHA-256 {digest}); scenario SC-1.",
+    )
+    valid_quoted = f"software/driver.c#'{operation}':L10-L14"
+    assert not design.authority_issues({"authority": valid_quoted}, code)
+    for rejected in (corrupted.replace(digest, "b" * 12), corrupted.replace("L10-L14", "L11-L14"),
+                     corrupted.replace("drivver.c", "other.c")):
+        problems = design.authority_issues({"authority": rejected}, code)
+        assert problems and design.bound_digest_authority_locator(rejected, code, problems) is None
+    duplicate = {**code, "support": [{**code, "path": "software/alternate.c"}]}
+    assert design.bound_digest_authority_locator(corrupted, duplicate, failures) is None
+
+
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "ANALOG"])
 def test_swe3_review_points_to_ambiguous_negation_without_replacing_the_inspector_verdict(family):
     from forge_factory.lrtx import swe3_review as review
 

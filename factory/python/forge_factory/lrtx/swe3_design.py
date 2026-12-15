@@ -92,6 +92,10 @@ C_LOCATOR = re.compile(
     r"(?P<file>[\w./-]+\.[ch])(?:\s*#\s*(?P<symbol>[A-Za-z_]\w*)\s*[:,]?)?"
     r"\s*[:#,]?\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b"
 )
+QUOTED_C_LOCATOR = re.compile(
+    r"(?P<file>[\w./-]+\.[ch])\s*#\s*(?P<quote>['\"`])(?P<symbol>[^\r\n]+?)(?P=quote)"
+    r"\s*:\s*L(?P<start>\d+)(?:\s*[-–]\s*L?(?P<end>\d+))?\b"
+)
 LABELED_C_LOCATOR = re.compile(
     r"(?i:\b(?:delivered\s+)?C\s+(?:revision|source|implementation))"
     r"(?:\s+(?i:of\s+)?|(?=[A-Za-z]+_))"
@@ -1066,6 +1070,9 @@ def bound_digest_authority_locator(authority, operation_code, issues):
     """Resolve a mispathed citation to the owning operation when its excerpt digest agrees."""
     if not operation_code or len(issues) != 1 or not issues[0].startswith("SWE3_USPEC_AUTHORITY_UNRESOLVED:"):
         return None
+    quoted = list(QUOTED_C_LOCATOR.finditer(authority))
+    if quoted:
+        return bound_quoted_authority_locator(authority, operation_code, issues[0], quoted)
     path = Path(operation_code["path"])
     locator = re.fullmatch(r"([A-Za-z_]\w*):L\d+-L\d+", operation_code["locator"])
     references = list(C_SYMBOL_REFERENCE.finditer(authority))
@@ -1078,6 +1085,33 @@ def bound_digest_authority_locator(authority, operation_code, issues):
     if not digest or not sha256_bytes(operation_code["text"].encode()).startswith(digest[1].lower()):
         return None
     exact = f"{path.as_posix()}#{locator[0]}"
+    return exact, authority[:cited.start()] + exact + authority[cited.end():]
+
+
+def bound_quoted_authority_locator(authority, operation_code, issue, quoted):
+    """Use an exact excerpt fingerprint to disambiguate a quoted locator with a broken source name."""
+    if len(quoted) != 1:
+        return None
+    cited, = quoted
+    if not issue.startswith(f"SWE3_USPEC_AUTHORITY_UNRESOLVED:{cited[0]} does not resolve"):
+        return None
+    original = Path(cited["file"])
+    expected = Path(operation_code["path"])
+    locator = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", operation_code["locator"])
+    if (not locator or (cited["start"], cited["end"]) != locator.group(2, 3) or original.parent != expected.parent
+            or original.suffix != expected.suffix):
+        return None
+    first, second = sorted((original.stem, expected.stem), key=len)
+    if first != second and not any(first == second[:index] + second[index + 1:] for index in range(len(second))):
+        return None
+    digest = re.match(r"\s*\(\s*sha[- ]?256\s*[:=]?\s*([0-9a-f]{12,64})\s*\)", authority[cited.end():], re.I)
+    if not digest:
+        return None
+    matches = {(source["path"], source["locator"]) for source in [operation_code, *operation_code.get("support", [])]
+               if sha256_bytes(source["text"].encode()).startswith(digest[1].lower())}
+    if matches != {(operation_code["path"], operation_code["locator"])}:
+        return None
+    exact = f"{expected.as_posix()}#{locator[0]}"
     return exact, authority[:cited.start()] + exact + authority[cited.end():]
 
 
@@ -1101,7 +1135,7 @@ def authority_issues(item, operation_code=None):
         for digest in SHORT_SOURCE_DIGEST.findall(item["authority"])
     ]
     text = item["authority"]
-    for cite in [*C_LOCATOR.finditer(text), *LABELED_C_LOCATOR.finditer(text)]:
+    for cite in [*C_LOCATOR.finditer(text), *QUOTED_C_LOCATOR.finditer(text), *LABELED_C_LOCATOR.finditer(text)]:
         if resolves_c_locator(cite, locations):
             continue
         available = ", ".join(f"{path}#{name}:L{first}-L{last}" for path, name, first, last in locations)
