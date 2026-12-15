@@ -254,11 +254,8 @@ def spec_item(operation, fields, operation_code=None):
                              "conjunction inside the final clause for additional conditions on that same action.")
         raise ValueError(f"SWE3_USPEC_FORM:{form}:supply a condition matching this EARS form")
     parents = list(dict.fromkeys(fields["requirements"]))
-    item = {"statement": statement, "oracle": fields["oracle"], "requirements": parents,
+    return {"statement": statement, "oracle": fields["oracle"], "requirements": parents,
             "authority": bind_authority_digests(fields["authority"], operation_code)}
-    if tasks.CHECKPOINT_IMPORT.get():
-        return bind_operation_template(item, operation, operation_code)
-    return item
 
 
 def bind_operation_template(item, operation, code):

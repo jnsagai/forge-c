@@ -1,5 +1,6 @@
 """Revalidate independent SWE.3 checkpoints before a successor starts fresh work."""
 
+import re
 import time
 
 from . import swe3_design as design
@@ -42,31 +43,39 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
             continue
         if (has_checkpoint(ancestor, scope, "operation-contract")
                 and phase.checkpoint(ancestor, earlier, scope, "operation-contract")["answer"] == contract["answer"]):
-            archived.append(phase.checkpoint(ancestor, earlier, scope, "operation-specifications"))
+            archived.append((ancestor, phase.checkpoint(ancestor, earlier, scope, "operation-specifications")))
     if not archived:
         return None
     try:
         rebuilt = design.spec_operation(runner, bundle, unit, operation, contract)
     except tasks.CheckpointImportMiss:
-        return None
+        rebuilt = None
     except ValueError as exc:
         if not str(exc).startswith("SWE3_USPEC_ASSEMBLY:"):
             raise
-        return None
-    if rebuilt in archived:
+        rebuilt = None
+    if any(rebuilt == receipt for _, receipt in archived):
         return rebuilt
-    if not any(design.SPECIFICATION_STATEMENT_PLACEHOLDER.search(item["statement"])
-               for previous in archived for item in previous["answer"]["items"]):
-        return None
-    code = design.operation_sources(bundle, operation).get("code")
-    keys = {"answer", "key", "receipt_sha256"}
-    rebuilt_binding = {key: value for key, value in rebuilt.items() if key not in keys}
-    for previous in archived:
-        if {key: value for key, value in previous.items() if key not in keys} != rebuilt_binding:
-            continue
+
+    for ancestor, previous in archived:
         earlier = previous["answer"]["items"]
+        if not any(design.SPECIFICATION_STATEMENT_PLACEHOLDER.search(item["statement"]) for item in earlier):
+            continue
+        task, key = previous.get("task", ""), previous.get("key", "")
+        if (task != f"spec-{operation}" or not re.fullmatch(r"[a-f0-9]{64}", key)
+                or previous.get("role") != "swe3-author" or previous.get("model") != order["roles"]["author"]
+                or tasks.checked_receipt(ancestor / "tasks" / task / (key + ".json"), key) != previous):
+            continue
+        material = design.operation_sources(bundle, operation)
+        code = material.get("code")
         bound = [design.bind_operation_template(item, operation, code) for item in earlier]
-        if bound == earlier or bound != rebuilt["answer"]["items"]:
+        direct = {req["id"] for req in material["direct"]}
+        if (bound == earlier
+                or (rebuilt is not None and bound != rebuilt["answer"]["items"])
+                or design.specification_issues(operation, direct, {"items": bound}, scenario=material.get("scenario", {}).get("element"))
+                or design.direct_error_return_coverage_issues(operation, material["direct"], bound, code)
+                or any(design.specification_authority_issues(bundle, operation, item, code)
+                       or design.specification_behavior_issues(bundle, operation, item, code) for item in bound)):
             continue
         evidence = {
             "prior_authored_specification": previous["receipt_sha256"],

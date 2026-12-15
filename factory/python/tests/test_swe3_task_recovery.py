@@ -480,27 +480,29 @@ def test_swe3_checkpoint_rebinds_only_the_archived_owning_invocation(tmp_path, m
     unaffected = swe3_design.spec_item(operation, {**row, "form": "unconditional", "condition": "",
                                                    "response": "leave the register value unchanged"}, code)
     assert "@argop@" in archived["statement"]
-    with tasks.importing_checkpoints():
-        rebound = swe3_design.spec_item(operation, row, code)
-        wrong_source = swe3_design.spec_item(operation, {**row, "authority": "Delivered C driver.c#Other:L10-L14."}, code)
+    rebound = swe3_design.bind_operation_template(archived, operation, code)
+    wrong_source = swe3_design.bind_operation_template({**archived, "authority": "Delivered C driver.c#Other:L10-L14."},
+                                                      operation, code)
     assert rebound == {**archived, "statement": archived["statement"].replace("@argop@", operation, 1)}
     assert "@argop@" in wrong_source["statement"]
 
     def receipt(rows):
         answer = {"items": rows}
-        body = {"answer": answer, "key": tasks.identity(answer), "task": f"spec-{operation}", "role": "swe3-author",
+        body = {"answer": answer, "key": tasks.identity(answer), "task": f"spec-{operation}", "role": "swe3-author", "model": "author",
                 "authored_receipt": "sealed-proposal", "correction_receipts": []}
         return {**body, "receipt_sha256": tasks.identity(body)}
 
     prior = receipt([archived, unaffected])
     rebuilt = receipt([rebound, unaffected])
-    earlier = {"order_sha256": "1" * 64, "units": [unit]}
+    earlier = {"order_sha256": "1" * 64, "units": [unit], "roles": {"author": "author"}}
     old_root = tmp_path / "old"
     contract = {"answer": {"purpose": "Own the delivered operation."}}
     swe3_phase.checkpoint(old_root, earlier, scope, "operation-contract", lambda: contract)
     swe3_phase.checkpoint(old_root, earlier, scope, "operation-specifications", lambda: prior)
+    author_path = old_root / "tasks" / prior["task"] / (prior["key"] + ".json")
+    tasks.save(author_path, prior)
     runner = type("Replay", (), {"run": tmp_path / "new"})()
-    monkeypatch.setattr(swe3_design, "operation_sources", lambda *_: {"code": code})
+    monkeypatch.setattr(swe3_design, "operation_sources", lambda *_: {"code": code, "direct": []})
     monkeypatch.setattr(swe3_design, "spec_operation", lambda *_: rebuilt)
     result = replay_authored_specifications(earlier, {}, runner, unit, operation, contract, [(old_root, earlier)])
     assert result["answer"]["items"] == [rebound, unaffected]
@@ -508,6 +510,13 @@ def test_swe3_checkpoint_rebinds_only_the_archived_owning_invocation(tmp_path, m
     assert result["bound_source"] == f"driver.c#{locator}"
     assert swe3_phase.checkpoint(old_root, earlier, scope, "operation-specifications") == prior
     rebuilt = receipt([rebound, {**unaffected, "oracle": "A different test procedure."}])
+    assert replay_authored_specifications(earlier, {}, runner, unit, operation, contract, [(old_root, earlier)]) is None
+    def miss(*_):
+        raise tasks.CheckpointImportMiss("new correction route")
+
+    monkeypatch.setattr(swe3_design, "spec_operation", miss)
+    assert replay_authored_specifications(earlier, {}, runner, unit, operation, contract, [(old_root, earlier)]) == result
+    author_path.unlink()
     assert replay_authored_specifications(earlier, {}, runner, unit, operation, contract, [(old_root, earlier)]) is None
 
 
