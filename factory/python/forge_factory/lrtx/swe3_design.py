@@ -1908,6 +1908,33 @@ def unsupported_pointer_obligation_issues(item):
             "as a design limitation outside the normative obligation."]
 
 
+def preservation_precondition_issues(operation, item, code):
+    """Keep a fixed after-state claim consistent with its cited pre-call state and skipped write."""
+    if not code or not code.get("path") or code.get("locator", "").partition(":")[0] != operation:
+        return []
+    response = ears.match(item["statement"])
+    authority = item.get("authority", "")
+    required = re.search(r"\b(?i:requires? (?:a |an )?)(?P<value>clear|set)\s+(?P<field>[A-Z][A-Z0-9_]+)\s+"
+                         r"(?i:at entry|before the call)\b", authority)
+    if (not response or not required or not re.search(r"\bskips?\b[^.\n;]*\bwrite\b", authority, re.I)
+            or not cites_owning_operation(authority, operation, code)):
+        return []
+    clauses = response[1]
+    effect = clauses["response"]
+    field, initial = required["field"], required["value"]
+    expected = r"clear(?:ed)?" if initial == "clear" else r"set"
+    if field not in C_IDENTIFIER.findall(effect) or not re.search(rf"\b(?:leave|keep)\b[^.\n;]*\b{expected}\b", effect, re.I):
+        return []
+    name = re.escape(field)
+    position = r"(?:at entry|before (?:the )?call|pre[- ]call)"
+    initial_value = rf"\b(?:{expected}\s+{name}|{name}\b[^.\n;]{{0,40}}\b(?:is|to)\s+{expected})\s+{position}\b"
+    condition = clauses.string[:clauses.start("system")]
+    if re.search(initial_value, condition, re.I) and re.search(initial_value, item["oracle"], re.I):
+        return []
+    return [f"SWE3_USPEC_PRESERVATION_PRECONDITION:{field}:the cited branch skips the write. Either specify that the call "
+            f"preserves the pre-call value, or state and set up the documented {initial} entry state before expecting it afterwards."]
+
+
 def event_isolation_condition_issues(bundle, op, item):
     """Keep a single-event test setup outside a refinement that must cover each pending event."""
     statement = ears.match(item["statement"])
@@ -2300,6 +2327,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                          for alias, callee in sorted(callees.items()))
     behavior = (repeated_call_effect_issues(item["statement"])
                 + preserved_register_oracle_issues(item)
+                + preservation_precondition_issues(op, item, operation_code)
                 + unsupported_pointer_obligation_issues(item)
                 + event_isolation_condition_issues(bundle, op, item)
                 + build_variant_response_issues(item)
@@ -3683,7 +3711,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             scoped = trace_only or (not split_actions and not build_variant_scope and bool(issue_types.intersection({
                 "SWE3_USPEC_FORM", "SWE3_USPEC_CONDITION", "SWE3_USPEC_PRECONDITION_STATUS",
                 "SWE3_USPEC_SCHEMA_PLACEHOLDER", "SWE3_USPEC_ASSERTION_BUILD_SCOPE", "SWE3_USPEC_EVENT_TEST_ISOLATION",
-                "SWE3_USPEC_WEAK_CALLBACK_EFFECT",
+                "SWE3_USPEC_WEAK_CALLBACK_EFFECT", "SWE3_USPEC_PRESERVATION_PRECONDITION",
             })) and not any("EARS_NOT_ATOMIC" in issue for issue in problems))
             amendment = tasks.array(spec_item_schema(parents), 2 if split_actions else 1)
             if scoped:

@@ -57,9 +57,10 @@ def archived_register_repair(order, bundle, unit, operation, contract, ancestors
         code = material.get("code")
         if not code:
             return None
-        items = [design.bind_operation_template(item, operation, code) for item in previous["answer"]["items"]]
+        items, _ = normalize_archived_specifications(ancestor, bundle, operation, previous, code)
         failures = {index: issues for index, item in enumerate(items)
-                    if (issues := design.register_map_access_issues(bundle, operation, item, code))}
+                    if (issues := design.register_map_access_issues(bundle, operation, item, code)
+                        + design.preservation_precondition_issues(operation, item, code))}
         if not failures:
             return None
         for index, item in enumerate(items):
@@ -115,6 +116,23 @@ def archived_author_evidence(ancestor, operation, specification):
     return None
 
 
+def normalize_archived_specifications(ancestor, bundle, operation, previous, code):
+    original = previous["answer"]["items"]
+    templates = [design.bind_operation_template(item, operation, code) for item in original]
+    items, edits = templates, {}
+    for kind, bind in (("trigger_invocation", design.bind_archived_operation_trigger),
+                       ("oracle_invocation", design.bind_archived_oracle_invocation),
+                       ("called_return", design.bind_archived_called_return_names)):
+        revised = [bind(bundle, operation, item, code) for item in items]
+        changed = [index for index, (before, after) in enumerate(zip(items, revised, strict=True), 1) if before != after]
+        if changed:
+            edits[f"bound_{kind}_items"] = changed
+        items = revised
+    if edits and not archived_author_evidence(ancestor, operation, previous):
+        return templates, {}
+    return items, edits
+
+
 def replay_authored_specifications(order, bundle, runner, unit, operation, contract, ancestors):
     """Rebuild an unfinished unit's archived author receipt using the current validators."""
     from . import swe3_phase as phase
@@ -153,16 +171,7 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
             continue
         material = design.operation_sources(bundle, operation)
         code = material.get("code")
-        templates = [design.bind_operation_template(item, operation, code) for item in earlier]
-        triggers = [design.bind_archived_operation_trigger(bundle, operation, item, code) for item in templates]
-        oracles = [design.bind_archived_oracle_invocation(bundle, operation, item, code) for item in triggers]
-        bound = [design.bind_archived_called_return_names(bundle, operation, item, code) for item in oracles]
-        changed_triggers = [index for index, (before, after) in enumerate(zip(templates, triggers, strict=True), 1)
-                            if before != after]
-        changed_oracles = [index for index, (before, after) in enumerate(zip(triggers, oracles, strict=True), 1) if before != after]
-        changed_callees = [index for index, (before, after) in enumerate(zip(oracles, bound, strict=True), 1) if before != after]
-        if (changed_triggers or changed_oracles or changed_callees) and not archived_author_evidence(ancestor, operation, previous):
-            continue
+        bound, edits = normalize_archived_specifications(ancestor, bundle, operation, previous, code)
         direct = {req["id"] for req in material["direct"]}
         if ((rebuilt is not None and bound != rebuilt["answer"]["items"])
                 or design.specification_issues(operation, direct, {"items": bound}, scenario=material.get("scenario", {}).get("element"))
@@ -179,18 +188,13 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
                 return previous
             continue
         evidence = {
+            **edits,
             "prior_authored_specification": previous["receipt_sha256"],
             "bound_invocation_items": [i for i, (before, after) in enumerate(zip(earlier, bound, strict=True), 1)
                                        if before != after],
             "bound_source": code["path"] + "#" + code["locator"],
             "bound_source_sha256": code["sha256"],
         }
-        if changed_triggers:
-            evidence["bound_trigger_invocation_items"] = changed_triggers
-        if changed_oracles:
-            evidence["bound_oracle_invocation_items"] = changed_oracles
-        if changed_callees:
-            evidence["bound_called_return_items"] = changed_callees
         return phase.seal_specification_revision(runner.run, previous, bound, evidence)
     return None
 

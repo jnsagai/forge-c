@@ -5439,6 +5439,31 @@ def test_swe3_checks_the_exact_called_implementation_in_return_predicates(family
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_does_not_infer_a_clear_after_state_from_a_skipped_write(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Enable"
+    code = {"path": "driver.c", "locator": f"{operation}:L10-L14",
+            "text": f"void {operation}(Handle *h) {{ if (!TriggerMode(h)) {{ Enable(h); }} }}"}
+    item = {"statement": f"If trigger mode is selected, then the {operation} function shall leave the enable bit (ARM in CTRL) cleared.",
+            "oracle": "For trigger mode, observe that ARM is clear after the call.", "requirements": [],
+            "authority": f"Delivered source driver.c#{code['locator']}. The trigger branch skips the enable write. "
+                         "The remains-clear observation requires a clear ARM at entry."}
+    issue = design.preservation_precondition_issues(operation, item, code)
+    assert len(issue) == 1 and issue[0].startswith("SWE3_USPEC_PRESERVATION_PRECONDITION:ARM:")
+    assert issue[0] in design.specification_behavior_issues({}, operation, item, code)
+    preserved = {**item, "statement": item["statement"].replace("leave the enable bit (ARM in CTRL) cleared",
+                                                                "preserve the pre-call value of ARM in CTRL"),
+                 "oracle": "Observe that ARM equals its pre-call value."}
+    assert not design.preservation_precondition_issues(operation, preserved, code)
+    precondition = {**item, "statement": item["statement"].replace("mode is selected", "mode is selected and ARM is clear at entry")}
+    assert design.preservation_precondition_issues(operation, precondition, code)
+    assert not design.preservation_precondition_issues(operation, {**precondition, "oracle": "Set a clear ARM before the call."}, code)
+    different = {**item, "authority": item["authority"].replace("skips the enable write", "executes the enable write")}
+    assert not design.preservation_precondition_issues(operation, different, code)
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
 def test_swe3_reference_repair_can_bind_an_unranged_owning_operation(family):
     from forge_factory.lrtx import swe3_design as design
 
