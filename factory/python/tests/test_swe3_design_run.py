@@ -6241,6 +6241,11 @@ def test_swe3_register_inventory_reopens_unsupported_access_and_its_oracle(tmp_p
     assert design.reference_repair_scope(row, issues, fields) == {"response": None, "oracle": None}
     assert not design.register_map_access_issues(bundle, op, {"statement": "skip the optional helper",
                                                      "oracle": "Do not read OPTION. Verify the helper is skipped."}, code)
+    assert not design.register_map_access_issues(bundle, op, {"statement": "skip the optional helper",
+                                                     "oracle": "Do not set or read OPTION."}, code)
+    for oracle in ("Set or read OPTION.", "Do not set CTRL, then read OPTION.",
+                   "Do not set or read OPTION. Read OPTION again."):
+        assert design.register_map_access_issues(bundle, op, {"statement": "skip the optional helper", "oracle": oracle}, code)
     assert not design.register_map_access_issues(bundle, op, {"statement": "read CTRL", "oracle": "Set CTRL_EN."}, code)
     basic, extended = (f"{family}_MODE_BASIC", f"{family}_MODE_EXTENDED")
     dispatch = {"text": (

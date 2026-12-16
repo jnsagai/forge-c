@@ -2810,12 +2810,14 @@ def register_map_access_issues(bundle, op, item, code):
                re.findall(r"\bInstance\s*->\s*([A-Z][A-Z0-9]*)\b", strip_comments(source["text"]))}
     text = item["statement"] + "\n" + item["oracle"]
     prefix = rf"{re.escape(peripheral[1])}[xX]?_"
-    access = re.compile(rf"\b(?i:read|write|set|clear|keep|program|access)\s+(?:(?i:the|register|bit)\s+)?"
+    verbs = r"read|write|set|clear|keep|program|access"
+    access = re.compile(rf"\b(?i:{verbs})\s+(?:(?i:the|register|bit)\s+)?"
                         rf"(?:{prefix})?([A-Z][A-Z0-9_]*)\b")
+    negated = re.compile(rf"\b(?:no|never|not|without|doesn't|don't)\s+(?:(?:{verbs})\s+(?:or|nor)\s+)?$", re.I)
     referenced = set()
     for match in access.finditer(text):
         preceding = text[max(0, match.start() - 24):match.start()]
-        if re.search(r"\b(?:no|never|not|without|doesn't|don't)\s*$", preceding, re.I):
+        if negated.search(preceding):
             continue
         name = match[1].partition("_")[0]
         if name in members:
