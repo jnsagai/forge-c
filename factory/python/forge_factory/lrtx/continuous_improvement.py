@@ -12,6 +12,7 @@ import time
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, build_opener
@@ -22,8 +23,9 @@ from ..common import REPO_ROOT, canonical_json, sha256_bytes, utc_now
 from ..events.redact import redact_text
 
 ROLE = "continuous-improvement"
-TOOLS = ("list_improvement_briefs", "get_improvement_brief", "submit_improvement_proposal")
+TOOLS = ("list_improvement_briefs", "get_improvement_brief", "submit_improvement_proposal", "submit_report_assessment")
 REVIEWERS = ("supervisor", "maintainer")
+REPORT_RULE = "ten-minute-report"
 FRESH_S = 150
 MAX_FEED = 4 * 1024 * 1024
 MAX_BRIEF = 2048
@@ -33,6 +35,13 @@ MAINTENANCE = {"MAINTENANCE_DISPATCHED", "NEEDS_REPRODUCER_OR_FIX", "MAINTAINER_
 DIAGNOSIS = {"REPAIR_DIAGNOSIS_REQUIRED", "MAINTENANCE_REQUIRED"}
 
 RULES = {
+    REPORT_RULE: {
+        "category": "continuous-improvement",
+        "question": "Does the report support a concrete improvement or show ordinary work in progress?",
+        "experiment": "Compare the same scoped task and verified outcome in an isolated baseline and candidate replay.",
+        "measure": "Separate input tokens, completion tokens, elapsed time, verified progress and quality regressions.",
+        "guard": "Preserve the accepted evidence and require all pre-run role reviews for any proposed change.",
+    },
     "maintenance-diagnosis-wait": {
         "category": "resilience", "seconds": 60,
         "question": "Why does dispatched maintenance still need a diagnosis?",
@@ -58,6 +67,22 @@ class ModelProposal(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: str = Field(min_length=12, max_length=160)
     hypothesis: str = Field(min_length=18, max_length=260)
+
+
+class ProgressReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    line: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$")
+    order: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$")
+    run: str = Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$")
+    reported_at: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00Z$")
+    summary: str = Field(min_length=12, max_length=720)
+    evidence: list[str] = Field(default_factory=list, max_length=3)
+
+
+class ReportAssessment(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    disposition: Literal["OPPORTUNITY", "NO_CHANGE", "INSUFFICIENT_EVIDENCE"]
+    rationale: str = Field(min_length=12, max_length=300)
 
 
 def digest(value: dict) -> str:
@@ -196,9 +221,10 @@ class Store:
                 CREATE TABLE IF NOT EXISTS reviews (proposal TEXT NOT NULL, role TEXT NOT NULL, decision TEXT NOT NULL,
                     body TEXT NOT NULL, PRIMARY KEY (proposal, role));
                 CREATE TABLE IF NOT EXISTS approved (proposal TEXT PRIMARY KEY, body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS report_assessments (report TEXT PRIMARY KEY, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS heartbeats (role TEXT PRIMARY KEY, body TEXT NOT NULL);
             """)
-            for table in ("briefs", "proposals", "reviews", "approved"):
+            for table in ("briefs", "proposals", "reviews", "approved", "report_assessments"):
                 for operation in ("UPDATE", "DELETE"):
                     db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_no_{operation.lower()}
                         BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT, 'evidence is append-only'); END""")
@@ -244,10 +270,51 @@ class Store:
 
     def pending(self) -> list[dict]:
         with self.connect() as db:
-            rows = db.execute("""SELECT b.id, b.body FROM briefs b WHERE NOT EXISTS
-                (SELECT 1 FROM proposals p WHERE p.identity=b.identity) ORDER BY b.rowid DESC LIMIT 5""").fetchall()
+            rows = db.execute("""SELECT b.id, b.body FROM briefs b
+                WHERE NOT EXISTS (SELECT 1 FROM proposals p WHERE p.identity=b.identity)
+                AND NOT EXISTS (SELECT 1 FROM report_assessments a WHERE a.report=b.id
+                                AND json_extract(a.body, '$.disposition') != 'OPPORTUNITY')
+                ORDER BY CASE WHEN json_extract(b.body, '$.rule')=? THEN 0 ELSE 1 END, b.rowid DESC LIMIT 5""",
+                (REPORT_RULE,)).fetchall()
         return [{"evidence": row["id"], "rule": body["rule"], "line": body["facts"]["line"], "order": body["facts"]["order"]}
                 for row in rows if (body := json.loads(row["body"]))]
+
+    def record_report(self, report: ProgressReport) -> str:
+        if instant(report.reported_at) is None or any(not SHA256.fullmatch(ref) for ref in report.evidence):
+            raise ValueError("Invalid report time or evidence digest")
+        facts = {key: getattr(report, key) for key in ("line", "order", "run")}
+        identity = digest({**facts, "reported_at": report.reported_at})
+        body = {"identity": identity, "rule": REPORT_RULE, "facts": facts, "review_scope": "ISOLATED_QUALIFICATION",
+                "reported_at": report.reported_at, "summary": redact_text(report.summary)[0], "evidence": report.evidence}
+        key = digest(body)
+        with self.connect(write=True) as db:
+            db.execute("INSERT OR IGNORE INTO briefs VALUES (?,?,?)", (key, identity, canonical_json(body).decode()))
+            if db.execute("SELECT id FROM briefs WHERE identity=?", (identity,)).fetchone()["id"] != key:
+                raise ValueError("A different report has already been recorded for this time and run")
+        return key
+
+    def report_assessment(self, report: str) -> dict | None:
+        with self.connect() as db:
+            row = db.execute("SELECT body FROM report_assessments WHERE report=?", (report,)).fetchone()
+        if not row:
+            return None
+        record = json.loads(row["body"])
+        if record["report"] != report or record["sha256"] != digest({k: v for k, v in record.items() if k != "sha256"}):
+            raise ValueError("Sealed report assessment changed")
+        return record
+
+    def assess_report(self, report: str, model: str, skill: str, answer: ReportAssessment) -> dict:
+        if self.brief(report)["rule"] != REPORT_RULE:
+            raise ValueError("Report assessments require a recorded progress report")
+        body = {"report": report, "role": ROLE, "model": model, "skill_sha256": skill,
+                "disposition": answer.disposition, "rationale": redact_text(answer.rationale)[0]}
+        with self.connect(write=True) as db:
+            document = {**body, "sha256": digest(body)}
+            db.execute("INSERT OR IGNORE INTO report_assessments VALUES (?,?)", (report, canonical_json(document).decode()))
+        recorded = self.report_assessment(report)
+        if recorded != document:
+            raise ValueError("A different assessment has already been recorded")
+        return recorded
 
     def disposition(self, identity: str) -> dict | None:
         with self.connect() as db:
@@ -264,6 +331,8 @@ class Store:
 
     def propose(self, evidence_id: str, model: str, skill: str, answer: ModelProposal) -> str:
         brief = self.brief(evidence_id)
+        if brief["rule"] == REPORT_RULE and (self.report_assessment(evidence_id) or {}).get("disposition") != "OPPORTUNITY":
+            raise ValueError("Record an opportunity in the report assessment before proposing a change")
         plan = RULES[brief["rule"]]
         proposal = {"evidence": evidence_id, "scope": brief["review_scope"], "line": brief["facts"]["line"],
                     "rule": brief["rule"], "category": plan["category"], "model": model, "skill_sha256": skill,
@@ -370,6 +439,15 @@ def serve_mcp(store: Store, config: dict) -> None:
 
     server = MCPServer("forge-improvement-mcp", version="1.0.0")
 
+    def skill_digest() -> str:
+        path = (REPO_ROOT / config["skill"]).resolve()
+        if not path.is_relative_to(REPO_ROOT) or path.name != "SKILL.md":
+            raise ValueError("Invalid improvement skill path")
+        skill = path.read_text(encoding="utf-8")
+        if not skill.startswith(f"---\nname: {ROLE}\nversion: "):
+            raise ValueError("Versioned improvement skill required")
+        return sha256_bytes(skill.encode())
+
     @server.tool()
     def list_improvement_briefs() -> dict:
         """List up to five evidence-backed briefs awaiting an independent proposal."""
@@ -384,6 +462,8 @@ def serve_mcp(store: Store, config: dict) -> None:
                   "measure": plan["measure"]}
         if disposition := store.disposition(brief["identity"]):
             result["disposition"] = disposition
+        if brief["rule"] == REPORT_RULE and (assessment := store.report_assessment(evidence_id)):
+            result["assessment"] = assessment
         if len(canonical_json(result)) > MAX_BRIEF:
             raise ObservationUnavailable("IMPROVEMENT_BRIEF_TOO_LARGE")
         return result
@@ -391,15 +471,15 @@ def serve_mcp(store: Store, config: dict) -> None:
     @server.tool()
     def submit_improvement_proposal(evidence_id: str, question: str, hypothesis: str) -> dict:
         """Save an advisory proposal for supervisor and maintainer review."""
-        skill_path = (REPO_ROOT / config["skill"]).resolve()
-        if not skill_path.is_relative_to(REPO_ROOT) or skill_path.name != "SKILL.md":
-            raise ValueError("Invalid improvement skill path")
-        skill = skill_path.read_text(encoding="utf-8")
-        if not skill.startswith(f"---\nname: {ROLE}\nversion: "):
-            raise ValueError("Versioned improvement skill required")
         answer = ModelProposal(question=question, hypothesis=hypothesis)
-        proposal_id = store.propose(evidence_id, config["proposer"], sha256_bytes(skill.encode()), answer)
+        proposal_id = store.propose(evidence_id, config["proposer"], skill_digest(), answer)
         return store.disposition(store.brief(evidence_id)["identity"]) or {"proposal": proposal_id}
+
+    @server.tool()
+    def submit_report_assessment(evidence_id: str, disposition: str, rationale: str) -> dict:
+        """Record one evidence-based assessment for a delivered ten-minute progress report."""
+        answer = ReportAssessment(disposition=disposition, rationale=rationale)
+        return store.assess_report(evidence_id, config["proposer"], skill_digest(), answer)
 
     server.run("stdio")
 
@@ -452,8 +532,10 @@ def agent_cycle(config: dict, store: Store) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
-    parser.add_argument("command", choices=("run", "review", "status", "mcp", "cases", "brief", "submit"))
+    parser.add_argument("command", choices=("run", "review", "status", "mcp", "cases", "brief", "submit", "assess",
+                                           "record-report", "check-pre-run"))
     parser.add_argument("target", nargs="?")
+    parser.add_argument("--evaluations", type=Path)
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     config_path = args.config.resolve()
@@ -462,18 +544,35 @@ def main() -> None:
     if args.command == "mcp":
         serve_mcp(store, config)
         return
-    if args.command in {"cases", "brief", "submit"}:
+    if args.command == "record-report":
+        store.initialize()
+        report = ProgressReport.model_validate_json(sys.stdin.buffer.read(MAX_BRIEF + 1))
+        print(json.dumps({"evidence": store.record_report(report)}))
+        return
+    if args.command == "check-pre-run":
+        if not args.target or args.evaluations is None:
+            parser.error("check-pre-run requires the review request and --evaluations directory")
+        from .improvement_pre_run import check
+
+        result = check(Path(args.target), args.evaluations)
+        print(json.dumps(result))
+        raise SystemExit(0 if result["eligible"] else 2)
+    if args.command in {"cases", "brief", "submit", "assess"}:
         fields = {}
         tool = TOOLS[0]
         if args.command != "cases":
             if not args.target or not SHA256.fullmatch(args.target):
-                parser.error("brief and submit require an evidence ID")
+                parser.error("brief, submit and assess require an evidence ID")
             fields = {"evidence_id": args.target}
             tool = TOOLS[1]
         if args.command == "submit":
             answer = ModelProposal.model_validate_json(sys.stdin.buffer.read(MAX_BRIEF + 1))
             fields.update(answer.model_dump())
             tool = TOOLS[2]
+        if args.command == "assess":
+            answer = ReportAssessment.model_validate_json(sys.stdin.buffer.read(MAX_BRIEF + 1))
+            fields.update(answer.model_dump())
+            tool = TOOLS[3]
         result = asyncio.run(asyncio.wait_for(call_mcp(config_path, tool, fields), timeout=15))
         print(json.dumps(result, indent=2))
         return

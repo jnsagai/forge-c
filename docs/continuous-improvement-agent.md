@@ -26,6 +26,10 @@ PYTHONPATH=factory/python python -m forge_factory.lrtx.continuous_improvement \
 
 The proposer's approved MCP client commands are `cases`, `brief <evidence-id>`, and `submit <evidence-id>`. Supply the submission as a JSON object with `question` and `hypothesis` on standard input. The brief includes the proposal's current disposition after submission.
 
+The monitor records each delivered ten-minute report through `record-report`, with the timestamp, order, native run, sanitized summary and any supporting evidence digests. The same report reaches the proposer through `cases` and `brief`. The proposer uses `assess <evidence-id>` to record whether it supports a real improvement, needs more evidence, or calls for no change. An assessment can link an opportunity already under review without filing another proposal.
+
+For a qualified runtime change, the pre-run review binds the runtime manifest, qualification evidence, predecessor, successor and changed CAPAs. The proposer, author, inspector, supervisor and maintainer each evaluate the same request. The supervisor can admit the changed runtime after all five reviews approve all listed changes. This review is separate from permission to perform an isolated qualification and applies to a changed-runtime successor. An already-running order can continue using its pinned runtime and ordinary recovery checkpoints.
+
 ## Deploy on another Forge-C host
 
 1. Install the checkout in an approved local Python environment with the project's pinned MCP dependencies.

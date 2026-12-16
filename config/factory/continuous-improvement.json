@@ -1,7 +1,7 @@
 {
   "schema": "forge-c/continuous-improvement/1",
   "skill": "factory/skills/continuous-improvement/SKILL.md",
-  "mcp_tools": ["list_improvement_briefs", "get_improvement_brief", "submit_improvement_proposal"],
+  "mcp_tools": ["list_improvement_briefs", "get_improvement_brief", "submit_improvement_proposal", "submit_report_assessment"],
   "proposer": "gpt-subagent",
   "database": "~/.local/state/forge-c/continuous-improvement/evidence.sqlite3",
   "poll_seconds": 30,

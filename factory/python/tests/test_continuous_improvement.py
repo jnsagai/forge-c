@@ -1,12 +1,15 @@
 import asyncio
 import json
+import runpy
 import sqlite3
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from forge_factory.common import REPO_ROOT, utc_now
 from forge_factory.lrtx import continuous_improvement as improvement
+from forge_factory.lrtx import improvement_pre_run as pre_run
 
 
 def setup(tmp_path):
@@ -76,6 +79,98 @@ def test_local_reviewers_cannot_approve_an_omniverse_case(tmp_path):
         store.review(role, cfg, time.time())
     proposal = store.status()["recent_proposals"][0]
     assert proposal["reviews"] == {} and proposal["approval"] is None
+
+
+def test_each_delivered_report_requires_its_own_mcp_assessment(tmp_path):
+    store, _, cfg_path = setup(tmp_path)
+    def call(tool, **kwargs):
+        return asyncio.run(improvement.call_mcp(cfg_path, tool, kwargs))
+
+    first = improvement.ProgressReport(line="omniverse2", order="WO-001", run="RUN-001",
+                                       reported_at="2026-12-16T08:03:00Z", summary="Current inspection is within its normal operating time.")
+    second = first.model_copy(update={"reported_at": "2026-12-16T08:13:00Z"})
+    first_id, second_id = store.record_report(first), store.record_report(second)
+    assert first_id != second_id and store.record_report(first) == first_id
+    assert {row["evidence"] for row in call("list_improvement_briefs")["cases"]} == {first_id, second_id}
+    with pytest.raises(ValueError, match="different report"):
+        store.record_report(first.model_copy(update={"summary": "Changed the observed inspection timing."}))
+    assessed = call("submit_report_assessment", evidence_id=first_id, disposition="NO_CHANGE",
+                    rationale="Verified work progressed after the current inspection interval.")
+    assert call("get_improvement_brief", evidence_id=first_id)["assessment"]["sha256"] == assessed["sha256"]
+    assert [row["evidence"] for row in call("list_improvement_briefs")["cases"]] == [second_id]
+    answer = improvement.ModelProposal(question="Can the same evidence use fewer generated tokens?",
+                                       hypothesis="Restricting exact-field replies may reduce completion tokens.")
+    with pytest.raises(ValueError, match="Record an opportunity"):
+        store.propose(second_id, "gpt-subagent", "skill", answer)
+    call("submit_report_assessment", evidence_id=second_id, disposition="OPPORTUNITY",
+         rationale="Run a paired replay against the current evidence and measure accepted output.")
+    assert store.propose(second_id, "gpt-subagent", "skill", answer)
+    assert not call("list_improvement_briefs")["cases"]
+
+
+def test_pre_run_review_requires_all_agents_for_every_change_on_the_same_candidate(tmp_path):
+    def sealed(path, document):
+        path.write_text(json.dumps({**document, "sha256": improvement.digest(document)}))
+
+    request_path = tmp_path / "request.json"
+    request = {
+        "schema": "forge-c/improvement-pre-run-request/1", "line": "omniverse2",
+        "predecessor": "WO-001", "successor": "WO-002", "candidate": "a" * 64, "qualification": "b" * 64,
+        "changes": [{"id": "LCAPA-001", "evidence": "c" * 64}, {"id": "LCAPA-002", "evidence": "d" * 64}],
+    }
+    sealed(request_path, request)
+    outcomes = {
+        change["id"]: {"disposition": "APPROVE", "rationale": "The stated evidence meets the assigned role check."}
+        for change in request["changes"]
+    }
+    records = {}
+    for role in pre_run.ROLES:
+        status = pre_run.check(request_path, tmp_path)
+        assert not status["eligible"] and role in status["pending_roles"]
+        records[role] = {
+            "schema": "forge-c/improvement-pre-run-evaluation/1", "role": role, "actor": f"agent.{role}",
+            "request": improvement.digest(request), "role_receipt": improvement.digest({"role": role}), "changes": outcomes,
+        }
+        sealed(tmp_path / f"{role}.json", records[role])
+    assert pre_run.check(request_path, tmp_path)["eligible"]
+    rejected = {**outcomes, "LCAPA-002": {"disposition": "REVISE", "rationale": "The packet can still include unrelated source."}}
+    sealed(tmp_path / "inspector.json", {**records["inspector"], "changes": rejected})
+    status = pre_run.check(request_path, tmp_path)
+    assert not status["eligible"] and status["objections"] == {"inspector": {"LCAPA-002": "REVISE"}}
+    sealed(tmp_path / "inspector.json", {**records["inspector"], "changes": {"LCAPA-001": outcomes["LCAPA-001"]}})
+    with pytest.raises(ValueError, match="all changes"):
+        pre_run.check(request_path, tmp_path)
+    sealed(tmp_path / "inspector.json", records["inspector"])
+    sealed(request_path, {**request, "qualification": "e" * 64})
+    with pytest.raises(ValueError, match="exact candidate"):
+        pre_run.check(request_path, tmp_path)
+
+
+def test_swe3_supervisor_holds_an_improved_successor_while_any_role_is_pending(tmp_path, capsys):
+    wrapper = runpy.run_path(str(REPO_ROOT / "scripts/swe3_admission_with_role_reviews.py"))
+    controller_path = tmp_path / "controller.py"
+    controller_path.write_text('''
+def read(path):
+    return {"capa_id": "LCAPA-001"}
+
+def corrected_request(lane, orders, prior, request, rid, native=None):
+    return request.get("proposed_successor")
+
+def tick(lane, _, product):
+    return corrected_request(lane, None, lane / "WO-001", product, "RUN-001")
+''')
+    controller = runpy.run_path(str(controller_path))
+    inspected = []
+
+    def gate(lane, line, predecessor, successor, source, capa):
+        inspected.append((lane, line, predecessor, successor, source, capa))
+        return {"eligible": False, "pending_roles": ["inspector"], "objections": {}}
+
+    wrapper["bind"](controller, SimpleNamespace(check_successor=gate), "omniverse2")
+    assert controller["tick"](tmp_path, None, {}) is None and not inspected
+    assert controller["tick"](tmp_path, None, {"proposed_successor": {"work_order": "WO-002", "source": "source-1234567890abcdef"}}) is None
+    assert inspected == [(tmp_path, "omniverse2", "WO-001", "WO-002", "source-1234567890abcdef", "LCAPA-001")]
+    assert "AWAITING_ALL_ROLE_REVIEWS" in capsys.readouterr().out
 
 
 def test_stale_feed_never_counts_toward_progress_signal(tmp_path):
