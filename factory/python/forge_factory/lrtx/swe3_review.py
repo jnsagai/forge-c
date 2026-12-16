@@ -703,8 +703,9 @@ def specification_return_evidence(bundle, op, operation, item):
     if not code or any(operation.get(field) != code[bound] for field, bound in
                        (("path", "path"), ("locator", "locator"), ("source_sha256", "sha256"))):
         return None
-    claims = {field: item.get(field, "") for field in ("statement", "oracle")}
-    contradictions = uspec_return_claim_issues(code["text"], claims)
+    claims = {**{field: item.get(field, "") for field in ("statement", "oracle")},
+              "requirements": item.get("requirements", ())}
+    contradictions = uspec_return_claim_issues(code["text"], claims, bundle=bundle, operation=op)
     if contradictions:
         return tasks.source(RETURN_SOURCE_EVIDENCE, {
             "operation": op, "path": code["path"], "locator": code["locator"], "source_sha256": code["sha256"],

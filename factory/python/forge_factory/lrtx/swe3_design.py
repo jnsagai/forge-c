@@ -383,6 +383,9 @@ def operation_sources(bundle, operation):
     enum_evidence = enum_return_evidence(bundle, operation)
     if enum_evidence:
         excerpts = [*excerpts, *enum_evidence["sources"]]
+    readbacks = state_readback_operations(bundle, operation)
+    if readbacks:
+        excerpts = [*excerpts, *(bound["code"] for bound in readbacks.values())]
     if excerpts:
         original = code.get("support", [])
         seen = {(row["path"], row["locator"]) for row in original}
@@ -603,7 +606,72 @@ def finite_return_statuses(code):
     return values
 
 
-def uspec_return_claim_issues(operation_code, item):
+def direct_member_return(code):
+    return re.fullmatch(r"\s*return\s+([A-Za-z_]\w*)\s*->\s*([A-Za-z_]\w*)\s*;\s*}\s*", code.partition("{")[2])
+
+
+def state_readback_operations(bundle, operation):
+    """Bind named readback APIs to their delivered member and the owning operation's assignments."""
+    requirements = bundle.get("requirements", {})
+    catalog, functions = bundle.get("catalog", {}), bundle.get("functions", {})
+    signature = functions.get(operation)
+    if not signature or operation not in catalog:
+        return {}
+    allocated = defaultdict(set)
+    for requirement, row in requirements.items():
+        if operation in row.get("operations", ()):
+            for name in re.findall(r"\b(?:reported|read|observed)\s+(?:by|through|via|from)\s+([A-Za-z_]\w*)",
+                                   row.get("statement", "")):
+                allocated[name].add(requirement)
+    if not allocated:
+        return {}
+    code = strip_comments(catalog[operation]["text"])
+    owned = [(param["name"], match[1]) for param in signature.get("params", ())
+             if param["type"].count("*") == 1 and (match := POINTER_TYPE.search(param["type"]))]
+    readbacks = {}
+    for name, references in allocated.items():
+        if name == operation or name not in catalog or name not in functions:
+            continue
+        excerpt = catalog[name]
+        returned = direct_member_return(strip_comments(excerpt["text"]))
+        if not returned:
+            continue
+        receiver, member = returned.groups()
+        parameters = functions[name].get("params", ())
+        port = next((param["type"] for param in parameters if param["name"] == receiver), "")
+        if port.count("*") != 1 or not (value_type := POINTER_TYPE.search(port)):
+            continue
+        same_type = [parameter for parameter, owner_type in owned if owner_type == value_type[1]]
+        if len(same_type) != 1:
+            continue
+        parameter, = same_type
+        writes = re.findall(rf"\b{parameter}\s*->\s*{member}\s*=\s*({STATUS_LITERAL})\s*;", code)
+        if writes:
+            readbacks[name] = {"code": excerpt, "member": member, "owner": parameter,
+                               "values": frozenset(writes), "requirements": references}
+    return readbacks
+
+
+def distinguish_observed_returns(item, readbacks):
+    """Leave the owning operation's return claims visible while scoping a proven observer's result."""
+    result = dict(item)
+    for name, bound in readbacks.items():
+        if not bound["requirements"].intersection(item.get("requirements", ())):
+            continue
+        values = "|".join(sorted(bound["values"]))
+        member = bound["member"]
+        owning_handle = bound["owner"]
+        actor = rf"\b{re.escape(name)}\b(?:\s*\(\s*{owning_handle}\s*\))?(?:\s*,\s*which)?"
+        behavior = rf"(?:\s+(?:unconditionally\s+)?reads\s+{owning_handle}\s*->\s*{member}\s+and)?"
+        pattern = rf"({actor}{behavior}\s+)returns(\s+[`\"]?(?:{values})\b)"
+        for field in ("statement", "oracle"):
+            result[field] = re.sub(pattern, r"\1reports\2", result[field])
+    return result
+
+
+def uspec_return_claim_issues(operation_code, item, *, bundle=None, operation=None):
+    if bundle is not None and operation:
+        item = distinguish_observed_returns(item, state_readback_operations(bundle, operation))
     checks = contract_return_claim_issues(operation_code, item["statement"], oracle=item["oracle"],
                                          error="SWE3_USPEC_UNSUPPORTED_RETURN")
     if checks:
@@ -2385,7 +2453,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                 + oracle_instance_issues(bundle, op, item)
                 + direct_pointer_outcome_issues(bundle, op, item["statement"], item["oracle"]))
     if operation_code:
-        behavior.extend(uspec_return_claim_issues(operation_code["text"], item))
+        behavior.extend(uspec_return_claim_issues(operation_code["text"], item, bundle=bundle, operation=op))
         behavior.extend(assertion_predicate_bound_issues(operation_code, item))
         behavior.extend(indexed_call_issues(operation_code, cited))
         behavior.extend(register_switch_scope_issues(bundle, op, item, operation_code))
@@ -2864,7 +2932,7 @@ def direct_pointer_outcome_issues(bundle, op, *claims):
     if not certain:
         return []
     code = strip_comments(bundle.get("catalog", {}).get(op, {}).get("text", ""))
-    member_read = re.fullmatch(r"\s*return\s+([A-Za-z_]\w*)\s*->\s*[A-Za-z_]\w*\s*;\s*}\s*", code.partition("{")[2])
+    member_read = direct_member_return(code)
     parameters = bundle.get("functions", {}).get(op, {}).get("params", ())
     unguarded_read = member_read and any(p["name"] == member_read[1] and "*" in p["type"] for p in parameters)
     if not unguarded_read and not direct_bit_effects(bundle, (op,)).get(op):

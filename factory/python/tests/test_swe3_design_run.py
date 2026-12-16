@@ -3055,6 +3055,43 @@ def test_swe3_rejects_a_guaranteed_status_when_its_only_parents_precondition_is_
 
 
 @pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_does_not_confuse_proven_observer_state_with_the_owning_return(monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, swe3_review as review
+
+    operation, observer = f"HAL_{family}_Start", f"HAL_{family}_GetState"
+    state = f"{family}_STATE_BUSY"
+    parent = "SWR-002"
+    origin = {"path": "driver.c", "locator": f"{operation}:L10-L14", "sha256": "a" * 64,
+              "text": f"int {operation}(Handle *handle) {{ if (!handle) return HAL_ERROR; "
+                      f"handle->State = {state}; return HAL_OK; }}"}
+    reported = {"path": "driver.c", "locator": f"{observer}:L20-L22", "sha256": origin["sha256"],
+                "text": f"int {observer}(const Handle *handle) {{ return handle->State; }}"}
+    param = {"name": "handle", "type": "Handle *"}
+    bundle = {"catalog": {operation: origin, observer: reported},
+              "functions": {operation: {"params": [param]}, observer: {"params": [{**param, "type": "const Handle *"}]}},
+              "requirements": {parent: {"operations": [operation],
+                                        "statement": f"The busy state shall be reported by {observer}."}}}
+    contract = {"path": origin["path"], "locator": origin["locator"], "source_sha256": origin["sha256"]}
+    spec = {"statement": f"When the operation completes normally, the {operation} function shall report the busy "
+                         f"state through {observer}, which returns {state}.",
+            "oracle": f"{observer} unconditionally reads handle->State and returns {state}.", "requirements": [parent]}
+    monkeypatch.setattr(design, "bound_operation_sources", lambda *_: {"code": origin})
+    assert design.operation_sources(bundle, operation)["code"]["support"] == [reported]
+    assert not design.uspec_return_claim_issues(origin["text"], spec, bundle=bundle, operation=operation)
+    assert review.specification_return_evidence(bundle, operation, contract, spec) is None
+    false_return = {**spec, "oracle": spec["oracle"] + f" The owning service returns {state}."}
+    wrong_parent = {**spec, "requirements": []}
+    wrong_target = {**spec, "oracle": spec["oracle"].replace(observer, operation)}
+    for wrong in (false_return, wrong_parent, wrong_target):
+        issue, = design.uspec_return_claim_issues(origin["text"], wrong, bundle=bundle, operation=operation)
+        assert issue.startswith(f"SWE3_USPEC_UNSUPPORTED_RETURN:{state}:")
+        assert review.specification_return_evidence(bundle, operation, contract, wrong)
+    bundle["catalog"][observer] = {**reported, "text": reported["text"].replace("handle->State", "handle->Mode")}
+    assert not design.state_readback_operations(bundle, operation)
+    assert design.uspec_return_claim_issues(origin["text"], spec, bundle=bundle, operation=operation)
+
+
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
 def test_swe3_assertion_predicate_cannot_supply_the_returned_state(family):
     from forge_factory.lrtx import swe3_design as design
 
