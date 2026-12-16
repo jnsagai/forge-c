@@ -6220,6 +6220,27 @@ def test_swe3_binds_split_operation_citation_only_with_its_exact_range(family):
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_binds_a_damaged_owning_citation_within_its_original_line_range(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Start_DMA"
+    alias = f"Hal_{family}Start_DMA"
+    code = {"path": "drivers/peripheral.c", "locator": f"{operation}:L10-L14"}
+    bundle = {"functions": {operation: {}}}
+    original = {"authority": f"SC_01; IF_Setup; peripheral.c#{alias}:L11-L13"}
+
+    def bind(row, source=bundle):
+        issues = design.authority_issues(row, code)
+        return design.bound_ranged_operation_authority(source, operation, code, row, issues)
+
+    assert bind(original) == f"SC_01; IF_Setup; drivers/peripheral.c#{operation}:L11-L13"
+    assert bind(original, {"functions": {operation: {}, alias: {}}}) is None
+    for field, changed in (("peripheral.c", "mismatched/peripheral.c"), ("L11-L13", "L9-L13"),
+                           ("L11-L13", "L11-L17"), ("L11-L13", "L13-L11"), (alias, f"Hal_{family}Stop_DMA")):
+        assert bind({"authority": original["authority"].replace(field, changed)}) is None
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
 def test_swe3_register_inventory_reopens_unsupported_access_and_its_oracle(tmp_path, monkeypatch, family):
     from forge_factory.lrtx import swe3_design as design
 

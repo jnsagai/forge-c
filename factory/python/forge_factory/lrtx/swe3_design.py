@@ -2548,6 +2548,29 @@ def bound_split_operation_authority(bundle, operation, code, draft, issues):
     return authority[:reference.start()] + f"{path.as_posix()}#{location[0]}" + authority[reference.end():]
 
 
+def bound_ranged_operation_authority(bundle, operation, code, draft, issues):
+    """Keep the original cited lines when one damaged operation identifier resolves uniquely."""
+    if not code or not (authority := draft.get("authority")) or len(issues) != 1 or issues != authority_issues(draft, code):
+        return None
+    path = Path(code["path"])
+    references = [
+        cite for cite in C_LOCATOR.finditer(authority)
+        if cite["symbol"] and cite["symbol"] != operation and cite["file"] in {path.name, path.as_posix()}
+        and unambiguous_operation_spelling(bundle, operation, code, cite["symbol"])
+    ]
+    if len(references) != 1:
+        return None
+    reference, = references
+    last = f"-L{reference['end']}" if reference["end"] else ""
+    exact = f"{path.as_posix()}#{operation}:L{reference['start']}{last}"
+    owning_locations = [span for span in c_excerpt_locations(code) if span[:2] == (path, operation)]
+    restored = C_LOCATOR.fullmatch(exact)
+    if not restored or not resolves_c_locator(restored, owning_locations):
+        return None
+    result = authority[:reference.start()] + exact + authority[reference.end():]
+    return result if not authority_issues({"authority": result}, code) else None
+
+
 def bound_ranged_authority_case(operation, code, draft, issues):
     """Restore the case of the owning identifier in an otherwise exact authority locator."""
     if not code or not (authority := draft.get("authority")) or len(issues) != 1:
@@ -4227,7 +4250,8 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 def verify_reference_bindings(draft, pending):
                     code = mat.get("code")
                     exact = (bound_unranged_operation_authority(bundle, op, code, draft, pending)
-                             or bound_split_operation_authority(bundle, op, code, draft, pending))
+                             or bound_split_operation_authority(bundle, op, code, draft, pending)
+                             or bound_ranged_operation_authority(bundle, op, code, draft, pending))
                     if exact:
                         interfaces = {entry["id"] for entry in bundle.get("handoff", {}).get("design", {}).get("interfaces", [])}
                         authority = retain_architecture_authority(row["authority"], exact, scenario, interfaces,
