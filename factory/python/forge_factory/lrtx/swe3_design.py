@@ -2539,8 +2539,11 @@ def assertion_build_scope_issues(bundle, item, operation_code):
     """Keep a normative assertion obligation within the approved build configuration."""
     if not operation_code:
         return []
-    condition, _, response = item["statement"].partition(" shall ")
-    requests_assertion = re.match(r"\s*(?:invoke|call|execute)\s+(?:the\s+)?[`\"]?assert_failed\b", response, re.I)
+    statement = item.get("statement", "")
+    condition, _, response = statement.partition(" shall ")
+    requests_assertion = re.match(
+        r"\s*(?:invoke|call|execute|enter|terminate\s+via)\s+(?:the\s+)?[`\"]?assert_failed\b", response, re.I,
+    )
     variant = re.search(
         r"\b(?:USE_FULL_ASSERT|assert(?:ion)?[- ]enabled\s+(?:build|variant))\b"
         r"|\bassert_param\b\s+(?:is\s+)?(?:compiled|configured)\b[^;\n]{0,100}"
@@ -2552,7 +2555,7 @@ def assertion_build_scope_issues(bundle, item, operation_code):
     inconsistent_expansion = re.search(
         r"\bno[- ]op\s+assert(?:ion)?\s+(?:build|variant)\s*\(\s*[`\"]?assert_param[`\"]?"
         r"\s+(?:compiles|expands)\s+to\s+[^?;:\n]{1,80}\?[^:;\n]{1,80}:\s*\(?\s*[`\"]?assert_failed\b",
-        item["statement"] + "\n" + item.get("oracle", ""), re.I,
+        statement + "\n" + item.get("oracle", ""), re.I,
     )
     if not (oracle_variant or inconsistent_expansion or (requests_assertion and variant)):
         return []

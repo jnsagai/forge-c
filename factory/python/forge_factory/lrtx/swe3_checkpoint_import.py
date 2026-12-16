@@ -110,6 +110,7 @@ def archived_register_repair(order, bundle, unit, operation, contract, ancestors
                     if (issues := design.register_map_access_issues(bundle, operation, item, code)
                         + design.register_switch_scope_issues(bundle, operation, item, code)
                         + design.preservation_precondition_issues(operation, item, code)
+                        + design.assertion_build_scope_issues(bundle, item, code)
                         + design.unsupported_pointer_obligation_issues(item))}
         for index in sorted(contaminated):
             failures.setdefault(index, []).append(

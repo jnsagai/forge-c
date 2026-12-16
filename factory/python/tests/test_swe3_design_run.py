@@ -4254,6 +4254,11 @@ def test_uspec_normative_assertion_requires_an_approved_enabled_build(monkeypatc
     described = {"statement": f"When assert_param is compiled so that an invalid channel invokes assert_failed, "
                              f"the {operation} function shall invoke assert_failed before writing state."}
     assert design.assertion_build_scope_issues({}, described, code) == [issue]
+    enter = {"statement": f"When an assertion-enabled build is used and the capacity is invalid, the {operation} "
+                          "function shall enter assert_failed and retain the prior state."}
+    terminate = {**enter, "statement": enter["statement"].replace("enter assert_failed", "terminate via assert_failed")}
+    assert design.assertion_build_scope_issues({}, enter, code) == [issue]
+    assert design.assertion_build_scope_issues({}, terminate, code) == [issue]
     negative = {"statement": item["statement"].replace("shall invoke", "shall never invoke")}
     assert not design.assertion_build_scope_issues({}, negative, code)
     assert not design.assertion_build_scope_issues(
@@ -4264,9 +4269,11 @@ def test_uspec_normative_assertion_requires_an_approved_enabled_build(monkeypatc
     direct = {"text": code["text"] + "assert_failed(__FILE__, __LINE__);"}
     assert not design.assertion_build_scope_issues({}, item, direct)
     assert not design.assertion_build_scope_issues({}, described, direct)
+    assert not design.assertion_build_scope_issues({}, enter, direct)
     approved["assert_param_effect"] = "CHECK_SELECTED_DEFINITION"
     assert not design.assertion_build_scope_issues({}, item, code)
     assert not design.assertion_build_scope_issues({}, described, code)
+    assert not design.assertion_build_scope_issues({}, enter, code)
     assert not design.assertion_build_scope_issues({}, alternate_oracle, code)
 
 
