@@ -2223,16 +2223,17 @@ def bound_register_oracle_operation_case(bundle, operation, code, draft, issues)
 
 def bound_paired_operation_case(bundle, operation, code, draft, issues):
     """Keep the corrected authority and oracle when both cite the same mis-cased operation."""
-    if not code or set(draft) != {"authority", "oracle"} or len(issues) != 3:
+    if not code or set(draft) != {"authority", "oracle"} or len(issues) not in (2, 3):
         return None
     own = source_identifier_case_issues(draft["oracle"], {operation}, {operation}, "SWE3_USPEC_ORACLE_SYMBOL_CASE")
     if len(own) != 1:
         return None
-    auth = authority_issues(draft, code)
-    if sorted(issues) != sorted(own + auth + c_symbol_reference_issues(draft["oracle"], code, "SWE3_USPEC_ORACLE_REFERENCE")):
+    oracle_issues = own + c_symbol_reference_issues(draft["oracle"], code, "SWE3_USPEC_ORACLE_REFERENCE")
+    auth = [issue for issue in authority_issues(draft, code) if issue in issues]
+    if sorted(issues) != sorted(oracle_issues + auth):
         return None
     alias = own[0].split(":", 2)[1]
-    bound = bound_register_oracle_operation_case(bundle, operation, code, draft, [issue for issue in issues if issue not in auth])
+    bound = bound_register_oracle_operation_case(bundle, operation, code, draft, oracle_issues)
     loc = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", code["locator"])
     references = [ref for ref in C_LOCATOR.finditer(draft["authority"]) if ref["symbol"] == alias]
     if not bound or not loc or len(references) != 1:
@@ -3658,6 +3659,12 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             def verify_citation_fields(answer):
                 return verify_rows({"items": [{**row, **answer}]})
 
+            retry = {}
+            if isinstance(runner, tasks.TaskRunner) and (code := mat.get("code")):
+                retry = {
+                    "verified_retry": lambda draft, pending: bound_paired_operation_case(bundle, op, code, draft, pending),
+                    "verified_retry_sources": [tasks.source(code["path"] + "#" + code["locator"], code["text"])],
+                }
             fix = runner.perform(
                 "author",
                 f"correct-uspec-citation-fields-{op}-{index}",
@@ -3672,6 +3679,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 criteria=author_rules(bundle),
                 reserve=1500,
                 repair=repair,
+                **retry,
             )
             proposed = {"items": [{**row, **fix["answer"]}]}
             corrections.append(fix["receipt_sha256"])

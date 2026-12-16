@@ -3551,6 +3551,26 @@ def test_swe3_scoped_citation_correction_requests_only_the_proven_identifier(tmp
     assert not design.reference_identifier_choices({"oracle": {alias}}, [issue], {"text": source.replace(exact, alias)})
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_repairs_both_citations_when_only_the_oracle_flags_the_shared_case_alias(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op, alias = f"HAL_{family}_Stop", f"Hal_{family}_Stop"
+    code = {"path": "vendor/driver.c", "locator": f"{op}:L10-L14", "text": f"int {op}(void) {{ return HAL_OK; }}"}
+    bundle = {"functions": {op: {}}}
+    draft = {"authority": f"Delivered vendor/driver.c#{alias}:L10-L14 and approved SWR-004.",
+             "oracle": f"Observe HAL_OK following vendor/driver.c#{alias}:L10-L14."}
+    pending = design.source_identifier_case_issues(draft["oracle"], {op}, {op}, "SWE3_USPEC_ORACLE_SYMBOL_CASE")
+    pending += design.c_symbol_reference_issues(draft["oracle"], code, "SWE3_USPEC_ORACLE_REFERENCE")
+    assert len(pending) == 2
+    assert design.bound_paired_operation_case(bundle, op, code, draft, pending) == {
+        field: text.replace(alias, op) for field, text in draft.items()
+    }
+    assert not design.bound_paired_operation_case(bundle, op, code, draft, [*pending, "SWE3_USPEC_UNSUPPORTED_RETURN:HAL_BUSY"])
+    wrong_range = {**draft, "authority": draft["authority"].replace("L10-L14", "L40-L44")}
+    assert not design.bound_paired_operation_case(bundle, op, code, wrong_range, pending)
+
+
 def test_swe3_citation_without_line_numbers_resolves_in_the_named_c_file():
     from forge_factory.lrtx import swe3_design as design
 

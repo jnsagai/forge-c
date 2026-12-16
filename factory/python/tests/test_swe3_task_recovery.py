@@ -319,6 +319,8 @@ def test_swe3_variant_retry_confirms_exact_source_bindings(tmp_path, monkeypatch
     assert swe3_design.bound_variant_retry(original, {"text": (code["text"] + "\n") * 2}, draft, issues) is None
     schema = tasks.obj(items=tasks.array(swe3_design.spec_item_schema({"SWR-002"}), 1))
     packets = []
+    full_evidence = [tasks.source("full-authoring-evidence", "requirement detail " * 400)]
+    exact_evidence = [tasks.source("verified-c-excerpt", code["text"])]
 
     class Recovery:
         scope = {"operation": op}
@@ -336,9 +338,15 @@ def test_swe3_variant_retry_confirms_exact_source_bindings(tmp_path, monkeypatch
     def call(packet, *, timeout=None, **kw):
         packets.append(packet)
         if len(packets) == 1:
+            assert "full-authoring-evidence" in {source["path"] for source in packet["sources"]}
             return {"errors": [], "doc": draft}
         if len(packets) == 2:
             assert packet["previous"] is None and packet["output_reserve"] == 1500 and timeout == 180
+            names = {source["path"] for source in packet["sources"]}
+            assert "verified-c-excerpt" in names and "full-authoring-evidence" not in names
+            focused_bytes = sum(len(source["text"].encode()) for source in packet["sources"])
+            original_bytes = sum(len(source["text"].encode()) for source in packets[0]["sources"])
+            assert focused_bytes < original_bytes
             correction, = packet["output_schema"]["properties"]["correction"]["enum"]
             evidence = json.loads(packet["sources"][-1]["text"])
             assert evidence == {"correction": correction, "fields": expected}
@@ -348,12 +356,14 @@ def test_swe3_variant_retry_confirms_exact_source_bindings(tmp_path, monkeypatch
                 return {"errors": [], "doc": {"correction": "different-correction", "accepted": True}}
             return {"errors": [], "doc": {"correction": correction, "accepted": accept}}
         assert packet["output_schema"] == schema
+        assert "full-authoring-evidence" in {source["path"] for source in packet["sources"]}
         return {"errors": [], "doc": expected}
 
     monkeypatch.setattr(tasks.structured, "call", call)
     def perform():
-        return runner.perform("author", f"split-{op}", "Separate the build variants.", [], schema,
-                              lambda answer: [] if answer == expected else issues, verified_retry=bind)
+        return runner.perform("author", f"split-{op}", "Separate the build variants.", full_evidence, schema,
+                              lambda answer: [] if answer == expected else issues, verified_retry=bind,
+                              verified_retry_sources=exact_evidence)
 
     if accept is None:
         runner.draft_recovery = Recovery()

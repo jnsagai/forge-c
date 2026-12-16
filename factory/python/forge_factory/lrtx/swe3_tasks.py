@@ -148,6 +148,7 @@ class TaskRunner:
         request_timeout=None,
         retry_fields=None,
         verified_retry=None,
+        verified_retry_sources=None,
     ):
         if return_review_proposal and role != "inspector":
             raise ValueError("SWE3_ONLY_INSPECTOR_MAY_PARTITION_CHECKS")
@@ -160,12 +161,14 @@ class TaskRunner:
             return self._perform(
                 role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal,
                 receipt_only, proposal_only, include_retained_author_receipt, request_timeout, retry_fields, verified_retry,
+                verified_retry_sources,
             )
         finally:
             structured.RECOVERY_WORKSPACE.reset(binding)
 
     def _perform(self, role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal,
-                 receipt_only, proposal_only, include_retained_author_receipt, request_timeout, retry_fields, verified_retry):
+                 receipt_only, proposal_only, include_retained_author_receipt, request_timeout, retry_fields, verified_retry,
+                 verified_retry_sources):
         if not re.fullmatch(r"[a-zA-Z0-9._-]{1,180}", task):
             raise ValueError("SWE3_INVALID_TASK_ID")
         model = self.roles[role]
@@ -210,7 +213,8 @@ class TaskRunner:
             task_instructions = instructions
             if confirmation or verified:
                 correction, answer = (confirmation, grant["answer"]) if confirmation else verified
-                next_sources = [*sources, source("validated-scoped-correction", {"correction": correction, "fields": answer})]
+                confirmation_sources = verified_retry_sources if verified and verified_retry_sources is not None else sources
+                next_sources = [*confirmation_sources, source("validated-scoped-correction", {"correction": correction, "fields": answer})]
                 reply_schema = obj(correction={"enum": [correction]}, accepted={"type": "boolean"})
                 task_instructions = (
                     "Review the supervisor's verified correction against the sealed evidence and assigned scope. "
