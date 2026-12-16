@@ -8,9 +8,10 @@ from functools import lru_cache
 from ..common import load_yaml, sha256_bytes, sha256_file
 from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
-from .swe3_design import (REGISTER_CLEAR_EVIDENCE, WEAK_CALLBACK_EVIDENCE, assertion_evidence, authority_placeholder,
+from .swe3_design import (INSTANCE_CAPABILITY_EVIDENCE, REGISTER_CLEAR_EVIDENCE, WEAK_CALLBACK_EVIDENCE, assertion_evidence,
+                          authority_placeholder,
                           bind_authority_digests, claimed_return_statuses, contradicts_register_clear_mask,
-                          enum_return_evidence, lock_return_evidence, op_material,
+                          enum_return_evidence, instance_capability_evidence, lock_return_evidence, op_material,
                           operation_sources, register_clear_claims, register_clear_groups, rules,
                           unsupported_pointer_obligation_issues, upstream_assertion_discrepancies, uspec_return_claim_issues,
                           weak_callback_claim)
@@ -614,11 +615,14 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
               if key == "IQ-12" and digests else detail) for key, detail in checks]
     trace_check = [row for row in trace if row[0] == "IQ-12"]
     undefined_pointer = any(source["path"] == UNSUPPORTED_POINTER_EVIDENCE for source in sources)
-    behavior_check = [row for row in checks if row[0] == "IQ-02"] if return_evidence or undefined_pointer else []
+    excluded_instances = any(source["path"] == INSTANCE_CAPABILITY_EVIDENCE for source in sources)
+    behavior_evidence = return_evidence or undefined_pointer or excluded_instances
+    behavior_check = [row for row in checks if row[0] == "IQ-02"] if behavior_evidence else []
+    testability_check = [row for row in checks if row[0] == "IQ-06"] if excluded_instances else []
     field_evidence = {"register_field_groups": register_field_groups} if register_field_groups else {}
     current_sources = [*sources, digests] if digests else sources
     reusable_sources = [source for source in sources if source["path"] not in {
-        AUTHORITY_PLACEHOLDER_EVIDENCE, UNSUPPORTED_POINTER_EVIDENCE,
+        AUTHORITY_PLACEHOLDER_EVIDENCE, UNSUPPORTED_POINTER_EVIDENCE, INSTANCE_CAPABILITY_EVIDENCE,
     }]
     authority_check = trace_check if any(source["path"] == AUTHORITY_PLACEHOLDER_EVIDENCE for source in sources) else []
 
@@ -630,6 +634,9 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
             evidence = [*sources, return_evidence] if return_evidence else sources
             retained.update(inspect(runner, scope, behavior_check, evidence,
                                     first=94 if undefined_pointer else 92, guided=guided, **field_evidence))
+        if testability_check:
+            retained.update(inspect(runner, scope, testability_check, current_sources, first=95,
+                                    guided=guided, **field_evidence))
         return retained
 
     if guided:
@@ -681,6 +688,10 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
 def specification_item_sources(bundle, op, sources, spec, item):
     result = [*sources, tasks.source(spec, item)]
     code = bundle.get("catalog", {}).get(op)
+    text = "\n".join(item.get(field, "") for field in ("authority", "statement", "oracle"))
+    cited = set(re.findall(r"\b[A-Za-z_]\w*\b", text))
+    if excluded := instance_capability_evidence(bundle, op, code, referenced=cited):
+        result.append(tasks.source(INSTANCE_CAPABILITY_EVIDENCE, excluded))
     returns = claimed_return_statuses((item.get("statement", ""),), item.get("oracle", ""))
     if code and returns and (binding := lock_return_evidence(bundle, code["text"])) and binding["status"] in returns:
         result.append(tasks.source("approved-lock-return", binding))
@@ -770,7 +781,8 @@ def inspect_operation_items(runner, unit, op, operation, items, bundle, profile,
     if reuse_only and not tasks.CHECKPOINT_IMPORT.get():
         raise ValueError("SWE3_PARTIAL_VERDICTS_REQUIRE_CHECKPOINT_IMPORT")
     checks = [(row["id"], str(row)) for row in profile["uspec_quality"]["individual"]]
-    sources = [*op_material(bundle, unit, op), tasks.source("unit-design", operation)]
+    sources = [source for source in op_material(bundle, unit, op) if source["path"] != INSTANCE_CAPABILITY_EVIDENCE]
+    sources.append(tasks.source("unit-design", operation))
     prior_design_sources = equivalent_design_sources(runner, unit, op, operation) if guided else ()
     register_field_groups = register_clear_groups(bundle, op)
     verdicts = {}

@@ -508,6 +508,88 @@ def upstream_assertion_discrepancies(bundle, operation, material):
     return result
 
 
+INSTANCE_CAPABILITY_EVIDENCE = "sealed-hardware-instance-predicates"
+
+
+@lru_cache(maxsize=8)
+def sealed_instance_predicates(source, delivery, prefix):
+    """Recognize explicit membership lists without choosing an unproven preprocessor branch."""
+    definitions = defaultdict(list)
+    unknown = set()
+    directives = re.compile(r"(?m)^[ \t]*#[ \t]*(define|undef)[ \t]+(IS_[A-Z0-9_]+_INSTANCE)\b"
+                            r"((?:[^\n]*\\\n)*[^\n]*)")
+    instance = re.compile(rf"{re.escape(prefix)}\d+(?:_S|_NS)?")
+    for path, digest in delivery:
+        raw = input_file(source, path).read_bytes()
+        if sha256_bytes(raw) != digest:
+            raise ValueError(f"SWE3_INSTANCE_AUTHORITY_CHANGED:{path}")
+        clean = strip_comments(raw.decode("utf-8"))
+        for directive in directives.finditer(clean):
+            kind, predicate, body = directive.groups()
+            function = re.fullmatch(r"\(([A-Za-z_]\w*)\)[ \t]+(.+)", body.replace("\\\n", " "))
+            if kind != "define" or not function:
+                unknown.add(predicate)
+                continue
+            terms = re.sub(r"[()\s]", "", function[2]).split("||")
+            comparisons = [term.partition("==") for term in terms]
+            if not all(lhs == function[1] and equality and instance.fullmatch(rhs) for lhs, equality, rhs in comparisons):
+                unknown.add(predicate)
+                continue
+            first = clean.count("\n", 0, directive.start()) + 1
+            last = first + directive[0].count("\n")
+            definitions[predicate].append({
+                "path": path, "locator": f"{predicate}:L{first}-L{last}", "sha256": digest,
+                "text": directive[0],
+                "instances": sorted({rhs.removesuffix("_S").removesuffix("_NS") for _, _, rhs in comparisons}),
+            })
+    return {predicate: entries for predicate, entries in definitions.items() if predicate not in unknown}
+
+
+def instance_capability_evidence(bundle, op, code, *, referenced=None):
+    """Bind a positive C instance guard that excludes every approved named instance."""
+    rule = swe3_module.rules(bundle).get("oracle_instances")
+    if not rule or not code or "source" not in bundle or not op.startswith(tuple(rule["operation_prefixes"])):
+        return []
+    digest = bundle.get("files", {}).get(rule["manual"])
+    scope = {rule["prefix"] + str(number) for number in rule["valid_numbers"]}
+    if not digest or not scope:
+        return []
+    text = strip_comments(code["text"])
+    guards = list(re.finditer(
+        r"\bif\s*\(\s*(IS_[A-Z0-9_]+_INSTANCE)\s*\(\s*[A-Za-z_]\w*(?:\s*->\s*Instance)?\s*\)"
+        r"\s*(?:!=\s*(?:RESET|0U?))?\s*\)\s*\{", text,
+    ))
+    if not guards:
+        return []
+    headers = tuple(sorted((row["path"], row["sha256"]) for row in bundle["delivery"]["files"]
+                           if row["path"].endswith((".c", ".h"))))
+    definitions = sealed_instance_predicates(bundle["source"], headers, rule["prefix"])
+    evidence = []
+    for guard in guards:
+        predicate = guard[1]
+        variants = definitions.get(predicate, ())
+        if not variants or any(scope.intersection(row["instances"]) for row in variants):
+            continue
+        end = _balanced(text, guard.end() - 1, "{", "}")
+        if end == -1:
+            continue
+        guarded_body = text[guard.end():end - 1]
+        calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", guarded_body)) - {"if", "for", "while", "switch", "sizeof"}
+        members = set(re.findall(r"->\s*([A-Z][A-Z0-9_]*)\b", guarded_body))
+        if referenced is not None and not referenced.intersection({predicate, *calls, *members}):
+            continue
+        evidence.append({
+            "predicate": predicate, "guard": guard[0].removesuffix("{").rstrip(),
+            "guarded_body": guarded_body.strip(),
+            "operation": {key: code[key] for key in ("path", "locator", "sha256")},
+            "approved_scope": {"instances": sorted(scope), "manual": rule["manual"], "sha256": digest},
+            "definitions": variants, "approved_instances_matching": [],
+            "application": "Every delivered definition excludes all named instances in the approved scope. "
+                           "Use the supplied C condition to determine which path applies on an approved instance.",
+        })
+    return evidence
+
+
 def op_material(bundle, unit, op, *, include_readbacks=True):
     mat = operation_sources(bundle, op) if include_readbacks else operation_sources(bundle, op, include_readbacks=False)
     row = mat["code"]
@@ -535,6 +617,8 @@ def op_material(bundle, unit, op, *, include_readbacks=True):
         sources.append(tasks.source(e["path"] + "#" + e["locator"], e["text"]))
     if mat.get("assertions"):
         sources.append(tasks.source("approved-assertion-configuration", mat["assertions"]))
+    if excluded := instance_capability_evidence(bundle, op, row):
+        sources.append(tasks.source(INSTANCE_CAPABILITY_EVIDENCE, excluded))
     return sources
 
 

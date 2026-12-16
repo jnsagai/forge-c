@@ -1,9 +1,73 @@
 import json
 
 import pytest
+from forge_factory.common import sha256_file
+from forge_factory.lrtx import swe3_design as design
 from forge_factory.lrtx import swe3_review as review
 from forge_factory.lrtx import swe3_tasks as tasks
 from forge_factory.lrtx.swe3_disposition import inspector_records
+
+
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_closed_instance_predicate_is_supplied_only_to_the_author_and_affected_item(tmp_path, monkeypatch, family):
+    operation = f"HAL_{family}_Stop"
+    predicate = f"IS_{family}_EXTENDED_INSTANCE"
+    helper = f"{family}_DisableExtended"
+    header = tmp_path / "device.h"
+    header.write_text(
+        f"#if defined(SECURE)\n#define {predicate}(x) (((x) == {family}1_S) || \\\n"
+        f"  ((x) == {family}1_NS) || ((x) == {family}8_S))\n"
+        f"#else\n#define {predicate}(x) (((x) == {family}1_NS) || ((x) == {family}8_NS))\n#endif\n"
+    )
+    code = {"path": "driver.c", "locator": f"{operation}:L10-L14", "sha256": "a" * 64,
+            "text": f"void {operation}(Handle *h) {{ if ({predicate}(h->Instance) != RESET) {{ {helper}(h); }} }}"}
+    rule = {"manual": "reference.md", "prefix": family, "operation_prefixes": [f"HAL_{family}_"],
+            "valid_numbers": ["2", "3", "4", "5"]}
+    monkeypatch.setattr(design.swe3_module, "rules", lambda _: {"oracle_instances": rule})
+    bundle = {"source": tmp_path, "files": {"reference.md": "b" * 64}, "manifest": {"target": {}},
+              "delivery": {"files": [{"path": "device.h", "sha256": sha256_file(header)}]},
+              "catalog": {operation: code}, "handoff": {"design": {"interfaces": []}}}
+    monkeypatch.setattr(design, "operation_sources", lambda *a, **k: {
+        "code": code, "scenario": {}, "signature": {}, "direct": [], "scenario_requirements": [],
+        "applicability": [], "hardware": [],
+    })
+    author = design.op_material(bundle, {"id": "SWU-HAL-01", "responsibility": "Stop the peripheral"}, operation)
+    selected = [source for source in author if source["path"] == design.INSTANCE_CAPABILITY_EVIDENCE]
+    assert len(selected) == 1
+    facts, = json.loads(selected[0]["text"])
+    assert facts["predicate"] == predicate and facts["approved_instances_matching"] == []
+    assert facts["approved_scope"]["instances"] == [family + str(number) for number in range(2, 6)]
+    assert len(facts["definitions"]) == 2 and facts["guarded_body"] == f"{helper}(h);"
+    item = {"authority": f"Review the branch that invokes {helper}.", "statement": "Preserve the accepted scope.", "oracle": ""}
+    assert selected[0] in review.specification_item_sources(bundle, operation, [], "USPEC-HAL-01-01001", item)
+    unconnected = {**item, "authority": "Review the return status."}
+    assert selected[0] not in review.specification_item_sources(bundle, operation, [], "USPEC-HAL-01-01002", unconnected)
+    assert not design.instance_capability_evidence(bundle, operation, {**code, "text": code["text"].replace("!=", "==")})
+
+    original = header.read_text()
+    for changed in (original.replace(f"{family}8_NS", f"{family}2_NS"),
+                    original.replace(f"((x) == {family}8_NS)", "supports_extended(x)"),
+                    original + f"#undef {predicate}\n"):
+        header.write_text(changed)
+        bundle["delivery"]["files"][0]["sha256"] = sha256_file(header)
+        assert not design.instance_capability_evidence(bundle, operation, code)
+
+
+def test_swe3_instance_evidence_reopens_only_correctness_and_testability(monkeypatch):
+    frozen = [tasks.source("operation-source", "Sealed operation")]
+    capability = tasks.source(design.INSTANCE_CAPABILITY_EVIDENCE, {"approved_instances_matching": []})
+    checks = [(f"IQ-{index:02d}", f"Criterion {index}") for index in range(1, 13)]
+    inspected = []
+
+    def inspect(_runner, _scope, assigned, evidence, *, receipt_only=False, **_kwargs):
+        inspected.append(([key for key, _ in assigned], evidence, receipt_only))
+        return {key: {"receipt": "retained" if receipt_only else "rechecked"} for key, _ in assigned}
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    result = review.inspect_specification(object(), "USPEC-HAL-01-01001", checks, [*frozen, capability], guided=True)
+    assert inspected == [([key for key, _ in checks], frozen, True),
+                         (["IQ-02"], [*frozen, capability], False), (["IQ-06"], [*frozen, capability], False)]
+    assert {key for key, value in result.items() if value["receipt"] == "rechecked"} == {"IQ-02", "IQ-06"}
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI"])
