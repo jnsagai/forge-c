@@ -1150,6 +1150,14 @@ def design_operation(runner, bundle, unit, op, repair=None):
                     and (runner.previous or getattr(runner, "draft_recovery", None))):
                 result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria,
                                         receipt_only=True)
+                if result is None and runner.previous and state_readback_operations(bundle, op):
+                    previous_sources = [source for source in op_material(bundle, unit, op, include_readbacks=False)
+                                        if source["path"] != INSTANCE_CAPABILITY_EVIDENCE]
+                    if directly_written:
+                        previous_sources.append(sources[-1])
+                    if previous_sources != sources:
+                        result = runner.perform("author", task, instructions, previous_sources, schema, verify,
+                                                criteria=criteria, receipt_only=True)
                 if result is None:
                     result = recover_contract_identifiers(runner, task, op, signature, code, instructions, sources,
                                                           schema, verify, criteria)

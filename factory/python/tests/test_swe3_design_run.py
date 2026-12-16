@@ -3039,6 +3039,35 @@ def test_swe3_new_capability_evidence_reuses_guided_reviews_for_other_criteria(m
     assert result == {**prior, **{key: {"receipt": f"fresh-{family}-{key}"} for key in fresh}}
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_contract_reuses_valid_receipt_when_related_readback_evidence_expands(monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
+
+    operation = f"HAL_{family}_Start"
+    code = f"void {operation}(Handle *handle) {{ handle->State = BUSY; }}"
+    bundle = {"functions": {operation: {"returns": "void", "params": [{"name": "handle", "type": "Handle *"}]}},
+              "catalog": {operation: {"text": code}}}
+    core = tasks.source("delivered-C", code)
+    getter = tasks.source("related-state-getter", f"HAL_{family}_GetState")
+    capability = tasks.source(design.INSTANCE_CAPABILITY_EVIDENCE, {"approved_instances_matching": []})
+    monkeypatch.setattr(design, "op_material", lambda *_, include_readbacks=True:
+                        [core, getter, capability] if include_readbacks else [core, capability])
+    monkeypatch.setattr(design, "state_readback_operations", lambda *_: {"state": getter})
+    existing = {"answer": {"parameters": []}, "receipt_sha256": "exact-existing-receipt"}
+
+    def author(_runner, role, task, _prompt, sources, _schema, _verify, **kwargs):
+        assert role == "author" and task == f"design-{operation}"
+        assert kwargs["receipt_only"] and capability not in sources
+        if [source["path"] for source in sources] == ["delivered-C", "direct-pointer-writes"]:
+            return existing
+        return None
+
+    monkeypatch.setattr(tasks.TaskRunner, "perform", author)
+    runner = object.__new__(tasks.TaskRunner)
+    runner.previous = True
+    assert design.design_operation(runner, bundle, {}, operation) == existing
+
+
 @pytest.mark.parametrize("module", ["TIM", "SPI"])
 def test_swe3_contract_shows_pointer_writes_without_invalidating_approved_receipts(monkeypatch, module):
     import json
