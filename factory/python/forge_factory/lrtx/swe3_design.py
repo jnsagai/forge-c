@@ -1693,6 +1693,41 @@ def bound_oracle_operation(op, material, row, issues):
     return {alias: op}
 
 
+def bound_operation_trigger(bundle, operation, item, code):
+    """Resolve an abbreviated owning API only when the trigger names it as a delivered invocation."""
+    parts = operation.split("_")
+    if (not code or len(parts) < 4 or parts[0] not in {"HAL", "LL"} or "source" not in bundle
+            or code["locator"].partition(":")[0] != operation):
+        return None
+    prefix, actor, _ = item["statement"].partition(f"the {operation} function shall ")
+    if not actor or not re.match(r"(?:When|If)\s+", prefix):
+        return None
+    aliases = {"_".join(parts[:index] + parts[index + 1:]) for index in range(2, len(parts) - 1)}
+    mentions = list(re.finditer(
+        r"\b(?:invokes?|calls?|dispatch(?:es)?)\b[^,.;\n]*?\b(?:via|through)\s+`?([A-Za-z_]\w*)\b", prefix,
+    ))
+    if len(mentions) != 1 or (alias := mentions[0][1]) not in aliases or alias in bundle.get("functions", {}):
+        return None
+    source = [location for location in c_excerpt_locations(code) if location[:2] == (Path(code["path"]), operation)]
+    if not any(cite["symbol"] == operation and resolves_c_locator(cite, source)
+               for cite in C_LOCATOR.finditer(item["authority"])):
+        return None
+    delivery = tuple(sorted((entry["path"], entry["sha256"]) for entry in bundle.get("delivery", {}).get("files", ())
+                            if entry["path"].endswith((".c", ".h"))))
+    _, delivered = sealed_vendor_identifiers(bundle["source"], delivery, parts[1])
+    if operation not in delivered or alias in delivered:
+        return None
+    return mentions[0].span(1), alias
+
+
+def bind_archived_operation_trigger(bundle, operation, item, code):
+    if not (binding := bound_operation_trigger(bundle, operation, item, code)):
+        return item
+    (start, end), _ = binding
+    statement = item["statement"]
+    return {**item, "statement": statement[:start] + operation + statement[end:]}
+
+
 def bound_citation_symbols(row, operation_code, oracle_suffix, interfaces):
     code = strip_comments(operation_code["text"])
     text = row["response"] + "\n" + row["oracle"]
@@ -2177,6 +2212,10 @@ def specification_behavior_issues(bundle, op, item, operation_code):
         names.extend(f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {symbol}"
                      for alias, symbol in callback_identifier_bindings(operation_code, cited).items()
                      if alias.casefold() == symbol.casefold() and alias not in reported)
+        if binding := bound_operation_trigger(bundle, op, item, operation_code):
+            alias = binding[1]
+            names = [issue for issue in names if issue.split(":", 2)[1] != alias]
+            names.append(f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {op}")
     behavior = (repeated_call_effect_issues(item["statement"])
                 + preserved_register_oracle_issues(item)
                 + unsupported_pointer_obligation_issues(item)

@@ -5356,6 +5356,36 @@ def test_swe3_records_an_unselected_assertion_build_as_applicability(tmp_path, m
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_corrects_an_abbreviated_delivered_trigger_from_exact_source(tmp_path, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Transfer_Notify"
+    alias = f"HAL_{family}_Notify"
+    source = f"void {operation}(void) {{}}\n"
+    (tmp_path / "driver.c").write_text(source)
+    code = {"path": "driver.c", "locator": f"{operation}:L1-L1", "text": source,
+            "sha256": design.sha256_bytes(source.encode())}
+    bundle = {"source": tmp_path, "functions": {operation: {}}, "delivery": {"files": [code]},
+              "handoff": {"design": {"note": f"{alias} is the architecture responsibility label."}}}
+    item = {"statement": f"When the caller invokes the notification via {alias}, the {operation} function shall preserve its state.",
+            "authority": f"Delivered source driver.c#{code['locator']}.", "oracle": "Observe the state after the call.",
+            "requirements": []}
+    assert not design.vendor_identifier_issues(bundle, operation, item["statement"])
+    issue = f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {operation}"
+    assert issue in design.specification_behavior_issues(bundle, operation, item, code)
+    revised = design.bind_archived_operation_trigger(bundle, operation, item, code)
+    assert revised == {**item, "statement": item["statement"].replace(alias, operation)}
+    assert issue not in design.specification_behavior_issues(bundle, operation, revised, code)
+    for different in (
+        {**item, "authority": item["authority"].replace("driver.c", "another.c")},
+        {**item, "statement": item["statement"].replace("invokes the notification via", "has an interface labelled")},
+    ):
+        assert design.bind_archived_operation_trigger(bundle, operation, different, code) == different
+    official = {**bundle, "functions": {operation: {}, alias: {}}}
+    assert design.bind_archived_operation_trigger(official, operation, item, code) == item
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
 def test_swe3_reference_repair_can_bind_an_unranged_owning_operation(family):
     from forge_factory.lrtx import swe3_design as design
 

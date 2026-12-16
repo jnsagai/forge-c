@@ -527,18 +527,27 @@ def test_swe3_checkpoint_rebinds_only_the_archived_owning_invocation(tmp_path, m
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
-def test_swe3_reuses_sealed_authoring_when_a_task_prompt_changes(tmp_path, monkeypatch, family):
+@pytest.mark.parametrize("abbreviated_trigger", [False, True])
+def test_swe3_reuses_sealed_authoring_when_a_task_prompt_changes(tmp_path, monkeypatch, family, abbreviated_trigger):
     from forge_factory.lrtx.swe3_checkpoint_import import replay_authored_specifications
 
     root, ancestor = tmp_path / "new", tmp_path / "old"
-    operation = f"HAL_{family}_Enable"
+    operation = f"HAL_{family}_Interface_Enable"
+    alias = f"HAL_{family}_Enable"
     unit = {"id": "SWU-HAL-01"}
     scope = f"{unit['id']}-{operation}"
     order = {"order_sha256": tasks.identity("old"), "units": [unit], "roles": {"author": "author"}}
     contract = {"answer": {"purpose": "Enable the selected interface."}}
-    code = {"path": "driver.c", "locator": f"{operation}:L10-L14", "text": f"int {operation}(void) {{}}"}
+    source = f"int {operation}(void) {{}}"
+    (tmp_path / "driver.c").write_text(source)
+    code = {"path": "driver.c", "locator": f"{operation}:L1-L1", "text": source,
+            "sha256": swe3_design.sha256_bytes(source.encode())}
+    bundle = {"source": tmp_path, "functions": {operation: {}}, "delivery": {"files": [code]},
+              "handoff": {"design": {"note": f"{alias} is the architecture label."}}}
     item = {"statement": f"The {operation} function shall return HAL_OK.", "requirements": [],
             "authority": f"Delivered source driver.c#{code['locator']}.", "oracle": "Observe HAL_OK on return."}
+    if abbreviated_trigger:
+        item["statement"] = f"When the caller invokes the notification via {alias}, the {operation} function shall return HAL_OK."
     role = {"role": "swe3-author", "model": "author", "skill": "versioned-author-skill"}
     proposal = {**role, "task": f"propose-uspec-{operation}", "answer": {"items": [item]}, "key": tasks.identity("proposal")}
     proposal["receipt_sha256"] = tasks.identity(proposal)
@@ -561,18 +570,26 @@ def test_swe3_reuses_sealed_authoring_when_a_task_prompt_changes(tmp_path, monke
     monkeypatch.setattr(swe3_design, "operation_sources", lambda *_: {"code": code, "direct": []})
     runner = type("Replay", (), {"run": root})()
     ancestors = [(ancestor, order)]
-    assert replay_authored_specifications(order, {}, runner, unit, operation, contract, ancestors) == specification
+    result = replay_authored_specifications(order, bundle, runner, unit, operation, contract, ancestors)
+    if abbreviated_trigger:
+        expected = {**item, "statement": item["statement"].replace(alias, operation)}
+        assert result["answer"]["items"] == [expected]
+        assert result["bound_trigger_invocation_items"] == [1]
+        assert result["prior_authored_specification"] == specification["receipt_sha256"]
+    else:
+        assert result == specification
     corrections_path = Path("tasks") / correction["task"] / f"{correction['key']}.json"
-    assert tasks.read(root / corrections_path) == correction
+    if not abbreviated_trigger:
+        assert tasks.read(root / corrections_path) == correction
 
     def changed_behavior(*_):
         return ["SWE3_USPEC_REGISTER_MAP_ACCESS:an invalid hardware access requires rework"]
 
     with monkeypatch.context() as changes:
         changes.setattr(swe3_design, "specification_behavior_issues", changed_behavior)
-        assert replay_authored_specifications(order, {}, runner, unit, operation, contract, ancestors) is None
+        assert replay_authored_specifications(order, bundle, runner, unit, operation, contract, ancestors) is None
     (ancestor / corrections_path).unlink()
-    assert replay_authored_specifications(order, {}, runner, unit, operation, contract, ancestors) is None
+    assert replay_authored_specifications(order, bundle, runner, unit, operation, contract, ancestors) is None
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])

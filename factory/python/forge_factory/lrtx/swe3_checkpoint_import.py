@@ -153,7 +153,12 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
             continue
         material = design.operation_sources(bundle, operation)
         code = material.get("code")
-        bound = [design.bind_operation_template(item, operation, code) for item in earlier]
+        templates = [design.bind_operation_template(item, operation, code) for item in earlier]
+        bound = [design.bind_archived_operation_trigger(bundle, operation, item, code) for item in templates]
+        changed_triggers = [index for index, (before, after) in enumerate(zip(templates, bound, strict=True), 1)
+                            if before != after]
+        if changed_triggers and not archived_author_evidence(ancestor, operation, previous):
+            continue
         direct = {req["id"] for req in material["direct"]}
         if ((rebuilt is not None and bound != rebuilt["answer"]["items"])
                 or design.specification_issues(operation, direct, {"items": bound}, scenario=material.get("scenario", {}).get("element"))
@@ -176,6 +181,8 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
             "bound_source": code["path"] + "#" + code["locator"],
             "bound_source_sha256": code["sha256"],
         }
+        if changed_triggers:
+            evidence["bound_trigger_invocation_items"] = changed_triggers
         return phase.seal_specification_revision(runner.run, previous, bound, evidence)
     return None
 
