@@ -1,0 +1,19 @@
+[Unit]
+Description=Forge-C deterministic SWE.3 checkpoint preflight
+ConditionPathIsDirectory=@NATIVE_ORDER_DETAIL@
+
+[Service]
+Type=oneshot
+Slice=forge-qualification.slice
+Environment=FORGE_REPO_ROOT=@NATIVE_RUNTIME@
+Environment=FORGE_DATA_ROOT=@NATIVE_DATA_ROOT@
+Environment=PYTHONPATH=@NATIVE_RUNTIME@/factory/python
+ExecStart=/usr/bin/flock --nonblock --conflict-exit-code 0 @CPU_WORKER_ROOT@/worker.lock @PYTHON@ -B @CPU_WORKER_ROOT@/swe3_cpu_preflight.py @NATIVE_ORDER_DETAIL@ @CPU_WORKER_ROOT@/preflight --jobs 12 --active-only
+Nice=10
+CPUWeight=25
+CPUQuota=1200%
+MemoryHigh=48G
+MemoryMax=68G
+IOWeight=25
+TimeoutStartSec=12min
+UMask=0077

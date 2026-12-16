@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodically recheck new sealed Forge-C SWE.3 checkpoints
+
+[Timer]
+OnCalendar=*-*-* *:01/5:40
+AccuracySec=15s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
