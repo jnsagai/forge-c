@@ -13,6 +13,7 @@ from tempfile import TemporaryDirectory
 from ..brownfield.api_index import _range as c_definition_range
 from ..brownfield.scope import _balanced, _split_top, index as index_c, strip_comments
 from ..common import load_yaml, sha256_bytes
+from ..governance.vendor_recovery import unqualified_input_assertion
 from ..inspection import ears
 from ..inspection.views import plantuml_jar
 from . import swe3_diagrams as diagrams
@@ -485,11 +486,7 @@ def upstream_assertion_discrepancies(bundle, operation, material):
     macro, = selected
     result = []
     for requirement in material["direct"]:
-        subject, _, response = requirement["statement"].partition(" shall ")
-        assertion = re.search(r"(?:^\s*assert|[,;]\s*asserting|\band\s+assert) on "
-                              r"(?:an? )?invalid (?:input|argument|parameter)\b", response, re.I)
-        scope = " ".join((subject, requirement.get("precondition", ""), response))
-        if not assertion or re.search(r"\b(?:USE_FULL_ASSERT|assert(?:ion)?[- ]enabled)\b", scope, re.I):
+        if not unqualified_input_assertion(requirement["statement"], requirement.get("precondition")):
             continue
         approved_disposition = any(
             row["requirement"] == requirement["id"] and macro["path"] in row.get("source", "")
