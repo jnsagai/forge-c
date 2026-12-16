@@ -7,7 +7,7 @@ import math
 import os
 import re
 from collections import Counter, defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from forge_factory.lrtx import swe3_tasks as tasks
@@ -17,7 +17,7 @@ def timestamp(value):
     parsed = datetime.fromisoformat(value)
     if parsed.tzinfo is None:
         raise ValueError("A timezone is required")
-    return parsed.astimezone(timezone.utc)
+    return parsed.astimezone(UTC)
 
 
 def native_visits(root):
@@ -45,7 +45,7 @@ def capture_rows(root, order, start, end, visits):
             continue
         stamp = re.match(r"^(\d{8}T\d{6})-", path.name)
         if stamp:
-            name_time = datetime.strptime(stamp[1], "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+            name_time = datetime.strptime(stamp[1], "%Y%m%dT%H%M%S").replace(tzinfo=UTC)
             if not start <= name_time < end:
                 continue
         try:
@@ -97,7 +97,7 @@ def cohort_kpis(rows):
     first = [row for row in joined if row["visit"]["attempt"] == 1]
     retries = [row for row in matched_usage if row["visit"]["attempt"] > 1]
     wall = sorted(row["wall"] / 1000 for row in rows if row["wall"] is not None)
-    pairs = list(zip(rows, rows[1:]))
+    pairs = list(zip(rows[:-1], rows[1:], strict=True))
     repeated = sum(len(os.path.commonprefix((a["message_bytes"], b["message_bytes"]))) for a, b in pairs)
     message_bytes = sum(len(b["message_bytes"]) for _, b in pairs)
     token_sum = sum(row["prompt"] + row["output"] for row in complete_usage)
@@ -160,7 +160,7 @@ def main():
     parser.add_argument("--active-only", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
-    end = args.end or datetime.now(timezone.utc).replace(second=0, microsecond=0)
+    end = args.end or datetime.now(UTC).replace(second=0, microsecond=0)
     start = args.start or end - timedelta(minutes=args.lookback_minutes)
     if start >= end or not args.capture.is_dir():
         parser.error("Provide an existing capture directory and a nonempty measurement window")

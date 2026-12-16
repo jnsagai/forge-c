@@ -4,7 +4,6 @@ from unittest.mock import patch
 
 from forge_factory.lrtx import swe3_design as design
 
-
 SIGNATURE = "the SWE.3 checker accepts named selector cases that reach an excluded register"
 
 

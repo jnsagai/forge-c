@@ -7,7 +7,6 @@ from tempfile import TemporaryDirectory
 
 from forge_factory.lrtx import swe3_review as review
 
-
 SIGNATURE = "the SWE.3 inspector receives a delegated register postcondition without the cited callee body"
 EVIDENCE = "delivered-uspec-callee-definitions"
 
@@ -32,7 +31,11 @@ def exercise(root, peripheral):
     definition, = json.loads(evidence["text"])
     assert definition["path"] == path and definition["sha256"] == digest
     assert definition["locator"].endswith(":L2-L2") and "target->CTRL = saved_value;" in definition["text"]
-    for oracle in (f"Verify that {helper}x_Configure is called.", f"Read STATUS and verify DONE is set after {helper}x_Configure."):
+    unrelated = (
+        f"Verify that {helper}x_Configure is called.",
+        f"Read STATUS and verify DONE is set after {helper}x_Configure.",
+    )
+    for oracle in unrelated:
         assert EVIDENCE not in {source["path"] for source in review.specification_item_sources(
             bundle, operation, [], "USPEC-X", {**item, "oracle": oracle},
         )}

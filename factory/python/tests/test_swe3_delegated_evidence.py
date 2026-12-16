@@ -2,8 +2,9 @@ import hashlib
 import json
 
 import pytest
-
-from forge_factory.lrtx import swe3_design as design, swe3_review as review, swe3_tasks as tasks
+from forge_factory.lrtx import swe3_design as design
+from forge_factory.lrtx import swe3_review as review
+from forge_factory.lrtx import swe3_tasks as tasks
 
 
 @pytest.mark.parametrize("peripheral", ["COUNTER", "SERIAL", "CONVERTER"])

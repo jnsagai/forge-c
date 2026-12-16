@@ -1,5 +1,4 @@
 import pytest
-
 from forge_factory.lrtx import swe3_design as design
 
 

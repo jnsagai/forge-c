@@ -3829,7 +3829,7 @@ reproducers:
   remedy: Bind the oracle's explicitly separate default spy only when the enabled branch, non-null preinstalled callback, distinct override test setup, and observed source call agree. Preserve the normative statement, structured trace, and test scope for independent inspection.
 - id: RPR-230
   script: rpr230_swe3_named_selector_register_scope.py
-  sha256: f667cf701b46ab72f00caec9b564ca9c8d722fb5d75259dd25f53ef3d05a35aa
+  sha256: bdc4f65a2dc21438b825c5d7a31f17e87caddc3c93ce9c38e0ddb2ec71dbc086
   symptom_signature: the SWE.3 checker accepts named selector cases that reach an excluded register
   observed_in: Omniverse2 TIM SWE.3 run 23 retained two specifications with named channel ranges outside the approved register map and accepted a third draft that promised dispatch into the excluded branches.
   baseline_revision: f7b13d2907e574945246132798ae6faa8fe3d6a9
@@ -3843,7 +3843,7 @@ reproducers:
   remedy: Resolve named ranges and positive dispatch obligations to delivered cases and validate each referenced register against the approved map.
 - id: RPR-231
   script: rpr231_swe3_delegated_register_effect.py
-  sha256: 878ebe3aec35c4717da9f507f590396636cc2a7f5030723b4d25c6a0995fc444
+  sha256: 6af71956e1c03b715d415f324852c9a6dbe9fca97c0f25efe65465c84ada1713
   symptom_signature: the SWE.3 inspector receives a delegated register postcondition without the cited callee body
   observed_in: Omniverse2 TIM SWE.3 run 23 retained a verdict accepting an output-enable oracle even though the delivered configuration helper restores the earlier enable state.
   baseline_revision: 58d2264e5cf4f53e1ec02d8f94fb55e9b668e275
