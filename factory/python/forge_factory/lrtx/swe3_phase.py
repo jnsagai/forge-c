@@ -459,7 +459,10 @@ def independent_item_reviews(entries, slots, inspect, announce):
 
 def staged_design(root, order, bundle, criteria, runner):
     from . import swe3_review as review
-    from .swe3_checkpoint_import import REGISTER_REPAIR_FRONTIER, has_checkpoint, import_checkpoints, imported_item_verdicts
+    from .swe3_checkpoint_import import (
+        REGISTER_REPAIR_FRONTIER, archived_register_repair, has_checkpoint, import_checkpoints, imported_item_verdicts,
+        replay_authored_specifications,
+    )
     from .swe3_workproducts import operation_items, operation_record
 
     imported_units = import_checkpoints(root, order, bundle, criteria, runner) if NATIVE_BATCH.get() else {}
@@ -557,6 +560,10 @@ def staged_design(root, order, bundle, criteria, runner):
                     root, bundle, unit, pending, original_units[uid], unit_designs, chain((nearest,), previous), check_ids,
                     repair_plans,
                 ))
+            case_lineage = ()
+            if runner.previous and any(receipt.get("prior_contract_receipt") for receipt in unit_designs.values()):
+                case_lineage = tuple((path, orders.load_order(path)) for path in previous_orders(root, runner.previous)
+                                     if path != root)
             result = {}
             for row in ready:
                 op = row["operation"]
@@ -576,6 +583,15 @@ def staged_design(root, order, bundle, criteria, runner):
                     if op in repair_plans:
                         return repair_retained_specifications(root, runner, bundle, unit, op, unit_designs[op],
                                                               repair_plans[op])
+                    contract = unit_designs[op]
+                    if case_lineage and contract.get("prior_contract_receipt"):
+                        with tasks.importing_checkpoints():
+                            restored = replay_authored_specifications(order, bundle, runner, unit, op, contract, case_lineage)
+                        if restored:
+                            return restored
+                        plan = archived_register_repair(order, bundle, unit, op, contract, case_lineage, root=root)
+                        if plan:
+                            return repair_retained_specifications(root, runner, bundle, unit, op, contract, plan)
                     receipt = design.spec_operation(runner, bundle, unit, op, unit_designs[op])
                     if op in prior_items:
                         old_items = operation_items(unit, row, prior_items[op], original_units[uid])

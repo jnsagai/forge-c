@@ -593,6 +593,63 @@ def test_swe3_reuses_sealed_authoring_when_a_task_prompt_changes(tmp_path, monke
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_retains_authoring_after_a_confirmed_contract_case_edit(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx.swe3_checkpoint_import import replay_authored_specifications
+
+    root, ancestor = tmp_path / "successor", tmp_path / "previous"
+    op = f"HAL_{family}_Start"
+    canonical = f"IS_{family}_INSTANCE"
+    alias = canonical.replace("IS_", "Is_")
+    unit = {"id": "SWU-HAL-01"}
+    order = {"order_sha256": tasks.identity("older"), "units": [unit], "roles": {"author": "author"}}
+    old_contract = {"purpose": f"Check {alias} before changing state."}
+    code = {"path": "driver.c", "locator": f"{op}:L1-L1", "text": f"int {op}(void) {{return HAL_OK;}}"}
+    item = {"statement": f"The {op} function shall return HAL_OK.", "requirements": [],
+            "authority": f"Delivered source driver.c#{code['locator']}.", "oracle": "Observe HAL_OK on return."}
+
+    def seal(where, task, answer, key=None, **extra):
+        body = {"task": task, "answer": answer, "key": key or tasks.identity(task),
+                "role": "swe3-author", "model": "author", **extra}
+        receipt = {**body, "receipt_sha256": tasks.identity(body)}
+        tasks.save(where / "tasks" / task / (body["key"] + ".json"), receipt)
+        return receipt
+
+    draft = seal(ancestor, f"design-{op}", old_contract)
+    confirmation_task = f"bind-contract-identifiers-{op}"
+    confirmation = seal(root, confirmation_task, {"symbols": {alias: canonical}})
+    corrected = {"purpose": old_contract["purpose"].replace(alias, canonical)}
+    new_contract = seal(root, f"design-{op}", corrected, key=draft["key"],
+                        prior_contract_receipt=draft["receipt_sha256"], identifier_receipt=confirmation["receipt_sha256"])
+    proposal = seal(ancestor, f"propose-uspec-{op}", {"items": [item]})
+    spec_identity = tasks.identity({"proposal": proposal["receipt_sha256"], "corrections": [], "items": [item]})
+    specification = seal(ancestor, f"spec-{op}", {"items": [item]}, key=spec_identity,
+                         authored_receipt=proposal["receipt_sha256"], correction_receipts=[])
+    scope = f"{unit['id']}-{op}"
+    swe3_phase.checkpoint(ancestor, order, scope, "operation-contract", lambda: draft)
+    swe3_phase.checkpoint(ancestor, order, scope, "operation-specifications", lambda: specification)
+    swe3_phase.checkpoint(ancestor, order, unit["id"], "specification-review", lambda: {"items": {}})
+    monkeypatch.setattr(swe3_design, "operation_sources", lambda *_: {"code": code, "direct": []})
+
+    def no_exact_prompt(*_):
+        raise tasks.CheckpointImportMiss("retain previous authoring if verified")
+
+    monkeypatch.setattr(swe3_design, "spec_operation", no_exact_prompt)
+    runner = type("Replay", (), {"run": root})()
+
+    def replay(contract):
+        return replay_authored_specifications(order, {}, runner, unit, op, contract, [(ancestor, order)])
+
+    assert replay(new_contract) == specification
+    assert not list((root / "tasks").glob("inspect-*"))
+    changed = seal(root, f"design-{op}", {"purpose": corrected["purpose"] + " Clear its state."}, key=draft["key"],
+                   prior_contract_receipt=draft["receipt_sha256"], identifier_receipt=confirmation["receipt_sha256"])
+    assert replay(changed) is None
+    tasks.save(root / "tasks" / f"design-{op}" / (draft["key"] + ".json"), new_contract)
+    (root / "tasks" / confirmation_task / (confirmation["key"] + ".json")).unlink()
+    assert replay(new_contract) is None
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
 def test_swe3_import_preserves_exact_siblings_of_a_register_scope_repair(tmp_path, monkeypatch, family):
     from forge_factory.lrtx.swe3_checkpoint_import import REGISTER_REPAIR_FRONTIER, import_unit
 

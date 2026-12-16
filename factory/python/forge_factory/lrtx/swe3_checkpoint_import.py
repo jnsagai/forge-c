@@ -1,5 +1,6 @@
 """Revalidate independent SWE.3 checkpoints before a successor starts fresh work."""
 
+import json
 import re
 import time
 
@@ -30,7 +31,45 @@ def imported_item_verdicts(root, order, scope, specification, items):
     return saved["items"]
 
 
-def archived_register_repair(order, bundle, unit, operation, contract, ancestors):
+def confirmed_contract_case_edit(root, ancestor, order, operation, previous, current):
+    """Keep author work when the author confirmed an exact spelling change to its input contract."""
+    digest = current.get("identifier_receipt", "")
+    if (not root or not previous or current.get("prior_contract_receipt") != previous.get("receipt_sha256")
+            or not re.fullmatch(r"[a-f0-9]{64}", digest)):
+        return False
+    key = previous.get("key", "")
+    task = f"design-{operation}"
+    if not re.fullmatch(r"[a-f0-9]{64}", key) or any(
+        row.get("key") != key or row.get("task") != task or row.get("role") != "swe3-author"
+        or row.get("model") != order["roles"]["author"] for row in (previous, current)
+    ):
+        return False
+    relative = f"tasks/{task}/{key}.json"
+    if (tasks.checked_receipt(ancestor / relative, key) != previous
+            or tasks.checked_receipt(root / relative, key) != current):
+        return False
+    confirmation = f"bind-contract-identifiers-{operation}"
+    for path in (root / "tasks" / confirmation).glob("*.json"):
+        if not re.fullmatch(r"[a-f0-9]{64}", path.stem):
+            continue
+        receipt = tasks.checked_receipt(path, path.stem)
+        if (not receipt or receipt["receipt_sha256"] != digest or receipt.get("task") != confirmation
+                or receipt.get("role") != "swe3-author" or receipt.get("model") != order["roles"]["author"]):
+            continue
+        spellings = receipt["answer"].get("symbols", {})
+        if not isinstance(spellings, dict) or not spellings or any(
+            not isinstance(exact, str) or not design.C_IDENTIFIER.fullmatch(alias)
+            or not design.C_IDENTIFIER.fullmatch(exact) or alias == exact or alias.casefold() != exact.casefold()
+            for alias, exact in spellings.items()
+        ):
+            return False
+        before = json.dumps(previous["answer"], ensure_ascii=False)
+        after = json.loads(design.C_IDENTIFIER.sub(lambda token: spellings.get(token[0], token[0]), before))
+        return after == current["answer"]
+    return False
+
+
+def archived_register_repair(order, bundle, unit, operation, contract, ancestors, *, root=None):
     """Use a sealed operation as a repair baseline when a register check affects individual items."""
     from . import swe3_phase as phase
 
@@ -45,7 +84,8 @@ def archived_register_repair(order, bundle, unit, operation, contract, ancestors
             prior_contract = phase.checkpoint(ancestor, earlier, unit["id"], "contracts").get(operation)
         else:
             continue
-        if not prior_contract or prior_contract["answer"] != contract["answer"]:
+        if not prior_contract or (prior_contract["answer"] != contract["answer"] and not confirmed_contract_case_edit(
+                root, ancestor, order, operation, prior_contract, contract)):
             continue
         previous = phase.checkpoint(ancestor, earlier, scope, "operation-specifications")
         task, key = previous.get("task", ""), previous.get("key", "")
@@ -141,12 +181,15 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
     scope = f"{uid}-{operation}"
     archived = []
     for ancestor, earlier in ancestors:
-        if (unit not in earlier["units"] or has_checkpoint(ancestor, uid, "specification-review")
+        if (unit not in earlier["units"]
                 or any(earlier.get(key) != order.get(key) for key in AUTHOR_EVIDENCE_BINDINGS)
                 or not has_checkpoint(ancestor, scope, "operation-specifications")):
             continue
-        if (has_checkpoint(ancestor, scope, "operation-contract")
-                and phase.checkpoint(ancestor, earlier, scope, "operation-contract")["answer"] == contract["answer"]):
+        if not has_checkpoint(ancestor, scope, "operation-contract"):
+            continue
+        prior_contract = phase.checkpoint(ancestor, earlier, scope, "operation-contract")
+        if ((prior_contract["answer"] == contract["answer"] and not has_checkpoint(ancestor, uid, "specification-review"))
+                or confirmed_contract_case_edit(runner.run, ancestor, order, operation, prior_contract, contract)):
             archived.append((ancestor, phase.checkpoint(ancestor, earlier, scope, "operation-specifications")))
     if not archived:
         return None
@@ -255,7 +298,7 @@ def import_unit(root, order, bundle, criteria, runner, unit, original, ancestors
         op = row["operation"]
         scope = f"{uid}-{op}"
         if op not in ready and not has_checkpoint(root, scope, "operation-specifications"):
-            plan = archived_register_repair(order, bundle, unit, op, contracts[op], ancestors)
+            plan = archived_register_repair(order, bundle, unit, op, contracts[op], ancestors, root=root)
             if plan:
                 previous, archived_items, failures = plan
                 mapped = operation_items(unit, row, {"answer": {"items": archived_items}}, original)
