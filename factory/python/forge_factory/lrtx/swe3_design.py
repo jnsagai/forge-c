@@ -2909,6 +2909,19 @@ def register_switch_scope_issues(bundle, op, item, code):
     ))
     if not guarded:
         values.update(explicit_switch_range(condition, selector, {branch[1] for branch in branches}))
+    dispatch_claim = re.match(
+        r"(?i)^(?:execute|enter|run|select|take)\s+"
+        r"(?!(?:the\s+)?(?:no|neither|default|fallback|error)\b)[^,.;]{0,60}\b(?:branch|case)\b",
+        clauses["response"],
+    )
+    if dispatch_claim and not guarded:
+        named = r"[A-Z][A-Z0-9_]*"
+        exact = re.search(
+            rf"\b{selector}\s+(?:selector\s+)?(?:is\s+)?(?P<values>{named}(?:\s*(?:,|or\b)\s*{named})*)\b",
+            condition,
+        )
+        if exact:
+            values.update(C_IDENTIFIER.findall(exact["values"]))
     if unguarded_success:
         stem = re.escape(switch[1].upper())
         numbers = re.findall(r"\d+", unsupported["numbers"])
