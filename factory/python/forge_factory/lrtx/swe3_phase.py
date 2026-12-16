@@ -263,7 +263,8 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
         authority_binding = design.bound_manual_field_authority(original["authority"], bundle.get("authorities", ()), issues)
         event_binding = design.bound_event_isolation_statement(bundle, operation, original, issues)
         item_schema = design.spec_item_schema(parents)
-        correction_sources = []
+        callee_evidence = design.specification_callee_evidence(bundle, operation, original)
+        correction_sources = [callee_evidence] if callee_evidence else []
         brief = (
             "Correct only the inherited specification against the supplied implementation and failed checks. "
             "Preserve its supported behavior, parent requirements and test intent. "

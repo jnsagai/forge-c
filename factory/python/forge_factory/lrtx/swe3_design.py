@@ -5138,6 +5138,31 @@ def sealed_same_file_functions(source, path, digest):
     return functions
 
 
+DELEGATED_SPECIFICATION_EVIDENCE = "delivered-uspec-callee-definitions"
+
+
+def specification_callee_evidence(bundle, operation, item):
+    """Bind the helpers a specification cites to unique definitions called by its operation."""
+    code = bundle.get("catalog", {}).get(operation)
+    if "source" not in bundle or not code or not all(code.get(key) for key in ("path", "sha256", "text")):
+        return None
+    names = set(C_IDENTIFIER.findall(" ".join(item.get(field, "") for field in ("authority", "statement", "oracle"))))
+    families = [re.compile(re.sub(r"(?<=[A-Z])x(?=_)", "[0-9]+", name))
+                for name in names if re.search(r"(?<=[A-Z])x(?=_)", name)]
+    calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", strip_comments(code["text"]))) - {operation}
+    named_calls = sorted(name for name in calls if name in names or any(pattern.fullmatch(name) for pattern in families))
+    if not named_calls:
+        return None
+    definitions = sealed_same_file_functions(bundle["source"], code["path"], code["sha256"])
+    excerpts = []
+    for name in named_calls:
+        choices = definitions.get(name, ())
+        if len(choices) == 1:
+            _, definition = choices[0]
+            excerpts.append({**definition, "sha256": code["sha256"]})
+    return tasks.source(DELEGATED_SPECIFICATION_EVIDENCE, excerpts) if excerpts else None
+
+
 def comparison_macro(definitions):
     """Recognize full macro bodies that compare a receiver with named instance constants."""
     for definition in definitions:

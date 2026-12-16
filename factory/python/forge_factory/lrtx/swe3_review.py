@@ -8,11 +8,12 @@ from functools import lru_cache
 from ..common import load_yaml, sha256_bytes, sha256_file
 from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
-from .swe3_design import (INSTANCE_CAPABILITY_EVIDENCE, REGISTER_CLEAR_EVIDENCE, WEAK_CALLBACK_EVIDENCE, assertion_evidence,
+from .swe3_design import (DELEGATED_SPECIFICATION_EVIDENCE, INSTANCE_CAPABILITY_EVIDENCE, REGISTER_CLEAR_EVIDENCE,
+                          WEAK_CALLBACK_EVIDENCE, assertion_evidence,
                           authority_placeholder,
                           bind_authority_digests, claimed_return_statuses, contradicts_register_clear_mask,
                           enum_return_evidence, instance_capability_evidence, lock_return_evidence, op_material,
-                          operation_sources, register_clear_claims, register_clear_groups, rules,
+                          operation_sources, register_clear_claims, register_clear_groups, rules, specification_callee_evidence,
                           unsupported_pointer_obligation_issues, upstream_assertion_discrepancies, uspec_return_claim_issues,
                           weak_callback_claim)
 from .swe3_handoff import SCOPES
@@ -369,6 +370,12 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
             "You may put an exact excerpt ID from this criterion's menu in quotation instead of copying its text. "
             "Use an excerpt only when it supports your judgment. Use its E reference. For other passages copy the exact underlying text. "
         ) if menus else ""
+        delegated_guidance = (
+            "For IQ-02, compare the promised effect and oracle with the cited callee definitions. "
+            "Distinguish a register value restored from its entry value from a value set unconditionally. "
+            "Cite the relevant callee definition to support a pass for the delegated effect. "
+            if DELEGATED_SPECIFICATION_EVIDENCE in source_paths else ""
+        )
 
         def verify(rows):
             rows, _ = resolve_batch_citations(rows, menus)
@@ -407,6 +414,10 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                 ):
                     errors.append(f"SWE3_REVIEW_UNDEFINED_POINTER_OBLIGATION:{key}:record the conflict between "
                                   "the normative invocation and its documented undefined effect in this USPEC.")
+                if key == "IQ-02" and DELEGATED_SPECIFICATION_EVIDENCE in source_paths and not finding and (
+                    cited_source != DELEGATED_SPECIFICATION_EVIDENCE
+                ):
+                    errors.append("SWE3_REVIEW_DELEGATED_EFFECT:IQ-02:cite the delivered callee that supports the effect")
                 if key == "SQ-06" and ASSERTION_REFINEMENT_EVIDENCE in source_paths and (
                     not finding or row["classification"] not in {"TECHNICAL", "SAFETY"}
                 ):
@@ -467,7 +478,7 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
             "then the engineering judgement. " + guidance
         )
         judgment = (
-            f"{presentation_guidance}"
+            f"{presentation_guidance}{delegated_guidance}"
             "PASS requires demonstrated conformance. JUSTIFIED requires an applicable explicitly supported alternative "
             "or a genuinely inapplicable practice with rationale. A missing artifact, weak oracle, contradiction, "
             "unsupported timing or safety claim, or unresolved source divergence is a FINDING. State the smallest "
@@ -616,13 +627,15 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
     trace_check = [row for row in trace if row[0] == "IQ-12"]
     undefined_pointer = any(source["path"] == UNSUPPORTED_POINTER_EVIDENCE for source in sources)
     excluded_instances = any(source["path"] == INSTANCE_CAPABILITY_EVIDENCE for source in sources)
-    behavior_evidence = return_evidence or undefined_pointer or excluded_instances
+    delegated_effect = any(source["path"] == DELEGATED_SPECIFICATION_EVIDENCE for source in sources)
+    behavior_evidence = return_evidence or undefined_pointer or excluded_instances or delegated_effect
     behavior_check = [row for row in checks if row[0] == "IQ-02"] if behavior_evidence else []
     testability_check = [row for row in checks if row[0] == "IQ-06"] if excluded_instances else []
     field_evidence = {"register_field_groups": register_field_groups} if register_field_groups else {}
     current_sources = [*sources, digests] if digests else sources
     reusable_sources = [source for source in sources if source["path"] not in {
         AUTHORITY_PLACEHOLDER_EVIDENCE, UNSUPPORTED_POINTER_EVIDENCE, INSTANCE_CAPABILITY_EVIDENCE,
+        DELEGATED_SPECIFICATION_EVIDENCE,
     }]
     authority_check = trace_check if any(source["path"] == AUTHORITY_PLACEHOLDER_EVIDENCE for source in sources) else []
 
@@ -633,7 +646,8 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
         if behavior_check:
             evidence = [*sources, return_evidence] if return_evidence else sources
             retained.update(inspect(runner, scope, behavior_check, evidence,
-                                    first=94 if undefined_pointer else 92, guided=guided, **field_evidence))
+                                    first=94 if undefined_pointer else 96 if delegated_effect else 92,
+                                    guided=guided, **field_evidence))
         if testability_check:
             retained.update(inspect(runner, scope, testability_check, current_sources, first=95,
                                     guided=guided, **field_evidence))
@@ -652,6 +666,10 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
                                         **field_evidence))
                 return retain_with_targeted_reviews(previous)
         retained = inspect(runner, scope, checks, reusable_sources, batch=12, receipt_only=True, **field_evidence)
+        if retained is None and delegated_effect:
+            without_callee = [source for source in current_sources if source["path"] != DELEGATED_SPECIFICATION_EVIDENCE]
+            retained = inspect(runner, scope, trace, without_callee, batch=12, guided=True, receipt_only=True,
+                               **field_evidence)
         if retained is None and behavior_check:
             retained = inspect(runner, scope, trace, current_sources, batch=12, guided=True, receipt_only=True,
                                **field_evidence)
@@ -722,6 +740,8 @@ def specification_item_sources(bundle, op, sources, spec, item):
         result.append(tasks.source(REGISTER_CLEAR_EVIDENCE, claims))
     if weak_claim := weak_callback_claim(bundle, op, item):
         result.append(tasks.source(WEAK_CALLBACK_EVIDENCE, weak_claim))
+    if callees := specification_callee_evidence(bundle, op, item):
+        result.append(callees)
     return result
 
 
