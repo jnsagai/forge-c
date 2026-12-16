@@ -90,9 +90,12 @@ def main(argv=None):
     if plan["schema"] != "forge-c/cpu-qualification-plan/1":
         raise ValueError("Unexpected CPU qualification plan schema")
     prior = sealed(Path(plan["baseline"]))
-    if prior["sha256"] != plan["baseline_sha256"] or prior["revision"] != plan["revision"]:
+    baseline_revision = plan.get("baseline_revision", plan["revision"])
+    if prior["sha256"] != plan["baseline_sha256"] or prior["revision"] != baseline_revision:
         raise ValueError("The sealed qualification baseline changed")
-    baseline = {r["reproducer_id"]: {k: r[k] for k in ("revision", "verdict", "exit_code", "signature")}
+    if any(row["revision"] != baseline_revision for row in prior["regression"].values()):
+        raise ValueError("The sealed baseline contains results from a different revision")
+    baseline = {r["reproducer_id"]: {"revision": plan["revision"], **{k: r[k] for k in ("verdict", "exit_code", "signature")}}
                 for r in prior["regression"].values()}
     if any(row["verdict"] != "SYMPTOM_ABSENT" for row in baseline.values()):
         raise ValueError("The existing qualification includes an unresolved regression")
@@ -116,6 +119,7 @@ def main(argv=None):
             tasks.save(target / "result.json", {**result, "sha256": tasks.identity(result)})
             actual.append({k: v for k, v in result.items() if k != "rows"})
     report = {"schema": "forge-c/cpu-qualification-result/1", "plan": plan["sha256"], "revision": plan["revision"],
+              "baseline_revision": baseline_revision, "baseline_sha256": prior["sha256"],
               "arms": actual, "sandbox": isolation.level(), "temporary_ledger": "tmpfs",
               "result": "PASS" if all(arm["result"] == "PASS" for arm in actual) else "FAILED"}
     tasks.save(output / "result.json", {**report, "sha256": tasks.identity(report)})
