@@ -2855,6 +2855,22 @@ def register_map_access_issues(bundle, op, item, code):
             for register in sorted(referenced - mapped)]
 
 
+def explicit_switch_range(condition, selector, cases):
+    """Resolve a positive range of named options against one delivered switch."""
+    selection = re.search(
+        rf"(?i:\b(?:if|when|while|and)\s+(?:the\s+)?|(?<!not )(?<!never )\bcalled\s+with\s+)"
+        rf"{selector}\s+(?:is\s+)?"
+        r"(?P<first>(?P<stem>[A-Z][A-Z0-9_]*_)(?P<low>[0-9]+))"
+        r"\s*(?:\.{2,3}|[-–—])\s*(?P<last>(?P=stem)(?P<high>[0-9]+))\b",
+        condition,
+    )
+    if not selection or not {selection["first"], selection["last"]} <= cases:
+        return set()
+    low, high = int(selection["low"]), int(selection["high"])
+    suffix = re.compile(re.escape(selection["stem"]) + r"([0-9]+)")
+    return {case for case in cases if (index := suffix.fullmatch(case)) and low <= int(index[1]) <= high}
+
+
 def register_switch_scope_issues(bundle, op, item, code):
     """Bind explicitly supported selector values to the registers used by their delivered switch branches."""
     statement = ears.match(item.get("statement", ""))
@@ -2887,16 +2903,19 @@ def register_switch_scope_issues(bundle, op, item, code):
     if (not selected or guarded
             or re.search(r"\b(?:not|unsupported|outside|out of range|invalid)\b", selected["values"], re.I)):
         selected = None
-    if not (selected or default_claim or unguarded_success):
-        return []
     values = set(C_IDENTIFIER.findall(selected["values"])) if selected else set()
+    branches = list(re.finditer(
+        r"\bcase\s+([A-Z][A-Z0-9_]+)\s*:(.*?)(?=\b(?:case|default)\b|\Z)", dispatch, re.S,
+    ))
+    if not guarded:
+        values.update(explicit_switch_range(condition, selector, {branch[1] for branch in branches}))
     if unguarded_success:
         stem = re.escape(switch[1].upper())
         numbers = re.findall(r"\d+", unsupported["numbers"])
         number_cases = "|".join(numbers)
         values.update(re.findall(rf"\bcase\s+((?:[A-Z0-9_]+_)?{stem}_(?:{number_cases}))\s*:", dispatch))
-    branches = re.finditer(r"\bcase\s+([A-Z][A-Z0-9_]+)\s*:(.*?)(?=\b(?:case|default)\b|\Z)",
-                           dispatch, re.S)
+    if not values and not default_claim:
+        return []
     excluded = defaultdict(set)
     for branch in branches:
         if not default_claim and branch[1] not in values:
