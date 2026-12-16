@@ -2361,6 +2361,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                 + assertion_build_scope_issues(bundle, item, operation_code)
                 + assertion_return_issues(bundle, item, operation_code)
                 + precondition_status_issues(bundle, op, item)
+                + outside_parameter_set_issues(bundle, op, item)
                 + counter_direction_issues(bundle, op, item)
                 + register_scope_issues(bundle, op, item)
                 + oracle_instance_issues(bundle, op, item)
@@ -2747,6 +2748,28 @@ def precondition_status_issues(bundle, op, item):
             return []
     return [f"SWE3_USPEC_PRECONDITION_STATUS:{parent}:requires {requirement['precondition']}. "
             "The delivered status on normal completion does not establish a required outcome when this precondition is false."]
+
+
+def outside_parameter_set_issues(bundle, op, item):
+    """Keep a runtime guarantee within an explicitly bounded upstream parameter set."""
+    statement = ears.match(item.get("statement", ""))
+    if not statement:
+        return []
+    clauses = statement[1]
+    condition = clauses.string[:clauses.start("system")]
+    outside = r"\boutside\s+the\s+(?:accepted|approved)\s+(?:parameter set|input domain)\b"
+    if not re.search(outside, condition, re.I) or not re.match(r"return\b", clauses["response"], re.I):
+        return []
+    invalid_test = rf"\b(?:call|invoke)\s+`?{re.escape(op)}`?\s+with\s+(?:an?\s+)?(?:invalid|unsupported)\b"
+    if not re.search(invalid_test, item.get("oracle", ""), re.I):
+        return []
+    return [
+        f"SWE3_USPEC_PRECONDITION_STATUS:{parent}:the approved requirement puts these inputs outside the accepted "
+        "set. Use supported inputs for the return guarantee. Record any implementation behavior on unsupported values "
+        "as a design observation."
+        for parent, requirement in sorted(bundle.get("requirements", {}).items())
+        if op in requirement.get("operations", ()) and re.search(outside, requirement.get("statement", ""), re.I)
+    ]
 
 
 def counter_direction_issues(bundle, op, item):

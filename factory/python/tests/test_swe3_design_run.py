@@ -3054,6 +3054,33 @@ def test_swe3_rejects_a_guaranteed_status_when_its_only_parents_precondition_is_
     assert not design.precondition_status_issues(bundle, op, outside)
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_rejects_an_unsupported_input_return_guarantee(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_GetState"
+    parent = "SWR-002"
+    requirement = {"operations": [op], "statement": (
+        "When the input names a supported resource, the driver shall return the corresponding state. "
+        "An input that does not name a supported resource is outside the accepted parameter set."
+    )}
+    bundle = {"requirements": {parent: requirement}}
+    item = {
+        "statement": f"If the resource selector is outside the accepted parameter set, then the {op} function "
+                     "shall return one state value.",
+        "oracle": f"Call {op} with an invalid resource selector and check the returned state.",
+        "requirements": [],
+    }
+    issue, = design.outside_parameter_set_issues(bundle, op, item)
+    assert issue.startswith(f"SWE3_USPEC_PRECONDITION_STATUS:{parent}:")
+    observation = {**item, "oracle": "Examine the delivered helper and note how it determines the default index."}
+    assert not design.outside_parameter_set_issues(bundle, op, observation)
+    assert not design.outside_parameter_set_issues(bundle, op, {
+        **item, "statement": item["statement"].replace("outside the accepted parameter set", "in the supported parameter set"),
+    })
+    assert not design.outside_parameter_set_issues({"requirements": {parent: {**requirement, "operations": []}}}, op, item)
+
+
 @pytest.mark.parametrize("operation", ["HAL_TIM_Base_DeInit", "HAL_SPI_DeInit"])
 def test_contract_repair_plan_cannot_promise_a_return_absent_from_the_delivered_operation(operation):
     from forge_factory.lrtx import swe3_design as design
