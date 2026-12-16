@@ -2142,6 +2142,38 @@ def test_retained_assertion_repair_specifies_the_approved_build_before_authoring
     assert result["answer"]["items"] == [design.spec_item(op, fixed, code)]
 
 
+@pytest.mark.parametrize("family", ["Counter", "Serial", "Converter"])
+def test_retained_amendment_reports_syntax_and_independent_source_findings_together(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, swe3_phase as phase
+
+    op = f"HAL_{family}_Reset"
+    code = {"path": "software/driver.c", "locator": f"{op}:L50-L60", "text": f"Status {op}(void) {{ return HAL_OK; }}"}
+    correct = {"form": "when", "condition": "the caller completes reset", "response": "return HAL_OK",
+               "oracle": "Observe HAL_OK.", "requirements": ["SWR-003"], "authority": f"{code['path']}#{code['locator']}"}
+    prior = design.spec_item(op, {**correct, "oracle": "Observe HAL_BUSY."}, code)
+    sibling = design.spec_item(op, {**correct, "condition": "the caller resets the supported instance"}, code)
+    monkeypatch.setattr(design, "operation_sources", lambda *_: {"direct": [{"id": "SWR-003"}], "code": code})
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author" and task == f"amend-retained-uspec-{op}-1"
+            bad_form = {**correct, "form": "complex", "condition": "When reset starts, if the caller is ready,"}
+            bad_return = {**correct, "response": "return HAL_BUSY", "oracle": "Observe HAL_BUSY."}
+            findings = verify({"items": [bad_form, bad_return]})
+            assert any(row.startswith("SWE3_USPEC_FORM:") and row.endswith("Returned item 1.") for row in findings)
+            assert any(row.startswith("SWE3_USPEC_UNSUPPORTED_RETURN:HAL_BUSY") and row.endswith("Returned item 2.")
+                       for row in findings)
+            reply = {"items": [correct]}
+            assert not verify(reply)
+            return {"answer": reply, "receipt_sha256": "exact-amendment"}
+
+    prior_receipt = {"task": f"spec-{op}", "receipt_sha256": "earlier-role-receipt"}
+    plan = (prior_receipt, [prior, sibling], {0: ["SWE3_USPEC_UNSUPPORTED_RETURN:HAL_BUSY"]})
+    result = phase.repair_retained_specifications(tmp_path, Author(), {}, {}, op, {"answer": {}}, plan)
+    assert result["answer"]["items"] == [design.spec_item(op, correct, code), sibling]
+
+
 def test_specification_repairs_only_compound_row_and_seals_each_oracle(tmp_path, monkeypatch):
     from forge_factory.lrtx import structured
     from forge_factory.lrtx import swe3_design as design

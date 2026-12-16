@@ -346,10 +346,27 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
                 return ["SWE3_USPEC_MANUAL_FIELD_ALIAS:use the exact field and retain the existing manual citation"]
             if event_binding and answer["statement"] != event_binding:
                 return ["SWE3_USPEC_EVENT_TEST_ISOLATION:confirm the statement derived from the approved parent"]
-            try:
-                replacements = replacement_items(answer)
-            except ValueError as exc:
-                return [str(exc)]
+
+            def source_checks(item):
+                return (design.specification_authority_issues(bundle, operation, item, code)
+                        + design.specification_behavior_issues(bundle, operation, item, code))
+
+            if "items" in answer:
+                replacements, syntax = [], []
+                for position, fields in enumerate(answer["items"], 1):
+                    try:
+                        replacements.append((position, design.spec_item(operation, fields, code)))
+                    except ValueError as exc:
+                        syntax.append(f"{exc} Returned item {position}.")
+                if syntax:
+                    return syntax + [f"{issue} Returned item {position}." for position, item in replacements
+                                     for issue in source_checks(item)]
+                replacements = [item for _, item in replacements]
+            else:
+                try:
+                    replacements = replacement_items(answer)
+                except ValueError as exc:
+                    return [str(exc)]
             selected = {parent for item in replacements for parent in item["requirements"]}
             if not replacements or (not trace_only and selected != parents):
                 return ["SWE3_USPEC_INHERITED_PARENT_SCOPE:preserve the assigned direct requirement links"]
@@ -360,8 +377,7 @@ def repair_retained_specifications(root, runner, bundle, unit, operation, contra
             problems = design.specification_issues(operation, direct, {"items": [*proposed, *added, *replacements[1:]]},
                                                    scenario=scenario, amended_items=replacements)
             for item in replacements:
-                problems.extend(design.specification_authority_issues(bundle, operation, item, code))
-                problems.extend(design.specification_behavior_issues(bundle, operation, item, code))
+                problems.extend(source_checks(item))
             return problems
 
         variant_retry = {}
