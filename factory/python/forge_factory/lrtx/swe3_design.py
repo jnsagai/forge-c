@@ -433,7 +433,8 @@ def lock_return_evidence(bundle, code):
             break
     else:
         return None
-    files = tuple(sorted((row["path"], row["sha256"]) for row in bundle["delivery"]["files"] if row["path"].endswith(".h")))
+    files = tuple(sorted((row["path"], row["sha256"]) for row in bundle["delivery"]["files"]
+                         if row["path"].endswith((".c", ".h"))))
     build = bundle["manifest"]["delivery"]["build"]
     definition = sealed_lock_return(bundle["source"], files, tuple(build["defines"]))
     if definition:
@@ -943,8 +944,11 @@ def contract_lock_return_issues(contract, binding):
         return []
     status = binding["status"]
     outcomes = " ".join(contract.get(key, "") for key in ("returned", "failure_paths"))
-    unconditional = re.search(rf"\b(?:always\s+returns?|returns?\s+only)\s+`?({STATUS_LITERAL})\b", outcomes, re.I)
-    stated_absent = re.search(rf"\bno\s+(?:{re.escape(status)}|{re.escape(status.rpartition('_')[2])})\b"
+    owning_subject = r"the\s+(?:(?:delivered|owning)\s+)?(?:function|operation|routine|service|api)"
+    unconditional = re.search(rf"(?:^|[.;])\s*(?:{owning_subject}\s+)?"
+                              rf"(?:always\s+returns?|returns?\s+only)\s+`?({STATUS_LITERAL})\b", outcomes, re.I)
+    stated_absent = re.search(rf"(?:^|[.;])\s*(?:there\s+is\s+|{owning_subject}\s+has\s+)?"
+                              rf"no\s+(?:{re.escape(status)}|{re.escape(status.rpartition('_')[2])})\b"
                               r"[^.;\n]{0,40}\b(?:return|status|branch|path)\b", outcomes, re.I)
     if stated_absent or (unconditional and unconditional[1] != status):
         return [f"SWE3_CONTRACT_LOCK_RETURN:{status}:the selected {binding['locator']} returns this status "

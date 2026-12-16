@@ -2735,6 +2735,7 @@ def test_swe3_uses_the_caller_return_from_the_selected_lock_macro(tmp_path, fami
                                            bundle=bundle, operation=op)
     assert design.contract_lock_return_issues({"returned": "The function always returns HAL_OK."}, evidence)
     assert not design.contract_lock_return_issues({"returned": "Returns HAL_BUSY if the handle is locked. Otherwise returns HAL_OK."}, evidence)
+    assert not design.contract_lock_return_issues({"returned": "When the handle is unlocked, the function always returns HAL_OK."}, evidence)
     assert "approved-lock-return" in {source["path"] for source in review.specification_item_sources(bundle, op, [], "USPEC-X", item)}
     gated_code = code.replace("  __HAL_LOCK(value);", "#if ENABLE_LOCK\n  __HAL_LOCK(value);\n#endif")
     assert design.lock_return_evidence(bundle, gated_code) is None
