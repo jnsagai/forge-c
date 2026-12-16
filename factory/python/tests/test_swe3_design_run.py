@@ -3978,6 +3978,25 @@ def test_swe3_static_declaration_packet_keeps_authoritative_collaborators(family
     assert sum(len(row.encode()) for row in packet.values()) < len(sources[1]["text"].encode()) // 10
 
 
+@pytest.mark.parametrize("family", ["Counter", "Serial", "Converter"])
+def test_swe3_static_repair_proposes_removing_only_unbound_optional_helpers(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    alias = f"{family}_UnsupportedCallback"
+    optional = {"kind": "helper", "name": alias, "members": []}
+    supported = {"kind": "helper", "name": f"{family}_Reset", "members": []}
+    register = {"kind": "register", "name": f"{family}_Control", "members": ["Enable"]}
+    issue = f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact sealed C or architecture identifier"
+    assert design.unsupported_static_helpers({"elements": [optional, supported, register]}, [issue]) == {
+        "elements": [supported, register],
+    }
+    assert design.unsupported_static_helpers({"elements": [optional, optional]}, [issue]) is None
+    assert design.unsupported_static_helpers({"elements": [{**optional, "members": ["Callback"]}]}, [issue]) is None
+    assert design.unsupported_static_helpers({"elements": [optional, {**register, "members": [alias]}]}, [issue]) is None
+    assert design.unsupported_static_helpers({"elements": [optional, register]},
+                                             [issue, "SWE3_DIAGRAM_DUPLICATE_ELEMENT:Control"]) is None
+
+
 def test_swe3_static_declaration_rejects_an_inverted_single_bit_idempotence_note(tmp_path, monkeypatch):
     from hashlib import sha256
     import json

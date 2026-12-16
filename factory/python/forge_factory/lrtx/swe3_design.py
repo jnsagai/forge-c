@@ -5332,6 +5332,23 @@ def static_declaration_sources(data, bundle, contracts):
     })]
 
 
+def unsupported_static_helpers(draft, issues):
+    """Propose removing only unsupported optional helpers before relationships exist."""
+    if not issues or any(not issue.startswith("SWE3_VENDOR_IDENTIFIER:") for issue in issues):
+        return None
+    unsupported = {issue.split(":", 2)[1] for issue in issues}
+    nodes = draft["elements"]
+    removable = {node["name"] for node in nodes if node["kind"] == "helper" and not node["members"]}
+    if not unsupported <= removable:
+        return None
+    remaining = [node for node in nodes if node["name"] not in unsupported]
+    if len(nodes) - len(remaining) != len(unsupported) or any(
+        unsupported & set(C_IDENTIFIER.findall(member)) for node in remaining for member in node["members"]
+    ):
+        return None
+    return {"elements": remaining}
+
+
 def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None, bundle=None, prior_spelling=None):
     constants = view_member_constants(bundle, contracts) if bundle is not None and kind in ("activity", "sequence", "state") else {}
     types = view_pointer_types(bundle, contracts) if bundle is not None and kind in ("sequence", "static") else {}
@@ -5521,6 +5538,7 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
                                              receipt_only=True, **declaration_options)
             if declaration is None:
                 declaration_data = static_declaration_sources(data, bundle, contracts)
+                declaration_options.update(verified_retry=unsupported_static_helpers, verified_retry_sources=declaration_data)
         if declaration is None:
             declaration = runner.perform(*declare, declaration_data, declaration_schema, verify_elements,
                                          **declaration_options)
