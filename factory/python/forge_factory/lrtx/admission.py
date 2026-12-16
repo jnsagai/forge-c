@@ -118,11 +118,14 @@ def from_env(env: dict[str, str] | None = None) -> Admission | None:
 def _nvidia() -> dict:
     q = "memory.used,memory.total,utilization.gpu,power.draw,power.max_limit,temperature.gpu"
     try:
-        out = subprocess.run(["nvidia-smi", f"--query-gpu={q}", "--format=csv,noheader,nounits"], capture_output=True,
-                             text=True, timeout=5).stdout.strip().splitlines()[0]
+        result = subprocess.run(["nvidia-smi", f"--query-gpu={q}", "--format=csv,noheader,nounits"],
+                                capture_output=True, text=True, timeout=5, check=True)
+        out = result.stdout.strip().splitlines()[0]
     except (OSError, subprocess.SubprocessError, IndexError):
         return {"status": "UNKNOWN"}
     vals = [v.strip() for v in out.split(",")]
+    if len(vals) != 6:
+        return {"status": "UNKNOWN"}
 
     def num(v: str) -> float | None:
         try:

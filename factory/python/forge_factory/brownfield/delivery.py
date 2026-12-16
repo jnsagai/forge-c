@@ -22,6 +22,14 @@ from . import scope as S
 CONTRACT = REPO_ROOT / "specs/008-brownfield-work-orders/contracts/brownfield-workorder.schema.json"
 INTAKE_SCHEMA = "forge-c/delivery-intake/0.1"
 CODE_DIRS = ("software/ll/", "software/hal/", "software/src/")
+ST_HAL_UMBRELLA = "inputs/vendor/include/stm32n6xx_hal.h"
+
+
+def header_umbrella(relative: str, supplied: bool) -> str | None:
+    """ST HAL headers use the delivered umbrella to establish types and extension include order."""
+    if supplied and relative.startswith("software/hal/") and relative.endswith(".h"):
+        return Path(ST_HAL_UMBRELLA).name
+    return None
 
 
 class DeliveryBlocked(ValueError):
@@ -93,10 +101,19 @@ def build_check(files: dict[str, bytes], style: str, defines: list[str], secure:
     """Syntax/semantic check of the delivered code with the declared dependencies (FR-004): every delivered .c, and a
     translation unit per delivered header, compiled -fsyntax-only in a scratch copy of the layout. Factory-style code
     is checked with host clang; vendor (CMSIS) code with the target compiler arm-none-eabi-gcc (newlib headers)."""
-    clang = shutil.which("clang") if style != "cmsis" else shutil.which("arm-none-eabi-gcc")
-    if not clang:
+    compiler = shutil.which("arm-none-eabi-gcc" if style == "cmsis" else "clang")
+    if not compiler:
         return {"status": "NOT_RUN", "command": [], "exit_code": None, "log_sha256": None, "warnings": 0,
                 "reason": "compiler not found on PATH"}
+    name = Path(compiler).name
+    version = None
+    try:
+        version_result = subprocess.run([compiler, "--version"], capture_output=True, text=True, errors="replace", timeout=8, check=False)
+        if version_result.returncode == 0:
+            lines = version_result.stdout.strip().splitlines()
+            version = lines[0] if lines else None
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     with tempfile.TemporaryDirectory(prefix="forge-bf-build-") as td:
         root = Path(td)
         for rel, data in files.items():
@@ -105,7 +122,7 @@ def build_check(files: dict[str, bytes], style: str, defines: list[str], secure:
         incs = sorted({str((root / rel).parent) for rel in files})
         incs = [str(root / "inputs/vendor/include")] * any(r.startswith("inputs/vendor/include/") for r in files) + incs
         target = (["-mcpu=cortex-m55", "-mthumb"] + (["-mcmse"] if secure else []) if style == "cmsis" else [])
-        base = [clang, "-std=c11", "-fsyntax-only", "-Wall", "-Wextra", *target,
+        base = [compiler, "-std=c11", "-fsyntax-only", "-Wall", "-Wextra", *target,
                 *[f"-I{i}" for i in dict.fromkeys(incs)], *[f"-D{d}" for d in defines]]
         units = []
         for rel in sorted(files):
@@ -115,19 +132,23 @@ def build_check(files: dict[str, bytes], style: str, defines: list[str], secure:
                 tu = root / f"_check_{Path(rel).stem}.c"
                 # F015 (ST HAL): a delivered HAL header is used through the delivered umbrella stm32n6xx_hal.h (ST's
                 # documented usage; stm32n6xx_hal_crc_ex.h needs the types of stm32n6xx_hal_crc.h)
-                umbrella = '#include "stm32n6xx_hal.h"\n' if "inputs/vendor/include/stm32n6xx_hal.h" in files and \
-                    rel.startswith("software/hal/") else ""
+                required = header_umbrella(rel, ST_HAL_UMBRELLA in files)
+                umbrella = f'#include "{required}"\n' if required else ""
                 tu.write_text(f'{umbrella}#include "{Path(rel).name}"\n')
                 units.append(tu)
-        log, rc, warnings = [], 0, 0
+        log = [f"$ {name} --version\n{version or 'Compiler version unavailable'}"]
+        rc, warnings = 0, 0
         for u in units:
             r = subprocess.run([*base, str(u)], capture_output=True, text=True, timeout=120, check=False)
             out = (r.stdout + r.stderr).replace(td, "<delivery>")
-            log.append(f"$ clang ... {u.relative_to(root)}\n{out}")
+            log.append(f"$ {name} ... {u.relative_to(root)}\n{out}")
             warnings += len(re.findall(r": warning: ", out))
             rc = rc or r.returncode
         text = "\n".join(log)
-        return {"status": "PASS" if rc == 0 else "FAIL", "command": [Path(base[0]).name, *base[1:]],
+        scratch_include = f"-I{td}"
+        recorded_args = ["-I<delivery>" + arg.removeprefix(scratch_include)
+                         if arg == scratch_include or arg.startswith(scratch_include + "/") else arg for arg in base[1:]]
+        return {"status": "PASS" if rc == 0 else "FAIL", "command": [name, *recorded_args], "compiler_version": version,
                 "exit_code": rc, "log_sha256": sha256_bytes(text.encode()), "warnings": warnings, "log": text[-6000:]}
 
 

@@ -27,7 +27,7 @@ from . import events as E
 from . import isolation
 from . import reproduce as RR
 from .policy import CRE_CONTRACTS_DIR, Policy, issues_of
-from .protect import deny, protected_changes
+from .protect import deny, module_specializations, protected_changes
 from .store import CREStore
 
 EVALUATOR_ID = "cre-promotion-runner"
@@ -125,6 +125,10 @@ def evaluate(candidate: str, baseline: str, store: CREStore, policy: Policy, *, 
             sup = load_yaml(cand_wt / "config/factory/supervisor-policy.yaml") or {}
             if sup.get("mode") != "NO_MODEL_IN_HEALTH_POLL":
                 pol_issues.append("SUPERVISOR_MODE_WEAKENED")
+            specializations = module_specializations(base, cand, repo)
+            if specializations:
+                pol_issues.append("FACTORY_MODULE_SPECIALIZATION")
+                reasons.append("module-specific identifiers added to shared factory files: " + ", ".join(specializations[:10]))
             if pol_issues:
                 gates.append(_gate("policy_integrity", "FAIL", ["policy:candidate"], pol_issues[0][:120]))
                 reasons.append(f"policy integrity: {pol_issues[0][:160]}")

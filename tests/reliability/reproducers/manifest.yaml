@@ -3142,3 +3142,716 @@ reproducers:
     HAL before writing.
   remedy: 'Owner 2026-11-07: authors 4096 calls per visit (the structured-visit ceiling), other roles 200, inspectors keep
     4 reserved; node timeouts still bound a visit.'
+- id: RPR-181
+  script: rpr181_swe3_static_operation_placeholders.py
+  sha256: 3bdd10e760fd0486b1d8b5d2dd94d2c102306756ad93c4532c65e4d0d1a4ca58
+  symptom_signature: empty authored unit labels duplicate source-owned operations in a static design
+  observed_in: Omniverse2 TIM SWE.3 module run 03, LCAPA-262
+  baseline_revision: a827ab00229d31bf4f9e0982e326dd3a523d3a6a
+  fix_revision: 71888f04ff22ead8beb59a3ca9aa15f3389818d7
+  error_codes:
+  - SWE3_DIAGRAM_DUPLICATE_ELEMENT
+  operations:
+  - swe3.design_view
+  - swe3.bind_static_elements
+  root_cause: The author could redeclare a sealed C operation as an empty software-unit node, leaving two declarations of the same symbol.
+  remedy: Retain the source-owned declaration, omit empty references to that same operation, and report genuine duplicate declarations together.
+- id: RPR-182
+  script: rpr182_swe3_pointer_writes.py
+  sha256: 02c80f302d481a26db2c27bf59ff87e7cf7a483b7529fb503a688f1ab9688b1c
+  symptom_signature: the SWE.3 author sees proven pointer writes only after a rejected contract
+  observed_in: Omniverse2 TIM SWE.3 module run 04, two first proposals rejected for writing through an input-only parameter
+  baseline_revision: fb0eed208cc8c69120f14b84b735b29fb65df383
+  fix_revision: c1468d7c947923ddd619552212dd6a8e4f09305b
+  error_codes:
+  - SWE3_PARAMETER_DIRECTION
+  operations:
+  - swe3.design_operation
+  root_cause: Contract validation identifies direct C pointer writes and the first author request omits those proven assignments.
+  remedy: Pass the same source-derived facts into the first proposal while revalidating and preserving any existing approved contract.
+- id: RPR-183
+  script: rpr183_swe3_uspec_json_fence.py
+  sha256: f137d6e3bef0021838c97a578b2e49d358d450554f61347bbf5ff673e0f3fe8e
+  symptom_signature: a trailing JSON fence fragment passes SWE.3 unit specification validation
+  observed_in: Omniverse2 TIM SWE.3 module run 04, IQ-11 on USPEC-HAL-02-01012
+  baseline_revision: b79b70c6526e8c163b3bf77e40feb60d427776a3
+  fix_revision: db53c106117541178dabc515846e057ffdceef81
+  error_codes:
+  - SWE3_USPEC_RESPONSE_DELIMITER
+  operations:
+  - swe3.specification_issues
+  - swe3.spec_operation
+  root_cause: The response delimiter check recognizes adjacent JSON objects and misses an incomplete Markdown JSON fence at the end of the obligation.
+  remedy: Detect the trailing fence and require the author to remove only that fragment from the affected response.
+- id: RPR-184
+  script: rpr184_swe3_discrete_register_masks.py
+  sha256: 3b0bb26e2c3d341fb83678b2f220c28b10734d436503b2a71288b6e58ebcee36
+  symptom_signature: a comma-separated register field has no source-derived SWE.3 mask
+  observed_in: Omniverse2 TIM SWE.3 module run 04, USPEC-HAL-02-02001 and independent mask correction
+  baseline_revision: 785124a4260b682ce993040973bfb2aab9cf055d
+  fix_revision: 9a2a30c408074b3a0aca8f1fd2d07fd853f2d8a0
+  error_codes:
+  - SWE3_USPEC_REGISTER_CLEAR_MASK
+  - SWE3_REVIEW_REGISTER_CLEAR_MASK
+  operations:
+  - inspection.regmap.parse_section
+  - brownfield.checks.register_definitions
+  - swe3.register_clear_claims
+  root_cause: The native register probe builder drops enumerated physical positions, leaving the author and inspector to infer a contiguous mask.
+  remedy: Resolve the physical positions from the sealed manual, reconcile the device-header definitions, and reject contradictory labelled mask claims or repairs.
+- id: RPR-185
+  script: rpr185_swe3_guided_citation_required.py
+  sha256: 8fa3bc53c0290e8b2baf2e85c6a0a857aa10d98b97a9144ad3095ab4b210d409
+  symptom_signature: a fresh guided verdict permits an empty quotation with a bare source reference
+  observed_in: Omniverse2 TIM SWE.3 module run 04, all 12 quotations blank in the first verdict for USPEC-HAL-02-03013
+  baseline_revision: c0cbe01ba24362f3980091e0a53838b7666031b8
+  fix_revision: 21d2c5dab54470355c9ab4689a8b2b5b12ac66b4
+  error_codes:
+  - SWE3_REVIEW_CITATION
+  operations:
+  - swe3.inspect
+  - swe3.resolve_batch_citations
+  root_cause: The outgoing guided schema permits a blank quotation for both an exact excerpt ID and a bare source label.
+  remedy: Require a nonempty quotation containing either an exact excerpt ID or the source text while retaining prior receipts and the strict evidence check.
+- id: RPR-186
+  script: rpr186_swe3_weak_callback_dispatch.py
+  sha256: bca197bd36599c4c0282d4c687c683266b36f50cf67c6dd579523b20eeb0ff0b
+  symptom_signature: a reviewed specification can claim that an empty weak definition dispatches a callback
+  observed_in: Omniverse2 TIM SWE.3 benchmark arms with one and two slots, IQ-02 on USPEC-HAL-01-10004
+  baseline_revision: af8b3178a8289c9d6c85e8d1a2a206c344d1d730
+  fix_revision: f6597d0ac48b7956ab86003ba7caf587ac346566
+  error_codes:
+  - SWE3_USPEC_WEAK_CALLBACK_EFFECT
+  - SWE3_REVIEW_WEAK_CALLBACK_EFFECT
+  operations:
+  - swe3.specification_behavior_issues
+  - swe3.inspect
+  root_cause: The workflow leaves proof of callback dispatch to model judgment even when the sealed default definition has no calls.
+  remedy: Derive the weak-body evidence from the sealed code, reject the contradictory obligation and require the inspector to address the source conflict.
+- id: RPR-187
+  script: rpr187_swe3_ears_condition_punctuation.py
+  sha256: 8f3924d838fa1b929a10ea5a7004a9fd7379e9a8e58fa23214c437bc1ba1d9b6
+  symptom_signature: the SWE.3 EARS renderer places a clause comma after an authored sentence period
+  observed_in: Omniverse2 TIM SWE.3 module run 04, IQ-11 on USPEC-HAL-02-04006 and USPEC-HAL-02-04009
+  baseline_revision: 3c0e89bdb6c0b8e0a6198dd07802388f3c17b5b3
+  fix_revision: 46a90c9496ec174b581100f82338d9bb61e9b75f
+  error_codes:
+  - IQ-11
+  operations:
+  - swe3.spec_item
+  root_cause: The EARS renderer generates a condition separator without accounting for a period already supplied at the end of the typed condition.
+  remedy: Remove the sentence period at the generated separator and preserve the behavior, oracle, authority and requirement trace.
+- id: RPR-188
+  script: rpr188_swe3_sealed_source_path_alias.py
+  sha256: 694bbd95358280f434683acfd6f2a7c69e8d88e612c3f44c652a02f27580d9a1
+  symptom_signature: SWE.3 rejects a unique sealed source citation when its relative path has different case and an outer sources prefix
+  observed_in: Omniverse2 TIM SWE.3 module run 04, third amendment attempt on an encoder-state specification
+  baseline_revision: ef4109400f968078839f1cd5229e94f88687e422
+  fix_revision: 5d4ce451caed5a80d179a04bd3eef8418910d9b8
+  error_codes:
+  - SWE3_USPEC_AUTHORITY_UNRESOLVED
+  - SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED
+  operations:
+  - swe3.spec_item
+  - swe3.bind_authority_digests
+  root_cause: The USPEC renderer preserves a source path alias even when the exact symbol and cited lines identify one sealed excerpt.
+  remedy: Write the exact sealed path only after the alias, case-sensitive C symbol and line range identify one source. Preserve existing digest validation.
+- id: RPR-189
+  script: rpr189_swe3_duplicate_set_wording.py
+  sha256: 4e055349ee93c83f9e13839d524f8f1c1f6918f8fe7be27e97f48acdbb64e879
+  symptom_signature: the SWE.3 unit-set structure check repeats the already-recorded grammar finding for the same specification
+  observed_in: Omniverse2 TIM SWE.3 module run 05, SQ-04 reissue of individual IQ-11 on USPEC-HAL-01-07002
+  baseline_revision: f524603ba1aee01b24ead9ff598bd887afe6ac89
+  fix_revision: 0e2f65f697d487d3139feab3196ab68c3dcd467b
+  error_codes:
+  - SWE3_SET_WORDING_ALREADY_RECORDED
+  operations:
+  - swe3.inspect_specification_set
+  - swe3.inspect
+  root_cause: The set structure review has no check for a grammar correction already recorded by the item inspector.
+  remedy: Keep the item finding active and ask the set inspector to judge organization, identifiers and release scopes without repeating the item wording finding.
+- id: RPR-190
+  script: rpr190_swe3_clear_mask_repair_scope.py
+  sha256: 57fd9cb66cd5e191d76f33c6b00b52305a013c3c08f6832708a97e427c06887d
+  symptom_signature: the SWE.3 author can replace an entire group of specifications to fix one verified register-clear mask
+  observed_in: Omniverse2 TIM SWE.3 module run 05, first clock-source mask amendment returned seven unrelated obligations
+  baseline_revision: 9ebb7ed5a43ddbaa6f3350e636e16944527ec53b
+  fix_revision: 836ec3b62a45ca0e2a8e0238c0cac99c7d17e3e7
+  error_codes:
+  - SWE3_USPEC_REGISTER_CLEAR_MASK
+  operations:
+  - swe3.spec_operation
+  root_cause: A verified register-clear mask error dispatches an unconstrained specification rewrite, which can add unrelated work or silently drop the numeric observation.
+  remedy: Request the response and oracle for the original obligation and require the independently verified zero mask for every affected field group.
+- id: RPR-191
+  script: rpr191_swe3_proposed_discrete_field_mask.py
+  sha256: 4a0e87e47a59558534b0c22bd3ba255bee23b22c8360c009744c7950bebd379d
+  symptom_signature: the SWE.3 inspector can propose a zero mask that omits verified physical bits of the named field
+  observed_in: Omniverse2 TIM SWE.3 module run 05, IQ-06 correction for USPEC-HAL-02-02002
+  baseline_revision: 57ae2c7bc0711fe46ad7cd3977d560ee907dcad8
+  fix_revision: f362e8245bba5d155a8724f0773df8109db3b2d5
+  error_codes:
+  - SWE3_REVIEW_REGISTER_CLEAR_MASK
+  operations:
+  - swe3.inspect_operation_items
+  - swe3.contradicts_register_clear_mask
+  root_cause: The inspector validator checks replacements of numeric masks bound to whole field groups and misses newly proposed zero tests for a named physical field.
+  remedy: Resolve the named register and field from the sealed hardware evidence and reject a proposed mask that omits any of that field's verified bits.
+- id: RPR-192
+  script: rpr192_swe3_split_renumbers_reviewed_uspecs.py
+  sha256: 2f842d85c6b3489b6fe979cae2ee355e5891e461e7c2dba6d0705667d3f38eb9
+  symptom_signature: splitting one SWE.3 obligation renumbers surrounding specifications even when their full evidence is unchanged
+  observed_in: Omniverse2 TIM SWE.3 module run 05, six extra clock-source USPECs shifted eight unchanged items
+  baseline_revision: 4129e2262399574a577ee9d50409a537f4f9c885
+  fix_revision: 3a33374a6b633d1b9abdee8f62d2ad50222c9d4e
+  error_codes: []
+  operations:
+  - swe3.staged_design
+  - swe3.preserve_specification_positions
+  root_cause: USPEC IDs use their assembled list positions, so inserting a split group's extra items shifts the existing identifiers downstream.
+  remedy: Verify the prior scoped independent checkpoint, retain exact unchanged items at their prior positions and append extra items from one unambiguous split.
+- id: RPR-193
+  script: rpr193_swe3_punctuation_reopens_approved_uspec.py
+  sha256: f56827c965fe2d218a499b7e22552be2158f95e8199753cb563919dad37b688a
+  symptom_signature: a punctuation-only EARS rendering correction replaces an independently approved specification without a source or behavior change
+  observed_in: Omniverse2 TIM SWE.3 module run 05, five already approved slave-synchronization USPECs reentered inspection after the renderer removed a period
+  baseline_revision: ae111686aa2f0b49a0d3c8f75d4710a6a438f88c
+  fix_revision: 2e717302aec1914aa4e56d06c48c24ede7a17ef6
+  error_codes: []
+  operations:
+  - swe3.staged_design
+  - swe3.preserve_reviewed_specification_punctuation
+  root_cause: The typed EARS renderer refreshes formatting before the staged workflow considers the prior verified wording and receipts.
+  remedy: Preserve the approved artifact when only the generated clause punctuation differs and every current deterministic check still accepts the retained artifact. Continue repairing open wording findings.
+- id: RPR-194
+  script: rpr194_swe3_unverified_register_field_oracle.py
+  sha256: dfa0d571a9a82ef30ecdb1635405c50ca84aaebc5846c89b59fe4a1c0df7d6e7
+  symptom_signature: a prior SWE.3 approval retains an oracle with a physical field mask contradicted by the sealed sources
+  observed_in: Omniverse2 TIM SWE.3 module run 05, the independently reviewed slave-configuration USPEC had wrong masks for two assigned fields
+  baseline_revision: d3b0a114aca480d03daf265f1e8b549608189a59
+  fix_revision: 07020e2469a087eeaa3966b11eb6b84a9f481493
+  error_codes: []
+  operations:
+  - swe3.spec_operation
+  - swe3.specification_behavior_issues
+  root_cause: Numerical register checks bound clearing masks for full field groups without validating assignments through single-field clear-and-set sequences.
+  remedy: Resolve the exact register and assigned configuration member against the sealed C write, device header and manual. Correct each proven literal before reuse or independent inspection.
+- id: RPR-195
+  script: rpr195_swe3_macro_citation_line_joins.py
+  sha256: 3a9411146e0050ce473bca6ff8d4a804252758d9355937abca6be4c34450e8ec
+  symptom_signature: the SWE.3 citation checker rejects an exact C macro fragment when the inspector omits a physical line join
+  observed_in: Omniverse2 TIM SWE.3 module run 05, nine citation corrections across three USPECs
+  baseline_revision: f8f4c8a960acca3876edffa1777ce8538917fa97
+  fix_revision: 38ec629d7c078c40eec0050f34dfe9670f26bf54
+  error_codes:
+  - SWE3_REVIEW_CITATION
+  operations:
+  - swe3.inspect
+  - swe3.continued_macro_sources
+  root_cause: The citation checker collapses whitespace while retaining physically wrapped C line-continuation markers as literal tokens.
+  remedy: Match the same cited macro and source excerpt with optional physical line joins in fresh requests. Keep existing inspection receipts and focused decisions under their original validation contract.
+- id: RPR-196
+  script: rpr196_swe3_state_transition_placeholders.py
+  sha256: b6613a6c1d646fcf3daae6aba7ecf85825516432376344c61526e7acd11f6983
+  symptom_signature: the SWE.3 author can submit a compilable state view whose transitions have placeholder labels
+  observed_in: Omniverse2 TIM SWE.3 module runs 04 and 05, the same state view carried ten uninformative transition labels
+  baseline_revision: f2ea07e112173ab4afa3ad4268c5a99c396e8dfe
+  fix_revision: 63b05a403244fa3ae1be7048709a791d68dfe031
+  error_codes: []
+  operations:
+  - swe3.design_view
+  - swe3.state_transition_issues
+  root_cause: The author validator checks the state graph and PlantUML rendering without rejecting generic transition labels.
+  remedy: Identify each filler label in the author validation loop. Require the actual trigger, applicable guard and effect before independent inspection.
+- id: RPR-197
+  script: rpr197_swe3_misattributed_packet_digest.py
+  sha256: b69faca4398ea06f62fc5b3e365e8139d63988cd14671b48fcc9c24a1ba38ec5
+  symptom_signature: the SWE.3 author has to rewrite an obligation to remove a metadata digest misattributed to a C citation
+  observed_in: Omniverse2 TIM SWE.3 module run 05, the encoder initialization proposal attached the unit metadata digest to two valid C locators
+  baseline_revision: 988a59d85fb0e9caca7604017b3cd26b21a151f9
+  fix_revision: f8e57c75c9904329d668d42f9795151324819523
+  error_codes:
+  - SWE3_USPEC_AUTHORITY_DIGEST_UNRESOLVED
+  operations:
+  - swe3.spec_operation
+  - swe3.remove_misattributed_packet_digest
+  root_cause: The author copied a digest belonging to packet metadata and the repair path treated the whole otherwise valid obligation as a general rewrite.
+  remedy: Confirm the unrelated digest came from the packet. Offer the author a verified authority-only correction when all other checks still pass.
+- id: RPR-198
+  script: rpr198_ears_response_clause_count.py
+  sha256: 24163706de87119a4dbfdca47ef6d26a4831ad7824f0cc36d64e65612b36e132
+  symptom_signature: the EARS checker classifies a single trigger as complex when the response contains another conditional phrase
+  observed_in: Omniverse2 TIM SWE.3 module run 05, encoder start obligation nine
+  baseline_revision: 3eb16f41bdfc9e4d46ea2ffddf87c4f6af3744d3
+  fix_revision: bd6cba6cb08aea3d18ebe07e101a771bff42b0f8
+  error_codes:
+  - SWE3_USPEC_FORM
+  operations:
+  - inspection.ears.match
+  - swe3.spec_item
+  root_cause: The parser counts precondition keywords after the EARS subject and modal, where they describe the response.
+  remedy: Classify complex patterns using the optional feature and state clauses captured before the subject. Preserve the existing response and apply the remaining source checks.
+- id: RPR-199
+  script: rpr199_swe3_dma_callback_macro_rebinding.py
+  sha256: 0839b2103758d5db402a3ba7bfae3ac37b73e2cc3cc3882b210a64d5ae518565
+  symptom_signature: the SWE.3 author has to rewrite a DMA obligation to correct a callback macro already bound by delivered code
+  observed_in: Omniverse2 TIM SWE.3 module run 05, encoder DMA start obligation twelve repeated a wrong macro on three amendments
+  baseline_revision: 0fd0f44f31d7e32ea11ddb7af0446e0383c8e366
+  fix_revision: 2314351e575445623a73611f45703d75aa241c05
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.spec_operation
+  - swe3.callback_identifier_bindings
+  root_cause: The author needed to bind a callback macro in operation support code while correcting its EARS form. The general amendment did not constrain either correction to source-backed choices.
+  remedy: Resolve the callback spelling and configuration symbol from the delivered operation and its linked support code. Constrain the author to those identifiers and a valid form while preserving the original obligation.
+- id: RPR-200
+  script: rpr200_swe3_register_clear_dash_annotations.py
+  sha256: 88d5c0ae09c932c134f9e1c8b6907c11501c3098af07bccf6319f63fa3cf73a5
+  symptom_signature: the SWE.3 register mask validator ignores a correct zero check with exact fields in a delimited annotation
+  observed_in: Omniverse2 TIM SWE.3 module run 06, the clock-source author submitted both correct masks in a different notation
+  baseline_revision: 382bb4a2bb6a3336f192e410db8671e4be210162
+  fix_revision: ce71f2ff94c956799798607747affec4f02cfdee
+  error_codes:
+  - SWE3_USPEC_REGISTER_CLEAR_MASK
+  operations:
+  - swe3.register_clear_claims
+  - swe3.spec_operation
+  root_cause: The mask verifier required parenthetical field labels and stopped before running other validators when it did not recognize those labels.
+  remedy: Bind exact fields in either supported annotation to the register and zero-mask check. Report remaining source and EARS issues even when mask validation also fails.
+- id: RPR-201
+  script: rpr201_swe3_clear_mask_response_only.py
+  sha256: c797eef713d87ba1306a7c17ad9807d5fe99dc74edac4c0143b933162a352a5c
+  symptom_signature: the SWE.3 author has to regenerate a correct register oracle to resolve a response-only EARS defect
+  observed_in: Omniverse2 TIM SWE.3 module run 07, verified clock-source masks paired with repeated EARS modals
+  baseline_revision: 1d3121a924f2838a3b2a6f8269ed0fba8ee8b1fe
+  fix_revision: 2aeac1ebbf54e08409199766f46d767e8640c3f6
+  error_codes: []
+  operations:
+  - swe3.spec_operation
+  - swe3.bound_register_clear_response
+  - swe3.task_runner.proposal_lookup
+  root_cause: A scoped register correction regenerated both response and oracle even when the remaining defect was confined to response wording.
+  remedy: Reopen the sealed proposal as evidence and verify its oracle together with the source-bound response. Ask the author to confirm only that response and run all checks before the item proceeds.
+- id: RPR-202
+  script: rpr202_swe3_operation_assertion_identity.py
+  sha256: fba2a43cbe7ee1665687d1ae1426c0c598f9cc154ab29ab4a0579334165b0dd8
+  symptom_signature: the SWE.3 author has to rewrite an obligation to correct a source identifier already bound by delivered evidence
+  observed_in: Omniverse2 TIM SWE.3 module run 08, encoder DMA start obligations fourteen and fifteen
+  baseline_revision: 8fca157fea2d744ebef0c617f4057dfdeaa3afd2
+  fix_revision: 04e341d98bfe9da65f1088a0159446d0bbdddfce
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.spec_operation
+  - swe3.operation_identifier_bindings
+  root_cause: The repair path treated a repeated peripheral prefix as a general rewrite even when the exact operation or inactive assertion macro was already known.
+  remedy: Offer the author the exact identifier from the sealed operation or build evidence. Preserve the test observation, authority and requirement trace and run all current checks.
+- id: RPR-203
+  script: rpr203_swe3_compound_ears_citation.py
+  sha256: 69cecd95a7b45574a2e0bc17e6ed6949c4c53615f447177e451863b8bddfe1b9
+  symptom_signature: the SWE.3 author has to rewrite a compound obligation with a redundant join and a bound C locator
+  observed_in: Omniverse2 TIM SWE.3 module run 08, interrupt encoder start obligations
+  baseline_revision: 66b19563f9c711723913d6f6f1ae407fedd27271
+  fix_revision: 4fd4a6add3ab6296ba110274c7c308513050e68a
+  error_codes:
+  - SWE3_USPEC_FORM
+  - SWE3_USPEC_AUTHORITY_UNRESOLVED
+  operations:
+  - swe3.spec_operation
+  - swe3.compound_condition_fields
+  root_cause: A redundant compound clause join triggered a full rewrite before the validator could expose the operation citation defect.
+  remedy: Confirm the canonical join and the uniquely bound path, symbol and full line range while preserving behavior, verification and traces. Apply every existing validator.
+- id: RPR-204
+  script: rpr204_swe3_retry_keep_verified_draft.py
+  sha256: ef109f5960567aa213dca6b9975768145a0590ce332e4cedbd316068063990d3
+  symptom_signature: the SWE.3 author retry uses a regressed draft instead of verified progress
+  observed_in: Replayed against the Omniverse2 SWE.3 author task runner after investigating repeated amendments in TIM module run 08
+  baseline_revision: 4fe82b0f16b34c5e77c210edf1f9e5b466774eea
+  fix_revision: 18fb903e3e3b17b43be4d9644da62a9b10011d15
+  error_codes: []
+  operations:
+  - swe3.task_runner.perform
+  root_cause: The retry loop measured verified progress against the best set of findings while supplying and persisting the latest attempt even when it reintroduced a failure.
+  remedy: Continue from the draft with the strongest verified progress and its remaining findings. Keep rejected tries in the visit audit and preserve inspection independence.
+- id: RPR-205
+  script: rpr205_swe3_item_repair_brief.py
+  sha256: d328dd0a669e82140d01735a12af9cad04a697adfb6d0ca1881603975ae73479
+  symptom_signature: the SWE.3 author has to reconstruct the repair scope and evidence from a raw inspector finding
+  observed_in: Replayed with the verified atomicity finding on the clock-source USPEC in Omniverse2 TIM SWE.3 module run 09
+  baseline_revision: ad1b1caa32500c9b8721a2d7717c35d36743a954
+  fix_revision: 6aeb5bbc60742975476c6a09d3c217c01204a832
+  error_codes: []
+  operations:
+  - swe3.rework.item_repair_brief
+  - swe3.task_runner.perform
+  root_cause: The author received the raw independent finding and the inventory of allowed targets, without a direct binding to the affected item field and authoritative operation.
+  remedy: Build a compact repair brief from the accepted finding, frozen item, sealed source and applicable check. Attach the author's plan and prior outcomes only to author requests.
+- id: RPR-206
+  script: rpr206_swe3_repair_brief_trace_scope.py
+  sha256: faa40bddb793e06ca37d6643410aa8c4cebd1d999b8be42fbabe6aaa9ccd337b
+  symptom_signature: the SWE.3 repair brief protects the SWE.1 trace even when that field is explicitly assigned for repair
+  observed_in: Replayed with Omniverse2 TIM SWE.3 run 09 encoder initialization findings on conflicting authority and requirements metadata
+  baseline_revision: f8733c8ac005d5f7da900400451104a662773851
+  fix_revision: 3e5ee5687778c48247bdba915577f7a3a0108baf
+  error_codes: []
+  operations:
+  - swe3.rework.item_repair_brief
+  root_cause: The repair brief listed the original trace as protected for every item finding, including a finding that explicitly targets the requirements field.
+  remedy: Show the exact assigned fields separately from the verified quote, and present an assigned trace as input evidence while retaining all existing scope and trace gates.
+- id: RPR-207
+  script: rpr207_swe3_mixed_architecture_and_swr_trace.py
+  sha256: 85b7e0b8f88587584810fefa896439505cdd92ff1926fca542fb43e5ee39eb97
+  symptom_signature: the SWE.3 schema forces a direct SWE.1 parent onto an architecture-derived item in a mixed operation
+  observed_in: Omniverse2 TIM SWE.3 run 09 encoder initialization obligations 10, 12 and 13 were linked to SWR-029 even though the direct external clock requirement was covered separately
+  baseline_revision: 6dc2e5c64f4d100dc89aeb42ffa78a3ec5311523
+  fix_revision: d008c3c1e5d9ad95b3b8ab702543f75cc8f29b27
+  error_codes:
+  - SWE3_USPEC_PARENT
+  operations:
+  - swe3.spec_item_schema
+  - swe3.specification_issues
+  - swe3.operation_items
+  root_cause: The author schema required a SWE.1 parent per item whenever its operation had any direct allocation, conflating individual derivation with operation-wide coverage.
+  remedy: Keep the exact union of direct SWE.1 obligations covered by the operation and require an independently verified architecture scenario for mixed-scope derived items.
+- id: RPR-208
+  script: rpr208_swe3_generated_modal_verb.py
+  sha256: e75949f764623eab1a6077d9a1c2a207e8f85154013dff074c577be9122a992e
+  symptom_signature: the SWE.3 renderer places an inflected verb after its generated shall
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-11 findings on weak callback requirements 04001, 04002, 04004 and 04005
+  baseline_revision: 546247c44361e0ecdcd5ab7b3ec956c7a9c1877e
+  fix_revision: 8b3af651afcdab2aa2f06d0292d68d883152db5e
+  error_codes:
+  - IQ-11
+  operations:
+  - swe3.spec_item
+  root_cause: The typed response was interpolated after shall without correcting the observed inflected first verb.
+  remedy: Request a base verb and normalize the verified first-word forms while preserving the condition, obligation text, trace, oracle and independent inspection.
+- id: RPR-209
+  script: rpr209_swe3_oracle_only_scope.py
+  sha256: 6a52ceced6a10b689162e2abc98aeb7980e5c601a871a131f2e896db323ff974
+  symptom_signature: a SWE.3 oracle-only finding offers broader repair actions than the assigned field
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-02 and IQ-06 findings explicitly assigned the oracle on three encoder-start requirements
+  baseline_revision: 7f4ef8472053f59b8b1e9c48ad368e15ac2f2a71
+  fix_revision: 6fb032d75db452fea9d4bc058274459f2e1abcc9
+  error_codes:
+  - IQ-02
+  - IQ-06
+  operations:
+  - swe3.rework.inputs_for
+  - swe3.rework.repair_one
+  root_cause: The checklist and candidate used an unrestricted item repair even when the inspector explicitly scoped the finding to the test oracle.
+  remedy: Offer an oracle-only correction or evidence-backed disposition and keep statement, trace, authority and neighboring evidence fixed while retaining independent reinspection.
+- id: RPR-210
+  script: rpr210_swe3_assigned_callback_case.py
+  sha256: c8c341f1be7ed21fba444830d85dc8afe0a0a776c39a326b59887769377756c9
+  symptom_signature: a case-mismatched callback assigned by delivered C bypasses the SWE.3 identifier check
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-02 and IQ-08 findings on encoder DMA start items 07001 and 07002
+  baseline_revision: 5084d8f237381a6b5a14871a0c58e2bd7c311984
+  fix_revision: 94985af320b98b2e49388b33e5c02017685391b8
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.specification_behavior_issues
+  - swe3.callback_identifier_bindings
+  - swe3.spec_operation
+  root_cause: The existing bound callback correction was only reached after another deterministic finding and the identifier collector missed the mixed-case spelling.
+  remedy: Detect case-only mismatches uniquely bound to a delivered callback assignment and use the existing typed repair to preserve the rest of the obligation.
+- id: RPR-211
+  script: rpr211_swe3_duplicated_condition_separator.py
+  sha256: 4dc371fa37c92b24f9ca39e2d2cd46ba8a00966c57dbc63804da930f685ea076
+  symptom_signature: a trailing semicolon in a typed SWE.3 condition appears before the generated comma
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-11 findings on encoder DMA start items 07002 and 07003
+  baseline_revision: 15c445558e2d13310c0fa8f44262af83f7c24644
+  fix_revision: eef3bb98d38de2fb181569cf9c0134ae6cd1008d
+  error_codes:
+  - IQ-11
+  operations:
+  - swe3.spec_item
+  root_cause: The typed condition renderer normalized a terminal period but left a trailing semicolon before the factory insert of the EARS comma.
+  remedy: Remove only the redundant trailing separator at the generated comma and preserve the condition, output oracle, identifiers and trace.
+- id: RPR-212
+  script: rpr212_swe3_split_count.py
+  sha256: d528ca13064717618df694b93dfc9165f45877c97a612c7c88a636affb2382bb
+  symptom_signature: a SWE.3 atomicity repair rejects a complete four-part split even when the inspector explicitly requests it
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-05 finding on encoder interrupt start item 08008 explicitly assigns four separately judgeable obligations
+  baseline_revision: 76f78328affbcecab5ea18f66736dfa625e4895c
+  fix_revision: 58a4b2c0dccf994bb30fb9e34c8298967b921b57
+  error_codes:
+  - SWE3_ONE_NEW_OBLIGATION_REQUIRED
+  operations:
+  - swe3.rework.repair_one
+  - swe3.rework.self_check
+  root_cause: The repair schema and scope gate assume every split produces one new obligation regardless of the explicit instruction.
+  remedy: Bind the candidate and checkoff to the requested count while preserving neighboring item IDs and the exact union of parent allocations. Preserve the existing two-item scope when no larger count is explicit.
+- id: RPR-213
+  script: rpr213_swe3_split_refinement_count.py
+  sha256: 3285c791c5ffbdf17b660e6c899fa0e8ac9a426893eb41a2b843256a7ae2fe86
+  symptom_signature: a SWE.3 atomicity finding explicitly requesting three refinements reverts to a two-item split
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-05 finding on encoder DMA stop item 10024
+  baseline_revision: 1ddc2762e44a2333d066153b13c8957d2f0bf137
+  fix_revision: c15bdc449838abce858d471c4c4138fb40ddf898
+  error_codes:
+  - SWE3_ASSIGNED_OBLIGATIONS_REQUIRED
+  operations:
+  - swe3.rework.assigned_split_count
+  root_cause: The explicit split parser recognized items and obligations but not the inspector's use of refinements for the resulting USPECs.
+  remedy: Carry the explicitly requested count when the inspector calls the resulting pieces refinements. Retain the same scope and review checks.
+- id: RPR-214
+  script: rpr214_swe3_duplicate_parent_links.py
+  sha256: 622e5651dcfbed85efd8160b3018808a7bc6d525409cce0c8579f8d8a91e6901
+  symptom_signature: a SWE.3 specification exports repeated copies of the same SWE.1 parent link
+  observed_in: Omniverse2 TIM SWE.3 run 09 independent IQ-12 finding on encoder DMA stop item 10023 and the same duplicate array on neighboring item 10024
+  baseline_revision: 56aa54aab3f060b25112ae370d1c66bbb49a8255
+  fix_revision: 877fb38202bfe37eb8ad2834a5dff10206a62baf
+  error_codes:
+  - IQ-12
+  operations:
+  - swe3.spec_item
+  root_cause: The typed renderer copied the ordered parent list verbatim even when it contained multiple copies of the same allocated ID.
+  remedy: Emit a single copy of each exact parent ID in its original first-seen order and retain all direct scope validation and independent inspection.
+- id: RPR-215
+  script: rpr215_swe3_nonstate_inventory.py
+  sha256: c1f1bf1836bc639da5635d158cd9b13176b5f9f36a5f2b242b0c7868953487dc
+  symptom_signature: the SWE.3 state diagram freezes operation names and formal parameters in the state inventory
+  observed_in: Omniverse2 TIM SWE.3 run 09 encoder state declaration contains operation aliases and parameter identifiers followed by disconnected-state rejection
+  baseline_revision: d67a3b4147c31f2c6378da9094db570ecc91b98f
+  fix_revision: 85f06efa90a6ee90e8b2cff0f95221f0f29c83d5
+  error_codes:
+  - SWE3_DIAGRAM_UNCONNECTED_STATES
+  - SWE3_DIAGRAM_NONSTATE_DECLARATION
+  operations:
+  - swe3.design_view
+  - swe3.state_inventory_issues
+  root_cause: State inventory validation checked text labels and uniqueness but let the author make named operations and formal arguments immutable state endpoints.
+  remedy: Reject exact operation names, aliases derived from the common operation prefix, and delivered parameter names at declaration time. Keep their use in transitions and the requirement to connect all states.
+- id: RPR-216
+  script: rpr216_swe3_vendor_case_feedback.py
+  sha256: 421dde4fd69b918489ad19ac4eb688083fd159525beb70f95b2aefdf3d5993b0
+  symptom_signature: a SWE.3 vendor case mismatch omits the unique exact delivered spelling from its repair instruction
+  observed_in: Omniverse2 TIM SWE.3 run 09 first input-capture initialization contract retry contains two case-mismatched callback names
+  baseline_revision: 646e1e38bfe6348b428d5c617c18be475daaaa65
+  fix_revision: bf9e902355658eca598f3bc7d3037dcb9fc70657
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.vendor_identifier_issues
+  root_cause: The checker had the sealed declaration inventory but told the author only that its supplied spelling was invalid.
+  remedy: Include the exact spelling when only one delivered identifier matches case-insensitively. Keep the existing rejection and require the author to address any ambiguous spelling or behavioral discrepancy.
+- id: RPR-217
+  script: rpr217_swe3_contract_identifier_recovery.py
+  sha256: 5423ee1990b5f2b67a1bf3e6d1178d9bae5f18b25b30a213b77950aaa1d18397
+  symptom_signature: a sealed SWE.3 operation draft with two exact identifier fixes cannot be recovered as a scoped correction
+  observed_in: Omniverse2 TIM SWE.3 run 09 stopped with both the handle typedef case and shortened callback selector unresolved in the input-capture initialization contract
+  baseline_revision: c06531f1e03a6579edcb83c76fd8ca9599cf8bf7
+  fix_revision: 4de644d62491fbc9ccc240bd97af5adbd2d5ed76
+  error_codes:
+  - SWE3_PARAMETER_TYPE_CASE
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.design_operation
+  - swe3.contract_identifier_replacements
+  - swe3.recover_contract_identifiers
+  root_cause: The factory consumed a complete proposal for each amendment and lacked a source-bound route for a reusable failed contract when every issue could be corrected by confirmed identifier substitutions.
+  remedy: Recover the sealed proposal, validate exact type and selector substitutions, request a scoped author confirmation, then revalidate and publish the corrected contract without modifying other content.
+- id: RPR-218
+  script: rpr218_swe3_reviewed_checkpoint_reuse.py
+  sha256: 4fff60750ee981609780e9eb8014718e8892d713ff40c5716435a307c55aa47a
+  symptom_signature: a reviewed SWE.3 operation specification is reauthored when only its drafting prompt changes
+  observed_in: Omniverse2 TIM SWE.3 run 10 asked the author to recreate the previously reviewed error callback specifications after a drafting prompt and schema change
+  baseline_revision: dc2b090db6801eb8bcc03331a777ddc1509e68b6
+  fix_revision: b561c5c4efc2d655fcf67d08a7c279ab1594d4e4
+  error_codes:
+  - SWE3_USPEC_ARCHITECTURE_TRACE
+  operations:
+  - swe3.staged_design
+  - swe3.prior_reviewed_specifications
+  - swe3.retained_reviewed_specification
+  root_cause: The staged specification author path relied on the prior drafting task identity to reuse its answer. A generic wording or schema change invalidated that identity despite identical approved inputs and prior independent inspection.
+  remedy: Reuse the sealed specification when the operation contract matches, its item review is complete, and every specification passes the current deterministic checks. Keep ordinary independent inspection and exact evidence checks.
+- id: RPR-219
+  script: rpr219_swe3_reviewed_checkpoint_normalization.py
+  sha256: b1d7c49ea59a0ec2f1b12dda27bf0aa49260be1e0278b78e88a01327af1968a9
+  symptom_signature: a reviewed SWE.3 checkpoint is discarded for an exact source spelling or duplicate parent
+  observed_in: Omniverse2 TIM SWE.3 run 09 encoder DMA specification checkpoints needed only the delivered callback spelling or removal of repeated identical SWE.1 IDs
+  baseline_revision: 0f6ac8290fbde7b7bc4e72dfa7718917ae19ffdc
+  fix_revision: 60be8075b67f0445b133aaadc801cb509213be30
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  - SWE3_DIRECT_REQUIREMENTS
+  operations:
+  - swe3.retained_reviewed_specification
+  - swe3.canonicalize_reviewed_item
+  root_cause: Whole-operation checkpoint reuse discards a reviewed operation when the current validation identifies an exact identifier case discrepancy or earlier duplicated trace metadata.
+  remedy: Normalize only the uniquely verified delivered spelling and identical duplicate parent IDs. Seal the precise changed item ordinals and require current deterministic validation and independent inspection.
+- id: RPR-220
+  script: rpr220_swe3_register_scope_exclusion.py
+  sha256: 9761d0469cacdcc8ae89701d3b7b0370d0176e8ecc4ee2e2bacd69394ba1b901
+  symptom_signature: the SWE.3 register scope checker treats an oracle citation exclusion as an access
+  observed_in: Omniverse2 TIM SWE.3 run 10 rejected the period elapsed callback oracle because its reference-manual citation explicitly excluded CCMR3
+  baseline_revision: 09cb11f406f4e994ceb346c97c7537bbb3b94f97
+  fix_revision: 35570dbbffff8da7d5eacbb44d1d6935a5e1e3d5
+  error_codes:
+  - SWE3_USPEC_REGISTER_SCOPE
+  operations:
+  - swe3.register_scope_issues
+  - swe3.register_scope_fields
+  root_cause: The register scope scanner treated a standalone negative citation in the oracle as a positive register observation and could request changes to an unaffected evidence field.
+  remedy: Accept the exact standalone oracle exclusion phrase while continuing to reject positive references to unsupported registers. Preserve the authoritative register inventory and the independent review.
+- id: RPR-221
+  script: rpr221_swe3_direct_trace_claim.py
+  sha256: 5baa99f1953be1d38a8f0bbca7f2915d4f541df23c1bb8bc6c5317e266385137
+  symptom_signature: the SWE.3 checker accepts an explicit direct refinement claim absent from its structured trace
+  observed_in: Omniverse2 TIM SWE.3 run 10 accepted the trace criterion for an architecture-derived input-capture callback specification whose authority explicitly claimed refinement of an unlinked SWE.1 requirement
+  baseline_revision: c001651506899b7ecec0988e39409a38a4b8dada
+  fix_revision: f872b987b95490efc464ed399a40e455a20f3222
+  error_codes:
+  - SWE3_USPEC_DIRECT_TRACE
+  operations:
+  - swe3.specification_issues
+  - swe3.derived_trace_issues
+  root_cause: The deterministic checker enforced the scenario locator and the operation-wide parent union but failed to compare a positive direct trace statement in an item's authority with its structured parents.
+  remedy: Require every explicitly claimed direct refinement to be present in the item's structured links. Keep scenario-derived items and source context valid without inventing allocation.
+- id: RPR-222
+  script: rpr222_swe3_bare_schema_placeholders.py
+  sha256: b771dd8c7d18f48a01e7bcbffa61db75758231736c651c98e641db837fe34f52
+  symptom_signature: the SWE.3 checker accepts bare template labels as an EARS condition or response
+  observed_in: Omniverse2 TIM SWE.3 run 10 published the words placeholder and status as the only condition and action in its callback unregistration specification
+  baseline_revision: e87987398bf9a6adabfc96da0274ac9db60871f2
+  fix_revision: 53553146bb21c999ad4e127aeae0681ca4dfcbaa
+  error_codes:
+  - SWE3_USPEC_SCHEMA_PLACEHOLDER
+  operations:
+  - swe3.specification_issues
+  - swe3.spec_operation
+  root_cause: The factory accepted the EARS sentence structure and looked only for placeholders written with angle brackets, so bare template labels passed local validation.
+  remedy: Reject a bare template label occupying an entire EARS condition or response. Preserve source-backed phrases that contain the same words as part of a complete condition or observable action.
+- id: RPR-223
+  script: rpr223_swe3_older_reviewed_checkpoint.py
+  sha256: a92f6965f0441f09fcfb6d187bff884fb6b9c997493b008127f9c4f5bcb2527e
+  symptom_signature: the newest rejected SWE.3 operation shadows an older eligible reviewed checkpoint
+  observed_in: Omniverse2 TIM SWE.3 run 10 replaced eight independently approved unregistration specifications from run 09 with one rejected template item despite the same sealed operation contract
+  baseline_revision: 2d854825d990f63cff862464fd0d245499c89468
+  fix_revision: 27d6e5c3c4a4157090adf2bdfb6c02739fb0003c
+  error_codes:
+  - SWE3_USPEC_SCHEMA_PLACEHOLDER
+  operations:
+  - swe3.prior_reviewed_specifications
+  - swe3.retained_unit_specifications
+  - swe3.staged_design
+  root_cause: The reuse path evaluated only the newest unit checkpoint, even when one operation in that checkpoint had no approved specifications and an older order retained checked evidence.
+  remedy: Select the nearest eligible checkpoint for each operation in the verified lineage. Use current deterministic validation, unchanged contracts and normal independent inspection.
+- id: RPR-224
+  script: rpr224_swe3_empty_trace_claim.py
+  sha256: 4845f24182ccfa21c47a3ac1b303b6a4b838b96238708fdd02c1259f5be24f52
+  symptom_signature: the SWE.3 checker accepts a populated direct trace explicitly described as empty
+  observed_in: Omniverse2 TIM SWE.3 run 11 retained two unit specifications whose authority described their trace list as empty while their structured links included a SWE.1 parent. The independent set review flagged the mismatch.
+  baseline_revision: 31e7711e0007c6c6a81357906c8fb7fba76f1d9d
+  fix_revision: 2007ce6b48915b6ac93393fa7492960581ec53e5
+  error_codes:
+  - SWE3_USPEC_DIRECT_TRACE
+  operations:
+  - swe3.specification_issues
+  - swe3.spec_operation
+  root_cause: The deterministic validator checked explicit positive refinement claims and operation-level trace coverage. It missed a literal assertion that an item's populated direct trace list was empty.
+  remedy: Reject an explicit empty-list assertion when the same item has structured direct links. Correct the item's authority and links within that finding's scope and preserve the operation's full parent coverage. Keep independent review of semantic trace narratives.
+- id: RPR-225
+  script: rpr225_swe3_scenario_citation_scope.py
+  sha256: b0ab2f7fe158972b02db54040b21cedb3a9652606f36aae2ae445f628db2649f
+  symptom_signature: a missing SWE.3 scenario citation sends the author back to rewrite a valid EARS statement
+  observed_in: Omniverse2 TIM SWE.3 run 11 stopped after three malformed EARS repairs on one specification originally rejected only for a missing approved architecture scenario citation.
+  baseline_revision: 04f2089b70e276aa2694aee17ae4e272b2cfa19d
+  fix_revision: 88d1a9dc9725e73ea8cd326ab8f0a3739c2ea02b
+  error_codes:
+  - SWE3_USPEC_ARCHITECTURE_TRACE
+  - SWE3_USPEC_FORM
+  operations:
+  - swe3.spec_operation
+  root_cause: The per-item repair used the full structured obligation even though only its architecture citation failed validation.
+  remedy: Confirm the exact approved scenario in the authority field when that is the only issue and the amended item passes validation. Preserve the existing condition, response, oracle, and direct parent links for independent inspection.
+- id: RPR-226
+  script: rpr226_swe3_scenario_and_authority_scope.py
+  sha256: f6539612f470466ed773ef7fae621c098a10239130a7c4754a75a5eb53af9fb7
+  symptom_signature: a SWE.3 authority with two citation defects requests a full obligation rewrite
+  observed_in: Omniverse2 TIM SWE.3 run 12 reopened a valid input-capture deinitialization specification after its authority contained an unresolved interface and omitted the approved scenario. The resulting broad repairs introduced unresolved references in additional draft items.
+  baseline_revision: 57ac7bc3aa6277f7f64997a86c1e3bea0292b041
+  fix_revision: 9b72d9a845f5670abebbd57d8040aebb2f488981
+  error_codes:
+  - SWE3_USPEC_ARCHITECTURE_TRACE
+  - SWE3_USPEC_AUTHORITY_UNRESOLVED
+  operations:
+  - swe3.spec_operation
+  root_cause: The existing authority-only route did not handle a simultaneous scenario citation issue, even though both failures belonged to the same authority field.
+  remedy: Request one corrected authority field in this case and apply the full item validator to it. Preserve the EARS statement, oracle, and parent links for subsequent independent inspection.
+- id: RPR-227
+  script: rpr227_swe3_default_hook_binding.py
+  sha256: 1a47bef4d1c48e2090d5f21131f98b44afde672f45d3d1a806030fc4071d3191
+  symptom_signature: a SWE.3 default callback alias lacks a scoped repair from the delivered registration branch
+  observed_in: Omniverse2 TIM SWE.3 run 13 rewrote a deinitialization callback specification whose response, authority, and test spy used names that differed from the default hook in sealed C.
+  baseline_revision: 803a05dc3c5b4e1fd018f6f518d00f2f1d18c2c6
+  fix_revision: 9ee67035f89b6d076603cfa0984dee7c34226ed5
+  error_codes:
+  - SWE3_USPEC_AUTHORITY_UNRESOLVED
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.default_hook_bindings
+  - swe3.spec_operation
+  root_cause: The factory recognized callback configuration names and assigned DMA callback spellings. It lacked a binding for the default platform hook when the compiled registration branch and named spy established its exact identity.
+  remedy: Offer a source-bound replacement only when the disabled registration guard, default call, and single observed spy agree. Revalidate the unchanged obligation, oracle, and trace after the identifier edit.
+- id: RPR-228
+  script: rpr228_swe3_registered_hook_binding.py
+  sha256: 6a8157345c04434e7614a47f13a8a99c6b3ac4308b6a19d6470466d83e8109ae
+  symptom_signature: a SWE.3 registered callback alias does not reach the exact source-name repair
+  observed_in: Omniverse2 TIM SWE.3 run 14 accepted the disabled-registration hook correction, then reopened the enabled-registration specification for a matching alias in a verified null-callback assignment.
+  baseline_revision: 5840088f3a2e89a265940fbfdc31e03323107aad
+  fix_revision: f0a9e1240afe7d0e1774b3144c64335337581b9b
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  - SWE3_USPEC_FORM
+  operations:
+  - swe3.registered_hook_bindings
+  - swe3.spec_operation
+  root_cause: The existing binding handled an unconditional default call in the disabled branch. It missed the same source-proven default when the enabled branch assigns it to a null callback and calls through that field.
+  remedy: Offer the exact name when the enabled guard, null check, assignment target, indirect call, and spy agree. Preserve the existing condition, response behavior, and observation.
+- id: RPR-229
+  script: rpr229_swe3_registered_override_spy.py
+  sha256: e4cbca74c0dc641247f41895a09fe3c8e2d2912e90d8c6c6f7451e9f2ac0484f
+  symptom_signature: a SWE.3 preinstalled callback oracle cannot bind its separate default spy to the delivered hook
+  observed_in: Omniverse2 TIM SWE.3 run 15 rewrote a preinstalled callback specification after the oracle misnamed a separate default-hook spy. The valid delivered callback expression and existing authority did not need rewriting.
+  baseline_revision: 1f78dd1892bf0b995ce8ef3d1cbb8b7bdd82760a
+  fix_revision: 0b136b315bbc87078b8877870c24e84436fa1e1e
+  error_codes:
+  - SWE3_VENDOR_IDENTIFIER
+  operations:
+  - swe3.registered_hook_bindings
+  - swe3.spec_operation
+  root_cause: The registered callback binding required a null stored callback. When a distinct override was preinstalled, the separate spy on the default hook remained unbound.
+  remedy: Bind the oracle's explicitly separate default spy only when the enabled branch, non-null preinstalled callback, distinct override test setup, and observed source call agree. Preserve the normative statement, structured trace, and test scope for independent inspection.
+- id: RPR-230
+  script: rpr230_swe3_named_selector_register_scope.py
+  sha256: f667cf701b46ab72f00caec9b564ca9c8d722fb5d75259dd25f53ef3d05a35aa
+  symptom_signature: the SWE.3 checker accepts named selector cases that reach an excluded register
+  observed_in: Omniverse2 TIM SWE.3 run 23 retained two specifications with named channel ranges outside the approved register map and accepted a third draft that promised dispatch into the excluded branches.
+  baseline_revision: f7b13d2907e574945246132798ae6faa8fe3d6a9
+  fix_revision: 58d2264e5cf4f53e1ec02d8f94fb55e9b668e275
+  error_codes:
+  - SWE3_USPEC_REGISTER_MAP_ACCESS
+  operations:
+  - swe3.register_switch_scope_issues
+  - swe3.specification_behavior_issues
+  root_cause: The register validator recognized some selector conditions without expanding explicitly named ranges or binding a positive branch-dispatch obligation.
+  remedy: Resolve named ranges and positive dispatch obligations to delivered cases and validate each referenced register against the approved map.
+- id: RPR-231
+  script: rpr231_swe3_delegated_register_effect.py
+  sha256: 878ebe3aec35c4717da9f507f590396636cc2a7f5030723b4d25c6a0995fc444
+  symptom_signature: the SWE.3 inspector receives a delegated register postcondition without the cited callee body
+  observed_in: Omniverse2 TIM SWE.3 run 23 retained a verdict accepting an output-enable oracle even though the delivered configuration helper restores the earlier enable state.
+  baseline_revision: 58d2264e5cf4f53e1ec02d8f94fb55e9b668e275
+  fix_revision: 5c1925256b6495654bd19b90573faf8d66227ac7
+  error_codes:
+  - SWE3_REVIEW_DELEGATED_EFFECT
+  operations:
+  - swe3.specification_item_sources
+  - swe3.inspect_specification
+  root_cause: A claimed register result was reviewed against the wrapper call and register description without including the cited helper implementation.
+  remedy: Bind the explicitly cited callee when its registers are observed by that oracle and refresh the independent source-behavior criterion with the added evidence.

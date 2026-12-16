@@ -1,5 +1,6 @@
 """LRTX-T012: runtime capability probe of the structured-output mode, bound to the served model digest, and its use."""
 import json
+from io import BytesIO
 
 import pytest
 from forge_factory.lrtx import structured as S
@@ -21,6 +22,26 @@ def _fake_call(valid: dict):
                 "usage": {"prompt_tokens": 300}, "wall_ms": 5.0, "raw_chars": 10, "finish_reason": "stop",
                 "format_note": None}
     return call
+
+
+@pytest.mark.parametrize(("answer", "valid"), [({"answer": "yes", "items": [2, 4, 6]}, True), ({"answer": "yes"}, False)])
+def test_buffered_completion_still_validates_only_answer_content(state, monkeypatch, answer, valid):
+    p = S.packet(phase="PROBE", task="t", role="swe1-author", with_skill=False, model="m", instructions="x",
+                 sources=[], criteria=[], output_schema=S.PROBE_SCHEMA, output_reserve=64)
+
+    def reply(request, *, timeout):
+        body = json.loads(request.data)
+        assert body["stream"] is False and "stream_options" not in body
+        assert body["response_format"]["json_schema"]["schema"] == p["output_schema"]
+        response = {"choices": [{"message": {"content": json.dumps(answer), "reasoning_content": "ignored metadata"},
+                                 "finish_reason": "stop"}], "usage": {"prompt_tokens": 20}}
+        return BytesIO(json.dumps(response).encode())
+
+    monkeypatch.setattr(S.urllib.request, "urlopen", reply)
+    result = S.call(p, stream=False, url="http://127.0.0.1:4141/v1")
+    assert result["doc"] == answer and result["usage"] == {"prompt_tokens": 20}
+    assert result["raw_chars"] == len(json.dumps(answer))
+    assert (not result["errors"]) is valid
 
 
 def test_probe_selects_the_strongest_honoured_mode_and_records_the_digest(state, monkeypatch):

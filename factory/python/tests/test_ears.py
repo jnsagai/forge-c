@@ -12,6 +12,10 @@ from forge_factory.inspection.ears import check_document, classify
     ("While in low-power mode, when a wake-up event occurs, the RCC driver shall restore the HSI clock.", "COMPLEX"),
     ("Where the PLL is fitted, while the clock is unlocked, if the lock times out, then the RCC driver shall "
      "report FORGE_RCC_TIMEOUT.", "COMPLEX"),
+    ("When the channel is selected, the RCC driver shall complete the transfer and, when ready, return success.", "EVENT"),
+    ("If the channel is unavailable, then the RCC driver shall record the result and, while waiting, hold state.", "UNWANTED"),
+    ("While transfer is enabled, when the channel is selected, the RCC driver shall complete the transfer and, "
+     "when ready, return success.", "COMPLEX"),
 ])
 def test_ears_patterns_recognised(text, pattern):
     assert classify(text) == pattern

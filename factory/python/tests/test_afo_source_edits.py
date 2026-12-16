@@ -128,9 +128,12 @@ def test_atomic_write_failure_preserves_original_bytes(case, monkeypatch):
 
 
 def test_tool_schema_and_role_registration_are_consistent():
-    from forge_factory.registry.skillgen import ROLE_SPECIFIC
+    from forge_factory.common import REPO_ROOT
+    from forge_factory.registry.skillgen import MODULE_INDEPENDENCE, ROLE_SPECIFIC
 
     assert 'edit_source' in ' '.join(ROLE_SPECIFIC['afo-factory-maintainer'])
+    assert MODULE_INDEPENDENCE in ROLE_SPECIFIC['afo-factory-maintainer']
+    assert MODULE_INDEPENDENCE in (REPO_ROOT / 'factory/skills/afo/afo-factory-maintainer/SKILL.md').read_text()
     schema = server.EditIn.model_json_schema()['properties']
     assert schema['expected_sha256']['pattern'] == '^[0-9a-f]{64}$'
     assert schema['old_text']['minLength'] == 1 and schema['new_text']['maxLength'] == 8192

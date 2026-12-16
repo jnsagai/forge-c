@@ -373,6 +373,7 @@ def structured_authors(dot: str, structured: dict, nodes: dict | None = None) ->
     Command nodes expose no response context, so the unchanged gates read the runner's persisted reply instead of
     stdin_source. Without `structured` the graph is byte-identical (frozen compatibility fixtures)."""
     import re
+    import shlex
 
     run = runner_cmd()
     am = structured.get("author_model") or structured["model"]  # in-run model swap: per-role models (owner 2026-10-31)
@@ -442,11 +443,42 @@ def structured_authors(dot: str, structured: dict, nodes: dict | None = None) ->
                 f'  {ri} [shape=parallelogram, label="{phase} direct re-inspection check (valid, never-inspected '
                 f'baseline)", max_visits={MAX_VISITS}, script="{_q(chk)}"]',
                 f'  {ri} -> {ins} [condition="outcome=succeeded"]', f"  {ri} -> {target}"]) + dot[m.end():]
-    if structured.get("advisory") or structured.get("partial_inspection"):
+    for phase in structured.get("phase_acceptance", []):
+        n = phase[-1]
+        route, inspector = f"swe{n}_route", f"swe{n}_inspector"
+        edge = re.search(rf'^  {route} -> (\w+) \[condition="outcome=succeeded"\]$', dot, re.M)
+        if edge is None:
+            continue
+        select, repair, freeze = (f"swe{n}_editorial_{suffix}" for suffix in ("check", "author", "freeze"))
+        select_cmd = gate_cmd(phase, "editorial-check")
+        repair_cmd = (f"{run} editorial --phase {phase} --workspace . --model {shlex.quote(am)} "
+                      f"--time-budget {box} --node {repair}")
+        freeze_cmd = gate_cmd(phase, "editorial-freeze")
+        dot = dot[:edge.start()] + "\n".join([
+            f'  {route} -> {select} [condition="outcome=succeeded"]',
+            f'  {select} [shape=parallelogram, label="{phase} check for editorial-only rework", '
+            f'max_visits={CONTINUATION_MAX_VISITS}, script="{_q(select_cmd)}"]',
+            f'  {repair} [shape=parallelogram, label="{phase} one finding and author checklist", '
+            f'max_visits={CONTINUATION_MAX_VISITS}, timeout="{t}s", script="{_q(repair_cmd)}"]',
+            f'  {freeze} [shape=parallelogram, label="{phase} freeze editorial rework", '
+            f'max_visits={CONTINUATION_MAX_VISITS}, script="{_q(freeze_cmd)}"]',
+            f'  {select} -> {repair} [condition="outcome=succeeded"]', f"  {select} -> {edge.group(1)}",
+            f"  {repair} -> {freeze}", f'  {freeze} -> {inspector} [condition="outcome=succeeded"]',
+            f"  {freeze} -> {route}"]) + dot[edge.end():]
+        if nodes is not None:
+            nodes[repair] = dict(nodes[f"swe{n}_author"])
+        dot = re.sub(rf"(^  swe{n}_\w+ \[[^\n]*?\bmax_visits=){MAX_VISITS}\b",
+                     lambda match: match[1] + str(CONTINUATION_MAX_VISITS), dot, flags=re.M)
+    acceptance_phases = set(structured.get("phase_acceptance") or [])
+    if structured.get("partial_inspection"):
+        acceptance_phases.add("SWE.1")
+    if structured.get("advisory") or acceptance_phases:
         # owner decision 2026-10-26 ("Advisory + calibrate"): the route's failure edge passes an advisory node that
         # continues to the next phase (SWE.6: the Release Manager) only after the route gate recorded
         # ADVISORY_CONTINUE (ladder exhausted, gap registered); every other failure keeps the upstream/finalize chain
-        for phase in PHASES if structured.get("advisory") else ["SWE.1"]:
+        for phase in PHASES:
+            if not (structured.get("advisory") or phase in acceptance_phases):
+                continue
             n = phase[-1]
             rt, adv, ig = f"swe{n}_route", f"swe{n}_advisory", f"swe{n}_inspect_gate"
             nxt = re.search(rf'^  {ig} -> (\w+) \[condition="outcome=succeeded"\]$', dot, re.M)
@@ -469,6 +501,8 @@ def structured_authors(dot: str, structured: dict, nodes: dict | None = None) ->
                 f'  partial_pilot_boundary -> {edge.group(1)} [condition="outcome=succeeded"]',
                 '  partial_pilot_boundary -> release_manager',
             ]) + dot[edge.end():]
+            dot = dot.replace(f'  swe2_advisory -> {edge.group(1)} [condition="outcome=succeeded"]',
+                              '  swe2_advisory -> partial_pilot_boundary [condition="outcome=succeeded"]')
     if structured.get("author_model") or structured.get("inspector_model"):
         dot = serve_swaps(dot, structured, nodes)
     return dot
@@ -518,13 +552,14 @@ def serve_swaps(dot: str, structured: dict, nodes: dict | None = None) -> str:
     for _st, _en, _i, name, attrs in statements(dot):
         if re.search(r"forge_factory\.lrtx\.runner (?:inspect|iq-inspect) ", attrs):
             models[name] = im
-        elif re.search(r"forge_factory\.lrtx\.runner (?:author|code|tests|iq-rework|governance) ", attrs):
+        elif re.search(r"forge_factory\.lrtx\.runner (?:author|code|tests|iq-rework|governance|editorial) ", attrs):
             models[name] = am
     for name in native_agent_nodes(dot):
         models.setdefault(name, im if name in native_inspectors else structured["model"])
     if not dot.endswith("}\n"):
         raise ValueError("MODEL_SWAP_GRAPH_END_MISSING")
     added = []
+    native_phases = {f"swe{phase[-1]}" for phase in structured.get("phase_acceptance", [])}
     for node, model in sorted(models.items()):
         sv = f"{node}_serve"
         dot = re.sub(rf'^  (\w+) -> {node}( \[condition="[^"]*"\])?$',
@@ -541,8 +576,9 @@ def serve_swaps(dot: str, structured: dict, nodes: dict | None = None) -> str:
                     line_context += f" {key}={shlex.quote(os.environ[key])}"
         cmd = (f"{_env()}{line_context} FORGE_LRTX_ROOT={shlex.quote(root)} {sys.executable} -m forge_factory.lrtx.stack serve "
                f"--model {shlex.quote(model)} --workspace .")
+        visits = CONTINUATION_MAX_VISITS if node.split("_", 1)[0] in native_phases else 8 * MAX_VISITS
         added += [f'  {sv} [shape=parallelogram, label="Serve {_q(model)} for {node} (in-run model swap)", '
-                  f'max_visits={8 * MAX_VISITS}, timeout="900s", script="{_q(cmd)}"]',
+                  f'max_visits={visits}, timeout="900s", script="{_q(cmd)}"]',
                   f'  {sv} -> {node} [condition="outcome=succeeded"]', f"  {sv} -> finalize"]
     return dot[:-2] + "\n".join(added) + "\n}\n"
 

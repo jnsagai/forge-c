@@ -135,16 +135,23 @@ def series_predecessors(wo: str | None) -> list[str]:
 
 
 def inherited_task(ws: Path, phase: str, task: str, base: dict, check) -> dict | None:
-    """Reuse a validated author task, never an incomplete phase's PASS or inspector.
+    """Reuse a validated author task or an already recorded native inspection item PASS.
 
     The existing resume lineage supplies a source workspace whose record must match the full packet identity. Feature
     021 T009 (FR-006, partial phase carry) adds the earlier attempts of the order's own series: their records match by
     the run-identity-free semantic key (structured.semantic_key; a record written before it existed is never carried).
     The current output schema and task validator must accept the answer in both cases. Old attempts/usage remain in
     their own evidence and the shared mission ledger; importing one output neither creates model usage nor grants a
-    phase verdict.
+    phase verdict. A native inspection item also requires an accepted item verdict, unchanged provenance, and an exact
+    packet match.
     """
-    if base.get("role") != f"swe{phase[-1]}-author":
+    from ..inspection import native_process_acceptance as native
+
+    inspector = base.get("role") == f"swe{phase[-1]}-inspector"
+    if inspector:
+        if not (native.selected(ws, phase) and base.get("skill") and (base.get("identity") or {}).get("model_digest")):
+            return None
+    elif base.get("role") != f"swe{phase[-1]}-author":
         return None
     manifest = Path(ws) / ".forge-run/manifest.json"
     metadata = json.loads(manifest.read_text()) if manifest.is_file() else {}
@@ -159,13 +166,15 @@ def inherited_task(ws: Path, phase: str, task: str, base: dict, check) -> dict |
     sources = ([(source, False)] if source else []) + [(wo, True) for wo in series_predecessors(metadata.get("work_order"))
                                                        if wo != source]
     for src, semantic in sources:
-        rec = _inherit_from(ws, src, phase, task, base, check, fresh_bound if src == source else None, semantic)
+        rec = _inherit_from(ws, src, phase, task, base, check, fresh_bound if src == source else None,
+                            semantic and not inspector, inspector=inspector)
         if rec is not None:
             return rec
     return None
 
 
-def _inherit_from(ws: Path, source: str, phase: str, task: str, base: dict, check, fresh_bound, semantic: bool):
+def _inherit_from(ws: Path, source: str, phase: str, task: str, base: dict, check, fresh_bound, semantic: bool,
+                  *, inspector=False):
     from ..brownfield.resume import source_workspace
     from ..common import sha256_bytes, sha256_file, state_dir
 
@@ -187,6 +196,11 @@ def _inherit_from(ws: Path, source: str, phase: str, task: str, base: dict, chec
         if (old.get("task") != task or old.get("status") != "VALID" or not same
                 or S.validate(old.get("doc"), base["output_schema"]) or check(old["doc"])):
             return None
+        if inspector:
+            from ..inspection import native_process_acceptance as native
+
+            if not native.approved_item(parent, ws, phase, task, old["doc"]):
+                return None
     except (OSError, ValueError, KeyError, TypeError):
         return None  # Unusable old evidence is not authority to skip the current task.
     out = {**old, "inherited_from": {"source_work_order": source,
@@ -249,7 +263,7 @@ def _outage_rec(task: str, prev: dict | None, base: dict, attempts: list, budget
 
 
 def run_task(ws: Path, phase: str, task: str, build, check, budget: dict, findings: list[str] | None = None,
-             max_repairs: int = 2) -> dict:
+             max_repairs: int = 2, *, reuse_failed_inspection: bool = True) -> dict:
     """Build -> call -> validate -> localized repair, with checkpoint reuse. `build(findings, previous)` returns the
     packet; `check(doc)` returns findings. Every call is counted in `budget` (shared by the whole visit, LRTX-FR-014).
     A VALID checkpoint is reused while the task's base inputs (packet without findings) are unchanged; findings start
@@ -297,7 +311,8 @@ def run_task(ws: Path, phase: str, task: str, build, check, budget: dict, findin
         if prev is not None:
             ck.parent.mkdir(parents=True, exist_ok=True)
             ck.write_text(pretty_json(prev))
-    if prev and not findings and prev.get("base_hash") == base["input_hash"] and prev.get("status") == "VALID":
+    reusable = (reuse_failed_inspection or ((prev or {}).get("doc") or {}).get("verdict") == "PASS")
+    if prev and not findings and reusable and prev.get("base_hash") == base["input_hash"] and prev.get("status") == "VALID":
         errors = S.validate(prev.get("doc"), base["output_schema"]) or check(prev["doc"])
         if not errors:
             return {**prev, "reused": True}

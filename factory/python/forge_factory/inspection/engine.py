@@ -200,7 +200,7 @@ class Store:
             emit("workflow", "WARN", f"{phase} lesson application not recorded: {type(exc).__name__}", phase=phase)
         return rec
 
-    def missing_outputs(self, phase: str) -> list[str]:
+    def missing_outputs(self, phase: str, *, before: str | None = None) -> list[str]:
         """Presence gate used by the production author gate before a phase may be frozen (r15/r43)."""
         from ..layer import hal_standalone, layer_of, register_contract_enabled, swtrace_enabled
 
@@ -216,6 +216,8 @@ class Store:
             from ..release.finalize import latest, tool_results
 
             res = tool_results(self.workspace)
+            if before is not None:
+                res = [row for row in res if row.get("ts_utc", "") <= before]
             code_bl = self.latest_baseline("SWE.3") if PHASES.index(phase) > PHASES.index("SWE.3") else None
             for server, op in REQUIRED_TOOL_PASS[phase]:
                 r = latest(res, server, op)
@@ -360,7 +362,10 @@ class Store:
             emit("workflow", "WARN", f"{phase} {rec['inspection_id']} INCOMPLETE not examined: "
                  f"{', '.join(sorted(unexamined))}", phase=phase, agent_id=inspector_role)
             return {**rec, "findings": []}
-        verdict = "PASS" if not stale and not major and not unexamined else "FAIL"
+        from . import native_process_acceptance as native
+
+        verdict = ("PASS" if not stale and not major and not unexamined
+                   and not (open_findings and native.selected(self.workspace, phase)) else "FAIL")
         n = len(list((self.insp / phase).glob("INS-*.json"))) + 1 if (self.insp / phase).is_dir() else 1
         rec = {"schema": "forge-c/inspection/0.4", "inspection_id": f"INS-{phase}-{n:03d}", "phase": phase,
                "author_role": bl["author_role"], "inspector_role": inspector_role, "baseline_id": baseline_id,
@@ -405,7 +410,12 @@ class Store:
         from .recovery_context import checklist
 
         manifest = manifest_of(self.workspace)
-        return checklist(manifest, load_checklist(phase, brownfield=is_brownfield(manifest)))
+        resolved = checklist(manifest, load_checklist(phase, brownfield=is_brownfield(manifest)))
+        from . import native_process_acceptance as native
+
+        if phase in (manifest.get(native.MARKER) or {}):
+            return native.overlay(resolved, native.policy(self.workspace, phase))
+        return resolved
 
     def applicable(self, checklist: dict) -> dict:
         """Owner addendum checks (`applies_when: owner_trace_profile`) apply only to work orders that opted in; an item

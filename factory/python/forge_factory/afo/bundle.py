@@ -56,7 +56,8 @@ def blocked_phase(ws: Path) -> tuple[str | None, str]:
             r = json.loads(line)
         except ValueError:
             continue
-        if r.get("step") == "route" and (r.get("gate") or {}).get("decision") == "BLOCKED":
+        blocked = (r.get("gate") or {}).get("decision") == "BLOCKED"
+        if blocked and r.get("step") in {"route", "partial"}:
             last = r
     return (last["phase"], str(last["gate"].get("reason", ""))) if last else (None, "")
 

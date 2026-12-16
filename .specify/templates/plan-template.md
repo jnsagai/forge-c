@@ -42,6 +42,10 @@
 
 [Gates determined based on constitution file]
 
+- For a factory change, identify the shared interface and where module data enters it. Specify the
+  motivating case and a second module case that exercise the same logic. For module-neutral
+  infrastructure, identify the inputs and test that establish module independence.
+
 ## Project Structure
 
 ### Documentation (this feature)

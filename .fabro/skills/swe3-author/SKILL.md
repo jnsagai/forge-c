@@ -54,12 +54,13 @@ Native Fabro tools (`shell`, `web_*`, sub-agents) are denied by the Forge policy
 - `software/include/`
 
 ## Procedure
-1. Produce the outputs, then freeze them with `forge-evidence-mcp.freeze_baseline`.
-2. On REWORK input, address each finding ID and refreeze; never edit inspection records.
-3. Follow the driver development guideline in the input manifest (ST Cube2 HAL SAD): `software/hal/stm32n6xx_hal_<ppp>.c/.h`, header-only `software/ll/stm32n6xx_ll_<ppp>.h`, HAL_/LL_ API prefixes, lower-case `hal_`/`ll_` `_t` types, const config pointers, no device RPN `#if`, timeout-bounded loops, local arrays <= 128 bytes (checklist SWE3-07).
-4. Self-check with `forge-docs-mcp.validate_artifact` (`check=hal_guideline`); the deterministic verification node re-checks and loops back on any violation.
-5. No heap, no unbounded recursion, `volatile` register access, read-modify-write via masks.
-6. Compile and analyse only through `forge-build-mcp`/`forge-analysis-mcp`; never claim MISRA compliance from Cppcheck output.
+1. Produce the outputs. For each required detailed-design `.puml` file, call `forge-docs-mcp.validate_artifact` with `check=unit_plantuml` and the file path. On a render failure, keep the current draft and fix the reported syntax in the affected file before continuing. Render again internally and preserve the design behavior, IDs, links and unrelated files. Repeat while making progress. If a render remains blocked or stops improving, report the exact diagnostic and keep the draft. Freeze only after every required diagram renders on its final revision.
+2. For applicable C files, call `forge-docs-mcp.validate_artifact` with `check=defensive_c`. Use explicit parameter directions in the unit interface and Doxygen for code you author. Record guarded inputs, plausibility, integrity and the required output or fault reaction against approved design inputs. Resolve scoped findings or record supporting evidence for independent inspection. Carry observations on frozen vendor code into the delivery assessment.
+3. On REWORK input, address each finding ID and refreeze; never edit inspection records.
+4. Follow the driver development guideline in the input manifest (ST Cube2 HAL SAD): `software/hal/stm32n6xx_hal_<ppp>.c/.h`, header-only `software/ll/stm32n6xx_ll_<ppp>.h`, HAL_/LL_ API prefixes, lower-case `hal_`/`ll_` `_t` types, const config pointers, no device RPN `#if`, timeout-bounded loops, local arrays <= 128 bytes (checklist SWE3-07).
+5. Self-check with `forge-docs-mcp.validate_artifact` (`check=hal_guideline`); the deterministic verification node re-checks and loops back on any violation.
+6. No heap, no unbounded recursion, `volatile` register access, read-modify-write via masks.
+7. Compile and analyse only through `forge-build-mcp`/`forge-analysis-mcp`; never claim MISRA compliance from Cppcheck output.
 
 ## Brownfield work orders (feature 008)
 1. When `.forge-run/manifest.json` has a `delivery` block, the code under `software/` is DELIVERED existing code (origin, licence and fingerprints in the manifest).

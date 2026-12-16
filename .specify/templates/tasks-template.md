@@ -59,6 +59,10 @@ description: "Task list template for feature implementation"
 
 **Purpose**: Core infrastructure that MUST be complete before ANY user story can be implemented
 
+For factory behavior that consumes module data, include a mandatory regression task covering the
+motivating case and a different module through the same shared logic. For module-neutral
+infrastructure, include the test of its module-independent interface.
+
 **⚠️ CRITICAL**: No user story work can begin until this phase is complete
 
 Examples of foundational tasks (adjust based on your project):
