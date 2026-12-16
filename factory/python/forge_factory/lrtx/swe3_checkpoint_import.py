@@ -111,6 +111,7 @@ def archived_register_repair(order, bundle, unit, operation, contract, ancestors
                         + design.register_switch_scope_issues(bundle, operation, item, code)
                         + design.preservation_precondition_issues(operation, item, code)
                         + design.assertion_build_scope_issues(bundle, item, code)
+                        + design.assertion_predicate_return_issues(item, code)
                         + design.outside_parameter_set_issues(bundle, operation, item)
                         + design.unsupported_pointer_obligation_issues(item))}
         for index in sorted(contaminated):

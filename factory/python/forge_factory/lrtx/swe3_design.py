@@ -2360,6 +2360,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
                 + build_variant_response_issues(item)
                 + assertion_build_scope_issues(bundle, item, operation_code)
                 + assertion_return_issues(bundle, item, operation_code)
+                + assertion_predicate_return_issues(item, operation_code)
                 + precondition_status_issues(bundle, op, item)
                 + outside_parameter_set_issues(bundle, op, item)
                 + counter_direction_issues(bundle, op, item)
@@ -2687,6 +2688,27 @@ def assertion_return_issues(bundle, item, operation_code):
         return []
     return [f"SWE3_USPEC_ASSERTION_RETURN:assert_param has no early return in this build. The delivered operation returns {result} "
             "on normal completion. Do not prescribe a return outcome for an unsupported instance."]
+
+
+def assertion_predicate_return_issues(item, code):
+    """Keep assertion-only predicates separate from the source of a returned value."""
+    statement = ears.match(item.get("statement", ""))
+    if not statement or not code:
+        return []
+    claimed_source = re.match(
+        r"return\b[^.;\n]*?\b(?:selected|read|taken|obtained)\s+from\s+"
+        r"(?:[a-z][a-z-]*\s+){0,4}([A-Z][A-Z0-9_]+)\b", statement[1]["response"],
+    )
+    if not claimed_source:
+        return []
+    source = strip_comments(code.get("text", ""))
+    name = claimed_source[1]
+    assertion_calls = len(re.findall(rf"\bassert_param\s*\(\s*{name}\s*\(", source))
+    if not assertion_calls or C_IDENTIFIER.findall(source).count(name) != assertion_calls:
+        return []
+    return [f"SWE3_USPEC_ASSERTION_RETURN_SOURCE:{name}:the delivered operation uses this predicate only to guard "
+            "applicability. Trace the returned value to the delivered return expression and keep the predicate in its "
+            "supported invocation condition."]
 
 
 def precondition_status_issues(bundle, op, item):

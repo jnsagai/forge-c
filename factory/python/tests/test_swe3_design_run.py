@@ -3055,6 +3055,28 @@ def test_swe3_rejects_a_guaranteed_status_when_its_only_parents_precondition_is_
 
 
 @pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_assertion_predicate_cannot_supply_the_returned_state(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_GetState"
+    predicate = f"IS_{family}_INSTANCE"
+    reader = f"READ_{family}_STATE"
+    code = {"text": f"assert_param({predicate}(handle->Instance));\n"
+                    f"State state = {reader}(handle);\nreturn state;"}
+    condition = f"When the instance is supported, the {operation} function shall "
+    item = {"statement": condition + f"return a state value selected from the domain-admitted {predicate} table."}
+    issue, = design.assertion_predicate_return_issues(item, code)
+    assert issue.startswith(f"SWE3_USPEC_ASSERTION_RETURN_SOURCE:{predicate}:")
+    assert not design.assertion_predicate_return_issues(item, None)
+    assert not design.assertion_predicate_return_issues(
+        {"statement": condition + f"return the value read from {reader}."}, code,
+    )
+    assert not design.assertion_predicate_return_issues(
+        item, {"text": code["text"].replace("return state;", f"return {predicate}(handle->Instance);")},
+    )
+
+
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
 def test_swe3_rejects_an_unsupported_input_return_guarantee(family):
     from forge_factory.lrtx import swe3_design as design
 
