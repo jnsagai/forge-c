@@ -3131,6 +3131,26 @@ def expand_reference_identifiers(row, answer, scope):
     return restored
 
 
+def reference_identifier_choices(scope, issues, code):
+    """Use a single exact identifier when the diagnostic and delivered C agree."""
+    if not code:
+        return {}
+    source = set(C_IDENTIFIER.findall(strip_comments(code["text"])))
+    choices = defaultdict(set)
+    for issue in issues:
+        if match := re.fullmatch(r"SWE3_VENDOR_IDENTIFIER:([A-Za-z_]\w*):use the exact delivered identifier ([A-Za-z_]\w*)", issue):
+            old, exact = match.groups()
+            if old not in source and exact in source:
+                choices[old].add(exact)
+    result = {}
+    for field, names in scope.items():
+        if names and len(names) == 1:
+            old, = names
+            if len(choices[old]) == 1:
+                result[field] = next(iter(choices[old]))
+    return result
+
+
 def operation_macro_bindings(operation_code, issues):
     """Resolve an unknown macro only against an unambiguous invocation or delivered build guard."""
     code = strip_comments(operation_code)
@@ -3844,20 +3864,30 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     return bound_paired_operation_case(bundle, op, code, draft, pending)
 
                 retry["verified_retry"] = verify_reference_bindings
-            fix = runner.perform(
-                "author", f"correct-uspec-references-{op}-{index}",
+            task = f"correct-uspec-references-{op}-{index}"
+            instructions = (
                 "Correct only the listed source references using the sealed evidence. For an identifier-only field, "
                 "replace just the listed names with their exact source spelling. Preserve the existing observation and "
                 "behavior. The factory applies the repaired fields to the existing obligation and checks it again."
-                + register_guidance + assertion_guidance,
-                [*material, tasks.source("fields-to-correct", {field: row[field] for field in scope}),
-                 tasks.source("identifier-only-fields", {field: sorted(names) for field, names in scope.items() if names is not None}),
-                 tasks.source("failed-reference-checks", problems)],
-                tasks.obj(**{field: T for field in sorted(scope)}), verify_references,
-                criteria=author_rules(bundle), reserve=1500, repair=repair,
-                request_timeout=tasks.SCOPED_AUTHOR_REPAIR_TIMEOUT,
-                **retry,
+                + register_guidance + assertion_guidance
             )
+            evidence = [*material, tasks.source("fields-to-correct", {field: row[field] for field in scope}),
+                        tasks.source("identifier-only-fields", {field: sorted(names) for field, names in scope.items() if names is not None}),
+                        tasks.source("failed-reference-checks", problems)]
+            fields = {field: T for field in sorted(scope)}
+            options = {"criteria": author_rules(bundle), "reserve": 1500, "repair": repair,
+                       "request_timeout": tasks.SCOPED_AUTHOR_REPAIR_TIMEOUT, **retry}
+            choices = reference_identifier_choices(scope, problems, mat.get("code"))
+            fix = None
+            if choices and isinstance(runner, tasks.TaskRunner):
+                fix = runner.perform("author", task, instructions, evidence, tasks.obj(**fields), verify_references,
+                                     receipt_only=True, **options)
+            if fix is None:
+                if choices:
+                    instructions += (" For each field listing a single accepted identifier, return only that identifier. "
+                                     "The factory replaces its occurrences in the existing field and keeps the remaining text exactly.")
+                    fields.update({field: {"type": "string", "enum": [exact]} for field, exact in choices.items()})
+                fix = runner.perform("author", task, instructions, evidence, tasks.obj(**fields), verify_references, **options)
             proposed = {"items": [{**row, **expand_reference_identifiers(row, fix["answer"], scope)}]}
             corrections.append(fix["receipt_sha256"])
         elif problems:

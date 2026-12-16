@@ -3400,6 +3400,64 @@ def test_swe3_compact_reference_replies_expand_only_one_listed_identifier(family
     }
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_scoped_citation_correction_requests_only_the_proven_identifier(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import structured, swe3_design as design, swe3_tasks as tasks
+
+    operation, exact = f"HAL_{family}_GetResult", f"HAL_{family}_ReadState"
+    alias = f"HAL{family}_ReadState"
+    source = f"int {operation}(void) {{ return {exact}(); }}\n"
+    (tmp_path / "driver.c").write_text(source)
+    code = {"text": source, "path": "driver.c", "locator": f"{operation}:L1-L1",
+            "sha256": design.sha256_bytes(source.encode())}
+    bundle = {"source": tmp_path, "functions": {operation: {}, exact: {}}, "delivery": {"files": [code]},
+              "catalog": {operation: code}}
+    scenario = f"SC_{family}"
+    authority = f"Approved scenario {scenario}, delivered driver.c#{operation}:L1-L1."
+    prior = {"form": "unconditional", "condition": "", "response": "return the stored result", "requirements": [],
+             "authority": authority.replace(operation, "UnknownResult"),
+             "oracle": f"Compare the result read by {alias}; observe {alias} again with the same input."}
+    material = {"direct": [], "scenario": {"element": scenario}, "code": code}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: material)
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    calls = []
+
+    class Author(tasks.TaskRunner):
+        run = tmp_path
+        previous = None
+
+        def __init__(self):
+            pass
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **options):
+            assert role == "author"
+            if task == f"propose-uspec-{operation}":
+                answer = {"items": [prior]}
+            else:
+                assert task == f"correct-uspec-references-{operation}-1"
+                fields = schema["properties"]
+                calls.append(bool(options.get("receipt_only")))
+                if options.get("receipt_only"):
+                    assert "enum" not in fields["oracle"]
+                    return None
+                assert fields["oracle"]["enum"] == [exact] and "enum" not in fields["authority"]
+                assert "return only that identifier" in prompt
+                retyped = prior["oracle"].replace(alias, exact).replace(".", "。")
+                assert structured.validate({"authority": authority, "oracle": retyped}, schema)
+                assert verify({"authority": authority, "oracle": retyped})[0].startswith("SWE3_USPEC_REFERENCE_REPAIR_SCOPE:")
+                answer = {"authority": authority, "oracle": exact}
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    fixed = design.spec_operation(Author(), bundle, {}, operation, {"answer": {}})
+    assert calls == [True, False]
+    assert fixed["answer"]["items"] == [design.spec_item(operation, {
+        **prior, "authority": authority, "oracle": prior["oracle"].replace(alias, exact),
+    }, code)]
+    issue = f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {exact}"
+    assert not design.reference_identifier_choices({"oracle": {alias}}, [issue], {"text": source.replace(exact, alias)})
+
+
 def test_swe3_citation_without_line_numbers_resolves_in_the_named_c_file():
     from forge_factory.lrtx import swe3_design as design
 
