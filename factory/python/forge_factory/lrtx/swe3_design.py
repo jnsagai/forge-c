@@ -396,6 +396,55 @@ def operation_sources(bundle, operation, *, include_readbacks=True):
     return material
 
 
+def upstream_assertion_discrepancies(bundle, operation, material):
+    """Record an unqualified upstream assertion obligation absent from the approved build."""
+    assertions = material.get("assertions", {})
+    if assertions.get("assert_param_effect") != "NO_OP":
+        return []
+    code = material["code"]
+    body = strip_comments(code["text"])
+    if not ASSERT_CALL.search(body) or re.search(r"\bassert_failed\s*\(", body):
+        return []
+    alternatives = bundle["handoff"]["design"].get("deviations", ())
+    definitions = assertions["definition_conditions"]
+    no_op_branch = ("ifdef", "USE_FULL_ASSERT", "else")
+    selected = [
+        row for row in code.get("support", ())
+        if row["locator"].startswith("assert_param:")
+        and no_op_branch in map(tuple, definitions.get(f"{row['path']}#{row['locator']}", ()))
+        and re.fullmatch(r"\s*#\s*define\s+assert_param\([^)]*\)\s+\(\(void\)0U?\)\s*", row["text"])
+    ]
+    if len(selected) != 1:
+        return []
+    macro, = selected
+    result = []
+    for requirement in material["direct"]:
+        subject, _, response = requirement["statement"].partition(" shall ")
+        assertion = re.search(r"(?:^\s*assert|[,;]\s*asserting|\band\s+assert) on "
+                              r"(?:an? )?invalid (?:input|argument|parameter)\b", response, re.I)
+        scope = " ".join((subject, requirement.get("precondition", ""), response))
+        if not assertion or re.search(r"\b(?:USE_FULL_ASSERT|assert(?:ion)?[- ]enabled)\b", scope, re.I):
+            continue
+        approved_disposition = any(
+            row["requirement"] == requirement["id"] and macro["path"] in row.get("source", "")
+            and macro["locator"] in row.get("source", "")
+            and re.search(r"\b(?:no[- ]op|assertions? (?:are )?disabled)\b", row.get("observed", ""), re.I)
+            and bool(row.get("disposition", "").strip())
+            for row in alternatives
+        )
+        if approved_disposition:
+            continue
+        result.append({
+            "requirement": requirement["id"], "statement": requirement["statement"], "operation": operation,
+            "implementation": {name: code[name] for name in ("path", "locator", "sha256")},
+            "selected_definition": {name: macro[name] for name in ("path", "locator", "sha256", "text")},
+            "approved_build": assertions["build"],
+            "discrepancy": "The accepted upstream requirement prescribes an assertion on invalid input. The approved "
+                           "build selects the no-op macro. Observing the delivered continuation does not verify the assertion.",
+        })
+    return result
+
+
 def op_material(bundle, unit, op, *, include_readbacks=True):
     mat = operation_sources(bundle, op) if include_readbacks else operation_sources(bundle, op, include_readbacks=False)
     row = mat["code"]

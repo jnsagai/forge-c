@@ -2616,6 +2616,60 @@ def test_swe3_specification_set_reconsiders_only_the_check_with_a_recorded_decis
     assert rationale in calls[-1][1][source] and "unrelated" not in calls[-1][1][source]
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_specification_set_surfaces_a_disabled_upstream_assertion(family, monkeypatch):
+    from forge_factory.lrtx import swe3_review as review
+
+    operation = f"HAL_{family}_Configure"
+    macro = {"path": "vendor_config.h", "locator": "assert_param:L3-L3", "sha256": "1" * 64,
+             "text": "#define assert_param(expr) ((void)0U)"}
+    source = {"path": "driver.c", "locator": f"{operation}:L10-L14", "sha256": "2" * 64,
+              "text": f"void {operation}(int value) {{ assert_param(IS_VALID(value)); }}", "support": [macro]}
+    req = {"id": "SWR-010", "statement": f"When called, {operation} shall validate the input, asserting on an invalid parameter."}
+    facts = {"assert_param_effect": "NO_OP", "build": {"defines": []}, "definition_conditions": {
+        "vendor_config.h#assert_param:L3-L3": [("ifdef", "USE_FULL_ASSERT", "else")],
+    }}
+    material = {"code": source, "direct": [req], "assertions": facts}
+    bundle = {"source": "fixture", "manifest": {"target": family}, "handoff": {"design": {"deviations": []}}}
+    unit = {"id": "SWU-HAL-01"}
+    items = {operation: {"USPEC-HAL-01-01001": {"requirements": [req["id"]]}}}
+    profile = {"uspec_quality": {"set": [{"id": "SQ-06", "property": "Trace consistency"}]}}
+    monkeypatch.setattr(review, "operation_sources", lambda actual, op: material if op == operation else None)
+
+    class Inspector:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            citation = next(row for row in evidence if row["text"].startswith(review.ASSERTION_REFINEMENT_EVIDENCE + "\n"))
+            details, = json.loads(citation["text"].split("\n", 1)[1])
+            assert details["selected_definition"] == macro and details["operation"] == operation
+            assert details["linked_specifications"] == ["USPEC-HAL-01-01001"]
+            assert details["requirement"] == req["id"] and details["statement"] == req["statement"]
+            verdict = {"status": "PASS", "classification": "NONE", "work_product": "NONE", "action": "", "target": "",
+                       "evaluation": "The operation documents the compiled implementation.", "reference": citation["path"],
+                       "quotation": macro["text"]}
+            assert any(row.startswith("SWE3_REVIEW_ASSERTION_REFINEMENT:") for row in verify({"SQ-06": verdict}))
+            verdict.update(status="FINDING", classification="TECHNICAL", work_product="DECISION",
+                           target="workproducts/SWE.3/detailed_design.md", action="Resolve SWR-010 for the approved build.")
+            assert not verify({"SQ-06": verdict})
+            return {"answer": {"SQ-06": verdict}, "receipt_sha256": "inspector-receipt"}
+
+    result = review.inspect_specification_set(Inspector(), unit, items, bundle, profile, guided=False)
+    assert result["SQ-06"]["status"] == "FINDING"
+    detect = review.upstream_assertion_discrepancies
+    assert not detect(bundle, operation, {**material, "assertions": {**facts, "assert_param_effect": "CHECK_SELECTED_DEFINITION"}})
+    optional = {**req, "precondition": "the build enables USE_FULL_ASSERT"}
+    assert not detect(bundle, operation, {**material, "direct": [optional]})
+    unrelated = {"requirement": req["id"], "observed": "The clock defaults to an alternate provider.",
+                 "disposition": "Use the documented configuration.", "source": "clock_config.h:L10-L14"}
+    bundle["handoff"]["design"]["deviations"] = [unrelated]
+    assert detect(bundle, operation, material)
+    bundle["handoff"]["design"]["deviations"].append({
+        "requirement": req["id"], "observed": "The selected definition is a no-op.",
+        "disposition": "The downstream configuration carries an explicit invalid-input boundary.",
+        "source": f"{macro['path']}#{macro['locator']}",
+    })
+    assert not detect(bundle, operation, material)
+
+
 def test_swe3_unit_specification_configuration_binds_exact_revision_without_claiming_acceptance(tmp_path):
     from hashlib import sha256
     from forge_factory.inspection.swtrace import UNITS_DIR

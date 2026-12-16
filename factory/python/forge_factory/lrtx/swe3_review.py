@@ -10,8 +10,9 @@ from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
 from .swe3_design import (REGISTER_CLEAR_EVIDENCE, WEAK_CALLBACK_EVIDENCE, assertion_evidence, authority_placeholder,
                           bind_authority_digests, contradicts_register_clear_mask, enum_return_evidence, op_material,
-                          register_clear_claims, register_clear_groups, rules, unsupported_pointer_obligation_issues,
-                          uspec_return_claim_issues, weak_callback_claim)
+                          operation_sources, register_clear_claims, register_clear_groups, rules,
+                          unsupported_pointer_obligation_issues, upstream_assertion_discrepancies, uspec_return_claim_issues,
+                          weak_callback_claim)
 from .swe3_handoff import SCOPES
 from .swe3_verification import UNIT_SPEC_BASELINES
 from .swe3_workproducts import unit_evidence
@@ -26,6 +27,7 @@ RETURN_SOURCE_EVIDENCE = "verified-operation-return-mismatches"
 AUTHORITY_PLACEHOLDER_EVIDENCE = "verified-missing-uspec-authority"
 UNSUPPORTED_POINTER_EVIDENCE = "verified-undefined-pointer-obligation"
 NEGATION_SCOPE_EVIDENCE = "verified-uspec-negation-scope"
+ASSERTION_REFINEMENT_EVIDENCE = "verified-upstream-assertion-discrepancies"
 METHOD_FOLLOWUP_CHECKS = ("S3-CO-01", "S3-RV-01")
 DELIVERY_SCRATCH_INCLUDE = re.compile(r"^-I/(?:[^/]+/)*forge-bf-build-[a-z0-9_]{8}(?=/|$)")
 DISPOSITION = tasks.obj(
@@ -403,6 +405,12 @@ def inspect(runner, scope, checks, inputs, *, batch=8, first=1, guided=False, cr
                 ):
                     errors.append(f"SWE3_REVIEW_UNDEFINED_POINTER_OBLIGATION:{key}:record the conflict between "
                                   "the normative invocation and its documented undefined effect in this USPEC.")
+                if key == "SQ-06" and ASSERTION_REFINEMENT_EVIDENCE in source_paths and (
+                    not finding or row["classification"] not in {"TECHNICAL", "SAFETY"}
+                ):
+                    errors.append(f"SWE3_REVIEW_ASSERTION_REFINEMENT:{key}:record the accepted assertion obligation "
+                                  "that is absent in the approved build. Source-faithful successor specifications "
+                                  "do not close that upstream trace discrepancy.")
                 if key == "IQ-12" and AUTHORITY_PLACEHOLDER_EVIDENCE in source_paths and (
                     not finding or row["classification"] != "MISSING_EVIDENCE"
                     or row["work_product"] != "USPEC" or row["target"] != scope
@@ -793,6 +801,14 @@ def inspect_specification_set(runner, unit, items, bundle, profile, *, guided, s
         tasks.source("allocation", unit),
         tasks.source("scope", bundle["manifest"]["target"]),
     ]
+    discrepancies = []
+    if "source" in bundle:
+        for operation, specifications in items.items():
+            for discrepancy in upstream_assertion_discrepancies(bundle, operation, operation_sources(bundle, operation)):
+                affected = [key for key, row in specifications.items() if discrepancy["requirement"] in row["requirements"]]
+                discrepancies.append({**discrepancy, "linked_specifications": affected})
+    if discrepancies:
+        sources.append(tasks.source(ASSERTION_REFINEMENT_EVIDENCE, discrepancies))
     scope = unit["id"] + "-set"
     item_verdicts = item_verdicts or {}
     open_item_wording = {
