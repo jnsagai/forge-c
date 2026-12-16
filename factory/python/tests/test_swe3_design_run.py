@@ -2702,6 +2702,46 @@ def test_swe3_specification_set_surfaces_a_disabled_upstream_assertion(family, m
     assert not detect(bundle, operation, material)
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_uses_the_caller_return_from_the_selected_lock_macro(tmp_path, family):
+    from hashlib import sha256
+    from forge_factory.lrtx import swe3_design as design, swe3_review as review
+
+    op = f"HAL_{family}_Configure"
+    config = "inputs/config.h"
+    header = "inputs/common.h"
+    macro = "\n".join(("#if (USE_RTOS == 1)", "#error unsupported", "#else", "#define __HAL_LOCK(p) \\",
+                      "  do { if ((p)->Lock == HAL_LOCKED) { return HAL_BUSY; } \\",
+                      "  else { (p)->Lock = HAL_LOCKED; } } while (0)", "#endif"))
+    files = {config: "#define USE_RTOS 0U\n", header: macro}
+    delivery = []
+    for path, content in files.items():
+        target = tmp_path / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+        delivery.append({"path": path, "sha256": sha256(content.encode()).hexdigest()})
+    code = f"Status {op}(Handle *value) {{\n  __HAL_LOCK(value);\n  return HAL_OK;\n}}"
+    bundle = {"source": tmp_path, "delivery": {"files": delivery}, "manifest": {"delivery": {"build": {"defines": []}}},
+              "catalog": {op: {"text": code}}}
+    evidence = design.lock_return_evidence(bundle, code)
+    assert evidence["status"] == "HAL_BUSY" and evidence["guard_value"] == "HAL_LOCKED" and evidence["operand"] == "value"
+    assert evidence["path"] == header and evidence["locator"] == "__HAL_LOCK:L4-L6"
+    assert evidence["selector"]["path"] == config and evidence["selector"]["locator"] == "USE_RTOS:L1-L1"
+    item = {"statement": f"When the incoming handle is locked, {op} shall return HAL_BUSY.",
+            "oracle": "Observe HAL_BUSY.", "requirements": []}
+    assert not design.uspec_return_claim_issues(code, item, bundle=bundle, operation=op)
+    assert design.uspec_return_claim_issues(code, item)
+    assert design.uspec_return_claim_issues(code, {**item, "statement": item["statement"].replace("HAL_BUSY", "HAL_ERROR")},
+                                           bundle=bundle, operation=op)
+    assert design.contract_lock_return_issues({"returned": "The function always returns HAL_OK."}, evidence)
+    assert not design.contract_lock_return_issues({"returned": "Returns HAL_BUSY if the handle is locked. Otherwise returns HAL_OK."}, evidence)
+    assert "approved-lock-return" in {source["path"] for source in review.specification_item_sources(bundle, op, [], "USPEC-X", item)}
+    gated_code = code.replace("  __HAL_LOCK(value);", "#if ENABLE_LOCK\n  __HAL_LOCK(value);\n#endif")
+    assert design.lock_return_evidence(bundle, gated_code) is None
+    bundle["manifest"]["delivery"]["build"]["defines"] = ["USE_RTOS=1"]
+    assert design.lock_return_evidence(bundle, code) is None
+
+
 def test_swe3_unit_specification_configuration_binds_exact_revision_without_claiming_acceptance(tmp_path):
     from hashlib import sha256
     from forge_factory.inspection.swtrace import UNITS_DIR

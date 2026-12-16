@@ -9,7 +9,8 @@ from ..common import load_yaml, sha256_bytes, sha256_file
 from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
 from .swe3_design import (REGISTER_CLEAR_EVIDENCE, WEAK_CALLBACK_EVIDENCE, assertion_evidence, authority_placeholder,
-                          bind_authority_digests, contradicts_register_clear_mask, enum_return_evidence, op_material,
+                          bind_authority_digests, claimed_return_statuses, contradicts_register_clear_mask,
+                          enum_return_evidence, lock_return_evidence, op_material,
                           operation_sources, register_clear_claims, register_clear_groups, rules,
                           unsupported_pointer_obligation_issues, upstream_assertion_discrepancies, uspec_return_claim_issues,
                           weak_callback_claim)
@@ -679,6 +680,10 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
 
 def specification_item_sources(bundle, op, sources, spec, item):
     result = [*sources, tasks.source(spec, item)]
+    code = bundle.get("catalog", {}).get(op)
+    returns = claimed_return_statuses((item.get("statement", ""),), item.get("oracle", ""))
+    if code and returns and (binding := lock_return_evidence(bundle, code["text"])) and binding["status"] in returns:
+        result.append(tasks.source("approved-lock-return", binding))
     if "authority" in item and authority_placeholder(item["authority"]):
         result.append(tasks.source(AUTHORITY_PLACEHOLDER_EVIDENCE, {
             "uspec": spec, "authority": item["authority"],

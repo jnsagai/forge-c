@@ -376,6 +376,71 @@ def assertion_evidence(bundle, code):
     }, excerpts
 
 
+@lru_cache(maxsize=8)
+def sealed_lock_return(source, delivery, defines):
+    """Find one lock definition selected by the sealed non-RTOS configuration."""
+    selectors, definitions = [], []
+    ambiguous = False
+    for path, digest in delivery:
+        raw = input_file(source, path).read_bytes()
+        if b"USE_RTOS" not in raw and b"__HAL_LOCK" not in raw:
+            continue
+        if sha256_bytes(raw) != digest:
+            raise ValueError(f"SWE3_LOCK_SOURCE_CHANGED:{path}")
+        clean = strip_comments(raw.decode("utf-8"))
+        for selected in re.finditer(r"(?m)^[ \t]*#\s*define[ \t]+USE_RTOS[ \t]+([^\n]+)", clean):
+            number = clean.count("\n", 0, selected.start()) + 1
+            selectors.append((selected[1].strip(), path, number, digest, selected[0].strip()))
+        macros = list(re.finditer(r"(?m)^[ \t]*#\s*define[ \t]+__HAL_LOCK\((\w+)\)([^\n]*\\\n(?:[^\n]*\\\n)*[^\n]*)", clean))
+        ambiguous |= len(macros) != len(re.findall(r"(?m)^[ \t]*#\s*define[ \t]+__HAL_LOCK\b", clean))
+        ambiguous |= bool(re.search(r"(?m)^[ \t]*#\s*undef[ \t]+(?:__HAL_LOCK|USE_RTOS)\b", clean))
+        for macro in macros:
+            prefix = clean[:macro.start()]
+            first = prefix.count("\n") + 1
+            last = first + macro[0].count("\n")
+            branch = re.search(r"(?m)^\s*#\s*if[ \t]+\(\s*USE_RTOS\s*==\s*1\s*\)\s*\n"
+                               r"\s*#\s*error[^\n]+\n\s*#\s*else\s*\n\s*\Z", prefix)
+            text = " ".join(macro[2].replace("\\\n", " ").split())
+            parameter = re.escape(macro[1])
+            body = re.fullmatch(rf"do\s*{{\s*if\s*\(\s*\({parameter}\)\s*->\s*(\w+)\s*==\s*(\w+)\s*\)\s*"
+                                rf"{{\s*return\s+({STATUS_LITERAL});\s*}}\s*else\s*{{\s*\({parameter}\)\s*->\s*\1\s*=\s*\2;\s*}}"
+                                r"\s*}\s*while\s*\(\s*0\s*\)", text)
+            definitions.append((path, digest, first, last, branch, body, macro[0].strip()))
+    if (ambiguous or len(definitions) != 1 or len(selectors) != 1
+            or any(flag.partition("=")[0] in {"USE_RTOS", "__HAL_LOCK"} for flag in defines)):
+        return None
+    selected, config, config_line, config_digest, setting = selectors[0]
+    path, digest, first, last, branch, body, text = definitions[0]
+    if selected not in {"0", "0U"} or not branch or not body:
+        return None
+    return {"path": path, "locator": f"__HAL_LOCK:L{first}-L{last}", "sha256": digest, "text": text,
+            "selector": {"path": config, "locator": f"USE_RTOS:L{config_line}-L{config_line}",
+                         "sha256": config_digest, "text": setting},
+            "member": body[1], "guard_value": body[2], "status": body[3]}
+
+
+def lock_return_evidence(bundle, code):
+    """Bind the macro's caller return to an actual call in the approved C source."""
+    if "source" not in bundle or "__HAL_LOCK" not in code:
+        return None
+    depth = 0
+    for line in strip_comments(code).splitlines():
+        directive = CONDITIONAL_DIRECTIVE.match(line)
+        if directive and directive[1] in {"if", "ifdef", "ifndef", "endif"}:
+            depth += -1 if directive[1] == "endif" else 1
+        call = re.fullmatch(r"\s*__HAL_LOCK\(\s*([A-Za-z_]\w*)\s*\)\s*;\s*", line)
+        if call and depth == 0:
+            break
+    else:
+        return None
+    files = tuple(sorted((row["path"], row["sha256"]) for row in bundle["delivery"]["files"] if row["path"].endswith(".h")))
+    build = bundle["manifest"]["delivery"]["build"]
+    definition = sealed_lock_return(bundle["source"], files, tuple(build["defines"]))
+    if definition:
+        return {**definition, "operand": call[1], "invocation": call[0].strip()}
+    return None
+
+
 def operation_sources(bundle, operation, *, include_readbacks=True):
     material = bound_operation_sources(bundle, operation)
     code = material["code"]
@@ -620,7 +685,7 @@ def claimed_return_statuses(claims, oracle, literal=STATUS_LITERAL):
     return found
 
 
-def contract_return_claim_issues(operation_code, *claims, oracle="", error="SWE3_CONTRACT_UNSUPPORTED_RETURN"):
+def contract_return_claim_issues(operation_code, *claims, oracle="", error="SWE3_CONTRACT_UNSUPPORTED_RETURN", extra_returns=()):
     """Reject an additional guaranteed status when the sealed operation has one literal return."""
     returns = {result.strip() for result in re.findall(r"\breturn\s*([^;]*);", strip_comments(operation_code))}
     if len(returns) != 1:
@@ -629,9 +694,12 @@ def contract_return_claim_issues(operation_code, *claims, oracle="", error="SWE3
     if not re.fullmatch(STATUS_LITERAL, actual):
         return []
     family = re.escape(actual.partition("_")[0])
-    unsupported = claimed_return_statuses(claims, oracle, family + r"_[A-Z0-9_]+") - {actual}
+    verified = {actual, *extra_returns}
+    unsupported = claimed_return_statuses(claims, oracle, family + r"_[A-Z0-9_]+") - verified
+    outcome = ("has only the literal " + actual + " return" if not extra_returns
+               else "has only the verified return statuses " + ", ".join(sorted(verified)))
     return [
-        f"{error}:{status}:the sealed operation has only the literal {actual} return. "
+        f"{error}:{status}:the sealed operation {outcome}. "
         "Document the caller precondition and the actual delivery behavior without promising an additional return."
         for status in sorted(unsupported)
     ]
@@ -742,16 +810,23 @@ def readback_author_spellings(operation, item, readbacks):
 
 
 def uspec_return_claim_issues(operation_code, item, *, bundle=None, operation=None):
+    extra_returns = set()
     if bundle is not None and operation:
         item = distinguish_observed_returns(item, state_readback_operations(bundle, operation))
+        if binding := lock_return_evidence(bundle, operation_code):
+            contradictions = contract_lock_return_issues({"returned": item["statement"], "failure_paths": item["oracle"]}, binding)
+            if contradictions:
+                return [problem.replace("SWE3_CONTRACT_LOCK_RETURN:", "SWE3_USPEC_LOCK_RETURN:", 1) for problem in contradictions]
+            extra_returns.add(binding["status"])
     checks = contract_return_claim_issues(operation_code, item["statement"], oracle=item["oracle"],
-                                         error="SWE3_USPEC_UNSUPPORTED_RETURN")
+                                         error="SWE3_USPEC_UNSUPPORTED_RETURN", extra_returns=extra_returns)
     if checks:
         return checks
     claims = claimed_return_statuses((item["statement"],), item["oracle"])
     actual = finite_return_statuses(strip_comments(operation_code)) if claims else set()
-    if len(actual) < 2:
+    if not actual or len(actual | extra_returns) < 2:
         return []
+    actual.update(extra_returns)
     return [f"SWE3_USPEC_UNSUPPORTED_RETURN:{claim}:use the delivered status for the applicable branch. "
             f"The sealed operation returns only {', '.join(sorted(actual))}." for claim in sorted(claims - actual)]
 
@@ -863,11 +938,27 @@ def contract_ordered_behavior_issues(contract, code):
     return issues
 
 
+def contract_lock_return_issues(contract, binding):
+    if not binding:
+        return []
+    status = binding["status"]
+    outcomes = " ".join(contract.get(key, "") for key in ("returned", "failure_paths"))
+    unconditional = re.search(rf"\b(?:always\s+returns?|returns?\s+only)\s+`?({STATUS_LITERAL})\b", outcomes, re.I)
+    stated_absent = re.search(rf"\bno\s+(?:{re.escape(status)}|{re.escape(status.rpartition('_')[2])})\b"
+                              r"[^.;\n]{0,40}\b(?:return|status|branch|path)\b", outcomes, re.I)
+    if stated_absent or (unconditional and unconditional[1] != status):
+        return [f"SWE3_CONTRACT_LOCK_RETURN:{status}:the selected {binding['locator']} returns this status "
+                f"from the operation when {binding['operand']}->{binding['member']} equals {binding['guard_value']}. "
+                "It returns immediately. Keep this effective branch separate from the normal result."]
+    return []
+
+
 def design_operation(runner, bundle, unit, op, repair=None):
     signature = bundle["functions"][op]
     operation_code = bundle["catalog"][op]
     code = strip_comments(operation_code["text"])
     excluded_locks = source_bound_lock_exclusions(bundle, op, code)
+    lock_return = lock_return_evidence(bundle, code)
     interfaces = sorted({row["id"] for row in bundle.get("handoff", {}).get("design", {}).get("interfaces", ())
                          if isinstance(row, dict) and row.get("id")})
     sibling_names = sibling_operation_names(bundle, unit, op)
@@ -917,6 +1008,7 @@ def design_operation(runner, bundle, unit, op, repair=None):
             ]
         return (issues + parameter_type_case_issues(signature, doc["parameters"]) + cited_identifiers
                 + lock_acquisition_issues(op, doc.get("concurrency", ""), excluded_locks)
+                + contract_lock_return_issues(doc, lock_return)
                 + helper_register_claim_issues(bundle, op, doc)
                 + direct_pointer_outcome_issues(bundle, op, doc.get("failure_paths", ""),
                                                 *doc.get("verification_observations", ())))
@@ -978,6 +1070,11 @@ def design_operation(runner, bundle, unit, op, repair=None):
                                                           schema, verify, criteria)
             if result is None:
                 retry = {"retry_fields": contract_identifier_fields} if isinstance(runner, tasks.TaskRunner) and prior is None else {}
+                if lock_return:
+                    sources = [*sources, tasks.source("approved-lock-return", {
+                        **lock_return, "instruction": "A return in this selected macro exits the owning operation when "
+                                                      "the lock is already held. No wait occurs. Other branches follow the operation body.",
+                    })]
                 result = runner.perform("author", task, instructions, sources, schema, verify, criteria=criteria, repair=repair, **retry)
     if prior is None:
         return result
