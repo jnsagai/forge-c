@@ -5139,13 +5139,22 @@ def sealed_same_file_functions(source, path, digest):
 
 
 DELEGATED_SPECIFICATION_EVIDENCE = "delivered-uspec-callee-definitions"
+REGISTER_VALUE_EXPECTATION = re.compile(
+    r"\b(?:is|are|be|remains?|becomes?)\s+(?:(?:still|always)\s+)?(?:set|clear(?:ed)?|enabled|disabled)\b"
+    r"|(?:\bequals?\s+|==\s*)[01](?:U|UL)?\b",
+    re.IGNORECASE,
+)
 
 
 def specification_callee_evidence(bundle, operation, item):
-    """Bind the helpers a specification cites to unique definitions called by its operation."""
+    """Bind a cited callee when the test oracle observes a register value that callee affects."""
     code = bundle.get("catalog", {}).get(operation)
     if "source" not in bundle or not code or not all(code.get(key) for key in ("path", "sha256", "text")):
         return None
+    oracle = item.get("oracle", "")
+    if not REGISTER_VALUE_EXPECTATION.search(oracle):
+        return None
+    observed = set(C_IDENTIFIER.findall(oracle))
     names = set(C_IDENTIFIER.findall(" ".join(item.get(field, "") for field in ("authority", "statement", "oracle"))))
     families = [re.compile(re.sub(r"(?<=[A-Z])x(?=_)", "[0-9]+", name))
                 for name in names if re.search(r"(?<=[A-Z])x(?=_)", name)]
@@ -5159,7 +5168,9 @@ def specification_callee_evidence(bundle, operation, item):
         choices = definitions.get(name, ())
         if len(choices) == 1:
             _, definition = choices[0]
-            excerpts.append({**definition, "sha256": code["sha256"]})
+            registers = set(re.findall(r"->\s*([A-Z][A-Z0-9_]*)\b", definition["text"]))
+            if registers & observed:
+                excerpts.append({**definition, "sha256": code["sha256"]})
     return tasks.source(DELEGATED_SPECIFICATION_EVIDENCE, excerpts) if excerpts else None
 
 

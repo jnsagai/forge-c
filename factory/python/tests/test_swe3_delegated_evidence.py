@@ -11,27 +11,36 @@ def test_uspec_callee_evidence_is_same_file_cited_and_directly_called(tmp_path, 
     path = "driver.c"
     operation = f"HAL_{peripheral}_Configure"
     helper = f"{peripheral}_PORT"
-    body = f"""void {operation}(void)
+    body = f"""void {operation}(Registers *target)
 {{
-    {helper}1_Configure();
-    {helper}2_Configure();
-    {peripheral}_Uncited();
+    {helper}1_Configure(target);
+    {helper}2_Configure(target);
+    {peripheral}_Uncited(target);
 }}
 """
     delivered = body + "\n".join(
-        f"static void {name}(void) {{ register_value = saved_value; }}"
+        f"static void {name}(Registers *target) {{ target->CTRL = saved_value; }}"
         for name in (f"{helper}1_Configure", f"{helper}2_Configure", f"{helper}3_Configure", f"{peripheral}_Uncited")
     )
     (tmp_path / path).write_text(delivered)
     digest = hashlib.sha256(delivered.encode()).hexdigest()
     bundle = {"source": tmp_path, "catalog": {operation: {"path": path, "sha256": digest, "text": body}}}
-    item = {"statement": "Keep the original enable value.", "oracle": f"Verify as defined by {helper}x_Configure."}
+    item = {
+        "statement": "Keep the original enable value.",
+        "oracle": f"Read CTRL and verify ENABLE is set as defined by {helper}x_Configure.",
+    }
     evidence = design.specification_callee_evidence(bundle, operation, item)
     assert evidence["path"] == design.DELEGATED_SPECIFICATION_EVIDENCE
     sources = json.loads(evidence["text"])
     assert [row["locator"].split(":")[0] for row in sources] == [f"{helper}1_Configure", f"{helper}2_Configure"]
     assert all(row["path"] == path and row["sha256"] == digest and "saved_value" in row["text"] for row in sources)
     assert design.specification_callee_evidence(bundle, operation, {"oracle": "Read the initial value."}) is None
+    assert design.specification_callee_evidence(
+        bundle, operation, {"oracle": f"Verify that {helper}x_Configure is called."},
+    ) is None
+    assert design.specification_callee_evidence(
+        bundle, operation, {"oracle": f"Read STATUS and verify DONE is set after {helper}x_Configure."},
+    ) is None
 
 
 def test_delegated_evidence_refreshes_behavior_and_preserves_independent_criteria(monkeypatch):
