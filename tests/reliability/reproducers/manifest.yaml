@@ -3827,3 +3827,31 @@ reproducers:
   - swe3.spec_operation
   root_cause: The registered callback binding required a null stored callback. When a distinct override was preinstalled, the separate spy on the default hook remained unbound.
   remedy: Bind the oracle's explicitly separate default spy only when the enabled branch, non-null preinstalled callback, distinct override test setup, and observed source call agree. Preserve the normative statement, structured trace, and test scope for independent inspection.
+- id: RPR-230
+  script: rpr230_swe3_named_selector_register_scope.py
+  sha256: f667cf701b46ab72f00caec9b564ca9c8d722fb5d75259dd25f53ef3d05a35aa
+  symptom_signature: the SWE.3 checker accepts named selector cases that reach an excluded register
+  observed_in: Omniverse2 TIM SWE.3 run 23 retained two specifications with named channel ranges outside the approved register map and accepted a third draft that promised dispatch into the excluded branches.
+  baseline_revision: f7b13d2907e574945246132798ae6faa8fe3d6a9
+  fix_revision: 58d2264e5cf4f53e1ec02d8f94fb55e9b668e275
+  error_codes:
+  - SWE3_USPEC_REGISTER_MAP_ACCESS
+  operations:
+  - swe3.register_switch_scope_issues
+  - swe3.specification_behavior_issues
+  root_cause: The register validator recognized some selector conditions without expanding explicitly named ranges or binding a positive branch-dispatch obligation.
+  remedy: Resolve named ranges and positive dispatch obligations to delivered cases and validate each referenced register against the approved map.
+- id: RPR-231
+  script: rpr231_swe3_delegated_register_effect.py
+  sha256: 878ebe3aec35c4717da9f507f590396636cc2a7f5030723b4d25c6a0995fc444
+  symptom_signature: the SWE.3 inspector receives a delegated register postcondition without the cited callee body
+  observed_in: Omniverse2 TIM SWE.3 run 23 retained a verdict accepting an output-enable oracle even though the delivered configuration helper restores the earlier enable state.
+  baseline_revision: 58d2264e5cf4f53e1ec02d8f94fb55e9b668e275
+  fix_revision: 5c1925256b6495654bd19b90573faf8d66227ac7
+  error_codes:
+  - SWE3_REVIEW_DELEGATED_EFFECT
+  operations:
+  - swe3.specification_item_sources
+  - swe3.inspect_specification
+  root_cause: A claimed register result was reviewed against the wrapper call and register description without including the cited helper implementation.
+  remedy: Bind the explicitly cited callee when its registers are observed by that oracle and refresh the independent source-behavior criterion with the added evidence.
