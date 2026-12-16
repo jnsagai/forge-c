@@ -266,10 +266,7 @@ def bind_operation_template(item, operation, code):
     token = re.match(r"(?:If|When)\s+(?P<token>@(?:argop|operation|function)@)(?=\s)", prefix, re.I)
     if not actor or not token:
         return item
-    path = Path(code["path"])
-    source = [location for location in c_excerpt_locations(code) if location[:2] == (path, operation)]
-    if not any(cite["symbol"] == operation and resolves_c_locator(cite, source)
-               for cite in C_LOCATOR.finditer(item["authority"])):
+    if not cites_owning_operation(item["authority"], operation, code):
         return item
     condition = re.sub(re.escape(token["token"]), operation, prefix, flags=re.I)
     return {**item, "statement": condition + actor + response}
@@ -1085,6 +1082,12 @@ def resolves_c_locator(cite, locations):
     )
 
 
+def cites_owning_operation(authority, operation, code):
+    source = [location for location in c_excerpt_locations(code) if location[:2] == (Path(code["path"]), operation)]
+    return any(cite["symbol"] == operation and resolves_c_locator(cite, source)
+               for cite in C_LOCATOR.finditer(authority))
+
+
 def oracle_source_range_issues(item, operation_code):
     """Check a source-labeled range in the oracle's locator against its bound C evidence."""
     locator = operation_code.get("locator", "")
@@ -1697,7 +1700,7 @@ def bound_operation_trigger(bundle, operation, item, code):
     """Resolve an abbreviated owning API only when the trigger names it as a delivered invocation."""
     parts = operation.split("_")
     if (not code or len(parts) < 4 or parts[0] not in {"HAL", "LL"} or "source" not in bundle
-            or code["locator"].partition(":")[0] != operation):
+            or code.get("locator", "").partition(":")[0] != operation):
         return None
     prefix, actor, _ = item["statement"].partition(f"the {operation} function shall ")
     if not actor or not re.match(r"(?:When|If)\s+", prefix):
@@ -1708,9 +1711,7 @@ def bound_operation_trigger(bundle, operation, item, code):
     ))
     if len(mentions) != 1 or (alias := mentions[0][1]) not in aliases or alias in bundle.get("functions", {}):
         return None
-    source = [location for location in c_excerpt_locations(code) if location[:2] == (Path(code["path"]), operation)]
-    if not any(cite["symbol"] == operation and resolves_c_locator(cite, source)
-               for cite in C_LOCATOR.finditer(item["authority"])):
+    if not cites_owning_operation(item["authority"], operation, code):
         return None
     delivery = tuple(sorted((entry["path"], entry["sha256"]) for entry in bundle.get("delivery", {}).get("files", ())
                             if entry["path"].endswith((".c", ".h"))))
@@ -1726,6 +1727,44 @@ def bind_archived_operation_trigger(bundle, operation, item, code):
     (start, end), _ = binding
     statement = item["statement"]
     return {**item, "statement": statement[:start] + operation + statement[end:]}
+
+
+def bound_truncated_oracle_operation(bundle, operation, item, code):
+    """Resolve a shortened family token in an explicit oracle invocation using its exact authority."""
+    parts = operation.split("_", 2)
+    if (not code or len(parts) != 3 or parts[0] not in {"HAL", "LL"} or "source" not in bundle
+            or code.get("locator", "").partition(":")[0] != operation):
+        return None
+    oracle = item["oracle"]
+    calls = list(re.finditer(r"\b(?i:call|invoke)\s+`?([A-Za-z_]\w*)\b", oracle))
+    if len(calls) != 1 or re.search(r"\b(?:not|never|without)\s*$", oracle[:calls[0].start()], re.I):
+        return None
+    alias = calls[0][1]
+    alias_parts = alias.split("_", 2)
+    if (len(alias_parts) != 3 or alias_parts[0] != parts[0] or alias_parts[2] != parts[2]
+            or alias in bundle.get("functions", {}) or not re.fullmatch(r"[A-Z0-9]+", alias_parts[1])
+            or alias_parts[1] == parts[1] or not parts[1].startswith(alias_parts[1])):
+        return None
+    if not cites_owning_operation(item["authority"], operation, code):
+        return None
+    compatible = {name for name in bundle.get("functions", {}) if (candidate := name.split("_", 2))[:1] == parts[:1]
+                  and len(candidate) == 3 and candidate[2] == parts[2] and candidate[1].startswith(alias_parts[1])}
+    if compatible != {operation}:
+        return None
+    delivery = tuple(sorted((entry["path"], entry["sha256"]) for entry in bundle.get("delivery", {}).get("files", ())
+                            if entry["path"].endswith((".c", ".h"))))
+    _, delivered_aliases = sealed_vendor_identifiers(bundle["source"], delivery, alias_parts[1])
+    if alias in delivered_aliases:
+        return None
+    return calls[0].span(1), alias
+
+
+def bind_archived_oracle_invocation(bundle, operation, item, code):
+    if not (binding := bound_truncated_oracle_operation(bundle, operation, item, code)):
+        return item
+    (start, end), _ = binding
+    oracle = item["oracle"]
+    return {**item, "oracle": oracle[:start] + operation + oracle[end:]}
 
 
 def bound_citation_symbols(row, operation_code, oracle_suffix, interfaces):
@@ -2188,6 +2227,9 @@ def specification_behavior_issues(bundle, op, item, operation_code):
     if operation_code:
         oracle.extend(oracle_source_range_issues(item, operation_code))
         oracle.extend(register_map_access_issues(bundle, op, item, operation_code))
+        if binding := bound_truncated_oracle_operation(bundle, op, item, operation_code):
+            alias = binding[1]
+            oracle.append(f"SWE3_USPEC_ORACLE_INVOCATION_ALIAS:{alias}:use the exact delivered identifier {op} in the invocation")
     oracle.extend(direct_bit_specification_issues(bundle, op, item))
     oracle.extend(f"SWE3_USPEC_REGISTER_CLEAR_MASK:{claim['register']}:{claim['written_mask']} conflicts with "
                   f"{claim['expected_mask']} from the manual and delivered mask definitions. "
@@ -2821,6 +2863,9 @@ def reference_repair_scope(row, issues, register_fields=()):
         category, _, detail = issue.partition(":")
         if category in citation_fields:
             scope[citation_fields[category]] = None
+        elif category == "SWE3_USPEC_ORACLE_INVOCATION_ALIAS":
+            if scope.setdefault("oracle", set()) is not None:
+                scope["oracle"].add(detail.partition(":")[0])
         elif category == "SWE3_USPEC_ASSERTION_PREDICATE":
             scope["condition"] = None
         elif category in {"SWE3_VENDOR_IDENTIFIER", "SWE3_USPEC_UNSUPPORTED_RETURN"}:

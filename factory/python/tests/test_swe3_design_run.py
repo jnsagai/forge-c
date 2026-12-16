@@ -5386,6 +5386,34 @@ def test_swe3_corrects_an_abbreviated_delivered_trigger_from_exact_source(tmp_pa
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_detects_a_truncated_family_in_an_explicit_test_invocation(tmp_path, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Start_Transfer"
+    alias = f"HAL_{family[0]}_Start_Transfer"
+    source = f"void {operation}(void) {{}}\n"
+    (tmp_path / "driver.c").write_text(source)
+    code = {"path": "driver.c", "locator": f"{operation}:L1-L1", "text": source,
+            "sha256": design.sha256_bytes(source.encode())}
+    bundle = {"source": tmp_path, "functions": {operation: {}}, "delivery": {"files": [code]}}
+    item = {"statement": f"The {operation} function shall start the transfer.", "oracle": f"With a valid handle, call {alias} and observe the transfer.",
+            "authority": f"Delivered source driver.c#{code['locator']}.", "requirements": []}
+    issues = design.specification_behavior_issues(bundle, operation, item, code)
+    assert any(issue.startswith(f"SWE3_USPEC_ORACLE_INVOCATION_ALIAS:{alias}:") for issue in issues)
+    assert design.reference_repair_scope({"oracle": item["oracle"]}, issues) == {"oracle": {alias}}
+    revised = design.bind_archived_oracle_invocation(bundle, operation, item, code)
+    assert revised == {**item, "oracle": item["oracle"].replace(alias, operation)}
+    assert not design.specification_behavior_issues(bundle, operation, revised, code)
+    ambiguous = {**bundle, "functions": {operation: {}, f"HAL_{family[0]}X_Start_Transfer": {}}}
+    registered = {**bundle, "functions": {operation: {}, alias: {}}}
+    for different in (ambiguous, registered):
+        assert design.bind_archived_oracle_invocation(different, operation, item, code) == item
+    for different in ({**item, "oracle": "Do not " + item["oracle"].split(", ")[1]},
+                      {**item, "authority": item["authority"].replace("driver.c", "other.c")}):
+        assert design.bind_archived_oracle_invocation(bundle, operation, different, code) == different
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
 def test_swe3_reference_repair_can_bind_an_unranged_owning_operation(family):
     from forge_factory.lrtx import swe3_design as design
 
