@@ -737,9 +737,12 @@ def design_operation(runner, bundle, unit, op, repair=None):
         )
         cited_identifiers = vendor_identifier_issues(bundle, op, doc, exact_contract_references=True)
         callbacks = operation_callback_identifier_issues(signature, code, doc)
-        callback_names = {issue.split(":", 2)[1] for issue in callbacks}
-        cited_identifiers = [issue for issue in cited_identifiers if issue.split(":", 2)[1] not in callback_names]
-        cited_identifiers.extend(callbacks)
+        contract_text = json.dumps(doc, ensure_ascii=False)
+        exact_cases = [*invocation_case_issues(bundle, op, operation_code, contract_text, "SWE3_VENDOR_IDENTIFIER"),
+                       *source_constant_case_issues(operation_code, contract_text)]
+        owning_references = {issue.split(":", 2)[1]: issue for issue in (*exact_cases, *callbacks)}
+        cited_identifiers = [issue for issue in cited_identifiers if issue.split(":", 2)[1] not in owning_references]
+        cited_identifiers.extend(owning_references.values())
         for index, issue in enumerate(cited_identifiers):
             category, name, message = issue.split(":", 2)
             if message == "use the exact sealed C or architecture identifier":
@@ -873,6 +876,9 @@ def contract_identifier_replacements(op, signature, code, issues):
     code = strip_comments(code)
     symbols = set(C_IDENTIFIER.findall(code))
     calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", code.partition("{")[2]))
+    exact_case = defaultdict(set)
+    for symbol in symbols:
+        exact_case[symbol.casefold()].add(symbol)
     replacements = {}
     for issue in issues:
         category, _, detail = issue.partition(":")
@@ -886,6 +892,12 @@ def contract_identifier_replacements(op, signature, code, issues):
               and alias not in symbols and alias.casefold() == f"USE_{family}_REGISTER_CALLBACKS".casefold()):
             replacements[alias] = selector
         elif category == "SWE3_VENDOR_IDENTIFIER" and alias not in symbols:
+            case_matches = exact_case.get(alias.casefold(), ())
+            if len(case_matches) == 1:
+                target, = case_matches
+                if (target.isupper() or target in calls) and guidance == f"use the exact delivered identifier {target}":
+                    replacements[alias] = target
+                    continue
             if op in symbols and guidance == f"use {op} for the exact cited owning operation":
                 replacements[alias] = op
                 continue
@@ -943,7 +955,8 @@ def recover_contract_identifiers(runner, task, op, signature, code, instructions
         corrected, replacements = candidate(doc)
         return verify(corrected) if replacements else ["SWE3_CONTRACT_IDENTIFIER_BINDING:no exact source-bound correction"]
 
-    draft = runner.perform("author", task, instructions, sources, schema, verify_draft, criteria=criteria, proposal_only=True)
+    draft = runner.perform("author", task, instructions, sources, schema, verify_draft, criteria=criteria, proposal_only=True,
+                           include_retained_author_receipt=True)
     if not draft:
         return None
     corrected, replacements = candidate(draft["answer"])
@@ -954,19 +967,24 @@ def recover_contract_identifiers(runner, task, op, signature, code, instructions
             "SWE3_CONTRACT_IDENTIFIER_BINDING:confirm the exact source-bound identifiers for the retained contract",
         ]
 
-    confirmation_instruction = (
-        "Confirm the exact delivered identifier for the cited owning operation. " if op in replacements.values() else
-        "Confirm the exact delivered type and callback configuration symbol for the retained operation contract. "
-    )
+    retained_receipt = "receipt_sha256" in draft
+    seal = "receipt_sha256" if retained_receipt else "proposal_sha256"
+    prior = "prior_contract_receipt" if retained_receipt else "prior_proposal"
+    if retained_receipt:
+        confirmation_instruction = "Confirm the exact delivered identifiers for the retained operation contract. "
+    elif op in replacements.values():
+        confirmation_instruction = "Confirm the exact delivered identifier for the cited owning operation. "
+    else:
+        confirmation_instruction = "Confirm the exact delivered type and callback configuration symbol for the retained operation contract. "
     confirmation = runner.perform(
         "author", "bind-contract-identifiers-" + op,
         confirmation_instruction + "The factory applies only these whole-identifier corrections and revalidates the contract.",
-        [tasks.source("prior-contract-proposal", draft["proposal_sha256"]),
+        [tasks.source("prior-contract-receipt" if retained_receipt else "prior-contract-proposal", draft[seal]),
          tasks.source("verified-contract-identifiers", replacements)],
         tasks.obj(symbols=tasks.obj(**fields)), confirm, criteria=criteria, reserve=1500,
     )
-    body = {key: value for key, value in draft.items() if key != "proposal_sha256"}
-    body.update(answer=corrected, prior_proposal=draft["proposal_sha256"], identifier_receipt=confirmation["receipt_sha256"])
+    body = {key: value for key, value in draft.items() if key != seal}
+    body.update({"answer": corrected, prior: draft[seal], "identifier_receipt": confirmation["receipt_sha256"]})
     result = {**body, "receipt_sha256": tasks.identity(body)}
     tasks.save(runner.run / "tasks" / task / (result["key"] + ".json"), result)
     recovery = getattr(runner, "draft_recovery", None)

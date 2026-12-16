@@ -144,6 +144,7 @@ class TaskRunner:
         return_review_proposal=False,
         receipt_only=False,
         proposal_only=False,
+        include_retained_author_receipt=False,
         request_timeout=None,
         retry_fields=None,
         verified_retry=None,
@@ -152,17 +153,19 @@ class TaskRunner:
             raise ValueError("SWE3_ONLY_INSPECTOR_MAY_PARTITION_CHECKS")
         if proposal_only and (receipt_only or return_review_proposal):
             raise ValueError("SWE3_PROPOSAL_LOOKUP_REQUIRES_ITS_OWN_MODE")
+        if include_retained_author_receipt and (role != "author" or not proposal_only):
+            raise ValueError("SWE3_RETAINED_AUTHOR_LOOKUP_REQUIRES_PROPOSAL_MODE")
         binding = structured.RECOVERY_WORKSPACE.set(self.ws)
         try:
             return self._perform(
                 role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal,
-                receipt_only, proposal_only, request_timeout, retry_fields, verified_retry,
+                receipt_only, proposal_only, include_retained_author_receipt, request_timeout, retry_fields, verified_retry,
             )
         finally:
             structured.RECOVERY_WORKSPACE.reset(binding)
 
     def _perform(self, role, task, instructions, sources, schema, verify, criteria, reserve, repair, return_review_proposal,
-                 receipt_only, proposal_only, request_timeout, retry_fields, verified_retry):
+                 receipt_only, proposal_only, include_retained_author_receipt, request_timeout, retry_fields, verified_retry):
         if not re.fullmatch(r"[a-zA-Z0-9._-]{1,180}", task):
             raise ValueError("SWE3_INVALID_TASK_ID")
         model = self.roles[role]
@@ -249,13 +252,16 @@ class TaskRunner:
         best_proposal = None
         expected = {"key": key, "task": task, "role": agent, "model": model, "skill": sk["sha256"]}
         for root in previous_orders(self.run, self.previous):
-            record = None if proposal_only else checked_receipt(root / "tasks" / task / (key + ".json"), key)
+            use_receipt = not proposal_only or (include_retained_author_receipt and root != self.run)
+            record = checked_receipt(root / "tasks" / task / (key + ".json"), key) if use_receipt else None
             if (
                 record
                 and all(record.get(k) == v for k, v in expected.items())
                 and not structured.validate(record["answer"], schema)
                 and not verify(record["answer"])
             ):
+                if proposal_only:
+                    return record
                 if root != self.run:
                     save(path, record)
                 if recovery:

@@ -1910,6 +1910,62 @@ def test_swe3_bound_contract_receipt_completes_its_original_scoped_recovery(tmp_
     assert summary(tmp_path, order)[0]["state"] == "RECOVERED"
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_closed_contract_case_repair_retains_prior_author_receipt(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
+
+    op = f"HAL_{family}_Configure"
+    task = f"design-{op}"
+    selector = f"USE_HAL_{family}_REGISTER_CALLBACKS"
+    predicate = f"IS_{family}_INSTANCE"
+    case = {selector.replace("_HAL_", "_hal_"): selector, predicate.replace("IS_", "Is_"): predicate}
+    aliases = list(case)
+    signature = {"name": op, "params": []}
+    source = f"void {op}(void) {{\n#if {selector}\n    CHECK({predicate}(instance));\n#endif\n}}"
+    original = {"behavior": f"Under {aliases[0]} evaluate {aliases[1]}.", "notes": "No unrelated changes."}
+    schema = tasks.obj(behavior=tasks.TEXT, notes=tasks.TEXT)
+    runner = object.__new__(tasks.TaskRunner)
+    runner.run = tmp_path / "initial"
+    runner.ws, runner.previous = tmp_path, None
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    runner.roles, runner.intake = {"author": "fixture"}, {}
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        "input_hash": kw["task"], "accounting": {"estimated_prompt_tokens": 15},
+    })
+    calls = []
+
+    def model(packet, **_):
+        task_name = packet["input_hash"]
+        calls.append(task_name)
+        answer = original if task_name == task else {"symbols": case}
+        return {"doc": answer, "errors": []}
+
+    monkeypatch.setattr(tasks.structured, "call", model)
+    old = runner.perform("author", task, "Describe the operation.", [], schema, lambda _: [])
+    predecessor = runner.run
+    saved = predecessor / "tasks" / task / (old["key"] + ".json")
+    (predecessor / "unverified-tasks" / task / saved.name).unlink()
+    runner.run, runner.previous = tmp_path / "successor", predecessor
+    monkeypatch.setattr(tasks, "previous_orders", lambda current, previous: (current, previous))
+
+    def verify(doc):
+        return design.source_constant_case_issues({"text": source}, doc["behavior"])
+
+    with tasks.importing_checkpoints(), pytest.raises(tasks.CheckpointImportMiss):
+        design.recover_contract_identifiers(
+            runner, task, op, signature, source, "Describe the operation.", [], schema, verify, [],
+        )
+    assert calls == [task] and not (runner.run / "tasks").exists()
+    corrected = design.recover_contract_identifiers(
+        runner, task, op, signature, source, "Describe the operation.", [], schema, verify, [],
+    )
+    assert calls == [task, f"bind-contract-identifiers-{op}"]
+    assert corrected["answer"] == {**original, "behavior": f"Under {selector} evaluate {predicate}."}
+    assert corrected["prior_contract_receipt"] == old["receipt_sha256"]
+    assert tasks.checked_receipt(saved, old["key"]) == old
+    assert tasks.checked_receipt(runner.run / "tasks" / task / saved.name, old["key"]) == corrected
+
+
 @pytest.mark.parametrize("namespace", ["HAL", "SPI_STATUS", "FUTURE_STATUS"])
 def test_swe3_does_not_read_a_negative_return_clause_as_a_guarantee(namespace):
     from forge_factory.lrtx import swe3_design as design
