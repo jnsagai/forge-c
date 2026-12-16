@@ -38,7 +38,7 @@ The full factory needs a [pinned toolchain](docs/TOOLCHAIN.md), Fabro, and a con
 | Install the local stack and run an example | [Factory installation](https://jnsagai.github.io/forge-c/docs/getting-started/installation/) and [first work order](https://jnsagai.github.io/forge-c/docs/getting-started/first-work-order/) |
 | Use an existing driver | [Brownfield work orders](docs/BROWNFIELD-WORK-ORDERS.md) and [vendor-code recovery](specs/025-vendor-code-recovery/spec.md) |
 | Understand the components or plan a deployment | [Factory architecture](docs/DARK-FACTORY-ARCHITECTURE-v0.4.md) and [on-premises deployment](docs/ONPREM-DEPLOYMENT.md) |
-| Operate the factory or inspect an archive | [Operations](docs/OPERATIONS-v0.4.md) and [offline review](https://jnsagai.github.io/forge-c/docs/guides/offline-review/) |
+| Operate the factory or inspect an archive | [Current operating status](docs/forge-c-operating-status.md), [operations](docs/OPERATIONS-v0.4.md), and [offline review](https://jnsagai.github.io/forge-c/docs/guides/offline-review/) |
 
 ## Find your way around the repository
 
