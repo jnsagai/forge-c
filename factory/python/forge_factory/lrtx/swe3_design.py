@@ -173,7 +173,8 @@ SPECIFICATION_BARE_CONDITION = re.compile(
 )
 SPECIFICATION_BARE_RESPONSE = re.compile(r"placeholder|response|statement|status|tbd|todo", re.I)
 SPECIFICATION_RESPONSE_DELIMITER = re.compile(
-    r"(?:(?<=\w)\s*\}\s*,\s*\{|\}\s*\}?\s*```\s*json\s*\{)\s*\.?\s*$", re.I,
+    r"(?:(?<=\w)\s*\}\s*,\s*\{|\}\s*\}?\s*```\s*json\s*\{"
+    r"|[}\]]{2,}\s*```\s*<(?:tool|function)_call>\s*\{)\s*\.?\s*$", re.I,
 )
 ASSIGNMENT_TARGET = r"[A-Za-z_]\w*(?:(?:->|\.)[A-Za-z_]\w*)*(?:\s+[A-Z][A-Z0-9_]*)?"
 ASSIGNMENT_VALUE = r"(?:0[xX][0-9A-Fa-f]+|[0-9]+|[A-Z][A-Z0-9_]*)"

@@ -1983,6 +1983,25 @@ def test_swe3_does_not_read_a_negative_return_clause_as_a_guarantee(namespace):
     assert design.uspec_return_claim_issues(code, conflicting)[0].startswith(expect)
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_rejects_transport_delimiters_after_a_complete_response(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_GetState"
+    response = f"The {op} function shall return the state member"
+    original = {"statement": response + ".", "requirements": [], "authority": f"driver.c#{op}:L1-L5.",
+                "oracle": "Return the observed state from a valid object."}
+    for suffix in ("}]}```<tool_call>{.", "}} ``` <function_call> {", "}}```json{"):
+        malformed = {**original, "statement": response + suffix}
+        assert any(issue.startswith("SWE3_USPEC_RESPONSE_DELIMITER:1:")
+                   for issue in design.specification_issues(op, set(), {"items": [malformed]}))
+        assert design.SPECIFICATION_RESPONSE_DELIMITER.sub("", malformed["statement"]) == response
+    assert not design.specification_issues(op, set(), {"items": [original]})
+    literal = {**original, "statement": f"The {op} function shall preserve the struct literal `{{.state = READY}}`."}
+    assert not any(issue.startswith("SWE3_USPEC_RESPONSE_DELIMITER:")
+                   for issue in design.specification_issues(op, set(), {"items": [literal]}))
+
+
 @pytest.mark.parametrize("module,field", [("TIM", "TIMx_CR1 CEN"), ("SPI", "SPI_CR1 SPE"), ("FutureDriver", "control->MODE")])
 def test_swe3_when_clause_cannot_assume_the_assignment_of_its_own_call(module, field):
     from forge_factory.lrtx import swe3_design as design
