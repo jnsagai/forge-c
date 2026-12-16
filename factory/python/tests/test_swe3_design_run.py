@@ -5701,6 +5701,20 @@ def test_swe3_register_inventory_reopens_unsupported_access_and_its_oracle(tmp_p
     assert f"for {extended}." in diagnosed and "no explicit switch case" in diagnosed
     correct_default = {**default_claim, "oracle": "Call with a value that matches no explicit switch case. Expect ERROR."}
     assert not design.register_switch_scope_issues(bundle, op, correct_default, dispatch)
+    numbered = {**dispatch, "text": dispatch["text"].replace(basic, f"{family}_MODE_0").replace(extended, f"{family}_MODE_7")}
+    unsupported = {
+        "statement": f"When the build compiles assert_param to a no-op and an unsupported Mode "
+                     f"(Mode 7 on the approved device) is supplied, the {op} function shall run the branch and return OK.",
+        "oracle": "Observe the return using Mode 0.",
+    }
+    approval = {"assert_param_effect": "NO_OP"}
+    monkeypatch.setattr(design, "assertion_evidence", lambda *_: (approval, []))
+    unsupported_issue, = design.register_switch_scope_issues(bundle, op, unsupported, numbered)
+    assert f"for {family}_MODE_7." in unsupported_issue and "leaves the register access unguarded" in unsupported_issue
+    valid_mode = {**unsupported, "statement": unsupported["statement"].replace("Mode 7", "Mode 0")}
+    assert not design.register_switch_scope_issues(bundle, op, valid_mode, numbered)
+    approval["assert_param_effect"] = "CHECK_SELECTED_DEFINITION"
+    assert not design.register_switch_scope_issues(bundle, op, unsupported, numbered)
     partial = text.replace(f"0x04 {family}x_STAT", "")
     path.write_text(partial)
     partial_bundle = {**bundle, "files": {manual: design.sha256_bytes(partial.encode())}}

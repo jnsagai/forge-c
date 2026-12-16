@@ -2498,14 +2498,28 @@ def register_switch_scope_issues(bundle, op, item, code):
         rf"\b(?:any|every|all)\s+unsupported\s+{selector}\s+values?\s+"
         r"(?:routes?|go(?:es)?|branches?)\s+to\s+(?:the\s+)?default\b", item.get("oracle", ""), re.I,
     ) and re.search(r"\bdefault\s*:", dispatch)
+    unsupported = re.search(
+        rf"\bunsupported\s+{selector}\s*\(\s*(?:{selector}\s+)?"
+        rf"(?P<numbers>\d+(?:\s+or\s+(?:{selector}\s+)?\d+)*)\s+on\b", condition, re.I,
+    )
+    unguarded_success = (
+        unsupported and re.search(r"\bassert_param\s+to\s+a\s+no[- ]op\b", condition, re.I)
+        and re.search(r"\breturn\s+(?:[A-Z][A-Z0-9_]*_)?OK\b", clauses["response"])
+        and assertion_evidence(bundle, source)[0].get("assert_param_effect") == "NO_OP"
+    )
     selected = re.search(rf"\b{selector}\s+(?:is\s+)?(?P<values>.*?)\s+on\s+(?:a\s+)?supported\b", condition)
     guarded = re.search(r"\bvalid for (?:that|this|the selected)\s+\w+\b", condition, re.I)
     if (not selected or guarded
             or re.search(r"\b(?:not|unsupported|outside|out of range|invalid)\b", selected["values"], re.I)):
         selected = None
-    if not (selected or default_claim):
+    if not (selected or default_claim or unguarded_success):
         return []
     values = set(C_IDENTIFIER.findall(selected["values"])) if selected else set()
+    if unguarded_success:
+        stem = re.escape(switch[1].upper())
+        numbers = re.findall(r"\d+", unsupported["numbers"])
+        number_cases = "|".join(numbers)
+        values.update(re.findall(rf"\bcase\s+((?:[A-Z0-9_]+_)?{stem}_(?:{number_cases}))\s*:", dispatch))
     branches = re.finditer(r"\bcase\s+([A-Z][A-Z0-9_]+)\s*:(.*?)(?=\b(?:case|default)\b|\Z)",
                            dispatch, re.S)
     excluded = defaultdict(set)
@@ -2517,10 +2531,11 @@ def register_switch_scope_issues(bundle, op, item, code):
             evidence = {"statement": f"access {register}", "oracle": ""}
             for issue in register_map_access_issues(bundle, op, evidence, code):
                 excluded[issue].add(branch[1])
-    direction = (
-        "Distinguish values with no explicit switch case from cases that exist in C and are outside the approved hardware scope."
-        if default_claim else "Keep these values outside the supported invocation."
-    )
+    direction = "Keep these values outside the supported invocation."
+    if default_claim:
+        direction = "Distinguish values with no explicit switch case from cases that exist in C and are outside the approved hardware scope."
+    elif unguarded_success:
+        direction = "The no-op assertion leaves the register access unguarded. Record unsupported values outside the valid caller scope."
     return [f"{issue} The delivered {switch[1]} selector accesses the excluded register for "
             f"{', '.join(sorted(cases))}. {direction}"
             for issue, cases in sorted(excluded.items())]
