@@ -3010,6 +3010,35 @@ def test_swe3_testability_evidence_keeps_the_existing_operation_contract_receipt
     assert design.design_operation(runner, bundle, {}, operation) == existing
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_new_capability_evidence_reuses_guided_reviews_for_other_criteria(monkeypatch, family):
+    from forge_factory.lrtx import swe3_review as review, swe3_tasks as tasks
+
+    base = tasks.source("delivered-C", f"HAL_{family}_Stop(handle);")
+    capability = tasks.source(review.INSTANCE_CAPABILITY_EVIDENCE, {"approved_instances_matching": []})
+    digest_evidence = tasks.source("verified-C-fingerprint-scopes", {"delivery": family})
+    checks = [(f"IQ-{index:02d}", f"Criterion {index}") for index in range(1, 13)]
+    prior = {key: {"receipt": f"prior-{family}-{key}"} for key, _ in checks}
+    fresh = []
+
+    def inspect(_runner, _scope, rows, sources, *, receipt_only=False, guided=False, **_kwargs):
+        if receipt_only:
+            if guided and sources == [base, digest_evidence]:
+                assert {key for key, _ in rows} == set(prior)
+                return prior.copy()
+            return None
+        assert guided and capability in sources and len(rows) == 1
+        key, _ = rows[0]
+        fresh.append(key)
+        return {key: {"receipt": f"fresh-{family}-{key}"}}
+
+    monkeypatch.setattr(review, "inspect", inspect)
+    result = review.inspect_specification(None, f"USPEC-{family}-01-00001", checks, [base, capability],
+                                          digests=digest_evidence, guided=True)
+    assert fresh == ["IQ-02", "IQ-06"]
+    assert result == {**prior, **{key: {"receipt": f"fresh-{family}-{key}"} for key in fresh}}
+
+
 @pytest.mark.parametrize("module", ["TIM", "SPI"])
 def test_swe3_contract_shows_pointer_writes_without_invalidating_approved_receipts(monkeypatch, module):
     import json

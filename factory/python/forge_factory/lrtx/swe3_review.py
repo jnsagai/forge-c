@@ -655,6 +655,10 @@ def inspect_specification(runner, scope, checks, sources, *, guided, digests=Non
         if retained is None and behavior_check:
             retained = inspect(runner, scope, trace, current_sources, batch=12, guided=True, receipt_only=True,
                                **field_evidence)
+        if retained is None and excluded_instances:
+            previous_sources = [source for source in current_sources if source["path"] != INSTANCE_CAPABILITY_EVIDENCE]
+            retained = inspect(runner, scope, trace, previous_sources, batch=12, guided=True, receipt_only=True,
+                               **field_evidence)
         if retained is None and prior_design_sources:
             retained = inspect(runner, scope, trace, current_sources, batch=12, guided=True, receipt_only=True,
                                **field_evidence)
