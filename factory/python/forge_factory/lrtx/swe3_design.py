@@ -4954,7 +4954,10 @@ def weak_callback_claim(bundle, op, item):
     """Recognize a dispatch claim contradicted by a sealed, side-effect-free weak void definition."""
     statement = item.get("statement", "")
     response = re.search(rf"\b{re.escape(op)}(?:\s+function)?\s+shall\s+(.+)", statement, re.I)
-    if not response or not re.match(r"(?:dispatch|call|invoke)\b[^.!?;]*\b(?:callback|handler|routine|function)\b", response[1], re.I):
+    if not response or not re.match(
+        r"(?:dispatch|call|invoke)\b(?!\s+(?:no|neither)\b)[^.!?;]*\b(?:callback|handler|routine|function)\b",
+        response[1], re.I,
+    ):
         return None
     code = bundle.get("catalog", {}).get(op)
     signature = bundle.get("functions", {}).get(op, {})

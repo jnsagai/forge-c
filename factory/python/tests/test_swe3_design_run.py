@@ -1219,6 +1219,11 @@ def test_swe3_cannot_approve_dispatch_from_a_proven_weak_noop(tmp_path, family):
     assert claim["path"] == "driver.c" and claim["locator"] == code["locator"]
     truthful = {"statement": f"The {operation} function shall return without invoking another callback."}
     assert design.weak_callback_claim(bundle, operation, truthful) is None
+    for prohibition in ("dispatch no ISR channel callback", "call neither the update callback nor the error callback"):
+        assert design.weak_callback_claim(bundle, operation, {"statement": f"The {operation} function shall {prohibition}."}) is None
+    assert design.weak_callback_claim(bundle, operation, {
+        "statement": f"The {operation} function shall dispatch the callback when no override is present.",
+    }) is not None
     code["text"] = f"__weak void {operation}(Handle *handle) {{ ActualDispatch(handle); }}"
     assert design.weak_callback_claim(bundle, operation, item) is None
     code["text"] = f"__weak void {operation}(Handle *handle) {{ UNUSED(handle->state); }}"
