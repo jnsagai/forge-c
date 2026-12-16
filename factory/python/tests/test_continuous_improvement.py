@@ -108,6 +108,26 @@ def test_each_delivered_report_requires_its_own_mcp_assessment(tmp_path):
     assert not call("list_improvement_briefs")["cases"]
 
 
+def test_mcp_keeps_a_compact_brief_available_after_assessment_and_proposal(tmp_path):
+    store, _, cfg_path = setup(tmp_path)
+    report = improvement.ProgressReport(
+        line="omniverse2", order="WO-F014-SWE3-MODULE-20261211-23", run="01M9YNDSJAHA355VRVKH8Z6942",
+        reported_at="2026-12-16T08:03:00Z", summary="The report includes independently verified progress. " * 8,
+        evidence=["a" * 64, "b" * 64, "c" * 64],
+    )
+    key = store.record_report(report)
+    answer = improvement.ReportAssessment(disposition="OPPORTUNITY", rationale="The candidate warrants a scoped replay. " * 7)
+    asyncio.run(improvement.call_mcp(cfg_path, "submit_report_assessment", {"evidence_id": key, **answer.model_dump()}))
+    proposal = improvement.ModelProposal(question="Can the same evidence use fewer generated tokens?",
+                                         hypothesis="Restricting exact-field replies may reduce completion tokens.")
+    proposed = asyncio.run(improvement.call_mcp(cfg_path, "submit_improvement_proposal", {"evidence_id": key, **proposal.model_dump()}))
+
+    brief = asyncio.run(improvement.call_mcp(cfg_path, "get_improvement_brief", {"evidence_id": key}))
+    assert len(improvement.canonical_json(brief)) <= improvement.MAX_BRIEF < len(json.dumps(brief, indent=2).encode())
+    assert brief["assessment"]["disposition"] == "OPPORTUNITY"
+    assert brief["disposition"]["proposal"] == proposed["proposal"]
+
+
 def test_pre_run_review_requires_all_agents_for_every_change_on_the_same_candidate(tmp_path):
     def sealed(path, document):
         path.write_text(json.dumps({**document, "sha256": improvement.digest(document)}))

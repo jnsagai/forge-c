@@ -29,6 +29,7 @@ REPORT_RULE = "ten-minute-report"
 FRESH_S = 150
 MAX_FEED = 4 * 1024 * 1024
 MAX_BRIEF = 2048
+MAX_BRIEF_WIRE = 3 * MAX_BRIEF  # MCP's text fallback may pretty-print the same bounded JSON document.
 IDENTIFIER = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}")
 SHA256 = re.compile(r"[a-f0-9]{64}")
 MAINTENANCE = {"MAINTENANCE_DISPATCHED", "NEEDS_REPRODUCER_OR_FIX", "MAINTAINER_VERIFYING"}
@@ -503,7 +504,7 @@ async def call_mcp(config_path: Path, tool: str, arguments: dict) -> dict:
             raise ObservationUnavailable("IMPROVEMENT_BRIEF_UNAVAILABLE")
         if data is None and len(response.content) == 1 and response.content[0].type == "text":
             payload = response.content[0].text.encode()
-            if len(payload) > MAX_BRIEF:
+            if len(payload) > MAX_BRIEF_WIRE:
                 raise ObservationUnavailable("IMPROVEMENT_BRIEF_TOO_LARGE")
             data = decode_json(payload)
         if not isinstance(data, dict):
