@@ -88,10 +88,14 @@ def from_workspace(ws: Path, archive_root: Path | None = None, fabro_usage: dict
     if gl.is_file():
         for i, line in enumerate(gl.read_text().splitlines()):
             g = json.loads(line)
+            gate = g.get("gate") or {}
+            payload = {"step": g.get("step"), "result": g.get("result") or g.get("verdict") or gate.get("decision"),
+                       "check": g.get("check") or gate.get("check")}
+            measured = g.get("metrics") or gate.get("metrics")
+            if isinstance(measured, dict):
+                payload["metrics"] = measured
             out.append(ev("quality_gate.evaluated", f"{attempt}|gate|{i}", _norm_ts(g["ts"]), order, attempt,
-                          {"step": g.get("step"), "result": g.get("result") or g.get("verdict") or
-                           (g.get("gate") or {}).get("decision"), "check": g.get("check")},
-                          [f"{attempt}/.forge-run/gates/gate-log.jsonl#{i}"], g.get("phase"), "gate_log", str(gl)))
+                          payload, [f"{attempt}/.forge-run/gates/gate-log.jsonl#{i}"], g.get("phase"), "gate_log", str(gl)))
     # tool results -> footprint / misra / coverage / static
     tr = ws / "evidence/tool-results.jsonl"
     if tr.is_file():
@@ -172,10 +176,12 @@ def _phase_of(node: str | None) -> str | None:
     return f"SWE.{m.group(1)}" if m else None
 
 
-def from_incidents() -> list[dict]:
+def from_incidents(*, read_only: bool = False) -> list[dict]:
     from ..supervisor.store import IncidentStore
 
-    st = IncidentStore()
+    if read_only and not (state_dir() / "supervisor/incidents.sqlite3").is_file():
+        return []
+    st = IncidentStore(read_only=read_only)
     out = []
     for inc in st.all(1000):
         hist = st.history(inc["incident_id"])

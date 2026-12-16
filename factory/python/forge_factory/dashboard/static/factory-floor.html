@@ -63,6 +63,16 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .factory-kpis .kpi-rows > div { display: grid; gap: 1px; }
 .factory-kpis .kpi-rows > div + div { border-top: 1px solid var(--line); padding-top: 4px; }
 .factory-kpis .n { overflow-wrap: anywhere; }
+.factory-metrics-detail { overflow-x: auto; }
+.factory-metrics-detail th, .factory-metrics-detail td { padding: 5px 8px; text-align: left; vertical-align: top; }
+.factory-metrics-detail th[scope="row"] { font-weight: 500; }
+.factory-metrics-detail h3 { margin-top: 12px; }
+.factory-trend { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 9px 12px; }
+.factory-trend .factory-trend-controls { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: end; }
+.factory-trend label { display: grid; gap: 2px; min-width: 0; max-width: 100%; }
+.factory-trend select { max-width: 100%; }
+.factory-trend canvas { display: block; width: 100%; height: 170px; }
+.factory-trend canvas[hidden] { display: none; }
 /* Feature 019 (owner 2026-11-09): the driver ladder the line walks by itself */
 .ladder { list-style: none; margin: 4px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .ladder .step { border: 1px solid var(--line); border-left: 4px solid var(--idle); border-radius: 6px; padding: 8px 10px; display: grid; gap: 2px; background: var(--panel); min-width: 0; }
@@ -514,8 +524,26 @@ details.more .log, details.more .issue-list { border: 0; }
     <a class="floor-chat" id="omniverse-chat-link" href="/chat?line=local">Chat with Omniverse ↗</a>
   </div>
   <div class="stale" id="stale" role="status" hidden></div>
+  <section class="factory-kpis" aria-labelledby="factory-performance-title">
+    <div class="floor-head"><h2 id="factory-performance-title">Factory performance</h2><span class="note" id="factory-performance-window"></span></div>
+    <div class="kpis" id="factory-performance-cards"></div>
+    <div class="factory-trend">
+      <div class="factory-trend-controls">
+        <label><span class="label">KPI trend</span><select id="factory-trend-metric" aria-label="KPI trend metric"></select></label>
+        <label><span class="label">History</span><select id="factory-trend-days" aria-label="KPI trend history">
+          <option value="1">Last day</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option>
+        </select></label>
+      </div>
+      <canvas id="factory-trend-chart" role="img" aria-label="Factory KPI trend"></canvas>
+      <p class="note" id="factory-trend-note">Reading KPI history…</p>
+    </div>
+    <details class="more" id="factory-performance-details" hidden>
+      <summary>All factory metrics</summary>
+      <div class="body factory-metrics-detail" id="factory-performance-metrics"></div>
+    </details>
+  </section>
   <section class="factory-kpis" aria-labelledby="factory-kpis-title">
-    <div class="floor-head"><h2 id="factory-kpis-title">Factory KPIs</h2><span class="note" id="factory-kpi-sample"></span></div>
+    <div class="floor-head"><h2 id="factory-kpis-title">Order KPIs</h2><span class="note" id="factory-kpi-sample"></span></div>
     <div class="kpis" id="factory-kpi-cards"></div>
   </section>
   <div class="manager">
@@ -822,6 +850,173 @@ function cellCard(c) {
       ${cellEvidence(c.evidence)}
     </div></article>`;
 }
+let factoryPerformance, factoryPerformanceConnected = false;
+let factoryHistory, factoryHistoryRequest;
+const FACTORY_GROUPS = {
+  Production: ["K04", "K18", "K05", "K06"],
+  Quality: ["K02", "K03", "K07", "K08", "K09", "K10", "K11"],
+  Reliability: ["K01", "K16", "K17", "K19"],
+  Resources: ["K14", "K15"],
+  "Safety and verification": ["K12", "K13", "K20"]
+};
+const FACTORY_STATUS = {MEASURED: "Measured", ESTIMATED: "Estimated", UNKNOWN: "Evidence unavailable",
+  NOT_APPLICABLE: "No applicable sample", NOT_COMPUTABLE: "Not computable",
+  INSUFFICIENT_SAMPLE: "Small sample", INSUFFICIENT_BASELINE: "Baseline unavailable"};
+
+function factoryValue(value, unit) {
+  if (!Number.isFinite(value)) return "—";
+  if (unit === "ratio") return `${(value * 100).toFixed(1)}%`;
+  if (unit === "seconds") {
+    if (value >= 3600) return `${(value / 3600).toFixed(1)} h`;
+    return value >= 60 ? `${(value / 60).toFixed(1)} min` : `${value.toFixed(1)} s`;
+  }
+  const suffix = {bytes: " B", cycles: " cycles", tokens_per_package: " tokens/package"}[unit] || "";
+  return value.toLocaleString(undefined, {maximumFractionDigits: 2}) + suffix;
+}
+
+function renderFactoryPerformance(snapshot) {
+  const headline = $("#factory-performance-window"), detail = $("#factory-performance-details");
+  if (!snapshot) {
+    headline.textContent = "Factory measurements unavailable";
+    detail.hidden = true;
+    return;
+  }
+  const metrics = snapshot.metrics || [];
+  const find = (id, matching = {}) => metrics.find((row) => row.metric_id === id &&
+    Object.entries(matching).every(([key, value]) => row.filters?.[key] === value));
+  const observed = (row) => row ? `${FACTORY_STATUS[row.status] || row.status} · n=${row.sample_count}` : "Evidence unavailable";
+  const card = (name, value, note) => `<article class="kpi"><span class="label">${esc(name)}</span><div class="v">${esc(value)}</div><span class="n">${esc(note)}</span></article>`;
+  const metricCard = (name, row) => card(name, factoryValue(row?.value, row?.unit), observed(row));
+  const outputs = Object.entries(snapshot.phase_output || {});
+  const ready = find("K04", {status: "READY_FOR_OFFLINE_REVIEW"});
+  const blocked = find("K04", {status: "BLOCKED"});
+  const median = find("K05", {status: "READY_FOR_OFFLINE_REVIEW", quantile: "p50"});
+  headline.textContent = `${snapshot.scope} · Last ${snapshot.days} days · ${snapshot.end.replace("T", " ").slice(0, 16)} UTC`
+    + (!factoryPerformanceConnected || snapshot.stale ? " · Last recorded snapshot" : "")
+    + (snapshot.skipped_inputs ? ` · ${snapshot.skipped_inputs} unreadable inputs` : "");
+  const output = outputs.reduce((total, [, value]) => total + value, 0);
+  renderChanged($("#factory-performance-cards"), [
+    card("Review-ready packages", factoryValue(ready?.value, ready?.unit),
+      `${factoryValue(blocked?.value, blocked?.unit)} full packages blocked · ${observed(ready)}`),
+    card("Accepted phase handoffs", factoryValue(output, "count"), outputs.map(([phase, value]) => `${phase} · ${value}`).join(" / ")),
+    card("Open orders in ledger", factoryValue(find("K18")?.value, "count"), "Admitted orders without a recorded terminal outcome"),
+    metricCard("First-pass package yield", find("K03")),
+    metricCard("Median package lead time", median),
+    metricCard("Autonomous recovery", find("K16")),
+  ].join(""));
+  const label = (row) => {
+    const filter = row.filters || {};
+    return [snapshot.names[row.metric_id] || row.metric_id, filter.phase, filter.measure,
+      filter.status === "READY_FOR_OFFLINE_REVIEW" ? "Review-ready" : filter.status === "BLOCKED" ? "Blocked" : null,
+      filter.quantile].filter(Boolean).join(" · ");
+  };
+  const table = (name, rows) => `<h3>${esc(name)}</h3><table class="rt"><thead><tr><th>Metric</th><th>Value</th><th>Evidence</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
+  const groups = Object.entries(FACTORY_GROUPS).map(([name, ids]) => table(name,
+    ids.flatMap(id=>metrics.filter(row=>row.metric_id===id)).map((row) => {
+      const ratio = row.numerator != null && row.denominator > 0 ? ` · ${row.numerator.toLocaleString()} / ${row.denominator.toLocaleString()}` : "";
+      return `<tr><th scope="row">${esc(label(row))}</th><td>${esc(factoryValue(row.value, row.unit))}</td><td>${esc(observed(row) + ratio + (row.explanation ? " · " + row.explanation : ""))}</td></tr>`;
+    })));
+  if (snapshot.recovery_samples) {
+    const times = snapshot.recovery_time;
+    groups.push(table("Recovery time", ["p50", "p95"].map(point =>
+      `<tr><th scope="row">${point}</th><td>${esc(factoryValue(times[point], "seconds"))}</td><td>n=${esc(snapshot.recovery_samples)}</td></tr>`)));
+  }
+  renderChanged($("#factory-performance-metrics"), groups.join(""));
+  detail.hidden = false;
+}
+
+async function loadFactoryPerformance() {
+  try {
+    const response = await fetch("factory-performance.json", {cache: "no-store", signal: AbortSignal.timeout(12000)});
+    if (!response.ok) throw new Error("Factory performance unavailable");
+    const snapshot = await response.json();
+    if (snapshot) factoryPerformance = snapshot;
+    factoryPerformanceConnected = Boolean(snapshot);
+  } catch {
+    factoryPerformanceConnected = false;
+  }
+  renderFactoryPerformance(factoryPerformance);
+}
+
+function drawFactoryHistory() {
+  const choice = $("#factory-trend-metric"), plot = $("#factory-trend-chart"), note = $("#factory-trend-note");
+  const series = factoryHistory?.series.find((item) => item.id === choice.value);
+  const stamps = (factoryHistory?.timestamps || []).map(Date.parse);
+  const samples = (series?.points || []).filter((point) => Number.isFinite(point?.value));
+  plot.hidden = !samples.length;
+  if (!samples.length) {
+    note.textContent = "No measured history for this KPI in the selected range.";
+    return;
+  }
+  const first = samples[0], newest = samples.at(-1), unit = series.unit;
+  const low = Math.min(0, ...samples.map((point) => point.value));
+  const high = Math.max(low + (unit === "ratio" ? 0.1 : 1), ...samples.map((point) => point.value));
+  const style = getComputedStyle(plot), rect = plot.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  const W = Math.max(280, rect.width), H = rect.height || 170, left = 64, right = W - 14, bottom = H - 24;
+  plot.width = W * dpr; plot.height = H * dpr;
+  const g = plot.getContext("2d");
+  g.scale(dpr, dpr);
+  const from = stamps[0], to = stamps.at(-1);
+  const x = (n) => to === from ? (left + right) / 2 : left + (right - left) * (n - from) / (to - from);
+  const y = (v) => bottom - (bottom - 14) * (v - low) / (high - low);
+  g.font = "11px system-ui"; g.fillStyle = style.getPropertyValue("--muted"); g.strokeStyle = style.getPropertyValue("--line");
+  for (let i = 0; i <= 3; i++) {
+    const v = low + (high - low) * i / 3;
+    g.beginPath(); g.moveTo(left, y(v)); g.lineTo(right, y(v)); g.stroke();
+    const axisValue = unit === "ratio" || unit === "seconds" ? factoryValue(v, unit) :
+      v.toLocaleString(undefined, {notation: "compact", maximumFractionDigits: 1});
+    g.fillText(axisValue, 2, y(v) + 4);
+  }
+  const tick = (v) => new Date(v).toISOString().slice(factoryHistory.days === 1 ? 11 : 5, factoryHistory.days === 1 ? 16 : 10);
+  g.fillText(tick(from), left, H - 6);
+  if (to !== from) {
+    g.textAlign = "right";
+    g.fillText(tick(to), right, H - 6);
+  }
+  g.strokeStyle = g.fillStyle = style.getPropertyValue("--safety"); g.lineWidth = 2;
+  g.beginPath();
+  let segment = false;
+  series.points.forEach((point, index) => {
+    if (!Number.isFinite(point?.value)) {segment = false; return;}
+    if (segment) g.lineTo(x(stamps[index]), y(point.value));
+    else g.moveTo(x(stamps[index]), y(point.value));
+    segment = true;
+  });
+  g.stroke();
+  series.points.forEach((point, index) => {
+    if (!Number.isFinite(point?.value)) return;
+    g.beginPath(); g.arc(x(stamps[index]), y(point.value), 2.5, 0, Math.PI * 2); g.fill();
+  });
+  note.textContent = `${factoryHistory.window_days}-day rolling measurements · ${samples.length} points · ${factoryValue(first.value, unit)} to ${factoryValue(newest.value, unit)} · Latest n=${newest.sample}`
+    + (factoryHistory.backfilled ? " · Includes recorded history" : "");
+  plot.setAttribute("aria-label", `${series.label}. ${note.textContent}`);
+}
+
+async function loadFactoryHistory() {
+  const span = $("#factory-trend-days"), choice = $("#factory-trend-metric"), note = $("#factory-trend-note");
+  const days = span.value;
+  factoryHistoryRequest?.abort();
+  const request = new AbortController();
+  factoryHistoryRequest = request;
+  try {
+    const response = await fetch(`factory-performance-history.json?days=${days}`, {
+      cache: "no-store", signal: AbortSignal.any([request.signal, AbortSignal.timeout(12000)])
+    });
+    if (!response.ok) throw new Error("Factory history unavailable");
+    const history = await response.json();
+    if (request.signal.aborted) return;
+    const previous = choice.value;
+    factoryHistory = history;
+    const available = history.series.filter((series) => series.points.some((point) => Number.isFinite(point?.value)));
+    renderChanged(choice, available.map((series) => `<option value="${esc(series.id)}">${esc(series.label)}</option>`).join(""));
+    choice.value = available.some((series) => series.id === previous) ? previous :
+      available.some((series) => series.id === "phase-handoffs") ? "phase-handoffs" : available[0]?.id || "";
+    drawFactoryHistory();
+  } catch {
+    if (!request.signal.aborted) note.textContent = "Factory history unavailable. The chart shows the last received sample if available.";
+  }
+}
+
 function renderFactoryKpis(d) {
   const {review, efficiency} = d.kpis;
   const count = (value) => Number.isInteger(value) ? value.toLocaleString() : "—";
@@ -1882,6 +2077,11 @@ function render() {
         halls.find((x) => x.id === DATA.focus?.at) || halls[0])?.id;
     }
     renderManager(DATA);
+    if (DATA.factory_performance) {
+      factoryPerformance = DATA.factory_performance;
+      factoryPerformanceConnected = DATA.monitor?.connection?.source_state !== "STALE";
+    }
+    renderFactoryPerformance(factoryPerformance);
     renderFactoryKpis(DATA);
     renderRuntime(DATA);
     renderPicker(DATA); renderKpis(DATA); renderHalls(DATA); renderHall(DATA); renderOrders(DATA);
@@ -2089,7 +2289,11 @@ async function start() {
   if (LINES.length >= 2 && !LINES.some((l) => l.id === line)) line = LINES[0].id;
   if (LINES.length < 2) line = "";
   renderLines();
-  renderLegend(); load(); setInterval(load, 5000); setInterval(tickEtas, 1000);
+  renderLegend(); load(); loadFactoryPerformance(); loadFactoryHistory(); setInterval(load, 5000); setInterval(tickEtas, 1000);
+  $("#factory-trend-days").addEventListener("change", loadFactoryHistory);
+  $("#factory-trend-metric").addEventListener("change", drawFactoryHistory);
+  addEventListener("resize", drawFactoryHistory);
+  setInterval(loadFactoryPerformance, 60000); setInterval(loadFactoryHistory, 60000);
   setInterval(updateMaintenanceLog, 4000);
 }
 start();

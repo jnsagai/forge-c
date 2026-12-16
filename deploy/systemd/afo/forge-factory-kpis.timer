@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh Forge-C factory performance every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:15
+AccuracySec=5s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

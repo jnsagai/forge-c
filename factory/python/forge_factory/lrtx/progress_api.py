@@ -693,6 +693,23 @@ class Handler(BaseHTTPRequestHandler):
         if u.path == "/lines.json":
             body = {"lines": [{k: x.get(k) for k in ("id", "label", "sub")} for x in floor_lines()]}
             return self._send(json.dumps(body, ensure_ascii=False).encode(), "application/json")
+        if u.path in ("/factory-performance.json", "/factory-performance-history.json"):
+            days = (q.get("days") or ["7"])[0]
+            if days not in {"1", "7", "30"}:
+                self.send_error(400, "unsupported factory history window")
+                return
+            production = os.environ.get("FORGE_FLOOR_FACTORY_KPI_LINE")
+            source = next((line for line in floor_lines() if line["id"] == production and line.get("url")), None)
+            if source:
+                try:
+                    return self._send(_line_floor(source, {"days": [days]}, u.path), "application/json")
+                except (OSError, ValueError):
+                    self.send_error(502, "factory performance unavailable")
+                    return
+            from .floor_production import historical_observation, observation
+
+            body = historical_observation(int(days)) if u.path.endswith("-history.json") else observation(time.time())
+            return self._send(json.dumps(body, ensure_ascii=False).encode(), "application/json")
         if u.path in ("/floor.json", "/supervisor.json", "/maintenance-log.json") and (q.get("line") or [None])[0]:
             line = next((x for x in floor_lines() if x["id"] == q["line"][0]), None)
             if line is None:

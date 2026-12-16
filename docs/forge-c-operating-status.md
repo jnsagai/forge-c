@@ -39,7 +39,11 @@ PYTHONPATH=factory/python python -B tools/model_log_kpis.py \
 
 The [user-service template](../deploy/systemd/afo/forge-model-log-kpis.service.in) binds the capture directory, native order, Python environment, and shared worker directory. Its timer samples the trailing hour. Captured prompts and replies stay in the private trace store, and the KPI snapshot carries their aggregate evidence fingerprint.
 
-The Plant Floor shows inspection and model efficiency cards immediately below the line and order selectors. Inspection counts follow the floor's normal five-second refresh. Model cards show the latest completed rolling window, sample bounds, and number of calls. On a floor server, set `FORGE_FLOOR_EFFICIENCY_ROOT` to the worker's `kpi` directory. The floor reads the selected order's sealed `latest.json` and sends only cohort aggregates to the browser.
+The Plant Floor starts with Factory Performance. It shows production, lead time, quality, reliability, resources and safety measures across orders in the configured production ledger. The factory worker refreshes the rolling seven-day snapshot every minute on CPU. The selectable history charts retain five-minute observations and can be backfilled from dated ledger events. The backfill includes only metrics whose historical inputs can be reconstructed. A low sample or absent observation stays explicit.
+
+The [factory KPI service template](../deploy/systemd/afo/forge-factory-kpis.service.in) writes a sealed snapshot. Set `FORGE_FLOOR_FACTORY_KPI_FILE` on its floor server, and set `FORGE_FLOOR_FACTORY_KPI_LINE` on a multi-line relay to the source line's ID. This keeps the factory scope stable across line and order selection. Run the sampler with `--backfill-days 30` to generate the initial dated points, then run its timer for new observations.
+
+Order KPIs below that section show inspection progress and model efficiency for the selected order. Inspection counts follow the floor's normal five-second refresh. Model cards show the latest completed hour, its bounds, and the number of calls. Set `FORGE_FLOOR_EFFICIENCY_ROOT` to the per-order worker's `kpi` directory. The floor sends only the cohort aggregates to the browser.
 
 ## Changes under qualification
 

@@ -1422,6 +1422,7 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
         lane = {"available": False, "reason": f"OWNER_LANE_ERROR:{type(exc).__name__}"}
     from .maintenance_status import observe
     from .floor_efficiency import observation
+    from .floor_production import observation as production_observation
 
     recovery = observe(os.environ.get("FORGE_FLOOR_MAINTENANCE_RECEIPT"))
     active_orders = [row for row in orders if row["state"] == "RUNNING"]
@@ -1441,6 +1442,7 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
             "supervisor": sup,
             "monitor": monitor,
             "maintenance_recovery": recovery,
+            "factory_performance": production_observation(now),
             "owner_lane": lane,
             "cre": cre(),
             "deployer": _safe_deployer(deployer),
