@@ -382,7 +382,8 @@ class TaskRunner:
             call_options = {"timeout": timeout} if timeout is not None else {}
             ans = structured.call(p, url=url, stream=False, **call_options)
             scoped_timeout = scoped and ans.get("timed_out") is True
-            scoped_truncation = scoped and ans.get("finish_reason") == "length"
+            truncated = ans.get("finish_reason") == "length"
+            scoped_truncation = scoped and truncated
             if batch and ans["errors"] == ["CALL_REFUSED:admission_wait_timeout"]:
                 note.update(result="WAITING_FOR_GATEWAY", packet=p["input_hash"], wall_ms=ans.get("wall_ms"))
                 if role == "author" and best_proposal:
@@ -442,7 +443,8 @@ class TaskRunner:
                 previous, issues = best_draft, best_issues
             remaining = 3 if progress else remaining - 1
             interrupted = scoped_timeout or scoped_truncation
-            if (verified or expressly_bounded) and interrupted and recovery and recovery.scope and best_proposal:
+            failed_bounded_repair = (verified or expressly_bounded) and interrupted
+            if (failed_bounded_repair or (grant and truncated)) and recovery and recovery.scope and best_proposal:
                 remaining = 0
             terminal_call = any(e.startswith("CALL_REFUSED") and not any(x in e for x in ("EMPTY", "TIMEOUT"))
                                 for e in last_issues)
@@ -478,7 +480,7 @@ class TaskRunner:
                 save(self.run / "activity.json", {**note, "state": "RETRY_CHECKPOINT"})
                 raise ContinueStage(best_proposal["proposal_sha256"])
         provider_errors = ans["errors"]
-        recoverable_output = (not provider_errors or interrupted or ans.get("finish_reason") == "length"
+        recoverable_output = (not provider_errors or interrupted or truncated
                               or (len(provider_errors) == 1 and provider_errors[0].startswith("NOT_JSON:")))
         if recovery and recovery.scope and best_proposal and best_issues and recoverable_output:
             save(draft_path, best_proposal)

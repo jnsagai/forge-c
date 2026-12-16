@@ -478,6 +478,51 @@ def test_swe3_reopens_only_artifact_repair_after_invalid_provider_output(tmp_pat
     assert not list((tmp_path / "tasks" / task).glob("[a-f0-9]" * 64 + ".json"))
 
 
+@pytest.mark.parametrize("family", ["Counter", "Serial", "Converter"])
+def test_swe3_truncated_assigned_repair_yields_after_sealing_its_progress(tmp_path, monkeypatch, family):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
+    runner.roles, runner.intake = {"author": "local-author"}, {}
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    task = f"declare-{family}-static"
+    order = {"order_sha256": "a" * 64, "work_order": "WO-TEST"}
+    recovery = runner.draft_recovery = DraftRecovery(tmp_path, order)
+    initial = ["UnsupportedOne", "UnsupportedTwo"]
+    remaining = initial[1:]
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "fixture"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    monkeypatch.setattr(tasks.structured, "call", lambda *a, **k: {"errors": [], "doc": {"items": initial}})
+
+    def run():
+        with recovery.scoped("static_design", "SWU-HAL-01"):
+            return runner.perform("author", task, "Check the optional declarations.", [],
+                                  tasks.obj(items=tasks.array(tasks.TEXT, 1)), lambda answer: answer["items"])
+
+    with pytest.raises(DeferredDraft):
+        run()
+    request_path = next((tmp_path / "draft-recovery").glob("*/request.json"))
+    before = tasks.read(request_path)
+    monkeypatch.setattr(recovery, "permission", lambda _: {"request": before["sha256"]})
+    replies = iter(({"errors": [], "doc": {"items": remaining}},
+                    {"errors": ["NOT_JSON:Expecting value"], "finish_reason": "length", "doc": None}))
+
+    def author_response(*_args, **_kwargs):
+        return next(replies, None) or pytest.fail("The same assigned repair was sent again after hitting its output limit")
+
+    monkeypatch.setattr(tasks.structured, "call", author_response)
+    with pytest.raises(DeferredDraft):
+        run()
+    renewed = tasks.read(request_path)
+    assert renewed["state"] == "REQUESTED" and renewed["generation"] == 2
+    assert renewed["proposal"] != before["proposal"] and renewed["issues"] == remaining
+    proposal = tasks.checked_receipt(request_path.parent / f"proposal-{renewed['proposal']}.json", before["key"],
+                                     seal="proposal_sha256")
+    assert proposal["answer"] == {"items": remaining}
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
 @pytest.mark.parametrize("suffix", ["references", "citation-fields"])
 def test_swe3_reference_repair_timeout_preserves_its_draft(tmp_path, monkeypatch, family, suffix):
