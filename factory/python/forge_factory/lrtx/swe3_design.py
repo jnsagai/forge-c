@@ -1105,7 +1105,7 @@ def design_operation(runner, bundle, unit, op, repair=None):
         "ownership, concurrency and observable verification cues. For source disagreements identify the hardware "
         "authority and scoped resolution. Use short implementation-level descriptions including each relevant branch."
     )
-    sources = op_material(bundle, unit, op)
+    sources = [source for source in op_material(bundle, unit, op) if source["path"] != INSTANCE_CAPABILITY_EVIDENCE]
     schema = DESIGN
     if prior is not None:
         instructions = (

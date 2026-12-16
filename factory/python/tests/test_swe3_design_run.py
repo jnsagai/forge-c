@@ -2988,6 +2988,28 @@ def test_swe3_oracle_uses_registers_from_the_supported_timer_under_test():
     assert not design.oracle_instance_issues(scope, operation, unsupported)
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_testability_evidence_keeps_the_existing_operation_contract_receipt(monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
+
+    operation = f"HAL_{family}_Stop"
+    bundle = {"functions": {operation: {"returns": "void", "params": []}},
+              "catalog": {operation: {"text": f"void {operation}(void) {{}}"}}}
+    sources = [tasks.source("delivered-C", bundle["catalog"][operation]["text"])]
+    capability = tasks.source(design.INSTANCE_CAPABILITY_EVIDENCE, {"approved_instances_matching": []})
+    monkeypatch.setattr(design, "op_material", lambda *_: [*sources, capability])
+    existing = {"answer": {"parameters": []}, "receipt_sha256": "exact-existing-receipt"}
+
+    def author(runner, role, task, prompt, evidence, schema, verify, **kwargs):
+        assert role == "author" and task == f"design-{operation}"
+        assert kwargs["receipt_only"] and evidence == sources
+        return existing
+
+    monkeypatch.setattr(tasks.TaskRunner, "perform", author)
+    runner = object.__new__(tasks.TaskRunner)
+    assert design.design_operation(runner, bundle, {}, operation) == existing
+
+
 @pytest.mark.parametrize("module", ["TIM", "SPI"])
 def test_swe3_contract_shows_pointer_writes_without_invalidating_approved_receipts(monkeypatch, module):
     import json
