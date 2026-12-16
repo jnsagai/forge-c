@@ -39,6 +39,8 @@ PYTHONPATH=factory/python python -B tools/model_log_kpis.py \
 
 The [user-service template](../deploy/systemd/afo/forge-model-log-kpis.service.in) binds the capture directory, native order, Python environment, and shared worker directory. Its timer samples the trailing hour. Captured prompts and replies stay in the private trace store, and the KPI snapshot carries their aggregate evidence fingerprint.
 
+The Plant Floor shows inspection and model efficiency cards immediately below the line and order selectors. Inspection counts follow the floor's normal five-second refresh. Model cards show the latest completed rolling window, sample bounds, and number of calls. On a floor server, set `FORGE_FLOOR_EFFICIENCY_ROOT` to the worker's `kpi` directory. The floor reads the selected order's sealed `latest.json` and sends only cohort aggregates to the browser.
+
 ## Changes under qualification
 
 The continuous improvement observer consumes the same progress reports as the operator. A Codex Sol 6.2 proposer uses medium reasoning in the monitoring session and submits evidence-linked hypotheses. Changing a qualified runtime requires reviews of the same candidate from continuous improvement, author, inspector, supervisor, and maintainer. The [operating guide](continuous-improvement-agent.md) explains the proposal and admission flow.

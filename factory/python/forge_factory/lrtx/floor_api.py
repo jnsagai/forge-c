@@ -1421,8 +1421,22 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
     except Exception as exc:  # noqa: BLE001
         lane = {"available": False, "reason": f"OWNER_LANE_ERROR:{type(exc).__name__}"}
     from .maintenance_status import observe
+    from .floor_efficiency import observation
 
     recovery = observe(os.environ.get("FORGE_FLOOR_MAINTENANCE_RECEIPT"))
+    active_orders = [row for row in orders if row["state"] == "RUNNING"]
+    kpi_order = sel or (active_orders[0] if len(active_orders) == 1 else None)
+    review_kpi = kpi_order.get("review_kpi") if kpi_order else None
+    if kpi_order and not review_kpi:
+        counts = kpi_order.get("requirements") or {}
+        if type(counts.get("created")) is int and type(counts.get("approved")) is int:
+            review_kpi = {"unit": "Requirements", "total": counts["created"], "approved": counts["approved"]}
+        else:
+            steps = (kpi_order.get("swe2_progress") or {}).get("cells", [])
+            totals = next((step.get("totals") for step in steps if step.get("id") == "independent_inspection"), None)
+            if totals and totals["total"]:
+                review_kpi = {"unit": "Architecture checks", "total": totals["total"], "reviewed": totals["judged"],
+                              "approved": totals["passed"]}
     return {"schema": "forge-c/factory-floor/1", "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
             "supervisor": sup,
             "monitor": monitor,
@@ -1437,7 +1451,9 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
                      "fpy_by_hall": {h["id"]: [h["first_pass"], h["inspected"]] for h in halls if h["id"] in PHASES},
                      "reworks": sum(h["reworks"] for h in halls), "stopped": sum(1 for o in orders if o["state"] == "STOPPED"),
                      "model_hours": round(model_s / 3600, 1), "out_tokens": out_tokens, "line_tok_s": line,
-                     "station": resource_station},
+                     "station": resource_station,
+                     "review": review_kpi,
+                     "efficiency": observation(kpi_order["wo"] if kpi_order else None, now)},
             "halls": halls,
             "focus": None if sel is None else {
                 "wo": sel["wo"], "part": sel.get("part"), "target": sel.get("target"), "state": sel["state"],

@@ -289,6 +289,12 @@ def view(root, shift_start, focus):
         "rejected": 0,
         "blocked": latest.get("reason") or state if stopped else None,
     }
+    specification = timeline.get("specification", {})
+    counts = ("authored", "reviewed", "approved", "findings")
+    review_kpi = None
+    if staged and all(type(specification.get(key)) is int and specification[key] >= 0 for key in counts):
+        review_kpi = {"unit": "Specifications", "total": specification["authored"],
+                      **{key: specification[key] for key in ("reviewed", "approved", "findings")}}
     return {
         "wo": wo,
         "part": display_title or (f"{module} HAL + LL " + ("GPU qualification" if pilot else "detailed design")),
@@ -302,5 +308,6 @@ def view(root, shift_start, focus):
         "node": None,
         "phases": {**carried_input_phases(root, order), PHASE: phase},
         "swe3_cells": cells,
+        "review_kpi": review_kpi,
         "draft_recovery": recovery,
     }

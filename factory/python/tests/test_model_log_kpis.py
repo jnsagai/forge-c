@@ -52,3 +52,17 @@ def test_log_efficiency_keeps_unknown_usage_and_native_retries_distinct(tmp_path
     assert (failed["result"], failed["prompt_tokens"], recovered["attempt"]) == ("REVISE", 10, 2)
     assert missing["prompt_tokens"] is None and missing["native_visit"]
     assert "Same prefix" not in json.dumps(with_audit)
+
+    from forge_factory.lrtx.floor_efficiency import observation
+
+    output = tmp_path / "metrics" / "order" / "latest.json"
+    kpi.tasks.save(output, with_audit)
+    monkeypatch.setenv("FORGE_FLOOR_EFFICIENCY_ROOT", str(output.parent.parent))
+    displayed = observation("order", end.timestamp() + 15)
+    assert displayed["calls"] == 3 and not displayed["stale"]
+    assert displayed["cohorts"][0]["rejected_output_token_percent_of_matched_usage"] == 46.875
+    assert "call_evidence" not in displayed and failed["capture"] not in json.dumps(displayed)
+    assert observation("order", end.timestamp() + 1200)["stale"]
+    assert observation("other-order", end.timestamp()) is None
+    output.write_text(json.dumps({**with_audit, "work_order": "other"}))
+    assert observation("order", end.timestamp()) is None

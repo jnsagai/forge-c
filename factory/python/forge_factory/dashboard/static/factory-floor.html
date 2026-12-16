@@ -56,6 +56,13 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .kpi .v { font-family: var(--display); font-size: 34px; font-weight: 700; line-height: 1.05; }
 .kpi .v small { font-size: 17px; color: var(--muted); font-weight: 600; }
 .kpi .n { font-size: 12px; color: var(--muted); }
+.factory-kpis { display: grid; gap: 7px; }
+.factory-kpis .kpi { min-width: 0; gap: 4px; padding-block: 9px; }
+.factory-kpis .v { font-size: clamp(24px, 2.4vw, 32px); }
+.factory-kpis .kpi-rows { display: grid; gap: 4px; }
+.factory-kpis .kpi-rows > div { display: grid; gap: 1px; }
+.factory-kpis .kpi-rows > div + div { border-top: 1px solid var(--line); padding-top: 4px; }
+.factory-kpis .n { overflow-wrap: anywhere; }
 /* Feature 019 (owner 2026-11-09): the driver ladder the line walks by itself */
 .ladder { list-style: none; margin: 4px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .ladder .step { border: 1px solid var(--line); border-left: 4px solid var(--idle); border-radius: 6px; padding: 8px 10px; display: grid; gap: 2px; background: var(--panel); min-width: 0; }
@@ -507,6 +514,10 @@ details.more .log, details.more .issue-list { border: 0; }
     <a class="floor-chat" id="omniverse-chat-link" href="/chat?line=local">Chat with Omniverse ↗</a>
   </div>
   <div class="stale" id="stale" role="status" hidden></div>
+  <section class="factory-kpis" aria-labelledby="factory-kpis-title">
+    <div class="floor-head"><h2 id="factory-kpis-title">Factory KPIs</h2><span class="note" id="factory-kpi-sample"></span></div>
+    <div class="kpis" id="factory-kpi-cards"></div>
+  </section>
   <div class="manager">
     <section class="manager-card" aria-labelledby="manager-work-title">
       <div class="manager-head"><h2 id="manager-work-title">Current work</h2><span id="manager-state" class="manager-state" role="status">Loading</span></div>
@@ -810,6 +821,50 @@ function cellCard(c) {
       <div class="what">${esc(c.what)}</div>
       ${cellEvidence(c.evidence)}
     </div></article>`;
+}
+function renderFactoryKpis(d) {
+  const {review, efficiency} = d.kpis;
+  const count = (value) => Number.isInteger(value) ? value.toLocaleString() : "—";
+  const ratio = (total) => Number.isInteger(total) && total > 0 ? `<small> / ${count(total)}</small>` : "";
+  const card = (label, value, note) => `<article class="kpi"><span class="label">${esc(label)}</span><div class="v">${value}</div><span class="n">${esc(note)}</span></article>`;
+  const tiles = [];
+  if (review) {
+    if (Number.isInteger(review.reviewed)) {
+      tiles.push(card(`${review.unit} reviewed`, count(review.reviewed) + ratio(review.total), "Current order"));
+    }
+    tiles.push(card(`${review.unit} approved`, count(review.approved) + ratio(review.reviewed ?? review.total),
+      Number.isInteger(review.findings) ? `${count(review.findings)} recorded findings` : "Current order"));
+  } else {
+    tiles.push(card("Orders on the floor", count(d.kpis.on_floor), "Running on this line"));
+    tiles.push(card("Orders completed", count(d.kpis.completed) + ratio(d.kpis.orders), "This shift"));
+  }
+  const sample = $("#factory-kpi-sample");
+  const stale = !floorConnected || efficiency?.stale || d.monitor?.connection?.source_state === "STALE";
+  const time = (stamp) => Number.isFinite(Date.parse(stamp)) ? new Date(stamp).toISOString().slice(11, 16) : "";
+  const start = time(efficiency?.start), end = time(efficiency?.end);
+  sample.textContent = efficiency?.cohorts?.length ?
+    `${stale ? "Last recorded model sample" : "Model sample"} · ${start}–${end} UTC · ${count(efficiency.calls)} calls`
+    + (efficiency.invalid_captures ? ` · ${count(efficiency.invalid_captures)} unreadable records` : "") :
+    "No model efficiency sample for this view";
+  const stats = [
+    ["Tokens per validated task", "window_tokens_per_validated_task", (value) => count(Math.round(value)), "validated"],
+    ["Model time per validated task", "window_seconds_per_validated_task", (value) => `${value.toFixed(1)}<small> s</small>`, "validated"],
+    ["Tokens in returned calls", "rejected_output_token_percent_of_matched_usage", (value) => `${value.toFixed(1)}<small>%</small>`, "matched"],
+  ];
+  if (efficiency?.cohorts?.length) {
+    for (const [label, key, format, basis] of stats) {
+      const rows = efficiency.cohorts.map((cohort) => {
+        const role = /(^|-)author$/.test(cohort.role) ? "Author" :
+          /(^|-)inspector$/.test(cohort.role) ? "Inspector" : cohort.role;
+        const value = Number.isFinite(cohort[key]) ? format(cohort[key]) : "—";
+        const measured = basis === "validated" ? `${count(cohort.validated_tasks)} validated · ${count(cohort.captured_calls)} calls` :
+          `${count(cohort.retry_token_denominator_calls)} calls with measured tokens`;
+        return `<div><div class="v">${value}</div><span class="n">${esc(`${role} · ${modelShort(cohort.model)} · ${measured}`)}</span></div>`;
+      });
+      tiles.push(`<article class="kpi"><span class="label">${esc(label)}</span><div class="kpi-rows">${rows.join("")}</div></article>`);
+    }
+  }
+  renderChanged($("#factory-kpi-cards"), tiles.join(""));
 }
 function renderKpis(d) {
   const k = d.kpis;
@@ -1827,6 +1882,7 @@ function render() {
         halls.find((x) => x.id === DATA.focus?.at) || halls[0])?.id;
     }
     renderManager(DATA);
+    renderFactoryKpis(DATA);
     renderRuntime(DATA);
     renderPicker(DATA); renderKpis(DATA); renderHalls(DATA); renderHall(DATA); renderOrders(DATA);
     try { renderSupervisor(DATA); } catch (err) { $("#sup-board").textContent = "The supervisor station could not be drawn (" + err.message + ")."; }
@@ -1897,6 +1953,7 @@ async function load() {
     if (request.signal.aborted) return;
     floorConnected = false;
     disconnectedRuntime();
+    if (DATA) renderFactoryKpis(DATA);
     supPose("off", DATA ? "Showing the last recorded issues and history." : "");
     $("#sup-sub").textContent = "Supervisor feed unavailable";
     $("#stale").hidden = false;
