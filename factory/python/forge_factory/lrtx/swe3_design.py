@@ -703,6 +703,20 @@ def operation_callback_identifier_issues(signature, code, contract):
     ]
 
 
+def contract_ordered_behavior_issues(contract, code):
+    steps = contract.get("ordered_behavior", ())
+    schema_fields = DESIGN["properties"].keys() - set(C_IDENTIFIER.findall(code))
+    leaked_fields = {step.strip() for step in steps} & schema_fields
+    issues = []
+    for index, step in enumerate(steps, 1):
+        if not any(character.isalpha() for character in step):
+            issues.append(f"SWE3_ORDERED_BEHAVIOR:{index}:describe an actual operation step from the supplied source")
+        elif re.match(r'^\s*["\']?\s*[\]}]\s*,\s', step) or (len(leaked_fields) > 1 and step.strip() in leaked_fields):
+            issues.append(f"SWE3_ORDERED_BEHAVIOR:{index}:remove the embedded response structure and describe "
+                          "only the operation step from the delivered C")
+    return issues
+
+
 def design_operation(runner, bundle, unit, op, repair=None):
     signature = bundle["functions"][op]
     operation_code = bundle["catalog"][op]
@@ -731,11 +745,7 @@ def design_operation(runner, bundle, unit, op, repair=None):
             "Use inout if the operation also reads its incoming fields, otherwise use out."
             for p in doc["parameters"] if p["name"] in directly_written and p["direction"] == "in"
         ]
-        issues.extend(
-            f"SWE3_ORDERED_BEHAVIOR:{index}:describe an actual operation step from the supplied source"
-            for index, step in enumerate(doc.get("ordered_behavior", ()), 1)
-            if not any(character.isalpha() for character in step)
-        )
+        issues.extend(contract_ordered_behavior_issues(doc, code))
         cited_identifiers = vendor_identifier_issues(bundle, op, doc, exact_contract_references=True)
         callbacks = operation_callback_identifier_issues(signature, code, doc)
         contract_text = json.dumps(doc, ensure_ascii=False)

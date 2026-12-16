@@ -3167,6 +3167,33 @@ def test_swe3_contract_rejects_punctuation_in_place_of_ordered_behavior(monkeypa
     assert design.design_operation(Author(), bundle, {}, op)["answer"] == corrected
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_contract_rejects_response_structure_in_ordered_behavior(monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_GetState"
+    code = f"int {operation}(void) {{ return states[ready_index()]; }}"
+    bundle = {"functions": {operation: {"params": []}}, "catalog": {operation: {"text": code}}}
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    clean = {"parameters": [], "ordered_behavior": ["Read the selected state from states[ready_index()]."]}
+    fragments = ['"], which describes a read-only query.', "ordered_behavior", "parameters", "returned"]
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author" and task == "design-" + operation
+            damaged = {**clean, "ordered_behavior": fragments}
+            issues = verify(damaged)
+            assert [issue.split(":")[:2] for issue in issues] == [
+                ["SWE3_ORDERED_BEHAVIOR", str(index)] for index in range(1, len(fragments) + 1)
+            ]
+            assert not verify(clean)
+            return {"answer": clean}
+
+    assert design.design_operation(Author(), bundle, {}, operation)["answer"] == clean
+    assert not design.contract_ordered_behavior_issues({"ordered_behavior": ["returned", "parameters"]},
+                                                       "return returned(parameters);")
+
+
 def test_swe3_contract_checks_vendor_symbols_without_rejecting_architecture_ids(tmp_path, monkeypatch):
     from hashlib import sha256
 
