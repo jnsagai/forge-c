@@ -435,17 +435,20 @@ def test_swe3_interrupted_scoped_retry_defers_the_same_verified_draft(tmp_path, 
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
-def test_swe3_reference_repair_timeout_preserves_its_draft(tmp_path, monkeypatch, family):
+@pytest.mark.parametrize("suffix", ["references", "citation-fields"])
+def test_swe3_reference_repair_timeout_preserves_its_draft(tmp_path, monkeypatch, family, suffix):
     operation = f"HAL_{family}_Reset"
-    task = f"correct-uspec-references-{operation}-2"
+    task = f"correct-uspec-{suffix}-{operation}-2"
     order = {"order_sha256": "1" * 64, "work_order": "WO-scoped-reference"}
     runner = object.__new__(tasks.TaskRunner)
     runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
     runner.roles, runner.intake = {"author": "local-author"}, {}
     runner.context, runner.gateway = 262144, "http://127.0.0.1"
     recovery = runner.draft_recovery = DraftRecovery(tmp_path, order)
-    schema = tasks.obj(authority=tasks.TEXT)
     draft = {"authority": f"{operation} at a mistyped locator"}
+    if suffix == "citation-fields":
+        draft["oracle"] = "Observe the reset result using the authoritative locator."
+    schema = tasks.obj(**dict.fromkeys(draft, tasks.TEXT))
     issues = ["SWE3_USPEC_AUTHORITY_UNRESOLVED:use the exact sealed locator"]
     replies = iter(({"errors": [], "doc": draft},
                     {"errors": ["CALL_FAILED:timed out"], "doc": None, "timed_out": True}))

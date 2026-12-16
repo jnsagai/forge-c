@@ -3462,8 +3462,8 @@ def test_swe3_specification_repairs_invalid_symbol_in_its_own_clause(tmp_path, m
                     "symbols": {"symbol_1": "IF_TIM_HANDLE"}},
                 f"correct-uspec-citation-fields-{op}-6": {key: sixth[key] for key in ("authority", "oracle")},
             }
-            if task == f"correct-uspec-references-{op}-1":
-                assert kwargs["request_timeout"] == 180
+            if task in (f"correct-uspec-references-{op}-1", f"correct-uspec-citation-fields-{op}-6"):
+                assert kwargs["request_timeout"] == design.tasks.SCOPED_AUTHOR_REPAIR_TIMEOUT
             assert not verify(responses[task])
             return {"answer": responses[task], "receipt_sha256": task}
 

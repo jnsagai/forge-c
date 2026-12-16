@@ -3679,6 +3679,7 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                 criteria=author_rules(bundle),
                 reserve=1500,
                 repair=repair,
+                request_timeout=tasks.SCOPED_AUTHOR_REPAIR_TIMEOUT,
                 **retry,
             )
             proposed = {"items": [{**row, **fix["answer"]}]}
