@@ -108,6 +108,7 @@ def archived_register_repair(order, bundle, unit, operation, contract, ancestors
                         if design.SPECIFICATION_RESPONSE_DELIMITER.search(item.get("statement", ""))}
         failures = {index: issues for index, item in enumerate(items)
                     if (issues := design.register_map_access_issues(bundle, operation, item, code)
+                        + design.register_switch_scope_issues(bundle, operation, item, code)
                         + design.preservation_precondition_issues(operation, item, code)
                         + design.unsupported_pointer_obligation_issues(item))}
         for index in sorted(contaminated):

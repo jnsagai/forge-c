@@ -5669,6 +5669,26 @@ def test_swe3_register_inventory_reopens_unsupported_access_and_its_oracle(tmp_p
     assert not design.register_map_access_issues(bundle, op, {"statement": "skip the optional helper",
                                                      "oracle": "Do not read OPTION. Verify the helper is skipped."}, code)
     assert not design.register_map_access_issues(bundle, op, {"statement": "read CTRL", "oracle": "Set CTRL_EN."}, code)
+    basic, extended = (f"{family}_MODE_BASIC", f"{family}_MODE_EXTENDED")
+    dispatch = {"text": (
+        f"int {op}(Handle *h, int Mode) {{ switch (Mode) {{ "
+        f"case {basic}: h->Instance->CTRL = 0; break; "
+        f"case {extended}: h->Instance->OPTION |= 1; break; default: return ERROR; }} return OK; }}"
+    )}
+    description = {
+        "statement": f"If Mode is {basic} or {extended} on a supported device, then the {op} function shall return OK.",
+        "oracle": "Call the function with each selected mode and observe the return.",
+    }
+    scoped = design.register_switch_scope_issues(bundle, op, description, dispatch)
+    assert len(scoped) == 1 and scoped[0].startswith("SWE3_USPEC_REGISTER_MAP_ACCESS:OPTION:")
+    assert f"for {extended}." in scoped[0] and f"for {basic}" not in scoped[0]
+    guarded = {**description, "statement": description["statement"].replace("on a supported device",
+                                                                                 "on a supported device valid for that mode")}
+    assert not design.register_switch_scope_issues(bundle, op, guarded, dispatch)
+    simple = {**description, "statement": description["statement"].replace(f" or {extended}", "")}
+    assert not design.register_switch_scope_issues(bundle, op, simple, dispatch)
+    discarded = {**description, "statement": description["statement"].replace(f"{basic} or {extended}", f"not {extended}")}
+    assert not design.register_switch_scope_issues(bundle, op, discarded, dispatch)
     partial = text.replace(f"0x04 {family}x_STAT", "")
     path.write_text(partial)
     partial_bundle = {**bundle, "files": {manual: design.sha256_bytes(partial.encode())}}

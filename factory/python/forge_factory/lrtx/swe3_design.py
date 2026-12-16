@@ -2369,6 +2369,7 @@ def specification_behavior_issues(bundle, op, item, operation_code):
         behavior.extend(uspec_return_claim_issues(operation_code["text"], item))
         behavior.extend(assertion_predicate_bound_issues(operation_code, item))
         behavior.extend(indexed_call_issues(operation_code, cited))
+        behavior.extend(register_switch_scope_issues(bundle, op, item, operation_code))
     if weak_callback_claim(bundle, op, item):
         behavior.append("SWE3_USPEC_WEAK_CALLBACK_EFFECT:the sealed weak body does not dispatch any callback. "
                         "Specify the delivered body and leave dispatch by its caller or an override outside this obligation.")
@@ -2477,6 +2478,39 @@ def register_map_access_issues(bundle, op, item, code):
     return [f"SWE3_USPEC_REGISTER_MAP_ACCESS:{register}:{rule['authority_label']} excludes this register. "
             "Verify the delivered behavior without setting or reading this register on the approved instances."
             for register in sorted(referenced - mapped)]
+
+
+def register_switch_scope_issues(bundle, op, item, code):
+    """Bind explicitly supported selector values to the registers used by their delivered switch branches."""
+    statement = ears.match(item.get("statement", ""))
+    if not statement or not code or not swe3_module.rules(bundle).get("register_scope"):
+        return []
+    clauses = statement[1]
+    condition = clauses.string[:clauses.start("system")]
+    source = strip_comments(code.get("text", ""))
+    switches = list(re.finditer(r"\bswitch\s*\(\s*([A-Za-z_]\w*)\s*\)", source))
+    if len(switches) != 1 or re.search(r"\bvalid for (?:that|this|the selected)\s+\w+\b", condition, re.I):
+        return []
+    switch, = switches
+    selector = re.escape(switch[1])
+    selected = re.search(rf"\b{selector}\s+(?:is\s+)?(?P<values>.*?)\s+on\s+(?:a\s+)?supported\b", condition)
+    if not selected or re.search(r"\b(?:not|unsupported|outside|out of range|invalid)\b", selected["values"], re.I):
+        return []
+    values = set(C_IDENTIFIER.findall(selected["values"]))
+    branches = re.finditer(r"\bcase\s+([A-Z][A-Z0-9_]+)\s*:(.*?)(?=\b(?:case|default)\b|\Z)",
+                           source[switch.end():], re.S)
+    excluded = defaultdict(set)
+    for branch in branches:
+        if branch[1] not in values:
+            continue
+        registers = re.findall(r"\bInstance\s*->\s*([A-Z][A-Z0-9]*)\b", branch[2])
+        for register in sorted(set(registers)):
+            evidence = {"statement": f"access {register}", "oracle": ""}
+            for issue in register_map_access_issues(bundle, op, evidence, code):
+                excluded[issue].add(branch[1])
+    return [f"{issue} The delivered {switch[1]} selector accesses the excluded register for "
+            f"{', '.join(sorted(cases))}. Keep these values outside the supported invocation."
+            for issue, cases in sorted(excluded.items())]
 
 
 def oracle_instance_issues(bundle, op, item):
