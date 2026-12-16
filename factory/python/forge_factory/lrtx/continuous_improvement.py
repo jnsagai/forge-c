@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..common import REPO_ROOT, canonical_json, sha256_bytes, utc_now
 from ..events.redact import redact_text
+from . import improvement_efficiency as efficiency
 
 ROLE = "continuous-improvement"
 TOOLS = ("list_improvement_briefs", "get_improvement_brief", "submit_improvement_proposal", "submit_report_assessment")
@@ -84,6 +85,8 @@ class ReportAssessment(BaseModel):
     model_config = ConfigDict(extra="forbid")
     disposition: Literal["OPPORTUNITY", "NO_CHANGE", "INSUFFICIENT_EVIDENCE"]
     rationale: str = Field(min_length=12, max_length=300)
+    efficiency: Literal["OPPORTUNITY", "NO_CHANGE", "INSUFFICIENT_EVIDENCE"] | None = None
+    log_evidence: list[str] = Field(default_factory=list, max_length=3)
 
 
 def digest(value: dict) -> str:
@@ -223,9 +226,10 @@ class Store:
                     body TEXT NOT NULL, PRIMARY KEY (proposal, role));
                 CREATE TABLE IF NOT EXISTS approved (proposal TEXT PRIMARY KEY, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS report_assessments (report TEXT PRIMARY KEY, body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS report_efficiency (report TEXT PRIMARY KEY, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS heartbeats (role TEXT PRIMARY KEY, body TEXT NOT NULL);
             """)
-            for table in ("briefs", "proposals", "reviews", "approved", "report_assessments"):
+            for table in ("briefs", "proposals", "reviews", "approved", "report_assessments", "report_efficiency"):
                 for operation in ("UPDATE", "DELETE"):
                     db.execute(f"""CREATE TRIGGER IF NOT EXISTS {table}_no_{operation.lower()}
                         BEFORE {operation} ON {table} BEGIN SELECT RAISE(ABORT, 'evidence is append-only'); END""")
@@ -280,19 +284,37 @@ class Store:
         return [{"evidence": row["id"], "rule": body["rule"], "line": body["facts"]["line"], "order": body["facts"]["order"]}
                 for row in rows if (body := json.loads(row["body"]))]
 
-    def record_report(self, report: ProgressReport) -> str:
+    def record_report(self, report: ProgressReport, snapshot: dict | None = None) -> str:
         if instant(report.reported_at) is None or any(not SHA256.fullmatch(ref) for ref in report.evidence):
             raise ValueError("Invalid report time or evidence digest")
         facts = {key: getattr(report, key) for key in ("line", "order", "run")}
         identity = digest({**facts, "reported_at": report.reported_at})
         body = {"identity": identity, "rule": REPORT_RULE, "facts": facts, "review_scope": "ISOLATED_QUALIFICATION",
                 "reported_at": report.reported_at, "summary": redact_text(report.summary)[0], "evidence": report.evidence}
+        measurements = efficiency.project(snapshot, report.order, report.reported_at) if snapshot is not None else None
+        if measurements is not None:
+            body["efficiency_sha256"] = digest(measurements)
         key = digest(body)
         with self.connect(write=True) as db:
             db.execute("INSERT OR IGNORE INTO briefs VALUES (?,?,?)", (key, identity, canonical_json(body).decode()))
             if db.execute("SELECT id FROM briefs WHERE identity=?", (identity,)).fetchone()["id"] != key:
                 raise ValueError("A different report has already been recorded for this time and run")
+            if measurements is not None:
+                db.execute("INSERT OR IGNORE INTO report_efficiency VALUES (?,?)",
+                           (key, canonical_json(measurements).decode()))
         return key
+
+    def report_efficiency(self, key: str, brief: dict) -> dict | None:
+        if "efficiency_sha256" not in brief:
+            return None
+        with self.connect() as db:
+            row = db.execute("SELECT body FROM report_efficiency WHERE report=?", (key,)).fetchone()
+        if row is None:
+            raise ValueError("Sealed efficiency evidence is missing")
+        body = json.loads(row["body"])
+        if digest(body) != brief["efficiency_sha256"]:
+            raise ValueError("Sealed efficiency evidence changed")
+        return body
 
     def report_assessment(self, report: str) -> dict | None:
         with self.connect() as db:
@@ -305,10 +327,24 @@ class Store:
         return record
 
     def assess_report(self, report: str, model: str, skill: str, answer: ReportAssessment) -> dict:
-        if self.brief(report)["rule"] != REPORT_RULE:
+        brief = self.brief(report)
+        if brief["rule"] != REPORT_RULE:
             raise ValueError("Report assessments require a recorded progress report")
         body = {"report": report, "role": ROLE, "model": model, "skill_sha256": skill,
                 "disposition": answer.disposition, "rationale": redact_text(answer.rationale)[0]}
+        metrics = self.report_efficiency(report, brief)
+        if metrics is not None:
+            if answer.efficiency is None:
+                raise ValueError("Assess the attached efficiency snapshot")
+            if answer.efficiency == "OPPORTUNITY" and (answer.disposition != "OPPORTUNITY" or not answer.log_evidence):
+                raise ValueError("An efficiency opportunity requires matching call evidence from this report")
+            if answer.log_evidence:
+                available = {efficiency.case(metrics, capture)["case_sha256"] for capture in metrics["calls"]}
+                if len(set(answer.log_evidence)) != len(answer.log_evidence) or not set(answer.log_evidence) <= available:
+                    raise ValueError("Call evidence does not belong to this efficiency snapshot")
+            body.update(efficiency=answer.efficiency, log_evidence=answer.log_evidence)
+        elif answer.efficiency is not None or answer.log_evidence:
+            raise ValueError("This report has no efficiency snapshot")
         with self.connect(write=True) as db:
             document = {**body, "sha256": digest(body)}
             db.execute("INSERT OR IGNORE INTO report_assessments VALUES (?,?)", (report, canonical_json(document).decode()))
@@ -332,13 +368,16 @@ class Store:
 
     def propose(self, evidence_id: str, model: str, skill: str, answer: ModelProposal) -> str:
         brief = self.brief(evidence_id)
-        if brief["rule"] == REPORT_RULE and (self.report_assessment(evidence_id) or {}).get("disposition") != "OPPORTUNITY":
+        assessment = self.report_assessment(evidence_id) if brief["rule"] == REPORT_RULE else None
+        if brief["rule"] == REPORT_RULE and (assessment or {}).get("disposition") != "OPPORTUNITY":
             raise ValueError("Record an opportunity in the report assessment before proposing a change")
         plan = RULES[brief["rule"]]
         proposal = {"evidence": evidence_id, "scope": brief["review_scope"], "line": brief["facts"]["line"],
                     "rule": brief["rule"], "category": plan["category"], "model": model, "skill_sha256": skill,
                     "question": redact_text(answer.question)[0], "hypothesis": redact_text(answer.hypothesis)[0],
                     **{k: plan[k] for k in ("experiment", "measure", "guard")}}
+        if assessment and assessment.get("efficiency") == "OPPORTUNITY":
+            proposal.update(efficiency_sha256=brief["efficiency_sha256"], log_evidence=assessment["log_evidence"])
         key = digest(proposal)
         with self.connect(write=True) as db:
             db.execute("INSERT OR IGNORE INTO proposals VALUES (?,?,?)",
@@ -430,6 +469,12 @@ def review_proposal(role: str, proposal: dict, evidence: dict, heartbeat: dict) 
             return None, "The reviewer is observing a different maintenance state."
     if role == "supervisor":
         return "AGREE", "The experiment is isolated and preserves all live admission and acceptance controls."
+    if evidence["rule"] == REPORT_RULE:
+        if proposal.get("efficiency_sha256") == evidence.get("efficiency_sha256") and proposal.get("log_evidence"):
+            return "AGREE", "The report binds the proposed experiment to exact model-call evidence."
+        if evidence["evidence"]:
+            return "AGREE", "The report links supporting evidence for the isolated comparison."
+        return "DECLINE", "The progress report lacks supporting evidence for a reproducible maintenance experiment."
     if evidence["samples"] < 3 or evidence["last_seen"] - evidence["first_seen"] < rule["seconds"]:
         return "DECLINE", "The proposal lacks repeated observations over the required interval."
     return "AGREE", "The sealed observations and comparison measure support a reproducible maintenance experiment."
@@ -455,9 +500,16 @@ def serve_mcp(store: Store, config: dict) -> None:
         return {"cases": store.pending()}
 
     @server.tool()
-    def get_improvement_brief(evidence_id: str) -> dict:
-        """Return the sanitized operational brief bound to one evidence ID."""
+    def get_improvement_brief(evidence_id: str, efficiency_page: int | None = None,
+                              capture_sha256: str | None = None) -> dict:
+        """Read a brief, a numbered efficiency page, or one exact call from the report."""
         brief = store.brief(evidence_id)
+        if efficiency_page is not None or capture_sha256 is not None:
+            metrics = store.report_efficiency(evidence_id, brief)
+            if metrics is None:
+                raise ValueError("This report has no efficiency snapshot")
+            return (efficiency.case(metrics, capture_sha256) if capture_sha256 is not None
+                    else efficiency.page(metrics, efficiency_page))
         plan = RULES[brief["rule"]]
         result = {**brief, "starting_question": plan["question"], "experiment": plan["experiment"],
                   "measure": plan["measure"]}
@@ -477,9 +529,11 @@ def serve_mcp(store: Store, config: dict) -> None:
         return store.disposition(store.brief(evidence_id)["identity"]) or {"proposal": proposal_id}
 
     @server.tool()
-    def submit_report_assessment(evidence_id: str, disposition: str, rationale: str) -> dict:
+    def submit_report_assessment(evidence_id: str, disposition: str, rationale: str, efficiency: str | None = None,
+                                 log_evidence: list[str] | None = None) -> dict:
         """Record one evidence-based assessment for a delivered ten-minute progress report."""
-        answer = ReportAssessment(disposition=disposition, rationale=rationale)
+        answer = ReportAssessment(disposition=disposition, rationale=rationale, efficiency=efficiency,
+                                  log_evidence=log_evidence if log_evidence is not None else [])
         return store.assess_report(evidence_id, config["proposer"], skill_digest(), answer)
 
     server.run("stdio")
@@ -534,9 +588,13 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("command", choices=("run", "review", "status", "mcp", "cases", "brief", "submit", "assess",
-                                           "record-report", "check-pre-run"))
+                                           "record-report", "check-pre-run", "compare-runs"))
     parser.add_argument("target", nargs="?")
     parser.add_argument("--evaluations", type=Path)
+    parser.add_argument("--efficiency", type=Path, help="Attach an operator-provided sealed model-log snapshot.")
+    detail = parser.add_mutually_exclusive_group()
+    detail.add_argument("--efficiency-page", type=int)
+    detail.add_argument("--capture-sha256")
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
     config_path = args.config.resolve()
@@ -548,7 +606,14 @@ def main() -> None:
     if args.command == "record-report":
         store.initialize()
         report = ProgressReport.model_validate_json(sys.stdin.buffer.read(MAX_BRIEF + 1))
-        print(json.dumps({"evidence": store.record_report(report)}))
+        snapshot = None
+        if args.efficiency:
+            with args.efficiency.open("rb") as source:
+                raw = source.read(efficiency.MAX_SNAPSHOT_BYTES + 1)
+            if len(raw) > efficiency.MAX_SNAPSHOT_BYTES:
+                parser.error("Efficiency snapshot exceeds the input limit")
+            snapshot = decode_json(raw)
+        print(json.dumps({"evidence": store.record_report(report, snapshot)}))
         return
     if args.command == "check-pre-run":
         if not args.target or args.evaluations is None:
@@ -558,6 +623,16 @@ def main() -> None:
         result = check(Path(args.target), args.evaluations)
         print(json.dumps(result))
         raise SystemExit(0 if result["eligible"] else 2)
+    if args.command == "compare-runs":
+        if not args.target:
+            parser.error("compare-runs requires a sealed comparison file")
+        from .improvement_comparison import Comparison
+
+        comparison = Comparison.model_validate(read_json(Path(args.target)))
+        if comparison.scope != "matched-live-runs":
+            parser.error("compare-runs requires matched live-run evidence")
+        print(json.dumps(comparison.outcome()))
+        return
     if args.command in {"cases", "brief", "submit", "assess"}:
         fields = {}
         tool = TOOLS[0]
@@ -566,6 +641,11 @@ def main() -> None:
                 parser.error("brief, submit and assess require an evidence ID")
             fields = {"evidence_id": args.target}
             tool = TOOLS[1]
+        if args.command == "brief":
+            if args.efficiency_page is not None:
+                fields["efficiency_page"] = args.efficiency_page
+            if args.capture_sha256 is not None:
+                fields["capture_sha256"] = args.capture_sha256
         if args.command == "submit":
             answer = ModelProposal.model_validate_json(sys.stdin.buffer.read(MAX_BRIEF + 1))
             fields.update(answer.model_dump())

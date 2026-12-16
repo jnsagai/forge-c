@@ -128,6 +128,57 @@ def test_mcp_keeps_a_compact_brief_available_after_assessment_and_proposal(tmp_p
     assert brief["disposition"]["proposal"] == proposed["proposal"]
 
 
+def test_efficiency_opportunity_requires_exact_call_evidence(tmp_path, monkeypatch):
+    store, cfg, cfg_path = setup(tmp_path)
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    import model_log_kpis as kpi
+
+    when = kpi.timestamp("2026-12-16T08:01:00Z")
+    row = {"at": when, "capture": "a" * 64, "task": "inspect-item", "file": "private.json",
+           "cohort": ("SWE.3", "inspector", "qwen"), "prompt": 120, "output": 40, "cached": None,
+           "wall": 1000, "message_bytes": b"private input", "finish_reason": "stop",
+           "visit": {"key": "b" * 64, "attempt": 1, "result": "REVISE", "issues": ["CITATION"]}}
+    monkeypatch.setattr(kpi, "capture_rows", lambda *_: ([row], 0))
+    snapshot = kpi.snapshot(tmp_path, "WO-001", kpi.timestamp("2026-12-16T07:02:00Z"),
+                            kpi.timestamp("2026-12-16T08:02:00Z"), include_audit=True)
+    report = improvement.ProgressReport(line="twin", order="WO-001", run="RUN-001",
+                                       reported_at="2026-12-16T08:03:00Z", summary="One exact call was measured.")
+
+    def call(tool, **kwargs):
+        return asyncio.run(improvement.call_mcp(cfg_path, tool, kwargs))
+
+    with pytest.raises(ValueError, match="work-order binding"):
+        store.record_report(report.model_copy(update={"order": "WO-002"}), snapshot)
+    with pytest.raises(ValueError, match="work-order binding"):
+        store.record_report(report, {**snapshot, "invalid_captures": 1})
+    key = store.record_report(report, snapshot)
+    assert store.record_report(report, snapshot) == key
+    assert call("get_improvement_brief", evidence_id=key)["efficiency_sha256"]
+    metrics = call("get_improvement_brief", evidence_id=key, efficiency_page=0)
+    assert metrics["cohort"]["validator_results"] == {"REVISE": 1}
+    assert metrics["cohort"]["prompt_tokens"]["measured_sum"] == 120
+    index = call("get_improvement_brief", evidence_id=key, efficiency_page=1)
+    assert index["captures"][0]["capture"] == row["capture"]
+    case = call("get_improvement_brief", evidence_id=key, capture_sha256=row["capture"])
+    assert case["issues"] == ["CITATION"] and "private" not in json.dumps(case)
+
+    answer = improvement.ReportAssessment(disposition="OPPORTUNITY", efficiency="OPPORTUNITY",
+                                          rationale="Replay exact citations with a constrained selection.")
+    with pytest.raises(ValueError, match="matching call evidence"):
+        store.assess_report(key, "gpt-subagent", "skill", answer)
+    with pytest.raises(ValueError, match="does not belong"):
+        store.assess_report(key, "gpt-subagent", "skill", answer.model_copy(update={"log_evidence": ["c" * 64]}))
+    assessment = call("submit_report_assessment", evidence_id=key, **answer.model_dump(exclude={"log_evidence"}),
+                      log_evidence=[case["case_sha256"]])
+    assert assessment["log_evidence"] == [case["case_sha256"]]
+    proposed = call("submit_improvement_proposal", evidence_id=key,
+                    question="Can scoped evidence choices lower invalid citations?",
+                    hypothesis="Selecting only from an exact list may reduce retry calls.")
+    for role in improvement.REVIEWERS:
+        store.review(role, cfg, time.time())
+    assert store.status()["recent_proposals"][0]["approval"]["proposal"] == proposed["proposal"]
+
+
 def test_pre_run_review_requires_all_agents_for_every_change_on_the_same_candidate(tmp_path):
     def sealed(path, document):
         path.write_text(json.dumps({**document, "sha256": improvement.digest(document)}))
@@ -138,6 +189,20 @@ def test_pre_run_review_requires_all_agents_for_every_change_on_the_same_candida
         "predecessor": "WO-001", "successor": "WO-002", "candidate": "a" * 64, "qualification": "b" * 64,
         "changes": [{"id": "LCAPA-001", "evidence": "c" * 64}, {"id": "LCAPA-002", "evidence": "d" * 64}],
     }
+    comparison = {
+        "schema": "forge-c/improvement-comparison/1", "scope": "paired-replay",
+        "baseline_order": request["predecessor"], "candidate_order": request["successor"],
+        "candidate_runtime": request["candidate"], "acceptance_policy": "e" * 64, "paired_inputs": "f" * 64,
+        "experiment": "0" * 64, "baseline_evidence": "1" * 64, "candidate_evidence": "2" * 64, "paired_items": 12,
+        "measures": [
+            {"name": "false-accepts", "unit": "items", "objective": "quality", "better": "lower",
+             "baseline": 0, "candidate": 0, "minimum_improvement": 1},
+            {"name": "verified-closure", "unit": "seconds", "objective": "speed", "better": "lower",
+             "baseline": 160, "candidate": 130, "minimum_improvement": 5},
+        ],
+    }
+    sealed(tmp_path / "comparison.json", comparison)
+    request["comparison"] = improvement.digest(comparison)
     sealed(request_path, request)
     outcomes = {
         change["id"]: {"disposition": "APPROVE", "rationale": "The stated evidence meets the assigned role check."}
@@ -153,6 +218,11 @@ def test_pre_run_review_requires_all_agents_for_every_change_on_the_same_candida
         }
         sealed(tmp_path / f"{role}.json", records[role])
     assert pre_run.check(request_path, tmp_path)["eligible"]
+    path = tmp_path / "comparison.json"
+    path.unlink()
+    absent = pre_run.check(request_path, tmp_path)
+    assert not absent["eligible"] and absent["comparison"]["issue"] == "COMPARISON_EVIDENCE_REQUIRED"
+    sealed(path, comparison)
     rejected = {**outcomes, "LCAPA-002": {"disposition": "REVISE", "rationale": "The packet can still include unrelated source."}}
     sealed(tmp_path / "inspector.json", {**records["inspector"], "changes": rejected})
     status = pre_run.check(request_path, tmp_path)
@@ -164,6 +234,29 @@ def test_pre_run_review_requires_all_agents_for_every_change_on_the_same_candida
     sealed(request_path, {**request, "qualification": "e" * 64})
     with pytest.raises(ValueError, match="exact candidate"):
         pre_run.check(request_path, tmp_path)
+
+
+def test_quality_first_comparison_never_trades_quality_for_speed():
+    from forge_factory.lrtx.improvement_comparison import Comparison
+
+    doc = {"schema": "forge-c/improvement-comparison/1", "scope": "matched-live-runs",
+           "baseline_order": "WO-001", "candidate_order": "WO-002", "candidate_runtime": "a" * 64,
+           "acceptance_policy": "b" * 64, "paired_inputs": "c" * 64, "experiment": "d" * 64,
+           "baseline_evidence": "e" * 64, "candidate_evidence": "f" * 64, "paired_items": 8}
+
+    def compare(errors, seconds):
+        body = {**doc, "measures": [
+            {"name": "false-accepts", "unit": "items", "objective": "quality", "better": "lower",
+             "baseline": 1, "candidate": errors, "minimum_improvement": 1},
+            {"name": "verified-closure", "unit": "seconds", "objective": "speed", "better": "lower",
+             "baseline": 100, "candidate": seconds, "minimum_improvement": 4.5},
+        ]}
+        return Comparison.model_validate({**body, "sha256": improvement.digest(body)}).outcome()
+
+    assert not compare(2, 80)["demonstrated"]
+    assert compare(0, 110)["demonstrated"]
+    assert compare(1, 90)["demonstrated"]
+    assert not compare(1, 98)["demonstrated"]
 
 
 def test_swe3_supervisor_holds_an_improved_successor_while_any_role_is_pending(tmp_path, capsys):

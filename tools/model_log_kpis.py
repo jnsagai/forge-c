@@ -130,7 +130,7 @@ def cohort_kpis(rows):
     }
 
 
-def snapshot(capture, order, start, end, visits=None):
+def snapshot(capture, order, start, end, visits=None, *, include_audit=False):
     rows, errors = capture_rows(capture, order, start, end, native_visits(visits))
     cohorts = defaultdict(list)
     evidence = []
@@ -145,6 +145,16 @@ def snapshot(capture, order, start, end, visits=None):
         "cohorts": [{"phase": phase, "role": role, "model": model, **cohort_kpis(group)}
                     for (phase, role, model), group in sorted(cohorts.items())],
     }
+    if include_audit:
+        result["call_evidence"] = [
+            {"capture": row["capture"], "at": row["at"].isoformat(), "task": row["task"],
+             "phase": row["cohort"][0], "role": row["cohort"][1], "model": row["cohort"][2],
+             "prompt_tokens": row["prompt"], "completion_tokens": row["output"], "wall_ms": row["wall"],
+             "native_visit": tasks.identity(row["visit"]) if row["visit"] else None,
+             "attempt": row["visit"].get("attempt"), "result": row["visit"].get("result"),
+             "issues": row["visit"].get("issues", [])}
+            for row in rows
+        ]
     return {**result, "sha256": tasks.identity(result)}
 
 
@@ -158,6 +168,8 @@ def main():
     parser.add_argument("--lookback-minutes", type=int, default=60)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--active-only", action="store_true")
+    parser.add_argument("--include-audit", action="store_true",
+                        help="Include call metadata for evidence review without prompts or replies.")
     args = parser.parse_args()
     os.umask(0o077)
     end = args.end or datetime.now(UTC).replace(second=0, microsecond=0)
@@ -175,7 +187,7 @@ def main():
         args.visits is not None and args.output.resolve().is_relative_to(args.visits.resolve())
     ):
         parser.error("Save derived data outside the input logs")
-    result = snapshot(args.capture, args.order, start, end, args.visits)
+    result = snapshot(args.capture, args.order, start, end, args.visits, include_audit=args.include_audit)
     tasks.save(args.output, result)
     print(json.dumps({key: result[key] for key in ("sha256", "captured_calls", "cohorts")}, separators=(",", ":")))
 

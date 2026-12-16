@@ -46,3 +46,9 @@ def test_log_efficiency_keeps_unknown_usage_and_native_retries_distinct(tmp_path
     assert cohort["provider_cache_measured_calls"] == 1 and cohort["provider_cache_percent"] == 18.182
     assert cohort["median_call_seconds"] == 2 and cohort["p95_call_seconds"] == 3
     assert cohort["prefix_pairs"] == 2 and cohort["shared_prefix_bytes"] > 0
+    with_audit = kpi.snapshot(capture.parent, "order", start, end, visits, include_audit=True)
+    assert len(with_audit["call_evidence"]) == 3
+    failed, recovered, missing = with_audit["call_evidence"]
+    assert (failed["result"], failed["prompt_tokens"], recovered["attempt"]) == ("REVISE", 10, 2)
+    assert missing["prompt_tokens"] is None and missing["native_visit"]
+    assert "Same prefix" not in json.dumps(with_audit)

@@ -8,7 +8,7 @@ Type=oneshot
 Slice=forge-qualification.slice
 Environment=FORGE_REPO_ROOT=@NATIVE_RUNTIME@
 Environment=PYTHONPATH=@NATIVE_RUNTIME@/factory/python
-ExecStart=/usr/bin/flock --nonblock --conflict-exit-code 0 @CPU_WORKER_ROOT@/worker.lock @PYTHON@ -B @LOG_KPI_WORKER@ @NATIVE_CAPTURE_DIR@ @NATIVE_ORDER@ --visits @NATIVE_ORDER_DETAIL@/tasks --output @CPU_WORKER_ROOT@/kpi/@NATIVE_ORDER@/latest.json --active-only
+ExecStart=/usr/bin/flock --nonblock --conflict-exit-code 0 @CPU_WORKER_ROOT@/worker.lock @PYTHON@ -B @LOG_KPI_WORKER@ @NATIVE_CAPTURE_DIR@ @NATIVE_ORDER@ --visits @NATIVE_ORDER_DETAIL@/tasks --output @CPU_WORKER_ROOT@/kpi/@NATIVE_ORDER@/latest.json --active-only --include-audit
 Nice=10
 CPUWeight=25
 CPUQuota=100%

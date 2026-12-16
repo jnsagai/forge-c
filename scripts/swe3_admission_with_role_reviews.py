@@ -35,7 +35,8 @@ def bind(controller, gate, line):
             return None
         if not evaluation["eligible"]:
             print("AWAITING_ALL_ROLE_REVIEWS", json.dumps({"outstanding": evaluation["pending_roles"],
-                                                          "objections": evaluation["objections"]}), flush=True)
+                                                          "objections": evaluation["objections"],
+                                                          "comparison": evaluation.get("comparison")}), flush=True)
             return None
         return successor
 

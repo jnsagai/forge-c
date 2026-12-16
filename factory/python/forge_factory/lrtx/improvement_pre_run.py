@@ -10,6 +10,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..common import canonical_json, sha256_bytes
+from .improvement_comparison import Comparison
 
 ROLES = ("continuous-improvement", "author", "inspector", "supervisor", "maintainer")
 HEX = r"^[a-f0-9]{64}$"
@@ -21,7 +22,7 @@ class BoundRecord(BaseModel):
     sha256: str = Field(pattern=HEX)
 
     def verified_digest(self) -> str:
-        canonical = canonical_json(self.model_dump(by_alias=True, exclude={"sha256"}))
+        canonical = canonical_json(self.model_dump(by_alias=True, exclude={"sha256"}, exclude_unset=True))
         if sha256_bytes(canonical) != self.sha256:
             raise ValueError("Improvement review evidence changed")
         return self.sha256
@@ -41,6 +42,7 @@ class ReviewRequest(BoundRecord):
     candidate: str = Field(pattern=HEX)
     qualification: str = Field(pattern=HEX)
     changes: list[Change] = Field(min_length=1)
+    comparison: str | None = Field(default=None, pattern=HEX)
 
 
 class Decision(BaseModel):
@@ -107,7 +109,19 @@ def check(request_path: Path, evaluation_directory: Path) -> dict:
             if evaluation.role != role:
                 raise ValueError("Role review path and declared role differ")
             evaluations.append(evaluation)
-    return project(request, evaluations)
+    result = project(request, evaluations)
+    comparison_path = request_path.with_name("comparison.json")
+    if request.comparison is None or not comparison_path.is_file():
+        return {**result, "eligible": False, "comparison": {"issue": "COMPARISON_EVIDENCE_REQUIRED"}}
+    if comparison_path.is_symlink():
+        raise ValueError("Comparison evidence must be a sealed local artifact")
+    comparison = Comparison.model_validate_json(comparison_path.read_bytes())
+    if (comparison.sha256, comparison.baseline_order, comparison.candidate_order, comparison.candidate_runtime,
+            comparison.scope) != (request.comparison, request.predecessor, request.successor, request.candidate,
+                                  "paired-replay"):
+        raise ValueError("Comparison does not bind this qualified candidate and predecessor")
+    outcome = comparison.outcome()
+    return {**result, "comparison": outcome, "eligible": result["eligible"] and outcome["demonstrated"]}
 
 
 def check_successor(lane: Path, line: str, predecessor: str, successor: str, source: str, capa: str) -> dict:
@@ -134,6 +148,7 @@ def check_successor(lane: Path, line: str, predecessor: str, successor: str, sou
             != (line, predecessor, successor, candidate, qualification_digest)
             or sha256_bytes(canonical_json(qualification)) != qualification_digest
             or qualification["source"] != source or qualification["candidate"] != candidate
+            or qualification.get("comparison") != request.comparison
             or qualification["changes"] != changes or by_id.get("FACTORY_RUNTIME_DIFF") != candidate or capa not in by_id):
         raise ValueError("Role evaluations do not bind this qualified runtime and all its changes")
     return check(request_path, review_directory / "evaluations")
