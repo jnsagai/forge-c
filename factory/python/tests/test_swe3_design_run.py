@@ -5696,6 +5696,11 @@ def test_swe3_register_inventory_reopens_unsupported_access_and_its_oracle(tmp_p
     assert not design.register_switch_scope_issues(bundle, op, simple, dispatch)
     discarded = {**description, "statement": description["statement"].replace(f"{basic} or {extended}", f"not {extended}")}
     assert not design.register_switch_scope_issues(bundle, op, discarded, dispatch)
+    default_claim = {**guarded, "oracle": "Every unsupported Mode value routes to the default branch and returns ERROR."}
+    diagnosed, = design.register_switch_scope_issues(bundle, op, default_claim, dispatch)
+    assert f"for {extended}." in diagnosed and "no explicit switch case" in diagnosed
+    correct_default = {**default_claim, "oracle": "Call with a value that matches no explicit switch case. Expect ERROR."}
+    assert not design.register_switch_scope_issues(bundle, op, correct_default, dispatch)
     partial = text.replace(f"0x04 {family}x_STAT", "")
     path.write_text(partial)
     partial_bundle = {**bundle, "files": {manual: design.sha256_bytes(partial.encode())}}

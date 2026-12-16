@@ -2489,27 +2489,40 @@ def register_switch_scope_issues(bundle, op, item, code):
     condition = clauses.string[:clauses.start("system")]
     source = strip_comments(code.get("text", ""))
     switches = list(re.finditer(r"\bswitch\s*\(\s*([A-Za-z_]\w*)\s*\)", source))
-    if len(switches) != 1 or re.search(r"\bvalid for (?:that|this|the selected)\s+\w+\b", condition, re.I):
+    if len(switches) != 1:
         return []
     switch, = switches
     selector = re.escape(switch[1])
+    dispatch = source[switch.end():]
+    default_claim = re.search(
+        rf"\b(?:any|every|all)\s+unsupported\s+{selector}\s+values?\s+"
+        r"(?:routes?|go(?:es)?|branches?)\s+to\s+(?:the\s+)?default\b", item.get("oracle", ""), re.I,
+    ) and re.search(r"\bdefault\s*:", dispatch)
     selected = re.search(rf"\b{selector}\s+(?:is\s+)?(?P<values>.*?)\s+on\s+(?:a\s+)?supported\b", condition)
-    if not selected or re.search(r"\b(?:not|unsupported|outside|out of range|invalid)\b", selected["values"], re.I):
+    guarded = re.search(r"\bvalid for (?:that|this|the selected)\s+\w+\b", condition, re.I)
+    if (not selected or guarded
+            or re.search(r"\b(?:not|unsupported|outside|out of range|invalid)\b", selected["values"], re.I)):
+        selected = None
+    if not (selected or default_claim):
         return []
-    values = set(C_IDENTIFIER.findall(selected["values"]))
+    values = set(C_IDENTIFIER.findall(selected["values"])) if selected else set()
     branches = re.finditer(r"\bcase\s+([A-Z][A-Z0-9_]+)\s*:(.*?)(?=\b(?:case|default)\b|\Z)",
-                           source[switch.end():], re.S)
+                           dispatch, re.S)
     excluded = defaultdict(set)
     for branch in branches:
-        if branch[1] not in values:
+        if not default_claim and branch[1] not in values:
             continue
         registers = re.findall(r"\bInstance\s*->\s*([A-Z][A-Z0-9]*)\b", branch[2])
         for register in sorted(set(registers)):
             evidence = {"statement": f"access {register}", "oracle": ""}
             for issue in register_map_access_issues(bundle, op, evidence, code):
                 excluded[issue].add(branch[1])
+    direction = (
+        "Distinguish values with no explicit switch case from cases that exist in C and are outside the approved hardware scope."
+        if default_claim else "Keep these values outside the supported invocation."
+    )
     return [f"{issue} The delivered {switch[1]} selector accesses the excluded register for "
-            f"{', '.join(sorted(cases))}. Keep these values outside the supported invocation."
+            f"{', '.join(sorted(cases))}. {direction}"
             for issue, cases in sorted(excluded.items())]
 
 
