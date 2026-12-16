@@ -376,14 +376,14 @@ def assertion_evidence(bundle, code):
     }, excerpts
 
 
-def operation_sources(bundle, operation):
+def operation_sources(bundle, operation, *, include_readbacks=True):
     material = bound_operation_sources(bundle, operation)
     code = material["code"]
     facts, excerpts = assertion_evidence(bundle, code["text"])
     enum_evidence = enum_return_evidence(bundle, operation)
     if enum_evidence:
         excerpts = [*excerpts, *enum_evidence["sources"]]
-    readbacks = state_readback_operations(bundle, operation)
+    readbacks = state_readback_operations(bundle, operation) if include_readbacks else {}
     if readbacks:
         excerpts = [*excerpts, *(bound["code"] for bound in readbacks.values())]
     if excerpts:
@@ -396,8 +396,8 @@ def operation_sources(bundle, operation):
     return material
 
 
-def op_material(bundle, unit, op):
-    mat = operation_sources(bundle, op)
+def op_material(bundle, unit, op, *, include_readbacks=True):
+    mat = operation_sources(bundle, op) if include_readbacks else operation_sources(bundle, op, include_readbacks=False)
     row = mat["code"]
     sources = [
         tasks.source(
@@ -667,6 +667,29 @@ def distinguish_observed_returns(item, readbacks):
         for field in ("statement", "oracle"):
             result[field] = re.sub(pattern, r"\1reports\2", result[field])
     return result
+
+
+def readback_author_spellings(operation, item, readbacks):
+    """Prepare only separator corrections for the allocated service and its proven state query."""
+    names = {name for name, binding in readbacks.items() if binding["requirements"].intersection(item["requirements"])}
+    if not names:
+        return {}, {}
+    changed = {}
+    spellings = {}
+    for field in ("authority", "response", "oracle"):
+        text = item[field]
+        for name in sorted({operation, *names}):
+            separated = r"\b" + r"(?:_|[ \t]+)".join(re.escape(part) for part in name.split("_")) + r"\b"
+
+            def bind(match):
+                if match[0] != name:
+                    spellings[match[0]] = name
+                return name
+
+            text = re.sub(separated, bind, text)
+        if text != item[field]:
+            changed[field] = text
+    return changed, spellings
 
 
 def uspec_return_claim_issues(operation_code, item, *, bundle=None, operation=None):
@@ -3330,10 +3353,11 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
             return ["SWE3_DIRECT_REQUIREMENTS:cover exactly " + ", ".join(sorted(direct))]
         return direct_error_return_coverage_issues(op, mat["direct"], doc["items"], mat.get("code"))
 
-    material = [*op_material(bundle, unit, op), tasks.source("approved-design-input", design["answer"])]
-    result = runner.perform(
-        "author",
-        "propose-uspec-" + op,
+    readbacks = state_readback_operations(bundle, op)
+    design_input = tasks.source("approved-design-input", design["answer"])
+    full_material = [*op_material(bundle, unit, op), design_input]
+    material = full_material
+    proposal_instructions = (
         f"Specify {op} for the downstream unit-test author. Supply typed clauses for each technical obligation. "
         "Use separate items for independently observable "
         "behaviors, including normal, boundary, invalid-input and error paths when supported. Specify conditions and "
@@ -3342,13 +3366,22 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
         "items. Assign an SWR to an item only when that item's behavior refines it. For an architecture-derived "
         "obligation, use an empty requirements list and cite its approved scenario, applicable design decision and "
         "authoritative implementation, even when other items for the operation refine an SWR. Do not copy code into "
-        "the expected result. Distinguish invalid inputs that are outside the contract from implemented handling. " + EARS_FORMAT,
-        material,
-        tasks.obj(items=tasks.array(spec_item_schema(direct), 1)),
-        covers_parents,
-        criteria=author_rules(bundle),
-        repair=repair,
+        "the expected result. Distinguish invalid inputs that are outside the contract from implemented handling. " + EARS_FORMAT
     )
+    proposal_schema = tasks.obj(items=tasks.array(spec_item_schema(direct), 1))
+    options = {"criteria": author_rules(bundle), "repair": repair}
+    result = None
+    if readbacks and isinstance(runner, tasks.TaskRunner):
+        legacy = [*op_material(bundle, unit, op, include_readbacks=False), design_input]
+        if legacy != full_material:
+            result = runner.perform("author", "propose-uspec-" + op, proposal_instructions, legacy, proposal_schema,
+                                    covers_parents, receipt_only=True, **options)
+            if result:
+                # The original draft and its prior corrections are still checked against all current source evidence.
+                material = legacy
+    if result is None:
+        result = runner.perform("author", "propose-uspec-" + op, proposal_instructions, full_material, proposal_schema,
+                                covers_parents, **options)
     items, corrections, excluded, seen = [], [], [], set()
     drafts = result["answer"]["items"]
     for index, row in enumerate(drafts, 1):
@@ -3451,7 +3484,28 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     allowed = single_ears_forms(row["condition"])
                 identifier_forms = [form for form in allowed
                                      if not verify_rows({"items": [bound_identifiers({"form": form, "symbols": required})]})]
-        if scenario_authority is not None:
+        readback_fields, readback_spellings = readback_author_spellings(op, row, readbacks) if problems else ({}, {})
+        if readback_fields and not verify_rows({"items": [{**row, **readback_fields}]}):
+            spellings = {f"symbol_{i}": name for i, name in enumerate(sorted(set(readback_spellings.values())), 1)}
+
+            def verify_readback(answer):
+                if answer != spellings:
+                    return ["SWE3_USPEC_READBACK_SCOPE:confirm the exact delivered service and readback names"]
+                return verify_rows({"items": [{**row, **readback_fields}]})
+
+            fix = runner.perform(
+                "author", f"correct-uspec-references-{op}-{index}",
+                "Confirm the exact delivered names at these source references. Preserve the existing observation and "
+                "distinguish the state reported by the readback from the service result. Only the listed names change.",
+                [*full_material, tasks.source("original-typed-obligation", row),
+                 tasks.source("verified-readback-spellings", {"replace": readback_spellings, "answer": spellings})],
+                tasks.obj(**{field: {"type": "string", "enum": [name]} for field, name in spellings.items()}),
+                verify_readback, criteria=author_rules(bundle), reserve=1500, repair=repair,
+                request_timeout=tasks.SCOPED_AUTHOR_REPAIR_TIMEOUT,
+            )
+            proposed = {"items": [{**row, **readback_fields}]}
+            corrections.append(fix["receipt_sha256"])
+        elif scenario_authority is not None:
             def verify_scenario(answer):
                 if answer != {"authority": scenario_authority}:
                     return ["SWE3_USPEC_ARCHITECTURE_TRACE:use the approved scenario citation with the original authority"]

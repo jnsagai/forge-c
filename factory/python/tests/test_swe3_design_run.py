@@ -3092,6 +3092,62 @@ def test_swe3_does_not_confuse_proven_observer_state_with_the_owning_return(monk
 
 
 @pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_corrects_only_the_names_in_a_retained_readback_obligation(tmp_path, monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
+
+    operation, observer = f"HAL_{family}_Start", f"HAL_{family}_GetState"
+    old_operation, old_observer = operation.replace("_", " ", 1), observer.replace("_", " ", 1)
+    state, parent = f"{family}_STATE_BUSY", "SWR-002"
+    requirement = {"id": parent, "operations": [operation], "statement": f"The busy state shall be reported by {observer}."}
+    code = {"path": "driver.c", "locator": f"{operation}:L10-L14", "sha256": "a" * 64,
+            "text": f"int {operation}(Handle *handle) {{ if (!handle) return HAL_ERROR; "
+                    f"handle->State = {state}; return HAL_OK; }}"}
+    observer_code = {**code, "locator": f"{observer}:L20-L22",
+                     "text": f"int {observer}(Handle *handle) {{ return handle->State; }}"}
+    params = [{"name": "handle", "type": "Handle *"}]
+    bundle = {"catalog": {operation: code, observer: observer_code}, "requirements": {parent: requirement},
+              "functions": {operation: {"params": params}, observer: {"params": params}}}
+    material = {"code": {**code, "support": [observer_code]}, "direct": [requirement]}
+    monkeypatch.setattr(design, "operation_sources", lambda *_: material)
+    monkeypatch.setattr(design, "op_material", lambda *_, include_readbacks=True: [
+        tasks.source("delivery", "full" if include_readbacks else "legacy"),
+    ])
+    raw = {"form": "when", "condition": "the operation completes normally",
+           "response": f"report the busy state through {old_observer}, which returns {state}",
+           "authority": f"Delivered source driver.c#{old_operation}:L10-L14 with SWR-002.",
+           "oracle": f"{old_observer} unconditionally reads handle->State and returns {state}.", "requirements": [parent]}
+    called = []
+
+    class Author(tasks.TaskRunner):
+        run = tmp_path
+        previous = None
+
+        def __init__(self):
+            pass
+
+        def perform(self, role, task, prompt, evidence, schema, verify, **options):
+            assert role == "author"
+            called.append(task)
+            if task == f"propose-uspec-{operation}":
+                assert options.get("receipt_only") and evidence[0]["text"] == "legacy"
+                answer = {"items": [raw]}
+            else:
+                assert task == f"correct-uspec-references-{operation}-1"
+                assert evidence[0]["text"] == "full"
+                answer = {key: value["enum"][0] for key, value in schema["properties"].items()}
+                assert set(answer.values()) == {operation, observer}
+                assert verify({**answer, "symbol_1": old_observer})
+            assert not verify(answer)
+            return {"answer": answer, "receipt_sha256": task}
+
+    result = design.spec_operation(Author(), bundle, {}, operation, {"answer": {}})
+    normalized = {**raw, **{key: raw[key].replace(old_operation, operation).replace(old_observer, observer)
+                            for key in ("oracle", "response", "authority")}}
+    assert result["answer"]["items"] == [design.spec_item(operation, normalized, material["code"])]
+    assert called == [f"propose-uspec-{operation}", f"correct-uspec-references-{operation}-1"]
+
+
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
 def test_swe3_assertion_predicate_cannot_supply_the_returned_state(family):
     from forge_factory.lrtx import swe3_design as design
 
