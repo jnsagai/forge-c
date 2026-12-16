@@ -3915,6 +3915,8 @@ def test_swe3_static_declaration_anchors_operations_and_types_to_the_delivered_s
 
         def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
             if task.startswith("declare-"):
+                assert "operation-contracts" not in {row["path"] for row in evidence}
+                assert "sealed-static-collaborators" in {row["path"] for row in evidence}
                 typedefs = json.loads(next(row["text"] for row in evidence if row["path"] == "typedefs-and-fields-in-delivered-source"))
                 assert ["HAL_TIM_StateTypeDef", "State"] in typedefs["TIM_HandleTypeDef"][0]["fields"]
                 assert "HAL_TIM_STATE_RESET" in typedefs["HAL_TIM_StateTypeDef"][0]["enumerators"]
@@ -3937,6 +3939,7 @@ def test_swe3_static_declaration_anchors_operations_and_types_to_the_delivered_s
                 )
                 answer = {"elements": [authored_unit, extra, {"kind": "unit", "name": op, "members": []}]}
             else:
+                assert "operation-contracts" in {row["path"] for row in evidence}
                 assert verify({**links, "relationships": [{**links["relationships"][0], "relationship": "uses HAS_StateTypeDef"}]})
                 rejected = verify({**links, "relationships": [{**links["relationships"][0], "relationship": "writes HAS_STATE_RESET"}]})
                 assert rejected[0].startswith("SWE3_VENDOR_IDENTIFIER:HAS_STATE_RESET:")
@@ -3954,6 +3957,25 @@ def test_swe3_static_declaration_anchors_operations_and_types_to_the_delivered_s
     assert result["answer"]["elements"][-1] == normalized_extra
     assert result["answer"]["relationships"][0]["relationship"] == "Reset state through htim of type TIM_HandleTypeDef *"
     assert links["relationships"][0]["relationship"].endswith("HALLHandle *")
+
+
+@pytest.mark.parametrize("family", ["Counter", "Serial", "Converter"])
+def test_swe3_static_declaration_packet_keeps_authoritative_collaborators(family):
+    from forge_factory.lrtx import swe3_design as design, swe3_tasks as tasks
+
+    op, helper, port = f"HAL_{family}_Reset", f"{family}_Release", f"IF_{family}_CONTROL"
+    bundle = {"catalog": {op: {"text": f"void {op}(Handle *handle) {{ {helper}(handle); handle->State=0; }}"}},
+              "handoff": {"design": {"interfaces": [{"id": port}, {"id": "IF_UNRELATED"}]}}}
+    contracts = {op: {"prerequisites": f"Use {port}.", "behavior": "Long operational description. " * 1000}}
+    sources = [tasks.source("scope", "Reset unit"), tasks.source("operation-contracts", contracts),
+               tasks.source("sealed-structural-elements", [op])]
+    packet = {row["path"]: row["text"] for row in design.static_declaration_sources(sources, bundle, contracts)}
+    assert set(packet) == {"scope", "sealed-structural-elements", "sealed-static-collaborators"}
+    evidence = json.loads(packet["sealed-static-collaborators"])
+    assert evidence == {"accepted_interface_ids": [port], "delivered_references": {
+        op: {"calls": [helper], "referenced_members": ["State"]},
+    }}
+    assert sum(len(row.encode()) for row in packet.values()) < len(sources[1]["text"].encode()) // 10
 
 
 def test_swe3_static_declaration_rejects_an_inverted_single_bit_idempotence_note(tmp_path, monkeypatch):

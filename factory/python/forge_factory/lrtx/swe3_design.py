@@ -5308,6 +5308,30 @@ def static_signature_type_issues(elements, signatures):
 DIAGRAM_RATIONALE_PLACEHOLDER = "SWE3_DIAGRAM_RATIONALE_PLACEHOLDER"
 
 
+def static_declaration_sources(data, bundle, contracts):
+    """Keep the typed inventory and exact collaborators for optional static declarations."""
+    catalog = bundle.get("catalog", {})
+    names = {"scope", "sealed-structural-elements", "accepted-architecture",
+             "typedefs-and-fields-in-delivered-source", "pointer-types-in-delivered-signatures"}
+    compact = [source for source in data if source["path"] in names]
+    collaborators = {}
+    for operation in contracts.keys() & catalog.keys():
+        code = strip_comments(catalog[operation]["text"]).partition("{")[2]
+        calls = set(re.findall(r"\b([A-Za-z_]\w*)\s*\(", code)) - {"if", "for", "while", "switch", "return", "sizeof"}
+        fields = set(re.findall(r"->\s*([A-Za-z_]\w*)\b", code))
+        collaborators[operation] = {
+            "calls": sorted(calls - {operation}),
+            "referenced_members": sorted(fields),
+        }
+    contract_words = set(C_IDENTIFIER.findall(json.dumps(contracts, ensure_ascii=False)))
+    architecture = bundle.get("handoff", {}).get("design", {})
+    interfaces = [row["id"] for row in architecture.get("interfaces", ()) if row["id"] in contract_words]
+    return [*compact, tasks.source("sealed-static-collaborators", {
+        "delivered_references": collaborators,
+        "accepted_interface_ids": sorted(interfaces),
+    })]
+
+
 def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None, bundle=None, prior_spelling=None):
     constants = view_member_constants(bundle, contracts) if bundle is not None and kind in ("activity", "sequence", "state") else {}
     types = view_pointer_types(bundle, contracts) if bundle is not None and kind in ("sequence", "static") else {}
@@ -5480,19 +5504,26 @@ def design_view(runner, unit, kind, contracts, *, architecture=None, repair=None
             )
             extra_node = tasks.obj(name=T, kind=diagrams.choice("component", "unit", "register", "helper", "interface"), members=tasks.array(T))
             inventory_schema = tasks.array(extra_node)
-        declaration = runner.perform(
+        declare = (
             "author",
             "declare-" + step,
             f"Select the named elements of the {kind} detailed-design view of {unit['id']}. "
             "Use the supplied operations, real parameters, states and collaborators. Make each chosen name unique. "
             + instructions
             + "The subsequent task will connect exactly these elements. Return only the declarations.",
-            data,
-            tasks.obj(**{key: inventory_schema}),
-            verify_elements,
-            criteria=author_rules(bundle),
-            repair=repair,
         )
+        declaration_schema = tasks.obj(**{key: inventory_schema})
+        declaration_options = {"criteria": author_rules(bundle), "repair": repair}
+        declaration_data = data
+        if source_elements:
+            if isinstance(runner, tasks.TaskRunner):
+                declaration = runner.perform(*declare, data, declaration_schema, verify_elements,
+                                             receipt_only=True, **declaration_options)
+            if declaration is None:
+                declaration_data = static_declaration_sources(data, bundle, contracts)
+        if declaration is None:
+            declaration = runner.perform(*declare, declaration_data, declaration_schema, verify_elements,
+                                         **declaration_options)
         elements = {key: declaration["answer"][key]}
         if kind == "static":
             elements = {key: bind_static_elements(elements[key], types, static_identifiers, source_elements)}
