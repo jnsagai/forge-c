@@ -113,7 +113,8 @@ def archived_register_repair(order, bundle, unit, operation, contract, ancestors
                         + design.assertion_build_scope_issues(bundle, item, code)
                         + design.assertion_predicate_return_issues(item, code)
                         + design.outside_parameter_set_issues(bundle, operation, item)
-                        + design.unsupported_pointer_obligation_issues(item))}
+                        + design.unsupported_pointer_obligation_issues(item)
+                        + design.direct_pointer_outcome_issues(bundle, operation, item["statement"], item["oracle"]))}
         for index in sorted(contaminated):
             failures.setdefault(index, []).append(
                 f"SWE3_USPEC_RESPONSE_DELIMITER:{index + 1}:remove the stray JSON delimiters after the obligation"

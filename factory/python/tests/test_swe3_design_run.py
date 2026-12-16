@@ -3797,6 +3797,36 @@ def test_swe3_direct_register_operation_cannot_promise_a_fault_on_undefined_acce
     assert not design.direct_pointer_outcome_issues(bundle, operation, fault_claim)
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_direct_member_read_cannot_promise_a_platform_fault(monkeypatch, family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_GetState"
+    parameter = {"name": "handle", "type": f"const {family}_Handle *"}
+    source = f"int {operation}({parameter['type']}handle) {{ return handle->state; }}"
+    bundle = {"functions": {operation: {"params": [parameter]}}, "catalog": {operation: {"text": source}}}
+    monkeypatch.setattr(design, "op_material", lambda *_: [])
+    clean = {"parameters": [{"name": "handle", "direction": "in", "domain": parameter["type"], "constraints": "Valid handle"}],
+             "ordered_behavior": ["Read the state member."], "failure_paths": "A NULL handle is outside the call domain."}
+    claims = ("A NULL pointer dereferences into a hard fault.", "Passing a NULL handle produces a hard fault.")
+
+    class Author:
+        def perform(self, role, task, prompt, evidence, schema, verify, **kwargs):
+            assert role == "author" and task == "design-" + operation
+            for updated in ({"failure_paths": claims[0]}, {"verification_observations": [claims[1]]}):
+                issue, = verify({**clean, **updated})
+                assert issue.startswith("SWE3_DIRECT_POINTER_OUTCOME:")
+            assert not verify(clean)
+            return {"answer": clean}
+
+    assert design.design_operation(Author(), bundle, {}, operation)["answer"] == clean
+    assert not design.direct_pointer_outcome_issues(bundle, operation, "A NULL handle might cause a hard fault.")
+    assert not design.direct_pointer_outcome_issues(bundle, operation, "A NULL handle does not cause a hard fault here.")
+    guarded = source.replace("return handle->state;", "if (!handle) return 0; return handle->state;")
+    bundle["catalog"][operation]["text"] = guarded
+    assert not design.direct_pointer_outcome_issues(bundle, operation, *claims)
+
+
 @pytest.mark.parametrize("operation", ["LL_TIM_EnableCounter", "LL_SPI_Enable"])
 def test_swe3_placeholder_schema_output_cannot_become_a_unit_specification(operation):
     from forge_factory.lrtx import swe3_design as design

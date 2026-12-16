@@ -778,7 +778,8 @@ def design_operation(runner, bundle, unit, op, repair=None):
         return (issues + parameter_type_case_issues(signature, doc["parameters"]) + cited_identifiers
                 + lock_acquisition_issues(op, doc.get("concurrency", ""), excluded_locks)
                 + helper_register_claim_issues(bundle, op, doc)
-                + direct_pointer_outcome_issues(bundle, op, doc.get("failure_paths", "")))
+                + direct_pointer_outcome_issues(bundle, op, doc.get("failure_paths", ""),
+                                                *doc.get("verification_observations", ())))
 
     instructions = (
         f"Write the detailed unit design for {op}. Describe its true signature, types, pointer directions, numeric "
@@ -2851,15 +2852,22 @@ def direct_bit_specification_issues(bundle, op, item):
 
 
 def direct_pointer_outcome_issues(bundle, op, *claims):
-    # A proven single register dereference contains no implemented invalid-pointer outcome.
+    # A proven unguarded dereference contains no implemented invalid-pointer outcome.
     fault_claim = re.compile(
         r"\b(?:null|misaligned)\b[^.!?;\n]*?"
         r"(?:\band\s+faults?\s+the\s+core\b|,\s*faulting\s+the\s+core\b|"
-        r"\b(?:shall|will)\s+(?:cause|trigger|raise)\s+(?:an?\s+)?(?:hard\s*fault|bus\s*fault|core fault)\b)", re.I,
+        r"\b(?:causes?|triggers?|raises?|produces?|dereferences?\s+into)\s+"
+        r"(?:an?\s+)?(?:hard\s*fault|bus\s*fault|core fault)\b)", re.I,
     )
-    certain = any(not re.search(r"\b(?:may|might|could)\b", match[0], re.I)
+    certain = any(not re.search(r"\b(?:may|might|could|not|never)\b", match[0], re.I)
                   for claim in claims for match in fault_claim.finditer(claim))
-    if not certain or not direct_bit_effects(bundle, (op,)).get(op):
+    if not certain:
+        return []
+    code = strip_comments(bundle.get("catalog", {}).get(op, {}).get("text", ""))
+    member_read = re.fullmatch(r"\s*return\s+([A-Za-z_]\w*)\s*->\s*[A-Za-z_]\w*\s*;\s*}\s*", code.partition("{")[2])
+    parameters = bundle.get("functions", {}).get(op, {}).get("params", ())
+    unguarded_read = member_read and any(p["name"] == member_read[1] and "*" in p["type"] for p in parameters)
+    if not unguarded_read and not direct_bit_effects(bundle, (op,)).get(op):
         return []
     return ["SWE3_DIRECT_POINTER_OUTCOME:the unguarded C dereference establishes no processor fault outcome for an invalid pointer. "
             "Describe the caller precondition and keep platform-specific failure behavior outside the operation guarantee."]
