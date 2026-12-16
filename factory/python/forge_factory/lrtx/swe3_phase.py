@@ -506,15 +506,21 @@ def staged_design(root, order, bundle, criteria, runner):
     if recovery:
         runner.draft_recovery = recovery
 
+    def yield_for_verified_repair(unit):
+        if recovery and (grant := recovery.ready_verified_correction(deferred, unit)):
+            raise ContinueStage(grant)
+
     def scoped_checkpoint(stage, unit, operation, label, produce, *, persist=False):
         if not recovery:
             return checkpoint(root, order, unit, label, produce) if persist else produce()
         with recovery.scoped(stage, unit, operation):
             try:
-                return checkpoint(root, order, f"{unit}-{operation}" if operation else unit, label, produce)
+                result = checkpoint(root, order, f"{unit}-{operation}" if operation else unit, label, produce)
             except DeferredDraft as blocked:
                 deferred.append(blocked.args[0])
                 return None
+        yield_for_verified_repair(unit)
+        return result
 
     def complete_unit(unit, name, produce, total):
         path = root / "stages" / f"unit-{unit}-{name}.json"
@@ -640,8 +646,7 @@ def staged_design(root, order, bundle, criteria, runner):
             def announce(job, checked):
                 op, spec, _ = job
                 publish_reviews(retained | checked, operation=op, inspection_slots=slots, specification=spec)
-                if recovery and (grant := recovery.ready_verified_correction(deferred, uid)):
-                    raise ContinueStage(grant)
+                yield_for_verified_repair(uid)
 
             def inspect(job):
                 op, spec, item = job

@@ -33,7 +33,8 @@ def test_swe3_checkpoint_import_cannot_submit_a_missing_model_task(tmp_path, mon
 
 
 @pytest.mark.parametrize("family", ["Timer", "Serial", "Analog"])
-def test_swe3_ready_verified_correction_interrupts_only_between_items_of_the_same_unit(tmp_path, monkeypatch, family):
+@pytest.mark.parametrize("assigned_during", ["authoring", "inspection"])
+def test_swe3_ready_verified_correction_interrupts_only_at_a_saved_checkpoint(tmp_path, monkeypatch, family, assigned_during):
     unit, operation = "SWU-HAL-01", f"{family}_Stop"
     operations = (operation, f"{family}_Start", f"{family}_ReadState")
     units = [{"id": unit, "component": f"HAL_{family}", "operations": [
@@ -75,15 +76,19 @@ def test_swe3_ready_verified_correction_interrupts_only_between_items_of_the_sam
 
     assert recovery.ready_verified_correction([request_path], unit) is None
     scanned = []
+    drafted = []
 
     def author(local_runner, _bundle, _unit, selected, _contract):
         if selected == operation:
             local_runner.draft_recovery.permission(key)
+        drafted.append(selected)
+        if assigned_during == "authoring" and len(drafted) == 1:
+            assert dispatch(tmp_path, order, "same-run", Registry()) == 1
         return {"answer": {"items": [{"statement": selected, "requirements": []}]}}
 
     def inspect(_runner, _unit, selected, _contract, items, *args, **kwargs):
         scanned.append(selected)
-        if len(scanned) == 1:
+        if assigned_during == "inspection" and len(scanned) == 1:
             assert dispatch(tmp_path, order, "same-run", Registry()) == 1
         return {item: {"IQ-01": {"status": "PASS"}} for item in items}
 
@@ -93,9 +98,16 @@ def test_swe3_ready_verified_correction_interrupts_only_between_items_of_the_sam
     monkeypatch.setattr(swe3_review, "inspect_operation_items", inspect)
     with tasks.native_batch(), pytest.raises(tasks.ContinueStage, match=request_sha):
         swe3_phase.staged_design(tmp_path, order, bundle, criteria, runner)
-    assert scanned == [operations[1]]
-    saved = swe3_phase.checkpoint(tmp_path, order, f"{unit}-{operations[1]}", "independent-specification-review")
-    assert all(row["IQ-01"]["status"] == "PASS" for row in saved.values())
+    saved = swe3_phase.checkpoint(tmp_path, order, f"{unit}-{operations[1]}", "operation-specifications")
+    assert saved["answer"]["items"][0]["statement"] == operations[1]
+    if assigned_during == "authoring":
+        assert drafted == [operations[1]]
+        assert not scanned
+    else:
+        assert drafted == list(operations[1:])
+        assert scanned == [operations[1]]
+        reviewed = swe3_phase.checkpoint(tmp_path, order, f"{unit}-{operations[1]}", "independent-specification-review")
+        assert all(row["IQ-01"]["status"] == "PASS" for row in reviewed.values())
     assert recovery.ready_verified_correction([request_path], "SWU-HAL-02") is None
     assert recovery.ready_verified_correction([], unit) is None
     completed = {"order": order["order_sha256"], "key": key, "request": request_sha, "receipt": "author-confirmed"}
