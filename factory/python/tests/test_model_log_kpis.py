@@ -41,6 +41,8 @@ def test_log_efficiency_keeps_unknown_usage_and_native_retries_distinct(tmp_path
     assert cohort["validated_tasks"] == 2 and cohort["window_tokens_per_validated_task"] is None
     assert cohort["first_attempt_valid_percent"] == 50
     assert cohort["retry_token_percent_of_matched_usage"] == 53.125
+    assert cohort["rejected_output_token_percent_of_matched_usage"] == 46.875
+    assert cohort["window_seconds_per_validated_task"] == 3
     assert cohort["provider_cache_measured_calls"] == 1 and cohort["provider_cache_percent"] == 18.182
     assert cohort["median_call_seconds"] == 2 and cohort["p95_call_seconds"] == 3
     assert cohort["prefix_pairs"] == 2 and cohort["shared_prefix_bytes"] > 0

@@ -102,6 +102,8 @@ def cohort_kpis(rows):
     message_bytes = sum(len(b["message_bytes"]) for _, b in pairs)
     token_sum = sum(row["prompt"] + row["output"] for row in complete_usage)
     known_retry_tokens = sum(row["prompt"] + row["output"] for row in retries)
+    matched_tokens = sum(row["prompt"] + row["output"] for row in matched_usage)
+    rejected_tokens = sum(row["prompt"] + row["output"] for row in matched_usage if row["visit"]["result"] == "REVISE")
     return {
         "captured_calls": len(rows), "exactly_matched_task_visits": len(joined),
         "validator_results": dict(statuses), "validated_tasks": len(validated),
@@ -111,13 +113,15 @@ def cohort_kpis(rows):
         "tokens_per_captured_call_with_complete_usage": ratio(token_sum, len(complete_usage)),
         "window_tokens_per_validated_task": ratio(token_sum, len(validated))
         if len(joined) == len(complete_usage) == len(rows) else None,
-        "retry_token_percent_of_matched_usage": ratio(
-            100 * known_retry_tokens, sum(row["prompt"] + row["output"] for row in matched_usage)),
+        "retry_token_percent_of_matched_usage": ratio(100 * known_retry_tokens, matched_tokens),
+        "rejected_output_token_percent_of_matched_usage": ratio(100 * rejected_tokens, matched_tokens),
         "retry_token_denominator_calls": len(matched_usage),
         "provider_cache_percent": ratio(100 * sum(row["cached"] for row in with_cache),
                                         sum(row["prompt"] for row in with_cache)),
         "provider_cache_measured_calls": len(with_cache),
         "elapsed_model_call_ms": totals(rows, "wall"),
+        "window_seconds_per_validated_task": ratio(sum(wall), len(validated))
+        if len(joined) == len(wall) == len(rows) else None,
         "median_call_seconds": round((wall[(len(wall) - 1) // 2] + wall[len(wall) // 2]) / 2, 3) if wall else None,
         "p95_call_seconds": round(wall[math.ceil(0.95 * len(wall)) - 1], 3) if wall else None,
         "shared_prefix_percent_of_later_message_bytes": ratio(100 * repeated, message_bytes),
