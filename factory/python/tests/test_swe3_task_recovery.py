@@ -1078,6 +1078,48 @@ def test_swe3_verified_correction_requires_an_exact_author_confirmation(tmp_path
         assert tasks.read(visit).get("declined_verified_correction") == expected
 
 
+@pytest.mark.parametrize("family", ["Counter", "Serial", "Converter"])
+def test_swe3_invalid_maintainer_correction_reopens_the_retained_draft(tmp_path, monkeypatch, family):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
+    runner.roles, runner.intake = {"author": "local-author"}, {}
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    task = f"declare-{family}-static"
+    order = {"order_sha256": "a" * 64, "work_order": "WO-TEST"}
+    recovery = DraftRecovery(tmp_path, order)
+    runner.draft_recovery = recovery
+    issue = "SWE3_VENDOR_IDENTIFIER:UnknownHelper:use the exact sealed C or architecture identifier"
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "skill"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    monkeypatch.setattr(tasks.structured, "call", lambda *a, **k: {
+        "errors": [], "doc": {"items": ["UnknownHelper"]},
+    })
+
+    def run():
+        with recovery.scoped("static_design", "SWU-HAL-01"):
+            return runner.perform("author", task, "Check the optional declarations.", [],
+                                  tasks.obj(items=tasks.array(tasks.TEXT, 1)), lambda _: [issue])
+
+    with pytest.raises(DeferredDraft):
+        run()
+    request_path = next((tmp_path / "draft-recovery").glob("*/request.json"))
+    initial = tasks.read(request_path)
+    grant = {"request": initial["sha256"], "correction": "f" * 64, "answer": {"items": ["WrongReplacement"]}}
+    monkeypatch.setattr(recovery, "permission", lambda _: grant)
+    monkeypatch.setattr(tasks.structured, "call", lambda *a, **k: pytest.fail("Invalid correction reached the author"))
+
+    with pytest.raises(DeferredDraft):
+        run()
+    resumed = tasks.read(request_path)
+    assert resumed["state"] == "NEEDS_VERIFIED_REPAIR" and resumed["generation"] == 2
+    assert resumed["scope"] == initial["scope"] and resumed["issues"] == [issue]
+    assert resumed["proposal"] == initial["proposal"]
+    assert not list((tmp_path / "tasks" / task).glob("[a-f0-9]" * 64 + ".json"))
+
+
 def test_scoped_repair_summary_recognizes_exact_consumed_author_checkpoint(tmp_path):
     order = {"order_sha256": "a" * 64}
     key = "b" * 64

@@ -308,7 +308,10 @@ class TaskRunner:
         if recovery:
             grant = recovery.permission(key)
         if grant and "answer" in grant and (structured.validate(grant["answer"], schema) or verify(grant["answer"])):
-            recovery.defer(task, key, best_proposal["proposal_sha256"], best_issues, grant)
+            if best_proposal is None:
+                raise ValueError(f"SWE3_DRAFT_RECOVERY_PROPOSAL_UNBOUND:{task}")
+            save(draft_path, best_proposal)
+            recovery.defer(task, key, best_proposal["proposal_sha256"], issues, grant)
         if grant and any(isinstance(field, (dict, list)) for field in grant.get("answer", {}).values()):
             confirmation = grant.get("correction")
         best = Counter(issues) if role == "author" and previous is not None else None
