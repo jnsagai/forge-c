@@ -35,6 +35,7 @@ def observation(now: float) -> dict | None:
             "scope": doc["scope"], "days": doc["days"], "sha256": doc["sha256"],
             "start": snapshot["window_start"], "end": snapshot["window_end"], "stale": now - end >= WINDOW_TTL,
             "phase_output": doc["phase_output"], "names": doc["names"], "recovery_time": doc["recovery_time"],
+            "open_orders_older_than_seven_days": doc.get("open_orders_older_than_seven_days"),
             "recovery_samples": doc["recovery_samples"], "skipped_inputs": doc["skipped_inputs"],
             "metrics": [{key: row.get(key) for key in METRIC_FIELDS} for row in doc["floor_metrics"]],
         }

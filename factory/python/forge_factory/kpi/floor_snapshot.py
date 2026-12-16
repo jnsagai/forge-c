@@ -83,7 +83,9 @@ def native_handoff(folder: Path, phase: str, order: str) -> str | None:
             or not owns_seal(receipt, "receipt_sha256")):
         return None
     if phase == "SWE.3":
-        if receipt.get("handoff_to") != "SWE.4" or receipt.get("scope_count") != receipt.get("full_operation_count"):
+        operations = receipt.get("full_operation_count")
+        if (receipt.get("phase") != phase or receipt.get("handoff_to") != "SWE.4"
+                or type(operations) is not int or operations < 1 or receipt.get("scope_count") != operations):
             return None
     status = read(native / "status.json")
     return status.get("verified_at") or status.get("updated_at") or status.get("at")
@@ -159,8 +161,11 @@ def build(scope: str, days: int, records=None, stamp: datetime | None = None) ->
     snapshot = engine.snapshot(events, start, end, baselines=service.load_baselines())
     observed = engine.Engine(events, start, end)
     order_records = observed.orders()
-    active = {order for order, record in order_records.items() if record["latest_admitted"] <= end
-              and not any(record["latest_admitted"] <= closed <= end for closed in closures.get(order, []))}
+    active = {order: item["latest_admitted"] for order, item in order_records.items()
+              if item["latest_admitted"] <= end
+              and not any(item["latest_admitted"] <= closed <= end for closed in closures.get(order, []))}
+    end_epoch = engine.ts(end)
+    older_orders = sum(end_epoch - engine.ts(admitted) >= 7 * 86400 for admitted in active.values())
     phase_output = Counter(phase for (_, phase), stamps in handoffs.items() if start <= min(stamps) <= end)
     floor_metrics = []
     for metric in snapshot["metric_values"]:
@@ -177,6 +182,7 @@ def build(scope: str, days: int, records=None, stamp: datetime | None = None) ->
     recovery_seconds = [engine.ts(row["ts_utc"]) - engine.ts(row["payload"]["detected_at"]) for row in restarts]
     body = {"schema": SCHEMA, "scope": scope, "days": days, "snapshot": snapshot,
             "floor_metrics": floor_metrics,
+            "open_orders_older_than_seven_days": older_orders,
             "phase_output": {phase: phase_output[phase] for phase in ("SWE.1", *NATIVE)},
             "recovery_time": {name: engine.quantile(recovery_seconds, q) for name, q in (("p50", .5), ("p95", .95))},
             "recovery_samples": len(recovery_seconds),

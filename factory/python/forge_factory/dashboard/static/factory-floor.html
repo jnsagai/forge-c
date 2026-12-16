@@ -899,7 +899,10 @@ function renderFactoryPerformance(snapshot) {
     card("Review-ready packages", factoryValue(ready?.value, ready?.unit),
       `${factoryValue(blocked?.value, blocked?.unit)} full packages blocked · ${observed(ready)}`),
     card("Accepted phase handoffs", factoryValue(output, "count"), outputs.map(([phase, value]) => `${phase} · ${value}`).join(" / ")),
-    card("Open orders in ledger", factoryValue(find("K18")?.value, "count"), "Admitted orders without a recorded terminal outcome"),
+    card("Open orders in ledger", factoryValue(find("K18")?.value, "count"),
+      Number.isInteger(snapshot.open_orders_older_than_seven_days) ?
+        `${snapshot.open_orders_older_than_seven_days.toLocaleString()} last admitted at least 7 days ago` :
+        "Admitted orders without a recorded terminal outcome"),
     metricCard("First-pass package yield", find("K03")),
     metricCard("Median package lead time", median),
     metricCard("Autonomous recovery", find("K16")),

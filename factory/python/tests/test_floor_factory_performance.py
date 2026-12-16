@@ -39,6 +39,7 @@ def test_factory_snapshot_preserves_scope_lineage_and_historical_evidence(tmp_pa
 
     report = build("Test production", 7, stamp=when)
     assert report["phase_output"] == {"SWE.1": 0, "SWE.2": 1, "SWE.3": 0}
+    assert report["open_orders_older_than_seven_days"] == 0
     rows = report["floor_metrics"]
     assert next(row for row in rows if row["metric_id"] == "K18")["value"] == 1
     assert all(row["value"] == 0 for row in rows if row["metric_id"] == "K04")
