@@ -3542,6 +3542,47 @@ def test_swe3_sequence_pointer_type_matches_the_delivered_typedef_without_requir
     assert not design.diagram_type_issues("N1 -> N2 : read TIM_TypeDef* and TIM_TypeDef const *", types)
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_supplies_sealed_enum_return_and_member_evidence_without_a_typedef_suffix(tmp_path, monkeypatch, family):
+    from hashlib import sha256
+
+    from forge_factory.lrtx import swe3_design as design, swe3_review as review
+
+    operation = f"HAL_{family}_GetState"
+    adjacent = f"HAL_{family}_Start"
+    enum, handle = f"{family}_State", f"{family}_HandleTypeDef"
+    header = (f"typedef enum {{\n {family}_IDLE = MAKE_STATE(0, INTERNAL, 1),\n {family}_READY\n}} {enum};\n"
+              f"typedef struct {{\n {enum} state;\n uint32_t count;\n}} {handle};\n")
+    path = "driver.h"
+    (tmp_path / path).write_text(header)
+    digest = sha256(header.encode()).hexdigest()
+    signature = {"returns": enum, "params": [{"name": "handle", "type": f"const {handle} *"}]}
+    delivered = {"path": "driver.c", "locator": f"{operation}:L10-L14", "text": "{ return handle->state; }"}
+    bundle = {"source": tmp_path, "delivery": {"files": [{"path": path, "sha256": digest}]},
+              "functions": {operation: signature, adjacent: {**signature, "returns": "void"}},
+              "catalog": {operation: delivered, adjacent: {**delivered, "text": "{ return; }"}}}
+    monkeypatch.setattr(design, "bound_operation_sources", lambda *_: {"code": delivered})
+
+    evidence = design.enum_return_evidence(bundle, operation)
+    assert evidence["enumerators"] == [f"{family}_IDLE", f"{family}_READY"]
+    enum_declaration, member_declaration = evidence["sources"]
+    assert enum_declaration["text"] == "\n".join(header.splitlines()[:4])
+    assert enum_declaration["locator"] == f"{enum}:L1-L4"
+    assert member_declaration == {"path": path, "sha256": digest, "locator": f"{handle}.state:L6-L6", "text": f" {enum} state;"}
+    assert design.operation_sources(bundle, operation)["code"]["support"] == evidence["sources"]
+    independent = review.delivered_unit_source(bundle, [operation])["text"]
+    assert f"{path}#{enum}:L1-L4" in independent and f"{path}#{handle}.state:L6-L6" in independent
+
+    unit = {"id": "SWU-HAL-01"}
+    known, types = design.static_type_evidence(bundle, {operation: signature})
+    nodes = {node["name"]: node["members"] for node in design.source_static_elements(unit, {operation: signature}, types)}
+    assert enum in known and nodes[enum] == evidence["enumerators"]
+    assert f"{enum} state" in nodes[handle]
+    assert not design.enum_return_evidence(bundle, adjacent)
+    _, adjacent_types = design.static_type_evidence(bundle, {adjacent: bundle["functions"][adjacent]})
+    assert enum not in adjacent_types and f"{enum} state" not in adjacent_types[handle][0]["declarations"]
+
+
 def test_swe3_static_declaration_anchors_operations_and_types_to_the_delivered_source(tmp_path, monkeypatch):
     from hashlib import sha256
     import json

@@ -11,7 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ..brownfield.api_index import _range as c_definition_range
-from ..brownfield.scope import _balanced, index as index_c, strip_comments
+from ..brownfield.scope import _balanced, _split_top, index as index_c, strip_comments
 from ..common import load_yaml, sha256_bytes
 from ..inspection import ears
 from ..inspection.views import plantuml_jar
@@ -30,7 +30,9 @@ DIAGRAM_ASSIGNMENT = re.compile(r"\b(\w+)\s*=(?!=)\s*([A-Z][A-Z0-9]+(?:_[A-Za-z0
 REGISTER_MASK = re.compile(r"\b((?:[A-Z][A-Z0-9]+_){2})[A-Za-z0-9_]+_MASK\b")
 POINTER_TYPE = re.compile(r"\b([A-Za-z_]\w*)(?:\s+(?:const|volatile|restrict))*\s*\*")
 TYPEDEF_NAME = re.compile(r"\b[A-Za-z_]\w*TypeDef\b")
-TYPEDEF_BODY = re.compile(r"\btypedef\s+(?:enum|struct)\b[^;{}]*\{([^{}]*)\}\s+([A-Za-z_]\w*TypeDef)\s*;")
+TYPEDEF_BODY = re.compile(
+    r"\btypedef\s+(?P<kind>enum|struct)\b[^;{}]*\{(?P<body>[^{}]*)\}\s+(?P<name>[A-Za-z_]\w*)\s*;"
+)
 TYPEDEF_FIELD = re.compile(r"\b([A-Za-z_]\w*TypeDef)(?:\s*\*+\s*|\s+)([A-Za-z_]\w*)\s*(?:\[[^\]\n]+\])?\s*;")
 C_IDENTIFIER = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
 STATUS_LITERAL = r"[A-Z][A-Z0-9_]*_[A-Z][A-Z0-9_]*"
@@ -378,11 +380,15 @@ def operation_sources(bundle, operation):
     material = bound_operation_sources(bundle, operation)
     code = material["code"]
     facts, excerpts = assertion_evidence(bundle, code["text"])
+    enum_evidence = enum_return_evidence(bundle, operation)
+    if enum_evidence:
+        excerpts = [*excerpts, *enum_evidence["sources"]]
     if excerpts:
         original = code.get("support", [])
         seen = {(row["path"], row["locator"]) for row in original}
         support = [*original, *(row for row in excerpts if (row["path"], row["locator"]) not in seen)]
         material["code"] = {**code, "support": support}
+    if facts:
         material["assertions"] = facts
     return material
 
@@ -4167,14 +4173,23 @@ def bind_declared_pointer_types(elements, canonical):
 
 @lru_cache(maxsize=8)
 def sealed_typedef_facts(source, files):
-    names, definitions = set(), {}
+    names, definitions, declarations_by_name = set(), {}, defaultdict(list)
     for path, digest in files:
         raw = input_file(source, path).read_bytes()
         if sha256_bytes(raw) != digest:
             raise ValueError(f"SWE3_VENDOR_SOURCE_CHANGED:{path}")
-        code = strip_comments(raw.decode("utf-8"))
+        text = raw.decode("utf-8")
+        lines, code = text.splitlines(), strip_comments(text)
         names.update(TYPEDEF_NAME.findall(code))
-        for body, name in TYPEDEF_BODY.findall(code):
+        for match in TYPEDEF_BODY.finditer(code):
+            name, body = match["name"], match["body"]
+            start = code.count("\n", 0, match.start())
+            end = start + match[0].count("\n")
+            declaration = {"kind": match["kind"], "body": body, "body_line": code.count("\n", 0, match.start("body")),
+                           "path": path, "sha256": digest, "lines": lines[start:end + 1], "start": start}
+            declarations_by_name[name].append(declaration)
+            if not TYPEDEF_NAME.fullmatch(name):
+                continue
             fields = sorted(set(TYPEDEF_FIELD.findall(body)))
             enumerators = sorted(set(re.findall(r"^\s*([A-Z][A-Z0-9_]+)\s*=", body, re.M)))
             declarations = sorted({" ".join(field.split()) for field in TYPED_DECLARATION.findall(body)})
@@ -4182,7 +4197,57 @@ def sealed_typedef_facts(source, files):
                 definitions.setdefault(name, []).append({
                     "path": path, "fields": fields, "enumerators": enumerators, "declarations": declarations,
                 })
-    return frozenset(names), definitions
+    return frozenset(names), definitions, declarations_by_name
+
+
+def typedef_source(declaration, locator, lines):
+    return {"path": declaration["path"], "sha256": declaration["sha256"], "locator": locator, "text": "\n".join(lines)}
+
+
+def enum_return_evidence(bundle, op):
+    """Resolve nonconventional enum aliases and directly returned struct members from sealed declarations."""
+    signature = bundle.get("functions", {}).get(op, {})
+    name = signature.get("returns", "")
+    if "source" not in bundle or not C_IDENTIFIER.fullmatch(name) or TYPEDEF_NAME.fullmatch(name):
+        return {}
+    files = tuple(sorted((f["path"], f["sha256"]) for f in bundle["delivery"]["files"] if f["path"].endswith((".h", ".c"))))
+    _, _, declarations = sealed_typedef_facts(bundle["source"], files)
+    candidates = declarations.get(name, ())
+    if len(candidates) != 1 or candidates[0]["kind"] != "enum":
+        return {}
+    enum, = candidates
+    first, last = enum["start"] + 1, enum["start"] + len(enum["lines"])
+    values = _split_top(enum["body"])
+    matches = [re.fullmatch(r"([A-Za-z_]\w*)(?:\s*=\s*.+)?", value, re.S) for value in values]
+    if not matches or None in matches:
+        return {}
+    enumerators = sorted({match[1] for match in matches})
+    evidence = {"name": name, "enumerators": enumerators,
+                "sources": [typedef_source(enum, f"{name}:L{first}-L{last}", enum["lines"])]}
+    code = strip_comments(bundle["catalog"][op]["text"])
+    returned = re.findall(r"\breturn\s+([A-Za-z_]\w*)\s*->\s*([A-Za-z_]\w*)\s*;", code)
+    if len(returned) != 1:
+        return evidence
+    pointer, field = returned[0]
+    parameter = next((p for p in signature["params"] if p["name"] == pointer), {})
+    qualified_pointer = re.fullmatch(r"\s*(?:(?:const|volatile)\s+)*([A-Za-z_]\w*)\s*\*\s*", parameter.get("type", ""))
+    if not qualified_pointer:
+        return evidence
+    record_name = qualified_pointer[1]
+    records = declarations.get(record_name, ())
+    if len(records) != 1 or records[0]["kind"] != "struct":
+        return evidence
+    record, = records
+    member = re.search(rf"(?m)^[ \t]*((?:(?:const|volatile|__IO|__I|__O|__IM|__OM|__IOM)\s+)*{name}\s+{field})\s*;",
+                       record["body"])
+    if member:
+        index = record["body_line"] + record["body"].count("\n", 0, member.start())
+        locator = f"{record_name}.{field}:L{index + 1}-L{index + 1}"
+        line = record["lines"][index - record["start"]]
+        evidence["sources"].append(typedef_source(record, locator, [line]))
+        evidence["member"] = {"record": record_name, "name": field, "declaration": " ".join(member[1].split()),
+                              "path": record["path"]}
+    return evidence
 
 
 def static_type_evidence(bundle, signatures):
@@ -4190,13 +4255,29 @@ def static_type_evidence(bundle, signatures):
         return None, {}
     files = tuple(sorted((f["path"], f["sha256"]) for f in bundle["delivery"]["files"]
                          if f["path"].endswith((".h", ".c"))))
-    known, declarations = sealed_typedef_facts(bundle["source"], files)
+    known, declarations, _ = sealed_typedef_facts(bundle["source"], files)
     roots = {name for signature in signatures.values()
              for part in [signature["returns"], *(param["type"] for param in signature["params"])]
              for name in TYPEDEF_NAME.findall(part)}
     fields = {field_type for name in roots for definition in declarations.get(name, [])
               for field_type, _ in definition["fields"]}
-    return known, {name: declarations.get(name, []) for name in sorted(roots | fields)}
+    selected = {name: declarations.get(name, []) for name in sorted(roots | fields)}
+    for op in signatures:
+        evidence = enum_return_evidence(bundle, op)
+        if not evidence:
+            continue
+        name, source = evidence["name"], evidence["sources"][0]
+        selected[name] = [{"path": source["path"], "fields": [], "declarations": [], "enumerators": evidence["enumerators"]}]
+        if member := evidence.get("member"):
+            variants = selected.get(member["record"], []) or [
+                {"path": member["path"], "fields": [], "declarations": [], "enumerators": []}
+            ]
+            selected[member["record"]] = [
+                {**row, "fields": sorted(set(row["fields"]) | {(name, member["name"])}),
+                 "declarations": sorted(set(row["declarations"]) | {member["declaration"]})}
+                if row["path"] == member["path"] else row for row in variants
+            ]
+    return known | frozenset(selected), selected
 
 
 def static_typedef_issues(text, known):
@@ -4653,7 +4734,7 @@ def helper_register_claim_issues(bundle, op, contract):
                                   excerpt["declaration"])
         if not params or not receiver_type:
             continue
-        _, types = sealed_typedef_facts(source, files)
+        _, types, _ = sealed_typedef_facts(source, files)
         declarations = types.get(receiver_type[1], ())
         if len(declarations) != 1:
             continue

@@ -9,9 +9,9 @@ from ..common import load_yaml, sha256_bytes, sha256_file
 from . import swe3_tasks as tasks
 from .swe2_acceptance import identity, read
 from .swe3_design import (REGISTER_CLEAR_EVIDENCE, WEAK_CALLBACK_EVIDENCE, assertion_evidence, authority_placeholder,
-                          bind_authority_digests, contradicts_register_clear_mask, op_material, register_clear_claims,
-                          register_clear_groups, rules, unsupported_pointer_obligation_issues, uspec_return_claim_issues,
-                          weak_callback_claim)
+                          bind_authority_digests, contradicts_register_clear_mask, enum_return_evidence, op_material,
+                          register_clear_claims, register_clear_groups, rules, unsupported_pointer_obligation_issues,
+                          uspec_return_claim_issues, weak_callback_claim)
 from .swe3_handoff import SCOPES
 from .swe3_verification import UNIT_SPEC_BASELINES
 from .swe3_workproducts import unit_evidence
@@ -899,7 +899,8 @@ def delivered_unit_source(bundle, operations):
         config, macros = assertion_evidence(bundle, code["text"])
         if config:
             assertions.setdefault(identity(config), config)
-        for excerpt in (code, *code.get("support", ()), *macros):
+        return_sources = enum_return_evidence(bundle, operation).get("sources", ())
+        for excerpt in (code, *code.get("support", ()), *macros, *return_sources):
             locator = f"{excerpt['path']}#{excerpt['locator']}"
             if excerpts.setdefault(locator, excerpt["text"]) != excerpt["text"]:
                 raise ValueError("SWE3_CONFLICTING_VENDOR_EXCERPT:" + locator)
