@@ -1,0 +1,19 @@
+[Unit]
+Description=Forge-C deterministic model-log efficiency diagnostics
+ConditionPathIsDirectory=@NATIVE_CAPTURE_DIR@
+ConditionPathIsDirectory=@NATIVE_ORDER_DETAIL@/tasks
+
+[Service]
+Type=oneshot
+Slice=forge-qualification.slice
+Environment=FORGE_REPO_ROOT=@NATIVE_RUNTIME@
+Environment=PYTHONPATH=@NATIVE_RUNTIME@/factory/python
+ExecStart=/usr/bin/flock --nonblock --conflict-exit-code 0 @CPU_WORKER_ROOT@/worker.lock @PYTHON@ -B @LOG_KPI_WORKER@ @NATIVE_CAPTURE_DIR@ @NATIVE_ORDER@ --visits @NATIVE_ORDER_DETAIL@/tasks --output @CPU_WORKER_ROOT@/kpi/@NATIVE_ORDER@/latest.json --active-only
+Nice=10
+CPUWeight=25
+CPUQuota=100%
+MemoryHigh=512M
+MemoryMax=1G
+IOWeight=25
+TimeoutStartSec=3min
+UMask=0077
