@@ -658,7 +658,8 @@ def test_swe3_retains_authoring_after_a_confirmed_contract_case_edit(tmp_path, m
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
-def test_swe3_import_preserves_exact_siblings_of_a_register_scope_repair(tmp_path, monkeypatch, family):
+@pytest.mark.parametrize("unsafe_response", [False, True])
+def test_swe3_import_preserves_exact_siblings_of_scoped_specification_repair(tmp_path, monkeypatch, family, unsafe_response):
     from forge_factory.lrtx.swe3_checkpoint_import import REGISTER_REPAIR_FRONTIER, import_unit
 
     root, previous = tmp_path / "new" / "detailed-design", tmp_path / "old" / "detailed-design"
@@ -680,6 +681,13 @@ def test_swe3_import_preserves_exact_siblings_of_a_register_scope_repair(tmp_pat
             for response, oracle in [("disable the channel", "Observe the channel state."),
                                      ("preserve the optional bit", "Read OPTION."),
                                      ("return HAL_OK", "Observe the returned status.")]]
+    if unsafe_response:
+        rows[1] = {
+            **rows[1],
+            "statement": f"If handle is NULL, then the {op} function shall perform an unchecked "
+                         "dereference without returning a defined value}]}```<tool_call>{.",
+            "oracle": "Passing a NULL handle dereferences invalid memory.",
+        }
     receipt = {"task": f"spec-{op}", "role": "swe3-author", "model": "author", "key": tasks.identity(rows),
                "answer": {"items": rows}}
     receipt["receipt_sha256"] = tasks.identity(receipt)
@@ -716,7 +724,14 @@ def test_swe3_import_preserves_exact_siblings_of_a_register_scope_repair(tmp_pat
     assert counts == {"contracts": 1, "authored": 2, "reviewed": 2, "approved": 2, "findings": 0}
     frontier = swe3_phase.checkpoint(root, order, scope, REGISTER_REPAIR_FRONTIER)
     assert frontier["items"].keys() == ids and frontier["verdicts"].keys() == ids
-    assert dict(frontier["failures"]) == {1: [failure]}
+    failed = dict(frontier["failures"])
+    if unsafe_response:
+        assert failed.keys() == {1}
+        assert {issue.split(":", 1)[0] for issue in failed[1]} == {
+            "SWE3_USPEC_UNDEFINED_POINTER_OBLIGATION", "SWE3_USPEC_RESPONSE_DELIMITER",
+        }
+    else:
+        assert failed == {1: [failure]}
     assert frontier["previous"] == receipt and tasks.read(receipt_file) == receipt
     assert not (root / "stages" / f"unit-{scope}-operation-specifications.json").exists()
     assert not (root / "stages" / f"unit-{uid}-specification-review.json").exists()

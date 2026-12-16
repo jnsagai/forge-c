@@ -75,7 +75,7 @@ def author_evidence_roots(ancestors, order):
 
 
 def archived_register_repair(order, bundle, unit, operation, contract, ancestors, *, root=None):
-    """Use a sealed operation as a repair baseline when a register check affects individual items."""
+    """Use a sealed operation as a repair baseline when a source or syntax check affects individual items."""
     from . import swe3_phase as phase
 
     scope = f"{unit['id']}-{operation}"
@@ -104,9 +104,16 @@ def archived_register_repair(order, bundle, unit, operation, contract, ancestors
             return None
         lineage = author_evidence_roots(ancestors[index + 1:], earlier)
         items, _ = normalize_archived_specifications(ancestor, bundle, operation, previous, code, lineage=lineage)
+        contaminated = {index for index, item in enumerate(items)
+                        if design.SPECIFICATION_RESPONSE_DELIMITER.search(item.get("statement", ""))}
         failures = {index: issues for index, item in enumerate(items)
                     if (issues := design.register_map_access_issues(bundle, operation, item, code)
-                        + design.preservation_precondition_issues(operation, item, code))}
+                        + design.preservation_precondition_issues(operation, item, code)
+                        + design.unsupported_pointer_obligation_issues(item))}
+        for index in sorted(contaminated):
+            failures.setdefault(index, []).append(
+                f"SWE3_USPEC_RESPONSE_DELIMITER:{index + 1}:remove the stray JSON delimiters after the obligation"
+            )
         if not failures:
             return None
         for index, item in enumerate(items):
@@ -116,8 +123,13 @@ def archived_register_repair(order, bundle, unit, operation, contract, ancestors
             if issues:
                 failures[index] = list(dict.fromkeys([*failures.get(index, ()), *issues]))
         direct = {req["id"] for req in material["direct"]}
+        # Check the set's structure with the delimiters removed, while keeping the original affected row for repair.
+        check_items = [
+            {**item, "statement": design.SPECIFICATION_RESPONSE_DELIMITER.sub("", item["statement"]).rstrip(". ") + "."}
+            if index in contaminated else item for index, item in enumerate(items)
+        ]
         if (len(failures) == len(items)
-                or design.specification_issues(operation, direct, {"items": items},
+                or design.specification_issues(operation, direct, {"items": check_items},
                                                 scenario=material.get("scenario", {}).get("element"), amended_items=())
                 or design.direct_error_return_coverage_issues(operation, material["direct"], items, code)):
             return None

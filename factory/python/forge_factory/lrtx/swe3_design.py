@@ -1918,9 +1918,17 @@ def unsupported_pointer_obligation_issues(item):
     precondition = clauses.string[:clauses.start("system")]
     if not re.search(r"\b(?:is|equals)\s+(?:unsupported\s+or\s+)?NULL\b", precondition, re.I):
         return []
-    if not re.match(r"(?:dereference\b|pass\s+(?:a\s+)?NULL\b)", clauses["response"], re.I):
+    response, oracle = clauses["response"], item.get("oracle", "")
+    invocation = re.match(
+        r"(?:dereference\b|pass\s+(?:a\s+)?NULL\b|perform\s+(?:an?\s+)?(?:unchecked|unvalidated)\s+dereference\b)",
+        response, re.I,
+    )
+    if not invocation:
         return []
-    if not re.search(r"\bundefined behaviou?r\b", item.get("oracle", ""), re.I):
+    undefined = re.search(r"\bundefined behaviou?r\b", oracle, re.I)
+    invalid_read = (re.search(r"\bdereferences?\s+invalid memory\b", oracle, re.I)
+                    and re.search(r"\bwithout returning\s+(?:an?\s+)?defined\b", response, re.I))
+    if not (undefined or invalid_read):
         return []
     return ["SWE3_USPEC_UNDEFINED_POINTER_OBLIGATION:the same oracle describes the required null-pointer "
             "invocation as undefined. State the supported caller precondition and record the undefined invocation "

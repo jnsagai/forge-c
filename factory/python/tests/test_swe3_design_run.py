@@ -2002,6 +2002,26 @@ def test_swe3_rejects_transport_delimiters_after_a_complete_response(family):
                    for issue in design.specification_issues(op, set(), {"items": [literal]}))
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_swe3_rejects_a_normative_invalid_memory_dereference(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    op = f"HAL_{family}_GetState"
+    item = {
+        "statement": f"If handle is NULL or is outside its supported domain, then the {op} function shall perform an "
+                     "unvalidated dereference without returning a defined state.",
+        "oracle": "Passing NULL dereferences invalid memory instead of returning a defined state.",
+    }
+    assert design.unsupported_pointer_obligation_issues(item)[0].startswith("SWE3_USPEC_UNDEFINED_POINTER_OBLIGATION:")
+    supported = {
+        "statement": f"If the handle refers to a valid object, then the {op} function shall return its stored state.",
+        "oracle": "Read the stored state, call with a valid handle and compare the value.",
+    }
+    assert not design.unsupported_pointer_obligation_issues(supported)
+    guarded = {**item, "statement": f"If handle is NULL, then the {op} function shall return HAL_ERROR."}
+    assert not design.unsupported_pointer_obligation_issues(guarded)
+
+
 @pytest.mark.parametrize("module,field", [("TIM", "TIMx_CR1 CEN"), ("SPI", "SPI_CR1 SPE"), ("FutureDriver", "control->MODE")])
 def test_swe3_when_clause_cannot_assume_the_assignment_of_its_own_call(module, field):
     from forge_factory.lrtx import swe3_design as design
