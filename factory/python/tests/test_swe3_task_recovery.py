@@ -434,6 +434,50 @@ def test_swe3_interrupted_scoped_retry_defers_the_same_verified_draft(tmp_path, 
     assert len(list((tmp_path / "tasks/design-Transfer_Stop").glob("*.json"))) == 3
 
 
+@pytest.mark.parametrize("family", ["Counter", "Serial", "Converter"])
+@pytest.mark.parametrize(("errors", "finish", "deferred"), [
+    (["NOT_JSON:Expecting value"], "stop", True),
+    (["NOT_JSON:Expecting value", "OUTPUT_TRUNCATED_AT_RESERVE"], "length", True),
+    (["CALL_REFUSED:WORKER_NOT_READY"], None, False),
+])
+def test_swe3_reopens_only_artifact_repair_after_invalid_provider_output(tmp_path, monkeypatch, family, errors, finish,
+                                                                      deferred):
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.run, runner.previous = tmp_path, tmp_path, None
+    runner.roles, runner.intake = {"author": "local-author"}, {}
+    runner.context, runner.gateway = 262144, "http://127.0.0.1"
+    task = f"declare-{family}-static"
+    order = {"order_sha256": "a" * 64, "work_order": "WO-TEST"}
+    recovery = runner.draft_recovery = DraftRecovery(tmp_path, order)
+    schema = tasks.obj(items=tasks.array(tasks.TEXT, 1))
+    issue = "SWE3_VENDOR_IDENTIFIER:UnknownHelper:use the exact sealed identifier"
+    draft = {"items": ["UnknownHelper"]}
+    monkeypatch.setattr(tasks.structured, "skill", lambda _: {"sha256": "fixture"})
+    monkeypatch.setattr(tasks.structured, "packet", lambda **kw: {
+        **kw, "input_hash": tasks.identity(kw), "accounting": {"estimated_prompt_tokens": 2},
+    })
+    monkeypatch.setattr(tasks.structured, "semantic_key", lambda packet: packet["input_hash"])
+    monkeypatch.setattr(tasks.structured, "call", lambda *a, **k: {"errors": [], "doc": draft})
+
+    def run():
+        with recovery.scoped("static_design", "SWU-HAL-01"):
+            return runner.perform("author", task, "Check the optional declarations.", [], schema, lambda _: [issue])
+
+    with pytest.raises(DeferredDraft):
+        run()
+    request_path = next((tmp_path / "draft-recovery").glob("*/request.json"))
+    initial = tasks.read(request_path)
+    monkeypatch.setattr(recovery, "permission", lambda _: {"request": initial["sha256"]})
+    monkeypatch.setattr(tasks.structured, "call", lambda *a, **k: {"errors": errors, "finish_reason": finish, "doc": None})
+    with pytest.raises(DeferredDraft if deferred else ValueError):
+        run()
+    result = tasks.read(request_path)
+    assert result["state"] == ("NEEDS_VERIFIED_REPAIR" if deferred else "REQUESTED")
+    assert result["generation"] == (2 if deferred else 1)
+    assert result["proposal"] == initial["proposal"] and result["issues"] == initial["issues"]
+    assert not list((tmp_path / "tasks" / task).glob("[a-f0-9]" * 64 + ".json"))
+
+
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
 @pytest.mark.parametrize("suffix", ["references", "citation-fields"])
 def test_swe3_reference_repair_timeout_preserves_its_draft(tmp_path, monkeypatch, family, suffix):

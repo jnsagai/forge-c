@@ -477,7 +477,10 @@ class TaskRunner:
             if checkpoint_retry:
                 save(self.run / "activity.json", {**note, "state": "RETRY_CHECKPOINT"})
                 raise ContinueStage(best_proposal["proposal_sha256"])
-        if recovery and recovery.scope and best_proposal and best_issues and (not ans["errors"] or interrupted):
+        provider_errors = ans["errors"]
+        recoverable_output = (not provider_errors or interrupted or ans.get("finish_reason") == "length"
+                              or (len(provider_errors) == 1 and provider_errors[0].startswith("NOT_JSON:")))
+        if recovery and recovery.scope and best_proposal and best_issues and recoverable_output:
             save(draft_path, best_proposal)
             recovery.defer(task, key, best_proposal["proposal_sha256"], best_issues, grant)
         raise ValueError(f"SWE3_TASK_REQUIRES_MAINTENANCE:{task}:" + ",".join(i[:130] for i in last_issues[:4]))
