@@ -69,12 +69,17 @@ def confirmed_contract_case_edit(root, ancestor, order, operation, previous, cur
     return False
 
 
+def author_evidence_roots(ancestors, order):
+    return tuple(root for root, earlier in ancestors
+                 if all(earlier.get(key) == order.get(key) for key in AUTHOR_EVIDENCE_BINDINGS))
+
+
 def archived_register_repair(order, bundle, unit, operation, contract, ancestors, *, root=None):
     """Use a sealed operation as a repair baseline when a register check affects individual items."""
     from . import swe3_phase as phase
 
     scope = f"{unit['id']}-{operation}"
-    for ancestor, earlier in ancestors:
+    for index, (ancestor, earlier) in enumerate(ancestors):
         if (unit not in earlier["units"] or any(earlier.get(key) != order.get(key) for key in AUTHOR_EVIDENCE_BINDINGS)
                 or not has_checkpoint(ancestor, scope, "operation-specifications")):
             continue
@@ -97,7 +102,8 @@ def archived_register_repair(order, bundle, unit, operation, contract, ancestors
         code = material.get("code")
         if not code:
             return None
-        items, _ = normalize_archived_specifications(ancestor, bundle, operation, previous, code)
+        lineage = author_evidence_roots(ancestors[index + 1:], earlier)
+        items, _ = normalize_archived_specifications(ancestor, bundle, operation, previous, code, lineage=lineage)
         failures = {index: issues for index, item in enumerate(items)
                     if (issues := design.register_map_access_issues(bundle, operation, item, code)
                         + design.preservation_precondition_issues(operation, item, code))}
@@ -119,7 +125,7 @@ def archived_register_repair(order, bundle, unit, operation, contract, ancestors
     return None
 
 
-def archived_author_evidence(ancestor, operation, specification):
+def archived_author_evidence(ancestor, operation, specification, *, lineage=()):
     """Verify the original proposal and each correction behind an assembled operation receipt."""
     proposal = specification.get("authored_receipt", "")
     corrections = specification.get("correction_receipts")
@@ -136,27 +142,31 @@ def archived_author_evidence(ancestor, operation, specification):
     scoped_task = re.compile(rf"[a-z][a-z0-9-]*-{re.escape(operation)}-\d+(?:-qualified-repair)?")
     needed = {proposal, *corrections}
     found = {}
-    for folder in (ancestor / "tasks").iterdir():
-        if folder.is_symlink() or not (folder.name == proposal_task or scoped_task.fullmatch(folder.name)):
+    for root in (ancestor, *lineage):
+        task_dir = root / "tasks"
+        if not task_dir.is_dir() or task_dir.is_symlink():
             continue
-        for path in folder.glob("*.json"):
-            if not re.fullmatch(r"[a-f0-9]{64}", path.stem):
+        for folder in task_dir.iterdir():
+            if folder.is_symlink() or not (folder.name == proposal_task or scoped_task.fullmatch(folder.name)):
                 continue
-            try:
-                receipt = tasks.checked_receipt(path, path.stem)
-            except (OSError, ValueError, TypeError, KeyError):
-                continue
-            if (not receipt or receipt["receipt_sha256"] not in needed or receipt.get("task") != folder.name
-                    or (receipt["receipt_sha256"] == proposal) != (folder.name == proposal_task)
-                    or any(receipt.get(field) != specification.get(field) for field in ("role", "model", "skill"))):
-                continue
-            found[receipt["receipt_sha256"]] = (path.relative_to(ancestor), receipt)
-        if found.keys() == needed:
-            return found.values()
+            for path in folder.glob("*.json"):
+                if not re.fullmatch(r"[a-f0-9]{64}", path.stem):
+                    continue
+                try:
+                    receipt = tasks.checked_receipt(path, path.stem)
+                except (OSError, ValueError, TypeError, KeyError):
+                    continue
+                if (not receipt or receipt["receipt_sha256"] not in needed or receipt.get("task") != folder.name
+                        or (receipt["receipt_sha256"] == proposal) != (folder.name == proposal_task)
+                        or any(receipt.get(field) != specification.get(field) for field in ("role", "model", "skill"))):
+                    continue
+                found[receipt["receipt_sha256"]] = (path.relative_to(root), receipt)
+            if found.keys() == needed:
+                return found.values()
     return None
 
 
-def normalize_archived_specifications(ancestor, bundle, operation, previous, code):
+def normalize_archived_specifications(ancestor, bundle, operation, previous, code, *, lineage=()):
     original = previous["answer"]["items"]
     templates = [design.bind_operation_template(item, operation, code) for item in original]
     items, edits = templates, {}
@@ -168,7 +178,7 @@ def normalize_archived_specifications(ancestor, bundle, operation, previous, cod
         if changed:
             edits[f"bound_{kind}_items"] = changed
         items = revised
-    if edits and not archived_author_evidence(ancestor, operation, previous):
+    if edits and not archived_author_evidence(ancestor, operation, previous, lineage=lineage):
         return templates, {}
     return items, edits
 
@@ -180,7 +190,7 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
     uid = unit["id"]
     scope = f"{uid}-{operation}"
     archived = []
-    for ancestor, earlier in ancestors:
+    for index, (ancestor, earlier) in enumerate(ancestors):
         if (unit not in earlier["units"]
                 or any(earlier.get(key) != order.get(key) for key in AUTHOR_EVIDENCE_BINDINGS)
                 or not has_checkpoint(ancestor, scope, "operation-specifications")):
@@ -190,7 +200,7 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
         prior_contract = phase.checkpoint(ancestor, earlier, scope, "operation-contract")
         if ((prior_contract["answer"] == contract["answer"] and not has_checkpoint(ancestor, uid, "specification-review"))
                 or confirmed_contract_case_edit(runner.run, ancestor, order, operation, prior_contract, contract)):
-            archived.append((ancestor, phase.checkpoint(ancestor, earlier, scope, "operation-specifications")))
+            archived.append((ancestor, earlier, index, phase.checkpoint(ancestor, earlier, scope, "operation-specifications")))
     if not archived:
         return None
     try:
@@ -201,10 +211,10 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
         if not str(exc).startswith("SWE3_USPEC_ASSEMBLY:"):
             raise
         rebuilt = None
-    if any(rebuilt == receipt for _, receipt in archived):
+    if any(rebuilt == receipt for *_, receipt in archived):
         return rebuilt
 
-    for ancestor, previous in archived:
+    for ancestor, earlier_order, index, previous in archived:
         earlier = previous["answer"]["items"]
         task, key = previous.get("task", ""), previous.get("key", "")
         prior_receipt_path = ancestor / "tasks" / task / (key + ".json")
@@ -214,7 +224,8 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
             continue
         material = design.operation_sources(bundle, operation)
         code = material.get("code")
-        bound, edits = normalize_archived_specifications(ancestor, bundle, operation, previous, code)
+        lineage = author_evidence_roots(ancestors[index + 1:], earlier_order)
+        bound, edits = normalize_archived_specifications(ancestor, bundle, operation, previous, code, lineage=lineage)
         direct = {req["id"] for req in material["direct"]}
         if ((rebuilt is not None and bound != rebuilt["answer"]["items"])
                 or design.specification_issues(operation, direct, {"items": bound}, scenario=material.get("scenario", {}).get("element"))
@@ -223,8 +234,13 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
                        or design.specification_behavior_issues(bundle, operation, item, code) for item in bound)):
             continue
         if bound == earlier:
-            if rebuilt is None and (author_evidence := archived_author_evidence(ancestor, operation, previous)):
-                for relative, receipt in [*author_evidence, (prior_receipt_path.relative_to(ancestor), previous)]:
+            if rebuilt is None and (author_evidence := archived_author_evidence(ancestor, operation, previous, lineage=lineage)):
+                retained = [*author_evidence, (prior_receipt_path.relative_to(ancestor), previous)]
+                if any((runner.run / relative).exists()
+                       and tasks.checked_receipt(runner.run / relative, receipt["key"]) != receipt
+                       for relative, receipt in retained):
+                    continue
+                for relative, receipt in retained:
                     target = runner.run / relative
                     if not target.exists():
                         tasks.save(target, receipt)

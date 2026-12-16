@@ -528,7 +528,10 @@ def test_swe3_checkpoint_rebinds_only_the_archived_owning_invocation(tmp_path, m
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
 @pytest.mark.parametrize("abbreviated_trigger", [False, True])
-def test_swe3_reuses_sealed_authoring_when_a_task_prompt_changes(tmp_path, monkeypatch, family, abbreviated_trigger):
+@pytest.mark.parametrize("older_receipts", [False, True])
+def test_swe3_reuses_sealed_authoring_when_a_task_prompt_changes(
+    tmp_path, monkeypatch, family, abbreviated_trigger, older_receipts,
+):
     from forge_factory.lrtx.swe3_checkpoint_import import replay_authored_specifications
 
     root, ancestor = tmp_path / "new", tmp_path / "old"
@@ -560,8 +563,9 @@ def test_swe3_reuses_sealed_authoring_when_a_task_prompt_changes(tmp_path, monke
     specification["receipt_sha256"] = tasks.identity(specification)
     swe3_phase.checkpoint(ancestor, order, scope, "operation-contract", lambda: contract)
     swe3_phase.checkpoint(ancestor, order, scope, "operation-specifications", lambda: specification)
-    for receipt in (proposal, correction, specification):
-        tasks.save(ancestor / "tasks" / receipt["task"] / f"{receipt['key']}.json", receipt)
+    evidence_root = tmp_path / "earlier" if older_receipts else ancestor
+    for location, receipt in ((evidence_root, proposal), (evidence_root, correction), (ancestor, specification)):
+        tasks.save(location / "tasks" / receipt["task"] / f"{receipt['key']}.json", receipt)
 
     def replay(*_):
         raise tasks.CheckpointImportMiss("new prompt")
@@ -570,6 +574,10 @@ def test_swe3_reuses_sealed_authoring_when_a_task_prompt_changes(tmp_path, monke
     monkeypatch.setattr(swe3_design, "operation_sources", lambda *_: {"code": code, "direct": []})
     runner = type("Replay", (), {"run": root})()
     ancestors = [(ancestor, order)]
+    if older_receipts:
+        ancestors.append((evidence_root, {**order, "order_sha256": tasks.identity("older")}))
+        unrelated = (evidence_root, {**order, "criteria_sha256": "different"})
+        assert replay_authored_specifications(order, bundle, runner, unit, operation, contract, [ancestors[0], unrelated]) is None
     result = replay_authored_specifications(order, bundle, runner, unit, operation, contract, ancestors)
     if abbreviated_trigger:
         expected = {**item, "statement": item["statement"].replace(alias, operation)}
@@ -588,7 +596,7 @@ def test_swe3_reuses_sealed_authoring_when_a_task_prompt_changes(tmp_path, monke
     with monkeypatch.context() as changes:
         changes.setattr(swe3_design, "specification_behavior_issues", changed_behavior)
         assert replay_authored_specifications(order, bundle, runner, unit, operation, contract, ancestors) is None
-    (ancestor / corrections_path).unlink()
+    (evidence_root / corrections_path).unlink()
     assert replay_authored_specifications(order, bundle, runner, unit, operation, contract, ancestors) is None
 
 
