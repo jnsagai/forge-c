@@ -155,11 +155,13 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
         code = material.get("code")
         templates = [design.bind_operation_template(item, operation, code) for item in earlier]
         triggers = [design.bind_archived_operation_trigger(bundle, operation, item, code) for item in templates]
-        bound = [design.bind_archived_oracle_invocation(bundle, operation, item, code) for item in triggers]
+        oracles = [design.bind_archived_oracle_invocation(bundle, operation, item, code) for item in triggers]
+        bound = [design.bind_archived_called_return_names(bundle, operation, item, code) for item in oracles]
         changed_triggers = [index for index, (before, after) in enumerate(zip(templates, triggers, strict=True), 1)
                             if before != after]
-        changed_oracles = [index for index, (before, after) in enumerate(zip(triggers, bound, strict=True), 1) if before != after]
-        if (changed_triggers or changed_oracles) and not archived_author_evidence(ancestor, operation, previous):
+        changed_oracles = [index for index, (before, after) in enumerate(zip(triggers, oracles, strict=True), 1) if before != after]
+        changed_callees = [index for index, (before, after) in enumerate(zip(oracles, bound, strict=True), 1) if before != after]
+        if (changed_triggers or changed_oracles or changed_callees) and not archived_author_evidence(ancestor, operation, previous):
             continue
         direct = {req["id"] for req in material["direct"]}
         if ((rebuilt is not None and bound != rebuilt["answer"]["items"])
@@ -187,6 +189,8 @@ def replay_authored_specifications(order, bundle, runner, unit, operation, contr
             evidence["bound_trigger_invocation_items"] = changed_triggers
         if changed_oracles:
             evidence["bound_oracle_invocation_items"] = changed_oracles
+        if changed_callees:
+            evidence["bound_called_return_items"] = changed_callees
         return phase.seal_specification_revision(runner.run, previous, bound, evidence)
     return None
 

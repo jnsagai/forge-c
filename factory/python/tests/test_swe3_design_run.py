@@ -5414,6 +5414,31 @@ def test_swe3_detects_a_truncated_family_in_an_explicit_test_invocation(tmp_path
 
 
 @pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
+def test_swe3_checks_the_exact_called_implementation_in_return_predicates(family):
+    from forge_factory.lrtx import swe3_design as design
+
+    operation = f"HAL_{family}_Start_Transfer"
+    callee = f"{family}_DMA_Start_IT"
+    alias = f"{family.title()}DMA_Start_IT"
+    code = {"path": "driver.c", "locator": f"{operation}:L10-L14",
+            "text": f"int {operation}(void) {{ if ({callee}() != HAL_OK) {{ return HAL_ERROR; }} return HAL_OK; }}"}
+    item = {"statement": f"If {alias} returns non-OK, then the {operation} function shall return HAL_ERROR.",
+            "authority": f"Delivered source driver.c#{code['locator']}.", "requirements": [],
+            "oracle": f"Inject a valid supported state where {alias} returns HAL_ERROR. Observe HAL_ERROR."}
+    issue = f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {callee}"
+    assert issue in design.specification_behavior_issues({}, operation, item, code)
+    expected = {**item, "statement": item["statement"].replace(alias, callee), "oracle": item["oracle"].replace(alias, callee)}
+    assert design.bind_archived_called_return_names({}, operation, item, code) == expected
+    assert issue not in design.specification_behavior_issues({}, operation, expected, code)
+    wrong_file = {**item, "authority": item["authority"].replace("driver.c", "other.c")}
+    assert design.bind_archived_called_return_names({}, operation, wrong_file, code) == wrong_file
+    distinct_api = {"functions": {alias: {}}}
+    assert design.bind_archived_called_return_names(distinct_api, operation, item, code) == item
+    ambiguous = {**code, "text": code["text"] + f"\nvoid Wrapper(void) {{ {family.title()}_DMA_Start_IT(); }}"}
+    assert design.bind_archived_called_return_names({}, operation, item, ambiguous) == item
+
+
+@pytest.mark.parametrize("family", ["TIM", "SPI", "ADC"])
 def test_swe3_reference_repair_can_bind_an_unranged_owning_operation(family):
     from forge_factory.lrtx import swe3_design as design
 

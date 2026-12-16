@@ -1767,6 +1767,42 @@ def bind_archived_oracle_invocation(bundle, operation, item, code):
     return {**item, "oracle": oracle[:start] + operation + oracle[end:]}
 
 
+CALLED_RETURN_REFERENCE = re.compile(r"\b([A-Za-z_]\w*_[A-Za-z0-9_]+)(\s+(?i:returns?))\b")
+
+
+def bound_called_return_names(bundle, operation, item, code):
+    """Find exact delivered callees named as returning a result in the specification or oracle."""
+    if not code or code.get("locator", "").partition(":")[0] != operation:
+        return {}
+    cited = {token[1] for token in CALLED_RETURN_REFERENCE.finditer(item["statement"] + "\n" + item["oracle"])}
+    if not cited:
+        return {}
+    text = strip_comments(code.get("text", ""))
+    candidates = set(re.findall(r"\b([A-Za-z_]\w*_[A-Za-z0-9_]+)\s*\(", text)) - {operation}
+    if not candidates or not cites_owning_operation(item["authority"], operation, code):
+        return {}
+    known = {*C_IDENTIFIER.findall(text), *bundle.get("functions", {})}
+    for source in code.get("support", []):
+        known.update(C_IDENTIFIER.findall(strip_comments(source["text"])))
+    by_spelling = defaultdict(set)
+    for name in known:
+        by_spelling[name.replace("_", "").casefold()].add(name)
+    result = {}
+    for alias in cited - known:
+        matches = by_spelling[alias.replace("_", "").casefold()]
+        if len(matches) == 1 and matches <= candidates:
+            result[alias], = matches
+    return result
+
+
+def bind_archived_called_return_names(bundle, operation, item, code):
+    bindings = bound_called_return_names(bundle, operation, item, code)
+    if not bindings:
+        return item
+    return {**item, **{field: CALLED_RETURN_REFERENCE.sub(lambda token: bindings.get(token[1], token[1]) + token[2], item[field])
+                       for field in ("statement", "oracle")}}
+
+
 def bound_citation_symbols(row, operation_code, oracle_suffix, interfaces):
     code = strip_comments(operation_code["text"])
     text = row["response"] + "\n" + row["oracle"]
@@ -2258,6 +2294,10 @@ def specification_behavior_issues(bundle, op, item, operation_code):
             alias = binding[1]
             names = [issue for issue in names if issue.split(":", 2)[1] != alias]
             names.append(f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {op}")
+        if callees := bound_called_return_names(bundle, op, item, operation_code):
+            names = [issue for issue in names if issue.split(":", 2)[1] not in callees]
+            names.extend(f"SWE3_VENDOR_IDENTIFIER:{alias}:use the exact delivered identifier {callee}"
+                         for alias, callee in sorted(callees.items()))
     behavior = (repeated_call_effect_issues(item["statement"])
                 + preserved_register_oracle_issues(item)
                 + unsupported_pointer_obligation_issues(item)
