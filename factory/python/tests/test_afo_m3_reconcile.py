@@ -82,12 +82,26 @@ def test_ordinary_consumers_exclude_private_rows_before_callbacks(admitted):
     assert dispatch.reconcile_inflight(store, unexpected) == []
     with pytest.raises(Refused, match="ORDINARY_LAUNCH_COMMAND_REQUIRED"):
         dispatch.adopt(store, injected, "fixture-native-id")
+    assert store.order(order_id)["state"] == "ADMITTED"
+    assert dispatch.reconcile_running(store, unexpected, recover=unexpected) == []
     store.transition(order_id, "RUNNING", "fixture")
     assert dispatch.reconcile_running(store, unexpected, recover=unexpected) == []
     assert dispatch.enforce_deadlines(store, None, client=unexpected) == []
     store.transition(order_id, "VALIDATING", "fixture")
     assert dispatch.validate(store, unexpected) == []
     assert store.commands()[0]["state"] == "IN_FLIGHT"
+
+
+def test_reconcile_empty_ordinary_queue_still_observes_native_inventory(tmp_path):
+    store = Store(tmp_path / "ordinary.sqlite3")
+    calls = []
+
+    def view():
+        calls.append("view")
+        return []
+
+    assert dispatch.reconcile_running(store, view) == []
+    assert calls == ["view"]
 
 
 def test_controller_adapter_keeps_existing_outbox_nonce_and_explicit_phase_name(admitted):

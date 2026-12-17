@@ -366,8 +366,16 @@ def reconcile_running(store: Store, view, recover=None) -> list[dict]:
     out = []
     orders = store.orders(("RUNNING",))
     ordinary = [order for order in orders if order["launch_scope"] is None]
-    if orders and not ordinary:
-        return out
+    if not ordinary:
+        if orders:
+            return out
+        with store.tx() as c:
+            private_only = c.execute(
+                "SELECT EXISTS (SELECT 1 FROM afo_work_orders WHERE launch_scope IS NOT NULL)"
+                " AND NOT EXISTS (SELECT 1 FROM afo_work_orders WHERE launch_scope IS NULL)"
+            ).fetchone()[0]
+        if private_only:
+            return out
     runs = view()
     for order in ordinary:
         try:
