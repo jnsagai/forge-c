@@ -2126,9 +2126,25 @@ def test_ended_settlement_migration_and_ordered_release(launch_effect_fixture):
             receipt, execution = settle._new_settlement(connection, projection, proof, provider, at.isoformat(), ended_cause=cause)
             store._migrate_private_settlement_in(connection, ended=True)
             assert owner._check_queue(connection, marker, expected_version=15, allow_ended=True) == 15
-            for wrong_cause in ({**cause, "extra": 1}, {**cause, "control": {**cause["control"], "epoch": None}},
-                                {**cause, "control": {**cause["control"], "epoch": original["operations_epoch"]}}):
-                forged = {**receipt, "ended_cause": wrong_cause}
+            deadline = projection.reservation.job["deadline_epoch"]
+            expired = {"kind": "EXPIRED", "observed_at": cause["observed_at"], "deadline_epoch": deadline,
+                       "control": {**cause["control"], "mode": "RUNNING", "epoch": original["operations_epoch"]}}
+            late = datetime.fromtimestamp(deadline + 1, UTC).isoformat(timespec="microseconds")
+            wrong_causes = (
+                {**cause, "extra": 1},
+                {**cause, "control": {**cause["control"], "epoch": None}},
+                {**cause, "control": {**cause["control"], "epoch": original["operations_epoch"]}},
+                expired,
+            )
+            forged_rows = [{**receipt, "ended_cause": invalid} for invalid in wrong_causes]
+            forged_rows.extend((
+                {**receipt, "schema": "forge-c/private-prepared-native-settlement/1"},
+                {**receipt, "terminal_proof": {**proof, "run_id": "different-disposable-run"}},
+                {**receipt, "terminal_proof": {**proof, "lease_epoch": original["lease_epoch"] + 1}},
+                {**receipt, "settled_at": late,
+                 "ended_cause": {**expired, "observed_at": late, "deadline_epoch": deadline - 1}},
+            ))
+            for forged in forged_rows:
                 with pytest.raises(sqlite3.IntegrityError, match=settle.SETTLEMENT_HELD):
                     connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
                                        (receipt["job_id"], queue.PRIVATE_SETTLEMENT_KIND,

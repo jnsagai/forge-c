@@ -966,6 +966,9 @@ conductor.main()
             if historical_terminal:
                 cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
                 protected = _historical_fingerprint(root, detail, journal, envelope)
+                _invoke_historical_settlement(executable, root, envelope, checked_at=cutoff, expected=2, finalize=True,
+                                              fault="forbid-grant-verification")
+                native_evidence["ended_writer_refused_v14"] = True
                 if time_scoped_signer:
                     _invoke_historical_settlement(executable, root, envelope, checked_at=cutoff,
                                                   expected=2, fault="time-scoped-signer")
@@ -2495,6 +2498,25 @@ raise SystemExit(status)
     cold_hashes = []
     try:
         if kind == "stop":
+            saved_journal = journal.read_bytes()
+            try:
+                _replace_historical_signer(root, queue, journal, detail, before)
+                altered = _historical_fingerprint(root, detail, journal, envelope)
+                assert invoke(at, 2, "forbid-http") == held
+                assert _historical_fingerprint(root, detail, journal, envelope) == altered
+            finally:
+                journal.write_bytes(saved_journal)
+            saved_queue = queue.read_bytes()
+            for assignment in ("holder='different-disposable-job'", "epoch=epoch+1"):
+                try:
+                    with closing(sqlite3.connect(queue)) as connection, connection:
+                        connection.execute(f"UPDATE afo_resource_ownership SET {assignment} WHERE resource='inference'")
+                    altered = _historical_fingerprint(root, detail, journal, envelope)
+                    assert invoke(at, 2, "forbid-http") == held
+                    assert _historical_fingerprint(root, detail, journal, envelope) == altered
+                finally:
+                    queue.write_bytes(saved_queue)
+            assert _historical_fingerprint(root, detail, journal, envelope) == protected
             sidecar.write_bytes(bytes(1024))
             foreign = _historical_fingerprint(root, detail, journal, envelope)
             assert invoke(at, 2, "forbid-http") == held
@@ -2540,6 +2562,7 @@ raise SystemExit(status)
         assert stored[3] == digest(record) == reply["settlement_sha256"]
         assert record["ended_cause"]["kind"] == kind.upper() and record["reason"] == "PRIVATE_LAUNCH_AUTHORITY_ENDED"
         assert record["terminal_proof"]["status"] == "VERIFIED_ENDED_TERMINAL"
+        assert record["terminal_proof"]["native_state"] == native["native_state"]
         assert after["afo_attempts"][0][3] == "CANCELLED"
         assert [row[3] for row in after["afo_lifecycle_events"][-2:]] == ["afo.attempt_cancelled", "afo.state_blocked"]
         assert len(after["afo_lifecycle_events"]) == len(before["afo_lifecycle_events"]) + 2
@@ -2551,7 +2574,8 @@ raise SystemExit(status)
                 "ended_writer_terminal_after_authority": native_gate is not None,
                 "ended_writer_late_intake_utc": receipt_after_authority,
                 "ended_writer_original_cutoff_epoch": cutoff,
-                "ended_writer_refused_concurrent_control_and_cre": kind == "stop"}, after
+                "ended_writer_refused_concurrent_control_and_cre": kind == "stop",
+                "ended_writer_refused_altered_signer_holder_and_epoch": kind == "stop"}, after
     finally:
         if kind == "revoked":
             revocations.unlink()
@@ -2764,7 +2788,7 @@ def _historical_fingerprint(root, detail, journal, envelope):
     return {path: sha256_file(path) if path.exists() else None for path in protected}
 
 
-def _invoke_historical_settlement(executable, root, envelope, *, expected=0, checked_at=0, fault="none"):
+def _invoke_historical_settlement(executable, root, envelope, *, expected=0, checked_at=0, fault="none", finalize=False):
     child = """
 import json
 import os
@@ -2876,8 +2900,9 @@ if fault == "time-scoped-signer":
     assert rejections and rejections[0][1] == prepared.LAUNCH_AUTHORITY_UNVERIFIED
 raise SystemExit(status)
 """
+    action = "--finalize-ended-private-native" if finalize else "--settle-ended-private-native"
     options = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
-               "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1", "--settle-ended-private-native"]
+               "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1", action]
     run = subprocess.run(executable + ["-c", child, str(checked_at), str(root), fault, str(expected), *options], cwd=REPO_ROOT,
                          capture_output=True, text=True, timeout=60, check=False)
     lines = run.stderr.splitlines()
@@ -3108,9 +3133,10 @@ def main():
     parser.add_argument("--historical-time-scoped-signer", action="store_true")
     parser.add_argument("--ended-native-settlement", choices=("stop", "revoked", "expired"))
     args = parser.parse_args()
+    ended_outcomes = {"healthy", "failed"} if args.ended_native_settlement == "revoked" else {"healthy"}
     if args.ended_native_settlement and (not args.native_terminal_settlement_proof or args.historical_terminal_settlement
-                                         or args.terminal_settlement_outcome != "healthy"):
-        parser.error("--ended-native-settlement requires the healthy terminal settlement venue")
+                                         or args.terminal_settlement_outcome not in ended_outcomes):
+        parser.error("--ended-native-settlement needs healthy terminal settlement, or a failed run for revocation")
     if args.historical_time_scoped_signer and not args.historical_terminal_settlement:
         parser.error("--historical-time-scoped-signer requires the historical terminal settlement proof")
     if args.historical_terminal_settlement and (not args.native_terminal_settlement_proof or args.terminal_settlement_outcome != "healthy"):
