@@ -89,7 +89,7 @@ def evidence_bytes(output_fd, order):
 
 
 @contextmanager
-def _renderer(toolchain):
+def _toolchain_files(toolchain):
     java = Path(toolchain["java"])
     jar = Path(toolchain["jar"])
     if java.resolve(strict=True) != java or jar.resolve(strict=True) != jar:
@@ -102,17 +102,42 @@ def _renderer(toolchain):
         if (not stat.S_ISREG(java_info.st_mode) or java_info.st_uid != 0 or java_info.st_mode & 0o022
                 or not java_info.st_mode & stat.S_IXUSR or sha256_file(Path(f"/proc/self/fd/{java_fd}")) != toolchain["java_sha256"]):
             raise Refused("PREFLIGHT_EXECUTION_TOOLCHAIN_CHANGED")
+        jar_dir = stack.enter_context(progress._directory(jar.parent))
+        source_fd = os.open(jar.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=jar_dir)
+        source = stack.enter_context(os.fdopen(source_fd, "rb"))
+        source_info = os.fstat(source.fileno())
+        if not stat.S_ISREG(source_info.st_mode) or source_info.st_size > MAX_JAR_BYTES:
+            raise Refused("PREFLIGHT_EXECUTION_TOOLCHAIN_CHANGED")
+        yield java_fd, source
+
+
+def _jar_chunks(source):
+    total = 0
+    while chunk := source.read(64 * 1024):
+        total += len(chunk)
+        if total > MAX_JAR_BYTES:
+            raise Refused("PREFLIGHT_EXECUTION_TOOLCHAIN_CHANGED")
+        yield chunk
+
+
+def verify_toolchain(toolchain):
+    from hashlib import sha256
+
+    with _toolchain_files(toolchain) as (_, source):
+        digest = sha256()
+        for chunk in _jar_chunks(source):
+            digest.update(chunk)
+        if digest.hexdigest() != toolchain["jar_sha256"]:
+            raise Refused("PREFLIGHT_EXECUTION_TOOLCHAIN_CHANGED")
+
+
+@contextmanager
+def _renderer(toolchain):
+    with _toolchain_files(toolchain) as (java_fd, source), ExitStack() as stack:
         jar_fd = os.memfd_create("forge-plantuml", os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
         stack.callback(os.close, jar_fd)
-        source_fd = os.open(jar, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with (os.fdopen(source_fd, "rb") as source, os.fdopen(os.dup(jar_fd), "wb") as target):
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode) or os.fstat(source.fileno()).st_size > MAX_JAR_BYTES:
-                raise Refused("PREFLIGHT_EXECUTION_TOOLCHAIN_CHANGED")
-            total = 0
-            while chunk := source.read(64 * 1024):
-                total += len(chunk)
-                if total > MAX_JAR_BYTES:
-                    raise Refused("PREFLIGHT_EXECUTION_TOOLCHAIN_CHANGED")
+        with os.fdopen(os.dup(jar_fd), "wb") as target:
+            for chunk in _jar_chunks(source):
                 target.write(chunk)
         fcntl.fcntl(jar_fd, F_ADD_SEALS, IMMUTABLE_SEALS)
         if fcntl.fcntl(jar_fd, F_GET_SEALS) & IMMUTABLE_SEALS != IMMUTABLE_SEALS:
@@ -370,13 +395,19 @@ def _result_status(native, output_fd, intent, result, terminal, requested):
     with _directory(output_fd, intent["order"]) as reports, _directory(output_fd, "attempts") as attempts:
         report = evidence.read_sealed(result["input_sha256"] + ".json", dir_fd=reports)
         attempt = evidence.read_sealed(intent["nonce"][:32] + ".json", dir_fd=attempts)
-    if (not evidence.completion_matches(report, attempt) or result["attempt_sha256"] != attempt["sha256"]
-            or result["evidence_sha256"] != report["sha256"]
-            or any(result[key] != attempt[key] for key in ("checked", "cached", "pending", "order", "status"))):
+    if not matches_result(report, attempt, result):
         raise Refused("PREFLIGHT_EXECUTION_RESULT_INVALID")
     current = list(checkpoints(native.detail, native.order))
     expected = evidence.identity({"order": intent["order"], "runtime": report["runtime"], "entries": current})
     return result["status"] if report["input"] == expected else "VERSION_CONFLICT"
+
+
+def matches_result(report, attempt, result):
+    counters = ("checked", "cached", "pending")
+    return (evidence.completion_matches(report, attempt) and result["attempt_sha256"] == attempt["sha256"]
+            and result["evidence_sha256"] == report["sha256"]
+            and all(type(result[key]) is int and type(attempt[key]) is int for key in counters)
+            and all(result[key] == attempt[key] for key in (*counters, "order", "status")))
 
 
 def _settlement_body(native, output_fd, records, intent, launch, bound, terminal):

@@ -15,7 +15,7 @@ from forge_factory.lrtx import structured, swe3_design as design, swe3_phase as 
 from forge_factory.lrtx import swe3_preflight_progress as progress
 from forge_factory.lrtx.heterogeneous_preflight import (
     ATTEMPT_SCHEMA, COMPLETE, POINTER_SCHEMA, REPORT_SCHEMA, CycleCancelled, CycleTimeout, ManagedOutput, Policy,
-    Resources, SnapshotChanged, WorkerBusy, admission, checkpoint, completion_matches, lease, read_sealed,
+    Resources, SnapshotChanged, WorkerBusy, admission, checkpoint, checkpoints, completion_matches, lease, read_sealed,
     require_ordinary_namespace, require_ordinary_output, runtime_fingerprints, worker_directory,
 )
 from forge_factory.lrtx.swe3_order import load_order
@@ -30,24 +30,6 @@ class ContractCheck:
     def perform(self, role, task, instructions, sources, schema, verify, **kwargs):
         self.issues = structured.validate(self.answer, schema) or verify(self.answer)
         return {"answer": self.answer}
-
-
-def checkpoints(detail, order):
-    seen = set()
-    for unit in order["units"]:
-        uid, component = unit["id"], unit["component"]
-        for operation in (row["operation"] for row in unit["operations"]):
-            scope = f"{uid}-{operation}"
-            for kind in ("operation-contract", "operation-specifications"):
-                if (detail / "stages" / f"unit-{scope}-{kind}.json").exists():
-                    yield kind, unit, operation, phase.checkpoint(detail, order, scope, kind)
-        for scope, kind in ((uid, "static"), (uid, "dynamic"), (component, "static")):
-            if (scope, kind) in seen or not (detail / "stages" / f"unit-{scope}-{kind}.json").exists():
-                continue
-            seen.add((scope, kind))
-            receipt = phase.checkpoint(detail, order, scope, kind)
-            for view, body in ({f"{scope}-static": receipt} if "answer" in receipt else receipt).items():
-                yield "diagram", unit, view, body
 
 
 def preflight(detail, output, jobs):

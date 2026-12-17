@@ -1,13 +1,15 @@
+import json
 import os
 import shutil
 import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
 from forge_factory.afo.durable import Refused
-from forge_factory.common import sha256_file
+from forge_factory.common import REPO_ROOT, sha256_file
 from forge_factory.lrtx import (
     swe3_order, swe3_phase, swe3_preflight_cohort as cohort, swe3_preflight_progress as progress,
     swe3_preflight_selection as selection, swe3_preflight_service as service, swe3_tasks as tasks,
@@ -22,10 +24,11 @@ def managed_selection(create_case):
     service.manager.manager_identity()
     from swe3_cpu_preflight import design
 
-    def prepare(*, checks=3, attempts=3, cycle=1, render_archive=None):
-        jar = design.plantuml_jar()
+    def prepare(*, checks=3, attempts=3, cycle=1, render_archive=None, toolchain_jar=None):
+        canonical_jar = design.plantuml_jar()
         launcher = shutil.which("java")
-        assert jar is not None and launcher is not None
+        assert canonical_jar is not None and launcher is not None
+        jar = shutil.copyfile(canonical_jar, toolchain_jar) if toolchain_jar else canonical_jar
         java, jar = Path(launcher).resolve(strict=True), Path(jar).resolve(strict=True)
         case = create_case(native=True, render_archive=render_archive, resources={"cpu_ids": [min(os.sched_getaffinity(0))],
                            "memory_max_mib": 512}, toolchain={"java": str(java), "java_sha256": sha256_file(java),
@@ -227,13 +230,41 @@ def test_guard_expiry_at_final_commit_leaves_unselectable_stage(managed_selectio
     with pytest.raises(Refused, match="SELECTION_UNAVAILABLE"):
         progress.change_reader(case.detail, case.output, "attach", digest)
     assert stage.is_file()
+    assert service.settle_gated(case.detail, case.output)["status"] == "SETTLED"
+    assert stage.is_file()
     assert selection.select_gated(*_arguments(case), 1, digest)["status"] == "SELECTED"
     assert not stage.exists()
 
 
+def test_replaced_operations_lock_cannot_select_or_attach_under_the_same_signed_authority(managed_selection):
+    case = managed_selection()
+    digest = _completed(case)["evidence_sha256"]
+    lock = case.authority.directory / "operations.lock"
+    original = lock.with_suffix(".fixture-original")
+    with case.intent.lock():
+        lock.rename(original)
+        lock.touch(mode=0o600)
+        try:
+            with pytest.raises(Refused, match="SELECTION_OPERATIONS_LOCK_CHANGED"):
+                selection.select_gated(*_arguments(case), 1, digest)
+            assert not (case.root / "attempt-1-managed-selected.json").exists()
+        finally:
+            original.replace(lock)
+    selection.select_gated(*_arguments(case), 1, digest)
+    with case.intent.lock():
+        lock.rename(original)
+        lock.touch(mode=0o600)
+        try:
+            with pytest.raises(Refused, match="SELECTION_OPERATIONS_LOCK_CHANGED"):
+                progress.change_reader(case.detail, case.output, "attach", digest)
+            assert not (case.detail / progress.STATE).exists()
+        finally:
+            original.replace(lock)
+
+
 @pytest.mark.parametrize("change", ["epoch", "expiry", "reordered_checkpoints"])
 def test_advisory_projection_drops_attachment_when_live_scope_changes(managed_selection, monkeypatch, change):
-    import swe3_cpu_preflight as worker
+    from forge_factory.lrtx import heterogeneous_preflight as evidence
 
     case = managed_selection(checks=2, cycle=2)
     archive = Path(os.environ["FORGE_HET_NATIVE_REVIEW_FIXTURE"])
@@ -250,13 +281,110 @@ def test_advisory_projection_drops_attachment_when_live_scope_changes(managed_se
     if change == "epoch":
         case.intent.set("STOPPED", actor="fixture-owner", reason="exercise selection fence")
     elif change == "expiry":
+        validated_inputs = False
+        current_inputs = selection._current_inputs
+
+        def verify_then_expire(*args):
+            nonlocal validated_inputs
+            current_inputs(*args)
+            validated_inputs = True
+
         class ExpiredClock(datetime):
             @classmethod
             def now(cls, tz=None):
-                return datetime.now(tz) + timedelta(minutes=10)
+                now = datetime.now(tz)
+                return now + timedelta(minutes=10) if validated_inputs else now
 
+        monkeypatch.setattr(selection, "_current_inputs", verify_then_expire)
         monkeypatch.setattr(selection, "datetime", ExpiredClock)
     else:
-        checkpoints = worker.checkpoints
-        monkeypatch.setattr(worker, "checkpoints", lambda detail, bound: reversed(list(checkpoints(detail, bound))))
+        checkpoints = evidence.checkpoints
+        monkeypatch.setattr(evidence, "checkpoints", lambda detail, bound: reversed(list(checkpoints(detail, bound))))
     assert _project(case) == (None, None)
+
+
+def test_native_stage_environment_attaches_without_importing_the_worker_cli(managed_selection):
+    case = managed_selection()
+    digest = _completed(case)["evidence_sha256"]
+    selection.select_gated(*_arguments(case), 1, digest)
+    progress.change_reader(case.detail, case.output, "attach", digest)
+    program = """
+from importlib.util import find_spec
+from pathlib import Path
+import json
+import sys
+from forge_factory.lrtx import swe3_order, swe3_phase, swe3_preflight_progress as progress, swe3_tasks as tasks
+
+assert find_spec('swe3_cpu_preflight') is None
+detail = Path(sys.argv[1])
+order = swe3_order.load_order(detail)
+unit = order['units'][0]
+operation = unit['operations'][0]['operation']
+receipt = swe3_phase.checkpoint(detail, order, f\"{unit['id']}-{operation}\", 'operation-specifications')
+with progress.stage_scope(detail, True, None):
+    candidate = progress.candidate(detail, unit['id'], operation, receipt)
+    swe3_phase.publish(detail, 'specification', 'RUNNING', 1, 5,
+                       unit=unit['id'], operation=operation, cpu_candidate=candidate)
+print(json.dumps([tasks.read(detail / progress.STATUS)['cpu_preflight'],
+                  tasks.read(detail / progress.HISTORY)['specification']['cpu_preflight']]))
+"""
+    launched = subprocess.run([sys.executable, "-B", "-c", program, str(case.detail)],
+                              cwd=case.detail.parent / "workspace", timeout=20, check=True, text=True, capture_output=True,
+                              env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "factory/python"),
+                                   "FORGE_REPO_ROOT": str(REPO_ROOT)})
+    assert json.loads(launched.stdout) == [{"report_sha256": digest, "operations": 1, "findings": 0}] * 2
+
+
+def test_no_diagram_attachment_suppresses_changed_nonregular_toolchain(managed_selection, tmp_path):
+    jar = tmp_path / "private-toolchain.jar"
+    case = managed_selection(toolchain_jar=jar)
+    digest = _completed(case)["evidence_sha256"]
+    selection.select_gated(*_arguments(case), 1, digest)
+    progress.change_reader(case.detail, case.output, "attach", digest)
+    assert all(_project(case))
+    jar.unlink()
+    os.mkfifo(jar, mode=0o600)
+    with pytest.raises(Refused, match="EXECUTION_TOOLCHAIN_CHANGED"):
+        progress.change_reader(case.detail, case.output, "attach", digest)
+    assert _project(case) == (None, None)
+    (case.detail / progress.STATE).write_text("corrupt reader state\n")
+    assert service.settle_gated(case.detail, case.output)["status"] == "SETTLED"
+
+
+def test_new_selection_refuses_malformed_predecessor(managed_selection):
+    case = managed_selection()
+    digest = _completed(case)["evidence_sha256"]
+    selection.select_gated(*_arguments(case), 1, digest)
+    _completed(case)
+    selected = case.root / "attempt-1-managed-selected.json"
+    selected.write_bytes(cohort._encode({"schema": selection.SCHEMA, "ordinal": 1}))
+    with pytest.raises(Refused, match="SELECTION_RECORD_INVALID"):
+        selection.select_gated(*_arguments(case), 2, digest)
+    assert not (case.root / "attempt-2-managed-selected.json").exists()
+
+
+@pytest.mark.parametrize("corruption", ["boolean_exit", "witness_counts"])
+def test_settled_receipt_must_keep_typed_exit_and_exact_attempt_witness(managed_selection, corruption):
+    case = managed_selection()
+    result = _completed(case)
+    state_path = case.root / cohort.STATE
+    state = tasks.read(state_path)
+    row = state["settled"][0]
+    intent = row["intent"]
+    settlement_path = case.root / cohort.control_name(intent, cohort.SETTLEMENT)
+    settlement = tasks.read(settlement_path)
+
+    def reseal(path, document):
+        path.write_bytes(cohort._encode({key: value for key, value in document.items() if key != "sha256"}))
+        return tasks.read(path)["sha256"]
+
+    if corruption == "boolean_exit":
+        settlement["terminal"]["exit_code"] = True
+    else:
+        result["cached"] = 1
+        settlement["managed_result_sha256"] = reseal(case.root / cohort.control_name(intent, cohort.RESULT), result)
+    row["settlement_sha256"] = reseal(settlement_path, settlement)
+    reseal(state_path, state)
+    with pytest.raises(Refused, match="SELECTION_PROOF_INVALID"):
+        selection.select_gated(*_arguments(case), 1, result["evidence_sha256"])
+    assert not (case.root / "attempt-1-managed-selected.json").exists()

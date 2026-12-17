@@ -115,6 +115,26 @@ def checkpoint(deadline: float) -> None:
         raise CycleTimeout("PREFLIGHT_CYCLE_DEADLINE")
 
 
+def checkpoints(detail, order):
+    from .swe3_phase import checkpoint as native_checkpoint
+
+    seen = set()
+    for unit in order["units"]:
+        uid, component = unit["id"], unit["component"]
+        for operation in (row["operation"] for row in unit["operations"]):
+            scope = f"{uid}-{operation}"
+            for kind in ("operation-contract", "operation-specifications"):
+                if (detail / "stages" / f"unit-{scope}-{kind}.json").exists():
+                    yield kind, unit, operation, native_checkpoint(detail, order, scope, kind)
+        for scope, kind in ((uid, "static"), (uid, "dynamic"), (component, "static")):
+            if (scope, kind) in seen or not (detail / "stages" / f"unit-{scope}-{kind}.json").exists():
+                continue
+            seen.add((scope, kind))
+            receipt = native_checkpoint(detail, order, scope, kind)
+            for view, body in ({f"{scope}-static": receipt} if "answer" in receipt else receipt).items():
+                yield "diagram", unit, view, body
+
+
 def worker_directory(path: Path, *, create=False) -> None:
     """Validate opt-in worker directories before opening their records."""
     if path.absolute() != path.resolve():
@@ -231,7 +251,7 @@ def read_selection(directory: Path, order: str, *, pointer: dict | None = None, 
         return _read_selection(location, attempts, order, pointer)
 
 
-def _read_selection(location, attempts, order, pointer):
+def _read_selection(location, attempts, order, pointer, *, include_attempt=False):
     if pointer is None:
         pointer = read_sealed("latest.json", dir_fd=location)
     elif pointer.get("sha256") != identity({key: value for key, value in pointer.items() if key != "sha256"}):
@@ -249,7 +269,7 @@ def _read_selection(location, attempts, order, pointer):
     if ((report.get("order"), report.get("input"), report.get("sha256")) != (order, key, receipt)
             or not completion_matches(report, attempt)):
         raise ValueError("Preflight report does not match the completed attempt")
-    return pointer, report
+    return (pointer, report, attempt) if include_attempt else (pointer, report)
 
 
 def inspection_evidence(order: str, specifications: dict, directory: Path | None = None) -> dict | None:

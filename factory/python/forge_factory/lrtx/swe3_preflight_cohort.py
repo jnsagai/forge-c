@@ -260,10 +260,9 @@ def _inventory(fd, *, service=False, recover=True):
         raise Refused("PREFLIGHT_COHORT_WORKER_LOCK_INVALID")
     records = {name: _read(fd, name)[1] for name in names - {"worker.lock", "preflight"}}
     for staging in stages:
-        if staging in records:
-            if recover:
-                os.unlink(staging, dir_fd=fd)
-                os.fsync(fd)
+        if staging in records and recover and not staging.endswith(f"-{SELECTED}.stage"):
+            os.unlink(staging, dir_fd=fd)
+            os.fsync(fd)
             records.pop(staging)
     return records
 
@@ -378,7 +377,7 @@ def _execution_state(records, marker, initial, manifest, settings, *, now, issue
     if not isinstance(settled, list) or len(settled) > MAX_ATTEMPTS:
         raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
     expected = initial.copy()
-    permitted = {MARKER, STATE}
+    permitted = {MARKER, STATE, STATE_STAGE}
     previous_start = issued
     retained = 0
     for ordinal in range(1, len(settled) + (2 if pending is not None else 1)):
@@ -398,9 +397,9 @@ def _execution_state(records, marker, initial, manifest, settings, *, now, issue
                 or elapsed > min(settings.deadline_seconds * 1000, limits["elapsed_ms"] - expected["elapsed_reserved_ms"])
                 or intent != _launch(manifest, initial["cohort"], elapsed, checks, start, _restore_clock(intent), ordinal=ordinal)):
             raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
-        permitted |= {control_name(intent, name) for name in EXECUTION_RECORDS}
+        controls = {control_name(intent, name) for name in EXECUTION_RECORDS}
         if completed:
-            permitted.add(control_name(intent, SELECTED))
+            controls.add(control_name(intent, SELECTED))
             raw = records.get(control_name(intent, SETTLEMENT))
             receipt = strict_json(raw, MAX_RECORD) if raw is not None else None
             if (not isinstance(receipt, dict) or receipt.get("sha256") != row["settlement_sha256"]
@@ -410,6 +409,7 @@ def _execution_state(records, marker, initial, manifest, settings, *, now, issue
             retained = receipt.get("bytes_retained")
             if type(retained) is not int or not 0 <= retained <= limits["bytes"]:
                 raise Refused("PREFLIGHT_COHORT_SETTLEMENT_INVALID")
+        permitted |= controls | {f".{name}.stage" for name in controls}
         expected["generation"] = ordinal
         expected["attempts_reserved"] = ordinal
         expected["elapsed_reserved_ms"] += elapsed

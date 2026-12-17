@@ -142,9 +142,17 @@ The version 4 signed manifest enables the existing deterministic checker inside 
 
 The same native order completed five checks across two managed invocations. The first completed three. The second reused those three results and completed the last two. The resulting deterministic report matched the ordinary offline reference byte for byte. The controller recovered a durable settlement after unit unload and established closure of a cancelled worker and its owned Java process. A change to the complete checkpoint snapshot produces a version conflict.
 
-This evidence is private and unselected. The managed worker and its settlement do not create a native selection pointer. Selecting these reports is a separate qualification checkpoint, including the native attachment fence and the independent Inspector comparison. The production route has no dependency on this optional CPU work. [Execution review and reproduction](https://github.com/jnsagai/forge-c/pull/59)
+The worker and its settlement leave the report private. The owner can separately select an eligible settled result for the private reader. [Execution review and reproduction](https://github.com/jnsagai/forge-c/pull/59)
 
 Source `c84b716472107c0e087dc8e8ba64e5f53d16be33` passed all 685 scoped regression cases with no failures or skips, all 41 service and line startup cases, and all 15 static design checks. Scoped JUnit SHA-256 `f9df54c220ade79b0756e51d4e40884547c285e0981ce8029ce7e155f3d8847c`. The independent execution audit reproduced the two-attempt run. Subsequent independent controls verified terminal identity on retry and proved that a durable unsent settlement prevents redispatch after an interrupted state write and a UTC rollback.
+
+### Selecting and attaching a private managed result
+
+The private controller's `select_gated` verifies the latest settled attempt, the original operations lock, signed authority, worker deadlines and exact order and report before making an immutable per-attempt eligibility receipt. The worker's reserved path keeps this receipt at the worker root. The ordinary offline reader uses its own `latest.json` and refuses the managed namespace.
+
+Attach on the prepared order takes the report digest and verifies the current receipt and live authority. Detach advances the private reader generation and clears both native progress views. The report and eligibility receipt remain available on disk. A later selection leaves the existing reader on its captured ordinal until explicit attachment. Expired authority or a mismatched checkpoint snapshot suppresses attachment at the next publication. The owner can also detach an idle order or recheck it through the settlement poll.
+
+The private fixture uses zero live model calls and compares the native Inspector packets, verdict and sealed source through disabled, attached and detached states. A separate fresh Python process exercises publication with the package path in the generated stage command. Authenticated Fabro integration remains a separate qualification step. [Managed selection plan and review](https://github.com/jnsagai/forge-c/pull/59)
 
 ## Isolated rehearsal and rollback
 
