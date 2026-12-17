@@ -52,3 +52,29 @@ Combined source `1d6e76f9ee3b207279ca6f7f7291f371ed518c6d` passed 99 tests in th
 | --- | --- |
 | Combined signed intake and inventory regressions | c0f91c1002e3dad2a7c88eaf5d80d55de1a702c1ccf113237cacf83754d93891 |
 | Historical HAL archive checkpoint follow-up | f052998d474ca01680b09b5ce794963f5839da1deafa57d4162f580f31de740b |
+
+## Stage 9 closure for isolated claim implementation
+
+Fresh Codebase Details and Implementation Readiness Goldfish reviewed `0fc3ae81` against `1d6e76f9`. They held the claim pending the missing scheduler heartbeat in the receipt, the v11-without-projection behavior, and the distinction between an authorized commit that finishes late and a fresh replay. They identified two concrete source gaps. Published parked intake could accept a differently signed order on the same queue, and SQLite conflict replacement required guards for both the old and new sides of an update.
+
+The bounded follow-up assessed `ea08217e7026eafeb489b02150924d71515b5668` and the queue fix `e0c6e84d`. Both reviewers cleared their findings for local implementation. The receipt now includes its original lease heartbeat. Exact eligible v10 creates the claim and exact v11 replays or holds. The response distinguishes commit-entry authority, uncertain completion and fresh replay. Every enrolled intake reopen matches its original order and envelope before opening SQLite. The reviewed v11 design also requires protected old and new identities on replacement checks. Crash rollback, lost responses, v11 writer and replay, direct mutation refusal and the zero-native-effect regression remain required on the final candidate.
+
+## Original CRE journal and final signed authority
+
+PR #59 now binds the original CRE directory and database through the product-signed manifest and reads its indexed journal history under the joined worker and operations fence. An independent Goldfish repeated the probe on clean combined source `fc733c5c07b91b6341c11c5875970c30cadaff22`. Both runs returned `PRIVATE_PREPARED_JOURNAL_UNVERIFIED` for a byte-identical copy substituted after SQLite opened the original. The authentic journal remained unchanged. The queue inspection showed one parked order, zero attempts and zero outbox rows. Both native inventories were empty. Five prepared files and three worker records retained their digests.
+
+PR #60 now returns the exact signed worker time bounds after checking its retained descriptors and grant. PR #59 samples time after the last journal read and compares that sample with the joined signed interval without rounding the issue time. The combined probe on `c67302cddb7e3c7e2d0cafc370a6502bda2a4275` returned `PRIVATE_PREPARED_EXPIRED` when a fixture clock reached cutoff during the last read. The fixture again verified the original journal and rejected the replacement. Both Fabro inventories remained empty. This is the verification callback that the claim writer will call at commit entry.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Original signed-journal result at fc733c5c | c5c628faf1a3877931a32c3efa5c8c110dfdb971d0019639c7bfa59ed158310a |
+| Independent signed-journal rerun | 9c7deffd785adef84381c73e18ed136f70f6897877756790f412459ed84c15b8 |
+| Independent signed-journal process trace | 42c733ce200dea5860a51b1cc481a94a4551317fd65961fb3e1ac0c426aa4a74 |
+| Signed-journal and final cutoff result at c67302cd | 2598f01cba83749e6ed536559c0b77fa638c82325f9004662ab61e46df8fc823 |
+| Signed-journal and final cutoff process trace | cf0247f6eb23c5e746a53f84d6f3c975c28b4ef2434bc8d2203466a154d59e6d |
+| Independent signed-journal and final cutoff rerun | 10f69e7404603064bd457bef1cb981dabea1e5ac5982f82767e7795a501d4c1c |
+| Independent signed-journal and final cutoff process trace | 54fa1820dfad5f2e0be78f4b8eaa6f72792164fcbc3e389320590d08e2c8bfb1 |
+| Final container regression | 26a481d2f761833c0edc9e2a818d5cfbb5e0030a2f2db76df7af3e7ee5ab787a |
+| Same-source archive and migration regressions | bd31dfa18c2d1888bc97b9e86c34cc19ff03d5f5da973fa0b5d17be756aa6090 |
+
+Use the [loopback venue](../private-launch-stage9.md#ownership-preserving-loopback-venue) with `--claim-journal-proof` and the sealed pilot archive. The independent clean-pin repeat returned both expected refusal codes. Its trace recorded exactly two Fabro executable calls, both to start disposable servers, and no connections to the inference provider port. The final regression passed 161 cases in the container. The one optional HAL checkpoint case skipped without its historical workspace and passed on the same source on the workstation. Three additional migration cases passed there, including rollback of the exact selected migration prefix. Static design passed 15 checks and SDD-1 passed all 14 requirement references. The initial local signed test selection used PR #59 alone and could not import PR #60's cohort code. The final signed suite used the stated combined pin.
