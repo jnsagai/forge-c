@@ -136,6 +136,16 @@ The guest power and clock-step fixture qualifies the underlying kernel mechanism
 
 Source `2c54c9dc1534e6398ca9e1d3474b84624a26e67c` passed all 673 scoped tests, 41 AFO service and line startup tests, and all 15 static design checks. Scoped JUnit SHA-256 `1ea1ea51f1df31d94c04517b3b3614a67f83884d5249e0b893cf50d0e804c266`. The independent audit passed all 45 focused cases and all three extra controls. Its real signed worker exited on SIGKILL 291.916 ms before the earliest manager runtime cutoff and the original cgroup drained. Audit JUnit SHA-256 `45fcb2f60297af4343234f942b8dbe27365f0904e30c2d74e17bc1091d12ecf6`. This qualification enables the next isolated checker implementation step under its own signed budgets and evidence requirements.
 
+### Private managed checker and cumulative restart accounting
+
+The version 4 signed manifest enables the existing deterministic checker inside the verified local worker. It binds the Java executable and PlantUML JAR and keeps separate controls and an immutable settlement for each attempt. The worker checks its current lease, signed authority, reader generation and both deadlines at each effect. The storage allowance includes retained evidence, stages and enough reserved bytes to close the attempt even when evidence space is exhausted.
+
+The same native order completed five checks across two managed invocations. The first completed three. The second reused those three results and completed the last two. The resulting deterministic report matched the ordinary offline reference byte for byte. The controller recovered a durable settlement after unit unload and established closure of a cancelled worker and its owned Java process. A change to the complete checkpoint snapshot produces a version conflict.
+
+This evidence is private and unselected. The managed worker and its settlement do not create a native selection pointer. Selecting these reports is a separate qualification checkpoint, including the native attachment fence and the independent Inspector comparison. The production route has no dependency on this optional CPU work. [Execution review and reproduction](https://github.com/jnsagai/forge-c/pull/59)
+
+Source `c84b716472107c0e087dc8e8ba64e5f53d16be33` passed all 685 scoped regression cases with no failures or skips, all 41 service and line startup cases, and all 15 static design checks. Scoped JUnit SHA-256 `f9df54c220ade79b0756e51d4e40884547c285e0981ce8029ce7e155f3d8847c`. The independent execution audit reproduced the two-attempt run. Subsequent independent controls verified terminal identity on retry and proved that a durable unsent settlement prevents redispatch after an interrupted state write and a UTC rollback.
+
 ## Isolated rehearsal and rollback
 
 Use a private isolated copy of the native order and its bound inputs. Copy `config/factory/heterogeneous-preflight.yaml` into that worker's root and enable only the copy. Start the optional tool without an outer `flock`; it takes the existing worker root lock itself. Use a scoped launcher timeout for any subprocess that outlives the cooperative cycle limit.
