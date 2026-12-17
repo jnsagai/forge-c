@@ -1540,7 +1540,7 @@ def test_spawn_delay_exhausts_child_gate_before_fabro_exec(tmp_path, monkeypatch
     assert not marker.exists()
 
 
-def test_post_send_observation_tolerates_transient_catalog_registration(monkeypatch):
+def test_post_send_observation_tolerates_transient_catalog_registration_and_ambiguous_exit(monkeypatch):
     observed = SimpleNamespace(run_id="independent-catalog")
     sequence = iter((Refused("PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE"), None, observed))
 
@@ -1552,7 +1552,7 @@ def test_post_send_observation_tolerates_transient_catalog_registration(monkeypa
 
     monkeypatch.setattr(sender, "observe_run", observe)
     monkeypatch.setattr(sender, "time", SimpleNamespace(sleep=lambda delay: None))
-    assert sender._observe_after_send(None, None, "credential", None) == (observed, None)
+    assert sender._observe_after_send(None, None, "credential", "PRIVATE_FABRO_EXEC_UNCONFIRMED") == (observed, None)
 
 
 def test_native_conductor_exit_codes_are_scoped(monkeypatch, tmp_path, capsys):

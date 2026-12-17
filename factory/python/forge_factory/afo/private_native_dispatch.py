@@ -189,7 +189,7 @@ def _run_cli(arguments, fd, workspace, environment, deadline):
                     if _remaining(deadline) > 0:
                         result = process.wait()
                         if result == 125:
-                            return "PRIVATE_FABRO_SPAWN_FAILED"
+                            return "PRIVATE_FABRO_EXEC_UNCONFIRMED"
                         return "PRIVATE_FABRO_CLI_EXIT" if result else None
                     break
         finally:
@@ -267,7 +267,7 @@ def dispatch_private_native(root, source, envelope, worker_grant):
                 except OSError:
                     return settlement(INSTANCE_CHANGED)
                 status = _run_cli(arguments, cli, evidence.workspace, environment, deadline)
-                if status in (EXPIRED, "PRIVATE_FABRO_SPAWN_FAILED"):
+                if status == EXPIRED:
                     return settlement(status)
                 observed, reason = _observe_after_send(evidence.instance, expected, credential, status)
                 if observed is None:

@@ -1343,7 +1343,7 @@ raise SystemExit(conductor.main(arguments))
               "settlement_replay": True, "cre_pending_count": 1, "cre_audit_count": 1}
     if mode not in ("positive", "lost"):
         reason = {"postcommit": EXPIRED, "cli-timeout": "PRIVATE_FABRO_CLI_TIMEOUT",
-                  "cli-nonzero": "PRIVATE_FABRO_CLI_EXIT", "cli-spawn": "PRIVATE_FABRO_SPAWN_FAILED"}[mode]
+                  "cli-nonzero": "PRIVATE_FABRO_CLI_EXIT", "cli-spawn": "PRIVATE_FABRO_EXEC_UNCONFIRMED"}[mode]
         assert response == {"status": "SETTLEMENT_REQUIRED", "reason": reason}
         assert not stage_path.exists() and not primary[4].run_inventory().rows
         return {**report, "reason": reason}, committed
