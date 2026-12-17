@@ -4,7 +4,7 @@
 
 The [heterogeneous integration design](het-integration-design.md) and [native CPU experiment design](native-experiment-design.md) document the scoped proposals. The [heterogeneous follow-up](../../../../evidence/egm-hierarchical-mape-k/r3-het/targeted-review.md) and [native CPU review](../../../../evidence/egm-hierarchical-mape-k/r3-native/targeted-review.md) retain the independent findings and distinguish reproduced evidence from held runtime work.
 
-The [grouped source provenance increment](native-grouped-role-context.md) verifies preparation separately from authenticated admission. The [same-order detachment increment](het-reader-detachment.md) defines the isolated preflight reader and its qualification conditions.
+The [grouped source provenance increment](native-grouped-role-context.md) verifies preparation separately from authenticated admission. The [same-order detachment increment](het-reader-detachment.md) defines the isolated preflight reader and its qualification conditions. The [worker publication increment](het-worker-publication.md) defines the isolated completion witness and selection boundary.
 
 | Increment | Entry and scope | Required exit evidence |
 | --- | --- | --- |
