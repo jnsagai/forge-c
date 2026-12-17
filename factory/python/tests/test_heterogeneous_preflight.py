@@ -11,7 +11,7 @@ import pytest
 
 from forge_factory.common import REPO_ROOT, sha256_file
 from forge_factory.lrtx import swe3_tasks as tasks
-from forge_factory.lrtx.heterogeneous_preflight import CycleTimeout, Resources, inspection_evidence, lease
+from forge_factory.lrtx.heterogeneous_preflight import CycleTimeout, Resources, inspection_evidence, lease, read_selection
 
 
 @pytest.fixture
@@ -244,6 +244,16 @@ def test_preflight_selection_requires_exact_completion_witness(lane, tmp_path):
     assert result["evidence_sha256"] != baseline["receipt"]
     assert worker.read_sealed(attempt_path) == attempt
     new_pointer = worker.read_sealed(marker)
+    assert read_selection(output, order_sha256)[0] == new_pointer
+    pinned, pinned_report = read_selection(output, order_sha256, pointer=baseline)
+    assert pinned == baseline and pinned_report["sha256"] == baseline["receipt"]
+    with pytest.raises(ValueError, match="Invalid preflight pointer seal"):
+        read_selection(output, order_sha256, pointer={**baseline, "attempt": new_pointer["attempt"]})
+    attempt_path.unlink()
+    with pytest.raises(FileNotFoundError):
+        read_selection(output, order_sha256, pointer=baseline)
+    assert read_selection(output, order_sha256)[0] == new_pointer
+    tasks.save(attempt_path, attempt)
     new_report_path = marker.parent / f"{new_pointer['input']}.json"
     recorded_report = worker.read_sealed(new_report_path)
     tasks.save(marker, baseline)

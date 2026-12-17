@@ -183,6 +183,34 @@ def completion_matches(report: dict, attempt: dict) -> bool:
     )
 
 
+def read_selection(directory: Path, order: str, *, pointer: dict | None = None) -> tuple[dict, dict]:
+    """Return the selected pointer and report after verifying the completed attempt."""
+    if not re.fullmatch(r"[0-9a-f]{64}", order):
+        raise ValueError("Invalid preflight order digest")
+    location = directory / order
+    attempts = directory / "attempts"
+    for path in (directory.parent, directory, location, attempts):
+        worker_directory(path)
+    if pointer is None:
+        pointer = read_sealed(location / "latest.json")
+    elif pointer.get("sha256") != identity({key: value for key, value in pointer.items() if key != "sha256"}):
+        raise ValueError("Invalid preflight pointer seal")
+    key, receipt, witness = (pointer.get(field) for field in ("input", "receipt", "attempt_sha256"))
+    attempt_id = pointer.get("attempt")
+    if (pointer.get("schema") != POINTER_SCHEMA or pointer.get("order") != order
+            or not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in (key, receipt, witness))
+            or not isinstance(attempt_id, str) or not re.fullmatch(r"[0-9a-f]{32}", attempt_id)):
+        raise ValueError("Invalid preflight pointer scope")
+    attempt = read_sealed(attempts / f"{attempt_id}.json")
+    if attempt.get("sha256") != witness or attempt.get("attempt") != attempt_id:
+        raise ValueError("Preflight attempt does not match the pointer")
+    report = read_sealed(location / f"{key}.json")
+    if ((report.get("order"), report.get("input"), report.get("sha256")) != (order, key, receipt)
+            or not completion_matches(report, attempt)):
+        raise ValueError("Preflight report does not match the completed attempt")
+    return pointer, report
+
+
 def inspection_evidence(order: str, specifications: dict, directory: Path | None = None) -> dict | None:
     """Return exact deterministic evidence references for the inspection progress record."""
     if directory is None:
@@ -190,27 +218,10 @@ def inspection_evidence(order: str, specifications: dict, directory: Path | None
         if not configured:
             return None
         directory = Path(configured)
-    if not specifications or not re.fullmatch(r"[0-9a-f]{64}", order):
+    if not specifications:
         return None
     try:
-        location = directory / order
-        attempts = directory / "attempts"
-        for path in (directory.parent, directory, location, attempts):
-            worker_directory(path)
-        pointer = read_sealed(location / "latest.json")
-        key, receipt, witness = (pointer.get(field) for field in ("input", "receipt", "attempt_sha256"))
-        attempt_id = pointer.get("attempt")
-        if (pointer.get("schema") != POINTER_SCHEMA or pointer.get("order") != order
-                or not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in (key, receipt, witness))
-                or not isinstance(attempt_id, str) or not re.fullmatch(r"[0-9a-f]{32}", attempt_id)):
-            return None
-        attempt = read_sealed(attempts / f"{attempt_id}.json")
-        if attempt.get("sha256") != witness or attempt.get("attempt") != attempt_id:
-            return None
-        report = read_sealed(location / f"{key}.json")
-        if ((report.get("order"), report.get("input"), report.get("sha256")) != (order, key, receipt)
-                or not completion_matches(report, attempt)):
-            return None
+        _, report = read_selection(directory, order)
         runtime = report.get("runtime")
         if not isinstance(runtime, dict) or any(runtime.get(name) != expected for name, expected in runtime_fingerprints().items()):
             return None
