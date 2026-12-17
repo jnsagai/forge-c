@@ -106,7 +106,8 @@ def require_ordinary_namespace(path: Path) -> None:
 
 def require_ordinary_output(output: Path) -> None:
     require_ordinary_namespace(output)
-    worker_directory(output)
+    if output.absolute() != output.resolve():
+        raise ValueError("Linked preflight directory")
 
 
 def checkpoint(deadline: float) -> None:
