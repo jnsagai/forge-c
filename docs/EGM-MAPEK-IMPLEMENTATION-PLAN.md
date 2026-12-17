@@ -1,8 +1,10 @@
 # Forge-C — EGM implementation plan for safety-bounded hierarchical MAPE-K
 
-**Status:** proposed implementation plan; EGM review not yet performed for this
-revision. No design approval, CPU qualification, GPU canary or production
-authorization is implied. PR [#59](https://github.com/jnsagai/forge-c/pull/59)
+**Status** The owner approved the reviewed architecture decisions on
+2026-12-17. Six implementation blockers remain open. The
+[approval and scope](../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/architecture-baseline.md)
+bind the frozen design and both reviews. CPU qualification, HET integration,
+GPU canary and rollout remain gated. PR [#59](https://github.com/jnsagai/forge-c/pull/59)
 remains a draft, stacked on [#58](https://github.com/jnsagai/forge-c/pull/58).
 
 ## 1. Purpose and source of truth
@@ -13,7 +15,7 @@ existing factory as a hierarchy of autonomic feedback loops and implement the
 smallest independently qualified self-optimization increment first.
 
 This plan specifies the **development and design-review process**, not a new
-runtime. Read the [hierarchical MAPE-K architecture](SELF-OPTIMIZING-FACTORY.md),
+runtime. Read the [reviewed hierarchical MAPE-K architecture](designs/forge-c-hierarchical-mape-k.md),
 [architecture v0.4](DARK-FACTORY-ARCHITECTURE-v0.4.md),
 [continuous-improvement contract](continuous-improvement-agent.md)
 and [operating status](forge-c-operating-status.md). Re-inventory the source
@@ -78,7 +80,7 @@ Treat the architecture in PR #59 as a proposal to inspect and refine, not an
 approved specification. Use the actual installed EGM draft skill and follow its
 section gates and user decisions. Reuse an existing appropriate design under
 docs/designs/ if one exists; otherwise propose
-docs/designs/forge-c-hierarchical-mapek.md. Preserve the EGM document format and
+docs/designs/forge-c-hierarchical-mape-k.md. Preserve the EGM document format and
 semantic boundaries from the installed skill.
 
 Cover the following with concrete source paths, contracts, alternatives and
@@ -183,9 +185,9 @@ candidate mapping; a matching reference format is not evidence authenticity.
 
 Hypothesis: concise task/action/result output at an unchanged Author workload
 reduces generated tokens and closure time without degrading product quality.
-Compare the current approved production-equivalent baseline with one candidate
-prompt change. Do not simultaneously change model, quantization, effort, context,
-tool policy or Inspector. Mandatory artifact content and rationale, independent
+Compare the approved isolated CPU baseline with one candidate prompt change.
+Bind both arms to the same authorized model, quantization, effort, context, tool
+policy and Inspector. Report results within the measured CPU scope. Mandatory artifact content and rationale, independent
 inspection, all ASPICE requirements and safety evidence remain unchanged.
 
 Protocol:
