@@ -39,6 +39,16 @@ FORGE_HET_NATIVE_FIXTURE="$ISOLATED_DETAIL" FORGE_DATA_ROOT="$PINNED_TOOLCHAINS"
 
 Both cases retained four checkpoints and rendered the remaining diagram on restart, yielding receipt `aa08687870adabffb97456c0994a01d45993909ea82041b96cbda077f308f2c3` with zero model calls. All 575 tests in the scoped suite passed, including both native interruption cases. The JUnit SHA-256 is `30b9768881f5a513653f7e0a7c1ab963878108f8b4645bb6e958ece187a40e5b`. Managed native launch, durable cohort accounting and same-order reader detachment remain in integration review.
 
+### Same-order detachment failure reproduction
+
+The December 17 replay used `0ff819897da04ce88623a27946d920eb08465fb4`, the same isolated five-check order, and the 4 GiB positive-control policy. It reproduced a gap between stopping the worker and withdrawing the attachment from the native progress view.
+
+1. Publish the complete five-check receipt from the isolated worker. With `FORGE_SWE3_CPU_PREFLIGHT_DIR` set only in the replay process, call `inspection_evidence` using the order seal and both checkpointed operation-specification receipts. The lookup attaches the sealed result for both operations. Invoke the native specification progress publisher with that attachment.
+2. Set `enabled: false` in the same private worker policy and run another cycle. The worker reports `DISABLED`. The same lookup still returns the prior receipt, and the native specification progress publisher still writes the attachment for the same order.
+3. Clear the variable in the replay process and publish construction progress. The new `status.json` has no attachment. The older specification row in `floor-progress.json` still carries it.
+
+All five checkpoint envelopes remained byte-identical. The replay recorded zero model calls and zero Fabro dispatches. Its operator evidence SHA-256 is `9e0ce18adb33ecc2820c8391a9b6177e8e79865e3eb8dab5ed9b496e0612adb8`. HET-R1 acceptance requires detachment from both progress files on the same order, including older rows, with the sealed checkpoint and Inspector input digests preserved.
+
 ## Isolated rehearsal and rollback
 
 Use a private isolated copy of the native order and its bound inputs. Copy `config/factory/heterogeneous-preflight.yaml` into that worker's root and enable only the copy. Start the optional tool without an outer `flock`; it takes the existing worker root lock itself. Use a scoped launcher timeout for any subprocess that outlives the cooperative cycle limit.
