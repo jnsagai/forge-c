@@ -1,12 +1,19 @@
 """Recheck immutable SWE.3 operation and diagram checkpoints without calling either model."""
 
 import argparse
+import json
 import os
+import time
 from pathlib import Path
+from uuid import uuid4
 
 from cre_qualification_batch import sealed
-from forge_factory.common import REPO_ROOT, sha256_bytes, sha256_file
+from forge_factory.common import sha256_bytes, sha256_file, utc_now
 from forge_factory.lrtx import structured, swe3_design as design, swe3_phase as phase, swe3_tasks as tasks
+from forge_factory.lrtx.heterogeneous_preflight import (
+    CycleCancelled, CycleTimeout, Policy, Resources, SnapshotChanged, admission, checkpoint, lease, read_sealed,
+    runtime_fingerprints,
+)
 from forge_factory.lrtx.swe3_order import load_order
 from forge_factory.reliability.parallel import ordered_map
 
@@ -39,30 +46,39 @@ def checkpoints(detail, order):
                 yield "diagram", unit, view, body
 
 
-def preflight(detail, output, jobs):
+def preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
     order = load_order(detail)
     entries = list(checkpoints(detail, order))
+    if boundary:
+        boundary()
+        if not entries:
+            return {"result": "NO_READY_CHECKPOINTS", "order": order["order_sha256"], "rows": [],
+                    "pending_checks": 0, "model_calls": 0}
     bundle = phase.open_sources(Path(order["architecture"]), Path(order["source"]))
     if bundle["handoff"]["receipt_sha256"] != order["input_receipt"]:
         raise ValueError("SWE.3 preflight admission evidence changed")
-    jar = design.plantuml_jar()
-    runtime = {name: sha256_file(REPO_ROOT / "factory/python/forge_factory/lrtx" / name) for name in
-               ("swe3_design.py", "swe3_phase.py", "swe3_sources.py", "structured.py")}
-    runtime["preflight"] = sha256_file(Path(__file__))
-    runtime["plantuml"] = sha256_file(jar) if jar and any(kind == "diagram" for kind, *_ in entries) else None
+    jar = design.plantuml_jar() if any(kind == "diagram" for kind, *_ in entries) else None
+    runtime = runtime_fingerprints(Path(__file__))
+    runtime["plantuml"] = sha256_file(jar) if jar else None
     identity = tasks.identity({"order": order["order_sha256"], "runtime": runtime, "entries": entries})
     report_path = output / order["order_sha256"] / f"{identity}.json"
     if report_path.exists():
-        return sealed(report_path)
+        report = sealed(report_path)
+        if report.get("input") != identity or report.get("order") != order["order_sha256"]:
+            raise SnapshotChanged("PREFLIGHT_REPORT_SCOPE_MISMATCH")
+        return report if not boundary else {**report, "cached_checks": len(entries), "pending_checks": 0}
 
-    def check(entry):
+    def binding(entry):
         kind, unit, name, receipt = entry
         receipt_hash = tasks.identity(receipt)
         key = tasks.identity({"runtime": runtime, "order": order["order_sha256"], "kind": kind,
                               "unit": unit["id"], "name": name, "input": receipt_hash})
-        cache = output / order["order_sha256"] / "checks" / f"{key}.json"
-        if cache.exists():
-            return sealed(cache)
+        return receipt_hash, output / order["order_sha256"] / "checks" / f"{key}.json"
+
+    def check(entry, receipt_hash, cache):
+        if boundary:
+            boundary()
+        kind, unit, name, receipt = entry
         answer = receipt["answer"]
         issues, item_count, svg_digest = [], 0, None
         if kind == "operation-contract":
@@ -84,16 +100,123 @@ def preflight(detail, output, jobs):
         row = {"kind": kind, "name": name, "input": receipt_hash, "items": item_count,
                "svg_sha256": svg_digest, "issues": issues}
         sealed_row = {**row, "sha256": tasks.identity(row)}
+        if boundary:
+            boundary()
         tasks.save(cache, sealed_row)
         return sealed_row
 
-    results = ordered_map(check, entries, jobs=jobs)
+    work = []
+    cached = {}
+    for position, entry in enumerate(entries):
+        kind, _, name, _ = entry
+        receipt_hash, cache = binding(entry)
+        if cache.exists():
+            record = sealed(cache)
+            if (record.get("kind"), record.get("name"), record.get("input")) != (kind, name, receipt_hash):
+                raise SnapshotChanged("PREFLIGHT_CACHE_SCOPE_MISMATCH")
+            cached[position] = record
+        elif checks_per_cycle is None or len(work) < checks_per_cycle:
+            work.append((position, entry, receipt_hash, cache))
+    checked = dict(ordered_map(lambda work_item: (work_item[0], check(*work_item[1:])), work, jobs=jobs))
+    indexed = cached | checked
+    results = [indexed[i] for i in sorted(indexed)]
+    pending = len(entries) - len(results)
+    if boundary:
+        boundary()
+        if load_order(detail)["order_sha256"] != order["order_sha256"]:
+            raise SnapshotChanged("PREFLIGHT_ORDER_VERSION_CHANGED")
+        versions = {(kind, unit["id"], name): tasks.identity(receipt)
+                    for kind, unit, name, receipt in checkpoints(detail, order)}
+        for i in indexed:
+            kind, unit, name, receipt = entries[i]
+            if versions.get((kind, unit["id"], name)) != tasks.identity(receipt):
+                raise SnapshotChanged("PREFLIGHT_ARTIFACT_VERSION_CHANGED")
+        if pending:
+            return {"result": "BACKLOG", "order": order["order_sha256"], "rows": results,
+                    "model_calls": 0, "cached_checks": len(cached), "pending_checks": pending}
     body = {"schema": "forge-c/swe3-cpu-preflight/1", "order": order["order_sha256"], "input": identity,
             "runtime": runtime, "model_calls": 0, "rows": results,
             "result": "FINDINGS" if any(row["issues"] for row in results) else "PASS"}
     report = {**body, "sha256": tasks.identity(body)}
     tasks.save(report_path, report)
-    return report
+    return report if not boundary else {**report, "cached_checks": len(cached), "pending_checks": 0}
+
+
+def run_lane(detail, output, policy_path, *, active_only=False):
+    policy = Policy.load(policy_path)
+    resources = Resources.sample() if policy.enabled else None
+    reason = admission(policy, resources)
+
+    def finished():
+        return active_only and any((detail / terminal).is_file() for terminal in ("offline_review.json", "offline_gap.json"))
+
+    if reason or finished():
+        return {"status": reason or "NO_ACTIVE_WORK", "backend": "cpu", "model_calls": 0}
+
+    with lease(output.parent / "worker.lock") as owned:
+        if not owned:
+            return {"status": "LEASE_BUSY", "backend": "cpu", "model_calls": 0}
+        started = time.monotonic()
+        deadline = started + policy.deadline_seconds
+        attempt = uuid4().hex
+        failure_path = output / "last-failure.json"
+        # Queue bookkeeping may use observed versions. Published evidence always binds the sealed bytes.
+        observed = []
+        for path in sorted(detail.glob("stages/*.json")):
+            try:
+                version = path.stat()
+                observed.append((path.name, version.st_ino, version.st_size, version.st_mtime_ns))
+            except FileNotFoundError:
+                continue
+        input_version = tasks.identity({"workspace": str(detail), "policy": policy.model_dump(), "stages": observed})
+        try:
+            previous = read_sealed(failure_path)
+        except FileNotFoundError:
+            previous = {}
+        except (OSError, ValueError):
+            return {"status": "FAILURE_LEDGER_INVALID", "backend": "cpu", "model_calls": 0}
+        consecutive = previous.get("failures", 0) if previous.get("input_version") == input_version else 0
+        if type(consecutive) is not int or consecutive < 0:
+            return {"status": "FAILURE_LEDGER_INVALID", "backend": "cpu", "model_calls": 0}
+        if consecutive >= policy.maximum_failures:
+            return {"status": "QUARANTINED", "backend": "cpu", "model_calls": 0,
+                    "input_version": input_version, "failures": consecutive}
+
+        def boundary():
+            checkpoint(deadline)
+            if not Policy.load(policy_path).enabled:
+                raise CycleCancelled("PREFLIGHT_DISABLED_DURING_CYCLE")
+            if finished():
+                raise CycleCancelled("NATIVE_WORK_ORDER_FINISHED")
+
+        record = {
+            "schema": "forge-c/heterogeneous-preflight-attempt/1", "attempt": attempt,
+            "backend": "cpu", "model_calls": 0, "resources": vars(resources),
+        }
+        try:
+            report = preflight(detail, output, policy.workers, checks_per_cycle=policy.checks_per_cycle, boundary=boundary)
+            record.update(status=report["result"], order=report["order"], evidence_sha256=report.get("sha256"),
+                          checked=len(report["rows"]), pending=report["pending_checks"], cached=report.get("cached_checks", 0))
+            if report.get("sha256"):
+                boundary()
+                pointer = {"schema": "forge-c/swe3-cpu-preflight-pointer/1", "order": report["order"],
+                           "input": report["input"], "receipt": report["sha256"]}
+                tasks.save(output / report["order"] / "latest.json", {**pointer, "sha256": tasks.identity(pointer)})
+        except CycleCancelled as exc:
+            record.update(status="CANCELLED", reason=str(exc))
+        except CycleTimeout as exc:
+            record.update(status="TIMED_OUT", reason=str(exc))
+        except SnapshotChanged as exc:
+            record.update(status="VERSION_CONFLICT", reason=str(exc))
+        except (OSError, RuntimeError, ValueError) as exc:
+            record.update(status="FAILED", reason=type(exc).__name__)
+        record.update(finished_at=utc_now(), elapsed_seconds=round(time.monotonic() - started, 6))
+        tasks.save(output / "attempts" / f"{attempt}.json", {**record, "sha256": tasks.identity(record)})
+        failed = record["status"] in {"FAILED", "TIMED_OUT"}
+        if failed or consecutive:
+            marker = {"input_version": input_version, "failures": consecutive + 1 if failed else 0, "attempt": attempt}
+            tasks.save(failure_path, {**marker, "sha256": tasks.identity(marker)})
+        return record
 
 
 def main():
@@ -102,11 +225,16 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--jobs", type=int, default=12)
     parser.add_argument("--active-only", action="store_true")
+    parser.add_argument("--lane-policy", type=Path, help="Run the optional resource-aware preflight lane")
     args = parser.parse_args()
     os.umask(0o077)
-    detail, output = args.detail.resolve(strict=True), args.output.resolve()
+    detail, output = args.detail.resolve(strict=not args.lane_policy), args.output.resolve()
     if output == detail.parent or output.is_relative_to(detail.parent):
         parser.error("Preflight evidence must be stored outside the native work order")
+    if args.lane_policy:
+        record = run_lane(detail, output, args.lane_policy, active_only=args.active_only)
+        print(json.dumps(record, sort_keys=True), flush=True)
+        return 2 if record["status"] in {"FAILED", "VERSION_CONFLICT", "TIMED_OUT", "FAILURE_LEDGER_INVALID"} else 0
     if args.active_only and any((detail / terminal).is_file() for terminal in ("offline_review.json", "offline_gap.json")):
         return
     report = preflight(detail, output, args.jobs)
@@ -114,4 +242,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

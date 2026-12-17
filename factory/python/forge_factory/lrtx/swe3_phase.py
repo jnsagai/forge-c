@@ -644,9 +644,14 @@ def staged_design(root, order, bundle, criteria, runner):
             )
 
         def review_items(entries, retained):
+            from .heterogeneous_preflight import inspection_evidence
+
+            cpu_evidence = inspection_evidence(order["order_sha256"], specifications)
+
             def announce(job, checked):
                 op, spec, _ = job
-                publish_reviews(retained | checked, operation=op, inspection_slots=slots, specification=spec)
+                evidence = {"cpu_preflight": cpu_evidence} if cpu_evidence else {}
+                publish_reviews(retained | checked, operation=op, inspection_slots=slots, specification=spec, **evidence)
                 yield_for_verified_repair(uid)
 
             def inspect(job):
