@@ -29,7 +29,7 @@ from ..workflow.builder import binding_for
 from . import authz, contracts, policy
 from .durable import Refused, canonical, digest, strict_json
 from .operations import Intent
-from .queue import MIGRATIONS, PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, QueueError, Store, order_id_for
+from .queue import PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, QueueError, Store, order_id_for
 
 SCHEMA = REPO_ROOT / "specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/private-prepared-launch.schema.json"
 LIMIT = 64 * 1024
@@ -587,6 +587,7 @@ def _prepared_worker_authority(root, source, envelope, worker_grant):
             yield evidence, root_fd, verify, max_queued
 
 
+_PARKED_QUEUE_VERSION = 10
 _QUEUE_NAME = "private-prepared.sqlite3"
 _QUEUE_PENDING = ".private-prepared.sqlite3.pending"
 _QUEUE_ATTR = "user.forge.private_prepared_queue"
@@ -729,9 +730,9 @@ def _queue_schema(connection):
 
 
 @cache
-def _prepared_queue_schema():
+def _prepared_queue_schema(version):
     with closing(sqlite3.connect(":memory:")) as connection:
-        Store._migrate(connection)
+        Store._migrate(connection, through=version)
         return _queue_schema(connection)
 
 
@@ -784,12 +785,12 @@ class _ParkedIntake:
 
     @staticmethod
     def _check_queue(connection, marker):
-        _require(_queue_schema(connection) == _prepared_queue_schema(), _QUEUE_CUSTODY)
+        _require(_queue_schema(connection) == _prepared_queue_schema(_PARKED_QUEUE_VERSION), _QUEUE_CUSTODY)
         versions = [row[0] for row in connection.execute(
-            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (len(MIGRATIONS) + 1,)
+            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (_PARKED_QUEUE_VERSION + 1,)
         )]
         record = connection.execute("SELECT value FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()
-        _require(versions == list(range(1, len(MIGRATIONS) + 1))
+        _require(versions == list(range(1, _PARKED_QUEUE_VERSION + 1))
                  and record is not None and record["value"].encode() == marker, _QUEUE_CUSTODY)
 
     def _write_first_image(self):
@@ -804,7 +805,7 @@ class _ParkedIntake:
             connection.execute("PRAGMA foreign_keys=ON")
             connection.execute("BEGIN IMMEDIATE")
             store = Store(self.path, _prepared_connection=connection)
-            store._migrate(connection)
+            store._migrate(connection, through=_PARKED_QUEUE_VERSION)
             connection.execute("INSERT INTO afo_control VALUES (?,?,?,?)",
                                (PRIVATE_INTAKE_OWNER, marker.decode(), utc_now(), store.producer))
             store._submit_in(connection, self.envelope, self.evidence.order_id, self.max_queued, private=True)

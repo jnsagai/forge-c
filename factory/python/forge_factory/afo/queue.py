@@ -279,10 +279,14 @@ class Store:
         self.path.chmod(0o600)
 
     @staticmethod
-    def _migrate(c) -> None:
+    def _migrate(c, *, through: int | None = None) -> None:
+        if through is not None and (type(through) is not int or not 1 <= through <= len(MIGRATIONS)):
+            raise QueueError("AFO_SCHEMA_TARGET_INVALID")
         c.execute("CREATE TABLE IF NOT EXISTS afo_schema_version (version INTEGER NOT NULL, applied_utc TEXT NOT NULL)")
         have = c.execute("SELECT COALESCE(MAX(version), 0) FROM afo_schema_version").fetchone()[0]
-        for v, sql in enumerate(MIGRATIONS, 1):
+        if through is not None and have > through:
+            raise QueueError("AFO_SCHEMA_DOWNGRADE_FORBIDDEN")
+        for v, sql in enumerate(MIGRATIONS[:through], 1):
             if v > have:
                 # one statement per line end ';' (trigger bodies keep their inner '; ' on one line)
                 for stmt in (s for s in re.split(r";[ \t]*\n", sql) if s.strip()):  # inside the IMMEDIATE tx

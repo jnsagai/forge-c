@@ -155,6 +155,33 @@ def test_parked_intake_is_excluded_before_ordinary_lease_or_outbox(repo):
     assert store.commands() == []
 
 
+def test_queue_migration_prefix_and_upgrade_remain_in_caller_transaction():
+    from contextlib import closing
+
+    from forge_factory.afo.queue import MIGRATIONS
+
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        Store._migrate(connection, through=9)
+        assert connection.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0] == 9
+        assert "launch_scope" not in {row[1] for row in connection.execute("PRAGMA table_info(afo_work_orders)")}
+        connection.execute("COMMIT")
+
+        connection.execute("BEGIN IMMEDIATE")
+        Store._migrate(connection, through=10)
+        assert "launch_scope" in {row[1] for row in connection.execute("PRAGMA table_info(afo_work_orders)")}
+        connection.execute("ROLLBACK")
+        assert connection.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0] == 9
+        assert "launch_scope" not in {row[1] for row in connection.execute("PRAGMA table_info(afo_work_orders)")}
+
+        connection.execute("BEGIN IMMEDIATE")
+        Store._migrate(connection)
+        connection.execute("COMMIT")
+        assert connection.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0] == len(MIGRATIONS)
+        with pytest.raises(QueueError, match="AFO_SCHEMA_DOWNGRADE_FORBIDDEN"):
+            Store._migrate(connection, through=9)
+
+
 def test_queue_owner_migrates_existing_ordinary_orders(repo, monkeypatch):
     from forge_factory.afo import queue
 
