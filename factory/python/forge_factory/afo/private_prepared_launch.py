@@ -1183,8 +1183,7 @@ class _PreparedClaim:
     def _refs(self, record):
         return [f"nonce:{record['nonce']}", f"dispatched_epoch:{record['dispatch_epoch']}"]
 
-    @staticmethod
-    def lease(connection, receipt, *, code=CLAIM_HELD):
+    def lease(self, connection, receipt, *, code=CLAIM_HELD):
         row = connection.execute("SELECT * FROM afo_leases WHERE scope=?", (PRIVATE_SCHEDULER_SCOPE,)).fetchone()
         _require(row is not None and (row["owner_id"], row["epoch"], row["heartbeat_epoch"], row["expires_epoch"])
                  == (receipt["scheduler_owner"], receipt["scheduler_epoch"], receipt["scheduler_heartbeat_epoch"],
