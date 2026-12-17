@@ -215,15 +215,19 @@ def test_scoped_cre_confirmation_binds_run_to_audit_and_replays(private_launch, 
             journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe("other"))
 
 
-@pytest.mark.parametrize("unexpected_id", [False, True])
-def test_scoped_cre_confirmation_refuses_orphan_audit(private_launch, unexpected_id):
+@pytest.mark.parametrize("orphan_type", ["predicted", "unexpected", "misindexed"])
+def test_scoped_cre_confirmation_refuses_orphan_audit(private_launch, orphan_type):
     store, journal, binding, observe = private_launch
     with store.conn() as c:
         assert journal.begin_private_launch_in(c, binding, lambda: None, pol())
         orphan = journal._private_event(binding, binding.sha256(), pol(), "confirmed", run_id="r" * 128)
-        if unexpected_id:
+        if orphan_type != "predicted":
             orphan["event_id"] = R.E.event_id("cre.side_effect", "unexpected-audit-id")
-        assert CREStore._insert_event(c, orphan)
+        if orphan_type == "misindexed":
+            c.execute("INSERT INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
+                      (orphan["event_id"], "cre.policy_decision", orphan["ts_utc"], R.canonical_json(orphan).decode()))
+        else:
+            assert CREStore._insert_event(c, orphan)
         with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
             journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
         assert c.execute("SELECT status FROM cre_side_effects").fetchall()[0][0] == "PENDING"
@@ -245,6 +249,26 @@ def test_scoped_confirmation_refuses_stale_observation_and_corrupt_confirmed_aud
                   (R.E.event_id("cre.side_effect", f"{binding.key}|confirmed"),))
         with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
             journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
+
+
+def test_scoped_confirmation_obtains_exclusive_lock_before_checking_observation(private_launch):
+    import sqlite3
+
+    store, journal, binding, observe = private_launch
+    with store.conn() as writer:
+        assert writer.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+        writer.execute("PRAGMA busy_timeout=0")
+        assert journal.begin_private_launch_in(writer, binding, lambda: None, pol())
+        with store.conn() as reader:
+            reader.execute("BEGIN")
+            assert reader.execute("SELECT COUNT(*) FROM cre_side_effects").fetchone()[0] == 1
+            with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+                journal.confirm_private_launch_in(
+                    writer, binding, lambda: pytest.fail("Confirmation started before exclusive custody"), pol(), observe(),
+                )
+            assert reader.execute("SELECT COUNT(*) FROM cre_side_effects").fetchone()[0] == 1
+            reader.execute("ROLLBACK")
+        assert journal.confirm_private_launch_in(writer, binding, lambda: None, pol(), observe())
 
 
 def test_private_launch_two_writers_commit_only_one_pending(private_launch):

@@ -508,8 +508,9 @@ class SideEffectJournal:
         correlation = cls._private_event(binding, binding_sha, cre_policy, "pending")["correlation_id"]
         keys = {E.event_id("cre.side_effect", f"{binding.key}|{kind}") for kind in receipts}
         found = c.execute(
-            "SELECT event_id FROM cre_events WHERE type='cre.side_effect' AND "
-            "CASE WHEN json_valid(record) THEN json_extract(record,'$.correlation_id') END=? LIMIT ?",
+            "SELECT event_id FROM cre_events WHERE CASE WHEN json_valid(record) THEN "
+            "(type='cre.side_effect' OR json_extract(record,'$.type')='cre.side_effect') "
+            "AND json_extract(record,'$.correlation_id')=? END LIMIT ?",
             (correlation, len(keys) + 1),
         ).fetchall()
         if {row[0] for row in found} != keys:
@@ -591,7 +592,9 @@ class SideEffectJournal:
             receipt["run_id"] = run_id
         status = _PRIVATE_LAUNCH_STATES[kind]
         event = cls._private_event(binding, binding_sha, cre_policy, kind, run_id=run_id if native_audit else None)
-        c.execute("BEGIN IMMEDIATE")
+        # Obtain the rollback database's exclusive lock before checking
+        # the freshness of the observation that authorizes confirmation.
+        c.execute("BEGIN EXCLUSIVE" if native_audit else "BEGIN IMMEDIATE")
         try:
             if check() is False:
                 raise RecoveryError("PRIVATE_LAUNCH_OWNER_REFUSED")
