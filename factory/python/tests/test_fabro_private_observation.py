@@ -137,7 +137,8 @@ def test_invalid_observations_are_never_adoptable(observer, problem, reason):
         assert catalog.calls == []
 
 
-@pytest.mark.parametrize("problem", ["credentials", "incomplete", "oversized", "compressed", "malformed_json"])
+@pytest.mark.parametrize("problem", ["credentials", "incomplete", "oversized", "compressed", "malformed_json",
+                                     "duplicate_inventory_field", "overflow_inventory_number"])
 def test_http_errors_and_unbounded_or_ambiguous_responses_refuse(observer, monkeypatch, problem):
     catalog, instance, expected, _ = observer
     original = catalog.request
@@ -154,6 +155,10 @@ def test_http_errors_and_unbounded_or_ambiguous_responses_refuse(observer, monke
             return streamed(GRAPH, headers={"Content-Encoding": "gzip"})
         if problem == "malformed_json" and route == "/api/v1/runs/run-1":
             return streamed(f'{{"{TOKEN}":1,"{TOKEN}":2}}'.encode())
+        if route == "/api/v1/runs" and problem in ("duplicate_inventory_field", "overflow_inventory_number"):
+            fields = b'{"hidden":false,"hidden":"unrelated"}' if problem == "duplicate_inventory_field" else b'{"hidden":1e9999}'
+            return streamed(b'{"data":[{"id":"foreign","labels":' + fields
+                            + b',"lifecycle":{"status":{"kind":"submitted"}}}],"meta":{"has_more":false}}')
         return await original(request)
 
     monkeypatch.setattr(catalog, "request", refused)
@@ -161,6 +166,16 @@ def test_http_errors_and_unbounded_or_ambiguous_responses_refuse(observer, monke
     with pytest.raises(Refused, match=reason) as exc:
         private.observe_run(instance, expected, token=TOKEN)
     assert TOKEN not in str(exc.value)
+
+
+def test_invalid_expected_workspace_is_refused_before_network_reads(observer, tmp_path):
+    catalog, instance, expected, _ = observer
+    alias = tmp_path / "workspace-link"
+    alias.symlink_to(tmp_path, target_is_directory=True)
+    for path in (str(alias), str(tmp_path / "bad\0path")):
+        with pytest.raises(Refused, match="EXPECTATION_INVALID"):
+            private.observe_run(instance, replace(expected, workspace=path), token=TOKEN)
+    assert catalog.calls == []
 
 
 @pytest.mark.parametrize("has_candidate", [False, True])
@@ -175,17 +190,38 @@ def test_freshness_is_rechecked_after_final_instance_validation(observer, monkey
 
 
 def test_observation_deadline_counts_time_spent_revalidating_the_runtime(observer, monkeypatch):
-    _, instance, expected, checks = observer
+    catalog, instance, expected, checks = observer
     system_clock = time.clock_gettime
     boot = system_clock(time.CLOCK_BOOTTIME)
 
     def clock(clock_id):
         if clock_id == time.CLOCK_BOOTTIME:
-            return boot + (6.1 if len(checks) == 2 else 0)
+            if len(checks) == 2:
+                return boot + 6.1
+            return boot + (5.5 if catalog.calls else 0)
         return system_clock(clock_id)
 
     monkeypatch.setattr(time, "clock_gettime", clock)
     with pytest.raises(Refused, match="OBSERVATION_TIMEOUT"):
+        private.observe_run(instance, expected, token=TOKEN)
+
+
+def test_final_namespace_read_cannot_hide_expired_freshness(observer, monkeypatch):
+    catalog, instance, expected, checks = observer
+    catalog.rows = []
+    clock = time.monotonic()
+    real_readlink = os.readlink
+    delayed = False
+
+    def readlink(path, *args, **kwargs):
+        nonlocal delayed
+        if path == "/proc/self/ns/net" and len(checks) == 2:
+            delayed = True
+        return real_readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    monkeypatch.setattr(time, "monotonic", lambda: clock + (1.1 if delayed else 0))
+    with pytest.raises(Refused, match="INVENTORY_STALE"):
         private.observe_run(instance, expected, token=TOKEN)
 
 

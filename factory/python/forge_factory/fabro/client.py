@@ -58,10 +58,11 @@ class RunInventory:
     def fresh(self, max_age_s: float = 1.0) -> bool:
         try:
             boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            namespace = os.readlink("/proc/self/ns/net")
             age = time.monotonic() - self.observed_monotonic
             boot_age = time.clock_gettime(time.CLOCK_BOOTTIME) - self.observed_boottime
             return (self.complete and boot == self.boot_identity
-                    and os.readlink("/proc/self/ns/net") == self.network_namespace
+                    and namespace == self.network_namespace
                     and 0 <= age <= max_age_s and 0 <= boot_age <= max_age_s)
         except (OSError, TypeError, ValueError):
             return False
@@ -177,7 +178,8 @@ class FabroClient:
 
     def run_inventory(self, *, statuses: tuple[str, ...] | None = None, include_archived: bool = True,
                       page_size: int = 100, max_pages: int = 64, max_runs: int = 6400,
-                      timeout_s: float = 5.0, max_bytes: int = 16 * 1024 * 1024) -> RunInventory:
+                      timeout_s: float = 5.0, max_bytes: int = 16 * 1024 * 1024,
+                      require_unique_fields: bool = False) -> RunInventory:
         """Synchronous complete inventory with a cancellable total network deadline.
 
         This new API is intentionally refused within an existing event loop;
@@ -205,7 +207,7 @@ class FabroClient:
                                          trust_env=False) as transport:
                 return await self._run_inventory(statuses=statuses, include_archived=include_archived,
                     page_size=page_size, max_pages=max_pages, max_runs=max_runs, timeout_s=timeout_s,
-                    max_bytes=max_bytes, _http=transport, _started=started)
+                    max_bytes=max_bytes, require_unique_fields=require_unique_fields, _http=transport, _started=started)
 
         async def bounded():
             left = timeout_s - max(time.monotonic() - started[0],
@@ -221,7 +223,8 @@ class FabroClient:
 
     async def _run_inventory(self, *, statuses: tuple[str, ...] | None = None, include_archived: bool = True,
                       page_size: int = 100, max_pages: int = 64, max_runs: int = 6400,
-                      timeout_s: float = 5.0, max_bytes: int = 16 * 1024 * 1024, _http=None, _started=None) -> RunInventory:
+                      timeout_s: float = 5.0, max_bytes: int = 16 * 1024 * 1024,
+                      require_unique_fields: bool = False, _http=None, _started=None) -> RunInventory:
         """Two agreeing complete passes over the pinned 0.362 pagination API.
 
         `total` is optional in that API; `has_more` is mandatory. A bound,
@@ -234,7 +237,7 @@ class FabroClient:
                 or not 1 <= max_pages <= 64 or type(max_runs) is not int or not 1 <= max_runs <= 6400
                 or type(timeout_s) not in (int, float) or not 0 < timeout_s <= 10
                 or type(max_bytes) is not int or not 1024 <= max_bytes <= 16 * 1024 * 1024
-                or type(include_archived) is not bool or statuses is not None and
+                or type(include_archived) is not bool or type(require_unique_fields) is not bool or statuses is not None and
                 (not isinstance(statuses, tuple) or not statuses
                  or any(type(s) is not str or s not in columns for s in statuses)
                  or len(set(statuses)) != len(statuses))):
@@ -291,7 +294,12 @@ class FabroClient:
                         raw.extend(chunk)
                         retained_bytes += len(chunk)
                     remaining()
-                    value = json.loads(raw, parse_constant=lambda _s: (_ for _ in ()).throw(ValueError("NONFINITE_JSON")))
+                    if require_unique_fields:
+                        from ..afo.durable import strict_json
+
+                        value = strict_json(raw.decode("utf-8"), len(raw))
+                    else:
+                        value = json.loads(raw, parse_constant=lambda _s: (_ for _ in ()).throw(ValueError("NONFINITE_JSON")))
             except httpx.ConnectError as exc:
                 # Preserve the old absent-server path only for a kernel-proven
                 # refusal before any response, never timeout/DNS/partial data.

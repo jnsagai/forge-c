@@ -245,9 +245,14 @@ def observe_run(instance, expected, *, token, returned_id=None):
     if (any(not isinstance(value, str) or not value for value in labels.values())
             or not isinstance(expected.graph_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", expected.graph_sha256)
             or str(workspace) != expected.workspace or not workspace.is_absolute()
-            or workspace.resolve() != workspace or returned_id is not None
+            or returned_id is not None
             and (not isinstance(returned_id, str) or not RUN_ID.fullmatch(returned_id))):
         raise Refused("PRIVATE_FABRO_EXPECTATION_INVALID")
+    try:
+        with _directory(workspace):
+            pass
+    except (OSError, ValueError):
+        raise Refused("PRIVATE_FABRO_EXPECTATION_INVALID") from None
 
     start, boot = time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME)
     _revalidate(instance)
@@ -258,7 +263,8 @@ def observe_run(instance, expected, *, token, returned_id=None):
             if (info.get("version") != instance.version or info.get("storage_engine") != "sqlite"
                     or info.get("storage_dir") != instance.storage):
                 raise Refused("PRIVATE_FABRO_SERVER_INFO_MISMATCH")
-            inventory = observer.run_inventory(include_archived=True, timeout_s=_remaining(start, boot))
+            inventory = observer.run_inventory(include_archived=True, timeout_s=_remaining(start, boot),
+                                               require_unique_fields=True)
             candidates = []
             for row in inventory.rows:
                 row_labels = _labels(row)
@@ -283,11 +289,13 @@ def observe_run(instance, expected, *, token, returned_id=None):
                     raise Refused("PRIVATE_FABRO_GRAPH_MISMATCH")
                 result = ObservedRun(instance, run_id, state, expected.workspace, tuple(labels.items()), graph_sha,
                                      inventory.observed_monotonic, inventory.observed_boottime)
-    except (FabroUnavailable, httpx.HTTPError, OSError):
+    except Refused:
+        raise
+    except (FabroUnavailable, httpx.HTTPError, OSError, TypeError, ValueError, KeyError):
         raise Refused("PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE") from None
 
     _revalidate(instance)
-    _remaining(start, boot)
     if not inventory.include_archived or not inventory.fresh():
         raise Refused("PRIVATE_FABRO_INVENTORY_STALE")
+    _remaining(start, boot)
     return result
