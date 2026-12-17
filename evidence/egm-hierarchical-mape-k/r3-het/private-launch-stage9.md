@@ -1,0 +1,35 @@
+# EGM Stage 9 evidence for authenticated private SWE.3 launch
+
+## Independent initial review
+
+Three fresh contexts used the installed Google EGM 0.2.0 Codebase Details, Implementation Readiness and Style personas. The implementation plan at `ee74771649239141f99852ec2ed12267f2d60c46` had SHA-256 `1780d6181443dc324d66d186ea160783203b021f0ab3588453e943c8c65db804`. The technical reviews used combined source `8ab4b8fcca1240502a0f6247d2aded12cd80c84d`. Both technical reviewers held the implementation. Style reported five Major findings and one Nit on the accuracy of existing capability claims and the specificity of implementation and qualification steps.
+
+| Consolidated finding | Disposition in the revised plan |
+| --- | --- |
+| Blocker. Ordinary runtime regenerates launch input. The private prepared-order launch must join the approved envelope, scheduler lease, outbox, mission, product binding and exact native workspace. | Use the existing dispatcher callback and a hash-verified custom manifest loader. Keep the product launch phase held until its adapter and signed scope are resolved. [Dispatch](../../../factory/python/forge_factory/afo/dispatch.py) · [Queue](../../../factory/python/forge_factory/afo/queue.py) |
+| Blocker. Immediate adoption, lost ACK, execution reconciliation and early gateway fallback use different native joins. Same labels cannot establish Fabro process or database identity. | Require a single verified observation of the original process, listener, database, authenticated API, canonical workspace, identity labels and graph bytes. Phase A implements read-only identity and does not change the existing consumers. [Client](../../../factory/python/forge_factory/fabro/client.py) · [Execution lifecycle](../../../factory/python/forge_factory/afo/execution_lifecycle.py) · [Product job](../../../factory/python/forge_factory/afo/product_job.py) |
+| Blocker. The existing launch helper can reuse a cached ID before its operations fence. Product and preflight grants name different request identities and omitted scope fields are possible. | Specify the distinct signed scopes, protected manifests, and single original operations lock. Uncertain effects stay under original reconciliation; a cache entry alone cannot authorize adoption. [Work-order launcher](../../../factory/python/forge_factory/workorder.py) · [Scope verifier](../../../factory/python/forge_factory/afo/authz.py) |
+| Blocker. The existing reader generation and eligible worker receipt do not authenticate the Fabro stage. Local publication has an intentional nonblocking lock exception and can require a second cleanup attempt. | Keep lifecycle and publication authority separate. Preserve the existing lock order and require an adopted job and current matched stage before authenticated attachment. Explicit cleanup must read back both files independently of worker settlement. [Progress](../../../factory/python/forge_factory/lrtx/swe3_preflight_progress.py) |
+| Blocker. Grouped role capture and provider controls remain unqualified. A synthetic marker at the Fabro interface cannot establish product launch or Inspector equivalence. | Separate the disposable Fabro observation, signed product intake smoke, existing deterministic Inspector packet equivalence and later authenticated native projection. [Grouped role source](../../../factory/python/forge_factory/afo/line_product_context.py) · [Managed selection evidence](worker-selection-stage9.md) |
+| Major. Acceptance criteria and rollback lacked the exact uncertainty, expiry, custody and independent evidence boundaries. | Record the original command and lease for late or missing acknowledgment, verify terminal and provider closure separately from detach, and retain published evidence and approved artifacts. [Revised plan](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/het-private-native-launch.md) |
+
+## Disposable Fabro observation
+
+The probe ran the installed Fabro `0.362.0-nightly.0` in two temporary directories, using separate loopback listeners, processes, generated credentials and open `db/fabro.sqlite3` files. It used the existing Forge-C `FabroClient` for authenticated detail, event and complete-inventory observations. Both received the same workflow package and identical labels. The canonical `source_directory` matched each server's own fixture workspace. A credential from the peer returned HTTP 401. Looking up the peer's run using valid local credentials returned HTTP 404. The authenticated run graph source matched the submitted graph bytes. The ordinary run `workflow` response was a summary rather than a receipt for the registered version or TOML.
+
+The first marker ran one local script and reached `succeeded`. The peer stayed `submitted`. Fabro reported `marker@1` and both `command.started` and `command.completed`. The script's parent lineage included only its original Fabro server among the two known servers. Its inspected environment contained no `FABRO_RUN_ID`, `FABRO_NODE_ID` or `FABRO_STAGE_ID`. The probe registered zero connections at the denied local provider socket and zero tokens in the native run. Both temporary servers exited after the probe.
+
+| Evidence identity | SHA-256 |
+| --- | --- |
+| Fabro binary | `e9d7b28207d2bb51f4764e7231f08bfe5a5ccc166d335f6bec786b3fed37581a` |
+| Reproduction script | `5221b3f6306db4263836203e86d68d91b2d99dc770d0580426503b0abef649f3` |
+| Private result JSON | `f6ec785b45138fab5481a90f156485e6e1e131efe615a4e1caa787e6ba5d0875` |
+
+From the exact combined checkout, use its existing Python environment and run the [probe script](probe-private-fabro-identity.py) with a new private evidence file.
+
+```bash
+PYTHONPATH=factory/python python3 "$FORGE_REVIEW_WORKTREE/evidence/egm-hierarchical-mape-k/r3-het/probe-private-fabro-identity.py" \
+  --binary "$PINNED_FABRO_BINARY" --evidence "$PRIVATE_EVIDENCE_FILE"
+```
+
+Scope covered by this run is public authenticated Fabro observation, private runtime custody and a synthetic script stage. AFO product admission and the real SWE.3 graph were outside the probe. HM-T09c remains open.
