@@ -54,3 +54,30 @@ The extended probe [source](../probe-private-queue-storage.py) SHA-256 is bf8255
 ```
 
 The deliberately interrupted child exited after writing a dirty transaction and left a real rollback journal. The read-only connection could not recover it. The controlled writer restored committed data and removed the journal. In a separate after-open pathname replacement, SQLite returned `SQLITE_READONLY_DBMOVED`. The unmodified replacement received no rollback sidecar. Forge-C private store mutation, migration, legacy-scheduler exclusion and parked submission remain unqualified.
+
+## Authenticated parked intake
+
+The implementation follows the in-memory bootstrap and no-replace publication design at 7da583eb. The Codebase Details and Implementation Readiness Goldfish found that bootstrap needed a durable parent-directory entry, a pre-recovery identity, and refusal of orphan sidecars. They verified that the proposed root and main-inode provenance, fsync barriers, and exact staged-request replay address those findings within the existing owner-only fixture contract. The private command uses the existing AFO migration, submit, and event logic under the original verifier fence. SQLite does not see a newly serialized database until it is complete and linked to its final name. Existing-store recovery checks root and inode provenance before opening SQLite.
+
+The qualified combined source carries the PR #60 descriptor-aware B1 interfaces and the PR #59 intake implementation. The fixture uses exactly one explicit private queue, in the `conductor/private-prepared.sqlite3` file below the signed root. Schema version 10 is first deployed only from the final draft source. Prototypes that already initialized a different version-10 schema remain disposable. The private writer checks the exact schema and refuses such prototypes. Earlier normal version-9 data migrates in the existing owner path. The default live line keeps its existing deployment gate.
+
+The [Fabro fixture](../probe-private-native-fabro-handoff.py) used the normal module CLI in two fresh Python processes from combined source bda3d348760c4723abd069b42d2d96275204b995. It used the real accepted input archive, pinning receipt 559391bf0d8bbedf68166c0c7e2575835d6a7d23f8e10f2b1a22c00c9dee1ddd, two disposable Fabro processes and a signed prepared order. The first call created one marked `QUEUED` order and the second returned the same ID with `created=false`. The offline SQLite copy contained exactly the two ordinary lifecycle events, zero attempts and zero outbox commands. Both Fabro catalogs were empty, and all five sealed prepared files matched their original hashes. The process trace recorded nine local connections to the fixture endpoints and two intentionally refused nonlocal venue controls. Neither CLI subprocess made a TCP connection.
+
+Use the [ownership-preserving loopback venue](../private-launch-stage9.md#ownership-preserving-loopback-venue) with the combined implementation checkout, adding `--park-only` to the final probe command and placing `strace -f -e trace=connect,execve,clone,clone3 -o /scratch/process.strace` before the Python executable for the network evidence. The raw trace stays in private evidence storage.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Parked-intake probe source | b9af7d79fd3276f8526cdaba7bf07e9da9f67167c242de03f10436c150279b1e |
+| CLI and offline-store result | cee99f999f0c1900e183e00601d258c56708ea9f7f4c1a8d70d6100a9c02b518 |
+| Private process-tree trace | caaccd2c7c6f7b8d623b31cc527abe52d7a49feb375ec804b1d2cc4dda8b3f34 |
+| Venue result | 8c6477883c44aea664a2ab1839fded5c57251d23e04d94d0d6d74120fb6f2c15 |
+| Ordinary migration and submit extraction regression, 31 passed | a035e1fe75943432e07e58e390a9df3ec9c1f568ae0d3d8c3ed183442cdf5dc6 |
+| Final combined queue, reconciliation and CRE regression, 37 passed and one missing RCC archive fixture | f4735c7353f5469710e86a5569ee072f47728b243db8f46c26f5e1b703bfd686 |
+
+The first integrated regression run had a malformed attempt-test INSERT. The corrected test uses named columns and reaches both the attempt and outbox fences. The first signed test run after adding the cutoff and schema controls included two missing imports and one checkout change that invalidated its re-signed fixture. The final rerun uses a fresh detached source and keeps it pinned through the suite.
+
+The pinned final combined source fe71b38ffac4f0b09caf9895c4d11ef204fa1d64 passed all 81 signed B1 and private-intake cases with zero skips. JUnit SHA-256 64756b754d29b82935808e54cd3d7710c7eba21d2aae30ae9f1848d583132da4. The signed controls covered expiry before enrollment and after the root fsync before publication, both publication interruption boundaries, copied or lost database, missing schema guard, writer contention, and all three orphan sidecars.
+
+A fresh independent Goldfish repeated the traced CLI fixture on the same final clean source and confirmed one parked order, exact idempotent replay, two lifecycle events, and zero attempts, commands or Fabro runs. Its result SHA-256 is 23b98bf87ce7efc5d3cb713fbef02af17ab908954aeb4102c7c72864f642cb4b. A separate Goldfish independently passed the 13 selected pure queue tests after correcting the attempt fixture. Its version-10 carryover control confirmed that earlier disposable version-10 images must not be reused, consistent with the fresh-fixture enrollment rule.
+
+The parked intake subphase is verified in isolation. HM-T09c still requires authenticated scheduling and dispatch, original-instance adoption, cancellation/settlement and the verified live attachment.
