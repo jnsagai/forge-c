@@ -389,14 +389,31 @@ def _send_fence_guards(guard):
         JOIN afo_attempts a ON a.attempt_id=p.attempt_id
         JOIN afo_execution_evidence intent ON intent.job_id=json_extract(NEW.record,'$.job_id')
           AND intent.kind='{PRIVATE_DISPATCH_INTENT_KIND}'
+        JOIN afo_product_jobs job ON job.job_id=intent.job_id
+        JOIN afo_execution_liveness execution ON execution.job_id=job.job_id AND execution.mission_id=p.mission_id
+        JOIN afo_resource_ownership inference ON inference.resource='inference' AND inference.holder=job.job_id
         JOIN afo_leases lease ON lease.scope='{PRIVATE_SCHEDULER_SCOPE}'
         LEFT JOIN afo_private_send_fences prior ON prior.evidence_key=NEW.job_id AND prior.scheduler_epoch=o.fencing_epoch
         WHERE NEW.job_id='order:'||o.order_id AND json_extract(NEW.record,'$.order_id')=o.order_id
         AND json_extract(NEW.record,'$.attempt_id')=a.attempt_id AND json_extract(NEW.record,'$.command_id')=command.command_id
         AND json_extract(NEW.record,'$.nonce')=p.nonce AND json_extract(NEW.record,'$.operations_epoch')=p.operations_epoch
         AND json_extract(NEW.record,'$.claim_sha256')=p.sha256 AND json_extract(NEW.record,'$.intent_sha256')=intent.sha256
+        AND json_extract(job.record,'$.job_id')=job.job_id AND json_extract(job.record,'$.order_id')=o.order_id
+        AND json_extract(job.record,'$.attempt_id')=a.attempt_id AND json_extract(job.record,'$.nonce')=p.nonce
+        AND json_extract(job.record,'$.mission_id')=p.mission_id AND json_extract(job.record,'$.claim_sha256')=p.sha256
+        AND json_extract(job.record,'$.execution_scope')='{PRIVATE_INTAKE_SCOPE}'
+        AND json_extract(intent.record,'$.schema')='forge-c/private-prepared-dispatch-intent/1'
+        AND json_extract(intent.record,'$.job_id')=job.job_id AND json_extract(intent.record,'$.execution_id')=execution.execution_id
         AND json_extract(intent.record,'$.claim_sha256')=p.sha256 AND json_extract(intent.record,'$.nonce')=p.nonce
-        AND json_extract(NEW.record,'$.lease_epoch')=json_extract(intent.record,'$.lease_epoch')
+        AND json_extract(intent.record,'$.intent_revision')=2 AND json_extract(intent.record,'$.scheduler_epoch')=p.scheduler_epoch
+        AND json_extract(NEW.record,'$.lease_epoch')=inference.epoch AND json_extract(intent.record,'$.lease_epoch')=inference.epoch
+        AND json_extract(execution.record,'$.execution_id')=execution.execution_id AND json_extract(execution.record,'$.job_id')=job.job_id
+        AND json_extract(execution.record,'$.launch_nonce')=p.nonce AND json_extract(execution.record,'$.lease_epoch')=inference.epoch
+        AND json_extract(execution.record,'$.revision')=2 AND json_extract(execution.record,'$.resource_lease')='HELD'
+        AND json_extract(execution.record,'$.admission_state')='DISPATCH_INTENT_RECORDED'
+        AND json_extract(execution.record,'$.identity_state')='UNCONFIRMED'
+        AND json_extract(execution.record,'$.execution_liveness')='POSSIBLY_LIVE'
+        AND json_extract(execution.record,'$.last_reconciled_at')=json_extract(intent.record,'$.recorded_at')
         AND o.launch_scope='{PRIVATE_INTAKE_SCOPE}' AND o.state='ADMITTED' AND a.state='DISPATCH_PENDING'
         AND command.state='IN_FLIGHT' AND command.attempts=1 AND command.fencing_epoch=o.fencing_epoch
         AND NEW.kind='{PRIVATE_SEND_FENCE_PREFIX}'||lease.epoch AND lease.epoch=o.fencing_epoch+1

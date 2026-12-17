@@ -1472,6 +1472,14 @@ class _PrivateSendFence:
                 "previous_order_version": cls._order_version(previous), "order_version": cls._order_version(previous) + 1}
 
     def read(self, connection, version):
+        try:
+            return self._check_projection(connection, version)
+        except Refused as exc:
+            if exc.code in (CLAIM_HELD, RESERVATION_HELD, DISPATCH_INTENT_HELD, "INFERENCE_EXECUTION_BUSY"):
+                raise Refused(SEND_FENCE_HELD) from exc
+            raise
+
+    def _check_projection(self, connection, version):
         _require(version in (_CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION), SEND_FENCE_HELD)
         order, claimed = self.claim.read_claim(connection)
         reservation = _PrivateReservation(self.evidence, self.profile, order, claimed)

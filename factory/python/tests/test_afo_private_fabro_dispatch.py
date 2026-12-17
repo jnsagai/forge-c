@@ -664,6 +664,51 @@ def test_sender_checks_the_transfer_record_beyond_its_stored_digest(prepared_sen
     assert _rows(owner) == before
 
 
+@pytest.mark.parametrize("name,mutation", [
+    ("afo_private_order_parked_update", "UPDATE afo_work_orders SET version=version+1"),
+    ("afo_private_outbox_update", "UPDATE afo_commands_outbox SET fencing_epoch=fencing_epoch+1"),
+    ("afo_private_outbox_update", "UPDATE afo_commands_outbox SET payload=json_set(payload,'$.private_claim_sha256','wrong')"),
+    ("afo_private_attempt_update", "UPDATE afo_attempts SET record=json_set(record,'$.factory_revision','wrong')"),
+])
+def test_sender_validates_each_frozen_queue_projection_on_reopen(prepared_sender, name, mutation):
+    owner, clock = prepared_sender
+    _advance_to_lease_expiry(owner, clock)
+    owner.acquire_send_fence(SENDER_ONE)
+    with closing(sqlite3.connect(owner.path)) as c, c:
+        sql = c.execute("SELECT sql FROM sqlite_schema WHERE name=?", (name,)).fetchone()[0]
+        c.execute(f"DROP TRIGGER {name}")
+        c.execute(mutation)
+        c.execute(sql)
+    before = _rows(owner)
+    with pytest.raises(Refused, match=prepared.SEND_FENCE_HELD):
+        owner.acquire_send_fence(SENDER_ONE)
+    assert _rows(owner) == before
+
+
+@pytest.mark.parametrize("field,value", [("job_id", "wrong"), ("execution_id", "wrong"), ("schema", "wrong"),
+                                         ("intent_revision", 1), ("scheduler_epoch", 2)])
+def test_sender_sql_insert_joins_the_exact_intent_after_lease_acquisition(prepared_sender, monkeypatch, field, value):
+    owner, clock = prepared_sender
+    _advance_to_lease_expiry(owner, clock)
+    before = _rows(owner)
+    acquire = queue.Store._acquire_lease_in
+
+    def damage_intent(connection, *args):
+        epoch = acquire(connection, *args)
+        name = "afo_private_send_fence_update"
+        sql = connection.execute("SELECT sql FROM sqlite_schema WHERE name=?", (name,)).fetchone()[0]
+        connection.execute(f"DROP TRIGGER {name}")
+        connection.execute("UPDATE afo_execution_evidence SET record=json_set(record,?,?) WHERE kind=?",
+                           ("$." + field, value, prepared._DISPATCH_INTENT_KIND))
+        connection.execute(sql)
+        return epoch
+
+    monkeypatch.setattr(queue.Store, "_acquire_lease_in", staticmethod(damage_intent))
+    with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"):
+        owner.acquire_send_fence(SENDER_ONE)
+    assert _rows(owner) == before
+
+
 def test_sender_replay_checks_lease_at_queue_descriptor_close(prepared_sender, monkeypatch):
     owner, clock = prepared_sender
     _advance_to_lease_expiry(owner, clock)
