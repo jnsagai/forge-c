@@ -13,6 +13,9 @@
 | HM-T07 | Register and run EXP-001 with exact scope, roles and frozen cases. Record only the measured outcome from the independent evidence. | HM-T06 and signed trial manifest |
 | HM-T08 | Reproduce independent offline HET-R0 evidence on pinned PR #60. | Isolated deterministic fixture and approved offline scope |
 | HM-T09 | Review and implement the existing reader attachment boundary and worker ownership integration with failure and rollback controls. | HM-T08, R2-B05/B06 review and scoped approval |
+| HM-T09a | Verify a prepared private order and native stage entry. Review, implement and qualify the [same-order detachment contract](het-reader-detachment.md) using isolated status/history, fresh Inspector packets and forced interruption. | HM-T08 and independent readiness of the isolated boundary |
+| HM-T09b | Qualify managed worker ownership, bounded cancellation, durable publication and cumulative restart accounting. | HM-T08 and R2-B06 resolution |
+| HM-T09c | Bind the attachment to an authenticated private native launch, including both generated workflow files, and verify authority through publication. | HM-T09a/b, private launch and R2-B05 resolution |
 | HM-T10 | Qualify the isolated mixed workload and applicable downstream promotion, rollback and knowledge evidence. | HM-T09 or applicable EXP-001 outcome, existing admission and separate stage grants |
 
 Runtime tasks HM-T03 through HM-T07 and HM-T09 remain held. HM-T08 refers to documented offline evidence on PR #60. A future repetition carries its own evidence record. HM-T10 remains subject to each phase's independent decision and authority.
