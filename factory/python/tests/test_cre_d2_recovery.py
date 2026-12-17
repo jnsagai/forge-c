@@ -262,6 +262,87 @@ def test_prelaunch_audit_absence_checks_other_nonces_for_same_attempt(private_la
             journal.verify_private_launch_audit_absent(c, binding.expected.attempt_id, binding.expected.nonce)
 
 
+def test_pre_send_reader_allows_unrelated_effect_and_audit_in_retained_snapshot(private_launch):
+    store, journal, unrelated, _ = private_launch
+    attempt = "afo-" + "1" * 16 + "-a1"
+    with store.conn() as c:
+        assert journal.begin_private_launch_in(c, unrelated, lambda: None, pol())
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_BINDING_INVALID"):
+            journal.verify_private_pre_send_absent(c, attempt)
+        c.execute("BEGIN")
+        journal.verify_private_pre_send_absent(c, attempt)
+        journal.verify_private_pre_send_absent(c, attempt, "2" * 32)
+        assert c.execute("SELECT COUNT(*) FROM cre_side_effects").fetchone()[0] == 1
+        assert c.execute("SELECT COUNT(*) FROM cre_events").fetchone()[0] == 1
+
+
+@pytest.mark.parametrize("kind", R._PRIVATE_LAUNCH_STATES)
+def test_pre_send_reader_preserves_every_original_audit_id(private_launch, kind):
+    store, journal, unrelated, _ = private_launch
+    attempt = "afo-" + "1" * 16 + "-a1"
+    nonce = "2" * 32
+    run_id = "run-fixture" if kind in ("hint", "confirmed") else None
+    audit = journal._private_event(unrelated, unrelated.sha256(), pol(), kind, run_id=run_id)
+    audit["event_id"] = R.E.event_id("cre.side_effect", f"{R._PRIVATE_LAUNCH_PREFIX}{attempt}:{nonce}|{kind}")
+    with store.conn() as c:
+        assert CREStore._insert_event(c, audit)
+        c.execute("BEGIN")
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.verify_private_pre_send_absent(c, attempt, nonce)
+
+
+@pytest.mark.parametrize("scope", ["audit_without_nonce", "effect_alternate_nonce", "duplicate_audit", "oversized_audit"])
+def test_pre_send_reader_holds_effect_or_audit_ambiguity(private_launch, scope):
+    from dataclasses import replace
+
+    store, journal, unrelated, _ = private_launch
+    attempt = "afo-" + "1" * 16 + "-a1"
+    alternate = replace(unrelated, expected=replace(unrelated.expected, attempt_id=attempt, nonce="3" * 32))
+    with store.conn() as c:
+        if scope == "effect_alternate_nonce":
+            assert journal.begin_private_launch_in(c, alternate, lambda: None, pol())
+        elif scope == "audit_without_nonce":
+            assert CREStore._insert_event(c, journal._private_event(alternate, alternate.sha256(), pol(), "pending"))
+        else:
+            audit = journal._private_event(unrelated, unrelated.sha256(), pol(), "pending")
+            raw = R.canonical_json(audit).decode()
+            if scope == "duplicate_audit":
+                raw = '{"correlation_id":"private-scope-altered",' + raw[1:]
+            else:
+                raw += " " * R._PRE_SEND_AUDIT_BYTES
+            c.execute("INSERT INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
+                      (audit["event_id"], audit["type"], audit["ts_utc"], raw))
+        c.execute("BEGIN")
+        error = "PRIVATE_LAUNCH_HISTORY_CONFLICT" if scope == "effect_alternate_nonce" else "PRIVATE_LAUNCH_AUDIT_CONFLICT"
+        with pytest.raises(R.RecoveryError, match=error):
+            journal.verify_private_pre_send_absent(c, attempt, None if scope == "audit_without_nonce" else "2" * 32)
+
+
+def test_pre_send_reader_refuses_inventory_beyond_the_proof_limit(private_launch, monkeypatch):
+    store, journal, unrelated, _ = private_launch
+    monkeypatch.setattr(R, "_PRE_SEND_INVENTORY_LIMIT", 1)
+    with store.conn() as c:
+        for kind in ("pending", "unknown"):
+            assert CREStore._insert_event(c, journal._private_event(unrelated, unrelated.sha256(), pol(), kind))
+        c.execute("BEGIN")
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_INVENTORY_LIMIT"):
+            journal.verify_private_pre_send_absent(c, "afo-" + "1" * 16 + "-a1")
+
+
+def test_pre_send_reader_holds_private_audit_with_truncated_correlation(private_launch):
+    from dataclasses import replace
+
+    store, journal, unrelated, _ = private_launch
+    long_binding = replace(unrelated, expected=replace(unrelated.expected, nonce="3" * 128))
+    audit = journal._private_event(long_binding, long_binding.sha256(), pol(), "pending")
+    assert audit["correlation_id"] != long_binding.key
+    with store.conn() as c:
+        assert CREStore._insert_event(c, audit)
+        c.execute("BEGIN")
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.verify_private_pre_send_absent(c, "afo-" + "1" * 16 + "-a1")
+
+
 def test_scoped_confirmation_refuses_stale_observation_and_corrupt_confirmed_audit(private_launch):
     from dataclasses import replace
 

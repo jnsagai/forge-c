@@ -41,7 +41,9 @@ from forge_factory.common import REPO_ROOT, sha256_bytes, sha256_file
 from forge_factory.fabro.private_observation import ExpectedRun, PrivateFabroInstance, _directory, capture_instance, observe_run
 from forge_factory.lrtx import heterogeneous_preflight, profile, swe3_order, swe3_preflight_cohort
 from forge_factory.reliability.policy import load as load_cre_policy
-from forge_factory.reliability.recovery import PrivateLaunchBinding, PrivateLaunchPreparation, SideEffectJournal, private_launch_authority_digest
+from forge_factory.reliability.recovery import (
+    PrivateLaunchBinding, PrivateLaunchPreparation, RecoveryError, SideEffectJournal, private_launch_authority_digest,
+)
 from forge_factory.reliability.store import CREStore
 
 
@@ -633,7 +635,7 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
             "afo_attempts": 0, "afo_outbox": 0}
 
 
-def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, expected_version):
+def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, expected_version, *, has_effect=False):
     from forge_factory.afo import private_prepared_launch as prepared
 
     protected = _historical_fingerprint(root, detail, journal, envelope)
@@ -655,18 +657,19 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
             assert len(claims) == (expected_version != 10)
             nonce = json.loads(claims[0][0])["nonce"] if claims else None
 
-        def verify_absence(cre):
-            assert not custody.journal.has_history(cre, attempt_id)
-            if nonce is None:
-                assert not SideEffectJournal._private_attempt_audit_ids(cre, attempt_id, 1)
-            else:
-                SideEffectJournal.verify_private_launch_audit_absent(cre, attempt_id, nonce)
+        def verify_journal(cre):
+            SideEffectJournal.verify_private_pre_send_absent(cre, attempt_id, nonce)
 
-        prepared._read_private_journal(custody.journal, verify_absence)
+        try:
+            prepared._read_private_journal(custody.journal, verify_journal)
+        except RecoveryError as exc:
+            assert has_effect and str(exc) == "PRIVATE_LAUNCH_HISTORY_CONFLICT", str(exc)
+        else:
+            assert not has_effect
         custody.verify(revision)
     assert _historical_fingerprint(root, detail, journal, envelope) == protected
     return {"prepared_manifest_schema": sealed["schema"], "ended_predecessor_version": expected_version,
-            "ended_same_source_custody_verified": True, "ended_cre_attempt_namespace_absent": True,
+            "ended_same_source_custody_verified": True, "ended_cre_attempt_namespace_absent": not has_effect,
             "ended_predecessor_preserved": True}
 
 
@@ -1041,6 +1044,8 @@ conductor.main()
     assert snapshot("after-stop") == last_snapshot
     if witnessed_before_send:
         native_evidence.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 12 if send_fence else 11))
+    elif native_send == "postcommit":
+        native_evidence.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 12, has_effect=True))
     attempt, = committed["afo_attempts"]
     command, = committed["afo_commands_outbox"]
     assert attempt[0:4] == (expected["attempt_id"], order_id, 1, "DISPATCH_PENDING")

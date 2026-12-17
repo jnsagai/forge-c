@@ -299,6 +299,9 @@ _AUTHORITY_FILES = {"policy", "signers", "grant", "signature", "revocations"}
 _AUTHORITY_ARTIFACT_LIMIT = 64 * 1024
 _AUTHORITY_LIMIT = 1024 * 1024
 _PENDING_RECEIPT_LIMIT = _AUTHORITY_LIMIT + 256
+_PRE_SEND_INVENTORY_LIMIT = 4096
+_PRE_SEND_AUDIT_BYTES = 64 * 1024
+_PREPARED_FIRST_ATTEMPT = re.compile(r"afo-[a-f0-9]{16}-a1")
 
 
 def _authority_time(value):
@@ -610,6 +613,112 @@ class SideEffectJournal:
             "SELECT 1 FROM cre_events WHERE event_id=?", (E.event_id("cre.side_effect", f"{key}|{kind}"),),
         ).fetchone() for kind in _PRIVATE_LAUNCH_STATES):
             raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
+
+    @classmethod
+    def verify_private_pre_send_absent(cls, c, attempt_id, nonce=None):
+        """Prove absence for a prepared first attempt in the caller's retained CRE snapshot."""
+        if (not c.in_transaction or not isinstance(attempt_id, str) or not _PREPARED_FIRST_ATTEMPT.fullmatch(attempt_id)
+                or (nonce is not None and (not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{32}", nonce)))):
+            raise RecoveryError("PRIVATE_LAUNCH_BINDING_INVALID")
+        prefix = f"{_PRIVATE_LAUNCH_PREFIX}{attempt_id}:"
+        key = prefix if nonce is None else prefix + nonce
+        if E.redact_text(key)[0][:120] != key:
+            raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
+        known_ids = set() if nonce is None else {
+            E.event_id("cre.side_effect", f"{key}|{kind}") for kind in _PRIVATE_LAUNCH_STATES
+        }
+        effects = c.execute(
+            "SELECT idem_key,op_class,replay_class,status,CASE WHEN length(CAST(receipt AS BLOB)) <= ? THEN receipt END "
+            "FROM cre_side_effects ORDER BY seq LIMIT ?",
+            (_PENDING_RECEIPT_LIMIT, _PRE_SEND_INVENTORY_LIMIT + 1),
+        )
+        for index, row in enumerate(effects):
+            if index == _PRE_SEND_INVENTORY_LIMIT:
+                raise RecoveryError("PRIVATE_LAUNCH_INVENTORY_LIMIT")
+            row_key, operation, replay, status, raw = row
+            if not isinstance(row_key, str) or not row_key or row_key.startswith(prefix):
+                raise RecoveryError("PRIVATE_LAUNCH_HISTORY_CONFLICT")
+            if row_key.startswith(_PRIVATE_LAUNCH_PREFIX):
+                cls._check_unrelated_private_effect(row_key, operation, replay, status, raw)
+        audits = c.execute(
+            "SELECT event_id,type,ts_utc,CASE WHEN length(CAST(record AS BLOB)) <= ? THEN record END "
+            "FROM cre_events ORDER BY seq LIMIT ?",
+            (_PRE_SEND_AUDIT_BYTES, _PRE_SEND_INVENTORY_LIMIT + 1),
+        )
+        for index, row in enumerate(audits):
+            if index == _PRE_SEND_INVENTORY_LIMIT:
+                raise RecoveryError("PRIVATE_LAUNCH_INVENTORY_LIMIT")
+            cls._check_pre_send_audit(row, prefix, known_ids)
+
+    @staticmethod
+    def _private_key_shape(key):
+        if not isinstance(key, str) or not key.startswith(_PRIVATE_LAUNCH_PREFIX):
+            return False
+        attempt, separator, nonce = key[len(_PRIVATE_LAUNCH_PREFIX):].partition(":")
+        return bool(separator and _PRIVATE_LABEL.fullmatch(attempt) and _PRIVATE_LABEL.fullmatch(nonce))
+
+    @classmethod
+    def _check_unrelated_private_effect(cls, key, operation, replay, status, raw):
+        from ..fabro.private_observation import RUN_ID
+
+        try:
+            value = cls._decode_private_receipt(raw)
+            kind = value["kind"]
+            fields = {"kind", "binding_sha256"}
+            if kind in ("hint", "confirmed"):
+                fields.add("run_id")
+                if not isinstance(value.get("run_id"), str) or not RUN_ID.fullmatch(value["run_id"]):
+                    raise ValueError("Invalid run ID")
+            if kind == "pending" and "launch_authority" in value:
+                fields.add("launch_authority")
+                private_launch_authority_digest(value["launch_authority"])
+            if (not cls._private_key_shape(key) or value.keys() != fields
+                    or not isinstance(value["binding_sha256"], str) or not re.fullmatch(r"[a-f0-9]{64}", value["binding_sha256"])
+                    or (operation, replay, status) != ("workorder_launch", "NON_REPLAYABLE", _PRIVATE_LAUNCH_STATES[kind])):
+                raise ValueError("Incompatible private launch receipt")
+        except (TypeError, ValueError, KeyError, RecursionError) as exc:
+            raise RecoveryError("PRIVATE_LAUNCH_HISTORY_CONFLICT") from exc
+
+    @classmethod
+    def _check_pre_send_audit(cls, row, prefix, known_ids):
+        from ..afo.durable import strict_json
+
+        event_id, event_type, stamp, raw = row
+        if event_id in known_ids:
+            raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
+        try:
+            event = strict_json(raw, _PRE_SEND_AUDIT_BYTES)
+            if (not isinstance(event, dict) or canonical_json(event).decode() != raw
+                    or (event["event_id"], event["type"], event["ts_utc"]) != (event_id, event_type, stamp)
+                    or E.schema_errors(event)):
+                raise ValueError("Incompatible CRE audit row")
+            correlation = event["correlation_id"]
+            if correlation.startswith(prefix):
+                raise ValueError("Audit row belongs to the original attempt")
+            payload = event["payload"]
+            private = correlation.startswith(_PRIVATE_LAUNCH_PREFIX) or (
+                event_type == "cre.side_effect" and "receipt_kind" in payload
+            )
+            if private:
+                kind = payload["receipt_kind"]
+                fields = {"op_class", "replay_class", "state", "receipt_kind"}
+                if kind == "confirmed" and "confirmation_receipt_sha256" in payload:
+                    fields.add("confirmation_receipt_sha256")
+                    confirmation = payload["confirmation_receipt_sha256"]
+                    if not isinstance(confirmation, str) or not re.fullmatch(r"[a-f0-9]{64}", confirmation):
+                        raise ValueError("Invalid native confirmation digest")
+                if (event_type != "cre.side_effect" or not cls._private_key_shape(correlation)
+                        or E.redact_text(correlation)[0][:120] != correlation
+                        or event_id != E.event_id(event_type, f"{correlation}|{kind}")
+                        or payload.keys() != fields
+                        or (payload.get("op_class"), payload.get("replay_class"), payload.get("state"))
+                        != ("workorder_launch", "NON_REPLAYABLE", _PRIVATE_LAUNCH_STATES[kind])
+                        or (event["source_type"], event["data_status"]) != ("DETERMINISTIC_TOOL", "OBSERVED")
+                        or not isinstance(event["evidence_sha256"], str)
+                        or not re.fullmatch(r"[a-f0-9]{64}", event["evidence_sha256"])):
+                    raise ValueError("Incompatible private launch audit")
+        except (TypeError, ValueError, KeyError, RecursionError) as exc:
+            raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT") from exc
 
     @staticmethod
     def _decode_private_receipt(raw):
