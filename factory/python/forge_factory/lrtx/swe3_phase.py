@@ -13,16 +13,19 @@ from contextvars import copy_context
 from itertools import chain
 from pathlib import Path
 
-from ..common import utc_now
+from ..common import sha256_bytes, utc_now
 from . import swe3_design as design, swe3_tasks as tasks
 from . import swe3_module
 from . import swe3_order as orders
 from . import swe3_preflight_progress as preflight
-from .swe2_acceptance import identity, lock, read
+from .swe2_acceptance import identity, lock, read, record_bytes
 from .swe3_handoff import review_profile
 from .swe3_sources import open_sources
 from .swe3_task_recovery import DeferredDraft, DraftRecovery, summary as recovery_summary
 from .swe3_tasks import NATIVE_BATCH, ContinueStage, TaskRunner, checked_receipt, native_batch, previous_orders, save
+
+
+PRIVATE_INTAKE_COMMITMENT = "forge_swe3_intake_receipt_sha256"
 
 
 def publish(root, name, state, completed=0, total=1, *, keep_counts=False, cpu_candidate=None, **fields):
@@ -814,7 +817,24 @@ def scoped_progress(root, name, completed, total, **fields):
         publish(root, name, "RUNNING", completed, total, **fields)
 
 
-def stage(root, name):
+def intake_evidence(order, bundle, units, runtime):
+    return {
+        "runtime_preflight": runtime,
+        "swe2": order["input_receipt"],
+        "source_files": bundle["files"],
+        "assumptions": bundle["handoff"]["design"]["upstream_assumptions"],
+        "swe2_open_findings": bundle["handoff"]["open_findings"],
+        "source": bundle["handoff"]["source"]["order"],
+        "requirements": sorted(bundle["requirements"]),
+        "scope": units,
+        "module_operations": len(bundle["functions"]),
+        "deferred_for_qualification": sorted(
+            set(bundle["functions"]) - {r["operation"] for u in units for r in u["operations"]}
+        ),
+    }
+
+
+def stage(root, name, *, bind_private_intake=False):
     root = Path(root).resolve()
     order = orders.load_order(root)
     preflight.check_stage(root, order)
@@ -846,20 +866,7 @@ def stage(root, name):
     if name == "intake":
         from .swe3_runtime import check_runtime
 
-        evidence = {
-            "runtime_preflight": check_runtime(),
-            "swe2": order["input_receipt"],
-            "source_files": bundle["files"],
-            "assumptions": bundle["handoff"]["design"]["upstream_assumptions"],
-            "swe2_open_findings": bundle["handoff"]["open_findings"],
-            "source": bundle["handoff"]["source"]["order"],
-            "requirements": sorted(bundle["requirements"]),
-            "scope": units,
-            "module_operations": len(bundle["functions"]),
-            "deferred_for_qualification": sorted(
-                set(bundle["functions"]) - {r["operation"] for u in units for r in u["operations"]}
-            ),
-        }
+        evidence = intake_evidence(order, bundle, units, check_runtime())
     else:
         runner = TaskRunner(
             ws, root, order["profile"], criteria["sha256"], Path(order["previous"]) if order["previous"] else None
@@ -909,10 +916,8 @@ def stage(root, name):
             from . import swe3_verification
 
             evidence = swe3_verification.execute(name, ws, root, order, bundle, criteria, runner)
-    save(
-        root / "stages" / (name + ".json"),
-        {"order": order["order_sha256"], "at": utc_now(), "stage": name, "evidence": evidence, "sha256": identity(evidence)},
-    )
+    receipt = {"order": order["order_sha256"], "at": utc_now(), "stage": name, "evidence": evidence, "sha256": identity(evidence)}
+    save(root / "stages" / (name + ".json"), receipt)
     if name == "handoff":
         state = evidence["phase_outcome"]
         publish(root, name, state, evidence["passed"], evidence["total"], package=evidence["package_status"])
@@ -929,7 +934,10 @@ def stage(root, name):
         publish(root, name, "STAGE_COMPLETE", final["completed"], final["total"], **fields)
     elif not staged_specification:
         publish(root, name, "STAGE_COMPLETE", complete, complete)
-    return {"phase": "SWE.3", "stage": name, "state": "STAGE_COMPLETE"}
+    result = {"phase": "SWE.3", "stage": name, "state": "STAGE_COMPLETE"}
+    if bind_private_intake and name == order["through"] == "intake":
+        result[PRIVATE_INTAKE_COMMITMENT] = sha256_bytes(record_bytes(receipt))
+    return result
 
 
 def main(argv=None):
@@ -945,7 +953,10 @@ def main(argv=None):
         if args.private_preflight and str(args.order) != raw_order:
             raise preflight.Unavailable()
         with preflight.stage_scope(args.order, args.private_preflight, lock), native_batch() if args.native_batches else nullcontext():
-            result = stage(args.order, args.stage)
+            if args.private_preflight and args.stage == "intake":
+                result = stage(args.order, args.stage, bind_private_intake=True)
+            else:
+                result = stage(args.order, args.stage)
     except preflight.Unavailable as exc:
         print(str(exc), file=sys.stderr, flush=True)
         return 2
@@ -980,7 +991,9 @@ def main(argv=None):
             )
         print(json.dumps({"phase": "SWE.3", "stage": args.stage, "state": "BLOCKED", "reason": str(exc)[:220]}), flush=True)
         return 2
-    if args.native_batches and result.get("package") != "BLOCKED":
+    if PRIVATE_INTAKE_COMMITMENT in result:
+        print(json.dumps({"context_updates": {PRIVATE_INTAKE_COMMITMENT: result[PRIVATE_INTAKE_COMMITMENT]}}), flush=True)
+    elif args.native_batches and result.get("package") != "BLOCKED":
         print(json.dumps({"context_updates": {"swe3_pending": False}}), flush=True)
     else:
         print(json.dumps(result), flush=True)

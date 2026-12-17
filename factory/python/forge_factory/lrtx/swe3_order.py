@@ -96,6 +96,8 @@ def graph(order_dir, profile_id, through="handoff", *, private_preflight=False):
             routing = ', output_schema="routing"'
         if private_preflight:
             command.append("--private-preflight")
+            if name == through == "intake":
+                routing = ', output_schema="routing"'
         cmd = f"{prefix} {shlex.join(command)}"
         escaped = cmd.replace("\\", "\\\\").replace('"', '\\"')
         edges.append(f'  {name} [shape=parallelogram, goal_gate=true, label="SWE.3 {name}", timeout="72h"{routing}, script="{escaped}"]')
