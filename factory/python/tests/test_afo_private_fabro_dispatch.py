@@ -385,6 +385,7 @@ def test_private_booking_refuses_conflicting_resource_records(parked, anomaly, c
     "DELETE FROM afo_resource_ownership WHERE resource='inference'",
     "UPDATE afo_execution_liveness SET record=json_set(record,'$.revision',2)",
     "UPDATE afo_mission_executions SET record=json_set(record,'$.charge',json('true'))",
+    "UPDATE afo_mission_executions SET record=json_set(record,'$.created_at','2000-01-01T00:00:00Z')",
     "INSERT INTO afo_request_ledger VALUES ('unknown','does-not-match','does-not-match','RESERVED','{}')",
 ])
 def test_private_booking_never_repairs_an_incomplete_or_advanced_projection(parked, corruption):
@@ -540,7 +541,7 @@ def offline_booking(parked, tmp_path):
     return queue.Store(path), booking
 
 
-@pytest.mark.parametrize("route", ["explicit", "confirmed_header", "unadopted_header", "missing_product"])
+@pytest.mark.parametrize("route", ["explicit", "request_rebound", "confirmed_header", "unadopted_header", "missing_product", "changed_projection"])
 def test_private_product_gateway_refuses_before_measurement_or_adoption(offline_booking, tmp_path, monkeypatch, route):
     import asyncio
     import httpx
@@ -573,21 +574,38 @@ def test_private_product_gateway_refuses_before_measurement_or_adoption(offline_
     monkeypatch.delenv("FORGE_GATEWAY_REQUIRE_GPU", raising=False)
     monkeypatch.delenv("FORGE_GATEWAY_MAX_INFLIGHT", raising=False)
 
-    if route != "explicit":
+    if route not in ("explicit", "request_rebound"):
         with store.tx() as c:
             live = Executions._get_in(c, booked["job_id"])
             live.update(admission_state="DISPATCH_INTENT_RECORDED", execution_liveness="POSSIBLY_LIVE",
                         identity_state="UNCONFIRMED")
-            if route == "confirmed_header":
+            if route in ("confirmed_header", "changed_projection"):
                 live.update(identity_state="CONFIRMED", execution_liveness="LIVE", native_run_ids=["fixture-native"])
+            if route == "changed_projection":
+                ordinary_id = "afo-product-ordinary-fixture"
+                ordinary = {"job_id": ordinary_id, "order_id": "unmarked-order"}
+                c.execute("INSERT INTO afo_product_jobs VALUES (?,?)", (ordinary_id, json.dumps(ordinary)))
+                live["job_id"] = ordinary_id
             if route == "missing_product":
                 c.execute("DELETE FROM afo_product_jobs WHERE job_id=?", (booked["job_id"],))
             c.execute("UPDATE afo_execution_liveness SET record=? WHERE job_id=?", (json.dumps(live), booked["job_id"]))
 
     body = {"model": "fixture-author", "messages": [{"role": "user", "content": "fixture"}], "max_tokens": 1}
     headers = {}
-    if route == "explicit":
-        body["forge_execution"] = {"job_id": booked["job_id"], "nonce": booked["nonce"], "request_id": "fixture-request"}
+    if route in ("explicit", "request_rebound"):
+        binding = {"job_id": booked["job_id"], "nonce": booked["nonce"], "request_id": "fixture-request"}
+        if route == "request_rebound":
+            ordinary_id = "afo-product-ordinary-fixture"
+            with store.tx() as c:
+                ordinary = {"job_id": ordinary_id, "order_id": "unmarked-order"}
+                c.execute("INSERT INTO afo_product_jobs VALUES (?,?)", (ordinary_id, json.dumps(ordinary)))
+                private_job = json.loads(c.execute("SELECT record FROM afo_product_jobs WHERE job_id=?",
+                                                   (booked["job_id"],)).fetchone()[0])
+                reserved = {**binding, "mission_id": private_job["mission_id"]}
+                c.execute("INSERT INTO afo_request_ledger VALUES (?,?,?,'RESERVED',?)",
+                          (reserved["request_id"], reserved["mission_id"], reserved["job_id"], json.dumps(reserved)))
+            binding["job_id"] = ordinary_id
+        body["forge_execution"] = binding
     else:
         headers["x-session-id"] = "fixture-native"
 
@@ -597,11 +615,15 @@ def test_private_product_gateway_refuses_before_measurement_or_adoption(offline_
             return await client.post("/v1/chat/completions", json=body, headers=headers)
 
     response = asyncio.run(send())
-    expected = "PRODUCT_JOB_UNBOUND" if route == "missing_product" else "PRIVATE_PREPARED_INFERENCE_REFUSED"
+    expected = {
+        "missing_product": "PRODUCT_JOB_UNBOUND",
+        "changed_projection": "NATIVE_REQUEST_IDENTITY_UNCONFIRMED",
+    }.get(route, "PRIVATE_PREPARED_INFERENCE_REFUSED")
     assert response.status_code == 429 and response.json() == {"error": {"type": expected}}
     assert lookups == (["fixture-native"] if route in ("unadopted_header", "missing_product") else [])
     with store.tx() as c:
-        assert c.execute("SELECT COUNT(*) FROM afo_request_ledger").fetchone()[0] == 0
+        states = [row[0] for row in c.execute("SELECT state FROM afo_request_ledger")]
+        assert states == (["RESERVED"] if route == "request_rebound" else [])
 
 
 def test_private_model_start_checks_the_persisted_request_before_caller_supplied_job(offline_booking, monkeypatch):
@@ -622,6 +644,9 @@ def test_private_model_start_checks_the_persisted_request_before_caller_supplied
         record = {"job_id": job["job_id"], "mission_id": job["mission_id"], "request_id": binding["request_id"]}
         c.execute("INSERT INTO afo_request_ledger VALUES (?,?,?,'RESERVED',?)",
                   (record["request_id"], record["mission_id"], record["job_id"], json.dumps(record)))
+    other_binding = {**binding, "job_id": "fixture-other-job"}
+    with pytest.raises(Refused, match="PRIVATE_PREPARED_INFERENCE_REFUSED"):
+        request_admission.reserve(store, other_binding, {})
     with pytest.raises(Refused, match="PRIVATE_PREPARED_INFERENCE_REFUSED"):
         request_admission.start(store, {**record, "job_id": "fixture-other-job"}, {})
     with pytest.raises(Refused, match="PRIVATE_PREPARED_INFERENCE_REFUSED"):

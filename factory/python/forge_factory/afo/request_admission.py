@@ -12,16 +12,18 @@ from .mission_ledger import MissionLedger
 
 
 def require_binding_access(store, binding):
-    from .product_job import require_model_access
+    from .product_job import _require_model_access_in
 
     if (
         not isinstance(binding, dict)
         or not {"job_id", "nonce", "request_id"} <= set(binding)
         or not set(binding) <= {"job_id", "nonce", "request_id", "role"}
-        or not isinstance(binding["job_id"], str)
+        or any(not isinstance(binding[key], str) for key in ("job_id", "nonce", "request_id"))
     ):
         raise Refused("GENERATION_BINDING_REQUIRED")
-    require_model_access(store, binding["job_id"])
+    with store.tx() as c:
+        MissionLedger._request_binding_in(c, binding["request_id"], binding["job_id"], conflict="REQUEST_ID_REBOUND")
+        _require_model_access_in(c, binding["job_id"], required=True)
 
 
 def reserve(store, binding, body, *, eff=None, measurement=None):
@@ -187,14 +189,9 @@ def start(store, rec, body):
     from .durable import digest
     from .policy import load
 
-    from .product_job import _require_model_access_in
-
     with store.tx() as c:
-        pending = c.execute("SELECT job_id FROM afo_request_ledger WHERE request_id=?", (rec["request_id"],)).fetchone()
+        pending = MissionLedger._request_binding_in(c, rec["request_id"], rec["job_id"], conflict="REQUEST_START_FENCED")
         if pending is None:
-            raise Refused("REQUEST_START_FENCED")
-        _require_model_access_in(c, pending["job_id"])
-        if pending["job_id"] != rec["job_id"]:
             raise Refused("REQUEST_START_FENCED")
         if rec["job_id"].startswith("afo-product-"):
             row = c.execute("SELECT record FROM afo_product_jobs WHERE job_id=?", (rec["job_id"],)).fetchone()

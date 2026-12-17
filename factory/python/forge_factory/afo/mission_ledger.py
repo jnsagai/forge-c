@@ -172,6 +172,7 @@ class MissionLedger:
         evidence_refs=(),
         historical_counts=None,
         now=None,
+        created_at=None,
     ) -> dict:
         if (
             kind not in ("PRODUCT", "DIAGNOSIS", "MAINTENANCE", "LEARNING")
@@ -224,13 +225,33 @@ class MissionLedger:
             "charge": max(reserved_tokens, reported_tokens or 0),
             "imported": bool(imported),
             "evidence_refs": list(evidence_refs),
-            "created_at": utc_now(),
+            "created_at": created_at if created_at is not None else utc_now(),
             **({"historical_counts": dict(historical_counts)} if historical_counts is not None else {}),
         }
         c.execute(
             "INSERT INTO afo_mission_executions VALUES (?,?,?,?)", (identity, mission_id, kind, canonical(rec).decode())
         )
         return rec
+
+    @staticmethod
+    def _request_binding_in(c, request_id, expected_job_id, *, conflict):
+        from .product_job import _require_model_access_in
+
+        row = c.execute("SELECT job_id,mission_id,state,record FROM afo_request_ledger WHERE request_id=?",
+                        (request_id,)).fetchone()
+        if row is None:
+            return None
+        _require_model_access_in(c, row["job_id"])
+        try:
+            record = json.loads(row["record"])
+        except (ValueError, TypeError) as exc:
+            raise Refused(conflict) from exc
+        if (not isinstance(record, dict)
+                or (record.get("request_id"), record.get("job_id"), record.get("mission_id"))
+                != (request_id, row["job_id"], row["mission_id"])
+                or (expected_job_id is not None and row["job_id"] != expected_job_id)):
+            raise Refused(conflict)
+        return row, record
 
     def reserve_request(
         self,
@@ -250,10 +271,10 @@ class MissionLedger:
         from .product_job import _require_model_access_in
 
         with self.store.tx() as c:
+            old = self._request_binding_in(c, request_id, job_id, conflict="REQUEST_ID_REBOUND")
             _require_model_access_in(c, job_id)
-            old = c.execute("SELECT record FROM afo_request_ledger WHERE request_id=?", (request_id,)).fetchone()
-            if old:
-                rec = json.loads(old[0])
+            if old is not None:
+                _, rec = old
                 if (rec["mission_id"], rec["job_id"], rec["body_sha256"]) != (mission_id, job_id, body_sha256):
                     raise Refused("REQUEST_ID_REBOUND")
                 # A replay reads the reservation, but is never permission to send the generation again.
@@ -321,20 +342,11 @@ class MissionLedger:
             return {**rec, "replay": False}
 
     def start_request(self, request_id, *, authorize, expected_job_id=None):
-        from .product_job import _require_model_access_in
-
         with self.store.tx() as c:
-            row = c.execute("SELECT record,state,job_id,mission_id FROM afo_request_ledger WHERE request_id=?",
-                            (request_id,)).fetchone()
-            if not row:
+            existing = self._request_binding_in(c, request_id, expected_job_id, conflict="REQUEST_START_FENCED")
+            if existing is None or existing[0]["state"] != "RESERVED":
                 raise Refused("REQUEST_START_FENCED")
-            _require_model_access_in(c, row["job_id"])
-            rec = json.loads(row["record"])
-            if (row["state"] != "RESERVED" or not isinstance(rec, dict)
-                    or (rec.get("request_id"), rec.get("job_id"), rec.get("mission_id"))
-                    != (request_id, row["job_id"], row["mission_id"])
-                    or (expected_job_id is not None and row["job_id"] != expected_job_id)):
-                raise Refused("REQUEST_START_FENCED")
+            _, rec = existing
             if c.execute(
                 "SELECT 1 FROM afo_execution_evidence WHERE job_id=? AND kind='GENERATION_FENCE'", (rec["job_id"],)
             ).fetchone():

@@ -1231,6 +1231,7 @@ class _PrivateReservation:
             "execution_scope": PRIVATE_INTAKE_SCOPE, "qualification_only": True, "acceptance": "UNACCEPTED",
             "claim_sha256": digest(receipt),
         }
+        self.claimed_at = receipt["scheduler_heartbeat_epoch"]
         _require(checked.product.token_cap >= self.job["reserved_tokens"], RESERVATION_HELD)
 
     def check_deadline(self, checked_at):
@@ -1261,9 +1262,16 @@ class _PrivateReservation:
             return None
         _require(stored is not None and accounting is not None and execution is not None and holder is not None,
                  RESERVATION_HELD)
-        _require(stored["job_id"] == job["job_id"] and stored["record"] == canonical(job).decode(), RESERVATION_HELD)
-        rec = _stored_object(accounting["record"], RESERVATION_HELD)
-        created_at = rec.get("created_at")
+        booking = _stored_object(stored["record"], RESERVATION_HELD)
+        created_at = booking.get("reserved_utc")
+        try:
+            reserved_at = datetime.fromisoformat(created_at)
+        except (TypeError, ValueError) as exc:
+            raise Refused(RESERVATION_HELD) from exc
+        _require(reserved_at.tzinfo is not None and reserved_at.utcoffset() == timedelta(0)
+                 and self.claimed_at <= reserved_at.timestamp() < job["deadline_epoch"]
+                 and stored["job_id"] == job["job_id"]
+                 and stored["record"] == canonical({**job, "reserved_utc": created_at}).decode(), RESERVATION_HELD)
         expected = {
             "identity": job["job_id"], "kind": "PRODUCT", "reserved_tokens": 1, "reported_tokens": None,
             "charge": 1, "imported": False, "evidence_refs": [], "created_at": created_at,
@@ -1287,7 +1295,8 @@ class _PrivateReservation:
         def reject_existing(_):
             raise Refused(RESERVATION_HELD)
 
-        _, execution = _reserve_job_in(store, connection, self.job, check_existing=reject_existing,
+        job = {**self.job, "reserved_utc": checked_at.isoformat()}
+        _, execution = _reserve_job_in(store, connection, job, check_existing=reject_existing,
                                        now=checked_at.timestamp())
         return execution["lease_epoch"]
 

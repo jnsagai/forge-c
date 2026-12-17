@@ -100,13 +100,14 @@ def test_foreign_holder_does_not_leave_an_ordinary_product_reservation(ordinary_
         assert c.execute("SELECT 1 FROM afo_product_jobs WHERE job_id=?", (P._job_id(aid),)).fetchone() is None
 
 
-def test_ordinary_prepare_does_not_repair_a_job_with_dispatch_evidence(ordinary_product):
+@pytest.mark.parametrize("command_state", ["ACKED", "UNKNOWN", "QUARANTINED"])
+def test_ordinary_prepare_does_not_repair_a_job_with_dispatch_evidence(ordinary_product, command_state):
     store, aid, ledger, args = ordinary_product
     job = P.prepare(*args, work_order="WO-FIXTURE")
     before = ledger.snapshot("fixture")
     with store.tx() as c:
         c.execute("DELETE FROM afo_execution_liveness WHERE job_id=?", (job["job_id"],))
-        c.execute("UPDATE afo_commands_outbox SET state='ACKED' WHERE attempt_id=?", (aid,))
+        c.execute("UPDATE afo_commands_outbox SET state=? WHERE attempt_id=?", (command_state, aid))
     with pytest.raises(Refused, match="PRODUCT_RESERVATION_HISTORY_UNPROVEN"):
         P.prepare(*args, work_order="WO-FIXTURE")
     assert ledger.snapshot("fixture") == before
@@ -120,6 +121,21 @@ def test_ordinary_prepare_does_not_create_new_accounting_for_an_existing_job(ord
         c.execute("DELETE FROM afo_mission_executions WHERE identity=?", (job["job_id"],))
     before = ledger.snapshot("fixture")
     with pytest.raises(Refused, match="PRODUCT_RESERVATION_HISTORY_UNPROVEN"):
+        P.prepare(*args, work_order="WO-FIXTURE")
+    assert ledger.snapshot("fixture") == before
+
+
+def test_ordinary_prepare_refuses_a_job_with_a_different_serialized_id(ordinary_product):
+    from forge_factory.afo.durable import canonical
+
+    store, _, ledger, args = ordinary_product
+    job = P.prepare(*args, work_order="WO-FIXTURE")
+    before = ledger.snapshot("fixture")
+    with store.tx() as c:
+        c.execute("DELETE FROM afo_execution_liveness WHERE job_id=?", (job["job_id"],))
+        c.execute("UPDATE afo_product_jobs SET record=? WHERE job_id=?",
+                  (canonical({**job, "job_id": "unrelated-fixture-job"}).decode(), job["job_id"]))
+    with pytest.raises(Refused, match="PRODUCT_JOB_REBOUND"):
         P.prepare(*args, work_order="WO-FIXTURE")
     assert ledger.snapshot("fixture") == before
 

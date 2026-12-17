@@ -142,10 +142,13 @@ def _reserve_job_in(store, c, job, *, check_existing, now=None):
     row = c.execute("SELECT record FROM afo_product_jobs WHERE job_id=?", (job_id,)).fetchone()
     stored = json.loads(row[0]) if row is not None else job
     if row is not None:
+        if not isinstance(stored, dict) or (stored.get("job_id"), stored.get("order_id")) != (job_id, job["order_id"]):
+            raise Refused("PRODUCT_JOB_REBOUND")
         check_existing(stored)
         if Executions._get_in(c, job_id) is None:
             _require_unstarted_product(c, stored)
-    MissionLedger(store)._execution_in(c, mission, job_id, "PRODUCT", reserved_tokens=job["reserved_tokens"], now=now)
+    MissionLedger(store)._execution_in(c, mission, job_id, "PRODUCT", reserved_tokens=job["reserved_tokens"],
+                                       now=now, created_at=job.get("reserved_utc"))
     if row is None:
         c.execute("INSERT INTO afo_product_jobs VALUES (?,?)", (job_id, canonical(job).decode()))
     execution = Executions(store)._reserve_in(c, job_id, mission, job["nonce"])
@@ -156,7 +159,8 @@ def _require_unstarted_product(c, job):
     attempt = c.execute("SELECT state,record FROM afo_attempts WHERE order_id=? AND attempt_id=?",
                         (job["order_id"], job["attempt_id"])).fetchone()
     advanced = c.execute(
-        "SELECT EXISTS (SELECT 1 FROM afo_commands_outbox WHERE attempt_id=? AND (state='ACKED' OR ack_ref IS NOT NULL))"
+        "SELECT EXISTS (SELECT 1 FROM afo_commands_outbox WHERE attempt_id=? AND kind='FABRO_LAUNCH'"
+        " AND (state NOT IN ('PENDING','IN_FLIGHT') OR ack_ref IS NOT NULL))"
         " OR EXISTS (SELECT 1 FROM afo_request_ledger WHERE job_id=?)"
         " OR EXISTS (SELECT 1 FROM afo_execution_evidence WHERE job_id=?)",
         (job["attempt_id"], job["job_id"], job["job_id"]),
@@ -214,7 +218,7 @@ def _require_model_access_in(c, job_id, *, required=False):
         job = json.loads(row[0])
     except (ValueError, TypeError) as exc:
         raise Refused("PRODUCT_JOB_UNBOUND") from exc
-    if not isinstance(job, dict) or job.get("job_id") != job_id:
+    if not isinstance(job, dict) or job.get("job_id") != job_id or not isinstance(job.get("order_id"), str):
         raise Refused("PRODUCT_JOB_UNBOUND")
     order = c.execute("SELECT launch_scope FROM afo_work_orders WHERE order_id=?", (job.get("order_id"),)).fetchone()
     if _no_inference_scope(job, order[0] if order is not None else None):
@@ -227,8 +231,14 @@ def _no_inference_scope(job, launch_scope):
 
 def from_native(store, native_id, *, client=None):
     with store.tx() as c:
-        rows = c.execute("SELECT record FROM afo_execution_liveness").fetchall()
-    matches = [json.loads(r[0]) for r in rows if native_id in json.loads(r[0])["native_run_ids"]]
+        rows = c.execute("SELECT job_id,record FROM afo_execution_liveness").fetchall()
+    matches = []
+    for row in rows:
+        rec = json.loads(row["record"])
+        if native_id in rec["native_run_ids"]:
+            if rec["job_id"] != row["job_id"]:
+                raise Refused("NATIVE_REQUEST_IDENTITY_UNCONFIRMED")
+            matches.append(rec)
     if not matches:
         import re
 
@@ -251,6 +261,7 @@ def from_native(store, native_id, *, client=None):
         execution = Executions(store).get(job_id) if job_id else None
         if (
             not execution
+            or execution["job_id"] != job_id
             or execution["admission_state"] != "DISPATCH_INTENT_RECORDED"
             or execution["launch_nonce"] != labels.get("afo_nonce")
             or execution["authorization_state"] != "VALID"

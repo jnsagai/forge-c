@@ -18,7 +18,7 @@ def setup(admitted, monkeypatch, *, package='BLOCKED'):
     store, oid, aid, ledger = product_setup(admitted, monkeypatch)
     monkeypatch.setattr(local_agent, 'authorized', lambda *a: True)
     job = product_job.prepare(store, store.order(oid), store.attempts(oid)[0], 'a' * 32,
-                              {'model': 'fixture'}, policy.load())
+                              {'model': 'fixture'}, policy.load(), work_order='WO-PRODUCT-FIXTURE')
     ex = Executions(store)
     ex.dispatch_intent(job['job_id'])
     ex.adopt(job['job_id'], ['native'])
