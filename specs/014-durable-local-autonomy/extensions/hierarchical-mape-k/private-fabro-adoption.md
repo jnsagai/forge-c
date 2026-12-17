@@ -1,6 +1,6 @@
 # Exact private Fabro adoption
 
-The [B2.3 contract](het-private-dispatch.md#b23--exact-adoption-cancellation-and-terminal-state) starts from the [qualified one-use send](private-fabro-native-send.md). It requires independently observed CRE confirmation, AFO adoption, cancellation and terminal settlement. This plan specifies the first implementation checkpoint. A committed confirmation supplies the existing AFO adoption transaction with the exact native identity. The existing reservation remains held through the later quiescence proof.
+The [B2.3 contract](het-private-dispatch.md#b23--exact-adoption-cancellation-and-terminal-state) starts from the [qualified one-use send](private-fabro-native-send.md). It requires independently observed CRE confirmation, AFO adoption, cancellation and terminal settlement. This plan specifies the first implementation checkpoint. A committed confirmation supplies durable native identity evidence for the follow-up guarded AFO adoption transaction. The existing reservation stays held through the later quiescence proof.
 
 ## Confirm the original native effect
 

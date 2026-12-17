@@ -505,6 +505,15 @@ class SideEffectJournal:
         if not history:
             raise RecoveryError("PRIVATE_LAUNCH_PENDING_REQUIRED")
         receipts = {receipt["kind"]: receipt for receipt in history}
+        correlation = cls._private_event(binding, binding_sha, cre_policy, "pending")["correlation_id"]
+        keys = {E.event_id("cre.side_effect", f"{binding.key}|{kind}") for kind in receipts}
+        found = c.execute(
+            "SELECT event_id FROM cre_events WHERE type='cre.side_effect' AND "
+            "CASE WHEN json_valid(record) THEN json_extract(record,'$.correlation_id') END=? LIMIT ?",
+            (correlation, len(keys) + 1),
+        ).fetchall()
+        if {row[0] for row in found} != keys:
+            raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
         for kind in _PRIVATE_LAUNCH_STATES:
             receipt = receipts.get(kind)
             run_id = receipt["run_id"] if receipt is not None and kind == "confirmed" else None

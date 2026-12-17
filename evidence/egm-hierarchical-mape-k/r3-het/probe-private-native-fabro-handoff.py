@@ -1375,10 +1375,11 @@ raise SystemExit(conductor.main(arguments))
 
 def rehearse_native_confirmation(executable, root, envelope, journal, workspace, detail, before, snapshot, native):
     child = """
+import json
 import os
 import sys
 from datetime import UTC, datetime
-from forge_factory.afo import conductor, private_prepared_launch as prepared
+from forge_factory.afo import conductor, private_native_dispatch, private_prepared_launch as prepared
 from forge_factory.fabro import private_observation
 from forge_factory.reliability.recovery import SideEffectJournal
 
@@ -1404,18 +1405,33 @@ if fault in ("before-commit", "after-commit"):
             if count == 2 and fault == "before-commit":
                 os._exit(91)
 
-        changed = confirm(connection, binding, verify, policy, observation)
+        try:
+            changed = confirm(connection, binding, verify, policy, observation)
+        except Exception as exc:
+            print(f"Confirmation fault point was not reached: {type(exc).__name__}: {exc}", file=sys.stderr)
+            raise
         assert changed and fault == "after-commit"
         os._exit(92)
 
     SideEffectJournal.confirm_private_launch_in = staticmethod(interrupt)
 elif fault == "absent":
     private_observation.observe_run = lambda *args, **kwargs: None
-elif fault == "forbid-http":
+elif fault in ("forbid-http", "late-expiry"):
     def forbidden(*args, **kwargs):
         raise AssertionError("Corrupt or unauthorized custody reached observation")
 
     private_observation.observe_run = forbidden
+    if fault == "late-expiry":
+        credentials = private_native_dispatch._credentials
+
+        def expire_after_credentials(snapshot, instance):
+            global observed_at
+            result = credentials(snapshot, instance)
+            manifest = json.loads((snapshot.root / "intake/launch.json").read_bytes())
+            observed_at = datetime.fromtimestamp(manifest["expires_epoch_ms"] / 1000, UTC)
+            return result
+
+        private_native_dispatch._credentials = expire_after_credentials
 
 raise SystemExit(conductor.main(arguments))
 """
@@ -1475,6 +1491,7 @@ raise SystemExit(conductor.main(arguments))
 
     cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
     assert invoke(cutoff, 1, "forbid-http") == {"rejected": EXPIRED}
+    assert invoke(lease_deadline, 1, "late-expiry") == {"rejected": EXPIRED}
     assert history() == pending and snapshot("before-native-confirmation") == before
 
     assert invoke(lease_deadline, 91, "before-commit") is None

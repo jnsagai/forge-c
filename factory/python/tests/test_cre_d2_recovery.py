@@ -215,15 +215,36 @@ def test_scoped_cre_confirmation_binds_run_to_audit_and_replays(private_launch, 
             journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe("other"))
 
 
-def test_scoped_cre_confirmation_refuses_orphan_audit(private_launch):
+@pytest.mark.parametrize("unexpected_id", [False, True])
+def test_scoped_cre_confirmation_refuses_orphan_audit(private_launch, unexpected_id):
     store, journal, binding, observe = private_launch
     with store.conn() as c:
         assert journal.begin_private_launch_in(c, binding, lambda: None, pol())
         orphan = journal._private_event(binding, binding.sha256(), pol(), "confirmed", run_id="r" * 128)
+        if unexpected_id:
+            orphan["event_id"] = R.E.event_id("cre.side_effect", "unexpected-audit-id")
         assert CREStore._insert_event(c, orphan)
         with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
             journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
         assert c.execute("SELECT status FROM cre_side_effects").fetchall()[0][0] == "PENDING"
+
+
+def test_scoped_confirmation_refuses_stale_observation_and_corrupt_confirmed_audit(private_launch):
+    from dataclasses import replace
+
+    store, journal, binding, observe = private_launch
+    with store.conn() as c:
+        assert journal.begin_private_launch_in(c, binding, lambda: None, pol())
+        proof = observe()
+        stale = replace(proof, observed_boottime=proof.observed_boottime - 2)
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_OBSERVATION_STALE"):
+            journal.confirm_private_launch_in(c, binding, lambda: None, pol(), stale)
+        assert journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
+        c.execute("DROP TRIGGER cre_events_no_update")
+        c.execute("UPDATE cre_events SET ts_utc='2025-01-01T00:00:00Z' WHERE event_id=?",
+                  (R.E.event_id("cre.side_effect", f"{binding.key}|confirmed"),))
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
 
 
 def test_private_launch_two_writers_commit_only_one_pending(private_launch):
