@@ -5,6 +5,7 @@ import hmac
 import json
 import math
 import os
+import re
 import secrets
 import select
 import signal
@@ -31,8 +32,17 @@ from .queue import QueueError
 _VENUE = "PRIVATE_FABRO_VENUE_UNVERIFIED"
 _CREDENTIAL = "PRIVATE_FABRO_CREDENTIAL_UNVERIFIED"
 _PORT = "PRIVATE_FABRO_DENIED_PORT_UNAVAILABLE"
+_PROVIDER_ACTIVE = "PRIVATE_FABRO_PROVIDER_QUIESCENCE_UNPROVEN"
 _NATIVE_BUDGET = "PRIVATE_FABRO_NATIVE_BUDGET_UNVERIFIED"
 _IP = Path("/usr/bin/ip")
+_PROC_NET = Path("/proc/self/net")
+_LO_IPV6_DISABLED = Path("/proc/sys/net/ipv6/conf/lo/disable_ipv6")
+_TCP_TABLE_LIMIT = 1024 * 1024
+_TCP_ENDPOINTS = {
+    4: re.compile(r"[0-9A-F]{8}:([0-9A-F]{4})"),
+    6: re.compile(r"[0-9A-F]{32}:([0-9A-F]{4})"),
+}
+_TCP_STATES = {f"{state:02X}" for state in range(1, 14)}
 _MAX_SECONDS = 20
 _OBSERVATION_RETRY = {
     "PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE", "PRIVATE_FABRO_INVENTORY_STALE",
@@ -87,6 +97,73 @@ def _verify_venue(instance):
                          and (route["type"], route["dst"]) in allowed, _VENUE)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         raise Refused(_VENUE) from None
+    return any(address[0] == "inet6" for address in addresses)
+
+
+def _bind_denied_provider(stack, *, address, port, family=socket.AF_INET):
+    try:
+        denied = stack.enter_context(socket.socket(family, socket.SOCK_STREAM))
+        if family == socket.AF_INET6:
+            denied.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        denied.bind((address, port))
+        return denied
+    except OSError as exc:
+        raise Refused(_PORT) from exc
+
+
+def _check_tcp_table(path, family, port, *, ipv6_configured):
+    try:
+        with path.open("r", encoding="ascii") as stream:
+            raw = stream.read(_TCP_TABLE_LIMIT + 1)
+    except FileNotFoundError:
+        _require(family == 6 and not ipv6_configured and _LO_IPV6_DISABLED.read_text(encoding="ascii").strip() == "1",
+                 _PROVIDER_ACTIVE)
+        return False
+    _require(len(raw) <= _TCP_TABLE_LIMIT and raw.endswith("\n"), _PROVIDER_ACTIVE)
+    header, *rows = raw.splitlines()
+    _require(header.split()[:4] == ["sl", "local_address", "rem_address" if family == 4 else "remote_address", "st"],
+             _PROVIDER_ACTIVE)
+    for row in rows:
+        fields = row.split()
+        _require(len(fields) >= 4 and re.fullmatch(r"[0-9]+:", fields[0]) and fields[3] in _TCP_STATES,
+                 _PROVIDER_ACTIVE)
+        endpoints = [_TCP_ENDPOINTS[family].fullmatch(field) for field in fields[1:3]]
+        _require(all(endpoints), _PROVIDER_ACTIVE)
+        _require(fields[3] == "07" or all(int(match[1], 16) != port for match in endpoints), _PROVIDER_ACTIVE)
+    return True
+
+
+def _reserve_quiescent_provider(stack, evidence):
+    """Keep the denied port nonlistening and verify socket custody through settlement."""
+    instance = evidence.instance
+    ipv6_configured = _verify_venue(instance)
+    try:
+        parsed = urlsplit(evidence.denied_provider_url)
+        port = parsed.port
+        _require(parsed.hostname == "127.0.0.1" and port and port != urlsplit(instance.base_url).port, _PROVIDER_ACTIVE)
+        held = [_bind_denied_provider(stack, address="0.0.0.0", port=port)]
+        has_ipv6 = _check_tcp_table(_PROC_NET / "tcp6", 6, port, ipv6_configured=ipv6_configured)
+        if has_ipv6:
+            held.append(_bind_denied_provider(stack, address="::", port=port, family=socket.AF_INET6))
+        identities = tuple((_identity(os.fstat(sock.fileno())), sock.getsockname()) for sock in held)
+    except (OSError, ValueError, TypeError) as exc:
+        raise Refused(_PROVIDER_ACTIVE) from exc
+
+    def verify():
+        try:
+            _require(os.readlink("/proc/self/ns/net") == instance.network_namespace, _PROVIDER_ACTIVE)
+            for sock, (inode, address) in zip(held, identities, strict=True):
+                _require(_identity(os.fstat(sock.fileno())) == inode and sock.getsockname() == address
+                         and not sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN), _PROVIDER_ACTIVE)
+            _check_tcp_table(_PROC_NET / "tcp", 4, port, ipv6_configured=ipv6_configured)
+            _require(_check_tcp_table(_PROC_NET / "tcp6", 6, port, ipv6_configured=ipv6_configured) == has_ipv6,
+                     _PROVIDER_ACTIVE)
+        except (OSError, ValueError) as exc:
+            raise Refused(_PROVIDER_ACTIVE) from exc
+
+    verify()
+    return ({"namespace": instance.network_namespace, "address": parsed.hostname, "port": port,
+             "ipv6_state": "RESERVED" if has_ipv6 else "DISABLED", "active_sockets": 0}, verify)
 
 
 def _credentials(snapshot, instance):
@@ -235,10 +312,10 @@ def dispatch_private_native(root, source, envelope, worker_grant):
             _native_budget(evidence.workspace, snapshot)
             credential, environment = _credentials(snapshot, evidence.instance)
             cli, revision = _pin_cli(stack, evidence.instance)
-            denied = stack.enter_context(socket.socket())
             try:
-                denied.bind(("127.0.0.1", urlsplit(evidence.denied_provider_url).port))
-            except (OSError, TypeError, ValueError):
+                port = urlsplit(evidence.denied_provider_url).port
+                _bind_denied_provider(stack, address="127.0.0.1", port=port)
+            except (TypeError, ValueError):
                 raise Refused(_PORT) from None
             _require(observe_run(evidence.instance, binding.expected, token=credential) is None,
                      "PRIVATE_FABRO_RUN_ALREADY_PRESENT")

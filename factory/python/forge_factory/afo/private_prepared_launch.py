@@ -136,6 +136,8 @@ class _PrivateTerminalProof:
     evidence_sha256: str | None
     event_sequence: int | None
     event_sha256: str | None
+    run_event_sequence: int | None
+    run_event_sha256: str | None
 
 
 class _LaunchSettlementRequired(QueueError):
@@ -2090,15 +2092,8 @@ def _intake_receipt_fields(raw, advertised, order_sha, expected_evidence):
 
 
 @contextmanager
-def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
-    """Keep the original operations fence through read-only terminal evidence consumption."""
-    from ..fabro.private_observation import observe_run
-    from ..lrtx.swe3_phase import intake_evidence
-    from ..lrtx.swe3_runtime import expected_runtime
-    from ..reliability.recovery import RecoveryError, SideEffectJournal, _check_private_observation
-    from . import product_job
-    from .private_native_dispatch import _credentials, _verify_venue
-
+def _private_terminal_scope(root, source, envelope, worker_grant):
+    """Retain the original signed operations fence, queue and CRE custody."""
     _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1", _QUEUE_UNAVAILABLE)
     root = Path(root)
     snapshot = _Snapshot(root, retain_archive=True)
@@ -2109,16 +2104,38 @@ def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
         journal.check_names()
         directory = os.open("conductor", DIRECTORY_FLAGS, dir_fd=root_fd)
         stack.callback(os.close, directory)
-        signed_window = None
-
-        def recheck_window():
-            nonlocal signed_window
-            sample, signed_window = _checked_launch_window(verify_worker)
-            return sample, signed_window
-
-        owner = _ParkedIntake(root, root_fd, directory, evidence, envelope, max_queued, recheck_window)
+        owner = _ParkedIntake(root, root_fd, directory, evidence, envelope, max_queued,
+                             lambda: _checked_launch_window(verify_worker))
         fd, marker = stack.enter_context(owner._enrolled_queue())
+        yield owner, fd, marker, snapshot, journal
+
+
+@contextmanager
+def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
+    """Keep the original operations fence through read-only terminal evidence consumption."""
+    with _private_terminal_scope(root, source, envelope, worker_grant) as (owner, fd, marker, snapshot, journal):
         projection = _read_live_send_fence(owner, fd, marker, require_live=False, allow_adopted=True)
+
+        def verify_projection():
+            current = _read_live_send_fence(owner, fd, marker, projection.receipt, require_live=False, allow_adopted=True)
+            _require(current.adoption == projection.adoption, ADOPTION_HELD)
+
+        with _retained_private_terminal(source, owner, fd, snapshot, journal, projection, verify_projection) as terminal:
+            yield terminal
+
+
+@contextmanager
+def _retained_private_terminal(source, owner, fd, snapshot, journal, projection, verify_projection):
+    """Verify source custody against a read-only or transaction-bound queue projection."""
+    from ..fabro.private_observation import observe_run
+    from ..lrtx.swe3_phase import intake_evidence
+    from ..lrtx.swe3_runtime import expected_runtime
+    from ..reliability.recovery import RecoveryError, SideEffectJournal, _check_private_observation
+    from . import product_job
+    from .private_native_dispatch import _credentials, _verify_venue
+
+    evidence = owner.evidence
+    with ExitStack() as stack:
         adoption = projection.adoption
         _require(adoption is not None, ADOPTION_HELD)
         product = _launch_product(projection)
@@ -2149,12 +2166,16 @@ def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
 
         raw, receipt_id, verify_receipt = _retain_intake_receipt(stack, stages)
 
+        signed_window = None
+
         def verify_custody():
+            nonlocal signed_window
             _require(read_history() == historical, JOURNAL_UNVERIFIED)
             verify_product()
             verify_receipt()
-            current = _read_live_send_fence(owner, fd, marker, projection.receipt, require_live=False, allow_adopted=True)
-            _require(current.adoption == adoption, ADOPTION_HELD)
+            verify_projection()
+            checked, signed_window = owner.recheck()
+            projection.check_interval(checked, signed_window, require_live=False)
 
         def verify_deadline():
             _require(signed_window is not None, AUTHORITY_CHANGED)
@@ -2176,7 +2197,8 @@ def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
                                       adoption["attempt_id"], adoption["nonce"], adoption["lease_epoch"],
                                       binding.receipt_directory_id, receipt_id, sha256_bytes(raw) if raw is not None else None,
                                       intake.receipt_sha256 if intake else None, receipt_at, seal,
-                                      intake.sequence if intake else None, intake.event_sha256 if intake else None)
+                                      intake.sequence if intake else None, intake.event_sha256 if intake else None,
+                                      terminal.run_event_sequence, terminal.run_event_sha256)
         active = True
 
         def verify_consumption():

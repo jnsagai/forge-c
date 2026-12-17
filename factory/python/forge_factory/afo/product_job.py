@@ -310,13 +310,18 @@ def require_model_access(store, job_id):
 
 
 def _require_model_access_in(c, job_id, *, required=False):
+    if _private_intake_job_in(c, job_id, required=required):
+        raise Refused("PRIVATE_PREPARED_INFERENCE_REFUSED")
+
+
+def _private_intake_job_in(c, job_id, *, required=False):
     if not isinstance(job_id, str) or not job_id.startswith("afo-product-"):
-        return
+        return False
     row = c.execute("SELECT record FROM afo_product_jobs WHERE job_id=?", (job_id,)).fetchone()
     if row is None:
         if required:
             raise Refused("PRODUCT_JOB_UNBOUND")
-        return
+        return False
     try:
         job = json.loads(row[0])
     except (ValueError, TypeError) as exc:
@@ -324,8 +329,12 @@ def _require_model_access_in(c, job_id, *, required=False):
     if not isinstance(job, dict) or job.get("job_id") != job_id or not isinstance(job.get("order_id"), str):
         raise Refused("PRODUCT_JOB_UNBOUND")
     order = c.execute("SELECT launch_scope FROM afo_work_orders WHERE order_id=?", (job.get("order_id"),)).fetchone()
-    if _no_inference_scope(job, order[0] if order is not None else None):
-        raise Refused("PRIVATE_PREPARED_INFERENCE_REFUSED")
+    return _no_inference_scope(job, order[0] if order is not None else None)
+
+
+def _require_ordinary_reconcile_in(c, job_id):
+    if _private_intake_job_in(c, job_id):
+        raise Refused("PRIVATE_PREPARED_SETTLEMENT_REQUIRED")
 
 
 def _no_inference_scope(job, launch_scope):

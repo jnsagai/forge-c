@@ -1394,8 +1394,9 @@ raise SystemExit(conductor.main(arguments))
         assert native_terminal.terminal.intake is None and not stage_path.exists()
         return {**result, "native_terminal_reason": native_terminal.terminal.reason}, committed
     assert native_terminal.native_state == "succeeded" and native_terminal.terminal.reason == "completed"
-    completed, = [event for event in primary[4].iter_events(observed.run_id)
-                  if event["event"] == "stage.completed" and event.get("node_id") == "intake"]
+    events = list(primary[4].iter_events(observed.run_id))
+    completed, = [event for event in events if event["event"] == "stage.completed" and event.get("node_id") == "intake"]
+    run_completed, = [event for event in events if event["event"] == "run.completed"]
     stage = json.loads(stage_path.read_bytes())
     assert stage["order"] == native["order_sha256"] and stage["evidence"]["swe2"] == native["input_receipt"]
     assert stage["sha256"] == swe3_order.identity(stage["evidence"])
@@ -1403,8 +1404,11 @@ raise SystemExit(conductor.main(arguments))
     intake = native_terminal.terminal.intake
     assert intake.sequence == completed["seq"] and intake.event_sha256 == digest(completed)
     assert intake.receipt_sha256 == sha256_file(stage_path)
+    assert native_terminal.terminal.run_event_sequence == run_completed["seq"] > completed["seq"]
+    assert native_terminal.terminal.run_event_sha256 == digest(run_completed)
     return {**result,
             "native_stage_receipt": stage["sha256"], "native_intake_event_seq": completed["seq"],
+            "native_run_event_sequence": run_completed["seq"], "native_run_event_sha256": digest(run_completed),
             "native_intake_event_sha256": digest(completed), "native_intake_file_sha256": intake.receipt_sha256}, committed
 
 
@@ -1842,6 +1846,38 @@ elif fault == "runtime-lock-invalid":
     swe3_runtime.expected_runtime = invalid_lock
 
 try:
+    if fault == "provider-quiescence":
+        import socket
+        from contextlib import ExitStack
+        from urllib.parse import urlsplit
+        from forge_factory.afo import private_native_dispatch as sender
+
+        envelope_value = prepared.read_prepared_envelope(envelope)
+        with prepared._private_terminal_scope(root, prepared.REPO_ROOT, envelope_value, grant) as scope:
+            owner, fd, marker, _, _ = scope
+            terminal = prepared._read_live_send_fence(owner, fd, marker, require_live=False, allow_adopted=True)
+            assert terminal.adoption
+            port = urlsplit(owner.evidence.denied_provider_url).port
+            with ExitStack() as stack:
+                provider, verify_provider = sender._reserve_quiescent_provider(stack, owner.evidence)
+                verify_provider()
+            occupied = []
+            for family, address in [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")]:
+                if family == socket.AF_INET6 and provider["ipv6_state"] == "DISABLED":
+                    continue
+                with socket.socket(family, socket.SOCK_STREAM) as peer:
+                    peer.bind((address, port))
+                    peer.listen()
+                    with ExitStack() as stack:
+                        try:
+                            sender._reserve_quiescent_provider(stack, owner.evidence)
+                        except Refused as exc:
+                            assert exc.code in (sender._PROVIDER_ACTIVE, sender._PORT)
+                            occupied.append(address)
+                        else:
+                            raise AssertionError("An occupied provider port was accepted")
+            print(json.dumps({"provider": provider, "occupied_refused": occupied}))
+        raise SystemExit(0)
     with prepared._prepared_private_terminal_evidence(
         root, prepared.REPO_ROOT, prepared.read_prepared_envelope(envelope), grant,
     ) as (proof, verify):
@@ -1900,19 +1936,26 @@ def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adop
     verified = invoke()
     assert verified["run_id"] == native["native_run"] and verified["adoption_sha256"] == native["adoption_receipt_sha256"]
     assert invoke() == verified
+    provider = invoke(fault="provider-quiescence")
+    assert provider["provider"]["active_sockets"] == 0 and "127.0.0.1" in provider["occupied_refused"]
+    assert ("::1" in provider["occupied_refused"]) == (provider["provider"]["ipv6_state"] == "RESERVED")
     assert not adopted["afo_request_ledger"]
     assert not any(row[0] == "generation" and row[1] for row in adopted["afo_resource_ownership"])
     if native["native_state"] == "failed":
         assert verified["status"] == "NATIVE_FAILED" and verified["native_reason"] == native["native_terminal_reason"]
         assert verified["receipt_id"] is None and verified["event_sha256"] is None and not receipt.exists()
+        assert verified["run_event_sequence"] is None and verified["run_event_sha256"] is None
         assert {path: sha256_file(path) for path in original} == original
         return {"terminal_evidence": verified, "terminal_proof_sha256": digest(verified), "terminal_replayed": True,
-                "terminal_controls": ["authenticated-native-failure"], "terminal_protected_files_byte_identical": len(original)}
+                "terminal_controls": ["authenticated-native-failure"], "provider_quiescence": provider,
+                "terminal_protected_files_byte_identical": len(original)}
     original[receipt] = sha256_file(receipt)
     assert verified["status"] == "VERIFIED_INTAKE" and verified["run_id"] == native["native_run"]
     assert verified["evidence_sha256"] == native["native_stage_receipt"]
     assert verified["receipt_sha256"] == original[receipt] == native["native_intake_file_sha256"]
     assert verified["event_sha256"] == native["native_intake_event_sha256"]
+    assert verified["run_event_sequence"] == native["native_run_event_sequence"]
+    assert verified["run_event_sha256"] == native["native_run_event_sha256"]
     assert verified["receipt_at"] == json.loads(receipt.read_bytes())["at"]
     assert verified["advertised_receipt_sha256"] == verified["receipt_sha256"]
     saved = receipt.with_name("intake-fixture-original.json")
@@ -1921,6 +1964,7 @@ def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adop
         missing = invoke()
         assert missing["status"] == "PRIVATE_INTAKE_RECEIPT_UNPROVEN" and missing["receipt_id"] is None
         assert missing["receipt_sha256"] is None and missing["advertised_receipt_sha256"] == original[receipt]
+        assert missing["run_event_sha256"] == verified["run_event_sha256"]
         copied = json.loads(saved.read_bytes())
         copied["at"] = "2025-01-01T00:00:00+00:00"
         receipt.write_bytes(canonical(copied) + b"\n")
@@ -2008,7 +2052,7 @@ def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adop
                                   "stale-observation", "wrong-grant", "expiry", "expiry-before-http", "expiry-at-consumption",
                                   "expiry-during-freshness", "invalid-runtime-lock",
                                   "live-and-cold-rollback", "wal-and-shm-sidecars"],
-            "terminal_protected_files_byte_identical": len(original)}
+            "provider_quiescence": provider, "terminal_protected_files_byte_identical": len(original)}
 
 
 def main():

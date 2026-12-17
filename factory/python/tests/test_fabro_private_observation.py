@@ -110,7 +110,9 @@ def test_terminal_evidence_requires_the_exact_native_intake_commitment(observer)
     legacy = private.observe_run(instance, expected, token=TOKEN, returned_id="run-1")
     assert legacy.native_state == "succeeded" and legacy.terminal is None and not catalog.event_cursors
     found = private.observe_run(instance, expected, token=TOKEN, returned_id="run-1", terminal_evidence=True)
-    assert found.terminal == private.NativeTerminal("completed", private.IntakeCompletion(2, digest(events[1]), "a" * 64))
+    assert found.terminal == private.NativeTerminal(
+        "completed", private.IntakeCompletion(2, digest(events[1]), "a" * 64), 4, digest(events[3]),
+    )
     assert catalog.event_cursors == [1, 3, 5]
 
 
@@ -136,10 +138,11 @@ def test_complete_native_stream_with_unproven_intake(observer, problem):
     else:
         events[2].update(node_id="intake", stage_id="intake@2")
     found = private.observe_run(instance, expected, token=TOKEN, returned_id="run-1", terminal_evidence=True)
-    assert found.terminal == private.NativeTerminal("completed") and catalog.event_cursors == [1, 3, 5]
+    assert found.terminal == private.NativeTerminal("completed", None, 4, digest(events[3]))
+    assert catalog.event_cursors == [1, 3, 5]
 
 
-@pytest.mark.parametrize("problem", ["missing", "reason", "state", "not_last"])
+@pytest.mark.parametrize("problem", ["missing", "reason", "state", "not_last", "wrong_visit_after_terminal"])
 def test_succeeded_detail_with_unproven_terminal_event_holds(observer, problem):
     catalog, instance, expected, _ = observer
     events = terminal_fixture(catalog)
@@ -151,6 +154,8 @@ def test_succeeded_detail_with_unproven_terminal_event_holds(observer, problem):
         events[3]["properties"]["status"] = "failed"
     else:
         catalog.event_pages[3]["data"] = [{**events[3], "seq": 3}, {**events[2], "seq": 4}]
+        if problem == "wrong_visit_after_terminal":
+            catalog.event_pages[3]["data"][1]["node_id"] = "foreign"
     with pytest.raises(Refused, match="TERMINAL_EVENT_UNPROVEN"):
         private.observe_run(instance, expected, token=TOKEN, returned_id="run-1", terminal_evidence=True)
 

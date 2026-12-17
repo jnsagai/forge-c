@@ -457,8 +457,11 @@ class MissionLedger:
         return epoch
 
     def release_inference(self, job_id: str, *, proof: dict) -> None:
+        from .product_job import _require_ordinary_reconcile_in
+
         # Only execution_lifecycle supplies an authenticated proof. A task state or cancel ACK is insufficient.
         with self.store.tx() as c:
+            _require_ordinary_reconcile_in(c, job_id)
             r = c.execute("SELECT record FROM afo_execution_liveness WHERE job_id=?", (job_id,)).fetchone()
             if not r:
                 raise Refused("QUIESCENCE_NOT_PROVEN")

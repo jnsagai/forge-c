@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -1317,6 +1318,79 @@ def offline_booking(parked, tmp_path):
     path = tmp_path / "offline-afo.sqlite3"
     shutil.copyfile(parked.path, path)
     return queue.Store(path), booking
+
+
+def test_private_product_refuses_generic_terminal_and_release_paths(offline_booking):
+    from forge_factory.afo.mission_ledger import MissionLedger
+
+    store, booking = offline_booking
+    executions = Executions(store)
+    job = booking["job_id"]
+    with store.tx() as c:
+        lifecycle = tuple(c.execute("SELECT holder,epoch FROM afo_resource_ownership WHERE resource='inference'").fetchone())
+    for action in (lambda: executions.reconcile(job, None, cancel=True),
+                   lambda: executions.observed_terminal(job), lambda: executions.settle_observed_terminal(job),
+                   lambda: executions._save_evidence(job, "QUIESCENCE", {}),
+                   lambda: MissionLedger(store).release_inference(job, proof={})):
+        with pytest.raises(Refused, match="PRIVATE_PREPARED_SETTLEMENT_REQUIRED"):
+            action()
+    with store.tx() as c:
+        assert not c.execute("SELECT 1 FROM afo_execution_evidence WHERE kind='QUIESCENCE'").fetchone()
+        assert tuple(c.execute("SELECT holder,epoch FROM afo_resource_ownership WHERE resource='inference'").fetchone()) == lifecycle
+
+
+@pytest.mark.parametrize("family, address", [(socket.AF_INET, "127.0.0.1"), (socket.AF_INET6, "::1")])
+def test_private_provider_requires_exclusive_nonlistening_port(monkeypatch, family, address):
+    monkeypatch.setattr(sender, "_verify_venue", lambda instance: True)
+    instance = SimpleNamespace(network_namespace=os.readlink("/proc/self/ns/net"), base_url="http://127.0.0.1:1")
+    with socket.socket(family, socket.SOCK_STREAM) as occupied:
+        try:
+            occupied.bind((address, 0))
+        except OSError as exc:
+            if family == socket.AF_INET6 and exc.errno in (errno.EADDRNOTAVAIL, errno.EAFNOSUPPORT):
+                pytest.skip("IPv6 loopback is unavailable")
+            raise
+        occupied.listen()
+        port = occupied.getsockname()[1]
+        evidence = SimpleNamespace(instance=instance, denied_provider_url=f"http://127.0.0.1:{port}/v1")
+        with ExitStack() as stack, pytest.raises(Refused, match="(DENIED_PORT|PROVIDER_QUIESCENCE)"):
+            sender._reserve_quiescent_provider(stack, evidence)
+
+    with ExitStack() as stack, socket.socket() as peer:
+        peer.bind(("127.0.0.1", 0))
+        peer.listen()
+        instance.base_url = f"http://127.0.0.1:{peer.getsockname()[1]}"
+        proof, verify = sender._reserve_quiescent_provider(stack, evidence)
+        assert proof == {"namespace": instance.network_namespace, "address": "127.0.0.1", "port": port,
+                         "ipv6_state": "RESERVED", "active_sockets": 0}
+        with socket.socket(family, socket.SOCK_STREAM) as competitor:
+            with pytest.raises(OSError) as exc:
+                competitor.bind((address, port))
+            assert exc.value.errno == errno.EADDRINUSE
+        verify()
+    with pytest.raises(Refused, match="PROVIDER_QUIESCENCE"):
+        verify()
+
+
+def test_private_provider_tcp_snapshot_checks_remote_port_and_ipv6_disablement(tmp_path, monkeypatch):
+    sockets = tmp_path / "tcp"
+    sockets.write_text("sl local_address rem_address st\n 0: 0100007F:FFFF 0100007F:4242 02\n")
+    with pytest.raises(Refused, match="PROVIDER_QUIESCENCE"):
+        sender._check_tcp_table(sockets, 4, 0x4242, ipv6_configured=False)
+    sockets.write_text("sl local_address rem_address st\n 0: 0100007F:FFFF 0100007F:4242 XX\n")
+    with pytest.raises(Refused, match="PROVIDER_QUIESCENCE"):
+        sender._check_tcp_table(sockets, 4, 54321, ipv6_configured=False)
+
+    disable_flag = tmp_path / "disable_ipv6"
+    monkeypatch.setattr(sender, "_LO_IPV6_DISABLED", disable_flag)
+    disable_flag.write_text("1\n")
+    tcp6 = tmp_path / "tcp6"
+    assert sender._check_tcp_table(tcp6, 6, 54321, ipv6_configured=False) is False
+    with pytest.raises(Refused, match="PROVIDER_QUIESCENCE"):
+        sender._check_tcp_table(tcp6, 6, 54321, ipv6_configured=True)
+    disable_flag.write_text("0\n")
+    with pytest.raises(Refused, match="PROVIDER_QUIESCENCE"):
+        sender._check_tcp_table(tcp6, 6, 54321, ipv6_configured=False)
 
 
 @pytest.mark.parametrize("route", ["explicit", "request_rebound", "confirmed_header", "unadopted_header", "missing_product", "changed_projection"])

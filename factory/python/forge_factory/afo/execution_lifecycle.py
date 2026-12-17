@@ -251,7 +251,11 @@ class Executions:
         )
 
     def reconcile(self, job_id: str, client, *, cancel=False) -> dict:
-        rec = self.get(job_id)
+        from .product_job import _require_ordinary_reconcile_in
+
+        with self.store.tx() as c:
+            _require_ordinary_reconcile_in(c, job_id)
+            rec = self._get_in(c, job_id)
         if rec["resource_lease"] == "RELEASED":
             return rec
         proof = self._evidence(job_id, "QUIESCENCE")
@@ -370,7 +374,11 @@ class Executions:
 
     def observed_terminal(self, job_id):
         """Return the existing authoritative receipt only for the same confirmed native runs."""
-        rec = self.get(job_id)
+        from .product_job import _require_ordinary_reconcile_in
+
+        with self.store.tx() as c:
+            _require_ordinary_reconcile_in(c, job_id)
+            rec = self._get_in(c, job_id)
         proof = self._evidence(job_id, "NATIVE_TERMINAL")
         if not rec or not proof or rec["identity_state"] != "CONFIRMED":
             return None
@@ -405,7 +413,10 @@ class Executions:
         return value
 
     def _save_evidence(self, job_id, kind, value):
+        from .product_job import _require_ordinary_reconcile_in
+
         with self.store.tx() as c:
+            _require_ordinary_reconcile_in(c, job_id)
             old = c.execute("SELECT sha256 FROM afo_execution_evidence WHERE job_id=? AND kind=?", (job_id, kind)).fetchone()
             if kind in ("QUIESCENCE", "LAUNCH_NOT_STARTED") and old and old[0] != digest(value):
                 raise Refused("QUIESCENCE_EVIDENCE_REBOUND")

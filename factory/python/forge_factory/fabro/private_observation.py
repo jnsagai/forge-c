@@ -76,6 +76,8 @@ class IntakeCompletion:
 class NativeTerminal:
     reason: str
     intake: IntakeCompletion | None = None
+    run_event_sequence: int | None = None
+    run_event_sha256: str | None = None
 
 
 @dataclass(frozen=True)
@@ -282,17 +284,19 @@ def _read_terminal_events(observer, run_id, start, boot):
     raise Refused("PRIVATE_FABRO_EVENT_STREAM_UNPROVEN")
 
 
-def _intake_completion(events, reason):
-    stages = [row for row in events if row["event"] == "stage.completed"]
+def _completed_run_event(events, stages, reason):
     terminal = [row for row in events if row["event"] == "run.completed"]
     properties = terminal[0].get("properties") if len(terminal) == 1 else None
-    if not isinstance(properties, dict) or properties.get("status") != "succeeded" or properties.get("reason") != reason:
+    if (not isinstance(properties, dict) or properties.get("status") != "succeeded"
+            or properties.get("reason") != reason or (stages and terminal[0]["seq"] <= stages[-1]["seq"])):
         raise Refused("PRIVATE_FABRO_TERMINAL_EVENT_UNPROVEN")
+    return terminal[0]
+
+
+def _intake_completion(stages):
     visits = [(node, f"{node}@1") for node in ("start", "intake", "exit")]
     if [(row.get("node_id"), row.get("stage_id")) for row in stages] != visits:
         return None
-    if terminal[0]["seq"] <= stages[-1]["seq"]:
-        raise Refused("PRIVATE_FABRO_TERMINAL_EVENT_UNPROVEN")
     if any(not isinstance(row.get("properties"), dict) or row["properties"].get("status") != "succeeded" for row in stages):
         return None
     intake = stages[1]
@@ -316,7 +320,10 @@ def _terminal_evidence(observer, detail, run_id, state, start, boot):
             or any(type(count) is not int or count != 0 for count in tokens.values())):
         raise Refused("PRIVATE_FABRO_NO_INFERENCE_UNPROVEN")
     if state == "succeeded" and reason == "completed":
-        return NativeTerminal(reason, _intake_completion(_read_terminal_events(observer, run_id, start, boot), reason))
+        events = _read_terminal_events(observer, run_id, start, boot)
+        stages = [row for row in events if row["event"] == "stage.completed"]
+        terminal = _completed_run_event(events, stages, reason)
+        return NativeTerminal(reason, _intake_completion(stages), terminal["seq"], digest(terminal))
     return NativeTerminal(reason)
 
 
