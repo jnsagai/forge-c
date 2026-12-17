@@ -1853,7 +1853,8 @@ def test_private_settlement_writer_projects_or_rolls_back_together(launch_effect
                  "native_reason": "workflow_error" if result == "failed" else "completed",
                  "run_event_sha256": None if result == "failed" else "a" * 64,
                  "status": {"healthy": "VERIFIED_INTAKE", "unproven": settle.RECEIPT_UNPROVEN, "failed": "NATIVE_FAILED"}[result]}
-        provider = {"namespace": "fixture", "address": "127.0.0.1", "port": 34567,
+        owner.evidence.denied_provider_url = "http://127.0.0.1:34567/v1"
+        provider = {"namespace": owner.evidence.instance.network_namespace, "address": "127.0.0.1", "port": 34567,
                     "ipv6_state": "RESERVED", "active_sockets": 0}
 
         def verify_before_commit(c):
@@ -1862,6 +1863,10 @@ def test_private_settlement_writer_projects_or_rolls_back_together(launch_effect
             restored = prepared._read_send_projection(owner, fd, marker, c, settlement=(receipt, settle.digest(receipt)))
             assert (restored.adoption, restored.receipt) == (projection.adoption, projection.receipt)
             if result == "healthy":
+                settle._check_bound_settlement(owner, restored, receipt, *owner.recheck())
+                for bad_time in (at - timedelta(seconds=1), at + timedelta(seconds=1)):
+                    with pytest.raises(Refused, match=settle.SETTLEMENT_HELD):
+                        settle._check_bound_settlement(owner, restored, {**receipt, "settled_at": bad_time.isoformat()}, *owner.recheck())
                 c.execute("SAVEPOINT simulate_storage_corruption")
                 try:
                     c.execute("DROP TRIGGER afo_private_settlement_update")
@@ -1874,6 +1879,14 @@ def test_private_settlement_writer_projects_or_rolls_back_together(launch_effect
                 finally:
                     c.execute("ROLLBACK TO simulate_storage_corruption")
                     c.execute("RELEASE simulate_storage_corruption")
+                c.execute("SAVEPOINT simulate_missing_terminal_event")
+                try:
+                    c.execute("DELETE FROM afo_lifecycle_events WHERE seq=(SELECT max(seq) FROM afo_lifecycle_events)")
+                    with pytest.raises(Refused, match=settle.SETTLEMENT_HELD):
+                        prepared._read_send_projection(owner, fd, marker, c, settlement=(receipt, settle.digest(receipt)))
+                finally:
+                    c.execute("ROLLBACK TO simulate_missing_terminal_event")
+                    c.execute("RELEASE simulate_missing_terminal_event")
 
         def transact():
             nonlocal receipt
@@ -1885,9 +1898,24 @@ def test_private_settlement_writer_projects_or_rolls_back_together(launch_effect
                 if result == "healthy":
                     with pytest.raises(sqlite3.IntegrityError, match=settle.SETTLEMENT_HELD):
                         c.execute("UPDATE afo_resource_ownership SET holder=NULL,epoch=epoch+1 WHERE resource='inference'")
+                    c.execute("SAVEPOINT require_ordered_terminal_evidence")
+                    try:
+                        c.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                                  (receipt["job_id"], queue.PRIVATE_SETTLEMENT_KIND, settle.canonical(receipt).decode(), settle.digest(receipt)))
+                        _, quiet = settle._scoped_evidence(receipt)
+                        with pytest.raises(sqlite3.IntegrityError, match=settle.SETTLEMENT_HELD):
+                            c.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                                      (receipt["job_id"], "QUIESCENCE", settle.canonical(quiet).decode(), settle.digest(quiet)))
+                    finally:
+                        c.execute("ROLLBACK TO require_ordered_terminal_evidence")
+                        c.execute("RELEASE require_ordered_terminal_evidence")
                 settle._commit_projection(store, c, receipt, execution)
 
         receipt = None
+        if result == "healthy":
+            with closing(sqlite3.connect(owner.path)) as ordinary_connection:
+                with pytest.raises(queue.QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+                    queue.Store._migrate(ordinary_connection, through=14)
         if interruption:
             with pytest.raises(RuntimeError, match="rehearsed interruption"):
                 transact()

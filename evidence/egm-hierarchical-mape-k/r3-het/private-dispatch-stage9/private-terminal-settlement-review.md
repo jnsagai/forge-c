@@ -29,3 +29,32 @@ Codebase Details, Implementation Readiness and Style reviewed the exact combined
 | Major · PROPOSE FIX | The plan omitted the settlement module, blurred a held order and a CLI retry result, and lacked independent commands per outcome. | Update the file boundary, keep the persisted state distinct from the caller status, and provide isolated commands for each outcome. |
 
 The earlier proof-only composition `56488842298f1ed79b0e31b150e242dca572cfd5` authenticated `run.completed` independently of the stage receipt. It refused occupied signed provider ports on IPv4 and IPv6 and reported zero native model tokens while the reservation remained held. The result SHA-256 is `d38440e82d92f8882f5b2f40c795c876fc31065685f4ca5f33379937d4a8f6e1`. This evidence covers the observation and provider prerequisites.
+
+## Signed settlement qualification evidence
+
+The three isolated outcome arms below passed on `bdcb74668145c99219b92be0aba92eea69196a57`. The healthy arm compares original main-file bytes before the two precommit process exits, retains each cold rollback journal, and recovers after exit 97 following COMMIT. The blocked arms check an ordinary first response and then exact replay. Every arm verified one original native launch, two terminal lifecycle events, one lease-epoch increment, the original ACK, the unchanged product reservation and mission accounting, zero native model tokens, zero request ledger entries, and durable replay with the native observer forbidden.
+
+| Arm and instrumentation | Native run | Durable order disposition | Result SHA-256 |
+| --- | --- | --- | --- |
+| Verified intake, traced | `01MA2XFBNZFX70HHSNNCGP2K7N` | `QUALIFICATION_RECORDED` | `1453210a277f13cd67afe5ca38396bc069b41a751ed490cc2a3f5962df7177fb` |
+| Native `workflow_error`, traced | `01MA2XFBKN95Y2MNZ1AJT384BV` | `BLOCKED` | `251c0d43ab4992e8ad5aa0c0389507764bffd3ac1dde8474f2abb1f72b885038` |
+| Compatible native completion with missing intake receipt, untraced | `01MA2XH9EA7EGVAJ1CWA8VCSXM` | `BLOCKED` | `40f8b3eddf64995aeb6c03305cdb99c8c60d87999b9eed063100d994514bd429` |
+
+Both traced arms have zero `connect` attempts to the denied provider port. The healthy writer also refused occupied IPv4 and IPv6 ports, a substituted cancelled status, a foreign rollback journal inserted after observation, and expiry before COMMIT without changing the original queue bytes. The untraced arm establishes durable closure under missing receipt custody and has no process trace. The native failure retained the exact Fabro reason. These are isolated model-free outcomes. They do not measure CPU model performance or product quality.
+
+A three-way merge check against the two draft heads confirmed their shared PR #58 base at `a22e48c5a3c0584017623fc764a9115f74cbce5b`. A direct merge still needs the existing `swe3_order.py` resolution where one draft binds the factory revision and private role context and the other binds the optional preflight before sealing the order. The exact combined rehearsal already applies both changes. The two draft branches retain their current bases while qualification continues.
+
+### Final custody recheck
+
+The final composition `3a7685cd79844247eae0d39d59a2c5a77d231ce1` repeated the healthy arm in traced and untraced venues. Both preserved the original v13 main-file SHA-256 across the execution-CAS and lease-release crashes, checked the cold journals before SQLite recovery, recovered after the postcommit crash, and replayed the same state twice with Fabro observation forbidden. Both declined a late intake-file replacement made after the last provider check without changing the original queue bytes. The traced run made zero connection attempts to the denied provider port.
+
+| Instrumentation | Original native run | Settlement SHA-256 | Result SHA-256 |
+| --- | --- | --- | --- |
+| Traced | `01MA2XSKTHZBDH6S4AZVR6G5G1` | `65d4c9154824c694b88235ddee66d20bb4ed58789d42f84e405abd5c727b7eee` | `98f7159fbba2583788df84cc7242c47217da1f410d3fb849a207477552899945` |
+| Untraced | `01MA2XVBAVSJMVGGMD1594J648` | `3cdb89d9cd5d12a96425ca7c8d3107f1513f2979ccde1bccf1dfeddf732206dd` | `96f55429e23251e849ad1d0a8e805517859b3891ee0197680ca3d38f3a39e00c` |
+
+The final composition also settled and replayed the two `BLOCKED` arms. The traced native failure `01MA2Y4MSD1JHP7JNM0H12VKXJ` preserved `workflow_error` and recorded zero connections to the denied provider. Its result SHA-256 is `1b29d3d24c32763838f2723537ba67d52a97131d61dd8c7ac3798d6050b0a75b`. The untraced missing intake arm `01MA2Y3ZCHKZWSPWM35XYVA8JY` verified native completion while refusing intake credit. Its result SHA-256 is `efd6a6dc3ef0b484fa88212f152bc56885abdba94896cefcdfd45e26917f7682`. Both arms verified the first acknowledgment and exact replay.
+
+The combined regression suite passed 491 cases on the same composition. The container omitted the archived HAL workspace and skipped its test. That checkpoint test passed separately against the archived workspace. The Fabro skill and MCP preflight also passed with the pinned binary. Static design passed 15 checks. Spec Kit traceability verified 14 requirements and their links to evidence. The focused tests rejected a rehashed boolean in place of a numeric evidence field, a missing terminal event, settlement stamps outside the independently checked adoption-to-current interval, premature inference release, and quiescence insertion before native terminal evidence. The named SQLite queue also refused the ordinary migration entry. The raw artifacts and exact launchers are retained in the private evidence archive with `SHA256SUMS`.
+
+The tests cover active signed model-free settlement. Immediate acknowledgment of a healthy intake, a readback fault after COMMIT, historical authorization after expiry or STOP, late evidence for an unadopted run, cancellation settlement, and the live attachment path require separate verification. The cancellation control exercised refusal of a substituted terminal status, with the original lease held. EXP-001 still requires the private CPU model pair and matched native trials.
