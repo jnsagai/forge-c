@@ -164,3 +164,34 @@ B1 is qualified for read-only native intake. The remaining HM-T09c scope is the 
 ### B2 integration dependency
 
 The existing dispatcher accepts `commands`, a `manifest_loader` and `name_for`. Its loader runs before the outbox claim and permanently quarantines the command on a refusal. B2 must leave an operations-lock collision pending through the existing owner's defer path and repeat validation at the irreversible-send boundary under the original lock. The worker's current `_authorized` helper acquires that same operations lock. B2 must reuse its verification under the original fence without recursively locking or enrolling a worker. Generic `product_job.from_native` and `Executions.reconcile` can both adopt based on native nonce observations, so the exact-instance check must guard both paths as well as dispatch and cancellation. The existing rehearsal covers a lost reply on a synthetic run. Authenticated dispatch of a sealed native order, model placement and EXP-001 still require their own evidence. [Dispatcher](../../../factory/python/forge_factory/afo/dispatch.py) · [Product-job adoption](../../../factory/python/forge_factory/afo/product_job.py) · [Runtime reconciliation](../../../factory/python/forge_factory/afo/execution_lifecycle.py)
+
+## Sealed native AFO/Fabro rehearsal
+
+The [new rehearsal](probe-private-native-fabro-handoff.py) ran on combined source `c0a867171ea2cc16471511aa8e9c6ee3d75adc66` with Fabro `0.362.0-nightly.0` from `a192bce`. It used the real accepted SWE.2 and SWE.1 input copies, an intake-only SWE.3 pilot, a fixture-signed product envelope and the qualified B1 check with the original captured Fabro process. The fixture used the existing AFO scheduler, finite mission ledger and product binding with an external controller callback. The callback exited just after the CLI accepted the exact prepared TOML. Both real policy hook processes and one real native intake stage executed. Its receipt was `8e49718d47cb8ee27cb5b6e6e8576acc86f53b2b88d162c6aec2972405afeca5`, equal to the direct intake rehearsal.
+
+When the original view was unavailable, AFO retained the lease and the CRE `NON_REPLAYABLE` decision forbade another dispatch. Authenticated observation identified a single original run through the exact nonce, job, attempt, source workspace and graph. The original command became `ACKED` and the lease was released after the verified terminal and quiescence. The peer stayed empty. All five prepared-file hashes matched before and after the launch. The stage recorded zero tokens and the trace recorded zero attempts to the denied inference provider.
+
+The initial traced run also recorded outbound HTTPS connection attempts. Turning off telemetry in the disposable Fabro CLI and server still left one attempt. In the final replay an unprivileged Linux Landlock ABI 4 rule allowed TCP connections only to the two disposable Fabro ports. The process trace recorded 52 permitted loopback connects, and the sole nonlocal TCP attempt was a Fabro `__send_analytics` subprocess connecting to port 443. The kernel refused it with `EACCES`. The Landlock rule is destination-port based. The trace establishes what the fixture did. B2 retains a separately verified loopback-only network boundary for the completed launch adapter. The external request body was outside this evidence. [Pinned Fabro telemetry switch](https://raw.githubusercontent.com/fabro-sh/fabro/a192bce/lib/foundation/fabro-telemetry/src/lib.rs) · [Linux Landlock TCP rules](https://docs.kernel.org/userspace-api/landlock.html#network-flags)
+
+| Evidence identity | SHA-256 |
+| --- | --- |
+| Native handoff script | `038e3a1cdd369d9e0ad79b1936738d4ff0ad6d8784ce6c81cf4bdae2b6af5e34` |
+| Private Fabro process helper | `377e7047dae8d3f5920cd842757fb02987fa9e589ecbea3e53105c896a087bd8` |
+| Private CLI helper | `d02275f65936cf16b3ddf005f056a3d8a18825a336e395fc0aefc9e003595ea6` |
+| Initial fixture result | `f8456a3b5338e0d6cfda50b57fa5b9bf4fcb11fcfd0e4c296f24e024679c0fa2` |
+| Telemetry-off control trace | `5533e7aab4fd096c855332b06368a6a902fad41cb02c2f76c696f7931f567c2c` |
+| TCP-restricted result | `a7c92b5945eadc40700905fe9b917a87181064cf349d77c782abc47331805f0b` |
+| TCP-restricted process trace | `fd07c7ddf875948faa47b9c2e48bd78f1ab6c24b5ddcbfae4f234a3d71d64078` |
+
+From the pinned combined source, run with the existing isolated Python environment and x86-64 Linux Landlock network support. Use a new external evidence filename and keep the raw process trace private.
+
+```bash
+env -u GIT_PAGER PATH=/usr/local/bin:/usr/bin GIT_OPTIONAL_LOCKS=0 PYTHONPATH="$PWD/factory/python" \
+  strace -f -e trace=connect,execve,clone,clone3 -o "$PRIVATE_PROCESS_TRACE" \
+  "$FACTORY_PYTHON" -B -X "pycache_prefix=$PRIVATE_TEST_SCRATCH/empty-bytecode" \
+  "$FORGE_REVIEW_WORKTREE/evidence/egm-hierarchical-mape-k/r3-het/probe-private-native-fabro-handoff.py" \
+  --binary "$PINNED_FABRO_BINARY" --archive "$PRIVATE_NATIVE_DETAIL" \
+  --architecture "$APPROVED_SWE2_ARCHITECTURE" --plantuml "$PINNED_PLANTUML_JAR" --evidence "$PRIVATE_NATIVE_RESULT"
+```
+
+The rehearsal verifies intake transport, native execution and recovery on disposable fixture credentials. It does not enroll the worker or qualify the live worker grant, alternate adoption consumers, cancellation or an operational B2 deployment. Those are acceptance tests in the [file-level B2 plan](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/het-private-dispatch.md).

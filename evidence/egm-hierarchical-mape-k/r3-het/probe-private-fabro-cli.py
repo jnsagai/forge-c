@@ -52,7 +52,7 @@ def invoke_cli(binary, home, original, peer, work, labels, diagnostics_path):
     args = [str(binary), "run", str(work / ".forge-run/workflow.toml"), "--detach",
             "--auto-approve", "--environment", "local"]
     args.extend(arg for k, v in sorted(labels.items()) for arg in ("--label", f"{k}={v}"))
-    with patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "FORGE_FABRO_HOME": str(home),
+    with patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "FORGE_FABRO_HOME": str(home), "FABRO_TELEMETRY": "off",
                                  "FABRO_SERVER": original[1] + "/api/v1", "LANG": "C.UTF-8"}, clear=True):
         with diagnostics_path.open("wb") as diagnostics:
             # Discard stdout. Only the authenticated observer can identify the marker afterward.

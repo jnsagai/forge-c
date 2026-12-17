@@ -1,0 +1,323 @@
+"""Rehearse a sealed native SWE.3 intake on disposable, model-free Fabro infrastructure."""
+
+import argparse
+import ctypes
+import importlib.util
+import json
+import multiprocessing
+import os
+import shutil
+import socket
+import subprocess
+import tempfile
+from contextlib import ExitStack
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import patch
+
+import yaml
+
+from forge_factory.afo import authz, dispatch, policy, product_job
+from forge_factory.afo.durable import Refused, canonical
+from forge_factory.afo.execution_lifecycle import Executions
+from forge_factory.afo.mission_ledger import MissionLedger
+from forge_factory.afo.operations import Intent
+from forge_factory.afo.private_prepared_launch import validate_prepared_launch
+from forge_factory.afo.queue import Store, order_id_for
+from forge_factory.common import REPO_ROOT, sha256_bytes, sha256_file
+from forge_factory.fabro.private_observation import ExpectedRun, capture_instance, observe_run
+from forge_factory.lrtx import heterogeneous_preflight, profile, swe3_order, swe3_preflight_cohort
+from forge_factory.reliability.policy import load as load_cre_policy
+from forge_factory.reliability.recovery import SideEffectJournal
+from forge_factory.reliability.store import CREStore
+
+
+TOOL_PATH = "/usr/local/bin:/usr/bin"
+FIXTURE_PROFILE = "local-rtx-v2-omniverse2-ornith-q38-mtp3"
+FIXTURE_ORDER = "PRIVATE-SEALED-NATIVE-PROBE"
+
+
+def restrict_fixture_tcp(ports):
+    """Apply the Linux x86-64 Landlock v4 destination-port allowlist before spawning Fabro."""
+    if os.uname().machine != "x86_64":
+        raise RuntimeError("The disposable test launcher requires Linux x86-64 Landlock")
+    libc = ctypes.CDLL(None, use_errno=True)
+    create_ruleset, add_rule, restrict_self = 444, 445, 446
+    rule_net_port, connect_tcp, no_new_privs = 2, 1 << 1, 38
+    abi = libc.syscall(create_ruleset, 0, 0, 1)
+    if abi < 4:
+        raise RuntimeError("The disposable test launcher requires Landlock network ABI 4")
+    ruleset = (ctypes.c_uint64 * 2)(0, connect_tcp)
+    descriptor = libc.syscall(create_ruleset, ctypes.byref(ruleset), ctypes.sizeof(ruleset), 0)
+    if descriptor < 0:
+        raise OSError(ctypes.get_errno(), "could not open disposable TCP ruleset")
+    try:
+        for port in ports:
+            rule = (ctypes.c_uint64 * 2)(connect_tcp, port)
+            if libc.syscall(add_rule, descriptor, rule_net_port, ctypes.byref(rule), 0) != 0:
+                raise OSError(ctypes.get_errno(), "could not allow disposable Fabro TCP port")
+        if libc.prctl(no_new_privs, 1, 0, 0, 0) != 0 or libc.syscall(restrict_self, descriptor, 0) != 0:
+            raise OSError(ctypes.get_errno(), "could not apply disposable TCP ruleset")
+    finally:
+        os.close(descriptor)
+    return abi
+
+
+def load_probe(suffix):
+    path = Path(__file__).with_name(f"probe-private-{suffix}.py")
+    spec = importlib.util.spec_from_file_location(f"fixture_{suffix}", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def prepare_package(root, architecture, archive, plantuml, port):
+    fixture = load_probe("prepared-intake")
+    for directory in (root / "intake", root / "workorders", root / "authority", root / "authority/product"):
+        directory.mkdir(mode=0o700)
+    worker = root / ("forge-het-managed-" + "7" * 32)
+    (worker / "preflight").mkdir(mode=0o700, parents=True)
+    tools = root / "data/toolchains/plantuml"
+    tools.mkdir(mode=0o700, parents=True)
+    shutil.copyfile(plantuml, tools / plantuml.name)
+    architecture = fixture.copy_input_snapshot(architecture, root)
+    pilot = fixture.pilot_pair(swe3_order.load_order(archive))
+    intent = Intent()
+    epoch = intent.set("RUNNING", actor="fixture", reason="disposable model-free launch rehearsal", initialize=True)["epoch"]
+    workspace, toml = swe3_order.prepare(FIXTURE_ORDER, architecture, FIXTURE_PROFILE, pilot=pilot, through="intake",
+                                         preflight_root=worker)
+    detail = workspace.parent / "detailed-design"
+    order = swe3_order.load_order(detail)
+    run = toml.parent
+    manifests = {"order": detail / "order.json", "graph": run / "workflow.fabro", "toml": toml,
+                 "hook_binding": run / "binding.json", "workspace_manifest": run / "manifest.json"}
+    native = {**{key: order[key] for key in ("work_order", "order_sha256", "input_receipt", "profile", "profile_sha256")},
+              "factory_revision": json.loads(manifests["workspace_manifest"].read_bytes())["factory_revision"]["commit"],
+              "model": order["roles"]["author"], "denied_provider_url": f"http://127.0.0.1:{port}",
+              "pilot_operations": list(pilot), "files": {name: sha256_file(path) for name, path in manifests.items()}}
+    return workspace, detail, worker, intent, epoch, native, manifests
+
+
+def signed_intake(root, detail, worker, intent, epoch, native, instance, plantuml):
+    now = datetime.now(UTC)
+    end = now + timedelta(minutes=5)
+    cutoff = now + timedelta(minutes=3)
+    cutoff_ms = int(cutoff.timestamp() * 1000)
+    end_ms = int(end.timestamp() * 1000)
+    policy_dir = root / "authority/product"
+    lock = intent.path.with_suffix(".lock").stat()
+    # This keeps B1's worker manifest join real. Live worker enrollment and grant checks are B2 responsibilities.
+    cohort = {"schema": swe3_preflight_cohort.EXECUTION_MANIFEST_SCHEMA,
+              **{key: native[key] for key in ("work_order", "order_sha256", "input_receipt")},
+              "detail": str(detail), "output": str(worker / "preflight"), "operations_epoch": epoch,
+              "expires_epoch_ms": end_ms, "stop_grace_ms": 1000, "afo_policy_sha256": "0" * 64,
+              "worker_policy_sha256": "0" * 64, "limits": {"attempts": 1, "elapsed_ms": 1000, "checks": 1, "bytes": 65536},
+              "resources": {"cpu_ids": [min(os.sched_getaffinity(0))], "memory_max_mib": 1024},
+              "toolchain": {"java": "/fixtures/java", "java_sha256": "0" * 64,
+                            "jar": str(plantuml), "jar_sha256": sha256_file(plantuml)}}
+    assert cohort.keys() == swe3_preflight_cohort.MANIFEST_FIELDS | {"resources", "toolchain"}
+    (root / "authority/manifest.json").write_bytes(canonical(cohort))
+    grant_ref = "AUTH-PRIVATE-NATIVE-FIXTURE"
+    request = {"schema_version": "1.0", "request_id": "PRIVATE-SEALED-INTAKE", "tenant_scope": "model-free-probe",
+               "input_manifest_ref": "launch.json", "approved_by": "fixture", "authorization_ref": grant_ref,
+               "driver_class": "FIXTURE_DRIVER", "target": "fixture-board", "safety_scope": "INTAKE_ONLY",
+               "model_profile": native["profile"], "submitted_utc": now.isoformat(), "deadline_utc": end.isoformat()}
+    order_id = order_id_for(request["tenant_scope"], request["request_id"])
+    signed = {"schema": "forge-c/private-prepared-launch/1", "purpose": "SWE3_INTAKE_NO_INFERENCE",
+              "request": {**request, "order_id": order_id}, "operations": {"epoch": epoch, "lock_id": [lock.st_dev, lock.st_ino]},
+              "expires_epoch_ms": cutoff_ms, "native": native, "fabro": asdict(instance),
+              "worker": {"root_name": worker.name, "cohort_manifest_sha256": heterogeneous_preflight.identity(cohort)}}
+    launch = root / "intake/launch.json"
+    launch.write_bytes(canonical(signed))
+    request["manifest_sha256"] = sha256_file(launch)
+    settings = yaml.safe_load(policy.POLICY_PATH.read_bytes())
+    settings.update(mode="PILOT", authorization_ref=grant_ref)
+    settings["engineering"]["allowed_model_profiles"] = [native["profile"]]
+    settings["budgets"]["max_model_tokens_per_order"] = 1
+    p = policy_dir / "afo.yaml"
+    p.write_text(yaml.safe_dump(settings))
+    key = root / "fixture-owner-key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    signers = policy_dir / "allowed-signers"
+    signers.write_bytes(b"fixture " + key.with_suffix(".pub").read_bytes())
+    grant = {"schema_version": "1.0", "authorization_id": grant_ref, "approver": "fixture", "mode": "PILOT",
+             "approval_evidence_ref": "fixture:model-free-sealed-native-intake", "issued_utc": (now - timedelta(seconds=2)).isoformat(),
+             "expires_utc": end.isoformat(), "allowed_actions": ["submit_workorder", "launch_workorder"],
+             "scope": {"order_ids": [request["request_id"]], "driver_classes": [request["driver_class"]],
+                       "models": [request["model_profile"]]}, "signature_ref": f"{grant_ref}.sig",
+             "signed_runbook_ref": f"private-fabro:{request['manifest_sha256']}", "policy_sha256": sha256_bytes(canonical(settings))}
+    grant_path = policy_dir / f"{grant_ref}.json"
+    grant_path.write_bytes(canonical(grant))
+    authz.sign(grant_path, key)
+    key.unlink()
+    key.with_suffix(".pub").unlink()
+    return request, grant, p, signers, cutoff
+
+
+def rehearse(root, primary, peer, binary, instance, data):
+    workspace, detail, worker, intent, epoch, native, manifests = data
+    request, grant, config, signers, cutoff = signed_intake(root, detail, worker, intent, epoch, native, instance, plantuml=next(
+        (root / "data/toolchains/plantuml").glob("*.jar")))
+    cli = load_probe("fabro-cli")
+    probe = cli.load_probe()
+    home = cli.configure_cli(root, primary, peer)
+    sealed = validate_prepared_launch(root, REPO_ROOT, request)
+    assert sealed.work_order == FIXTURE_ORDER and sealed.workspace == workspace and sealed.instance == instance
+    query_scope = {"order_id": request["request_id"], "driver_class": request["driver_class"], "model": request["model_profile"]}
+
+    def check(action, scope):
+        effective = policy.load(config, auth_base=config.parent, allowed_signers=signers, log=False)
+        assert effective.mode == "PILOT" and effective.authorization_id == grant["authorization_id"]
+        return authz.verify(grant, policy_sha256=effective.sha256, mode=effective.mode, action=action,
+                            request=scope, base=config.parent, allowed_signers=signers)
+
+    def approve(envelope):
+        assert envelope == request
+        decision = check("submit_workorder", query_scope)
+        return decision.allow, decision.code
+
+    with (patch.dict(os.environ, {"FORGE_AFO_POLICY": str(config)}), patch.object(authz, "AUTH_DIR", config.parent),
+          patch.object(authz, "ALLOWED_SIGNERS", signers)):
+        state = root / "conductor/conductor.sqlite3"
+        store = Store(state)
+        order_id, created = store.submit(request, repo=root / "intake", max_queued=1, approve=approve)
+        assert created and order_id == sealed.order_id
+        limits = {"max_attempts": 1, "max_jobs": 0, "max_requests": 0, "max_tokens": 1,
+                  "max_tools": 0, "max_corrections": 0, "deadline": cutoff.timestamp()}
+        ledger = MissionLedger(store)
+        ledger.register("private-native", "private-native", limits, grant["authorization_id"],
+                        authorize=lambda auth, proposed: auth == grant["authorization_id"] and proposed == limits)
+        ledger.link("private-native", order_id)
+        scheduler = store.acquire_lease("scheduler", "private-native", 120)
+        attempt = store.admit(order_id, epoch=scheduler, scope="scheduler", policy_sha256=grant["policy_sha256"],
+                              authorization_id=grant["authorization_id"], max_concurrent=1)
+        journal_path = root / "supervisor/incidents.sqlite3"
+        effect_key = f"workorder_launch:{attempt}"
+
+        def load_manifest(order, payload):
+            refreshed = validate_prepared_launch(root, REPO_ROOT, json.loads(order["envelope"]))
+            assert refreshed == sealed and payload["operations_epoch"] == epoch
+            return {"model": native["model"], "profile": native["profile"]}
+
+        def launcher(manifest, name, labels):
+            assert name == FIXTURE_ORDER and labels["afo_attempt"] == attempt
+            journal = SideEffectJournal(CREStore(journal_path), load_cre_policy())
+            product_job.install(workspace, manifest["durable_binding"])
+
+            def effect(_key):
+                cli.invoke_cli(binary, home, primary, peer, workspace, {"forge": name, **labels}, root / "cli.stderr")
+                os._exit(73)
+
+            return journal.perform(effect_key, "workorder_launch", "NON_REPLAYABLE", effect)
+
+        def child():
+            outcome = dispatch.dispatch_pending(Store(state, must_exist=True), launcher,
+                                                decide=lambda scope: check("launch_workorder", scope),
+                                                manifest_loader=load_manifest, name_for=lambda order, row: FIXTURE_ORDER)
+            raise RuntimeError(f"Fixture missed the post-launch crash boundary: {outcome}")
+
+        controller = multiprocessing.get_context("fork").Process(target=child)
+        controller.start()
+        controller.join(25)
+        if controller.is_alive():
+            controller.kill()
+            controller.join(5)
+        assert controller.exitcode == 73, controller.exitcode
+        store = Store(state, must_exist=True)
+        binding = json.loads((workspace / ".forge-run/durable-binding.json").read_bytes())
+        job_id, nonce = binding["job_id"], binding["nonce"]
+        assert store.commands()[0]["state"] == "IN_FLIGHT" and store.attempts(order_id)[0]["record"]["fabro_run_id"] is None
+        unreachable, = dispatch.reconcile_inflight(store, lambda: None)
+        assert unreachable["action"] == "unknown_fabro_unreachable" and Executions(store).get(job_id)["resource_lease"] == "HELD"
+        assert dispatch.dispatch_pending(store, launcher) == []
+        status, replay, last = SideEffectJournal(CREStore(journal_path), load_cre_policy()).decide(
+            effect_key, "workorder_launch", "NON_REPLAYABLE")
+        assert (status, replay, last["status"]) == ("REQUIRES_OFFLINE_ATTENTION", "NON_REPLAYABLE", "PENDING")
+        expected = ExpectedRun(FIXTURE_ORDER, attempt, job_id, nonce, str(workspace), native["files"]["graph"])
+
+        def observe_terminal():
+            try:
+                observed = observe_run(instance, expected, token=primary[2])
+            except Refused as exc:
+                if exc.code not in {"PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE", "PRIVATE_FABRO_INVENTORY_STALE"}:
+                    raise
+                return None
+            return observed if observed and observed.native_state in {"succeeded", "failed", "dead"} else None
+
+        observed = probe.wait_for(observe_terminal, primary[0])
+        assert observed.native_state == "succeeded", primary[4].get_run(observed.run_id)["lifecycle"]
+        adopter = lambda: [{"id": observed.run_id, "labels": dict(observed.labels)}]
+        adoption, = dispatch.reconcile_inflight(store, adopter)
+        assert adoption["action"] == "adopted" and adoption["fabro_run_id"] == observed.run_id
+        assert store.commands()[0]["state"] == "ACKED" and dispatch.reconcile_inflight(store, adopter) == []
+        closure = Executions(store).reconcile(job_id, primary[4])
+        assert closure["resource_lease"] == "RELEASED" and closure["execution_liveness"] == "QUIESCENT"
+        own, other = primary[4].run_inventory(), peer[4].run_inventory()
+        assert own.fresh() and other.fresh() and len(own.rows) == 1 and not other.rows
+        result = primary[4].get_run(observed.run_id)
+        assert not any(result["usage"]["tokens"].values())
+        stage = json.loads((detail / "stages/intake.json").read_bytes())
+        assert stage["order"] == native["order_sha256"] and stage["evidence"]["swe2"] == native["input_receipt"]
+        assert stage["sha256"] == swe3_order.identity(stage["evidence"])
+        assert sorted(path.stem for path in (detail / "stages").glob("*.json")) == ["intake"]
+        assert native["files"] == {name: sha256_file(path) for name, path in manifests.items()}
+        return {"schema": "forge-c/private-native-fabro-handoff-probe/1", "source_revision": native["factory_revision"],
+                "native_order": FIXTURE_ORDER, "input_receipt": native["input_receipt"], "verified_artifacts": native["files"],
+                "native_stage_receipt": stage["sha256"], "actual_stages": ["intake"], "native_run": observed.run_id,
+                "afo_order": order_id, "original_runs": len(own.rows), "peer_runs": len(other.rows), "token_usage": result["usage"]["tokens"],
+                "cre_replay_decision": status, "lease_when_unreachable": "HELD", "lease_after_verified_terminal": closure["resource_lease"],
+                "controller_exit": controller.exitcode, "outbox": store.commands()[0]["state"], "b1_package_digest": sealed.manifest_sha256}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
+        parser.add_argument(f"--{arg}", type=Path, required=True)
+    args = parser.parse_args()
+    os.umask(0o077)
+    binary = args.binary.resolve(strict=True)
+    probe = load_probe("fabro-identity")
+    approved = profile.load(FIXTURE_PROFILE)
+    roles = profile.role_models(approved)
+    original_config = probe.fabro_config
+
+    def fixture_config(settings):
+        return original_config({**settings, "profile": {"id": FIXTURE_PROFILE, "models": {
+            "allowed": list(roles.values()), "default": roles["author"]}}})
+
+    with tempfile.TemporaryDirectory(prefix="forge-private-native-fabro-", dir="/dev/shm") as temp, ExitStack() as stack:
+        root = Path(temp)
+        provider = stack.enter_context(socket.socket())
+        provider.bind(("127.0.0.1", 0))
+        port = provider.getsockname()[1]
+        reservations = [stack.enter_context(socket.socket()) for _ in range(2)]
+        for reservation in reservations:
+            reservation.bind(("127.0.0.1", 0))
+        fabro_ports = [reservation.getsockname()[1] for reservation in reservations]
+        abi = restrict_fixture_tcp(fabro_ports)
+        stack.enter_context(patch.object(probe, "fabro_config", fixture_config))
+        stack.enter_context(patch.object(probe, "unused_port", side_effect=fabro_ports))
+        reservations[0].close()
+        primary = stack.enter_context(probe.instance(binary, root / "primary", port))
+        reservations[1].close()
+        peer = stack.enter_context(probe.instance(binary, root / "peer", port))
+        captured = capture_instance(primary[0], primary[1], primary[3], binary, primary[5]["version"])
+        variables = {"PATH": TOOL_PATH, "GIT_OPTIONAL_LOCKS": "0", "PYTHONPATH": str(REPO_ROOT / "factory/python"),
+                     "FORGE_STATE_DIR": str(root), "FORGE_DATA_ROOT": str(root / "data"),
+                     "FORGE_OPERATIONS_INTENT": str(root / "authority/operations.json"),
+                     "FORGE_LRTX_GATEWAY_URL": f"http://127.0.0.1:{port}"}
+        with patch.dict(os.environ, variables, clear=True):
+            data = prepare_package(root, args.architecture.resolve(strict=True), args.archive.resolve(strict=True),
+                                   args.plantuml.resolve(strict=True), port)
+            result = rehearse(root, primary, peer, binary, captured, data)
+        result["denied_provider_port"] = port
+        result["allowed_fabro_tcp_ports"] = fabro_ports
+        result["landlock_network_abi"] = abi
+        with args.evidence.open("x", encoding="utf-8") as file:
+            json.dump(result, file, sort_keys=True, indent=2)
+            file.write("\n")
+
+
+if __name__ == "__main__":
+    main()

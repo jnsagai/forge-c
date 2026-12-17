@@ -126,7 +126,8 @@ def instance(binary, root, denied_provider_port):
                                        "allowed": ["fixture-only"], "default": "fixture-only"}}}))
     token = "fabro_dev_" + secrets.token_hex(32)
     env = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "TMPDIR": str(temp),
-           "FABRO_NO_UPGRADE_CHECK": "1", "SESSION_SECRET": secrets.token_hex(32), "FABRO_DEV_TOKEN": token}
+           "FABRO_NO_UPGRADE_CHECK": "1", "FABRO_TELEMETRY": "off",
+           "SESSION_SECRET": secrets.token_hex(32), "FABRO_DEV_TOKEN": token}
     (storage / "server.env").write_text(f'SESSION_SECRET={env["SESSION_SECRET"]}\nFABRO_DEV_TOKEN={token}\n')
     with (root / "server.log").open("wb") as log:
         child = subprocess.Popen([str(binary), "server", "start", "--foreground", "--no-web",
