@@ -34,7 +34,8 @@ from . import authz, contracts, policy
 from .durable import Refused, canonical, digest, strict_json
 from .mission_ledger import MissionLedger, validate_limits
 from .operations import Intent
-from .queue import (PRIVATE_CLAIM_KIND, PRIVATE_DISPATCH_INTENT_KIND as _DISPATCH_INTENT_KIND,
+from .queue import (PRIVATE_ADOPTION_FIELDS, PRIVATE_ADOPTION_KIND, PRIVATE_ADOPTION_VERSION, PRIVATE_CLAIM_KIND,
+                    PRIVATE_DISPATCH_INTENT_KIND as _DISPATCH_INTENT_KIND,
                     PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, PRIVATE_QUEUE_FILENAME, PRIVATE_QUEUE_XATTR,
                     PRIVATE_SCHEDULER_SCOPE, PRIVATE_SEND_FENCE_PREFIX, PRIVATE_SEND_FENCE_VERSION,
                     QueueError, Store, order_id_for)
@@ -48,6 +49,9 @@ INSTANCE_CHANGED = "PRIVATE_PREPARED_INSTANCE_CHANGED"
 EXPIRED = "PRIVATE_PREPARED_EXPIRED"
 JOURNAL_UNVERIFIED = "PRIVATE_PREPARED_JOURNAL_UNVERIFIED"
 CRE_COMMIT_UNKNOWN = "PRIVATE_PREPARED_CRE_COMMIT_UNKNOWN"
+ADOPTION_HELD = "PRIVATE_ADOPTION_PROJECTION_UNVERIFIED"
+ADOPTION_COMMIT_UNKNOWN = "PRIVATE_ADOPTION_COMMIT_UNKNOWN"
+_ADOPTABLE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{1,127}")
 _STAGE_SLOT_CHANGED = "PRIVATE_PREPARED_INTAKE_SLOT_CHANGED"
 _HANDOFF_EXHAUSTED = "PRIVATE_PREPARED_LAUNCH_HANDOFF_EXHAUSTED"
 CLAIM_HELD = "PRIVATE_PREPARED_CLAIM_HELD"
@@ -692,6 +696,25 @@ def _open_descriptors():
     return found
 
 
+def _clear_cold_rollback(directory, name, check_names, verify_readonly, code):
+    found = check_names()
+    if found is None:
+        return
+    with os.fdopen(os.open(name, FILE_FLAGS, dir_fd=directory), "rb") as rollback:
+        def verify_cold():
+            current = check_names()
+            retained = os.fstat(rollback.fileno())
+            prefix = os.pread(rollback.fileno(), 28, 0)
+            _require(current is not None and _revision(current) == _revision(retained) == _revision(found)
+                     and len(prefix) == 28 and prefix[:12] == bytes(12), code)
+
+        verify_cold()
+        verify_readonly(verify_cold)
+        verify_cold()
+        os.unlink(name, dir_fd=directory)
+        os.fsync(directory)
+
+
 @contextmanager
 def _private_connection(path, expected, *, readonly=False):
     mode = "ro" if readonly else "rw"
@@ -766,26 +789,14 @@ class _PrivateJournal:
         return history is not None
 
     def clear_cold_rollback(self):
-        found = self.check_names(allow_rollback=True)
-        if found is None:
-            return
-        name = "incidents.sqlite3-journal"
-        with os.fdopen(os.open(name, FILE_FLAGS, dir_fd=self.directory), "rb") as rollback:
-            def check_cold():
-                current = self.check_names(allow_rollback=True)
-                retained = os.fstat(rollback.fileno())
-                prefix = os.pread(rollback.fileno(), 28, 0)
-                _require(current is not None and _revision(current) == _revision(retained) == _revision(found)
-                         and len(prefix) == 28 and prefix[:12] == bytes(12), JOURNAL_UNVERIFIED)
-
-            check_cold()
+        def verify_readonly(check_cold):
             with _private_connection(self.path, self.custody.journal_id, readonly=True) as connection:
                 connection.execute("BEGIN")
                 self.check_schema(connection, include_audit=True)
                 check_cold()
-            check_cold()
-            os.unlink(name, dir_fd=self.directory)
-            os.fsync(self.directory)
+
+        _clear_cold_rollback(self.directory, "incidents.sqlite3-journal",
+                             lambda: self.check_names(allow_rollback=True), verify_readonly, JOURNAL_UNVERIFIED)
         self.check_names()
 
 
@@ -881,8 +892,9 @@ class _ParkedIntake:
             "lock": list(self.evidence.operations_lock_id),
         }
 
-    def _current(self):
-        self.recheck()
+    def _current(self, *, check_authority=True):
+        if check_authority:
+            self.recheck()
         info = _private_entry(self.root_fd, "conductor")
         _require(info is not None and (info.st_uid, stat.S_IMODE(info.st_mode)) == (os.getuid(), 0o700)
                  and _identity(info) == _identity(os.fstat(self.directory)), _QUEUE_CUSTODY)
@@ -911,11 +923,11 @@ class _ParkedIntake:
     @staticmethod
     def _check_queue(connection, marker, *, expected_version=None):
         versions = [row[0] for row in connection.execute(
-            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (PRIVATE_SEND_FENCE_VERSION + 1,)
+            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (PRIVATE_ADOPTION_VERSION + 1,)
         )]
         version = len(versions)
         record = connection.execute("SELECT value FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()
-        _require(version in (_PARKED_QUEUE_VERSION, _CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION)
+        _require(version in (_PARKED_QUEUE_VERSION, _CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION)
                  and (expected_version is None or expected_version == version)
                  and versions == list(range(1, version + 1))
                  and _queue_schema(connection) == _prepared_queue_schema(version)
@@ -977,23 +989,38 @@ class _ParkedIntake:
         return self.evidence.order_id, True
 
     @contextmanager
-    def _existing_transaction(self, fd, marker, *, links=1, before_commit=None):
-        self._check_existing(fd, marker, links)
+    def _existing_transaction(self, fd, marker, *, links=1, before_commit=None, adopting=False):
+        _require(not adopting or before_commit is not None, ADOPTION_HELD)
+        self._check_existing(fd, marker, links, check_authority=not adopting)
         anchor = Path(f"/proc/self/fd/{self.directory}") / _QUEUE_NAME
         committing = False
         try:
             with _private_connection(anchor, _identity(os.fstat(fd))) as connection:
-                self._check_existing(fd, marker, links)
+                self._check_existing(fd, marker, links, check_authority=not adopting)
                 connection.execute("PRAGMA synchronous=EXTRA")
                 connection.execute("PRAGMA foreign_keys=ON")
-                connection.execute("BEGIN IMMEDIATE")
-                self._current()
+                if adopting:
+                    connection.execute("PRAGMA cache_spill=OFF")
+                    previous = _open_descriptors()
+                connection.execute("BEGIN EXCLUSIVE" if adopting else "BEGIN IMMEDIATE")
+                self._current(check_authority=not adopting)
                 version = self._check_queue(connection, marker)
                 yield Store(self.path, _prepared_connection=connection), connection, version
-                self._check_existing(fd, marker, links)
+                self._check_existing(fd, marker, links, check_authority=not adopting)
+                if adopting:
+                    journal = _private_entry(self.directory, _QUEUE_NAME + "-journal")
+                    _private_file(journal)
+                    rollback_fds = [opened for opened, identity in _open_descriptors().items()
+                                    if identity == _identity(journal) and previous.get(opened) != identity]
+                    _require(bool(rollback_fds), _QUEUE_CUSTODY)
                 if before_commit is not None:
                     before_commit(connection)
                     committing = True
+                if adopting:
+                    current = _private_entry(self.directory, _QUEUE_NAME + "-journal")
+                    _require(current is not None and _revision(current) == _revision(journal)
+                             and any(_revision(os.fstat(opened)) == _revision(journal) for opened in rollback_fds),
+                             _QUEUE_CUSTODY)
                 connection.execute("COMMIT")
             os.fsync(self.directory)
         except (sqlite3.Error, OSError) as exc:
@@ -1001,11 +1028,32 @@ class _ParkedIntake:
                 raise QueueError(COMMIT_UNKNOWN) from exc
             raise
 
-    def _check_existing(self, fd, marker, links):
-        self._current()
+    def _check_existing(self, fd, marker, links, *, check_authority=True):
+        self._current(check_authority=check_authority)
         self._authentic(_QUEUE_NAME, fd, marker, links=links)
         _require(_queue_xattr(self.root_fd) == marker, _QUEUE_CUSTODY)
         self._sidecars(_QUEUE_NAME, allow_journal=True)
+
+    def clear_cold_queue_rollback(self, fd, marker):
+        name = _QUEUE_NAME + "-journal"
+        if _private_entry(self.directory, name) is None:
+            return
+
+        def check_names():
+            self._check_existing(fd, marker, 1)
+            _require(_private_entry(self.directory, _QUEUE_PENDING) is None, _QUEUE_CUSTODY)
+            return _private_entry(self.directory, name)
+
+        def verify_readonly(check_cold):
+            anchor = Path(f"/proc/self/fd/{self.directory}") / _QUEUE_NAME
+            with _private_connection(anchor, _identity(os.fstat(fd)), readonly=True) as connection:
+                connection.execute("BEGIN")
+                version = self._check_queue(connection, marker)
+                _require(version in (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION), _QUEUE_CUSTODY)
+                check_cold()
+
+        _clear_cold_rollback(self.directory, name, check_names, verify_readonly, _QUEUE_CUSTODY)
+        self._sidecars(_QUEUE_NAME)
 
     def _submit_existing(self, marker, pending):
         fd = os.open(_QUEUE_NAME, FILE_FLAGS, dir_fd=self.directory)
@@ -1309,7 +1357,7 @@ class _PreparedClaim:
         _require(len(rows) == 1, CLAIM_HELD)
         return rows[0]
 
-    def read_claim(self, connection):
+    def read_claim(self, connection, *, adopted=False):
         order = self._order(connection, code=CLAIM_HELD)
         evidence = self._one(connection, "SELECT * FROM afo_execution_evidence WHERE kind=?", (PRIVATE_CLAIM_KIND,))
         record = _stored_object(evidence["record"], CLAIM_HELD)
@@ -1318,7 +1366,7 @@ class _PreparedClaim:
                  and evidence["record"] == canonical(record).decode() and evidence["sha256"] == digest(record)
                  and record["dispatch_epoch"] == round(record["scheduler_heartbeat_epoch"])
                  and record["scheduler_expires_epoch"] == record["scheduler_heartbeat_epoch"] + _SCHEDULER_TTL
-                 and order["state"] == "ADMITTED"
+                 and order["state"] == ("RUNNING" if adopted else "ADMITTED")
                  and order["authorization_id"] == record["product_grant"]
                  and order["policy_sha256"] == record["product_policy_sha256"]
                  and order["admitted_utc"] is not None, CLAIM_HELD)
@@ -1341,25 +1389,28 @@ class _PreparedClaim:
         self._check_execution_projection(connection, record, record["scheduler_epoch"])
         return record
 
-    def _check_execution_projection(self, connection, record, scheduler_epoch):
+    def _check_execution_projection(self, connection, record, scheduler_epoch, *, adoption=None):
         attempt = self._one(connection, "SELECT * FROM afo_attempts")
         att = _stored_object(attempt["record"], CLAIM_HELD)
+        original = {"schema_version": "1.0", "order_id": self.oid, "attempt_id": self.aid, "attempt_seq": 1,
+                    "state": "DISPATCH_PENDING", "workspace_ref": f"workorder:{record['work_order']}",
+                    "factory_revision": "pending", "created_utc": attempt["created_utc"], "fabro_run_id": None,
+                    "fabro_server": None, "recovery_plan_id": None, "exit_status": None,
+                    "terminal_package_status": None, "checkpoint_refs": [],
+                    "evidence_refs": self._refs(record), "finished_utc": None}
+        expected = original if adoption is None else {**original, "state": "RUNNING",
+                    "factory_revision": adoption["source_revision"], "fabro_run_id": adoption["run_id"]}
         _require((attempt["attempt_id"], attempt["order_id"], attempt["seq"], attempt["state"], attempt["finished_utc"])
-                 == (self.aid, self.oid, 1, "DISPATCH_PENDING", None)
-                 and not contracts.errors("attempt", att)
-                 and att == {"schema_version": "1.0", "order_id": self.oid, "attempt_id": self.aid, "attempt_seq": 1,
-                             "state": "DISPATCH_PENDING", "workspace_ref": f"workorder:{record['work_order']}",
-                             "factory_revision": "pending", "created_utc": attempt["created_utc"], "fabro_run_id": None,
-                             "fabro_server": None, "recovery_plan_id": None, "exit_status": None,
-                             "terminal_package_status": None, "checkpoint_refs": [],
-                             "evidence_refs": self._refs(record), "finished_utc": None}, CLAIM_HELD)
+                 == (self.aid, self.oid, 1, expected["state"], None)
+                 and not contracts.errors("attempt", att) and att == expected, CLAIM_HELD)
         command = self._one(connection, "SELECT * FROM afo_commands_outbox")
+        command_state, ack = ("IN_FLIGHT", None) if adoption is None else ("ACKED", f"fabro_run:{adoption['run_id']}")
         _require((command["command_id"], command["kind"], command["idempotency_key"], command["order_id"],
                   command["attempt_id"], command["state"], command["attempts"], command["fencing_epoch"],
                   command["ack_ref"], command["retry_not_before_epoch"], command["payload"])
-                 == (self.cid, "FABRO_LAUNCH", self.idempotency_key, self.oid, self.aid, "IN_FLIGHT", 1,
-                     scheduler_epoch, None, None, canonical(self._payload(record, digest(record))).decode()), CLAIM_HELD)
-        return digest(att)
+                 == (self.cid, "FABRO_LAUNCH", self.idempotency_key, self.oid, self.aid, command_state, 1,
+                     scheduler_epoch, ack, None, canonical(self._payload(record, digest(record))).decode()), CLAIM_HELD)
+        return digest(original), digest({**dict(command), "state": "IN_FLIGHT", "ack_ref": None})
 
 
 class _PrivateReservation:
@@ -1396,7 +1447,7 @@ class _PrivateReservation:
         reserved, _, _ = self._projection(connection)
         return reserved["lease_epoch"] if reserved is not None else None
 
-    def _projection(self, connection, *, allow_intent=False, fence_keys=()):
+    def _projection(self, connection, *, allow_intent=False, fence_keys=(), adoption=None):
         from .execution_lifecycle import Executions
 
         job = self.job
@@ -1453,6 +1504,9 @@ class _PrivateReservation:
         if receipt is not None:
             required = {**Executions._dispatch_intent_record(reserved), "revision": receipt["intent_revision"],
                         "last_reconciled_at": receipt["recorded_at"]}
+        if adoption is not None:
+            required = {**Executions._native_accepted_record(required, [adoption["run_id"]]),
+                        "revision": adoption["execution_revision"] + 1, "last_reconciled_at": adoption["recorded_at"]}
         _require((execution["execution_id"], execution["job_id"], execution["mission_id"], execution["record"])
                  == (required["execution_id"], job["job_id"], job["mission_id"], canonical(required).decode()),
                  DISPATCH_INTENT_HELD if allow_intent else RESERVATION_HELD)
@@ -1513,6 +1567,9 @@ class _SendProjection:
     binding: dict
     intent: dict
     reservation: _PrivateReservation
+    order_sha256: str
+    command_sha256: str
+    adoption: dict | None = None
 
     def check_interval(self, now, signed_window, *, require_live=True):
         start, end = signed_window
@@ -1522,6 +1579,8 @@ class _SendProjection:
                  and now.timestamp() >= self.receipt["scheduler_heartbeat_epoch"], SEND_FENCE_HELD)
         if require_live:
             _require(now.timestamp() < self.receipt["scheduler_expires_epoch"], EXPIRED)
+        if self.adoption is not None:
+            _require(now >= datetime.fromisoformat(self.adoption["recorded_at"]), ADOPTION_HELD)
 
 
 class _PrivateSendFence:
@@ -1540,17 +1599,31 @@ class _PrivateSendFence:
                 "scheduler_heartbeat_epoch": heartbeat, "scheduler_expires_epoch": heartbeat + _SCHEDULER_TTL,
                 "previous_order_version": cls._order_version(previous), "order_version": cls._order_version(previous) + 1}
 
-    def read(self, connection, version):
+    def read(self, connection, version, *, allow_adopted=False):
         try:
-            return self._check_projection(connection, version)
+            return self._check_projection(connection, version, allow_adopted=allow_adopted)
         except Refused as exc:
             if exc.code in (CLAIM_HELD, RESERVATION_HELD, DISPATCH_INTENT_HELD, "INFERENCE_EXECUTION_BUSY"):
                 raise Refused(SEND_FENCE_HELD) from exc
             raise
 
-    def _check_projection(self, connection, version):
-        _require(version in (_CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION), SEND_FENCE_HELD)
-        order, claimed = self.claim.read_claim(connection)
+    def _check_projection(self, connection, version, *, allow_adopted):
+        adopted = version == PRIVATE_ADOPTION_VERSION and allow_adopted
+        _require(adopted or version in (_CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION), SEND_FENCE_HELD)
+        adoption = None
+        if adopted:
+            found = connection.execute("SELECT * FROM afo_execution_evidence WHERE kind=? LIMIT 2",
+                                       (PRIVATE_ADOPTION_KIND,)).fetchall()
+            _require(len(found) == 1, ADOPTION_HELD)
+            row, = found
+            adoption = _stored_object(row["record"], ADOPTION_HELD)
+            _require(set(adoption) == set(PRIVATE_ADOPTION_FIELDS)
+                     and row["job_id"] == adoption["job_id"]
+                     and row["record"] == canonical(adoption).decode() and row["sha256"] == digest(adoption)
+                     and isinstance(adoption["run_id"], str) and _ADOPTABLE_RUN_ID.fullmatch(adoption["run_id"])
+                     and type(adoption["execution_revision"]) is int and adoption["execution_revision"] == 2,
+                     ADOPTION_HELD)
+        order, claimed = self.claim.read_claim(connection, adopted=adopted)
         reservation = _PrivateReservation(self.evidence, self.profile, order, claimed)
         deadline = reservation.job["deadline_epoch"]
         max_transfers = max(0, math.ceil((deadline - claimed["scheduler_expires_epoch"]) / _SCHEDULER_TTL))
@@ -1558,11 +1631,13 @@ class _PrivateSendFence:
             "SELECT job_id,kind,record,sha256 FROM afo_execution_evidence WHERE kind GLOB ? ORDER BY length(kind),kind LIMIT ?",
             (PRIVATE_SEND_FENCE_PREFIX + "*", max_transfers + 1),
         ).fetchall()
-        _require(len(rows) <= max_transfers and bool(rows) == (version == PRIVATE_SEND_FENCE_VERSION), SEND_FENCE_HELD)
+        _require(len(rows) <= max_transfers and bool(rows) == (version != _CLAIM_QUEUE_VERSION), SEND_FENCE_HELD)
         epoch = claimed["scheduler_epoch"] + len(rows)
-        _require((order["fencing_epoch"], order["version"]) == (epoch, claimed["admitted_order_version"] + len(rows)),
+        order_version = claimed["admitted_order_version"] + len(rows)
+        _require((order["fencing_epoch"], order["version"]) == (epoch, order_version + int(adopted)),
                  SEND_FENCE_HELD)
-        attempt_sha = self.claim._check_execution_projection(connection, claimed, epoch)
+        order_sha = digest({**dict(order), "state": "ADMITTED", "version": order_version})
+        attempt_sha, command_sha = self.claim._check_execution_projection(connection, claimed, epoch, adoption=adoption)
         binding = {key: claimed[key] for key in ("order_id", "attempt_id", "command_id", "nonce", "operations_epoch")}
         binding.update(job_id=reservation.job["job_id"], claim_sha256=digest(claimed), attempt_sha256=attempt_sha)
         predecessor, checked = claimed, []
@@ -1571,13 +1646,28 @@ class _PrivateSendFence:
             checked.append(predecessor)
         self.claim.lease(connection, predecessor, code=SEND_FENCE_HELD)
         keys = tuple((row["job_id"], row["kind"]) for row in rows)
-        _, _, intent = reservation._projection(connection, allow_intent=True, fence_keys=keys)
+        if adopted:
+            keys += ((reservation.job["job_id"], PRIVATE_ADOPTION_KIND),)
+        _, _, intent = reservation._projection(connection, allow_intent=True, fence_keys=keys, adoption=adoption)
         _require(intent is not None, SEND_FENCE_HELD)
         binding.update(intent_sha256=digest(intent), lease_epoch=intent["lease_epoch"])
         intent_epoch = datetime.fromisoformat(intent["recorded_at"]).timestamp()
         _require(all(record["intent_sha256"] == binding["intent_sha256"] and record["lease_epoch"] == binding["lease_epoch"]
                      and record["scheduler_heartbeat_epoch"] >= intent_epoch for record in checked), SEND_FENCE_HELD)
-        return _SendProjection(predecessor, binding, intent, reservation)
+        if adopted:
+            fixed = {key: binding[key] for key in ("order_id", "attempt_id", "command_id", "job_id", "nonce",
+                                                  "operations_epoch", "lease_epoch", "attempt_sha256")}
+            fixed.update(schema="forge-c/private-prepared-native-adoption/1", scheduler_epoch=epoch,
+                         order_version=order_version, source_revision=self.evidence.source_revision,
+                         send_fence_sha256=digest(predecessor), order_sha256=order_sha, command_sha256=command_sha)
+            try:
+                stamp = datetime.fromisoformat(adoption["recorded_at"])
+                _require(stamp.utcoffset() == timedelta(0) and intent_epoch <= stamp.timestamp() < deadline
+                         and stamp.timestamp() >= predecessor["scheduler_heartbeat_epoch"], ADOPTION_HELD)
+            except (TypeError, ValueError) as exc:
+                raise Refused(ADOPTION_HELD) from exc
+            _require(all(adoption[key] == value for key, value in fixed.items()), ADOPTION_HELD)
+        return _SendProjection(predecessor, binding, intent, reservation, order_sha, command_sha, adoption)
 
     def _check_receipt(self, row, binding, previous, deadline):
         candidate = _stored_object(row["record"], SEND_FENCE_HELD)
@@ -1685,10 +1775,16 @@ def _pinned_cre_policy(source, revision):
     return effective
 
 
-def _read_live_send_fence(owner, fd, marker, receipt=None, *, require_live=True):
+def _read_send_projection(owner, fd, marker, connection, *, allow_adopted=False):
     claim = _PreparedClaim(owner.evidence, owner.envelope, _identity(os.fstat(fd)))
     fence = _PrivateSendFence(claim, owner.evidence, owner.envelope["model_profile"])
+    version = owner._check_queue(connection, marker)
+    _require(version == PRIVATE_SEND_FENCE_VERSION or (allow_adopted and version == PRIVATE_ADOPTION_VERSION),
+             _QUEUE_CUSTODY)
+    return fence.read(connection, version, allow_adopted=allow_adopted)
 
+
+def _read_live_send_fence(owner, fd, marker, receipt=None, *, require_live=True, allow_adopted=False):
     def named_queue():
         owner._check_existing(fd, marker, 1)
         owner._sidecars(_QUEUE_NAME)
@@ -1698,8 +1794,7 @@ def _read_live_send_fence(owner, fd, marker, receipt=None, *, require_live=True)
     anchor = Path(f"/proc/self/fd/{owner.directory}") / _QUEUE_NAME
     with _private_connection(anchor, _identity(os.fstat(fd)), readonly=True) as connection:
         connection.execute("BEGIN")
-        owner._check_queue(connection, marker, expected_version=PRIVATE_SEND_FENCE_VERSION)
-        projection = fence.read(connection, PRIVATE_SEND_FENCE_VERSION)
+        projection = _read_send_projection(owner, fd, marker, connection, allow_adopted=allow_adopted)
         if receipt is not None:
             _require(projection.receipt == receipt, SEND_FENCE_HELD)
     named_queue()
@@ -1830,8 +1925,82 @@ def _retain_product_binding(stack, run, product, product_id):
     return verify
 
 
-def _confirm_prepared_native(root, source, envelope, worker_grant):
-    """Confirm an exact original effect without any send, scheduler transfer or AFO adoption."""
+def _adopt_confirmed_native(owner, fd, marker, original, binding, observed, confirmed, verify_bound):
+    from ..reliability.recovery import _check_private_observation
+    from .execution_lifecycle import Executions
+
+    def check_same_send(current):
+        _require((current.receipt, current.binding, current.intent, current.order_sha256, current.command_sha256)
+                 == (original.receipt, original.binding, original.intent, original.order_sha256, original.command_sha256),
+                 ADOPTION_HELD)
+
+    def reopened():
+        projection = _read_live_send_fence(owner, fd, marker, original.receipt, require_live=False, allow_adopted=True)
+        check_same_send(projection)
+        return projection
+
+    def result(adoption, replayed):
+        return {"status": "NATIVE_ADOPTED", "run_id": observed.run_id,
+                "adoption_sha256": digest(adoption), "replayed": replayed}
+
+    _check_private_observation(binding, observed)
+    if original.adoption is not None:
+        _require(reopened().adoption == original.adoption, ADOPTION_HELD)
+        verify_bound()
+        _check_private_observation(binding, observed)
+        return result(original.adoption, True)
+
+    def verify_before_commit(connection):
+        current = _read_send_projection(owner, fd, marker, connection, allow_adopted=True)
+        check_same_send(current)
+        _require(current.adoption == adoption, ADOPTION_HELD)
+        current.check_interval(*owner.recheck(), require_live=False)
+        verify_bound()
+        _check_private_observation(binding, observed)
+
+    with owner._existing_transaction(fd, marker, before_commit=verify_before_commit, adopting=True) as (store, conn, version):
+        _require(version == PRIVATE_SEND_FENCE_VERSION, ADOPTION_HELD)
+        current = _read_send_projection(owner, fd, marker, conn)
+        check_same_send(current)
+        _check_private_observation(binding, observed)
+        now = datetime.now(UTC)
+        stamp = now.isoformat()
+        named = current.binding
+        job_id = named["job_id"]
+        row = conn.execute("SELECT record FROM afo_execution_liveness WHERE job_id=?", (job_id,)).fetchone()
+        execution = _stored_object(row["record"], ADOPTION_HELD)
+        adoption = {key: named[key] for key in ("order_id", "attempt_id", "command_id", "job_id", "nonce",
+                                              "operations_epoch", "lease_epoch", "attempt_sha256")}
+        adoption.update(schema="forge-c/private-prepared-native-adoption/1", scheduler_epoch=current.receipt["scheduler_epoch"],
+                        order_version=current.receipt["order_version"], execution_revision=execution["revision"],
+                        source_revision=owner.evidence.source_revision, run_id=observed.run_id,
+                        binding_sha256=binding.sha256(), confirmation_sha256=digest(confirmed),
+                        send_fence_sha256=digest(current.receipt), order_sha256=current.order_sha256,
+                        command_sha256=current.command_sha256, recorded_at=stamp)
+        Store._migrate(conn, through=PRIVATE_ADOPTION_VERSION)
+        owner._check_queue(conn, marker, expected_version=PRIVATE_ADOPTION_VERSION)
+        conn.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                     (job_id, PRIVATE_ADOPTION_KIND, canonical(adoption).decode(), digest(adoption)))
+        Executions(store).adopt_private_in(conn, execution, binding, observed, stamp)
+        store._attempt_transition(conn, named["attempt_id"], "RUNNING", fabro_run_id=observed.run_id,
+                                  factory_revision=owner.evidence.source_revision)
+        _require(conn.execute(
+            "UPDATE afo_commands_outbox SET state='ACKED',ack_ref=?"
+            " WHERE command_id=? AND state='IN_FLIGHT' AND ack_ref IS NULL",
+            (f"fabro_run:{observed.run_id}", named["command_id"]),
+        ).rowcount == 1, ADOPTION_HELD)
+        _require(store._transition(conn, named["order_id"], "RUNNING", f"Fabro run {observed.run_id} receipted",
+                                   expect_version=adoption["order_version"]), ADOPTION_HELD)
+    try:
+        _require(reopened().adoption == adoption, ADOPTION_HELD)
+        verify_bound()
+    except (Refused, QueueError, OSError, sqlite3.Error) as exc:
+        raise QueueError(ADOPTION_COMMIT_UNKNOWN) from exc
+    return result(adoption, False)
+
+
+def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=False):
+    """Confirm the original effect or project its existing exact confirmation into AFO."""
     from ..fabro.private_observation import observe_run
     from ..reliability.recovery import RecoveryError, SideEffectJournal
     from . import product_job
@@ -1856,7 +2025,8 @@ def _confirm_prepared_native(root, source, envelope, worker_grant):
         owner = _ParkedIntake(root, root_fd, directory, evidence, envelope, max_queued,
                               lambda: _checked_launch_window(verify_worker))
         fd, marker = stack.enter_context(owner._enrolled_queue())
-        projection = _read_live_send_fence(owner, fd, marker, require_live=False)
+        owner.clear_cold_queue_rollback(fd, marker)
+        projection = _read_live_send_fence(owner, fd, marker, require_live=False, allow_adopted=True)
         product = _launch_product(projection)
         run = stack.enter_context(snapshot.directory(evidence.workspace / ".forge-run"))
         stages = stack.enter_context(snapshot.directory(evidence.detail / "stages", code=_STAGE_SLOT_CHANGED))
@@ -1869,19 +2039,31 @@ def _confirm_prepared_native(root, source, envelope, worker_grant):
             return SideEffectJournal.private_confirmation_history(conn, binding, cre_policy)
 
         def check_live():
-            _read_live_send_fence(owner, fd, marker, projection.receipt, require_live=False)
+            current = _read_live_send_fence(owner, fd, marker, projection.receipt, require_live=False, allow_adopted=True)
+            _require(current.adoption == projection.adoption, ADOPTION_HELD)
+            verify_product()
+
+        def verify_bound():
+            try:
+                _require(_read_private_journal(journal, history) == historical, JOURNAL_UNVERIFIED)
+            except RecoveryError as exc:
+                raise Refused(str(exc)) from exc
             verify_product()
 
         try:
             historical = _read_private_journal(journal, history)
         except RecoveryError as exc:
             raise Refused(str(exc)) from exc
+        current = historical[-1]
+        if adopt and current["kind"] != "confirmed":
+            return settlement("PRIVATE_LAUNCH_CONFIRMATION_REQUIRED")
+        if projection.adoption is not None:
+            _require(current["kind"] == "confirmed" and projection.adoption["binding_sha256"] == binding.sha256()
+                     and projection.adoption["confirmation_sha256"] == digest(current)
+                     and projection.adoption["run_id"] == current["run_id"], ADOPTION_HELD)
         _verify_venue(evidence.instance)
         token, _ = _credentials(snapshot, evidence.instance)
-        try:
-            _require(_read_private_journal(journal, history) == historical, JOURNAL_UNVERIFIED)
-        except RecoveryError as exc:
-            raise Refused(str(exc)) from exc
+        verify_bound()
         check_live()
         try:
             observed = observe_run(evidence.instance, binding.expected, token=token)
@@ -1890,10 +2072,20 @@ def _confirm_prepared_native(root, source, envelope, worker_grant):
         if observed is None:
             return settlement("PRIVATE_FABRO_RUN_UNOBSERVED")
 
-        current = historical[-1]
         if current["kind"] in ("hint", "confirmed") and current["run_id"] != observed.run_id:
             return settlement("PRIVATE_LAUNCH_NATIVE_ID_CONFLICT")
         confirmed = {"kind": "confirmed", "binding_sha256": binding.sha256(), "run_id": observed.run_id}
+        if adopt:
+            if not _ADOPTABLE_RUN_ID.fullmatch(observed.run_id):
+                return settlement("PRIVATE_ADOPTION_RUN_ID_UNSUPPORTED")
+            try:
+                return _adopt_confirmed_native(owner, fd, marker, projection, binding, observed, confirmed, verify_bound)
+            except RecoveryError as exc:
+                return settlement(str(exc))
+            except QueueError as exc:
+                if exc.code in (COMMIT_UNKNOWN, ADOPTION_COMMIT_UNKNOWN):
+                    return settlement(ADOPTION_COMMIT_UNKNOWN)
+                raise
 
         def expect_append(conn):
             _require(history(conn) == historical, JOURNAL_UNVERIFIED)

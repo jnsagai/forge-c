@@ -41,6 +41,13 @@ PRIVATE_CLAIM_KIND = "PRIVATE_PREPARED_CLAIM"
 PRIVATE_DISPATCH_INTENT_KIND = "PRIVATE_PREPARED_DISPATCH_INTENT"
 PRIVATE_SEND_FENCE_PREFIX = "PRIVATE_PREPARED_SEND_FENCE:"
 PRIVATE_SEND_FENCE_VERSION = 12
+PRIVATE_ADOPTION_VERSION = 13
+PRIVATE_ADOPTION_KIND = "PRIVATE_PREPARED_NATIVE_ADOPTION"
+PRIVATE_ADOPTION_FIELDS = (
+    "schema", "order_id", "attempt_id", "command_id", "job_id", "nonce", "operations_epoch", "scheduler_epoch",
+    "lease_epoch", "order_version", "execution_revision", "source_revision", "run_id", "binding_sha256",
+    "confirmation_sha256", "send_fence_sha256", "attempt_sha256", "order_sha256", "command_sha256", "recorded_at",
+)
 PRIVATE_SCHEDULER_SCOPE = "private-prepared-scheduler"
 MIGRATIONS = [
     # v1 - AFO-T016
@@ -447,6 +454,125 @@ def _send_fence_guards(guard):
     return schema
 
 
+def _private_adoption_migration():
+    fields = PRIVATE_ADOPTION_FIELDS
+    projection = ", ".join(f"json_extract(record,'$.{field}') AS {field}" for field in fields)
+    kind = PRIVATE_ADOPTION_KIND
+    sql = f"""
+    CREATE VIEW afo_private_native_adoption AS SELECT {projection}
+      FROM afo_execution_evidence WHERE kind='{kind}';
+    DROP TRIGGER afo_private_order_parked_update;
+    DROP TRIGGER afo_private_attempt_update;
+    DROP TRIGGER afo_private_outbox_update;
+    """
+
+    def guard(name, table, action, denied):
+        return (f"CREATE TRIGGER {name} BEFORE {action} ON {table} WHEN {denied}\n"
+                "BEGIN SELECT RAISE(ABORT, 'PRIVATE_PREPARED_ROUTE_FENCED'); END;\n")
+
+    def unchanged(*columns):
+        return " AND ".join(f"NEW.{column} IS OLD.{column}" for column in columns)
+
+    def exact_adoption(condition):
+        return f"EXISTS (SELECT 1 FROM afo_private_native_adoption adopted WHERE {condition})"
+
+    def native_id(row):
+        return f"json_extract({row}.record,'$.fabro_run_id')"
+
+    values = {field: f"json_extract(NEW.record,'$.{field}')" for field in fields}
+    number_fields = {"operations_epoch", "scheduler_epoch", "lease_epoch", "order_version", "execution_revision"}
+    types = " AND ".join(f"json_type(NEW.record,'$.{field}') IS '{'integer' if field in number_fields else 'text'}'"
+                         for field in fields)
+    hashes = ("binding_sha256", "confirmation_sha256", "send_fence_sha256", "attempt_sha256",
+              "order_sha256", "command_sha256")
+    hashes_valid = " AND ".join(f"length({values[field]})=64 AND {values[field]} NOT GLOB '*[^0-9a-f]*'" for field in hashes)
+    bound = f"""
+    EXISTS (SELECT 1 FROM afo_private_current_transfer f
+      JOIN afo_work_orders o ON o.order_id=f.order_id
+      JOIN afo_attempts a ON a.attempt_id=f.attempt_id AND a.order_id=o.order_id
+      JOIN afo_commands_outbox c ON c.command_id=f.command_id AND c.attempt_id=a.attempt_id AND c.order_id=o.order_id
+      JOIN afo_product_jobs p ON p.job_id=f.job_id
+      JOIN afo_execution_liveness x ON x.job_id=p.job_id
+      JOIN afo_resource_ownership inference ON inference.resource='inference' AND inference.holder=x.job_id
+      WHERE NEW.job_id=f.job_id AND {values['job_id']}=f.job_id AND {values['order_id']}=f.order_id
+        AND {values['attempt_id']}=f.attempt_id AND {values['command_id']}=f.command_id
+        AND {values['nonce']}=f.nonce AND {values['operations_epoch']}=f.operations_epoch
+        AND {values['scheduler_epoch']}=f.scheduler_epoch AND {values['order_version']}=f.order_version
+        AND {values['lease_epoch']}=f.lease_epoch AND {values['lease_epoch']}=inference.epoch
+        AND {values['send_fence_sha256']}=f.sha256 AND {values['attempt_sha256']}=f.attempt_sha256
+        AND {values['source_revision']}=json_extract(p.record,'$.factory_revision.commit')
+        AND o.launch_scope='{PRIVATE_INTAKE_SCOPE}' AND o.state='ADMITTED' AND o.version=f.order_version
+        AND o.fencing_epoch=f.scheduler_epoch AND a.state='DISPATCH_PENDING' AND c.state='IN_FLIGHT'
+        AND c.attempts=1 AND c.fencing_epoch=f.scheduler_epoch AND c.ack_ref IS NULL
+        AND json_extract(x.record,'$.revision')=2 AND json_extract(x.record,'$.admission_state')='DISPATCH_INTENT_RECORDED'
+        AND json_extract(x.record,'$.launch_nonce')=f.nonce AND json_extract(x.record,'$.lease_epoch')=f.lease_epoch
+        AND json_extract(x.record,'$.resource_lease')='HELD')
+    """
+    field_names = ", ".join(f"'{field}'" for field in fields)
+    valid = f"""CASE WHEN json_valid(NEW.record) THEN ({types}
+        AND (SELECT COUNT(*) FROM json_each(NEW.record))={len(fields)}
+        AND NOT EXISTS (SELECT 1 FROM json_each(NEW.record) WHERE key NOT IN ({field_names}))
+        AND {values['schema']}='forge-c/private-prepared-native-adoption/1' AND {values['execution_revision']}=2
+        AND {hashes_valid} AND length(NEW.sha256)=64 AND NEW.sha256 NOT GLOB '*[^0-9a-f]*'
+        AND length({values['run_id']}) BETWEEN 2 AND 128
+        AND {values['run_id']} GLOB '[A-Za-z0-9]*' AND {values['run_id']} NOT GLOB '*[^A-Za-z0-9_-]*'
+        AND {bound}) ELSE 0 END"""
+    target = f"EXISTS (SELECT 1 FROM afo_execution_evidence e WHERE e.kind='{kind}' AND (e.rowid=NEW.rowid OR e.job_id=NEW.job_id AND e.kind=NEW.kind))"
+    sql += guard("afo_private_adoption_insert", "afo_execution_evidence", "INSERT",
+                 f"{target} OR (NEW.kind='{kind}' AND (EXISTS (SELECT 1 FROM afo_private_native_adoption) OR NOT ({valid})))")
+    sql += guard("afo_private_adoption_update", "afo_execution_evidence", "UPDATE",
+                 f"OLD.kind='{kind}' OR NEW.kind='{kind}' OR {target}")
+    sql += guard("afo_private_adoption_delete", "afo_execution_evidence", "DELETE", f"OLD.kind='{kind}'")
+    execution_fields = "'$.revision','$.last_reconciled_at','$.native_run_ids','$.admission_state','$.identity_state','$.execution_liveness'"
+    execution = exact_adoption(f"""
+        {unchanged('rowid', 'execution_id', 'job_id', 'mission_id')} AND adopted.job_id=OLD.job_id
+        AND json_extract(OLD.record,'$.revision')=adopted.execution_revision
+        AND json_extract(OLD.record,'$.admission_state')='DISPATCH_INTENT_RECORDED'
+        AND json_extract(OLD.record,'$.launch_nonce')=adopted.nonce
+        AND json_extract(OLD.record,'$.lease_epoch')=adopted.lease_epoch AND json_extract(OLD.record,'$.resource_lease')='HELD'
+        AND json_extract(NEW.record,'$.revision')=adopted.execution_revision+1
+        AND json_extract(NEW.record,'$.last_reconciled_at')=adopted.recorded_at
+        AND json_extract(NEW.record,'$.native_run_ids')=json_array(adopted.run_id)
+        AND json_extract(NEW.record,'$.admission_state')='NATIVE_ACCEPTED'
+        AND json_extract(NEW.record,'$.identity_state')='CONFIRMED' AND json_extract(NEW.record,'$.execution_liveness')='LIVE'
+        AND json_remove(NEW.record,{execution_fields})=json_remove(OLD.record,{execution_fields})""")
+    sql += guard("afo_private_execution_adopt", "afo_execution_liveness", "UPDATE", f"NOT ({execution})")
+    sql += guard("afo_private_execution_insert", "afo_execution_liveness", "INSERT", "1")
+    sql += guard("afo_private_execution_delete", "afo_execution_liveness", "DELETE", "1")
+    attempt_fields = "'$.state','$.fabro_run_id','$.factory_revision'"
+    attempt = exact_adoption(f"""
+        {unchanged('rowid', 'attempt_id', 'order_id', 'seq', 'created_utc', 'finished_utc')}
+        AND adopted.attempt_id=OLD.attempt_id AND adopted.order_id=OLD.order_id
+        AND OLD.state='DISPATCH_PENDING' AND NEW.state='RUNNING' AND json_extract(NEW.record,'$.state')=NEW.state
+        AND {native_id('NEW')}=adopted.run_id AND json_extract(NEW.record,'$.factory_revision')=adopted.source_revision
+        AND json_remove(NEW.record,{attempt_fields})=json_remove(OLD.record,{attempt_fields})
+        AND EXISTS (SELECT 1 FROM afo_execution_liveness x WHERE x.job_id=adopted.job_id
+            AND json_extract(x.record,'$.revision')=adopted.execution_revision+1
+            AND json_extract(x.record,'$.native_run_ids')=json_array(adopted.run_id))""")
+    sql += guard("afo_private_attempt_update", "afo_attempts", "UPDATE", f"NOT ({attempt})")
+    command = exact_adoption(f"""
+        {unchanged('rowid', 'command_id', 'kind', 'idempotency_key', 'order_id', 'attempt_id', 'fencing_epoch',
+                    'payload', 'attempts', 'created_utc', 'retry_not_before_epoch')}
+        AND adopted.command_id=OLD.command_id AND adopted.attempt_id=OLD.attempt_id
+        AND adopted.order_id=OLD.order_id AND adopted.scheduler_epoch=OLD.fencing_epoch
+        AND OLD.state='IN_FLIGHT' AND OLD.ack_ref IS NULL
+        AND NEW.state='ACKED' AND NEW.ack_ref='fabro_run:'||adopted.run_id
+        AND EXISTS (SELECT 1 FROM afo_attempts a WHERE a.attempt_id=adopted.attempt_id
+            AND a.state='RUNNING' AND {native_id('a')}=adopted.run_id)""")
+    sql += guard("afo_private_outbox_update", "afo_commands_outbox", "UPDATE", f"NOT ({command})")
+    order = exact_adoption(f"""
+        {unchanged('rowid', 'order_id', 'tenant_scope', 'request_id', 'manifest_sha256', 'input_manifest_ref', 'envelope',
+                    'launch_scope', 'launch_envelope_sha256', 'created_utc', 'created_epoch', 'priority',
+                    'not_before_epoch', 'defer_count', 'terminal_reason', 'waiting_since_epoch', 'admitted_utc',
+                    'policy_sha256', 'authorization_id', 'fencing_epoch')}
+        AND adopted.order_id=OLD.order_id AND adopted.order_version=OLD.version AND NEW.version=OLD.version+1
+        AND OLD.state='ADMITTED' AND NEW.state='RUNNING'
+        AND EXISTS (SELECT 1 FROM afo_commands_outbox c WHERE c.command_id=adopted.command_id
+            AND c.state='ACKED' AND c.ack_ref='fabro_run:'||adopted.run_id)""")
+    sql += guard("afo_private_order_parked_update", "afo_work_orders", "UPDATE", f"NOT ({order})")
+    return sql
+
+
 class QueueError(ValueError):
     def __init__(self, code: str, detail: str = "", audit: tuple | None = None):
         super().__init__(f"{code}:{detail}" if detail else code)
@@ -577,8 +703,10 @@ class Store:
     @staticmethod
     def _migrate(c, *, through: int | None = None) -> None:
         migrations = MIGRATIONS
-        if type(through) is int and through == PRIVATE_SEND_FENCE_VERSION:
+        if type(through) is int and through in (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION):
             migrations = [*MIGRATIONS, _prepared_claim_migration(extend_fence=True)]
+            if through == PRIVATE_ADOPTION_VERSION:
+                migrations.append(_private_adoption_migration())
         if through is not None and (type(through) is not int or not 1 <= through <= len(migrations)):
             raise QueueError("AFO_SCHEMA_TARGET_INVALID")
         c.execute("CREATE TABLE IF NOT EXISTS afo_schema_version (version INTEGER NOT NULL, applied_utc TEXT NOT NULL)")

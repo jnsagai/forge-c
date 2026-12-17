@@ -195,16 +195,24 @@ class Executions:
         ids = sorted(set(rec["native_run_ids"]) | set(run_ids))
         if not ids or rec["admission_state"] == "RESERVED" or rec["resource_lease"] == "RELEASED":
             raise Refused("NATIVE_ADOPTION_WITHOUT_LIVE_INTENT")
-        return self._write(
-            {
-                **rec,
-                "native_run_ids": ids,
-                "admission_state": "NATIVE_ACCEPTED",
+        return self._write(self._native_accepted_record(rec, ids), rec["revision"])
+
+    @staticmethod
+    def _native_accepted_record(rec, ids):
+        return {**rec, "native_run_ids": ids, "admission_state": "NATIVE_ACCEPTED",
                 "identity_state": "CONFIRMED" if len(ids) == 1 else "AMBIGUOUS",
-                "execution_liveness": "LIVE" if len(ids) == 1 else "UNKNOWN",
-            },
-            rec["revision"],
-        )
+                "execution_liveness": "LIVE" if len(ids) == 1 else "UNKNOWN"}
+
+    def adopt_private_in(self, connection, original, binding, observed, recorded_at):
+        from ..reliability.recovery import _check_private_observation
+
+        _check_private_observation(binding, observed)
+        if (original["job_id"] != binding.expected.job_id or original["launch_nonce"] != binding.expected.nonce
+                or original["revision"] != 2 or original["admission_state"] != "DISPATCH_INTENT_RECORDED"
+                or original["resource_lease"] != "HELD" or original["native_run_ids"]):
+            raise Refused("PRIVATE_ADOPTION_EXECUTION_FENCED")
+        return self._write(self._native_accepted_record(original, [observed.run_id]), original["revision"],
+                           connection=connection, recorded_at=recorded_at)
 
     def outcome(self, job_id: str, outcome: str, reason: str, evidence_ref: str | None = None) -> dict:
         rec = self.get(job_id)

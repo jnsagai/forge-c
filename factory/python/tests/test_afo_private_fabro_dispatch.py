@@ -1586,3 +1586,41 @@ def test_native_confirmation_conductor_action_and_held_result(monkeypatch, tmp_p
     with pytest.raises(SystemExit) as mixed:
         conductor.main([*toggles, "--dispatch-private-native"])
     assert mixed.value.code == 2
+
+
+@pytest.mark.parametrize("native_state", ("running", "succeeded"))
+def test_scoped_adoption_of_an_exact_observation_retains_execution_lease(launch_effect_fixture, native_state):
+    from dataclasses import replace
+
+    from forge_factory.fabro.private_observation import ObservedRun
+
+    owner, clock, journal = launch_effect_fixture
+    with _launch_effect(owner) as (binding, handoff):
+        handoff()
+    _advance_to_lease_expiry(owner, clock)
+    instance = replace(binding.instance, boot_id=Path("/proc/sys/kernel/random/boot_id").read_text().strip(),
+                       network_namespace=os.readlink("/proc/self/ns/net"))
+    binding = replace(binding, instance=instance)
+    exact = binding.expected
+    labels = (("forge", exact.work_order), ("afo_attempt", exact.attempt_id),
+              ("afo_agent", exact.job_id), ("afo_nonce", exact.nonce))
+
+    def observe():
+        return ObservedRun(instance, "native-exact", native_state, exact.workspace, labels, exact.graph_sha256,
+                           time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME))
+
+    confirmed = {"kind": "confirmed", "binding_sha256": binding.sha256(), "run_id": "native-exact"}
+    with owner._enrolled_queue() as (fd, marker):
+        projection = prepared._read_live_send_fence(owner, fd, marker, require_live=False)
+        first = prepared._adopt_confirmed_native(owner, fd, marker, projection, binding, observe(), confirmed, lambda: None)
+        assert first["status"] == "NATIVE_ADOPTED" and not first["replayed"]
+        rows = _rows(owner)
+        assert rows["afo_schema_version"][-1][0] == 13
+        execution = json.loads(rows["afo_execution_liveness"][0][3])
+        assert execution["resource_lease"] == "HELD" and execution["native_run_ids"] == ["native-exact"]
+        assert execution["revision"] == 3 and execution["admission_state"] == "NATIVE_ACCEPTED"
+        adopted = prepared._read_live_send_fence(owner, fd, marker, require_live=False, allow_adopted=True)
+        assert prepared._adopt_confirmed_native(owner, fd, marker, adopted, binding, observe(), confirmed, lambda: None) == {
+            **first, "replayed": True,
+        }
+        assert _rows(owner) == rows and _journal_counts(journal) == (1, 1)

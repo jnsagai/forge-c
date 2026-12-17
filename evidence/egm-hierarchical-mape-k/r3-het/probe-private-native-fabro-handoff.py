@@ -616,7 +616,8 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
 
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
-                           send_fence=False, cre_boundary=None, native_send=None, native_confirm=False, provider=None):
+                           send_fence=False, cre_boundary=None, native_send=None, native_confirm=False,
+                           native_adopt=False, provider=None):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -911,7 +912,14 @@ conductor.main()
     if native_confirm:
         native_evidence.update(rehearse_native_confirmation(
             executable, root, envelope, journal, workspace, detail, last_snapshot, snapshot, native_evidence,
+            test_adoption=native_adopt,
         ))
+    if native_adopt:
+        adoption_evidence, last_snapshot = rehearse_native_adoption(
+            executable, root, envelope, journal, last_snapshot, snapshot, native_evidence,
+        )
+        native_evidence.update(adoption_evidence)
+        last_action = "--adopt-private-native"
     intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
     stopped = invoke(["-m", "forge_factory.afo.conductor"], 1, action=last_action)
     assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
@@ -1373,7 +1381,8 @@ raise SystemExit(conductor.main(arguments))
             "native_intake_event_sha256": digest(completed), "token_usage": token_usage}, committed
 
 
-def rehearse_native_confirmation(executable, root, envelope, journal, workspace, detail, before, snapshot, native):
+def rehearse_native_confirmation(executable, root, envelope, journal, workspace, detail, before, snapshot, native,
+                                  *, test_adoption=False):
     child = """
 import json
 import os
@@ -1436,9 +1445,9 @@ elif fault in ("forbid-http", "late-expiry"):
 raise SystemExit(conductor.main(arguments))
 """
 
-    def invoke(checked_at, expected=0, fault="none"):
+    def invoke(checked_at, expected=0, fault="none", *, action="--confirm-private-native"):
         args = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
-                "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1", "--confirm-private-native"]
+                "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1", action]
         result = subprocess.run(executable + ["-c", child, str(checked_at), fault, *args], cwd=REPO_ROOT,
                                 capture_output=True, text=True, timeout=60, check=False)
         assert result.returncode == expected, (fault, result.returncode, result.stdout, result.stderr)
@@ -1454,6 +1463,10 @@ raise SystemExit(conductor.main(arguments))
     pending = history()
     assert tuple(map(len, pending)) == (1, 1)
     original_journal = journal.read_bytes()
+    if test_adoption:
+        assert invoke(lease_deadline, 2, "forbid-http", action="--adopt-private-native") == {
+            "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_LAUNCH_CONFIRMATION_REQUIRED",
+        }
     assert invoke(lease_deadline, 2, "absent") == {
         "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_FABRO_RUN_UNOBSERVED",
     }
@@ -1521,6 +1534,159 @@ raise SystemExit(conductor.main(arguments))
             "confirmation_audit_sha256": digest(audit), "confirmation_queue_sha256": original_queue}
 
 
+def rehearse_native_adoption(executable, root, envelope, journal, before, snapshot, native):
+    child = """
+import os
+import sys
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from forge_factory.afo import conductor, private_prepared_launch as prepared
+from forge_factory.afo.execution_lifecycle import Executions
+from forge_factory.fabro import private_observation
+
+sample, fault, *arguments = sys.argv[1:]
+observed_at = datetime.fromtimestamp(float(sample), UTC)
+
+class FixtureClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return observed_at.astimezone(tz or UTC)
+
+prepared.datetime = FixtureClock
+if fault == "after-cas":
+    adopt = Executions.adopt_private_in
+
+    def interrupt(*args, **kwargs):
+        adopt(*args, **kwargs)
+        os._exit(93)
+
+    Executions.adopt_private_in = interrupt
+elif fault == "after-commit":
+    transaction = prepared._ParkedIntake._existing_transaction
+    finish = os.fsync
+    armed = None
+
+    def interrupt(descriptor):
+        if armed == descriptor:
+            os._exit(94)
+        finish(descriptor)
+
+    @contextmanager
+    def crash_before_fsync(owner, *args, **kwargs):
+        global armed
+        verify = kwargs["before_commit"]
+
+        def verify_and_arm(connection):
+            global armed
+            verify(connection)
+            armed = owner.directory
+
+        kwargs["before_commit"] = verify_and_arm
+        with transaction(owner, *args, **kwargs) as result:
+            yield result
+
+    os.fsync = interrupt
+    prepared._ParkedIntake._existing_transaction = crash_before_fsync
+elif fault == "stale-observation":
+    observe = private_observation.observe_run
+    transition = prepared.Store._transition
+    proof = None
+
+    def remember(*args, **kwargs):
+        global proof
+        proof = observe(*args, **kwargs)
+        return proof
+
+    def expire_after_projection(*args, **kwargs):
+        result = transition(*args, **kwargs)
+        object.__setattr__(proof, "observed_boottime", proof.observed_boottime - 2)
+        return result
+
+    private_observation.observe_run = remember
+    prepared.Store._transition = expire_after_projection
+elif fault == "forbid-http":
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Corrupt or unauthorized custody reached observation")
+
+    private_observation.observe_run = forbidden
+
+raise SystemExit(conductor.main(arguments))
+"""
+
+    def invoke(checked_at, expected=0, fault="none", *, grant=FIXTURE_WORKER_GRANT, action="--adopt-private-native"):
+        args = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
+                "--private-worker-grant", grant, "--max-cycles", "1", action]
+        result = subprocess.run(executable + ["-c", child, str(checked_at), fault, *args], cwd=REPO_ROOT,
+                                capture_output=True, text=True, timeout=60, check=False)
+        assert result.returncode == expected, (fault, result.returncode, result.stdout, result.stderr)
+        return json.loads(result.stdout) if result.stdout else None
+
+    queue_path = root / "conductor/private-prepared.sqlite3"
+    original_queue = sha256_file(queue_path)
+    original_cre = sha256_file(journal)
+    sidecar = queue_path.with_name(queue_path.name + "-journal")
+    lease_deadline = before["afo_leases"][0][3]
+    cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
+    assert native["native_state"] == "succeeded"
+    assert invoke(lease_deadline, 1, "forbid-http", grant="WRONG") == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
+    assert invoke(cutoff, 1, "forbid-http") == {"rejected": EXPIRED}
+    assert invoke(lease_deadline, 2, "stale-observation") == {
+        "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_LAUNCH_OBSERVATION_STALE",
+    }
+    assert sha256_file(queue_path) == original_queue and snapshot("after-expired-observation") == before
+    assert invoke(lease_deadline, 93, "after-cas") is None
+    assert sidecar.read_bytes()[:12] == bytes(12)
+    assert sha256_file(queue_path) == original_queue and snapshot("after-adoption-cas-loss") == before
+    assert invoke(lease_deadline, 94, "after-commit") is None
+    assert not sidecar.exists()
+    adopted = snapshot("adoption-committed")
+    assert {name for name in before if before[name] != adopted[name]} == {
+        "afo_schema_version", "sqlite_schema", "afo_attempts", "afo_commands_outbox", "afo_work_orders",
+        "afo_execution_liveness", "afo_execution_evidence", "afo_lifecycle_events",
+    }
+    assert adopted["afo_schema_version"][-1][0] == 13
+    attempt, = adopted["afo_attempts"]
+    command, = adopted["afo_commands_outbox"]
+    assert attempt[3] == "RUNNING" and json.loads(attempt[4])["fabro_run_id"] == native["native_run"]
+    assert command[7] == "ACKED" and command[10] == 1 and command[9] == f"fabro_run:{native['native_run']}"
+    assert [row[3] for row in adopted["afo_lifecycle_events"][len(before["afo_lifecycle_events"]):]] == [
+        "afo.attempt_running", "afo.state_running",
+    ]
+    execution = json.loads(adopted["afo_execution_liveness"][0][3])
+    assert execution["revision"] == 3 and execution["admission_state"] == "NATIVE_ACCEPTED"
+    assert execution["native_run_ids"] == [native["native_run"]] and execution["resource_lease"] == "HELD"
+    row, = [entry for entry in adopted["afo_execution_evidence"] if entry[1] == "PRIVATE_PREPARED_NATIVE_ADOPTION"]
+    record = json.loads(row[2])
+    assert digest(record) == row[3] and record["binding_sha256"] == native["cre_binding_sha256"]
+    assert record["confirmation_sha256"] == native["confirmation_receipt_sha256"]
+    with closing(sqlite3.connect(queue_path)) as connection, connection:
+        for statement in (
+            "UPDATE afo_attempts SET state='SUCCEEDED'",
+            "UPDATE afo_commands_outbox SET ack_ref='different'",
+            "UPDATE afo_work_orders SET created_utc='changed'",
+            "UPDATE afo_execution_liveness SET record=json_set(record,'$.resource_lease','RELEASED')",
+            "DELETE FROM afo_execution_evidence WHERE kind='PRIVATE_PREPARED_NATIVE_ADOPTION'",
+        ):
+            try:
+                connection.execute(statement)
+            except sqlite3.IntegrityError as exc:
+                assert "PRIVATE_PREPARED_ROUTE_FENCED" in str(exc)
+            else:
+                raise AssertionError("Adopted custody accepted an out-of-sequence write")
+    written = sha256_file(queue_path)
+    assert invoke(lease_deadline + 1) == {"status": "NATIVE_ADOPTED", "run_id": native["native_run"],
+                                          "adoption_sha256": row[3], "replayed": True}
+    assert invoke(lease_deadline + 1, action="--confirm-private-native") == {
+        "status": "NATIVE_CONFIRMED", "run_id": native["native_run"],
+        "binding_sha256": native["cre_binding_sha256"], "replayed": True,
+    }
+    assert sha256_file(queue_path) == written and sha256_file(journal) == original_cre and not sidecar.exists()
+    assert snapshot("after-adoption-replay") == adopted
+    return {"adoption_precommit_exit": 93, "adoption_postcommit_exit": 94, "adoption_replayed": True,
+            "adoption_receipt_sha256": row[3], "adoption_queue_sha256": written,
+            "adoption_execution_revision": 3, "adoption_resource_lease": "HELD"}, adopted
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
@@ -1544,6 +1710,7 @@ def main():
     exercise.add_argument("--native-send-cli-nonzero-proof", action="store_true")
     exercise.add_argument("--native-send-cli-spawn-proof", action="store_true")
     exercise.add_argument("--native-confirm-proof", action="store_true")
+    exercise.add_argument("--native-adopt-proof", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -1592,7 +1759,7 @@ def main():
                       args.send_fence_proof, args.cre_launch_boundary_proof, args.cre_launch_commit_loss_proof,
                       args.native_send_proof, args.native_send_loss_proof, args.native_send_postcommit_proof,
                       args.native_send_cli_timeout_proof, args.native_send_cli_nonzero_proof,
-                      args.native_send_cli_spawn_proof, args.native_confirm_proof)):
+                      args.native_send_cli_spawn_proof, args.native_confirm_proof, args.native_adopt_proof)):
                 cre_mode = None
                 if args.cre_launch_boundary_proof:
                     cre_mode = "first-handoff"
@@ -1601,7 +1768,7 @@ def main():
                 send_mode = None
                 if args.native_send_proof:
                     send_mode = "positive"
-                elif args.native_send_loss_proof or args.native_confirm_proof:
+                elif args.native_send_loss_proof or args.native_confirm_proof or args.native_adopt_proof:
                     send_mode = "lost"
                 elif args.native_send_postcommit_proof:
                     send_mode = "postcommit"
@@ -1620,7 +1787,8 @@ def main():
                                                 book_product=args.reservation_proof or intent_mode is not None,
                                                 dispatch_intent=intent_mode, send_fence=args.send_fence_proof,
                                                 cre_boundary=cre_mode, native_send=send_mode,
-                                                native_confirm=args.native_confirm_proof, provider=provider)
+                                                native_confirm=args.native_confirm_proof or args.native_adopt_proof,
+                                                native_adopt=args.native_adopt_proof, provider=provider)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port
