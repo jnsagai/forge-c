@@ -253,6 +253,45 @@ def test_visible_launch_claim_with_uncertain_sync_cannot_send_on_retry(managed, 
     assert not list(case.output.iterdir())
 
 
+def test_dispatch_refuses_revocation_after_claim_before_manager_send(managed, monkeypatch):
+    case = managed()
+    observe_manager = service._unchanged_manager
+
+    def revoke_during_manager_observation(launch):
+        observe_manager(launch)
+        revoked = case.authority.directory / "revoked.txt"
+        revoked.write_text(case.authority.grant_id + "\n")
+        revoked.chmod(0o600)
+
+    monkeypatch.setattr(service, "_unchanged_manager", revoke_during_manager_observation)
+    monkeypatch.setattr(service.manager, "start", lambda *_: pytest.fail("revoked reservation was submitted"))
+    with pytest.raises(Refused, match="PREFLIGHT_COHORT_AUTHORITY_CHANGED"):
+        service.start_gated(case.detail, case.output, case.authority, lifetime_ms=10000)
+    claim = tasks.read(case.root / service.LAUNCH)
+    assert service.manager.unit(claim["manager"], claim["intent"]["unit"]) is None
+    with pytest.raises(Refused, match="AFO_POLICY_CHANGED"):
+        service.start_gated(case.detail, case.output, case.authority, lifetime_ms=10000)
+    assert not list(case.output.iterdir())
+
+
+@pytest.mark.parametrize("wall,boot,reason", [
+    (11_000_000_000, 1_500_000_000, "WAIT_EXPIRED"),
+    (10_500_000_000, 2_000_000_000, "WAIT_EXPIRED"),
+    (10_500_000_000, 1_100_000_000, "CLOCK_CHANGED"),
+    (10_100_000_000, 1_500_000_000, "CLOCK_CHANGED"),
+])
+def test_wait_cutoffs_and_disagreeing_clocks_refuse(wall, boot, reason, monkeypatch):
+    launch = {
+        "intent": {"deadline_epoch_ms": 11000}, "manager": {"boot_id": "fixture"},
+        "claim_epoch_ns": 10_000_000_000, "claim_boot_ns": 1_000_000_000, "deadline_boot_ns": 2_000_000_000,
+    }
+    monkeypatch.setattr(service.provider_process, "boot_id", lambda: "fixture")
+    monkeypatch.setattr(service.time, "time_ns", lambda: wall)
+    monkeypatch.setattr(service, "_boot_ns", lambda: boot)
+    with pytest.raises(Refused, match=reason):
+        service._future(launch)
+
+
 @pytest.mark.parametrize("final_publication", [False, True])
 def test_managed_stop_requires_original_worker_lock_at_each_commit(managed, monkeypatch, final_publication):
     case = managed()

@@ -238,6 +238,8 @@ def start_gated(detail, output, authority, *, lifetime_ms):
                                   session.manifest["limits"]["bytes"])
             _future(launch)
             _unchanged_manager(launch)
+            with session.locked():
+                _future(launch)
             if time.monotonic_ns() // 1000 >= launch["claim_mono_us"] + STARTUP_US:
                 return {"status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_SUBMISSION_WINDOW"}
             try:
