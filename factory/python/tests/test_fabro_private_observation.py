@@ -114,6 +114,17 @@ def test_terminal_evidence_requires_the_exact_native_intake_commitment(observer)
     assert catalog.event_cursors == [1, 3, 5]
 
 
+def test_scoped_authority_is_rechecked_before_the_first_fabro_request(observer):
+    catalog, instance, expected, _ = observer
+
+    def deny():
+        raise Refused("FIXTURE_WINDOW_CLOSED")
+
+    with pytest.raises(Refused, match="FIXTURE_WINDOW_CLOSED"):
+        private.observe_run(instance, expected, token=TOKEN, returned_id="run-1", terminal_evidence=True, authorize_read=deny)
+    assert not catalog.calls
+
+
 @pytest.mark.parametrize("problem", ["commitment_missing", "extra_work_node", "duplicate_intake", "different_terminal_reason"])
 def test_complete_native_stream_with_unproven_intake(observer, problem):
     catalog, instance, expected, _ = observer

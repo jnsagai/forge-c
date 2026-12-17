@@ -2109,8 +2109,14 @@ def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
         journal.check_names()
         directory = os.open("conductor", DIRECTORY_FLAGS, dir_fd=root_fd)
         stack.callback(os.close, directory)
-        owner = _ParkedIntake(root, root_fd, directory, evidence, envelope, max_queued,
-                              lambda: _checked_launch_window(verify_worker))
+        signed_window = None
+
+        def recheck_window():
+            nonlocal signed_window
+            sample, signed_window = _checked_launch_window(verify_worker)
+            return sample, signed_window
+
+        owner = _ParkedIntake(root, root_fd, directory, evidence, envelope, max_queued, recheck_window)
         fd, marker = stack.enter_context(owner._enrolled_queue())
         projection = _read_live_send_fence(owner, fd, marker, require_live=False, allow_adopted=True)
         adoption = projection.adoption
@@ -2134,7 +2140,10 @@ def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
         _adoption_confirmation(adoption, historical[-1], binding)
         order = _object(snapshot.read(evidence.detail / "order.json", limit=256 * 1024), 256 * 1024, INPUT_CHANGED)
         bundle = _archive(snapshot, order)
-        expected = intake_evidence(order, bundle, order["units"], expected_runtime())
+        try:
+            expected = intake_evidence(order, bundle, order["units"], expected_runtime())
+        except (ValueError, KeyError, TypeError) as exc:
+            raise Refused(INPUT_CHANGED) from exc
         _verify_venue(evidence.instance)
         token, _ = _credentials(snapshot, evidence.instance)
 
@@ -2147,9 +2156,13 @@ def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
             current = _read_live_send_fence(owner, fd, marker, projection.receipt, require_live=False, allow_adopted=True)
             _require(current.adoption == adoption, ADOPTION_HELD)
 
+        def verify_deadline():
+            _require(signed_window is not None, AUTHORITY_CHANGED)
+            projection.check_interval(datetime.now(UTC), signed_window, require_live=False)
+
         verify_custody()
         observed = observe_run(evidence.instance, binding.expected, token=token, returned_id=adoption["run_id"],
-                               terminal_evidence=True)
+                               terminal_evidence=True, authorize_read=verify_deadline)
         _require(observed is not None and observed.terminal is not None, _TERMINAL_UNOBSERVED)
         terminal = observed.terminal
         intake = terminal.intake
@@ -2173,6 +2186,7 @@ def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
                 _check_private_observation(binding, observed)
             except RecoveryError as exc:
                 raise Refused(str(exc)) from exc
+            verify_deadline()
 
         try:
             verify_consumption()

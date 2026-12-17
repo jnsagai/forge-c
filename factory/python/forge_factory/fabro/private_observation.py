@@ -317,7 +317,7 @@ def _terminal_evidence(observer, detail, run_id, state, start, boot):
     return NativeTerminal(reason)
 
 
-def observe_run(instance, expected, *, token, returned_id=None, terminal_evidence=False):
+def observe_run(instance, expected, *, token, returned_id=None, terminal_evidence=False, authorize_read=None):
     """Return exact read-only evidence, or None for a fresh view with no candidate."""
     if not isinstance(token, str) or not BEARER.fullmatch(token):
         raise Refused("PRIVATE_FABRO_CREDENTIAL_REQUIRED")
@@ -345,6 +345,8 @@ def observe_run(instance, expected, *, token, returned_id=None, terminal_evidenc
     result = None
     try:
         with FabroClient(instance.base_url, token=token, trust_env=False) as observer:
+            if authorize_read is not None:
+                authorize_read()
             info = _read_object(observer, "/api/v1/system/info", timeout_s=_remaining(start, boot), max_bytes=SYSTEM_BYTES)
             if (info.get("version") != instance.version or info.get("storage_engine") != "sqlite"
                     or info.get("storage_dir") != instance.storage):

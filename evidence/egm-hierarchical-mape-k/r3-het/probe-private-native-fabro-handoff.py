@@ -1797,7 +1797,7 @@ class FixtureClock(datetime):
 
 prepared.datetime = FixtureClock
 cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
-if fault in {"forbid-http", "expire-before-http"}:
+if fault in {"forbid-http", "expire-before-http", "runtime-lock-invalid"}:
     def forbidden(*args, **kwargs):
         raise AssertionError("Unverified terminal evidence reached Fabro")
     private_observation.observe_run = forbidden
@@ -1823,6 +1823,23 @@ elif fault == "expired-sample":
         object.__setattr__(value, "observed_boottime", value.observed_boottime - 2)
         return value
     private_observation.observe_run = expire
+elif fault == "expiry-during-freshness":
+    from forge_factory.reliability import recovery
+    fresh = recovery._check_private_observation
+
+    def expire_fresh(*args):
+        global observed_at
+        fresh(*args)
+        observed_at = datetime.fromtimestamp(cutoff, UTC)
+
+    recovery._check_private_observation = expire_fresh
+elif fault == "runtime-lock-invalid":
+    from forge_factory.lrtx import swe3_runtime
+
+    def invalid_lock():
+        raise ValueError("fixture role lock changed")
+
+    swe3_runtime.expected_runtime = invalid_lock
 
 try:
     with prepared._prepared_private_terminal_evidence(
@@ -1830,6 +1847,17 @@ try:
     ) as (proof, verify):
         if fault == "expiry-after-yield":
             observed_at = datetime.fromtimestamp(cutoff, UTC)
+        if fault == "replace-stage-while-verified":
+            stages = detail / "stages"
+            moved = detail / "stages-fixture-retained"
+            stages.rename(moved)
+            stages.mkdir(mode=0o700)
+            try:
+                verify()
+            finally:
+                stages.rmdir()
+                moved.replace(stages)
+            raise AssertionError("A replaced directory was still consumable")
         if fault in {"replace-receipt", "replace-source"}:
             target = detail / "stages/intake.json"
             if fault == "replace-source":
@@ -1917,9 +1945,12 @@ def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adop
         saved.replace(receipt)
     assert invoke(expected=1, fault="replace-receipt") == {"rejected": "PRIVATE_PREPARED_INTAKE_SLOT_CHANGED"}
     assert invoke(expected=1, fault="replace-source") == {"rejected": "PRIVATE_PREPARED_INPUT_CHANGED"}
+    assert invoke(expected=1, fault="replace-stage-while-verified") == {"rejected": "PRIVATE_PREPARED_INTAKE_SLOT_CHANGED"}
     assert invoke(expected=1, fault="expired-sample") == {"rejected": "PRIVATE_LAUNCH_OBSERVATION_STALE"}
     assert invoke(expected=1, fault="expire-before-http") == {"rejected": EXPIRED}
     assert invoke(expected=1, fault="expiry-after-yield") == {"rejected": EXPIRED}
+    assert invoke(expected=1, fault="expiry-during-freshness") == {"rejected": EXPIRED}
+    assert invoke(expected=1, fault="runtime-lock-invalid") == {"rejected": "PRIVATE_PREPARED_INPUT_CHANGED"}
     assert invoke(expected=1, fault="forbid-http", grant="WRONG") == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
     assert invoke(expected=1, fault="forbid-http", at=cutoff) == {"rejected": EXPIRED}
     prior = delivery_index.read_bytes()
@@ -1973,8 +2004,9 @@ def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adop
     assert {path: sha256_file(path) for path in original} == original
     return {"terminal_evidence": verified, "terminal_proof_sha256": digest(verified), "terminal_replayed": True,
             "terminal_controls": ["missing-receipt", "stale-valid-receipt", "copied-prior-intake", "substituted-receipt", "replaced-receipt",
-                                  "replaced-source", "replaced-stage-directory", "omitted-delivery", "stale-observation",
-                                  "wrong-grant", "expiry", "expiry-before-http", "expiry-at-consumption",
+                                  "replaced-source", "replaced-stage-directory", "stage-replaced-at-consumption", "omitted-delivery",
+                                  "stale-observation", "wrong-grant", "expiry", "expiry-before-http", "expiry-at-consumption",
+                                  "expiry-during-freshness", "invalid-runtime-lock",
                                   "live-and-cold-rollback", "wal-and-shm-sidecars"],
             "terminal_protected_files_byte_identical": len(original)}
 
