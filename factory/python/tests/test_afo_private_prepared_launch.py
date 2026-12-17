@@ -131,15 +131,20 @@ def native_package(tmp_path, monkeypatch):
     worker = root / ("forge-het-managed-" + "5" * 32)
     authority = root / "authority"
     product = authority / "product"
+    key = tmp_path / "fixture-owner-key"
     denied_socket = socket.socket()
     denied_socket.bind(("127.0.0.1", 0))
-    denied_socket.listen()
-    denied_socket.setblocking(False)
     fabro_socket = socket.socket()
     fabro_socket.bind(("127.0.0.1", 0))
-    fabro_socket.listen()
-    fabro_socket.setblocking(False)
     denied = f"http://127.0.0.1:{denied_socket.getsockname()[1]}"
+    connections = []
+
+    def deny_connection(_handle, address):
+        connections.append(address)
+        pytest.fail("The read-only private intake fixture attempted a network connection")
+
+    monkeypatch.setattr(socket.socket, "connect", deny_connection)
+    monkeypatch.setattr(socket.socket, "connect_ex", deny_connection)
     umask = os.umask(0o077)
     try:
         for path in (root, root / "intake", root / "workorders", authority, product, worker, worker / "preflight"):
@@ -217,7 +222,6 @@ def native_package(tmp_path, monkeypatch):
                   "worker": {"root_name": worker.name, "cohort_manifest_sha256": heterogeneous_preflight.identity(worker_manifest)}}
         raw_policy = yaml.safe_load(policy.POLICY_PATH.read_bytes())
         raw_policy.update(mode="PILOT", authorization_ref=ref)
-        key = tmp_path / "fixture-owner-key"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
         (product / "allowed-signers").write_bytes(b"fixture " + key.with_suffix(".pub").read_bytes())
         grant = {"schema_version": "1.0", "authorization_id": ref, "approver": "fixture", "mode": "PILOT",
@@ -242,13 +246,15 @@ def native_package(tmp_path, monkeypatch):
                               signed=signed, request=request, grant=grant, policy=raw_policy, resign=resign, launch=launch,
                               order=order, detail=detail, native_files=native_files, worker_manifest=worker_manifest,
                               worker_path=worker_path, verifier=prepared, signers=product / "allowed-signers", now=now)
-        for endpoint in (denied_socket, fabro_socket):
-            with pytest.raises(BlockingIOError):
-                endpoint.accept()
+        assert not connections
     finally:
         os.umask(umask)
         denied_socket.close()
         fabro_socket.close()
+        key.unlink(missing_ok=True)
+        key.with_suffix(".pub").unlink(missing_ok=True)
+        if root.exists():
+            shutil.rmtree(root)
 
 
 def test_native_prepared_intake_is_read_only(native_package):
@@ -325,7 +331,9 @@ def _resign_order(case):
     ("worker-digest", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
     ("worker-window", "PRIVATE_PREPARED_EXPIRED"),
     ("instance-id", "PRIVATE_PREPARED_INSTANCE_CHANGED"),
+    ("instance-missing", "PRIVATE_PREPARED_INSTANCE_CHANGED"),
     ("dirty-revision", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("untrusted-path", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("wrong-author", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("wrong-profile", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("wrong-pilot", "PRIVATE_PREPARED_INPUT_CHANGED"),
@@ -335,10 +343,12 @@ def _resign_order(case):
     ("toml", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("hook_binding", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("wrong-code-mode", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("non-object-revision", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("missing-resume-identity", "PRIVATE_PREPARED_INPUT_CHANGED"),
 ])
 def test_native_intake_refuses_changed_signed_or_named_inputs(native_package, monkeypatch, mutation, expected):
     from datetime import timedelta
+    from pathlib import Path
 
     from forge_factory.afo import policy, private_prepared_launch as prepared
     from forge_factory.afo.durable import Refused, canonical
@@ -401,9 +411,14 @@ def test_native_intake_refuses_changed_signed_or_named_inputs(native_package, mo
     elif mutation == "instance-id":
         case.signed["fabro"]["sqlite_id"][1] += 1
         case.resign()
+    elif mutation == "instance-missing":
+        Path(case.signed["fabro"]["executable"]).unlink()
     elif mutation == "dirty-revision":
         case.signed["native"]["factory_revision"] = "0" * 40
         case.resign()
+    elif mutation == "untrusted-path":
+        monkeypatch.setenv("PATH", str(case.root), prepend=":")
+        monkeypatch.setattr(prepared, "_checkout", lambda *_args: pytest.fail("PATH must be verified before any Git call"))
     elif mutation == "wrong-author":
         case.signed["native"]["model"] = "unapproved-model"
         case.resign()
@@ -429,10 +444,12 @@ def test_native_intake_refuses_changed_signed_or_named_inputs(native_package, mo
         assert data != old
         _replace_native_file(case, mutation, data)
         case.resign()
-    elif mutation in ("wrong-code-mode", "missing-resume-identity"):
+    elif mutation in ("wrong-code-mode", "missing-resume-identity", "non-object-revision"):
         record = json.loads(case.native_files["workspace_manifest"].read_bytes())
         if mutation == "wrong-code-mode":
             record["code_mode"] = "OTHER_MODE"
+        elif mutation == "non-object-revision":
+            record["factory_revision"] = []
         else:
             del record["resume_identity"]
         _replace_native_file(case, "workspace_manifest", canonical(record))
@@ -449,12 +466,12 @@ def test_native_intake_refuses_operations_contention(native_package):
         case.verifier.validate_prepared_launch(case.root, REPO_ROOT, case.request)
 
 
-@pytest.mark.parametrize("mutation", ["revocation-appeared", "directory-replaced", "expired-during-validation"])
+@pytest.mark.parametrize("mutation", ["revocation-appeared", "directory-replaced", "changed-worker-expiry", "expired-during-validation"])
 def test_native_intake_rechecks_authoritative_state_after_slow_checks(native_package, monkeypatch, mutation):
     import shutil
     from datetime import UTC, datetime, timedelta
 
-    from forge_factory.afo.durable import Refused
+    from forge_factory.afo.durable import Refused, canonical
 
     case = native_package
     real_checkout = case.verifier._checkout
@@ -476,12 +493,41 @@ def test_native_intake_rechecks_authoritative_state_after_slow_checks(native_pac
                 original = case.authority.with_name("old-authority")
                 case.authority.rename(original)
                 shutil.copytree(original, case.authority)
+            elif mutation == "changed-worker-expiry":
+                case.worker_manifest["expires_epoch_ms"] -= 1
+                case.worker_path.write_bytes(canonical(case.worker_manifest))
             else:
                 monkeypatch.setattr(case.verifier, "datetime", ExpiredClock)
 
     monkeypatch.setattr(case.verifier, "_checkout", checkout)
-    expected = {"revocation-appeared": "PRIVATE_PREPARED_AUTHORITY_CHANGED", "directory-replaced": "PRIVATE_PREPARED_INPUT_CHANGED",
+    expected = {"revocation-appeared": "PRIVATE_PREPARED_AUTHORITY_CHANGED", "directory-replaced": "PRIVATE_PREPARED_AUTHORITY_CHANGED",
+                "changed-worker-expiry": "PRIVATE_PREPARED_AUTHORITY_CHANGED",
                 "expired-during-validation": "PRIVATE_PREPARED_EXPIRED"}
     with pytest.raises(Refused, match=expected[mutation]):
         case.verifier.validate_prepared_launch(case.root, REPO_ROOT, case.request)
     assert calls == 2
+
+
+@pytest.mark.parametrize("change", ["tracked", "untracked"])
+def test_checkout_refuses_present_changes_at_the_exact_commit(tmp_path, monkeypatch, change):
+    import subprocess
+
+    from forge_factory import workorder
+    from forge_factory.afo import private_prepared_launch as prepared
+    from forge_factory.afo.durable import Refused
+
+    repo = tmp_path / "candidate"
+    repo.mkdir()
+    tracked = repo / "tracked"
+    tracked.write_text("clean revision\n")
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "tracked"], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", "fixture"],
+                   cwd=repo, check=True)
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    monkeypatch.setattr(prepared, "REPO_ROOT", repo)
+    monkeypatch.setattr(workorder, "REPO_ROOT", repo)
+    monkeypatch.setenv("PYTHONPATH", str(repo / "factory/python"))
+    (tracked if change == "tracked" else repo / "untracked").write_text("checkout changed at the same commit\n")
+    with pytest.raises(Refused, match="PRIVATE_PREPARED_INPUT_CHANGED"):
+        prepared._checkout(repo, commit)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -98,10 +99,14 @@ class _Snapshot:
                 current = self.root
                 self._accept_directory(current, fd)
                 for name in parts:
-                    child = os.open(name, DIRECTORY_FLAGS, dir_fd=fd)
+                    current /= name
+                    try:
+                        child = os.open(name, DIRECTORY_FLAGS, dir_fd=fd)
+                    except OSError as exc:
+                        code = AUTHORITY_CHANGED if current.is_relative_to(self.root / "authority") else INPUT_CHANGED
+                        raise Refused(code) from exc
                     os.close(fd)
                     fd = child
-                    current /= name
                     self._accept_directory(current, fd)
                 yield fd
             finally:
@@ -109,9 +114,10 @@ class _Snapshot:
 
     def _accept_directory(self, path, fd):
         info = os.fstat(fd)
-        _require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, INPUT_CHANGED)
+        code = AUTHORITY_CHANGED if path.is_relative_to(self.root / "authority") else INPUT_CHANGED
+        _require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, code)
         identity = _identity(info)
-        _require(self.directories.setdefault(path, identity) == identity, INPUT_CHANGED)
+        _require(self.directories.setdefault(path, identity) == identity, code)
 
     def read(self, path, *, limit=LIMIT, optional=False, mode=None, code=INPUT_CHANGED):
         try:
@@ -158,10 +164,12 @@ def _checkout(source, expected_commit):
     cache = Path(sys.pycache_prefix)
     _require(cache.is_absolute() and cache.resolve() == cache and not cache.is_relative_to(source)
              and (not cache.exists() or (cache.is_dir() and not any(cache.iterdir()))), INPUT_CHANGED)
-    _require(not (set(os.environ) & {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
-                                    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
-                                    "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE"}), INPUT_CHANGED)
+    _require({key for key in os.environ if key.startswith("GIT_")} == {"GIT_OPTIONAL_LOCKS"}
+             and not (set(os.environ) & {"PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE"}), INPUT_CHANGED)
     _require(os.environ.get("PYTHONPATH") == str(source / "factory/python"), INPUT_CHANGED)
+    fsmonitor = subprocess.run(["git", "config", "--type=bool", "--get", "core.fsmonitor"], cwd=source,
+                               capture_output=True, timeout=20)
+    _require(fsmonitor.returncode == 1 or (fsmonitor.returncode == 0 and fsmonitor.stdout.strip() == b"false"), INPUT_CHANGED)
     revision = factory_revision(require_observed=True)
     _require(revision["commit"] == expected_commit and revision["dirty"] is False, INPUT_CHANGED)
     status = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=source, timeout=20)
@@ -239,6 +247,19 @@ def _epoch_ms(text):
     return int(datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * 1000)
 
 
+def _trusted_tool_path(path):
+    def trusted(candidate):
+        candidate = Path(candidate).resolve(strict=True)
+        return all(info.st_uid == 0 and not info.st_mode & 0o022 for info in
+                   (entry.stat() for entry in (candidate, *candidate.parents)))
+
+    locations = path.split(os.pathsep)
+    _require(all(Path(location).is_absolute() and trusted(location) for location in locations), INPUT_CHANGED)
+    for tool in ("git", "ssh-keygen"):
+        found = shutil.which(tool, path=path)
+        _require(found is not None and trusted(found), INPUT_CHANGED)
+
+
 def _environment(root, source, native):
     values = {"FORGE_STATE_DIR": str(root), "FORGE_DATA_ROOT": str(root / "data"),
               "FORGE_OPERATIONS_INTENT": str(root / "authority/operations.json"),
@@ -250,7 +271,9 @@ def _environment(root, source, native):
              and os.environ.get("FORGE_REPO_ROOT", str(source)) == str(source)
              and os.environ.get("FORGE_LRTX_PROFILE", native["profile"]) == native["profile"]
              and os.environ.get("PATH"), INPUT_CHANGED)
-    return os.environ["PATH"], sys.executable
+    path = os.environ["PATH"]
+    _trusted_tool_path(path)
+    return path, sys.executable
 
 
 def _fabro(snapshot, record, denied_provider_url, expected_image=None):
@@ -288,6 +311,15 @@ def _fabro(snapshot, record, denied_provider_url, expected_image=None):
     return instance, revision
 
 
+def _checked_fabro(snapshot, record, denied_provider_url, expected_image=None):
+    try:
+        return _fabro(snapshot, record, denied_provider_url, expected_image)
+    except (OSError, ValueError, TypeError) as exc:
+        if isinstance(exc, Refused) and exc.code == INSTANCE_CHANGED:
+            raise
+        raise Refused(INSTANCE_CHANGED) from exc
+
+
 def _archive(snapshot, order):
     from ..lrtx.swe3_sources import open_sources
 
@@ -311,15 +343,19 @@ def _archive(snapshot, order):
     return bundle
 
 
-def _prepared_files(snapshot, native, detail, workspace, profile_id):
-    from ..brownfield import resume
-    from ..lrtx import profile, swe3_module, swe3_order
-
+def _read_prepared_files(snapshot, native, detail, workspace):
     run = workspace / ".forge-run"
     paths = {"order": detail / "order.json", "graph": run / "workflow.fabro", "toml": run / "workflow.toml",
              "hook_binding": run / "binding.json", "workspace_manifest": run / "manifest.json"}
     files = {name: snapshot.read(path, limit=(512 if name == "graph" else 256) * 1024) for name, path in paths.items()}
     _require({name: sha256_bytes(raw) for name, raw in files.items()} == native["files"], INPUT_CHANGED)
+    return paths, files
+
+
+def _prepared_files(snapshot, native, workspace, profile_id, paths, files, nodes):
+    from ..brownfield import resume
+    from ..lrtx import profile, swe3_module, swe3_order
+
     order = _object(files["order"], 256 * 1024, INPUT_CHANGED)
     computed_seal = swe3_order.identity({key: value for key, value in order.items() if key != "order_sha256"})
     _require(order["previous"] is None
@@ -356,23 +392,23 @@ def _prepared_files(snapshot, native, detail, workspace, profile_id):
              "swe3_design_first": {"input_receipt": order["input_receipt"], "qualification_only": True}}
     revision = manifest["factory_revision"]
     resume_id = manifest["resume_identity"]
-    _require(manifest.keys() == (fixed.keys() | {"created_at", "factory_revision", "resume_identity"})
+    _require(isinstance(revision, dict) and isinstance(resume_id, dict)
+             and manifest.keys() == (fixed.keys() | {"created_at", "factory_revision", "resume_identity"})
              and all(canonical(manifest[key]) == canonical(value) for key, value in fixed.items())
              and revision.get("commit") == native["factory_revision"] and revision.get("dirty") is False
              and revision.get("basis") == "recorded_at_prepare"
              and resume_id["schema"] == resume.SCHEMA and resume_id["limits"] == archive["manifest"]["resume_identity"]["limits"]
              and resume_id["contract_sha256"] == sha256_bytes(canonical(resume.contract(manifest))), INPUT_CHANGED)
     _epoch_ms(manifest["created_at"])
-    graph, nodes = swe3_order.graph(detail, profile_id, through="intake", private_preflight=True)
     title = swe3_order.display_title(native["work_order"], True, False, module=module)
     expected = binding_for(native["work_order"], str(workspace), nodes)
     toml = render_run_toml("workflow.fabro", title, paths["hook_binding"], model=roles["author"],
                            provider=approved["provider"], binding_id=expected.binding_id)
-    _require(list(nodes) == ["intake"] and order["display_title"] == title and files["graph"] == graph.encode("utf-8")
+    _require(order["display_title"] == title
              and _object(files["hook_binding"], 256 * 1024, INPUT_CHANGED) == asdict(expected)
              and files["toml"] == toml.encode("utf-8"), INPUT_CHANGED)
     tomllib.loads(toml)
-    return order, paths
+    return order
 
 
 def _worker_expiry(snapshot, manifest, order, detail):
@@ -407,11 +443,18 @@ def _check_intent(snapshot, intent, authority_fd, epoch, lock_id):
 
 
 def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
+    from ..lrtx import swe3_order
+
     epoch = manifest["operations"]["epoch"]
     lock_id = tuple(manifest["operations"]["lock_id"])
     _check_intent(snapshot, intent, authority_fd, epoch, lock_id)
     native = manifest["native"]
     environment = _environment(snapshot.root, source, native)
+    root = snapshot.root / "workorders" / native["work_order"]
+    workspace, detail = root / "workspace", root / "detailed-design"
+    paths, files = _read_prepared_files(snapshot, native, detail, workspace)
+    graph, nodes = swe3_order.graph(detail, envelope["model_profile"], through="intake", private_preflight=True)
+    _require(list(nodes) == ["intake"] and files["graph"] == graph.encode("utf-8"), INPUT_CHANGED)
     _checkout(source, native["factory_revision"])
     try:
         product_expiry = _product_expiry(snapshot, envelope)
@@ -419,21 +462,19 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
         if isinstance(exc, Refused):
             raise
         raise Refused(AUTHORITY_CHANGED) from exc
-    instance, image_revision = _fabro(snapshot, manifest["fabro"], native["denied_provider_url"])
-    root = snapshot.root / "workorders" / native["work_order"]
-    workspace, detail = root / "workspace", root / "detailed-design"
-    order, files = _prepared_files(snapshot, native, detail, workspace, envelope["model_profile"])
+    instance, image_revision = _checked_fabro(snapshot, manifest["fabro"], native["denied_provider_url"])
+    order = _prepared_files(snapshot, native, workspace, envelope["model_profile"], paths, files, nodes)
     worker_expiry = _worker_expiry(snapshot, manifest, order, detail)
     cutoff = manifest["expires_epoch_ms"]
     request_expiry = _epoch_ms(envelope["deadline_utc"]) if "deadline_utc" in envelope else cutoff
     _require(cutoff <= min(product_expiry, worker_expiry, request_expiry), EXPIRED)
     evidence = PreparedLaunch(envelope["manifest_sha256"], manifest["request"]["order_id"], native["work_order"],
-                              workspace, detail, files["graph"], files["toml"], files["hook_binding"], files["workspace_manifest"],
+                              workspace, detail, paths["graph"], paths["toml"], paths["hook_binding"], paths["workspace_manifest"],
                               tuple(sorted(native["files"].items())), lock_id, epoch, instance, cutoff)
     _checkout(source, native["factory_revision"])
     _archive(snapshot, order)
     _require(_environment(snapshot.root, source, native) == environment, INPUT_CHANGED)
-    _fabro(snapshot, manifest["fabro"], native["denied_provider_url"], expected_image=image_revision)
+    _checked_fabro(snapshot, manifest["fabro"], native["denied_provider_url"], expected_image=image_revision)
     snapshot.recheck()
     with snapshot.directory(intent.path.parent) as current:
         _require(_identity(os.fstat(current)) == _identity(os.fstat(authority_fd)), AUTHORITY_CHANGED)
