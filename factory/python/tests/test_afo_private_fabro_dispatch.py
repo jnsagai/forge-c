@@ -669,12 +669,23 @@ def test_private_journal_only_cleans_a_cold_rollback_name(launch_effect_fixture,
         assert not sidecar.exists() and journal.read_bytes() == before
 
 
-@pytest.mark.parametrize("boundary", ["before-commit", "before-product-wall", "after-commit", "known-expiry"])
+@pytest.mark.parametrize("boundary", ["before-commit", "before-product-wall", "after-commit", "known-expiry",
+                                     "known-product-wall"])
 def test_private_cre_launch_durability_boundaries(launch_effect_fixture, monkeypatch, boundary):
     from forge_factory.reliability.recovery import SideEffectJournal
 
     owner, clock, journal = launch_effect_fixture
     write = SideEffectJournal.begin_private_launch_in
+    booking = json.loads(_rows(owner)["afo_product_jobs"][0][1])
+    wall = datetime.fromtimestamp(booking["deadline_epoch"], UTC)
+    if boundary in ("before-product-wall", "known-product-wall"):
+        clock.now = wall - timedelta(seconds=10)
+
+    def cross_product_wall():
+        takeover = clock.now
+        clock.now += timedelta(seconds=15)
+        assert takeover < wall <= clock.now < clock.window[1]
+        assert clock.now < takeover + timedelta(seconds=prepared._SCHEDULER_TTL)
 
     def intercept(connection, binding, check, cre_policy):
         checked = False
@@ -684,8 +695,7 @@ def test_private_cre_launch_durability_boundaries(launch_effect_fixture, monkeyp
             if checked and boundary == "before-commit":
                 clock.now += timedelta(minutes=10)
             if checked and boundary == "before-product-wall":
-                clock.now += timedelta(minutes=5)
-                assert clock.now < clock.window[1]
+                cross_product_wall()
             check()
             checked = True
 
@@ -694,6 +704,8 @@ def test_private_cre_launch_durability_boundaries(launch_effect_fixture, monkeyp
             raise OSError(errno.EIO, "fixture lost SQLite COMMIT acknowledgment")
         if boundary == "known-expiry":
             clock.now += timedelta(minutes=10)
+        if boundary == "known-product-wall":
+            cross_product_wall()
         return result
 
     monkeypatch.setattr(SideEffectJournal, "begin_private_launch_in", staticmethod(intercept))
