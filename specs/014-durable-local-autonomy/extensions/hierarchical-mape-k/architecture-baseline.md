@@ -1,6 +1,6 @@
 # Hierarchical MAPE-K architecture baseline, revision 1
 
-The Forge-C owner approved the architecture decisions on 2026-12-17 after reviewing the options to approve the architecture with increments held or review the execution contracts first. The reply was “eu aprovo”. Approval covers the architecture decisions with the reviewed blockers still open.
+The Forge-C owner approved the architecture decisions on 2026-12-17 after reviewing the options to approve the architecture with increments held or review the execution contracts first. The initial reply was “eu aprovo”. The owner then confirmed the scope explicitly with “eu aprovo as decisoes arquiteturais”. The reviewed blockers remain open.
 
 The reviewed design is `805a82e0c078249a117f91495f2f1423e7c6e33d`, SHA-256 `3dc41c7b891ef36f6bc54c7bc013b83f2cab4facf09c2dc14f8f2e6edabaadbb`. The [reviewed design](../../../../docs/designs/forge-c-hierarchical-mape-k.md) and its [frozen review copy](../../../../evidence/egm-hierarchical-mape-k/r2/design-as-reviewed.md) have identical bytes. The [first review and resolution](../../../../evidence/egm-hierarchical-mape-k/r1/goldfish_review_report.md) applied fourteen accepted design edits and recorded one declined Nit. The [targeted review](../../../../evidence/egm-hierarchical-mape-k/r2/targeted_review_report.md) records six residual blockers.
 
@@ -18,4 +18,4 @@ The reviewed design is `805a82e0c078249a117f91495f2f1423e7c6e33d`, SHA-256 `3dc4
 
 Architecture decisions are approved. R2-B01 through R2-B04 hold M1-A/B/C native execution and the EXP-001 runner. R2-B05 and R2-B06 hold HET integration. The independent PR #60 offline patch retains its HET-R0 evidence scope. Mixed A/B/C, GPU canary and rollout require their own scope and authorization.
 
-This record establishes the design-to-requirement boundary for SDD. Pending execution contracts and implementation tasks require resolution of the applicable findings and review of their exact scope. The current patch does not change runtime code, services, production configuration or admission policy.
+This record establishes the design-to-requirement boundary for [SDD revision 0.1](spec.md). The [execution contracts](contracts.md) and [implementation tasks](tasks.md) identify evidence and authorization prerequisites for each held increment.

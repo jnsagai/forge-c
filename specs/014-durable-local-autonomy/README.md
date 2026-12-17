@@ -24,7 +24,7 @@ Start with [codex-prompt.md](codex-prompt.md), then follow [quickstart.md](quick
 | [evidence-baseline.md](evidence-baseline.md) | Pinned history and unresolved native questions |
 | [future-worker-promotion.md](future-worker-promotion.md) | Proposal only; no runtime permission or enabling bypass |
 | [validation.md](validation.md) | Actual spec checks and explicitly unrun runtime milestones |
-| [Hierarchical MAPE-K extension](extensions/hierarchical-mape-k/architecture-baseline.md) | Approved architecture constraints and open implementation gates linked to the independent EGM review |
+| [Hierarchical MAPE-K extension](extensions/hierarchical-mape-k/spec.md) | Approved architecture baseline, derived requirements, execution contracts and planned verification |
 
 The first engineering milestone is complete evidence → bounded semantic proposal → durable receipt → one effective verified repair. A passing protocol, healthy service or blocked package does not independently prove product success.
 

@@ -1,0 +1,18 @@
+# Hierarchical MAPE-K tasks
+
+**Revision 0.1 · Execution status.** The checklist follows the [approved architecture](architecture-baseline.md) and [implementation plan](plan.md). Completion requires the linked verification evidence.
+
+| Task | Work and completion evidence | Prerequisite |
+| --- | --- | --- |
+| HM-T01 | Record the exact EGM design digest and explicit owner architectural decision. Verify the SHA-256 against the frozen review copy. | Architecture approval |
+| HM-T02 | Verify every requirement and contract reference in this extension and run the existing static design checks. Record actual results in PR #59. | HM-T01 |
+| HM-T03 | Select and verify the private two-role CPU runtime and existing authoritative admission bindings. Capture context, placement, identity and rejection evidence. | R2-B01/B03 review and authorized venue |
+| HM-T04 | Verify private worker-to-Fabro-to-order closure with loss, ambiguity, restart, expiry and cancellation controls. | HM-T03 and reviewed C02 |
+| HM-T05 | Build the scoped provenance hook and trusted comparison adapter. Verify emitted-byte and exact-tree mismatch controls. | HM-T04, R2-B02/B04 review and scoped approval |
+| HM-T06 | Verify native matched accounting, seeded outcomes and full positive handoff with incomplete and invalid cohorts. | HM-T05 |
+| HM-T07 | Register and run EXP-001 with exact scope, roles and frozen cases. Record only the measured outcome from the independent evidence. | HM-T06 and signed trial manifest |
+| HM-T08 | Reproduce independent offline HET-R0 evidence on pinned PR #60. | Isolated deterministic fixture and approved offline scope |
+| HM-T09 | Review and implement the existing reader attachment boundary and worker ownership integration with failure and rollback controls. | HM-T08, R2-B05/B06 review and scoped approval |
+| HM-T10 | Qualify the isolated mixed workload and applicable downstream promotion, rollback and knowledge evidence. | HM-T09 or applicable EXP-001 outcome, existing admission and separate stage grants |
+
+Runtime tasks HM-T03 through HM-T07 and HM-T09 remain held. HM-T08 refers to documented offline evidence on PR #60. A future repetition carries its own evidence record. HM-T10 remains subject to each phase's independent decision and authority.

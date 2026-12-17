@@ -3,7 +3,9 @@
 **Status** The owner approved the reviewed architecture decisions on
 2026-12-17. Six implementation blockers remain open. The
 [approval and scope](../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/architecture-baseline.md)
-bind the frozen design and both reviews. CPU qualification, HET integration,
+bind the frozen design and both reviews. The
+[Feature 014 extension](../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/spec.md)
+records the derived execution contracts, verification and tasks. CPU qualification, HET integration,
 GPU canary and rollout remain gated. PR [#59](https://github.com/jnsagai/forge-c/pull/59)
 remains a draft, stacked on [#58](https://github.com/jnsagai/forge-c/pull/58).
 
