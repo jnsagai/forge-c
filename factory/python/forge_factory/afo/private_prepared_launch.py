@@ -13,6 +13,7 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import tomllib
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
@@ -1714,6 +1715,7 @@ def _commit_pending_launch(journal, binding, cre_policy, check_live):
     from ..reliability.recovery import RecoveryError, SideEffectJournal
 
     checked_writer = entering_commit = False
+    before_writes = {}
     try:
         check_live()
         journal.check_names()
@@ -1724,13 +1726,24 @@ def _commit_pending_launch(journal, binding, cre_policy, check_live):
             journal.check_schema(writer, include_audit=True)
 
             def verify_writer():
-                nonlocal checked_writer, entering_commit
-                journal.check_names(allow_rollback=checked_writer and writer.in_transaction)
+                nonlocal checked_writer, entering_commit, before_writes
+                rollback = journal.check_names(allow_rollback=checked_writer and writer.in_transaction)
+                rollback_fds = []
+                if checked_writer:
+                    _require(rollback is not None, JOURNAL_UNVERIFIED)
+                    rollback_fds = [fd for fd, identity in _open_descriptors().items()
+                                    if identity == _identity(rollback) and before_writes.get(fd) != identity]
+                    _require(bool(rollback_fds), JOURNAL_UNVERIFIED)
                 journal.check_schema(writer, include_audit=True)
                 if not checked_writer:
                     _require(not journal.has_history(writer, binding.expected.attempt_id), CLAIM_HELD)
                 check_live()
-                journal.check_names(allow_rollback=checked_writer and writer.in_transaction)
+                current = journal.check_names(allow_rollback=checked_writer and writer.in_transaction)
+                if checked_writer:
+                    _require(current is not None and _revision(current) == _revision(rollback)
+                             and any(_revision(os.fstat(fd)) == _revision(rollback) for fd in rollback_fds), JOURNAL_UNVERIFIED)
+                else:
+                    before_writes = _open_descriptors()
                 entering_commit = checked_writer
                 checked_writer = True
 
@@ -1791,6 +1804,11 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
             os.fsync(stages)
             os.fsync(detail)
             binding_id = product_job.install(evidence.workspace, product, run_directory_fd=run)
+            binding_fd = os.open(product_job._PRODUCT_BINDING, FILE_FLAGS, dir_fd=run)
+            stack.callback(os.close, binding_fd)
+            binding_revision = _revision(os.fstat(binding_fd))
+            binding_bytes = canonical(product)
+            _require(binding_revision[:2] == binding_id, product_job._BINDING_REFUSED)
             expected = ExpectedRun(evidence.work_order, job["attempt_id"], job["job_id"], job["nonce"],
                                    str(evidence.workspace), dict(evidence.file_hashes)["graph"])
             binding = PrivateLaunchBinding(evidence.order_id, evidence.manifest_sha256, evidence.operations_epoch,
@@ -1800,29 +1818,39 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
 
             def verify_live():
                 _read_live_send_fence(owner, fd, marker, receipt)
-                _require(product_job.verify_private_binding(run, product) == binding_id, product_job._BINDING_REFUSED)
+                retained = os.fstat(binding_fd)
+                _require(product_job.verify_private_binding(run, product) == binding_id
+                         and _revision(retained) == binding_revision
+                         and os.pread(binding_fd, len(binding_bytes) + 1, 0) == binding_bytes, product_job._BINDING_REFUSED)
+                product_job._check_binding_name(run, product_job._PRODUCT_BINDING, retained)
                 _require(_private_entry(stages, "intake.json") is None, _STAGE_SLOT_CHANGED)
 
             _commit_pending_launch(journal, binding, cre_policy, verify_live)
             verify_live()
         active, used, pid = True, False, os.getpid()
+        handoff_lock, owning_thread = threading.Lock(), threading.current_thread()
 
         def verify_before_spawn():
             nonlocal used
-            _require(active and not used and os.getpid() == pid, _HANDOFF_EXHAUSTED)
-            used = True
-            try:
-                _verify_pending_launch(journal, binding, cre_policy)
-            except RecoveryError as exc:
-                raise Refused(str(exc)) from exc
-            except (OSError, sqlite3.Error) as exc:
-                raise Refused(JOURNAL_UNVERIFIED) from exc
-            verify_live()
+            _require(os.getpid() == pid and threading.current_thread() is owning_thread, _HANDOFF_EXHAUSTED)
+            with handoff_lock:
+                _require(active and not used, _HANDOFF_EXHAUSTED)
+                used = True
+                try:
+                    _verify_pending_launch(journal, binding, cre_policy)
+                except RecoveryError as exc:
+                    raise Refused(str(exc)) from exc
+                except (OSError, sqlite3.Error) as exc:
+                    raise Refused(JOURNAL_UNVERIFIED) from exc
+                with _queue_failures():
+                    verify_live()
 
         try:
             yield binding, verify_before_spawn
         finally:
-            active = False
+            if os.getpid() == pid:
+                with handoff_lock:
+                    active = False
 
 
 def _prepared_queue_action(root, source, envelope, worker_grant, action):

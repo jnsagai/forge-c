@@ -603,11 +603,16 @@ def _journal_counts(path):
 
 
 def test_committed_private_launch_handoff_can_be_used_only_once(launch_effect_fixture):
+    from concurrent.futures import ThreadPoolExecutor
+
     owner, _, journal = launch_effect_fixture
     with _launch_effect(owner) as (binding, check):
         assert binding.preparation.send_fence_sha256 and binding.operations_epoch == owner.evidence.operations_epoch
         assert _journal_counts(journal) == (1, 1)
         active = _rows(owner)
+        with ThreadPoolExecutor(max_workers=1) as other:
+            with pytest.raises(Refused, match=prepared._HANDOFF_EXHAUSTED):
+                other.submit(check).result(timeout=3)
         check()
         with pytest.raises(Refused, match=prepared._HANDOFF_EXHAUSTED):
             check()
@@ -664,7 +669,7 @@ def test_private_journal_only_cleans_a_cold_rollback_name(launch_effect_fixture,
         assert not sidecar.exists() and journal.read_bytes() == before
 
 
-@pytest.mark.parametrize("boundary", ["before-commit", "after-commit", "known-expiry"])
+@pytest.mark.parametrize("boundary", ["before-commit", "before-product-wall", "after-commit", "known-expiry"])
 def test_private_cre_launch_durability_boundaries(launch_effect_fixture, monkeypatch, boundary):
     from forge_factory.reliability.recovery import SideEffectJournal
 
@@ -678,6 +683,9 @@ def test_private_cre_launch_durability_boundaries(launch_effect_fixture, monkeyp
             nonlocal checked
             if checked and boundary == "before-commit":
                 clock.now += timedelta(minutes=10)
+            if checked and boundary == "before-product-wall":
+                clock.now += timedelta(minutes=5)
+                assert clock.now < clock.window[1]
             check()
             checked = True
 
@@ -693,11 +701,78 @@ def test_private_cre_launch_durability_boundaries(launch_effect_fixture, monkeyp
     exception = queue.QueueError if boundary == "after-commit" else Refused
     with pytest.raises(exception, match=code), _launch_effect(owner):
         pytest.fail("abandoned launch boundary yielded a handoff")
-    expected = (0, 0) if boundary == "before-commit" else (1, 1)
+    expected = (0, 0) if boundary in ("before-commit", "before-product-wall") else (1, 1)
     assert _journal_counts(journal) == expected
 
 
-def test_private_product_binding_recovers_the_durable_two_link_stage(tmp_path, monkeypatch):
+def test_private_cre_writer_refuses_substituted_live_rollback_inode(launch_effect_fixture, monkeypatch):
+    owner, _, journal = launch_effect_fixture
+    rollback = journal.with_name(journal.name + "-journal")
+    original_schema = prepared._PrivateJournal.check_schema
+
+    def replace_owned_sidecar(self, connection, **kwargs):
+        original_schema(self, connection, **kwargs)
+        if rollback.exists() and connection.in_transaction:
+            content = rollback.read_bytes()
+            rollback.rename(rollback.with_suffix(".held"))
+            rollback.write_bytes(content)
+            rollback.chmod(0o600)
+
+    monkeypatch.setattr(prepared._PrivateJournal, "check_schema", replace_owned_sidecar)
+    with pytest.raises(Refused, match=prepared.JOURNAL_UNVERIFIED), _launch_effect(owner):
+        pytest.fail("a substituted live SQLite sidecar yielded a handoff")
+    assert _journal_counts(journal) == (0, 0)
+
+
+@pytest.mark.parametrize("fault", ["close", "directory-sync", "readback"])
+def test_private_pending_commit_requires_actual_close_sync_and_readback(launch_effect_fixture, monkeypatch, fault):
+    from forge_factory.reliability.recovery import SideEffectJournal
+
+    owner, _, journal = launch_effect_fixture
+    commit = SideEffectJournal.begin_private_launch_in
+    connect = prepared._private_connection
+    readback = prepared._verify_pending_launch
+    sync = os.fsync
+    journal_id = prepared._identity(journal.parent.stat())
+    committed = False
+
+    def observe_commit(*args):
+        nonlocal committed
+        result = commit(*args)
+        committed = True
+        return result
+
+    @contextmanager
+    def close_fault(path, expected, *, readonly=False):
+        with connect(path, expected, readonly=readonly) as connection:
+            yield connection
+        if committed and fault == "close" and not readonly and path.name == journal.name:
+            raise OSError(errno.EIO, "fixture lost SQLite close result")
+
+    def sync_fault(fd):
+        if committed and fault == "directory-sync" and prepared._identity(os.fstat(fd)) == journal_id:
+            raise OSError(errno.EIO, "fixture lost CRE directory sync result")
+        sync(fd)
+
+    def readback_fault(*args):
+        if committed and fault == "readback":
+            raise sqlite3.OperationalError("fixture CRE readback unavailable")
+        readback(*args)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(SideEffectJournal, "begin_private_launch_in", staticmethod(observe_commit))
+        scoped.setattr(prepared, "_private_connection", close_fault)
+        scoped.setattr(os, "fsync", sync_fault)
+        scoped.setattr(prepared, "_verify_pending_launch", readback_fault)
+        with pytest.raises(queue.QueueError, match=prepared.CRE_COMMIT_UNKNOWN), _launch_effect(owner):
+            pytest.fail("uncertain CRE durability yielded a handoff")
+    assert _journal_counts(journal) == (1, 1)
+    with pytest.raises(Refused, match=prepared.CLAIM_HELD), _launch_effect(owner):
+        pytest.fail("restart retried a potentially committed launch")
+
+
+@pytest.mark.parametrize("sync_before_loss", [False, True])
+def test_private_product_binding_recovers_the_two_link_stage(tmp_path, monkeypatch, sync_before_loss):
     from forge_factory.afo import product_job
 
     binding = {"job_id": "fixture", "nonce": "original", "mission_id": "mission", "order_id": "order",
@@ -708,9 +783,11 @@ def test_private_product_binding_recovers_the_durable_two_link_stage(tmp_path, m
         sync = os.fsync
 
         def lost_after_link(fd):
-            sync(fd)
             if fd == directory and stage.exists() and final.exists():
+                if sync_before_loss:
+                    sync(fd)
                 raise OSError(errno.EIO, "fixture lost final link response")
+            sync(fd)
 
         with monkeypatch.context() as scoped:
             scoped.setattr(os, "fsync", lost_after_link)
@@ -718,7 +795,17 @@ def test_private_product_binding_recovers_the_durable_two_link_stage(tmp_path, m
                 product_job.install(tmp_path, binding, run_directory_fd=directory)
         identity = prepared._identity(final.stat())
         assert identity == prepared._identity(stage.stat()) and final.stat().st_nlink == 2
-        assert product_job.install(tmp_path, binding, run_directory_fd=directory) == identity
+        synced_names = []
+
+        def capture_sync(fd):
+            if fd == directory:
+                synced_names.append((stage.exists(), final.exists()))
+            sync(fd)
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(os, "fsync", capture_sync)
+            assert product_job.install(tmp_path, binding, run_directory_fd=directory) == identity
+        assert synced_names == [(True, True), (False, True)]
         assert final.read_bytes() == prepared.canonical(binding) and final.stat().st_nlink == 1 and not stage.exists()
 
 

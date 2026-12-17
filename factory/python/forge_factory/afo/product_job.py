@@ -200,6 +200,14 @@ def _check_binding_name(directory, name, info):
         raise Refused(_BINDING_REFUSED)
 
 
+def _require_binding_absent(directory):
+    try:
+        os.stat(_PRODUCT_BINDING, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    raise Refused(_BINDING_REFUSED)
+
+
 def _read_binding(directory, name, limit):
     try:
         fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
@@ -236,6 +244,7 @@ def _install_private_binding(directory, binding):
     if final is None:
         if stage is not None and stat.S_IMODE(stage[0].st_mode) == 0o600 and stage[0].st_nlink == 1:
             _check_binding_name(directory, _BINDING_STAGE, stage[0])
+            _require_binding_absent(directory)
             os.unlink(_BINDING_STAGE, dir_fd=directory)
             stage = None
         if stage is None:
@@ -250,8 +259,8 @@ def _install_private_binding(directory, binding):
         if stage is None or stage[1] != raw or stage[0].st_nlink != 1 or stat.S_IMODE(stage[0].st_mode) != 0o400:
             raise Refused(_BINDING_REFUSED)
         _check_binding_name(directory, _BINDING_STAGE, stage[0])
+        _require_binding_absent(directory)
         os.link(_BINDING_STAGE, _PRODUCT_BINDING, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
-        os.fsync(directory)
         stage = _read_binding(directory, _BINDING_STAGE, len(raw))
         final = _read_binding(directory, _PRODUCT_BINDING, len(raw))
         if stage is None or final is None:
@@ -260,6 +269,9 @@ def _install_private_binding(directory, binding):
         if (final[1] != raw or stage[1] != raw or _binding_revision(final[0]) != _binding_revision(stage[0])
                 or final[0].st_nlink != 2 or stat.S_IMODE(final[0].st_mode) != 0o400):
             raise Refused(_BINDING_REFUSED)
+        _check_binding_name(directory, _PRODUCT_BINDING, final[0])
+        _check_binding_name(directory, _BINDING_STAGE, stage[0])
+        os.fsync(directory)
         _check_binding_name(directory, _PRODUCT_BINDING, final[0])
         _check_binding_name(directory, _BINDING_STAGE, stage[0])
         os.unlink(_BINDING_STAGE, dir_fd=directory)

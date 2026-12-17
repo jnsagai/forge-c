@@ -639,7 +639,7 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
     def invoke(payload, expected=0, *, action=None):
         result = subprocess.run(executable + payload + arguments + ([action] if action else []),
                                 cwd=REPO_ROOT, capture_output=True,
-                                text=True, timeout=30, check=False)
+                                text=True, timeout=60 if cre_boundary else 30, check=False)
         assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
         return json.loads(result.stdout) if result.stdout else None
 
@@ -1118,7 +1118,7 @@ print(json.dumps(evidence))
         runner = "private-sender-" + holder * 32
         result = subprocess.run(executable + ["-c", child, str(root), str(envelope), FIXTURE_WORKER_GRANT,
                                               runner, str(sample), boundary, str(binding_path)], cwd=REPO_ROOT,
-                                capture_output=True, text=True, timeout=30, check=False)
+                                capture_output=True, text=True, timeout=60, check=False)
         assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
         return json.loads(result.stdout) if result.stdout else None
 
@@ -1174,7 +1174,9 @@ print(json.dumps(evidence))
     assert pending["kind"] == "pending" and json.loads(audit[0][1])["evidence_sha256"] == pending["binding_sha256"]
     if handoff is not None:
         assert handoff["binding_sha256"] == pending["binding_sha256"]
-    assert invoke("4", elapsed, 1) == {"rejected": "PRIVATE_PREPARED_CLAIM_HELD"}
+    committing_holder = "1" if mode == "process-loss" else "3"
+    assert invoke(committing_holder, elapsed, 1) == {"rejected": "PRIVATE_PREPARED_CLAIM_HELD"}
+    assert invoke("4", lease_expiry(committed), 1) == {"rejected": "PRIVATE_PREPARED_CLAIM_HELD"}
     assert snapshot("after-cre-duplicate-refusal") == committed
     assert cre_rows() == (effects, audit)
     assert all(before[name] == committed[name] for name in unchanging)
