@@ -6,7 +6,7 @@
   "required": [
     "schema", "order_id", "admitted_order_version", "attempt_id", "command_id", "nonce", "launch_scope",
     "manifest_sha256", "envelope_sha256", "operations_epoch", "operations_lock_id", "scheduler_owner",
-    "scheduler_epoch", "scheduler_expires_epoch", "queue_id", "journal_id", "worker_manifest_sha256",
+    "scheduler_epoch", "scheduler_heartbeat_epoch", "scheduler_expires_epoch", "queue_id", "journal_id", "worker_manifest_sha256",
     "mission_id", "mission_sha256", "fabro_instance_sha256", "product_policy_sha256", "product_grant",
     "work_order", "dispatch_epoch"
   ],
@@ -24,6 +24,7 @@
     "operations_lock_id": {"$ref": "#/$defs/fileIdentity"},
     "scheduler_owner": {"type": "string", "pattern": "^private-conductor-[1-9][0-9]*(?![\\s\\S])"},
     "scheduler_epoch": {"type": "integer", "minimum": 1},
+    "scheduler_heartbeat_epoch": {"type": "number", "exclusiveMinimum": 0},
     "scheduler_expires_epoch": {"type": "number", "exclusiveMinimum": 0},
     "queue_id": {"$ref": "#/$defs/fileIdentity"},
     "journal_id": {"$ref": "#/$defs/fileIdentity"},
