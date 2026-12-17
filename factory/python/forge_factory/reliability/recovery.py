@@ -301,6 +301,7 @@ _AUTHORITY_LIMIT = 1024 * 1024
 _PENDING_RECEIPT_LIMIT = _AUTHORITY_LIMIT + 256
 _PRE_SEND_INVENTORY_LIMIT = 4096
 _PRE_SEND_AUDIT_BYTES = 64 * 1024
+_PRE_SEND_METADATA_BYTES = 512
 _PREPARED_FIRST_ATTEMPT = re.compile(r"afo-[a-f0-9]{16}-a1")
 
 
@@ -628,22 +629,31 @@ class SideEffectJournal:
             E.event_id("cre.side_effect", f"{key}|{kind}") for kind in _PRIVATE_LAUNCH_STATES
         }
         effects = c.execute(
-            "SELECT idem_key,op_class,replay_class,status,CASE WHEN length(CAST(receipt AS BLOB)) <= ? THEN receipt END "
-            "FROM cre_side_effects ORDER BY seq LIMIT ?",
-            (_PENDING_RECEIPT_LIMIT, _PRE_SEND_INVENTORY_LIMIT + 1),
+            "SELECT CASE WHEN length(CAST(idem_key AS BLOB)) <= ?1 THEN idem_key END,"
+            " CASE WHEN length(CAST(op_class AS BLOB)) <= ?1 THEN op_class END,"
+            " CASE WHEN length(CAST(replay_class AS BLOB)) <= ?1 THEN replay_class END,"
+            " CASE WHEN length(CAST(status AS BLOB)) <= ?1 THEN status END,"
+            " CASE WHEN length(CAST(receipt AS BLOB)) <= ?2 THEN receipt END,"
+            " receipt IS NOT NULL AND length(CAST(receipt AS BLOB)) > ?2"
+            " FROM cre_side_effects ORDER BY seq LIMIT ?3",
+            (_PRE_SEND_METADATA_BYTES, _PENDING_RECEIPT_LIMIT, _PRE_SEND_INVENTORY_LIMIT + 1),
         )
         for index, row in enumerate(effects):
             if index == _PRE_SEND_INVENTORY_LIMIT:
                 raise RecoveryError("PRIVATE_LAUNCH_INVENTORY_LIMIT")
-            row_key, operation, replay, status, raw = row
-            if not isinstance(row_key, str) or not row_key or row_key.startswith(prefix):
+            row_key, operation, replay, status, raw, receipt_too_large = row
+            if (receipt_too_large or not all(isinstance(value, str) and value for value in (row_key, operation, replay, status))
+                    or row_key.startswith(prefix)):
                 raise RecoveryError("PRIVATE_LAUNCH_HISTORY_CONFLICT")
             if row_key.startswith(_PRIVATE_LAUNCH_PREFIX):
                 cls._check_unrelated_private_effect(row_key, operation, replay, status, raw)
         audits = c.execute(
-            "SELECT event_id,type,ts_utc,CASE WHEN length(CAST(record AS BLOB)) <= ? THEN record END "
-            "FROM cre_events ORDER BY seq LIMIT ?",
-            (_PRE_SEND_AUDIT_BYTES, _PRE_SEND_INVENTORY_LIMIT + 1),
+            "SELECT CASE WHEN length(CAST(event_id AS BLOB)) <= ?1 THEN event_id END,"
+            " CASE WHEN length(CAST(type AS BLOB)) <= ?1 THEN type END,"
+            " CASE WHEN length(CAST(ts_utc AS BLOB)) <= ?1 THEN ts_utc END,"
+            " CASE WHEN length(CAST(record AS BLOB)) <= ?2 THEN record END"
+            " FROM cre_events ORDER BY seq LIMIT ?3",
+            (_PRE_SEND_METADATA_BYTES, _PRE_SEND_AUDIT_BYTES, _PRE_SEND_INVENTORY_LIMIT + 1),
         )
         for index, row in enumerate(audits):
             if index == _PRE_SEND_INVENTORY_LIMIT:
@@ -696,8 +706,8 @@ class SideEffectJournal:
             if correlation.startswith(prefix):
                 raise ValueError("Audit row belongs to the original attempt")
             payload = event["payload"]
-            private = correlation.startswith(_PRIVATE_LAUNCH_PREFIX) or (
-                event_type == "cre.side_effect" and "receipt_kind" in payload
+            private = event_type == "cre.side_effect" and (
+                correlation.startswith(_PRIVATE_LAUNCH_PREFIX) or "receipt_kind" in payload
             )
             if private:
                 kind = payload["receipt_kind"]
@@ -707,7 +717,7 @@ class SideEffectJournal:
                     confirmation = payload["confirmation_receipt_sha256"]
                     if not isinstance(confirmation, str) or not re.fullmatch(r"[a-f0-9]{64}", confirmation):
                         raise ValueError("Invalid native confirmation digest")
-                if (event_type != "cre.side_effect" or not cls._private_key_shape(correlation)
+                if (not cls._private_key_shape(correlation)
                         or E.redact_text(correlation)[0][:120] != correlation
                         or event_id != E.event_id(event_type, f"{correlation}|{kind}")
                         or payload.keys() != fields

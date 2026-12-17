@@ -267,22 +267,30 @@ def test_pre_send_reader_allows_unrelated_effect_and_audit_in_retained_snapshot(
     attempt = "afo-" + "1" * 16 + "-a1"
     with store.conn() as c:
         assert journal.begin_private_launch_in(c, unrelated, lambda: None, pol())
+        audit = R.E.build("cre.retry_decided", "unrelated-retry", {"allowed": False}, policy_sha256=pol().sha256,
+                          correlation_id=unrelated.key)
+        assert CREStore._insert_event(c, audit)
+        c.execute(
+            "INSERT INTO cre_side_effects(idem_key,op_class,replay_class,status,at,receipt) VALUES (?,?,?,?,?,?)",
+            ("unrelated-upload", "artifact_upload", "NON_REPLAYABLE", "PENDING", audit["ts_utc"], None),
+        )
         with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_BINDING_INVALID"):
             journal.verify_private_pre_send_absent(c, attempt)
         c.execute("BEGIN")
         journal.verify_private_pre_send_absent(c, attempt)
         journal.verify_private_pre_send_absent(c, attempt, "2" * 32)
-        assert c.execute("SELECT COUNT(*) FROM cre_side_effects").fetchone()[0] == 1
-        assert c.execute("SELECT COUNT(*) FROM cre_events").fetchone()[0] == 1
+        assert c.execute("SELECT COUNT(*) FROM cre_side_effects").fetchone()[0] == 2
+        assert c.execute("SELECT COUNT(*) FROM cre_events").fetchone()[0] == 2
 
 
 @pytest.mark.parametrize("kind", R._PRIVATE_LAUNCH_STATES)
 def test_pre_send_reader_preserves_every_original_audit_id(private_launch, kind):
-    store, journal, unrelated, _ = private_launch
+    store, journal, _, _ = private_launch
     attempt = "afo-" + "1" * 16 + "-a1"
     nonce = "2" * 32
-    run_id = "run-fixture" if kind in ("hint", "confirmed") else None
-    audit = journal._private_event(unrelated, unrelated.sha256(), pol(), kind, run_id=run_id)
+    audit = R.E.build("cre.side_effect", "unrelated-upload", {
+        "op_class": "artifact_upload", "replay_class": "REPLAY_SAFE", "state": "DONE",
+    }, policy_sha256=pol().sha256, correlation_id="unrelated-upload")
     audit["event_id"] = R.E.event_id("cre.side_effect", f"{R._PRIVATE_LAUNCH_PREFIX}{attempt}:{nonce}|{kind}")
     with store.conn() as c:
         assert CREStore._insert_event(c, audit)
@@ -341,6 +349,26 @@ def test_pre_send_reader_holds_private_audit_with_truncated_correlation(private_
         c.execute("BEGIN")
         with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
             journal.verify_private_pre_send_absent(c, "afo-" + "1" * 16 + "-a1")
+
+
+@pytest.mark.parametrize("oversize", ["effect_metadata", "effect_receipt", "audit_metadata"])
+def test_pre_send_reader_holds_oversized_sql_fields_even_when_unrelated(private_launch, oversize):
+    store, journal, _, _ = private_launch
+    attempt = "afo-" + "1" * 16 + "-a1"
+    large_metadata = "x" * (R._PRE_SEND_METADATA_BYTES + 1)
+    with store.conn() as c:
+        if oversize == "audit_metadata":
+            c.execute("INSERT INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
+                      (large_metadata, "cre.side_effect", "2026-01-01T00:00:00Z", "{}"))
+        else:
+            operation = large_metadata if oversize == "effect_metadata" else "artifact_upload"
+            receipt = "x" * (R._PENDING_RECEIPT_LIMIT + 1) if oversize == "effect_receipt" else None
+            c.execute("INSERT INTO cre_side_effects(idem_key,op_class,replay_class,status,at,receipt) VALUES (?,?,?,?,?,?)",
+                      ("unrelated-upload", operation, "NON_REPLAYABLE", "PENDING", "2026-01-01T00:00:00Z", receipt))
+        c.execute("BEGIN")
+        error = "PRIVATE_LAUNCH_AUDIT_CONFLICT" if oversize == "audit_metadata" else "PRIVATE_LAUNCH_HISTORY_CONFLICT"
+        with pytest.raises(R.RecoveryError, match=error):
+            journal.verify_private_pre_send_absent(c, attempt)
 
 
 def test_scoped_confirmation_refuses_stale_observation_and_corrupt_confirmed_audit(private_launch):
