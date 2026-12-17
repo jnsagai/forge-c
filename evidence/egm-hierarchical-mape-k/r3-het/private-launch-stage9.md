@@ -57,3 +57,27 @@ The correction at `5d0c2eb7d3ba3935c642bef7ba8236c700e9c5c6` enables unique-key 
 | Static and Spec-Driven Development checks | 15 static design checks and all 14 requirement trace links passed. |
 
 Phase A is complete for read-only observation. The new verifier is not wired into AFO dispatch, adoption or cancellation. Authenticated prepared-order launch and stage attachment remain held under Phases B and C. Native CPU inference and EXP-001 remain under their existing qualification and approval gates.
+
+## CLI and AFO lost-acknowledgment rehearsal
+
+The two probes ran on the combined baseline `53a581206b0f23c007aa370d87e8231937c7afab` using the pinned `0.362.0-nightly.0` binary and two disposable authenticated Fabro processes. The [CLI probe](probe-private-fabro-cli.py) gave the CLI an explicit original target and an auth configuration with a different default server. Fabro executed two stage-start hooks from the supplied TOML. The observer discovered the canonical workspace and exact graph without an ID from CLI stdout. Only the original instance recorded a run. It succeeded with zero connections to the denied provider and zero model tokens.
+
+The [AFO and CRE probe](probe-private-afo-lost-ack.py) used a fixture-signed `PILOT` launch scope, the real AFO queue, a finite mission, existing outbox dispatch, product job installation and the private CLI from the first probe. The controller exited after CLI acceptance and before returning an acknowledgment. A reopened AFO store still showed `IN_FLIGHT` and `DISPATCH_PENDING`. An injected unreachable view moved the command to `UNKNOWN` while retaining the lease. The CRE `NON_REPLAYABLE` launch entry was `PENDING` and decided `REQUIRES_OFFLINE_ATTENTION` for replay. The authenticated observer found one exact run on the original instance. Passing only its verified identity to the existing reconciliation adapter moved the AFO command to `ACKED` without a second run. After separately observing native terminal success and provider quiescence, the existing owner released the lease. The peer remained empty and the fixture had zero model tokens and denied-provider connections.
+
+These are synthetic marker rehearsals with a fixture controller callback. The callback demonstrates the existing interface and fault window. Phase B still needs the signed prepared SWE.3 intake validator, scoped AFO integration, and authenticated re-validation on every adoption and cancellation path. The probe does not establish a prepared-product launch, live snapshot attachment or EXP-001 outcome.
+
+| Evidence identity | SHA-256 |
+| --- | --- |
+| CLI probe script | `895115088bc14d8e3721d8758a95dc88c44cd4f3a1fb6a304a255107dcd798e8` |
+| CLI private report | `0abeb6c8b3b2736ef148293db22af50149966d1481f370df9fb388c1c1f2b78b` |
+| AFO and CRE probe script | `a50411e134a9693889b227000b5d8935dbe90eb9cf2cf712249cd533885e6969` |
+| AFO and CRE private report | `e904a4263cb1ebb5c842991d83915bacb8fc847e389ef5240e8d78714c1fdb62` |
+
+Use the installed binary and exact combined checkout from the observer tests. Run each probe with an unused private evidence path.
+
+```bash
+PYTHONPATH=factory/python python3 "$FORGE_REVIEW_WORKTREE/evidence/egm-hierarchical-mape-k/r3-het/probe-private-fabro-cli.py" \
+  --binary "$PINNED_FABRO_BINARY" --evidence "$PRIVATE_CLI_EVIDENCE_FILE"
+PYTHONPATH=factory/python python3 "$FORGE_REVIEW_WORKTREE/evidence/egm-hierarchical-mape-k/r3-het/probe-private-afo-lost-ack.py" \
+  --binary "$PINNED_FABRO_BINARY" --evidence "$PRIVATE_AFO_EVIDENCE_FILE"
+```
