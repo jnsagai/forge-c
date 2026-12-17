@@ -1579,7 +1579,7 @@ if fault in ("before-commit", "after-commit"):
         try:
             changed = confirm(connection, binding, verify, policy, observation)
         except Exception as exc:
-            print(f"Confirmation fault point was not reached: {type(exc).__name__}: {exc}", file=sys.stderr)
+            print(f"Confirmation fault point was not reached: {type(exc).__name__}", file=sys.stderr)
             raise
         assert changed and fault == "after-commit"
         os._exit(92)
@@ -1612,7 +1612,9 @@ raise SystemExit(conductor.main(arguments))
                 "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1", action]
         result = subprocess.run(executable + ["-c", child, str(checked_at), fault, *args], cwd=REPO_ROOT,
                                 capture_output=True, text=True, timeout=60, check=False)
-        assert result.returncode == expected, (fault, result.returncode, result.stdout, result.stderr)
+        assert result.returncode == expected, (
+            fault, result.returncode, sha256_bytes(result.stdout.encode()), sha256_bytes(result.stderr.encode()),
+        )
         return json.loads(result.stdout) if result.stdout else None
 
     def history():
@@ -1649,6 +1651,32 @@ raise SystemExit(conductor.main(arguments))
         assert invoke(lease_deadline, 1, "forbid-http") == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
     finally:
         revocations.unlink()
+
+    authority = root / "authority"
+    grant_path = authority / f"{FIXTURE_WORKER_GRANT}.json"
+    signature = grant_path.with_suffix(".sig")
+    signers = authority / "allowed-signers"
+    original_authority = {path: path.read_bytes() for path in (grant_path, signature, signers)}
+    replacement = json.loads(original_authority[grant_path])
+    replacement["approval_evidence_ref"] = "fixture:replacement-preflight-worker"
+    try:
+        with tempfile.TemporaryDirectory(dir=root) as fixture:
+            fixture_key = Path(fixture) / "worker-key"
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(fixture_key)],
+                           check=True, capture_output=True, timeout=15)
+            grant_path.write_bytes(canonical(replacement))
+            authz.sign(grant_path, fixture_key)
+            signers.write_bytes(b"fixture-worker " + fixture_key.with_suffix(".pub").read_bytes())
+            decision = authz.verify(replacement, policy_sha256=replacement["policy_sha256"], mode="PILOT",
+                                    action="het_preflight_check", request={"order_id": native["work_order"]},
+                                    now=datetime.fromtimestamp(lease_deadline, UTC),
+                                    base=authority, allowed_signers=signers)
+            assert decision.allow, decision.code
+            assert invoke(lease_deadline, 1, "forbid-http") == {"rejected": "PRIVATE_LAUNCH_AUTHORITY_INVALID"}
+    finally:
+        for path, body in original_authority.items():
+            path.write_bytes(body)
+
     if test_adoption:
         assert invoke(lease_deadline, 2, "forbid-http", action="--adopt-private-native") == {
             "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_LAUNCH_CONFIRMATION_REQUIRED",
