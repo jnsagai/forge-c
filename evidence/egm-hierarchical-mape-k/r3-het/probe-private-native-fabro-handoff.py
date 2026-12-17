@@ -621,7 +621,7 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
                            send_fence=False, cre_boundary=None, native_send=None, native_confirm=False,
                            native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None,
-                           settle_terminal=None, settle_ack=None):
+                           settle_terminal=None, settle_ack=None, historical_terminal=False):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -932,11 +932,16 @@ conductor.main()
             executable, root, envelope, detail, journal, last_snapshot, native_evidence, prior_intake,
         ))
         if settle_terminal:
+            if historical_terminal:
+                _invoke_historical_settlement(executable, root, envelope, expected=2)
             settlement, last_snapshot = rehearse_terminal_settlement(
                 executable, root, envelope, detail, journal, last_snapshot, snapshot, native_evidence, settle_terminal, settle_ack,
             )
             native_evidence.update(settlement)
             last_action = "--settle-private-native"
+            if historical_terminal:
+                cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
+                native_evidence["ended_expiry_replay"] = _invoke_historical_settlement(executable, root, envelope, checked_at=cutoff)
         intent.set("RUNNING", actor="fixture", reason="change private epoch without stopping")
         native_evidence["terminal_epoch_refusal"] = _invoke_terminal_evidence(
             executable, root, envelope, detail, last_snapshot["afo_leases"][0][3] + 1, fault="forbid-http", expected=1,
@@ -970,6 +975,9 @@ conductor.main()
     for fabro, count in ((primary, native_evidence.get("original_runs", 0)), (peer, 0)):
         inventory = fabro[4].run_inventory()
         assert inventory.fresh() and len(inventory.rows) == count
+    if historical_terminal:
+        native_evidence.update(rehearse_historical_settlement(executable, root, envelope, detail, journal, intent,
+                                                              primary[0], native_evidence["ended_expiry_replay"], last_snapshot))
     return {"schema": "forge-c/private-native-atomic-claim-proof/1", "source_revision": native["factory_revision"],
             "order_id": order_id, "input_receipt": native["input_receipt"], "claim_sha256": evidence[3],
             "pre_commit_exit": 79, "post_commit_exit": 80, "rollback_version": 10, "committed_version": 11,
@@ -2453,6 +2461,162 @@ finally:
             "precommit_crashes": crash_evidence, "postcommit_crash": 97 if crash_evidence else None}, after
 
 
+def _invoke_historical_settlement(executable, root, envelope, *, expected=0, checked_at=0, fault="none"):
+    child = """
+import os
+import socket
+import sys
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from forge_factory.afo import conductor, private_native_dispatch as sender, private_prepared_launch as prepared
+from forge_factory.fabro import private_observation
+
+sample, root, fault, *arguments = sys.argv[1:]
+root = Path(root)
+
+class FixtureClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.fromtimestamp(float(sample), tz or UTC)
+
+prepared.datetime = FixtureClock
+
+def forbidden(*args, **kwargs):
+    raise AssertionError("Historical recovery used a live or write operation")
+
+private_observation._revalidate = private_observation.observe_run = forbidden
+sender._credentials = sender._verify_venue = sender._reserve_quiescent_provider = forbidden
+socket.socket.connect = socket.socket.connect_ex = forbidden
+prepared._ParkedIntake._existing_transaction = prepared._ParkedIntake.clear_cold_queue_rollback = forbidden
+prepared._PrivateJournal.clear_cold_rollback = prepared._commit_private_launch = forbidden
+open_connection = prepared._private_connection
+
+@contextmanager
+def read_only(*args, **kwargs):
+    assert kwargs.get("readonly") is True
+    with open_connection(*args, **kwargs) as connection:
+        yield connection
+
+prepared._private_connection = read_only
+unlink = os.unlink
+
+def unlinks(path, *args, **kwargs):
+    directory = kwargs.get("dir_fd")
+    name = Path(path)
+    if directory is not None:
+        name = Path(os.readlink(f"/proc/self/fd/{directory}")) / name
+    assert not name.absolute().is_relative_to(root)
+    return unlink(path, *args, **kwargs)
+
+os.unlink = unlinks
+if fault == "late-control":
+    check = prepared._verified_historical_grants
+    def displace(*args, **kwargs):
+        result = check(*args, **kwargs)
+        path = root / "authority/operations.json"
+        path.write_bytes(path.read_bytes())
+        return result
+    prepared._verified_historical_grants = displace
+if fault == "forbid-grant-verification":
+    prepared._verified_historical_grants = forbidden
+raise SystemExit(conductor.main(arguments))
+"""
+    options = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
+               "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1", "--settle-ended-private-native"]
+    run = subprocess.run(executable + ["-c", child, str(checked_at), str(root), fault, *options], cwd=REPO_ROOT,
+                         capture_output=True, text=True, timeout=60, check=False)
+    assert run.returncode == expected, (fault, run.returncode, sha256_bytes(run.stdout.encode()), run.stderr[-250:] if not run.stdout else None)
+    result = json.loads(run.stdout)
+    if expected == 2:
+        assert result == {"status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_SETTLEMENT_FENCED"}
+    return result
+
+
+def rehearse_historical_settlement(executable, root, envelope, detail, journal, intent, process, expected, final_queue):
+    queue = root / "conductor/private-prepared.sqlite3"
+    receipt = detail / "stages/intake.json"
+    worker = root / json.loads((root / "intake/launch.json").read_bytes())["worker"]["root_name"]
+    marker = worker / swe3_preflight_cohort.MARKER
+    protected = (queue, journal, receipt, marker, intent.path)
+
+    def checked(*, success=True, fault="none"):
+        sidecars = [db.with_name(db.name + suffix) for db in (queue, journal) for suffix in ("-journal", "-wal", "-shm")]
+        sidecars.append(queue.with_name("." + queue.name + ".pending"))
+        files = [*protected, *sidecars]
+        def contents():
+            return {file: sha256_file(file) if file.exists() else None for file in files}
+        hashes = contents()
+        result = _invoke_historical_settlement(executable, root, envelope, expected=0 if success else 2, fault=fault)
+        if success:
+            assert result == expected
+        assert contents() == hashes
+
+    checked()
+    with intent.lock():
+        stopped = intent.read()
+        assert stopped["mode"] == "STOPPED"
+        intent._write({**stopped, "effective_stop": True, "stop_settlement": {"settled": True}})
+    checked()
+    protected_queue = sha256_file(queue)
+    for db in (queue, journal):
+        cold = db.with_name(db.name + "-journal")
+        try:
+            cold.write_bytes(bytes(1024))
+            checked(success=False, fault="forbid-grant-verification")
+        finally:
+            cold.unlink()
+    for original in (receipt, marker, intent.path.with_suffix(".lock")):
+        retained = original.with_suffix(original.suffix + ".held")
+        original.rename(retained)
+        try:
+            original.write_bytes(retained.read_bytes())
+            if original == marker:
+                original.write_bytes(original.read_bytes() + b" ")
+            checked(success=False)
+        finally:
+            retained.replace(original)
+    saved_journal = journal.read_bytes()
+    for problem in ("stripped", "edited"):
+        with closing(sqlite3.connect(journal)) as connection, connection:
+            trigger, = connection.execute("SELECT sql FROM sqlite_schema WHERE name='cre_side_effects_no_update'").fetchone()
+            row, = connection.execute("SELECT receipt FROM cre_side_effects WHERE status='PENDING'").fetchone()
+            pending = json.loads(row)
+            if problem == "stripped":
+                del pending["launch_authority"]
+            else:
+                pending["launch_authority"]["boottime_ns"] -= 1
+            connection.execute("DROP TRIGGER cre_side_effects_no_update")
+            connection.execute("UPDATE cre_side_effects SET receipt=? WHERE status='PENDING'", (canonical(pending).decode(),))
+            connection.execute(trigger)
+        try:
+            checked(success=False, fault="forbid-grant-verification")
+        finally:
+            journal.write_bytes(saved_journal)
+    checked(success=False, fault="late-control")
+    intent.set("RUNNING", actor="fixture", reason="resume after isolated historical settlement")
+    process.terminate()
+    process.wait(timeout=15)
+    assert process.poll() is not None
+    product_ref = json.loads(envelope.read_bytes())["authorization_ref"]
+    retired = []
+    for directory, grant in ((root / "authority", FIXTURE_WORKER_GRANT), (root / "authority/product", product_ref)):
+        for path in (directory / "allowed-signers", directory / f"{grant}.json", directory / f"{grant}.sig"):
+            original = path.with_suffix(path.suffix + ".retired")
+            path.rename(original)
+            retired.append((path, original))
+    try:
+        checked()
+    finally:
+        for path, original in retired:
+            original.replace(path)
+    assert sha256_file(queue) == protected_queue and len(final_queue["afo_request_ledger"]) == 0
+    return {"ended_stop_replay": True, "ended_bookkeeping_replay": True,
+            "ended_offline_replay_with_retired_grants": True, "ended_protected_images_unchanged": True,
+            "ended_negative_controls": ["v13", "queue-journal", "cre-journal", "replaced-receipt", "changed-marker",
+                                         "replaced-lock", "stripped-witness", "edited-witness", "control-changed-during-read"]}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
@@ -2484,7 +2648,10 @@ def main():
     exercise.add_argument("--native-terminal-settlement-proof", action="store_true")
     parser.add_argument("--terminal-settlement-outcome", choices=("healthy", "unproven", "failed"), default="healthy")
     parser.add_argument("--terminal-settlement-ack", choices=("crash", "clean", "postcommit-receipt", "postcommit-expiry"))
+    parser.add_argument("--historical-terminal-settlement", action="store_true")
     args = parser.parse_args()
+    if args.historical_terminal_settlement and (not args.native_terminal_settlement_proof or args.terminal_settlement_outcome != "healthy"):
+        parser.error("--historical-terminal-settlement requires the healthy terminal settlement proof")
     if args.terminal_settlement_ack is not None and (not args.native_terminal_settlement_proof or args.terminal_settlement_outcome != "healthy"):
         parser.error("--terminal-settlement-ack requires the healthy --native-terminal-settlement-proof arm")
     if (args.native_terminal_evidence_proof or args.native_terminal_settlement_proof) and args.prior_intake is None:
@@ -2577,7 +2744,8 @@ def main():
                                                 fail_intake=args.native_terminal_failure_proof or settle_terminal == "failed",
                                                 prior_intake=prior_intake,
                                                 provider=provider, settle_terminal=settle_terminal,
-                                                settle_ack=args.terminal_settlement_ack or ("crash" if settle_terminal == "healthy" else "clean"))
+                                                settle_ack=args.terminal_settlement_ack or ("crash" if settle_terminal == "healthy" else "clean"),
+                                                historical_terminal=args.historical_terminal_settlement)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port

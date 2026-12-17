@@ -92,7 +92,7 @@ class _ProductAdmission:
 
 
 @dataclass(frozen=True)
-class PreparedLaunch:
+class _PreparedIdentity:
     manifest_sha256: str
     order_id: str
     work_order: str
@@ -109,12 +109,16 @@ class PreparedLaunch:
     deadline_epoch_ms: int
     worker_output: Path
     worker_manifest_sha256: str
-    product: _ProductAdmission
     author_model: str
     source_revision: str
     claim_custody: _ClaimCustody | None = None
     denied_provider_url: str | None = None
     witness_required: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class PreparedLaunch(_PreparedIdentity):
+    product: _ProductAdmission
     product_authority: dict | None = field(default=None, repr=False)
     worker_authority: dict | None = field(default=None, repr=False)
     worker_marker_sha256: str | None = None
@@ -389,6 +393,12 @@ def _product_window(snapshot, envelope, *, capture=False):
     record_file, signature_file = f"{ref}.json", f"{ref}.sig"
     files = {name: snapshot.read(directory / name, optional=name == "revoked.txt", code=AUTHORITY_CHANGED)
              for name in ("afo.yaml", "allowed-signers", record_file, signature_file, "revoked.txt")}
+    return _verify_product_grant(envelope, files, now=datetime.now(UTC), capture=capture)
+
+
+def _verify_product_grant(envelope, files, *, now, capture):
+    ref = envelope["authorization_ref"]
+    record_file, signature_file = f"{ref}.json", f"{ref}.sig"
     loaded = yaml.safe_load(files["afo.yaml"])
     _require(isinstance(loaded, dict) and loaded.get("mode") == "PILOT" and loaded.get("authorization_ref") == ref,
              AUTHORITY_CHANGED)
@@ -400,7 +410,6 @@ def _product_window(snapshot, envelope, *, capture=False):
     request = {"order_id": envelope["request_id"], "driver_class": envelope["driver_class"], "model": envelope["model_profile"]}
     _require(isinstance(scope, dict) and all(scope.get(plural) == [request[field]] for plural, field in
              (("order_ids", "order_id"), ("driver_classes", "driver_class"), ("models", "model"))), AUTHORITY_CHANGED)
-    now = datetime.now(UTC)
     with TemporaryDirectory(prefix="forge-private-launch-verification-") as stage:
         stage = Path(stage)
         for name, data in files.items():
@@ -611,12 +620,16 @@ def _prepared_files(snapshot, native, workspace, profile_id, paths, files, nodes
 
 
 def _checked_worker(snapshot, manifest, order, detail):
+    path = snapshot.root / "authority/manifest.json"
+    worker = _object(snapshot.read(path, code=AUTHORITY_CHANGED), LIMIT, AUTHORITY_CHANGED)
+    return _check_worker_manifest(snapshot, manifest, order, detail, worker)
+
+
+def _check_worker_manifest(snapshot, manifest, order, detail, worker):
     from ..lrtx import heterogeneous_preflight, swe3_preflight_cohort, swe3_preflight_progress
 
     pinned = manifest["worker"]
     output = snapshot.root / pinned["root_name"] / "preflight"
-    path = snapshot.root / "authority/manifest.json"
-    worker = _object(snapshot.read(path, code=AUTHORITY_CHANGED), LIMIT, AUTHORITY_CHANGED)
     epoch = manifest["operations"]["epoch"]
     values = {"schema": swe3_preflight_cohort.EXECUTION_MANIFEST_SCHEMA, "detail": str(detail), "output": str(output),
               "operations_epoch": epoch, **{key: order[key] for key in ("work_order", "order_sha256", "input_receipt")}}
@@ -641,12 +654,9 @@ def _check_intent(snapshot, intent, authority_fd, epoch, lock_id):
     _require(record["mode"] == "RUNNING" and record["epoch"] == epoch, AUTHORITY_CHANGED)
 
 
-def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
+def _prepared_identity(snapshot, source, envelope, manifest):
     from ..lrtx import swe3_order
 
-    epoch = manifest["operations"]["epoch"]
-    lock_id = tuple(manifest["operations"]["lock_id"])
-    _check_intent(snapshot, intent, authority_fd, epoch, lock_id)
     native = manifest["native"]
     environment = _environment(snapshot.root, source, native)
     root = snapshot.root / "workorders" / native["work_order"]
@@ -655,33 +665,60 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     graph, nodes = swe3_order.graph(detail, envelope["model_profile"], through="intake", private_preflight=True)
     _require(list(nodes) == ["intake"] and files["graph"] == graph.encode("utf-8"), INPUT_CHANGED)
     _checkout(source, native["factory_revision"])
-    witness_required = manifest["schema"] == PRIVATE_PREPARED_MANIFEST_V2
+    instance, image_revision = _checked_fabro(snapshot, manifest["fabro"], native["denied_provider_url"])
+    order = _prepared_files(snapshot, native, workspace, envelope["model_profile"], paths, files, nodes)
+    custody = manifest.get("claim_custody")
+    claim_custody = _ClaimCustody(tuple(custody["journal_directory_id"]), tuple(custody["journal_id"])) if custody else None
+    identity = _PreparedIdentity(
+        envelope["manifest_sha256"], manifest["request"]["order_id"], native["work_order"], workspace, detail,
+        paths["graph"], paths["toml"], paths["hook_binding"], paths["workspace_manifest"], tuple(sorted(native["files"].items())),
+        tuple(manifest["operations"]["lock_id"]), manifest["operations"]["epoch"], instance, manifest["expires_epoch_ms"],
+        snapshot.root / manifest["worker"]["root_name"] / "preflight", manifest["worker"]["cohort_manifest_sha256"],
+        native["model"], native["factory_revision"], claim_custody, native["denied_provider_url"],
+        witness_required=manifest["schema"] == PRIVATE_PREPARED_MANIFEST_V2,
+    )
+
+    def verify_source(*, verify_checkout=True):
+        if verify_checkout:
+            _checkout(source, native["factory_revision"])
+        _archive(snapshot, order)
+        _require(_environment(snapshot.root, source, native) == environment, INPUT_CHANGED)
+        _checked_fabro(snapshot, manifest["fabro"], native["denied_provider_url"], expected_image=image_revision)
+
+    return identity, order, verify_source
+
+
+def _milliseconds_utc(value):
+    seconds, milliseconds = divmod(value, 1000)
+    return datetime.fromtimestamp(seconds, UTC) + timedelta(milliseconds=milliseconds)
+
+
+def _prepared_window(identity, envelope, product_expiry, worker_expiry):
+    cutoff_at = _milliseconds_utc(identity.deadline_epoch_ms)
+    request_expiry = datetime.fromisoformat(envelope["deadline_utc"]) if "deadline_utc" in envelope else cutoff_at
+    _require(identity.deadline_epoch_ms <= worker_expiry and cutoff_at <= min(product_expiry, request_expiry), EXPIRED)
+    return cutoff_at
+
+
+def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
+    epoch = manifest["operations"]["epoch"]
+    lock_id = tuple(manifest["operations"]["lock_id"])
+    _check_intent(snapshot, intent, authority_fd, epoch, lock_id)
+    identity, order, verify_source = _prepared_identity(snapshot, source, envelope, manifest)
     try:
-        product_start, product_expiry, product, product_authority = _product_window(snapshot, envelope, capture=witness_required)
+        product_start, product_expiry, product, product_authority = _product_window(
+            snapshot, envelope, capture=identity.witness_required,
+        )
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, yaml.YAMLError) as exc:
         if isinstance(exc, Refused):
             raise
         raise Refused(AUTHORITY_CHANGED) from exc
-    instance, image_revision = _checked_fabro(snapshot, manifest["fabro"], native["denied_provider_url"])
-    order = _prepared_files(snapshot, native, workspace, envelope["model_profile"], paths, files, nodes)
-    worker_expiry, worker_output, worker_manifest_sha256 = _checked_worker(snapshot, manifest, order, detail)
-    cutoff = manifest["expires_epoch_ms"]
-    seconds, milliseconds = divmod(cutoff, 1000)
-    cutoff_at = datetime.fromtimestamp(seconds, UTC) + timedelta(milliseconds=milliseconds)
-    request_expiry = datetime.fromisoformat(envelope["deadline_utc"]) if "deadline_utc" in envelope else cutoff_at
-    _require(cutoff <= worker_expiry and cutoff_at <= min(product_expiry, request_expiry), EXPIRED)
-    custody = manifest.get("claim_custody")
-    claim_custody = _ClaimCustody(tuple(custody["journal_directory_id"]), tuple(custody["journal_id"])) if custody else None
-    evidence = PreparedLaunch(envelope["manifest_sha256"], manifest["request"]["order_id"], native["work_order"],
-                              workspace, detail, paths["graph"], paths["toml"], paths["hook_binding"], paths["workspace_manifest"],
-                              tuple(sorted(native["files"].items())), lock_id, epoch, instance, cutoff,
-                              worker_output, worker_manifest_sha256, product, native["model"], native["factory_revision"],
-                              claim_custody, native["denied_provider_url"], witness_required=witness_required,
-                              product_authority=product_authority, worker_expiry_epoch_ms=worker_expiry)
-    _checkout(source, native["factory_revision"])
-    _archive(snapshot, order)
-    _require(_environment(snapshot.root, source, native) == environment, INPUT_CHANGED)
-    _checked_fabro(snapshot, manifest["fabro"], native["denied_provider_url"], expected_image=image_revision)
+    worker_expiry, _, _ = _checked_worker(snapshot, manifest, order, identity.detail)
+    cutoff_at = _prepared_window(identity, envelope, product_expiry, worker_expiry)
+    evidence = PreparedLaunch(**vars(identity), product=product, product_authority=product_authority,
+                              worker_expiry_epoch_ms=worker_expiry)
+    verify_source()
+
     def recheck():
         snapshot.recheck()
         with snapshot.directory(intent.path.parent) as current:
@@ -1761,6 +1798,20 @@ def _adoption_events(connection, adoption=None, *, rows=None):
     return digest([dict(row) for row in prior])
 
 
+def _read_private_adoption(connection):
+    found = connection.execute("SELECT * FROM afo_execution_evidence WHERE kind=? LIMIT 2",
+                               (PRIVATE_ADOPTION_KIND,)).fetchall()
+    _require(len(found) == 1, ADOPTION_HELD)
+    row, = found
+    adoption = _stored_object(row["record"], ADOPTION_HELD)
+    _require(set(adoption) == set(PRIVATE_ADOPTION_FIELDS)
+             and row["job_id"] == adoption["job_id"]
+             and row["record"] == canonical(adoption).decode() and row["sha256"] == digest(adoption)
+             and isinstance(adoption["run_id"], str) and _ADOPTABLE_RUN_ID.fullmatch(adoption["run_id"])
+             and type(adoption["execution_revision"]) is int and adoption["execution_revision"] == 2,
+             ADOPTION_HELD)
+    return adoption
+
 class _PrivateSendFence:
     def __init__(self, claim, evidence, profile):
         self.claim, self.evidence, self.profile = claim, evidence, profile
@@ -1791,17 +1842,7 @@ class _PrivateSendFence:
         _require(adopted or version in (_CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION), SEND_FENCE_HELD)
         adoption = None
         if adopted:
-            found = connection.execute("SELECT * FROM afo_execution_evidence WHERE kind=? LIMIT 2",
-                                       (PRIVATE_ADOPTION_KIND,)).fetchall()
-            _require(len(found) == 1, ADOPTION_HELD)
-            row, = found
-            adoption = _stored_object(row["record"], ADOPTION_HELD)
-            _require(set(adoption) == set(PRIVATE_ADOPTION_FIELDS)
-                     and row["job_id"] == adoption["job_id"]
-                     and row["record"] == canonical(adoption).decode() and row["sha256"] == digest(adoption)
-                     and isinstance(adoption["run_id"], str) and _ADOPTABLE_RUN_ID.fullmatch(adoption["run_id"])
-                     and type(adoption["execution_revision"]) is int and adoption["execution_revision"] == 2,
-                     ADOPTION_HELD)
+            adoption = _read_private_adoption(connection)
         restored = None
         if settled:
             from .private_terminal_settlement import _settled_predecessor
@@ -2094,6 +2135,10 @@ def _launch_product(projection):
 
 
 def _native_launch_binding(evidence, product, receipt, fd, journal, stages, product_id):
+    return _launch_binding_from_fence(evidence, product, digest(receipt), fd, journal, stages, product_id)
+
+
+def _launch_binding_from_fence(evidence, product, fence_sha, fd, journal, stages, product_id):
     from ..fabro.private_observation import ExpectedRun
     from ..reliability.recovery import PrivateLaunchBinding, PrivateLaunchPreparation
 
@@ -2101,7 +2146,7 @@ def _native_launch_binding(evidence, product, receipt, fd, journal, stages, prod
                            str(evidence.workspace), dict(evidence.file_hashes)["graph"])
     return PrivateLaunchBinding(evidence.order_id, evidence.manifest_sha256, evidence.operations_epoch,
                                 _identity(os.fstat(fd)), journal.custody.journal_id, _identity(os.fstat(stages)),
-                                expected, evidence.instance, PrivateLaunchPreparation(digest(receipt), product_id, digest(product)))
+                                expected, evidence.instance, PrivateLaunchPreparation(fence_sha, product_id, digest(product)))
 
 
 def _witness_cutoff_ms(evidence, projection):
@@ -2225,6 +2270,152 @@ def _intake_receipt_fields(raw, advertised, order_sha, expected_evidence):
     return receipt["sha256"], receipt["at"]
 
 
+def _historical_control(snapshot, intent, identity, authority_fd, source):
+    from . import control_observation
+
+    lock = intent.path.with_suffix(".lock")
+    snapshot.read(lock, mode=0o600, code=AUTHORITY_CHANGED)
+    _require(_identity(os.stat(lock.name, dir_fd=authority_fd, follow_symlinks=False)) == identity.operations_lock_id,
+             AUTHORITY_CHANGED)
+    raw = snapshot.read(intent.path, code=AUTHORITY_CHANGED)
+    record = _object(raw, LIMIT, AUTHORITY_CHANGED)
+    _require(raw == canonical(record) and record.get("schema") == "forge-c/operations-intent/1", AUTHORITY_CHANGED)
+    folder = source / "factory/python/forge_factory/afo"
+    configuration = control_observation.configuration({
+        "reader_sha256": sha256_bytes((folder / "control_observation.py").read_bytes()),
+        "intent_source_sha256": sha256_bytes((folder / "operations.py").read_bytes()),
+        "authentication_sources": {
+            "OS_STATE_DIRECTORY_OWNER": sha256_bytes((folder / "cli.py").read_bytes()),
+            "DASHBOARD_OPERATOR_BEARER": sha256_bytes((folder / "dashboard_api.py").read_bytes()),
+        },
+    })
+    observed = control_observation.intent(record, raw, configuration)
+    _require(observed["status"] == "APPLICATION_INTENT_CAPTURED", AUTHORITY_CHANGED)
+    facts, context = observed["facts"], observed["context"]
+    authentication = context["authentication"]
+    _require(facts["producer_source_matches"] and authentication["uid"] == os.fstat(authority_fd).st_uid
+             and context["intent_path_sha256"] == sha256_bytes(str(intent.path).encode())
+             and (authentication["method"] == "PRIVATE_INTENT_DIRECTORY_OWNER" or facts["authentication_source_matches"])
+             and (record["epoch"] > identity.operations_epoch
+                  or (record["epoch"] == identity.operations_epoch and record["mode"] == "RUNNING")), AUTHORITY_CHANGED)
+
+
+@contextmanager
+def _historical_terminal_scope(root, source, envelope):
+    """Retain custody for reading a prior settlement without current launch authority."""
+    root, source = Path(root), Path(source)
+    _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1" and root.anchor == "/" and root != Path("/")
+             and ".." not in root.parts and not root.is_relative_to(source), _QUEUE_UNAVAILABLE)
+    snapshot = _Snapshot(root, retain_archive=True)
+    manifest = _manifest(snapshot, envelope)
+    _require(manifest["schema"] == PRIVATE_PREPARED_MANIFEST_V2, LAUNCH_AUTHORITY_UNVERIFIED)
+    intent = Intent(root / "authority/operations.json")
+    with ExitStack() as stack:
+        root_fd = stack.enter_context(snapshot.directory(root))
+        authority_fd = stack.enter_context(snapshot.directory(intent.path.parent))
+        lock_id = tuple(manifest["operations"]["lock_id"])
+        stack.enter_context(intent.lock(blocking=False, dir_fd=authority_fd, lock_identity=lock_id))
+        identity, order, verify_source = _prepared_identity(snapshot, source, envelope, manifest)
+        _historical_control(snapshot, intent, identity, authority_fd, source)
+        journal = stack.enter_context(_journal_custody(root_fd, identity.claim_custody))
+        journal.check_names()
+        directory = stack.enter_context(snapshot.directory(root / "conductor"))
+
+        def verify():
+            verify_source()
+            snapshot.recheck()
+            journal.check_names()
+
+        owner = _ParkedIntake(root, root_fd, directory, identity, envelope, 0, verify)
+        fd, marker = stack.enter_context(owner._enrolled_queue())
+        queue_revision, journal_revision = _revision(os.fstat(fd)), _revision(os.fstat(journal.fd))
+        yield owner, fd, marker, snapshot, journal, manifest, order
+        owner._check_existing(fd, marker, 1, check_authority=False)
+        owner._sidecars(_QUEUE_NAME)
+        _require(_private_entry(directory, _QUEUE_PENDING) is None
+                 and _revision(os.fstat(fd)) == queue_revision and _revision(os.fstat(journal.fd)) == journal_revision,
+                 _QUEUE_CUSTODY)
+        verify()
+        owner._check_existing(fd, marker, 1, check_authority=False)
+        owner._sidecars(_QUEUE_NAME)
+        _require(_private_entry(directory, _QUEUE_PENDING) is None
+                 and _revision(os.fstat(fd)) == queue_revision and _revision(os.fstat(journal.fd)) == journal_revision,
+                 _QUEUE_CUSTODY)
+
+
+def _historical_grant_files(role):
+    # The CRE reader has already decoded and bounded the authenticated envelope.
+    files = {slot: None if value is None else base64.b64decode(value["base64"], validate=True)
+             for slot, value in role["files"].items()}
+    signers = [line.split(maxsplit=3) for line in files["signers"].splitlines()
+               if line.strip() and not line.lstrip().startswith(b"#")]
+    _require(bool(signers) and all(len(fields) >= 3
+             and re.fullmatch(rb"(?:ssh|ecdsa|sk)-[A-Za-z0-9@._+-]+", fields[1]) and b"-cert-" not in fields[1]
+             and re.fullmatch(rb"[A-Za-z0-9+/]+={0,2}", fields[2]) for fields in signers), LAUNCH_AUTHORITY_UNVERIFIED)
+    return files
+
+
+def _historical_worker_grant(identity, files, grant_ref, observed_at):
+    grant = _object(files["grant"], LIMIT, LAUNCH_AUTHORITY_UNVERIFIED)
+    _require(grant.get("authorization_id") == grant_ref and grant.get("signature_ref") == f"{grant_ref}.sig"
+             and grant.get("signed_runbook_ref") == f"het-preflight:{identity.worker_manifest_sha256}"
+             and (grant.get("scope") or {}).get("order_ids") == [identity.work_order], LAUNCH_AUTHORITY_UNVERIFIED)
+    with TemporaryDirectory(prefix="forge-private-worker-history-") as temporary:
+        stage = Path(temporary)
+        names = {"policy": "afo.yaml", "signers": "allowed-signers", "grant": f"{grant_ref}.json",
+                 "signature": f"{grant_ref}.sig", "revocations": "revoked.txt"}
+        for slot, name in names.items():
+            if files[slot] is not None:
+                (stage / name).write_bytes(files[slot])
+        signers = stage / "allowed-signers"
+        effective = policy.load(stage / "afo.yaml", auth_base=stage, allowed_signers=signers, now=observed_at, log=False)
+        _require(effective.authorization_id == grant_ref and effective.mode in {"PILOT", "ACTIVE"}, LAUNCH_AUTHORITY_UNVERIFIED)
+        decision = authz.verify(grant, policy_sha256=effective.sha256, mode=effective.mode, action="het_preflight_check",
+                                request={"order_id": identity.work_order}, now=observed_at, base=stage, allowed_signers=signers)
+        _require(decision.allow, LAUNCH_AUTHORITY_UNVERIFIED)
+    window = datetime.fromisoformat(grant["issued_utc"]), datetime.fromisoformat(grant["expires_utc"])
+    return window, _pack_grant(grant_ref, effective.sha256, window, files)
+
+
+def _verified_historical_grants(identity, snapshot, envelope, manifest, order, witness, worker_grant):
+    from ..lrtx import swe3_preflight_cohort as cohort
+
+    observed_at = datetime.fromisoformat(witness["verified_at"])
+    role_files = {role: _historical_grant_files(witness[role]) for role in ("product", "worker")}
+    worker_files = role_files["worker"]
+    _require(worker_grant == witness["worker"]["ref"] and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{1,127}", worker_grant),
+             LAUNCH_AUTHORITY_UNVERIFIED)
+    worker_manifest = _object(worker_files["manifest"], LIMIT, LAUNCH_AUTHORITY_UNVERIFIED)
+    worker_expiry, _, _ = _check_worker_manifest(snapshot, manifest, order, identity.detail, worker_manifest)
+    marker_raw = snapshot.read(identity.worker_output.parent / cohort.MARKER, code=AUTHORITY_CHANGED)
+    retained_manifest, _, issued_ms, _ = cohort.historical_scope({cohort.MARKER: marker_raw}, identity.worker_manifest_sha256)
+    marker = _object(marker_raw, LIMIT, LAUNCH_AUTHORITY_UNVERIFIED)
+    marker_history = marker["historical"]
+    _require(canonical(retained_manifest) == canonical(worker_manifest)
+             and marker_history["policy"].encode() == worker_files["worker_policy"]
+             and marker_history["operations_lock"] == list(identity.operations_lock_id)
+             and marker_history["worker_root_id"] == list(snapshot.directories[identity.worker_output.parent]),
+             LAUNCH_AUTHORITY_UNVERIFIED)
+    worker_window, captured_worker = _historical_worker_grant(identity, worker_files, worker_grant, observed_at)
+    worker_start, worker_end = worker_window
+    delta = worker_start - datetime(1970, 1, 1, tzinfo=UTC)
+    issued_ceil = (delta.days * 86400 + delta.seconds) * 1000 + (delta.microseconds + 999) // 1000
+    _require(issued_ms == issued_ceil and _milliseconds_utc(worker_expiry) <= worker_end
+             and worker_manifest["afo_policy_sha256"] == captured_worker["policy_sha256"], LAUNCH_AUTHORITY_UNVERIFIED)
+    ref = envelope["authorization_ref"]
+    product_names = {"policy": "afo.yaml", "signers": "allowed-signers", "grant": f"{ref}.json",
+                     "signature": f"{ref}.sig", "revocations": "revoked.txt"}
+    product_start, product_end, product, captured_product = _verify_product_grant(
+        envelope, {name: role_files["product"][slot] for slot, name in product_names.items()}, now=observed_at, capture=True,
+    )
+    cutoff = _prepared_window(identity, envelope, product_end, worker_expiry)
+    _require(captured_product == witness["product"] and captured_worker == witness["worker"], LAUNCH_AUTHORITY_UNVERIFIED)
+    evidence = PreparedLaunch(**vars(identity), product=product, product_authority=captured_product,
+                              worker_authority=captured_worker, worker_marker_sha256=sha256_bytes(marker_raw),
+                              worker_output_id=snapshot.directories[identity.worker_output], worker_expiry_epoch_ms=worker_expiry)
+    return evidence, (max(product_start, worker_start, _milliseconds_utc(issued_ms)), min(cutoff, worker_end)), observed_at
+
+
 @contextmanager
 def _private_terminal_scope(root, source, envelope, worker_grant):
     """Retain the original signed operations fence, queue and CRE custody."""
@@ -2260,12 +2451,46 @@ def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
             yield terminal
 
 
+def _expected_intake(snapshot, order):
+    from ..lrtx.swe3_phase import intake_evidence
+    from ..lrtx.swe3_runtime import expected_runtime
+
+    bundle = _archive(snapshot, order)
+    try:
+        return intake_evidence(order, bundle, order["units"], expected_runtime())
+    except (ValueError, KeyError, TypeError) as exc:
+        raise Refused(INPUT_CHANGED) from exc
+
+
+def _replay_terminal(replay):
+    from ..fabro.private_observation import IntakeCompletion, NativeTerminal
+    from .private_terminal_settlement import _check_terminal_proof
+
+    _check_terminal_proof(replay)
+    intake = (IntakeCompletion(replay["event_sequence"], replay["event_sha256"], replay["advertised_receipt_sha256"])
+              if replay["event_sequence"] is not None else None)
+    terminal = NativeTerminal(replay["native_reason"], intake, replay["run_event_sequence"], replay["run_event_sha256"])
+    return terminal, replay["native_state"]
+
+
+def _terminal_proof(evidence, adoption, binding, terminal, state, raw, receipt_id, order, expected):
+    intake = terminal.intake
+    seal, receipt_at = _intake_receipt_fields(raw, intake.receipt_sha256, order["order_sha256"], expected) if intake else (None, None)
+    status = "NATIVE_FAILED" if state == "failed" else ("VERIFIED_INTAKE" if seal is not None else _INTAKE_RECEIPT_UNPROVEN)
+    return _PrivateTerminalProof(status, state, terminal.reason, adoption["run_id"],
+                                 digest(asdict(evidence.instance)), evidence.manifest_sha256, digest(adoption),
+                                 adoption["confirmation_sha256"], binding.preparation.send_fence_sha256, adoption["job_id"],
+                                 adoption["attempt_id"], adoption["nonce"], adoption["lease_epoch"],
+                                 binding.receipt_directory_id, receipt_id, sha256_bytes(raw) if raw is not None else None,
+                                 intake.receipt_sha256 if intake else None, receipt_at, seal,
+                                 intake.sequence if intake else None, intake.event_sha256 if intake else None,
+                                 terminal.run_event_sequence, terminal.run_event_sha256)
+
+
 @contextmanager
 def _retained_private_terminal(source, owner, fd, snapshot, journal, projection, verify_projection, *, replay=None, writer=False):
     """Verify source custody against a read-only or transaction-bound queue projection."""
-    from ..fabro.private_observation import IntakeCompletion, NativeTerminal, observe_run
-    from ..lrtx.swe3_phase import intake_evidence
-    from ..lrtx.swe3_runtime import expected_runtime
+    from ..fabro.private_observation import observe_run
     from ..reliability.recovery import RecoveryError, _check_private_observation
     from . import product_job
     from .private_native_dispatch import _credentials, _verify_venue
@@ -2292,11 +2517,7 @@ def _retained_private_terminal(source, owner, fd, snapshot, journal, projection,
         binding, historical = read_history()
         _adoption_confirmation(adoption, historical[-1], binding)
         order = _object(snapshot.read(evidence.detail / "order.json", limit=256 * 1024), 256 * 1024, INPUT_CHANGED)
-        bundle = _archive(snapshot, order)
-        try:
-            expected = intake_evidence(order, bundle, order["units"], expected_runtime())
-        except (ValueError, KeyError, TypeError) as exc:
-            raise Refused(INPUT_CHANGED) from exc
+        expected = _expected_intake(snapshot, order)
         if replay is None:
             _verify_venue(evidence.instance)
             token, _ = _credentials(snapshot, evidence.instance)
@@ -2326,26 +2547,8 @@ def _retained_private_terminal(source, owner, fd, snapshot, journal, projection,
                      _TERMINAL_UNOBSERVED)
             terminal, state = observed.terminal, observed.native_state
         else:
-            from .private_terminal_settlement import _check_terminal_proof
-
-            _check_terminal_proof(replay)
-            intake = (IntakeCompletion(replay["event_sequence"], replay["event_sha256"], replay["advertised_receipt_sha256"])
-                      if replay["event_sequence"] is not None else None)
-            terminal = NativeTerminal(replay["native_reason"], intake, replay["run_event_sequence"], replay["run_event_sha256"])
-            state = replay["native_state"]
-        intake = terminal.intake
-        seal, receipt_at = _intake_receipt_fields(raw, intake.receipt_sha256, order["order_sha256"], expected) if intake else (None, None)
-        status = "NATIVE_FAILED" if state == "failed" else (
-            "VERIFIED_INTAKE" if seal is not None else _INTAKE_RECEIPT_UNPROVEN
-        )
-        proof = _PrivateTerminalProof(status, state, terminal.reason, adoption["run_id"],
-                                      digest(asdict(evidence.instance)), evidence.manifest_sha256, digest(adoption),
-                                      adoption["confirmation_sha256"], digest(projection.receipt), adoption["job_id"],
-                                      adoption["attempt_id"], adoption["nonce"], adoption["lease_epoch"],
-                                      binding.receipt_directory_id, receipt_id, sha256_bytes(raw) if raw is not None else None,
-                                      intake.receipt_sha256 if intake else None, receipt_at, seal,
-                                      intake.sequence if intake else None, intake.event_sha256 if intake else None,
-                                      terminal.run_event_sequence, terminal.run_event_sha256)
+            terminal, state = _replay_terminal(replay)
+        proof = _terminal_proof(evidence, adoption, binding, terminal, state, raw, receipt_id, order, expected)
         _require(replay is None or canonical(asdict(proof)) == canonical(replay), ADOPTION_HELD)
         active = True
 

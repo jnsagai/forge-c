@@ -4,11 +4,14 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
+
+import yaml
 
 from ..fabro.private_observation import _FAILURE_REASONS
 from .durable import Refused, canonical, digest
@@ -300,7 +303,10 @@ def _check_bound_settlement(owner, projection, receipt, checked, window):
         projection.check_interval(stamp, window, require_live=False)
     except (ValueError, TypeError) as exc:
         raise Refused(SETTLEMENT_HELD) from exc
-    evidence = owner.evidence
+    _check_settled_provider(owner.evidence, receipt)
+
+
+def _check_settled_provider(evidence, receipt):
     endpoint = urlsplit(evidence.denied_provider_url)
     provider = receipt["provider"]
     if (provider.keys() != {"namespace", "address", "port", "ipv6_state", "active_sockets", "request_rows", "generation_holder"}
@@ -311,6 +317,99 @@ def _check_bound_settlement(owner, projection, receipt, checked, window):
         raise Refused(SETTLEMENT_HELD)
 
 
+def _settlement_result(receipt, sha, *, replayed):
+    return {"status": "NATIVE_SETTLED", "run_id": receipt["terminal_proof"]["run_id"],
+            "disposition": receipt["disposition"], "settlement_sha256": sha, "replayed": replayed}
+
+
+def _check_historical_interval(projection, receipt, observed_at, window):
+    adopted_at = datetime.fromisoformat(projection.adoption["recorded_at"])
+    settled_at = datetime.fromisoformat(receipt["settled_at"])
+    if (adopted_at.utcoffset() != timedelta(0) or settled_at.utcoffset() != timedelta(0)
+            or settled_at.isoformat() != receipt["settled_at"] or not observed_at <= adopted_at <= settled_at):
+        raise Refused(SETTLEMENT_HELD)
+    projection.check_interval(adopted_at, window, require_live=False)
+    projection.check_interval(settled_at, window, require_live=False)
+
+
+def _historical_readback(source, owner, fd, marker, snapshot, journal, manifest, order, reader, worker_grant):
+    from ..reliability.recovery import SideEffectJournal
+    from . import product_job
+    from .private_prepared_launch import (
+        _INTAKE_RECEIPT_BYTES, _ParkedIntake, _adoption_confirmation, _expected_intake,
+        _launch_binding_from_fence, _pinned_cre_policy, _read_private_adoption, _read_private_journal,
+        _read_send_projection, _replay_terminal, _require, _retain_intake_receipt, _retain_product_binding,
+        _terminal_proof, _verified_historical_grants, _witness_identity,
+    )
+
+    identity = owner.evidence
+    attempt = f"{identity.order_id}-a1"
+    job = product_job._job_id(attempt)
+    stored = _read_settlement(reader, job)
+    receipt, sha = stored
+    adoption = _read_private_adoption(reader)
+    fixed = {"order_id": identity.order_id, "attempt_id": attempt, "job_id": job, "operations_epoch": identity.operations_epoch}
+    _require(all(type(record[key]) is type(value) and record[key] == value
+                 for record in (adoption, receipt) for key, value in fixed.items())
+             and adoption["source_revision"] == identity.source_revision
+             and all(adoption[key] == receipt[key] for key in ("nonce", "command_id", "scheduler_epoch", "lease_epoch")),
+             SETTLEMENT_HELD)
+    product = {**fixed, "nonce": adoption["nonce"], "mission_id": receipt["mission_id"]}
+    cre_policy = _pinned_cre_policy(Path(source), identity.source_revision)
+    with ExitStack() as stack:
+        run = stack.enter_context(snapshot.directory(identity.workspace / ".forge-run"))
+        stages = stack.enter_context(snapshot.directory(identity.detail / "stages"))
+        product_id = product_job.verify_private_binding(run, product)
+        verify_product = _retain_product_binding(stack, run, product, product_id)
+        _require(snapshot.read(identity.workspace / ".forge-run" / product_job._PRODUCT_BINDING) == canonical(product),
+                 SETTLEMENT_HELD)
+        candidate = _launch_binding_from_fence(identity, product, adoption["send_fence_sha256"], fd, journal, stages, product_id)
+        raw, receipt_id, verify_receipt = _retain_intake_receipt(stack, stages)
+        retained = snapshot.read(identity.detail / "stages/intake.json", limit=_INTAKE_RECEIPT_BYTES, optional=True, mode_mask=0o022)
+        _require(raw == retained, SETTLEMENT_HELD)
+
+        def replay(connection):
+            witness, authority_sha = SideEffectJournal.private_pending_authority(connection, candidate)
+            binding = replace(candidate, preparation=replace(candidate.preparation, authority_sha256=authority_sha))
+            _require(binding.sha256() == adoption["binding_sha256"], SETTLEMENT_HELD)
+            history = SideEffectJournal.private_confirmation_history(connection, binding, cre_policy)
+            _adoption_confirmation(adoption, history[-1], binding)
+            evidence, window, observed_at = _verified_historical_grants(
+                identity, snapshot, owner.envelope, manifest, order, witness, worker_grant,
+            )
+            checked_owner = _ParkedIntake(owner.root, owner.root_fd, owner.directory, evidence, owner.envelope, 0, owner.recheck)
+            projection = _read_send_projection(checked_owner, fd, marker, reader, settlement=stored)
+            _require(projection.adoption == adoption
+                     and all(type(witness[key]) is type(value) and witness[key] == value
+                             for key, value in _witness_identity(evidence, projection).items()), SETTLEMENT_HELD)
+            _check_historical_interval(projection, receipt, observed_at, window)
+            _check_settled_provider(evidence, receipt)
+            terminal, state = _replay_terminal(receipt["terminal_proof"])
+            proof = _terminal_proof(evidence, adoption, binding, terminal, state, raw, receipt_id,
+                                    order, _expected_intake(snapshot, order))
+            _require(canonical(asdict(proof)) == canonical(receipt["terminal_proof"]), SETTLEMENT_HELD)
+            verify_product()
+            verify_receipt()
+            return _settlement_result(receipt, sha, replayed=True)
+
+        return _read_private_journal(journal, replay)
+
+
+def replay_ended_private_native(root, source, envelope, worker_grant):
+    """Acknowledge an existing v14 settlement under retained historical custody."""
+    from .private_prepared_launch import _historical_terminal_scope
+
+    try:
+        with _historical_terminal_scope(root, source, envelope) as (owner, fd, marker, snapshot, journal, manifest, order):
+            with _read_image(owner, fd, marker) as (reader, version):
+                if version != PRIVATE_SETTLEMENT_VERSION:
+                    raise Refused(SETTLEMENT_HELD)
+                return _historical_readback(source, owner, fd, marker, snapshot, journal, manifest, order, reader, worker_grant)
+    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, OverflowError, RuntimeError,
+            subprocess.SubprocessError, yaml.YAMLError):
+        return {"status": "SETTLEMENT_REQUIRED", "reason": SETTLEMENT_HELD}
+
+
 def settle_private_native(root, source, envelope, worker_grant):
     """Settle a signed adopted intake once. The durable replay performs no HTTP observation."""
     from .private_native_dispatch import _reserve_quiescent_provider
@@ -318,10 +417,6 @@ def settle_private_native(root, source, envelope, worker_grant):
                                            _private_terminal_scope, _read_send_projection, _retained_private_terminal)
     from .private_prepared_launch import datetime as authority_clock
     from .product_job import _job_id
-
-    def result(receipt, sha, *, replayed):
-        return {"status": "NATIVE_SETTLED", "run_id": receipt["terminal_proof"]["run_id"],
-                "disposition": receipt["disposition"], "settlement_sha256": sha, "replayed": replayed}
 
     observing = committed = False
     try:
@@ -344,7 +439,7 @@ def settle_private_native(root, source, envelope, worker_grant):
 
                     with _retained_private_terminal(source, owner, fd, snapshot, journal, projection, verify_replayed,
                                                     replay=stored[0]["terminal_proof"]):
-                        return result(*stored, replayed=True)
+                        return _settlement_result(*stored, replayed=True)
 
             receipt = sha = None
 
@@ -407,7 +502,7 @@ def settle_private_native(root, source, envelope, worker_grant):
                 with _retained_private_terminal(source, owner, fd, snapshot, journal, current, verify_committed,
                                                 replay=receipt["terminal_proof"]):
                     pass
-            return result(receipt, sha, replayed=False)
+            return _settlement_result(receipt, sha, replayed=False)
     except (Refused, QueueError) as exc:
         if committed or observing:
             return {"status": "SETTLEMENT_REQUIRED", "reason": COMMIT_UNKNOWN if committed else exc.code}
