@@ -25,6 +25,10 @@ The first marker ran one local script and reached `succeeded`. The peer stayed `
 | Reproduction script | `5221b3f6306db4263836203e86d68d91b2d99dc770d0580426503b0abef649f3` |
 | Private result JSON | `f6ec785b45138fab5481a90f156485e6e1e131efe615a4e1caa787e6ba5d0875` |
 
+A fresh-context Goldfish independently repeated the disposable probe with the exact source, Fabro binary and reproduction script. It reproduced distinct processes, listeners and SQLite inodes, HTTP 401 and 404 for the two controls, complete matched inventories, and one successful marker with zero provider connections and tokens. Independent result SHA-256 `6d8fb2391a9d44c2d3a00756e900ec47bcf5eb31127a66e2d118a2076e9b4581`.
+
+The combined source baseline ran the Fabro inventory, runconfig and CLI compatibility suites alongside AFO reconciliation, CRE effect journal and kernel provider-process regressions. It passed 147 tests. One live Fabro capability test was skipped because its existing live flag was disabled. The disposable observer probe above covers its own explicit endpoints. Baseline JUnit SHA-256 `d722c50969ec2be2111f631d3a60400aa7b717519e75b2eeed13fa06c12e7971`.
+
 From the exact combined checkout, use its existing Python environment and run the [probe script](probe-private-fabro-identity.py) with a new private evidence file.
 
 ```bash
