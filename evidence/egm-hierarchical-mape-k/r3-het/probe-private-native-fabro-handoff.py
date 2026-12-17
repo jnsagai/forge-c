@@ -1540,6 +1540,7 @@ import json
 import os
 import sys
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from forge_factory.afo import conductor, private_prepared_launch as prepared
@@ -1606,6 +1607,13 @@ elif fault == "stale-observation":
 
     private_observation.observe_run = remember
     prepared.Store._transition = expire_after_projection
+elif fault == "conflicting-native":
+    observe = private_observation.observe_run
+
+    def conflicting(*args, **kwargs):
+        return replace(observe(*args, **kwargs), run_id="different-native-run")
+
+    private_observation.observe_run = conflicting
 elif fault == "expiry-at-commit":
     transaction = prepared._ParkedIntake._existing_transaction
 
@@ -1652,6 +1660,9 @@ raise SystemExit(conductor.main(arguments))
     assert invoke(cutoff, 1, "forbid-http") == {"rejected": EXPIRED}
     assert invoke(lease_deadline, 2, "stale-observation") == {
         "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_LAUNCH_OBSERVATION_STALE",
+    }
+    assert invoke(lease_deadline, 2, "conflicting-native") == {
+        "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_LAUNCH_NATIVE_ID_CONFLICT",
     }
     assert invoke(lease_deadline, 2, "expiry-at-commit") == {"status": "SETTLEMENT_REQUIRED", "reason": EXPIRED}
     assert sha256_file(queue_path) == original_queue and snapshot("after-expired-observation") == before
@@ -1711,6 +1722,18 @@ raise SystemExit(conductor.main(arguments))
     finally:
         queue_path.write_bytes(original_bytes)
     assert sha256_file(queue_path) == written and snapshot("after-adoption-event-control") == adopted
+    journal_bytes = journal.read_bytes()
+    try:
+        with closing(sqlite3.connect(journal)) as connection, connection:
+            trigger, = connection.execute("SELECT sql FROM sqlite_schema WHERE name='cre_events_no_delete'").fetchone()
+            connection.execute("DROP TRIGGER cre_events_no_delete")
+            connection.execute("DELETE FROM cre_events WHERE json_extract(record,'$.payload.receipt_kind')='confirmed'")
+            connection.execute("DELETE FROM cre_side_effects WHERE json_extract(receipt,'$.kind')='confirmed'")
+            connection.execute(trigger)
+        assert invoke(lease_deadline + 1, 1, "forbid-http") == {"rejected": "PRIVATE_ADOPTION_PROJECTION_UNVERIFIED"}
+    finally:
+        journal.write_bytes(journal_bytes)
+    assert sha256_file(journal) == original_cre and sha256_file(queue_path) == written
     return {"adoption_precommit_exit": 93, "adoption_postcommit_exit": 94, "adoption_replayed": True,
             "adoption_receipt_sha256": row[3], "adoption_queue_sha256": written,
             "adoption_execution_revision": 3, "adoption_resource_lease": "HELD"}, adopted

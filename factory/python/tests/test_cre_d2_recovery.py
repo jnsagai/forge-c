@@ -233,6 +233,19 @@ def test_scoped_cre_confirmation_refuses_orphan_audit(private_launch, orphan_typ
         assert c.execute("SELECT status FROM cre_side_effects").fetchall()[0][0] == "PENDING"
 
 
+def test_prelaunch_audit_absence_checks_other_nonces_for_same_attempt(private_launch):
+    from dataclasses import replace
+
+    store, journal, binding, _ = private_launch
+    with store.conn() as c:
+        journal.verify_private_launch_audit_absent(c, binding.expected.attempt_id, binding.expected.nonce)
+        other = replace(binding, expected=replace(binding.expected, nonce="different_nonce"))
+        orphan = journal._private_event(other, other.sha256(), pol(), "pending")
+        assert CREStore._insert_event(c, orphan)
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.verify_private_launch_audit_absent(c, binding.expected.attempt_id, binding.expected.nonce)
+
+
 def test_scoped_confirmation_refuses_stale_observation_and_corrupt_confirmed_audit(private_launch):
     from dataclasses import replace
 

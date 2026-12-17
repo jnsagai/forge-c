@@ -1603,6 +1603,15 @@ def test_adoption_conductor_selects_the_typed_native_action(monkeypatch, tmp_pat
     assert json.loads(capsys.readouterr().out)["status"] == "NATIVE_ADOPTED"
 
 
+def test_scoped_adoption_waits_before_prepared_sender_has_a_cre_receipt(launch_effect_fixture):
+    owner, _, journal = launch_effect_fixture
+    owner.acquire_send_fence(SENDER_ONE)
+    assert _journal_counts(journal) == (0, 0)
+    assert prepared._confirm_prepared_native(owner.root, prepared.REPO_ROOT, owner.envelope, "fixture", adopt=True) == {
+        "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_LAUNCH_CONFIRMATION_REQUIRED",
+    }
+
+
 def test_cold_rollback_cleanup_refuses_an_active_sqlite_writer(tmp_path):
     database = tmp_path / "state.sqlite3"
     rollback = database.with_name(database.name + "-journal")

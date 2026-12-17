@@ -505,15 +505,8 @@ class SideEffectJournal:
         if not history:
             raise RecoveryError("PRIVATE_LAUNCH_PENDING_REQUIRED")
         receipts = {receipt["kind"]: receipt for receipt in history}
-        correlation = cls._private_event(binding, binding_sha, cre_policy, "pending")["correlation_id"]
         keys = {E.event_id("cre.side_effect", f"{binding.key}|{kind}") for kind in receipts}
-        found = c.execute(
-            "SELECT event_id FROM cre_events WHERE CASE WHEN json_valid(record) THEN "
-            "(type='cre.side_effect' OR json_extract(record,'$.type')='cre.side_effect') "
-            "AND json_extract(record,'$.correlation_id')=? END LIMIT ?",
-            (correlation, len(keys) + 1),
-        ).fetchall()
-        if {row[0] for row in found} != keys:
+        if cls._private_attempt_audit_ids(c, binding.expected.attempt_id, len(keys) + 1) != keys:
             raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
         for kind in _PRIVATE_LAUNCH_STATES:
             receipt = receipts.get(kind)
@@ -521,6 +514,25 @@ class SideEffectJournal:
             cls._require_private_audit(c, binding, binding_sha, cre_policy, kind,
                                        run_id=run_id, absent=receipt is None)
         return history
+
+    @staticmethod
+    def _private_attempt_audit_ids(c, attempt_id, limit):
+        prefix = E.redact_text(f"{_PRIVATE_LAUNCH_PREFIX}{attempt_id}:")[0][:120]
+        found = c.execute(
+            "SELECT event_id FROM cre_events WHERE CASE WHEN json_valid(record) THEN "
+            "(type='cre.side_effect' OR json_extract(record,'$.type')='cre.side_effect') "
+            "AND substr(json_extract(record,'$.correlation_id'),1,length(?))=? END LIMIT ?",
+            (prefix, prefix, limit),
+        ).fetchall()
+        return {row[0] for row in found}
+
+    @classmethod
+    def verify_private_launch_audit_absent(cls, c, attempt_id, nonce):
+        key = f"{_PRIVATE_LAUNCH_PREFIX}{attempt_id}:{nonce}"
+        if cls._private_attempt_audit_ids(c, attempt_id, 1) or any(c.execute(
+            "SELECT 1 FROM cre_events WHERE event_id=?", (E.event_id("cre.side_effect", f"{key}|{kind}"),),
+        ).fetchone() for kind in _PRIVATE_LAUNCH_STATES):
+            raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
 
     @staticmethod
     def _private_history(c, binding, binding_sha):

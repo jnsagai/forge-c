@@ -2077,10 +2077,18 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
         owner.clear_cold_queue_rollback(fd, marker)
         projection = _read_live_send_fence(owner, fd, marker, require_live=False, allow_adopted=True)
         product = _launch_product(projection)
-        if adopt and projection.adoption is None and not _read_private_journal(
-            journal, lambda connection: journal.has_history(connection, product["attempt_id"]),
-        ):
-            return settlement("PRIVATE_LAUNCH_CONFIRMATION_REQUIRED")
+        if adopt and projection.adoption is None:
+            def no_launch_receipt(connection):
+                if journal.has_history(connection, product["attempt_id"]):
+                    return False
+                SideEffectJournal.verify_private_launch_audit_absent(connection, product["attempt_id"], product["nonce"])
+                return True
+
+            try:
+                if _read_private_journal(journal, no_launch_receipt):
+                    return settlement("PRIVATE_LAUNCH_CONFIRMATION_REQUIRED")
+            except RecoveryError as exc:
+                raise Refused(str(exc)) from exc
         run = stack.enter_context(snapshot.directory(evidence.workspace / ".forge-run"))
         stages = stack.enter_context(snapshot.directory(evidence.detail / "stages", code=_STAGE_SLOT_CHANGED))
         product_id = product_job.verify_private_binding(run, product)
@@ -2106,16 +2114,16 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
         try:
             historical = _read_private_journal(journal, history)
         except RecoveryError as exc:
-            if adopt and str(exc) == "PRIVATE_LAUNCH_PENDING_REQUIRED":
+            if adopt and projection.adoption is None and str(exc) == "PRIVATE_LAUNCH_PENDING_REQUIRED":
                 return settlement("PRIVATE_LAUNCH_CONFIRMATION_REQUIRED")
             raise Refused(str(exc)) from exc
         current = historical[-1]
-        if adopt and current["kind"] != "confirmed":
-            return settlement("PRIVATE_LAUNCH_CONFIRMATION_REQUIRED")
         if projection.adoption is not None:
             _require(current["kind"] == "confirmed" and projection.adoption["binding_sha256"] == binding.sha256()
                      and projection.adoption["confirmation_sha256"] == digest(current)
                      and projection.adoption["run_id"] == current["run_id"], ADOPTION_HELD)
+        elif adopt and current["kind"] != "confirmed":
+            return settlement("PRIVATE_LAUNCH_CONFIRMATION_REQUIRED")
         _verify_venue(evidence.instance)
         token, _ = _credentials(snapshot, evidence.instance)
         verify_bound()
