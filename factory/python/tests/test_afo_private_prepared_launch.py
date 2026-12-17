@@ -601,7 +601,9 @@ def test_private_queue_expiry_never_publishes(native_package, monkeypatch, phase
     assert (case.verifier._QUEUE_ATTR in os.listxattr(case.root)) is (phase == "publication")
 
 
-@pytest.mark.parametrize("damage", ["copied_database", "lost_database", "missing_guard", "writer_busy"])
+@pytest.mark.parametrize("damage", [
+    "copied_database", "lost_database", "missing_guard", "missing_migration", "duplicate_migration", "writer_busy",
+])
 def test_private_queue_refuses_damaged_custody_and_busy_writer(native_package, damage):
     import shutil
     import sqlite3
@@ -622,6 +624,12 @@ def test_private_queue_refuses_damaged_custody_and_busy_writer(native_package, d
     elif damage == "missing_guard":
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("DROP TRIGGER afo_private_outbox_parked")
+    elif damage == "missing_migration":
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DELETE FROM afo_schema_version WHERE version=1")
+    elif damage == "duplicate_migration":
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("INSERT INTO afo_schema_version SELECT * FROM afo_schema_version WHERE version=1")
     saved = path.read_bytes() if path.exists() else None
     with closing(sqlite3.connect(path)) if damage == "writer_busy" else nullcontext() as blocker:
         if blocker is not None:

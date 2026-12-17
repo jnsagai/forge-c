@@ -688,9 +688,12 @@ class _ParkedIntake:
     @staticmethod
     def _check_queue(connection, marker):
         _require(_queue_schema(connection) == _prepared_queue_schema(), _QUEUE_CUSTODY)
-        schema = connection.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0]
+        versions = [row[0] for row in connection.execute(
+            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (len(MIGRATIONS) + 1,)
+        )]
         record = connection.execute("SELECT value FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()
-        _require(schema == len(MIGRATIONS) and record is not None and record["value"].encode() == marker, _QUEUE_CUSTODY)
+        _require(versions == list(range(1, len(MIGRATIONS) + 1))
+                 and record is not None and record["value"].encode() == marker, _QUEUE_CUSTODY)
 
     def _write_first_image(self):
         self._current()
