@@ -14,7 +14,7 @@ from ..fabro.private_observation import _FAILURE_REASONS
 from .durable import Refused, canonical, digest
 from .execution_lifecycle import Executions
 from .queue import (PRIVATE_ADOPTION_KIND, PRIVATE_ADOPTION_VERSION, PRIVATE_INTAKE_OUTCOME, PRIVATE_SETTLEMENT_FIELDS,
-                    PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_SCHEMA, PRIVATE_SETTLEMENT_VERSION, QueueError, Store)
+                    PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_SCHEMA, PRIVATE_SETTLEMENT_VERSION, QueueError)
 
 SETTLEMENT_HELD = "PRIVATE_PREPARED_SETTLEMENT_FENCED"
 INTAKE_VERIFIED = "PRIVATE_NATIVE_INTAKE_VERIFIED"
@@ -55,6 +55,13 @@ def _check_terminal_proof(proof):
     always_hashed = ("instance_sha256", "manifest_sha256", "adoption_sha256", "confirmation_sha256", "send_fence_sha256")
     if not all(_hash(proof[key]) for key in always_hashed):
         raise Refused(SETTLEMENT_HELD)
+    receipt_identity = proof["receipt_id"]
+    identities = [proof["receipt_directory_id"]]
+    if receipt_identity is not None:
+        identities.append(receipt_identity)
+    for identity in identities:
+        if not isinstance(identity, list) or len(identity) != 2 or any(type(number) is not int or number < 0 for number in identity):
+            raise Refused(SETTLEMENT_HELD)
     run_seq, intake_seq = proof["run_event_sequence"], proof["event_sequence"]
     if proof["native_state"] == "failed":
         if any(proof[key] is not None for key in ("event_sequence", "event_sha256", "advertised_receipt_sha256",
@@ -101,9 +108,9 @@ def _read_settlement(c, job):
     if settlement.keys() != set(PRIVATE_SETTLEMENT_FIELDS) or settlement["schema"] != PRIVATE_SETTLEMENT_SCHEMA:
         raise Refused(SETTLEMENT_HELD)
     terminal, quiet = _scoped_evidence(settlement)
-    stored_terminal, _ = _checked_evidence(c, job, "NATIVE_TERMINAL")
-    stored_quiet, _ = _checked_evidence(c, job, "QUIESCENCE")
-    if stored_terminal != terminal or stored_quiet != quiet:
+    _, terminal_sha = _checked_evidence(c, job, "NATIVE_TERMINAL")
+    _, quiet_sha = _checked_evidence(c, job, "QUIESCENCE")
+    if terminal_sha != digest(terminal) or quiet_sha != digest(quiet):
         raise Refused(SETTLEMENT_HELD)
     return settlement, sha
 
@@ -234,6 +241,8 @@ def _can_close(c, order_id, attempt):
         adoption, adoption_sha = _checked_evidence(c, job, PRIVATE_ADOPTION_KIND)
         execution = Executions._get_in(c, job)
         proof = settlement["terminal_proof"]
+        _check_terminal_proof(proof)
+        command_sha = digest({**dict(command), "payload": json.loads(command["payload"])})
         released = c.execute("SELECT holder,epoch FROM afo_resource_ownership WHERE resource='inference'").fetchone()
         return (settlement["job_id"] == adoption["job_id"] == job and settlement["order_id"] == adoption["order_id"] == order_id
                 and settlement["disposition"] == "QUALIFICATION_RECORDED" and settlement["reason"] == PRIVATE_INTAKE_OUTCOME
@@ -246,6 +255,7 @@ def _can_close(c, order_id, attempt):
                 and attempt["finished_utc"] == settlement["settled_at"] and attempt["terminal_package_status"] is None
                 and attempt["evidence_refs"][-1:] == ["private-native-settlement:" + sha]
                 and command["state"] == "ACKED" and command["ack_ref"] == "fabro_run:" + proof["run_id"]
+                and command_sha == settlement["command_sha256"]
                 and execution is not None and execution["native_run_ids"] == [proof["run_id"]] and execution["revision"] == 5
                 and execution["launch_nonce"] == settlement["nonce"] and execution["task_outcome"] == "BLOCKED"
                 and execution["terminal_reason"] == PRIVATE_INTAKE_OUTCOME
@@ -304,8 +314,8 @@ def _check_bound_settlement(owner, projection, receipt, checked, window):
 def settle_private_native(root, source, envelope, worker_grant):
     """Settle a signed adopted intake once. The durable replay performs no HTTP observation."""
     from .private_native_dispatch import _reserve_quiescent_provider
-    from .private_prepared_launch import (COMMIT_UNKNOWN, _private_terminal_scope, _read_send_projection,
-                                           _retained_private_terminal)
+    from .private_prepared_launch import (COMMIT_UNKNOWN, _QUEUE_CUSTODY, _QUEUE_NAME, _QUEUE_PENDING, _private_entry,
+                                           _private_terminal_scope, _read_send_projection, _retained_private_terminal)
     from .private_prepared_launch import datetime as authority_clock
     from .product_job import _job_id
 
@@ -369,11 +379,15 @@ def settle_private_native(root, source, envelope, worker_grant):
                     proof, verify = stack.enter_context(_retained_private_terminal(
                         source, owner, fd, snapshot, journal, projection, verify_writer, writer=True,
                     ))
-                    proof_document = asdict(proof)
+                    proof_document = json.loads(canonical(asdict(proof)))
                     _check_terminal_proof(proof_document)
                     receipt, execution = _new_settlement(c, projection, proof_document, provider, authority_clock.now(UTC).isoformat())
                     sha = digest(receipt)
-                    Store._migrate(c, through=PRIVATE_SETTLEMENT_VERSION)
+                    owner._check_existing(fd, marker, 1, check_authority=False)
+                    owner._sidecars(_QUEUE_NAME)
+                    if _private_entry(owner.directory, _QUEUE_PENDING) is not None:
+                        raise Refused(_QUEUE_CUSTODY)
+                    store._migrate_private_settlement_in(c)
                     _commit_projection(store, c, receipt, execution)
                 committed = True
 
@@ -381,7 +395,15 @@ def settle_private_native(root, source, envelope, worker_grant):
                 if version != PRIVATE_SETTLEMENT_VERSION or _read_settlement(reader, job) != (receipt, sha):
                     raise Refused(SETTLEMENT_HELD)
                 current = _read_send_projection(owner, fd, marker, reader, settlement=(receipt, sha))
-                _check_bound_settlement(owner, current, receipt, *owner.recheck())
+
+                def verify_committed():
+                    interval = owner.recheck()
+                    _check_bound_settlement(owner, current, receipt, *interval)
+                    return interval
+
+                with _retained_private_terminal(source, owner, fd, snapshot, journal, current, verify_committed,
+                                                replay=receipt["terminal_proof"]):
+                    pass
             return result(receipt, sha, replayed=False)
     except (Refused, QueueError) as exc:
         if committed or observing:

@@ -151,7 +151,8 @@ def _reserve_quiescent_provider(stack, evidence):
 
     def verify():
         try:
-            _require(os.readlink("/proc/self/ns/net") == instance.network_namespace, _PROVIDER_ACTIVE)
+            _require(_verify_venue(instance) == ipv6_configured
+                     and os.readlink("/proc/self/ns/net") == instance.network_namespace, _PROVIDER_ACTIVE)
             for sock, (inode, address) in zip(held, identities, strict=True):
                 _require(_identity(os.fstat(sock.fileno())) == inode and sock.getsockname() == address
                          and not sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN), _PROVIDER_ACTIVE)

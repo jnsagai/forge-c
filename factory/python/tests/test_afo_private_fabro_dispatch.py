@@ -1837,6 +1837,18 @@ def test_private_settlement_writer_projects_or_rolls_back_together(launch_effect
         monkeypatch.setattr(MissionLedger, "_release_private_owner_in", release)
         before = _rows(owner)
         proof = {"run_id": adopted["run_id"], "adoption_sha256": adopted["adoption_sha256"],
+                 "instance_sha256": "1" * 64, "manifest_sha256": "2" * 64, "confirmation_sha256": "3" * 64,
+                 "send_fence_sha256": "4" * 64, "job_id": projection.adoption["job_id"],
+                 "attempt_id": projection.adoption["attempt_id"], "nonce": projection.adoption["nonce"],
+                 "lease_epoch": projection.adoption["lease_epoch"], "receipt_directory_id": [1, 2],
+                 "receipt_id": [1, 3] if result == "healthy" else None,
+                 "receipt_sha256": "5" * 64 if result == "healthy" else None,
+                 "advertised_receipt_sha256": "5" * 64 if result == "healthy" else None,
+                 "receipt_at": at.isoformat() if result == "healthy" else None,
+                 "evidence_sha256": "6" * 64 if result == "healthy" else None,
+                 "event_sequence": 22 if result == "healthy" else None,
+                 "event_sha256": "7" * 64 if result == "healthy" else None,
+                 "run_event_sequence": 28 if result != "failed" else None,
                  "native_state": "failed" if result == "failed" else "succeeded",
                  "native_reason": "workflow_error" if result == "failed" else "completed",
                  "run_event_sha256": None if result == "failed" else "a" * 64,
@@ -1856,7 +1868,7 @@ def test_private_settlement_writer_projects_or_rolls_back_together(launch_effect
                                              authorize_commit=lambda: None) as (store, c, version):
                 assert version == 13
                 receipt, execution = settle._new_settlement(c, projection, proof, provider, at.isoformat())
-                queue.Store._migrate(c, through=14)
+                store._migrate_private_settlement_in(c)
                 settle._commit_projection(store, c, receipt, execution)
 
         receipt = None

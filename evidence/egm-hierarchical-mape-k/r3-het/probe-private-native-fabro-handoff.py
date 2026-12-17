@@ -2064,16 +2064,23 @@ def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adop
 
 def rehearse_terminal_settlement(executable, root, envelope, detail, journal, before, snapshot, native, outcome):
     child = """
+import json
 import os
+import socket
 import sys
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import urlsplit
 from forge_factory.afo import conductor, private_prepared_launch as prepared
 from forge_factory.afo.execution_lifecycle import Executions
 from forge_factory.afo.mission_ledger import MissionLedger
 from forge_factory.fabro import private_observation
 
-at, fault, *arguments = sys.argv[1:]
+at, fault, root, *arguments = sys.argv[1:]
+root = Path(root)
+manifest = json.loads((root / "intake/launch.json").read_bytes())
 
 class FixtureClock(datetime):
     @classmethod
@@ -2107,6 +2114,35 @@ elif fault == "forbid-http":
     def forbidden(*args, **kwargs):
         raise AssertionError("Settlement replay attempted a fresh native observation")
     private_observation.observe_run = forbidden
+elif fault in ("foreign-journal", "cancelled"):
+    observe = private_observation.observe_run
+    def control(*args, **kwargs):
+        value = observe(*args, **kwargs)
+        if fault == "cancelled":
+            return replace(value, native_state="failed", terminal=private_observation.NativeTerminal("cancelled"))
+        sidecar = root / "conductor/private-prepared.sqlite3-journal"
+        with sidecar.open("xb") as output:
+            output.write(b"foreign rollback file inserted after native observation")
+        return value
+    private_observation.observe_run = control
+elif fault == "expire-at-commit":
+    from forge_factory.afo import private_native_dispatch as sender
+    reserve = sender._reserve_quiescent_provider
+    def expire(*args, **kwargs):
+        result, verify = reserve(*args, **kwargs)
+        def verify_and_expire():
+            global at
+            verify()
+            at = manifest["expires_epoch_ms"] / 1000
+        return result, verify_and_expire
+    sender._reserve_quiescent_provider = expire
+elif fault in ("provider-v4", "provider-v6"):
+    provider = urlsplit(os.environ["FORGE_LRTX_GATEWAY_URL"])
+    family, address = (socket.AF_INET, "127.0.0.1") if fault == "provider-v4" else (socket.AF_INET6, "::1")
+    with socket.socket(family, socket.SOCK_STREAM) as peer:
+        peer.bind((address, provider.port))
+        peer.listen()
+        sys.exit(conductor.main(arguments))
 sys.exit(conductor.main(arguments))
 """
     at = before["afo_leases"][0][3] + 1
@@ -2121,7 +2157,7 @@ sys.exit(conductor.main(arguments))
     def invoke(checked_at=at, expected=0, fault="none", grant=FIXTURE_WORKER_GRANT):
         options = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
                    "--private-worker-grant", grant, "--max-cycles", "1", "--settle-private-native"]
-        run = subprocess.run(executable + ["-c", child, str(checked_at), fault, *options], cwd=REPO_ROOT,
+        run = subprocess.run(executable + ["-c", child, str(checked_at), fault, str(root), *options], cwd=REPO_ROOT,
                              capture_output=True, text=True, timeout=60, check=False)
         assert run.returncode == expected, (fault, run.returncode, run.stdout, run.stderr)
         return json.loads(run.stdout) if run.stdout else None
@@ -2132,6 +2168,21 @@ sys.exit(conductor.main(arguments))
     first = None
     try:
         if outcome == "healthy":
+            for name in ("provider-v4", "provider-v6"):
+                reply = invoke(expected=2, fault=name)
+                assert reply["status"] == "SETTLEMENT_REQUIRED" and reply["reason"] in {
+                    "PRIVATE_FABRO_DENIED_PORT_UNAVAILABLE", "PRIVATE_FABRO_PROVIDER_QUIESCENCE_UNPROVEN",
+                }
+            assert invoke(expected=2, fault="cancelled") == {
+                "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_NATIVE_TERMINAL_UNOBSERVED",
+            }
+            assert invoke(expected=2, fault="foreign-journal") == {
+                "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_QUEUE_CUSTODY_CHANGED",
+            }
+            assert sidecar.read_bytes() == b"foreign rollback file inserted after native observation"
+            sidecar.unlink()
+            assert invoke(expected=2, fault="expire-at-commit") == {"status": "SETTLEMENT_REQUIRED", "reason": EXPIRED}
+            assert not sidecar.exists() and sha256_file(queue_path) == original_queue
             for name, code in (("after-execution", 95), ("after-release", 96)):
                 assert invoke(expected=code, fault=name) is None
                 raw = sidecar.read_bytes()
@@ -2203,7 +2254,8 @@ def main():
     parser.add_argument("--terminal-settlement-outcome", choices=("healthy", "unproven", "failed"), default="healthy")
     args = parser.parse_args()
     if (args.native_terminal_evidence_proof or args.native_terminal_settlement_proof) and args.prior_intake is None:
-        parser.error("--native-terminal-evidence-proof needs --prior-intake from an earlier native order")
+        mode = "--native-terminal-settlement-proof" if args.native_terminal_settlement_proof else "--native-terminal-evidence-proof"
+        parser.error(f"{mode} needs --prior-intake from an earlier native order")
     prior_intake = args.prior_intake.read_bytes() if args.prior_intake is not None else None
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)

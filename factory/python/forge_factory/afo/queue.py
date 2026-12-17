@@ -634,9 +634,17 @@ def _private_settlement_migration():
           AND json_extract(x.record,'$.resource_lease')='HELD'
           AND json_extract(x.record,'$.execution_liveness')='LIVE')) ELSE 0 END"""
     scoped_kinds = f"'{kind}','NATIVE_TERMINAL','QUIESCENCE'"
-    evidence = exact_settlement("s.job_id=NEW.job_id AND json_extract(NEW.record,'$.job_id')=s.job_id "
-                                "AND json_extract(NEW.record,'$.settlement_sha256')=s.sha256 "
-                                "AND json_extract(NEW.record,'$.lease_epoch')=s.lease_epoch")
+    evidence = exact_settlement("""s.job_id=NEW.job_id AND json_extract(NEW.record,'$.job_id')=s.job_id
+        AND json_extract(NEW.record,'$.settlement_sha256')=s.sha256 AND json_extract(NEW.record,'$.lease_epoch')=s.lease_epoch
+        AND (NEW.kind='NATIVE_TERMINAL' AND json_extract(NEW.record,'$.schema')='forge-c/private-native-terminal/1'
+             AND json_extract(NEW.record,'$.run_id')=json_extract(s.terminal_proof,'$.run_id')
+             AND json_extract(NEW.record,'$.native_state')=json_extract(s.terminal_proof,'$.native_state')
+             AND json_extract(NEW.record,'$.native_reason')=json_extract(s.terminal_proof,'$.native_reason')
+             OR NEW.kind='QUIESCENCE' AND json_extract(NEW.record,'$.schema')='forge-c/private-native-quiescence/1'
+             AND json_extract(NEW.record,'$.evidence_ref')='private-native-quiescent:'||s.sha256
+             AND json_extract(NEW.record,'$.provider')=s.provider
+             AND EXISTS (SELECT 1 FROM afo_execution_evidence t WHERE t.job_id=s.job_id AND t.kind='NATIVE_TERMINAL'
+                         AND t.sha256=json_extract(NEW.record,'$.native_terminal_sha256')))""")
     replacing = (f"EXISTS (SELECT 1 FROM afo_execution_evidence e WHERE e.kind IN ({scoped_kinds}) "
                  "AND (e.rowid=NEW.rowid OR e.job_id=NEW.job_id AND e.kind=NEW.kind))")
     sql += guard("afo_private_settlement_insert", "afo_execution_evidence", "INSERT",
@@ -668,7 +676,9 @@ def _private_settlement_migration():
                  f"NOT ({unchanged('rowid', 'execution_id', 'job_id', 'mission_id')} AND ({quiescent} OR {execution_released}))")
 
     owner_released = exact_settlement(f"""
-        {unchanged('rowid', 'resource', 'record')} AND s.job_id=OLD.holder AND s.lease_epoch=OLD.epoch
+        {unchanged('rowid', 'resource', 'record')} AND OLD.resource='inference' AND s.job_id=OLD.holder AND s.lease_epoch=OLD.epoch
+        AND json_extract(s.inference,'$.resource')=OLD.resource AND json_extract(s.inference,'$.holder')=OLD.holder
+        AND json_extract(s.inference,'$.epoch')=OLD.epoch AND json_extract(s.inference,'$.record')=OLD.record
         AND NEW.holder IS NULL AND NEW.epoch=OLD.epoch+1
         AND NOT EXISTS (SELECT 1 FROM afo_request_ledger)
         AND NOT EXISTS (SELECT 1 FROM afo_resource_ownership g WHERE g.resource='generation' AND g.holder IS NOT NULL)
@@ -834,13 +844,16 @@ class Store:
         self.path.chmod(0o600)
 
     @staticmethod
-    def _migrate(c, *, through: int | None = None) -> None:
+    def _migrate(c, *, through: int | None = None, _settlement_writer=False) -> None:
         migrations = MIGRATIONS
         if type(through) is int and through in (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION, PRIVATE_SETTLEMENT_VERSION):
             migrations = [*MIGRATIONS, _prepared_claim_migration(extend_fence=True)]
             if through >= PRIVATE_ADOPTION_VERSION:
                 migrations.append(_private_adoption_migration())
             if through == PRIVATE_SETTLEMENT_VERSION:
+                reference = c.execute("PRAGMA database_list").fetchone()[2] == ""
+                if not reference and not _settlement_writer:
+                    raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
                 migrations.append(_private_settlement_migration())
         if through is not None and (type(through) is not int or not 1 <= through <= len(migrations)):
             raise QueueError("AFO_SCHEMA_TARGET_INVALID")
@@ -854,6 +867,13 @@ class Store:
                 for stmt in (s for s in re.split(r";[ \t]*\n", sql) if s.strip()):  # inside the IMMEDIATE tx
                     c.execute(stmt)
                 c.execute("INSERT INTO afo_schema_version VALUES (?, ?)", (v, utc_now()))
+
+    def _migrate_private_settlement_in(self, c):
+        if (c is not self._prepared_connection or not c.in_transaction
+                or c.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0] != PRIVATE_ADOPTION_VERSION
+                or not c.execute("SELECT 1 FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()):
+            raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+        self._migrate(c, through=PRIVATE_SETTLEMENT_VERSION, _settlement_writer=True)
 
     def _check_existing(self):
         import os
