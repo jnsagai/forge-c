@@ -282,3 +282,206 @@ def test_native_prepared_intake_is_read_only(native_package):
     assert result.order_id == case.signed["request"]["order_id"]
     assert result.deadline_epoch_ms == case.signed["expires_epoch_ms"]
     assert snapshot() == before
+
+
+def _replace_native_file(case, name, data):
+    from forge_factory.common import sha256_file
+
+    path = case.native_files[name]
+    path.write_bytes(data)
+    case.signed["native"]["files"][name] = sha256_file(path)
+
+
+def _resign_order(case):
+    from forge_factory.afo.durable import canonical
+    from forge_factory.lrtx import heterogeneous_preflight, swe3_order
+
+    old_seal = case.order.pop("order_sha256")
+    new_seal = swe3_order.identity(case.order)
+    assert new_seal != old_seal
+    case.order["order_sha256"] = new_seal
+    case.signed["native"]["order_sha256"] = new_seal
+    case.worker_manifest["order_sha256"] = new_seal
+    case.worker_path.write_bytes(canonical(case.worker_manifest))
+    case.signed["worker"]["cohort_manifest_sha256"] = heterogeneous_preflight.identity(case.worker_manifest)
+    _replace_native_file(case, "order", canonical(case.order))
+
+
+@pytest.mark.parametrize(("mutation", "expected"), [
+    ("digest", "PRIVATE_PREPARED_MANIFEST_INVALID"),
+    ("wrong-request", "PRIVATE_PREPARED_MANIFEST_INVALID"),
+    ("missing-scope", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
+    ("floor-invalid", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
+    ("policy-path", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
+    ("signature-path", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
+    ("wrong-approver", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
+    ("revoked", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
+    ("expired-grant", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
+    ("stale-epoch", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
+    ("malformed", "PRIVATE_PREPARED_MANIFEST_INVALID"),
+    ("lock-replaced", "OPERATIONS_LOCK_IDENTITY_CHANGED"),
+    ("manifest-symlink", "PRIVATE_PREPARED_MANIFEST_INVALID"),
+    ("manifest-hardlink", "PRIVATE_PREPARED_MANIFEST_INVALID"),
+    ("worker-digest", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
+    ("worker-window", "PRIVATE_PREPARED_EXPIRED"),
+    ("instance-id", "PRIVATE_PREPARED_INSTANCE_CHANGED"),
+    ("dirty-revision", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("wrong-author", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("wrong-profile", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("wrong-pilot", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("wrong-receipt", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("wrong-title", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("graph", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("toml", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("hook_binding", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("wrong-code-mode", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("missing-resume-identity", "PRIVATE_PREPARED_INPUT_CHANGED"),
+])
+def test_native_intake_refuses_changed_signed_or_named_inputs(native_package, monkeypatch, mutation, expected):
+    from datetime import timedelta
+
+    from forge_factory.afo import policy, private_prepared_launch as prepared
+    from forge_factory.afo.durable import Refused, canonical
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import heterogeneous_preflight
+
+    case = native_package
+    if mutation == "digest":
+        case.request["manifest_sha256"] = SHA
+    elif mutation == "wrong-request":
+        case.request["target"] = "different target"
+    elif mutation == "missing-scope":
+        del case.grant["scope"]["driver_classes"]
+        case.resign()
+    elif mutation == "floor-invalid":
+        floor_key, value = next((name, value) for name, value in policy.FLOOR.items() if isinstance(value, bool))
+        section, key = floor_key.split(".", 1)
+        case.policy[section][key] = not value
+        assert policy.floor_violations(case.policy)
+        case.resign()
+    elif mutation == "policy-path":
+        case.policy["authorization_ref"] = "../outside"
+        case.resign()
+        monkeypatch.setattr(policy, "load", lambda *_args, **_kw: pytest.fail("Lookup must follow basename validation"))
+    elif mutation == "signature-path":
+        case.grant["signature_ref"] = "../outside.sig"
+        case.resign()
+        monkeypatch.setattr(policy, "load", lambda *_args, **_kw: pytest.fail("Lookup must follow basename validation"))
+    elif mutation == "wrong-approver":
+        case.grant["approver"] = "different owner"
+        case.resign()
+    elif mutation == "revoked":
+        (case.product / "revoked.txt").write_text(case.grant["authorization_id"] + "\n")
+    elif mutation == "expired-grant":
+        case.grant["expires_utc"] = (case.now - timedelta(seconds=1)).isoformat()
+        case.resign()
+    elif mutation == "stale-epoch":
+        case.intent.set("PAUSED", actor="fixture", reason="advance epoch")
+    elif mutation == "malformed":
+        case.launch.write_bytes(b'{"schema": "first", "schema": "second"}')
+        case.request["manifest_sha256"] = sha256_file(case.launch)
+    elif mutation == "lock-replaced":
+        case.lock.rename(case.lock.with_name("prior.lock"))
+        case.lock.touch(mode=0o600)
+    elif mutation in ("manifest-symlink", "manifest-hardlink"):
+        private_copy = case.launch.with_name("original.json")
+        case.launch.rename(private_copy)
+        if mutation == "manifest-symlink":
+            case.launch.symlink_to(private_copy)
+        else:
+            case.launch.hardlink_to(private_copy)
+    elif mutation == "worker-digest":
+        case.worker_manifest["expires_epoch_ms"] += 1
+        case.worker_path.write_bytes(canonical(case.worker_manifest))
+    elif mutation == "worker-window":
+        case.worker_manifest["expires_epoch_ms"] = case.signed["expires_epoch_ms"] - 1
+        case.worker_path.write_bytes(canonical(case.worker_manifest))
+        case.signed["worker"]["cohort_manifest_sha256"] = heterogeneous_preflight.identity(case.worker_manifest)
+        case.resign()
+    elif mutation == "instance-id":
+        case.signed["fabro"]["sqlite_id"][1] += 1
+        case.resign()
+    elif mutation == "dirty-revision":
+        case.signed["native"]["factory_revision"] = "0" * 40
+        case.resign()
+    elif mutation == "wrong-author":
+        case.signed["native"]["model"] = "unapproved-model"
+        case.resign()
+    elif mutation == "wrong-profile":
+        case.signed["request"]["model_profile"] = case.request["model_profile"] = "unapproved-profile"
+        case.grant["scope"]["models"] = ["unapproved-profile"]
+        case.resign()
+    elif mutation in ("wrong-title", "wrong-pilot", "wrong-receipt"):
+        if mutation == "wrong-title":
+            case.order["display_title"] += "\ninvalid title"
+        elif mutation == "wrong-pilot":
+            case.order["pilot_operations"] = ["HAL_TIM_ErrorCallback", "LL_TIM_UnapprovedOperation"]
+            case.signed["native"]["pilot_operations"] = case.order["pilot_operations"]
+        else:
+            case.order["input_receipt"] = SHA
+            case.signed["native"]["input_receipt"] = SHA
+            case.worker_manifest["input_receipt"] = SHA
+        _resign_order(case)
+        case.resign()
+    elif mutation in ("graph", "toml", "hook_binding"):
+        old = case.native_files[mutation].read_bytes()
+        data = old.replace(b'"intake"', b'"another node"') if mutation == "hook_binding" else old + b"\n# changed\n"
+        assert data != old
+        _replace_native_file(case, mutation, data)
+        case.resign()
+    elif mutation in ("wrong-code-mode", "missing-resume-identity"):
+        record = json.loads(case.native_files["workspace_manifest"].read_bytes())
+        if mutation == "wrong-code-mode":
+            record["code_mode"] = "OTHER_MODE"
+        else:
+            del record["resume_identity"]
+        _replace_native_file(case, "workspace_manifest", canonical(record))
+        case.resign()
+    with pytest.raises(Refused, match=rf"^{expected}:"):
+        prepared.validate_prepared_launch(case.root, REPO_ROOT, case.request)
+
+
+def test_native_intake_refuses_operations_contention(native_package):
+    from forge_factory.afo.durable import Refused
+
+    case = native_package
+    with case.intent.lock(), pytest.raises(Refused, match="OPERATIONS_INTENT_BUSY"):
+        case.verifier.validate_prepared_launch(case.root, REPO_ROOT, case.request)
+
+
+@pytest.mark.parametrize("mutation", ["revocation-appeared", "directory-replaced", "expired-during-validation"])
+def test_native_intake_rechecks_authoritative_state_after_slow_checks(native_package, monkeypatch, mutation):
+    import shutil
+    from datetime import UTC, datetime, timedelta
+
+    from forge_factory.afo.durable import Refused
+
+    case = native_package
+    real_checkout = case.verifier._checkout
+    calls = 0
+
+    class ExpiredClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (case.now + timedelta(minutes=3)).astimezone(tz or UTC)
+
+    def checkout(source, expected_commit):
+        nonlocal calls
+        real_checkout(source, expected_commit)
+        calls += 1
+        if calls == 2:
+            if mutation == "revocation-appeared":
+                (case.product / "revoked.txt").write_text(case.grant["authorization_id"] + "\n")
+            elif mutation == "directory-replaced":
+                original = case.authority.with_name("old-authority")
+                case.authority.rename(original)
+                shutil.copytree(original, case.authority)
+            else:
+                monkeypatch.setattr(case.verifier, "datetime", ExpiredClock)
+
+    monkeypatch.setattr(case.verifier, "_checkout", checkout)
+    expected = {"revocation-appeared": "PRIVATE_PREPARED_AUTHORITY_CHANGED", "directory-replaced": "PRIVATE_PREPARED_INPUT_CHANGED",
+                "expired-during-validation": "PRIVATE_PREPARED_EXPIRED"}
+    with pytest.raises(Refused, match=expected[mutation]):
+        case.verifier.validate_prepared_launch(case.root, REPO_ROOT, case.request)
+    assert calls == 2

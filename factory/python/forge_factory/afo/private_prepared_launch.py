@@ -155,6 +155,9 @@ def _checkout(source, expected_commit):
 
     _require(source == REPO_ROOT and source.resolve(strict=True) == source, INPUT_CHANGED)
     _require(sys.dont_write_bytecode and sys.pycache_prefix and os.environ.get("GIT_OPTIONAL_LOCKS") == "0", INPUT_CHANGED)
+    cache = Path(sys.pycache_prefix)
+    _require(cache.is_absolute() and cache.resolve() == cache and not cache.is_relative_to(source)
+             and (not cache.exists() or (cache.is_dir() and not any(cache.iterdir()))), INPUT_CHANGED)
     _require(not (set(os.environ) & {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
                                     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
                                     "PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE"}), INPUT_CHANGED)
@@ -319,7 +322,7 @@ def _prepared_files(snapshot, native, detail, workspace, profile_id):
     _require({name: sha256_bytes(raw) for name, raw in files.items()} == native["files"], INPUT_CHANGED)
     order = _object(files["order"], 256 * 1024, INPUT_CHANGED)
     computed_seal = swe3_order.identity({key: value for key, value in order.items() if key != "order_sha256"})
-    _require(order.keys() >= {"previous"} and order["previous"] is None
+    _require(order["previous"] is None
              and order["schema"] == "forge-c/swe3-grouped-order/1" and order["phase"] == "SWE.3"
              and order["through"] == "intake" and order["profile"] == profile_id == native["profile"]
              and order["order_sha256"] == native["order_sha256"] == computed_seal
@@ -335,10 +338,11 @@ def _prepared_files(snapshot, native, detail, workspace, profile_id):
     module = swe3_module.module(archive)
     criteria = swe3_order.review_profile()
     pilot = native["pilot_operations"]
-    _require(pilot == sorted(pilot) and order["module"] == module
+    _require(pilot == sorted(pilot) and order["module"] == module and "staged_review_version" not in order
              and order["module_rules_sha256"] == swe3_module.binding(archive)
              and order["criteria_sha256"] == criteria["sha256"]
-             and order["units"] == swe3_order.selected_units(archive["units"], pilot), INPUT_CHANGED)
+             and order["units"] == swe3_order.selected_units(archive["units"], pilot)
+             and order["scope_count"] == len(pilot) and order["total_operations"] == len(archive["functions"]), INPUT_CHANGED)
     manifest = _object(files["workspace_manifest"], 256 * 1024, INPUT_CHANGED)
     inherited = {key: archive["manifest"][key] for key in swe3_order.WORKSPACE_INHERITED_FIELDS if key in archive["manifest"]}
     workspace_profile = {"id": profile_id, "version": approved["version"], "config": approved["_path"],
@@ -451,7 +455,7 @@ def validate_prepared_launch(root, source, envelope):
         with snapshot.directory(intent.path.parent) as authority_fd, intent.lock(blocking=False, dir_fd=authority_fd,
                                                                                    lock_identity=lock_id):
             return _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd)
-    except (OSError, TypeError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError, RecursionError) as exc:
+    except (OSError, TypeError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         if isinstance(exc, Refused):
             raise
         raise Refused(INPUT_CHANGED) from exc
