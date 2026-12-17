@@ -444,6 +444,48 @@ def test_dispatch_intent_refuses_unmatched_replay(reserved_intake, mutation):
     assert _rows(reserved_intake) == before
 
 
+def test_dispatch_intent_refuses_changed_receipt_with_recomputed_hash(reserved_intake):
+    reserved_intake.prepare_dispatch()
+    with closing(sqlite3.connect(reserved_intake.path)) as c, c:
+        row = c.execute("SELECT record FROM afo_execution_evidence WHERE kind=?",
+                        (prepared._DISPATCH_INTENT_KIND,)).fetchone()
+        receipt = json.loads(row[0])
+        receipt["scheduler_epoch"] += 1
+        c.execute("UPDATE afo_execution_evidence SET record=?,sha256=? WHERE kind=?",
+                  (prepared.canonical(receipt).decode(), prepared.digest(receipt), prepared._DISPATCH_INTENT_KIND))
+    before = _rows(reserved_intake)
+    with pytest.raises(Refused, match=prepared.DISPATCH_INTENT_HELD):
+        reserved_intake.prepare_dispatch()
+    assert _rows(reserved_intake) == before
+
+
+def test_dispatch_intent_replay_checks_cutoff_after_queue_descriptor_closes(reserved_intake, monkeypatch):
+    owner = reserved_intake
+    owner.prepare_dispatch()
+    before = _rows(owner)
+    now, _ = owner.recheck()
+    enrolled = owner._enrolled_queue
+    closed = False
+
+    @contextmanager
+    def close_at_cutoff():
+        nonlocal closed
+        with enrolled() as context:
+            yield context
+        closed = True
+
+    class ReplayClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now + timedelta(seconds=61) if closed else now
+
+    monkeypatch.setattr(owner, "_enrolled_queue", close_at_cutoff)
+    monkeypatch.setattr(prepared, "datetime", ReplayClock)
+    with pytest.raises(Refused, match=prepared.EXPIRED):
+        owner.prepare_dispatch()
+    assert _rows(owner) == before
+
+
 def test_dispatch_intent_requires_booking(parked):
     parked.claim()
     before = _rows(parked)
@@ -611,21 +653,30 @@ def test_private_boundary_recovers_unknown_commit_or_cleanup(private_boundary, m
 def test_private_boundary_commit_can_finish_after_wall_cutoff_but_replay_refuses(private_boundary, monkeypatch):
     parked, action, _, status = private_boundary
     now, window = parked.recheck()
-    fsync = os.fsync
+    open_connection = prepared._private_connection
     late = False
 
-    def synchronized(fd):
-        nonlocal late
-        result = fsync(fd)
-        if fd == parked.directory:
-            late = True
-        return result
+    @contextmanager
+    def delayed_commit(*args, **kwargs):
+        with open_connection(*args, **kwargs) as connection:
+            class Connection:
+                def __getattr__(self, name):
+                    return getattr(connection, name)
+
+                def execute(self, sql, parameters=()):
+                    nonlocal late
+                    result = connection.execute(sql, parameters)
+                    if sql == "COMMIT":
+                        late = True
+                    return result
+
+            yield Connection()
 
     def verify():
         return (now + timedelta(seconds=61) if late else now), window
 
     monkeypatch.setattr(parked, "recheck", verify)
-    monkeypatch.setattr(os, "fsync", synchronized)
+    monkeypatch.setattr(prepared, "_private_connection", delayed_commit)
     result = action()
     assert result["status"] == status and not result["replayed"] and late
     before = _rows(parked)

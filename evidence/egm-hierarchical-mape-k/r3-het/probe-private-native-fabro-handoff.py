@@ -774,6 +774,63 @@ conductor.main()
                             "request_rows": len(booked["afo_request_ledger"])}
     if dispatch_intent:
         last_action = "--prepare-private-dispatch"
+        late_refusals = {}
+        if dispatch_intent == "lost-response":
+            late_refusals["worker_expiry"] = invoke(["-c", """
+from datetime import datetime, timedelta
+from forge_factory.afo import conductor, private_prepared_launch as prepared
+from forge_factory.lrtx import swe3_preflight_cohort as cohort
+
+prepare = prepared._PrivateReservation.prepare_dispatch
+
+class WorkerClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.now(tz) + timedelta(hours=1)
+
+def expire_worker(*args, **kwargs):
+    result = prepare(*args, **kwargs)
+    cohort.datetime = WorkerClock
+    return result
+
+prepared._PrivateReservation.prepare_dispatch = expire_worker
+conductor.main()
+"""], 1, action=last_action)
+            assert late_refusals["worker_expiry"] == {"rejected": "PREFLIGHT_COHORT_EXPIRED"}
+            assert snapshot("after-worker-expiry") == last_snapshot
+            late_refusals["journal_history"] = invoke(["-c", """
+import os
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from forge_factory.afo import conductor, private_prepared_launch as prepared
+from forge_factory.reliability.recovery import _PRIVATE_LAUNCH_PREFIX
+
+prepare = prepared._PrivateReservation.prepare_dispatch
+journal = Path(os.environ["FORGE_STATE_DIR"]) / "supervisor/incidents.sqlite3"
+original = journal.read_bytes()
+
+def record_fixture_history(reservation, *args, **kwargs):
+    result = prepare(reservation, *args, **kwargs)
+    job = reservation.job
+    key = f"{_PRIVATE_LAUNCH_PREFIX}{job['attempt_id']}:{job['nonce']}"
+    with closing(sqlite3.connect(journal)) as connection, connection:
+        connection.execute(
+            "INSERT INTO cre_side_effects(idem_key,op_class,replay_class,status,at,receipt) VALUES (?,?,?,?,?,?)",
+            (key, "workorder_launch", "NON_REPLAYABLE", "PENDING", "fixture", "{}"),
+        )
+    return result
+
+prepared._PrivateReservation.prepare_dispatch = record_fixture_history
+try:
+    return_code = conductor.main()
+finally:
+    journal.write_bytes(original)  # Restore only this disposable test fixture after both connections close.
+raise SystemExit(return_code)
+"""], 1, action=last_action)
+            assert late_refusals["journal_history"] == {"rejected": "PRIVATE_PREPARED_CLAIM_HELD"}
+            assert snapshot("after-journal-history") == last_snapshot
+            assert sha256_file(journal) == journal_hash
         assert invoke(["-c", """
 import os
 from forge_factory.afo import conductor, private_prepared_launch as prepared
@@ -834,7 +891,7 @@ conductor.main()
                              "intent_post_commit_exit": 84 if dispatch_intent == "lost-response" else 0,
                              "intent_first_response_acknowledged": first_dispatch_response is not None, "intent_replayed": True,
                              "intent_sha256": record[3], "intent_revision": 2,
-                             "intent_execution_state": execution["execution_liveness"]}
+                             "intent_execution_state": execution["execution_liveness"], "intent_late_refusals": late_refusals}
     intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
     stopped = invoke(["-m", "forge_factory.afo.conductor"], 1, action=last_action)
     assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}

@@ -1054,11 +1054,11 @@ class _ParkedIntake:
                 checked_at, authority_window = self.recheck()
                 reservation.check_deadline(checked_at)
                 intent, replayed = reservation.prepare_dispatch(store, connection, checked_at)
-            if replayed:
-                start, end = authority_window
-                checked_at = datetime.now(UTC)
-                _require(start <= checked_at < end, EXPIRED)
-                reservation.check_deadline(checked_at)
+        if replayed:
+            start, end = authority_window
+            checked_at = datetime.now(UTC)
+            _require(start <= checked_at < end, EXPIRED)
+            reservation.check_deadline(checked_at)
         return {"status": "DISPATCH_INTENT_RECORDED", "order_id": claimed["order_id"],
                 "attempt_id": claimed["attempt_id"], "nonce": intent["nonce"], "job_id": intent["job_id"],
                 "lease_epoch": intent["lease_epoch"], "revision": intent["intent_revision"], "replayed": replayed}
