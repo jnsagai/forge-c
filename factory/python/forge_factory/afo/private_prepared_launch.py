@@ -15,6 +15,7 @@ import tomllib
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -583,6 +584,19 @@ def _private_connection(path, expected, *, readonly=False):
         yield connection
 
 
+def _queue_schema(connection):
+    return [tuple(row) for row in connection.execute(
+        "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"
+    )]
+
+
+@cache
+def _prepared_queue_schema():
+    with closing(sqlite3.connect(":memory:")) as connection:
+        Store._migrate(connection)
+        return _queue_schema(connection)
+
+
 class _ParkedIntake:
     """One verified writer using the AFO schema under the original operations fence."""
 
@@ -622,16 +636,17 @@ class _ParkedIntake:
         named = _private_entry(self.directory, name)
         expected = _object(marker, LIMIT, _QUEUE_CUSTODY)
         actual = self._anchor(fd)
+        header = os.pread(fd, 20, 0)
         _require(all(expected.get(key) == value for key, value in actual.items())
                  and set(expected) == set(actual) | {"order_id", "envelope_sha256"}
                  and canonical(expected) == marker and _queue_xattr(fd) == marker, _QUEUE_CUSTODY)
         _require(named is not None and _identity(named) == _identity(info)
-                 and os.pread(fd, 20, 0).startswith(b"SQLite format 3\x00")
-                 and os.pread(fd, 2, 18) == b"\x01\x01", _QUEUE_CUSTODY)
+                 and header.startswith(b"SQLite format 3\x00") and header[18:20] == b"\x01\x01", _QUEUE_CUSTODY)
         return expected
 
     @staticmethod
     def _check_queue(connection, marker):
+        _require(_queue_schema(connection) == _prepared_queue_schema(), _QUEUE_CUSTODY)
         schema = connection.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0]
         record = connection.execute("SELECT value FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()
         _require(schema == len(MIGRATIONS) and record is not None and record["value"].encode() == marker, _QUEUE_CUSTODY)
@@ -679,11 +694,11 @@ class _ParkedIntake:
                                          "FROM afo_work_orders WHERE order_id=?", (self.evidence.order_id,)).fetchone()
                 _require(row is not None and tuple(row) == (PRIVATE_INTAKE_SCOPE, self.request_digest,
                                                            self.evidence.manifest_sha256), _QUEUE_CUSTODY)
+            os.fsync(self.root_fd)
             self._current()
             _require(_queue_xattr(self.root_fd) == marker, _QUEUE_CUSTODY)
             self._authentic(name, fd, marker)
             self._sidecars(_QUEUE_NAME)
-            os.fsync(self.root_fd)
             os.link(name, _QUEUE_NAME, src_dir_fd=self.directory, dst_dir_fd=self.directory, follow_symlinks=False)
             os.fsync(self.directory)
             os.unlink(name, dir_fd=self.directory)
@@ -693,22 +708,19 @@ class _ParkedIntake:
     def _submit_existing(self, marker, pending):
         fd = os.open(_QUEUE_NAME, FILE_FLAGS, dir_fd=self.directory)
         with os.fdopen(fd, "rb"):
-            proof = self._authentic(_QUEUE_NAME, fd, marker, links=2 if pending else 1)
+            links = 2 if pending is not None else 1
+            proof = self._authentic(_QUEUE_NAME, fd, marker, links=links)
             if pending is not None:
                 _private_file(pending, 2)
                 _require(_identity(pending) == _identity(os.fstat(fd)), _QUEUE_CUSTODY)
                 if proof["order_id"] != self.evidence.order_id or proof["envelope_sha256"] != self.request_digest:
                     raise QueueError("CONFLICT", self.evidence.order_id)
-                self._current()
-                os.fsync(self.directory)
-                os.unlink(_QUEUE_PENDING, dir_fd=self.directory)
-                os.fsync(self.directory)
             self._current()
             self._sidecars(_QUEUE_NAME, allow_journal=True)
             anchor = Path(f"/proc/self/fd/{self.directory}") / _QUEUE_NAME
             with _private_connection(anchor, _identity(os.fstat(fd))) as connection:
                 self._current()
-                self._authentic(_QUEUE_NAME, fd, marker)
+                self._authentic(_QUEUE_NAME, fd, marker, links=links)
                 _require(_queue_xattr(self.root_fd) == marker, _QUEUE_CUSTODY)
                 self._sidecars(_QUEUE_NAME, allow_journal=True)
                 connection.execute("PRAGMA synchronous=EXTRA")
@@ -719,11 +731,19 @@ class _ParkedIntake:
                 store = Store(self.path, _prepared_connection=connection)
                 result = store._submit_in(connection, self.envelope, self.evidence.order_id, self.max_queued, private=True)
                 self._current()
-                self._authentic(_QUEUE_NAME, fd, marker)
+                self._authentic(_QUEUE_NAME, fd, marker, links=links)
                 _require(_queue_xattr(self.root_fd) == marker, _QUEUE_CUSTODY)
                 self._sidecars(_QUEUE_NAME, allow_journal=True)
                 connection.execute("COMMIT")
             os.fsync(self.directory)
+            if pending is not None:
+                self._current()
+                self._authentic(_QUEUE_NAME, fd, marker, links=links)
+                current = _private_entry(self.directory, _QUEUE_PENDING)
+                _private_file(current, links)
+                _require(_identity(current) == _identity(os.fstat(fd)), _QUEUE_CUSTODY)
+                os.unlink(_QUEUE_PENDING, dir_fd=self.directory)
+                os.fsync(self.directory)
             os.fsync(self.root_fd)
         return result
 

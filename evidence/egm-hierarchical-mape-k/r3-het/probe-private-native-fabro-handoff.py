@@ -8,9 +8,11 @@ import multiprocessing
 import os
 import shutil
 import socket
+import sqlite3
 import subprocess
+import sys
 import tempfile
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -19,7 +21,7 @@ from unittest.mock import patch
 import yaml
 
 from forge_factory.afo import authz, dispatch, policy, product_job
-from forge_factory.afo.durable import Refused, canonical
+from forge_factory.afo.durable import Refused, canonical, digest
 from forge_factory.afo.execution_lifecycle import Executions
 from forge_factory.afo.mission_ledger import MissionLedger
 from forge_factory.afo.operations import Intent
@@ -270,10 +272,46 @@ def rehearse(root, primary, peer, binary, instance, data):
                 "controller_exit": controller.exitcode, "outbox": store.commands()[0]["state"], "b1_package_digest": sealed.manifest_sha256}
 
 
+def rehearse_parked_intake(root, primary, peer, instance, data):
+    _, detail, worker, intent, epoch, native, manifests = data
+    jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
+    request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar)
+    envelope = root / "operator-request.json"
+    envelope.write_bytes(canonical(request))
+    command = [sys.executable, "-B", "-X", f"pycache_prefix={root / 'empty-bytecode'}",
+               "-m", "forge_factory.afo.cli", "submit", str(envelope), "--private-prepared-root", str(root)]
+    expected_order = order_id_for(request["tenant_scope"], request["request_id"])
+    for created in (True, False):
+        run = subprocess.run(command, cwd=REPO_ROOT, capture_output=True, text=True, timeout=30, check=False)
+        assert run.returncode == 0, (run.returncode, run.stdout, run.stderr)
+        assert json.loads(run.stdout) == {"order_id": expected_order, "created": created}
+    path = root / "conductor/private-prepared.sqlite3"
+    assert not any(path.with_name(path.name + suffix).exists() for suffix in ("-wal", "-shm", "-journal"))
+    copy = root / "offline-private-prepared.sqlite3"
+    shutil.copyfile(path, copy)
+    with closing(sqlite3.connect(f"{copy.as_uri()}?mode=ro", uri=True)) as reader:
+        rows = reader.execute("SELECT order_id,state,launch_scope,launch_envelope_sha256 FROM afo_work_orders").fetchall()
+        assert rows == [(expected_order, "QUEUED", "SWE3_INTAKE_NO_INFERENCE", digest(request))]
+        events = [row[0] for row in reader.execute("SELECT type FROM afo_lifecycle_events ORDER BY seq")]
+        assert events == ["afo.submitted", "afo.state_queued"]
+        assert reader.execute("SELECT COUNT(*) FROM afo_attempts").fetchone()[0] == 0
+        assert reader.execute("SELECT COUNT(*) FROM afo_commands_outbox").fetchone()[0] == 0
+    assert not (root / "conductor/conductor.sqlite3").exists()
+    assert native["files"] == {name: sha256_file(path) for name, path in manifests.items()}
+    for instance_row in (primary, peer):
+        inventory = instance_row[4].run_inventory()
+        assert inventory.fresh() and not inventory.rows
+    return {"schema": "forge-c/private-native-fabro-parked-intake-probe/1", "source_revision": native["factory_revision"],
+            "input_receipt": native["input_receipt"], "order_id": expected_order, "state": "QUEUED",
+            "scope": rows[0][2], "envelope_sha256": rows[0][3], "events": events, "changed_prepared_files": 0,
+            "attempts": 0, "outbox": 0, "fabro_runs": 0, "idempotent_replay": True}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
         parser.add_argument(f"--{arg}", type=Path, required=True)
+    parser.add_argument("--park-only", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -310,7 +348,10 @@ def main():
         with patch.dict(os.environ, variables, clear=True):
             data = prepare_package(root, args.architecture.resolve(strict=True), args.archive.resolve(strict=True),
                                    args.plantuml.resolve(strict=True), port)
-            result = rehearse(root, primary, peer, binary, captured, data)
+            if args.park_only:
+                result = rehearse_parked_intake(root, primary, peer, captured, data)
+            else:
+                result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port
         result["allowed_fabro_tcp_ports"] = fabro_ports
         result["landlock_network_abi"] = abi

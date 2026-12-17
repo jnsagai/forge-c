@@ -559,6 +559,80 @@ def test_private_queue_refuses_orphan_sidecar(native_package, suffix):
     assert not (directory / "private-prepared.sqlite3").exists()
 
 
+@pytest.mark.parametrize("phase", ["enrollment", "publication"])
+def test_private_queue_expiry_never_publishes(native_package, monkeypatch, phase):
+    from datetime import UTC, datetime, timedelta
+
+    from forge_factory.afo.durable import Refused
+
+    case = native_package
+    real_submit = queue.Store._submit_in
+    real_publish = case.verifier._ParkedIntake._publish
+    real_sync = os.fsync
+
+    class ExpiredClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (case.now + timedelta(minutes=3)).astimezone(tz or UTC)
+
+    def expire(*args, **kwargs):
+        result = real_submit(*args, **kwargs)
+        monkeypatch.setattr(case.verifier, "datetime", ExpiredClock)
+        return result
+
+    def expire_during_publication(owner, marker):
+        def delayed_sync(fd):
+            real_sync(fd)
+            if fd == owner.root_fd:
+                monkeypatch.setattr(case.verifier, "datetime", ExpiredClock)
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(os, "fsync", delayed_sync)
+            return real_publish(owner, marker)
+
+    if phase == "enrollment":
+        monkeypatch.setattr(queue.Store, "_submit_in", expire)
+    else:
+        monkeypatch.setattr(case.verifier._ParkedIntake, "_publish", expire_during_publication)
+    with pytest.raises(Refused, match="^PRIVATE_PREPARED_EXPIRED:"):
+        case.verifier.submit_prepared_launch(case.root, REPO_ROOT, case.request)
+    assert not (case.root / "conductor/private-prepared.sqlite3").exists()
+    assert (case.verifier._QUEUE_ATTR in os.listxattr(case.root)) is (phase == "publication")
+
+
+@pytest.mark.parametrize("damage", ["copied_database", "lost_database", "missing_guard", "writer_busy"])
+def test_private_queue_refuses_damaged_custody_and_busy_writer(native_package, damage):
+    import shutil
+    import sqlite3
+    from contextlib import closing, nullcontext
+
+    from forge_factory.afo.durable import Refused
+    from forge_factory.afo.queue import QueueError
+
+    case = native_package
+    case.verifier.submit_prepared_launch(case.root, REPO_ROOT, case.request)
+    path = case.root / "conductor/private-prepared.sqlite3"
+    if damage == "copied_database":
+        replacement = path.with_suffix(".copy")
+        shutil.copyfile(path, replacement)
+        replacement.replace(path)
+    elif damage == "lost_database":
+        path.rename(path.with_suffix(".held"))
+    elif damage == "missing_guard":
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DROP TRIGGER afo_private_outbox_parked")
+    saved = path.read_bytes() if path.exists() else None
+    with closing(sqlite3.connect(path)) if damage == "writer_busy" else nullcontext() as blocker:
+        if blocker is not None:
+            blocker.execute("BEGIN IMMEDIATE")
+            failure, code = QueueError, "PRIVATE_QUEUE_BUSY"
+        else:
+            failure, code = Refused, "PRIVATE_QUEUE_CUSTODY_CHANGED"
+        with pytest.raises(failure, match=rf"^{code}"):
+            case.verifier.submit_prepared_launch(case.root, REPO_ROOT, case.request)
+    assert (path.read_bytes() if path.exists() else None) == saved
+
+
 def test_native_intake_refuses_operations_contention(native_package):
     from forge_factory.afo.durable import Refused
 

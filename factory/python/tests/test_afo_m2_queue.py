@@ -144,9 +144,38 @@ def test_parked_intake_is_excluded_before_ordinary_lease_or_outbox(repo):
                     authorization_id="fixture", max_concurrent=1)
     with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"), store.tx() as c:
         c.execute("UPDATE afo_work_orders SET state='ADMITTED' WHERE order_id=?", (parked,))
+    with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"), store.tx() as c:
+        c.execute("INSERT INTO afo_attempts VALUES (?,?,?,?,?,NULL)",
+                  ("bypass-attempt", parked, 1, "PREPARED", "{}", NOW.isoformat()))
+    with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"), store.tx() as c:
+        c.execute("INSERT INTO afo_commands_outbox (command_id,kind,idempotency_key,order_id,fencing_epoch,payload,state,created_utc)"
+                  " VALUES (?,?,?,?,?,?,?,?)", ("bypass-command", "FABRO_LAUNCH", "key", parked, 1, "{}", "PENDING", NOW.isoformat()))
     assert store.order(parked)["state"] == "QUEUED"
     assert store.attempts(parked) == []
     assert store.commands() == []
+
+
+def test_queue_owner_migrates_existing_ordinary_orders(repo, monkeypatch):
+    from forge_factory.afo import queue
+
+    path = repo / "previous.sqlite3"
+    envelope = _env(repo)
+    order_id = queue.order_id_for(envelope["tenant_scope"], envelope["request_id"])
+    with monkeypatch.context() as previous:
+        previous.setattr(queue, "MIGRATIONS", queue.MIGRATIONS[:-1])
+        store = Store(path)
+        with store.tx() as c:
+            c.execute("INSERT INTO afo_work_orders (order_id,tenant_scope,request_id,manifest_sha256,input_manifest_ref,"
+                      "envelope,priority,state,created_utc,created_epoch) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (order_id, envelope["tenant_scope"], envelope["request_id"], envelope["manifest_sha256"],
+                       envelope["input_manifest_ref"], json.dumps(envelope), "NORMAL", "QUEUED", NOW.isoformat(), 1))
+    with pytest.raises(QueueError, match="AUTHORITATIVE_DATABASE_SCHEMA_UNAVAILABLE"):
+        Store(path, must_exist=True)
+    Store(path)
+    migrated = Store(path, must_exist=True)
+    order = migrated.next_candidate(3600)
+    assert order["order_id"] == order_id
+    assert order["launch_scope"] is None and order["launch_envelope_sha256"] is None
 
 
 def test_transitions_follow_the_contract_fsm_with_cas_and_audit(repo):
