@@ -561,6 +561,7 @@ def test_private_queue_refuses_orphan_sidecar(native_package, suffix):
 
 @pytest.mark.parametrize("phase", ["enrollment", "publication"])
 def test_private_queue_expiry_never_publishes(native_package, monkeypatch, phase):
+    import os
     from datetime import UTC, datetime, timedelta
 
     from forge_factory.afo.durable import Refused
