@@ -21,3 +21,24 @@
 The edits follow the owner's standing auto-accept instruction for proposed review fixes. The single Stage 9 re-audit determines whether the revised implementation plan clears the material findings. The linked fixtures use disposable identities and produce qualification evidence for their stated scope.
 
 [Implementation plan](../../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/het-private-dispatch.md) · [Native rehearsal and cancellation evidence](../private-launch-stage9.md)
+
+## Bounded Stage 9 re-audit
+
+The Codebase Details and Implementation Readiness Goldfish reviewed revision `a8f83c1b510fc9a71566ab645ebe19df3927d232` against combined source `c0a867171ea2cc16471511aa8e9c6ee3d75adc66`. Both held the full B2 adapter and cleared the transaction-body extraction as a separately implementable change. This consumes the re-audit for that revision. The unresolved findings prevent implementation of the affected B2 components. Revision 0.3 records the proposed decisions for subsequent scoped increments.
+
+| Residual finding | Impact and source | Proposed decision in revision 0.3 |
+| --- | --- | --- |
+| Route identity first stored too late | BLOCKER. `queue.Store.submit` creates a selectable order before `Store.admit`. | Store checked private scope and canonical envelope digest in the transaction that creates the order. Exclude marked work before ordinary selection. |
+| Scheduler takeover and partially committed intent | BLOCKER. `Store.acquire_lease` advances the epoch for a new owner. `Executions.dispatch_intent` expects a reserved record. | Allow fenced same-nonce rebinding only before a proved absent journal entry. Reuse an existing exact dispatch-intent record. Test stale-owner and terminal-projection interruptions. |
+| Provider contact before request admission | BLOCKER. `llm_gateway.py` can measure an explicit execution request against the provider before calling `request_admission.reserve`. | Refuse scoped bindings before provider discovery and measurement, with reserve and start retaining their independent backstops. |
+| Original journal custody and confirmation join | BLOCKER for Readiness and Major for Codebase Details. `CREStore` normally opens by path with creation and migrations. An ordinary pending effect has a null receipt. | Bootstrap once. Open the already enrolled journal with creation disabled and original identity checked. Bind the pending receipt before the external effect. |
+| STOP before execution liveness exists | BLOCKER. Ordinary watchdog and STOP construct default stores and use execution rows to decide terminal shutdown. | Add explicit private route selection and original lock verification to these existing entry points. Include private commands and partial reservations in effective STOP. Cancel only the exact persisted execution. |
+| Stale intake receipt and terminal projection gap | BLOCKER. The native intake receipt binds stage and order evidence. It does not carry the Fabro run identity. A fully settled execution can still have an open order after a crash. | Verify an empty slot before send and join the fresh receipt to exact native intake evidence. Rescan incomplete order and attempt closure even after execution release. |
+| Cancellation ceiling and authority after revocation | MAJOR. Existing retry counts do not cap cancellation POSTs. | Persist bounded cleanup attempts for the original signed job and keep the lease on ambiguity. |
+| Finite mission and native budget | MAJOR. The AFO fixture registers a mission separately and the native order has its own existing resume budget gate. | Derive the exact stable mission from checked scope, verify the existing mission and native resume limits, and hold before launch on mismatch. |
+
+### Independent queue change
+
+Commit `53b214ac` extracted the existing attempt transition body into a helper that accepts the caller's open transaction. The original public method still opens its own transaction and invokes the same FSM, schema and event checks. The change supplies the atomic private claim with a reusable primitive. It neither creates scoped commands nor enables dispatch. The existing queue and reconciliation suites passed all 24 cases. JUnit SHA-256 `eef0edb14550b7b8c928f13908b6126854738aa47bb1bf20bd5e113e2690abc7`.
+
+The [OCI fixture](../private-launch-stage9.md#ownership-preserving-loopback-venue) cleared the environmental check for sealed intake transport after the re-audit. The scoped adapter and EXP-001 still require their own implementation and verification.

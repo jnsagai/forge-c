@@ -216,4 +216,41 @@ PYTHONPATH="$PWD/factory/python" unshare --user --map-root-user --net -- \
   --binary "$PINNED_FABRO_BINARY" --evidence "$PRIVATE_CANCEL_RESULT"
 ```
 
-All 29 Phase A cases passed in the same rootless network setup. The rootless user mapping represented existing root-owned tools as UID 65534, which the B1 ownership checks reject. A disposable OCI network-none control preserved regular operator UID 1000 and had loopback only. Its full intake trial reached Fabro with `workflow_error` and did not verify successful B1-to-Fabro operation in that venue. Both results preserve the existing ownership requirements and leave a host-ownership-preserving, fully rehearsed venue as a B2 qualification prerequisite.
+All 29 Phase A cases passed in the same rootless network setup. The rootless user mapping represented existing root-owned tools as UID 65534, which the B1 ownership checks reject. A disposable OCI network-none control preserved regular operator UID 1000 and had loopback only. Its full intake trial reached Fabro with `workflow_error` and did not verify successful B1-to-Fabro operation in that venue. The follow-up below repeats native intake in a corrected OCI venue without changing the existing ownership requirements.
+
+## Ownership-preserving loopback venue
+
+The [venue probe](probe-private-native-fabro-venue.py) ran the same sealed handoff fixture on combined revision `c0a867171ea2cc16471511aa8e9c6ee3d75adc66` in the locally installed Ubuntu OCI image `sha256:c847a562cd51fccc7a4a756c7afe6fba01e5249a7c8d611e7501137f4bcbb7bd`. The corrected read-only container included host JDK configuration, font configuration and Java trust files alongside the pinned tools. It preserved operator UID 1000 and the Git executable's host UID 0, with zero effective capabilities and no privilege gain. Its only interface was loopback. Nonlocal IPv4 and IPv6 TCP controls both received `ENETUNREACH` before Fabro started.
+
+Two repeats with the same archived pilot produced intake evidence digest `506e6fdad11087cd59d6afcea858dcd93a565466d2f688fcf3c1a9aab6addccf` and input receipt `559391bf0d8bbedf68166c0c7e2575835d6a7d23f8e10f2b1a22c00c9dee1ddd`. Each had one original run, zero peer runs and zero model tokens. The lost-ack path kept the lease while Fabro was unobservable and released it after exact terminal proof. The five bound prepared files matched within each run. This OCI evidence establishes a reproducible venue for the fixture. The latest result has a different native evidence digest from the earlier host rehearsal, so the two venue reports do not establish matched artifact equivalence. The enrolled-worker launch, current CRE confirmation, scoped STOP and the live attachment remain under B2. [Re-audit disposition](private-dispatch-stage9/goldfish_review_report.md#bounded-stage-9-re-audit)
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Venue probe script | `33e1bb356ad569deff4361a58f0c5afebecbbe83dba754ddb2d02edd242baf75` |
+| Diagnostic rehearsal | `68a34fe7c81366bec228d1bdcafa7b597de9fb87ef5f5637eef4a1acf6ae0990` |
+| Repeat venue record | `8c6477883c44aea664a2ab1839fded5c57251d23e04d94d0d6d74120fb6f2c15` |
+| Repeat native handoff record | `a89cf83925ddcd37d3055d0d0f9babc2436c8c39a913771332c111772e684401` |
+
+Set the variables to the pinned runtime and private snapshot paths. The architecture input root contains the accepted SWE.2 directory and its sibling SWE.1 workspace and delivered files. The archive input is the detailed-design directory of TIM SWE.3 run 24. Use a fresh writable scratch directory with mode 0700 owned by the operator. Supply the linked worktree's common Git directory and the Python virtual environment and its interpreter base as read-only mounts at their original absolute paths.
+
+```bash
+docker run --rm --pull=never --network=none --user 1000:1000 \
+  --cap-drop=ALL --security-opt=no-new-privileges --read-only --shm-size=512m \
+  --tmpfs /tmp:rw,nosuid,nodev,size=128m --workdir "$COMBINED_CHECKOUT" \
+  -e "PYTHONPATH=$COMBINED_CHECKOUT/factory/python" \
+  -v /usr:/usr:ro -v /etc/alternatives:/etc/alternatives:ro \
+  -v /etc/java-11-openjdk:/etc/java-11-openjdk:ro -v /etc/fonts:/etc/fonts:ro \
+  -v /etc/ssl/certs/java:/etc/ssl/certs/java:ro \
+  -v "$COMMON_GIT:$COMMON_GIT:ro" -v "$COMBINED_CHECKOUT:$COMBINED_CHECKOUT:ro" \
+  -v "$REVIEW_PROBES:$REVIEW_PROBES:ro" -v "$FACTORY_VENV:$FACTORY_VENV:ro" \
+  -v "$PYTHON_BASE:$PYTHON_BASE:ro" -v "$PINNED_FABRO_BINARY:$PINNED_FABRO_BINARY:ro" \
+  -v "$ARCHITECTURE_INPUT_ROOT:$ARCHITECTURE_INPUT_ROOT:ro" \
+  -v "$PRIVATE_NATIVE_DETAIL:$PRIVATE_NATIVE_DETAIL:ro" \
+  -v "$PINNED_PLANTUML_JAR:$PINNED_PLANTUML_JAR:ro" -v "$PRIVATE_TEST_SCRATCH:/scratch:rw" \
+  sha256:c847a562cd51fccc7a4a756c7afe6fba01e5249a7c8d611e7501137f4bcbb7bd \
+  "$FACTORY_VENV/bin/python" -B -X pycache_prefix=/scratch/empty-bytecode \
+  "$REVIEW_PROBES/probe-private-native-fabro-venue.py" --venue-evidence /scratch/venue.json \
+  --binary "$PINNED_FABRO_BINARY" --archive "$PRIVATE_NATIVE_DETAIL" \
+  --architecture "$APPROVED_SWE2_ARCHITECTURE" --plantuml "$PINNED_PLANTUML_JAR" \
+  --evidence /scratch/result.json
+```
