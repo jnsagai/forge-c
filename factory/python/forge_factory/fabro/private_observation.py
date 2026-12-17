@@ -1,0 +1,293 @@
+"""Read-only evidence from the originally enrolled local Fabro process."""
+
+import hashlib
+import os
+import re
+import stat
+import subprocess
+import time
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+import httpx
+
+from ..afo.durable import Refused, strict_json
+from ..lrtx import provider_process
+from .client import FabroClient, FabroUnavailable
+
+
+RUN_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+LOOPBACK = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})")
+BEARER = re.compile(r"[A-Za-z0-9._~+/\-]+=*")
+NATIVE_STATES = frozenset({"submitted", "pending", "runnable", "starting", "running", "blocked", "paused",
+                           "removing", "succeeded", "failed", "dead"})
+OBSERVATION_SECONDS = 6.0
+SYSTEM_BYTES = 16 * 1024
+DETAIL_BYTES = 256 * 1024
+GRAPH_BYTES = 512 * 1024
+
+
+@dataclass(frozen=True)
+class PrivateFabroInstance:
+    base_url: str
+    version: str
+    pid: int
+    boot_id: str
+    start_ticks: str
+    uid: int
+    network_namespace: str
+    executable: str
+    executable_sha256: str
+    executable_id: tuple[int, int]
+    storage: str
+    storage_id: tuple[int, int]
+    sqlite_id: tuple[int, int]
+    listener_inode: str
+
+
+@dataclass(frozen=True)
+class ExpectedRun:
+    work_order: str
+    attempt_id: str
+    job_id: str
+    nonce: str
+    workspace: str
+    graph_sha256: str
+
+
+@dataclass(frozen=True)
+class ObservedRun:
+    instance: PrivateFabroInstance
+    run_id: str
+    native_state: str
+    workspace: str
+    labels: tuple[tuple[str, str], ...]
+    graph_sha256: str
+    observed_monotonic: float
+    observed_boottime: float
+
+
+def _file_id(info):
+    return info.st_dev, info.st_ino
+
+
+def _file_revision(info):
+    return _file_id(info), info.st_size, info.st_ctime_ns, info.st_mtime_ns
+
+
+@contextmanager
+def _directory(path):
+    if path.anchor != "/" or ".." in path.parts:
+        raise Refused("PRIVATE_FABRO_PATH_INVALID")
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    descriptor = os.open("/", flags)
+    try:
+        for component in path.parts[1:]:
+            child = os.open(component, flags, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        yield descriptor
+    finally:
+        os.close(descriptor)
+
+
+def _running_process(pid, process):
+    identity = provider_process.identity(pid)
+    if not identity or identity["state"] == "Z" or identity["uid"] != os.getuid():
+        raise Refused("PRIVATE_FABRO_PROCESS_UNAVAILABLE")
+    net = os.readlink(process / "ns/net")
+    if net != os.readlink("/proc/self/ns/net"):
+        raise Refused("PRIVATE_FABRO_NETWORK_NAMESPACE_CHANGED")
+    return identity["boot_id"], identity["start_ticks"], identity["uid"], net
+
+
+def _executable_identity(process, executable):
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with _directory(executable.parent) as parent, ExitStack() as stack:
+        expected = os.open(executable.name, flags, dir_fd=parent)
+        stack.callback(os.close, expected)
+        # Linux publishes the actual executing file through this procfs link.
+        image = stack.enter_context(os.fdopen(os.open(process / "exe", os.O_RDONLY | os.O_NONBLOCK), "rb"))
+        pinned, actual = os.fstat(expected), os.fstat(image.fileno())
+        if not stat.S_ISREG(actual.st_mode) or _file_id(pinned) != _file_id(actual):
+            raise Refused("PRIVATE_FABRO_EXECUTABLE_CHANGED")
+        digest = hashlib.file_digest(image, "sha256").hexdigest()
+        current = os.stat(executable.name, dir_fd=parent, follow_symlinks=False)
+        if (_file_revision(os.fstat(image.fileno())) != _file_revision(actual)
+                or _file_revision(os.fstat(expected)) != _file_revision(pinned)
+                or _file_id(current) != _file_id(actual) or _file_id((process / "exe").stat()) != _file_id(actual)):
+            raise Refused("PRIVATE_FABRO_EXECUTABLE_CHANGED")
+        return digest, _file_id(actual)
+
+
+def _runtime_storage(process, storage, port):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    with _directory(storage) as root, ExitStack() as stack:
+        root_info = os.fstat(root)
+        if root_info.st_uid != os.getuid() or root_info.st_mode & 0o077:
+            raise Refused("PRIVATE_FABRO_STORAGE_UNAVAILABLE")
+        db_dir = os.open("db", flags, dir_fd=root)
+        stack.callback(os.close, db_dir)
+        db = os.open("fabro.sqlite3", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=db_dir)
+        stack.callback(os.close, db)
+        db_info = os.fstat(db)
+        if not stat.S_ISREG(db_info.st_mode) or db_info.st_uid != os.getuid() or os.pread(db, 16, 0) != b"SQLite format 3\0":
+            raise Refused("PRIVATE_FABRO_DATABASE_UNAVAILABLE")
+
+        local = f"0100007F:{port:04X}"
+        rows = (process / "net/tcp").read_text().splitlines()[1:]
+        listeners = [row[9] for line in rows if (row := line.split())[1] == local and row[3] == "0A"]
+        if len(listeners) != 1:
+            raise Refused("PRIVATE_FABRO_LISTENER_UNAVAILABLE")
+        listener = listeners[0]
+        database_held = listener_held = False
+        for entry in (process / "fd").iterdir():
+            try:
+                target = os.readlink(entry)
+                if target == f"socket:[{listener}]":
+                    listener_held = True
+                elif target == str(storage / "db/fabro.sqlite3") and _file_id(entry.stat()) == _file_id(db_info):
+                    database_held = True
+            except FileNotFoundError:
+                continue  # Transient server descriptors can close during enumeration.
+        if not listener_held or not database_held:
+            raise Refused("PRIVATE_FABRO_RUNTIME_CUSTODY_CHANGED")
+        with _directory(storage) as current:
+            db_now = os.stat("fabro.sqlite3", dir_fd=db_dir, follow_symlinks=False)
+            if (_file_id(os.fstat(current)) != _file_id(root_info)
+                    or _file_id(os.stat("db", dir_fd=current, follow_symlinks=False)) != _file_id(os.fstat(db_dir))
+                    or _file_id(db_now) != _file_id(db_info)):
+                raise Refused("PRIVATE_FABRO_STORAGE_CHANGED")
+        return _file_id(root_info), _file_id(db_info), listener
+
+
+def _snapshot(pid, base_url, storage, executable, version):
+    endpoint = LOOPBACK.fullmatch(base_url) if isinstance(base_url, str) else None
+    if not endpoint or int(endpoint[1]) > 65535:
+        raise Refused("PRIVATE_FABRO_ENDPOINT_INVALID")
+    process = Path(f"/proc/{pid}")
+    try:
+        before = _running_process(pid, process)
+        binary_sha, binary_id = _executable_identity(process, executable)
+        storage_id, sqlite_id, listener = _runtime_storage(process, storage, int(endpoint[1]))
+        if _running_process(pid, process) != before:
+            raise Refused("PRIVATE_FABRO_PROCESS_CHANGED")
+        return PrivateFabroInstance(base_url, version, pid, *before, str(executable), binary_sha, binary_id,
+                                    str(storage), storage_id, sqlite_id, listener)
+    except (OSError, IndexError, UnicodeError):
+        raise Refused("PRIVATE_FABRO_RUNTIME_UNAVAILABLE") from None
+
+
+def capture_instance(process, base_url, storage, executable, version):
+    """Capture the original live child for the owner to bind to its launch scope."""
+    if not isinstance(process, subprocess.Popen) or process.poll() is not None:
+        raise Refused("PRIVATE_FABRO_ORIGINAL_CHILD_REQUIRED")
+    snapshot = _snapshot(process.pid, base_url, Path(storage), Path(executable), version)
+    if process.poll() is not None:
+        raise Refused("PRIVATE_FABRO_ORIGINAL_CHILD_REQUIRED")
+    return snapshot
+
+
+def _revalidate(instance):
+    observed = _snapshot(instance.pid, instance.base_url, Path(instance.storage), Path(instance.executable), instance.version)
+    if observed != instance:
+        raise Refused("PRIVATE_FABRO_INSTANCE_CHANGED")
+
+
+def _remaining(start, boot_start):
+    elapsed = max(time.monotonic() - start, time.clock_gettime(time.CLOCK_BOOTTIME) - boot_start)
+    if not 0 <= elapsed < OBSERVATION_SECONDS:
+        raise Refused("PRIVATE_FABRO_OBSERVATION_TIMEOUT")
+    return OBSERVATION_SECONDS - elapsed
+
+
+def _labels(row):
+    labels = row.get("labels")
+    if not isinstance(labels, dict) or any(not isinstance(key, str) or not isinstance(value, str) for key, value in labels.items()):
+        raise Refused("PRIVATE_FABRO_LABELS_INVALID")
+    return labels
+
+
+def _exact_run(row, expected_id, workspace, labels):
+    observed_labels = _labels(row)
+    if (row.get("id") != expected_id or row.get("source_directory") != workspace
+            or any(observed_labels.get(key) != value for key, value in labels.items())):
+        raise Refused("PRIVATE_FABRO_RUN_MISMATCH")
+    lifecycle = row.get("lifecycle")
+    status = lifecycle.get("status") if isinstance(lifecycle, dict) else None
+    state = status.get("kind") if isinstance(status, dict) else None
+    if not isinstance(state, str) or state not in NATIVE_STATES:
+        raise Refused("PRIVATE_FABRO_RUN_STATE_INVALID")
+    return state
+
+
+def _read_object(observer, path, *, timeout_s, max_bytes):
+    raw = observer.bounded_get(path, timeout_s=timeout_s, max_bytes=max_bytes)
+    try:
+        value = strict_json(raw.decode("utf-8"), max_bytes)
+    except (Refused, UnicodeError):
+        raise Refused("PRIVATE_FABRO_RESPONSE_INVALID") from None
+    if not isinstance(value, dict):
+        raise Refused("PRIVATE_FABRO_RESPONSE_INVALID")
+    return value
+
+
+def observe_run(instance, expected, *, token, returned_id=None):
+    """Return exact read-only evidence, or None for a fresh view with no candidate."""
+    if not isinstance(token, str) or not BEARER.fullmatch(token):
+        raise Refused("PRIVATE_FABRO_CREDENTIAL_REQUIRED")
+    labels = {"forge": expected.work_order, "afo_attempt": expected.attempt_id,
+              "afo_agent": expected.job_id, "afo_nonce": expected.nonce}
+    if not isinstance(expected.workspace, str):
+        raise Refused("PRIVATE_FABRO_EXPECTATION_INVALID")
+    workspace = Path(expected.workspace)
+    if (any(not isinstance(value, str) or not value for value in labels.values())
+            or not isinstance(expected.graph_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", expected.graph_sha256)
+            or str(workspace) != expected.workspace or not workspace.is_absolute()
+            or workspace.resolve() != workspace or returned_id is not None
+            and (not isinstance(returned_id, str) or not RUN_ID.fullmatch(returned_id))):
+        raise Refused("PRIVATE_FABRO_EXPECTATION_INVALID")
+
+    start, boot = time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME)
+    _revalidate(instance)
+    result = None
+    try:
+        with FabroClient(instance.base_url, token=token, trust_env=False) as observer:
+            info = _read_object(observer, "/api/v1/system/info", timeout_s=_remaining(start, boot), max_bytes=SYSTEM_BYTES)
+            if (info.get("version") != instance.version or info.get("storage_engine") != "sqlite"
+                    or info.get("storage_dir") != instance.storage):
+                raise Refused("PRIVATE_FABRO_SERVER_INFO_MISMATCH")
+            inventory = observer.run_inventory(include_archived=True, timeout_s=_remaining(start, boot))
+            candidates = []
+            for row in inventory.rows:
+                row_labels = _labels(row)
+                if any(row_labels.get(key) == labels[key] for key in ("afo_attempt", "afo_agent", "afo_nonce")):
+                    candidates.append(row)
+                elif returned_id is not None and row["id"] == returned_id:
+                    raise Refused("PRIVATE_FABRO_RUN_MISMATCH")
+            if len(candidates) > 1:
+                raise Refused("PRIVATE_FABRO_RUN_AMBIGUOUS")
+            if candidates:
+                row, = candidates
+                run_id = row["id"]
+                if not RUN_ID.fullmatch(run_id) or returned_id is not None and returned_id != run_id:
+                    raise Refused("PRIVATE_FABRO_RUN_MISMATCH")
+                _exact_run(row, run_id, expected.workspace, labels)
+                detail = _read_object(observer, f"/api/v1/runs/{run_id}", timeout_s=_remaining(start, boot), max_bytes=DETAIL_BYTES)
+                state = _exact_run(detail, run_id, expected.workspace, labels)
+                graph = observer.bounded_get(f"/api/v1/runs/{run_id}/graph/source",
+                                             timeout_s=_remaining(start, boot), max_bytes=GRAPH_BYTES)
+                graph_sha = hashlib.sha256(graph).hexdigest()
+                if graph_sha != expected.graph_sha256:
+                    raise Refused("PRIVATE_FABRO_GRAPH_MISMATCH")
+                result = ObservedRun(instance, run_id, state, expected.workspace, tuple(labels.items()), graph_sha,
+                                     inventory.observed_monotonic, inventory.observed_boottime)
+    except (FabroUnavailable, httpx.HTTPError, OSError):
+        raise Refused("PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE") from None
+
+    _revalidate(instance)
+    _remaining(start, boot)
+    if not inventory.include_archived or not inventory.fresh():
+        raise Refused("PRIVATE_FABRO_INVENTORY_STALE")
+    return result

@@ -2,6 +2,7 @@
 
 Only endpoints observed on the installed server are used:
   GET /health, GET /api/v1/system/info, GET /api/v1/runs, GET /api/v1/runs/{id},
+  GET /api/v1/runs/{id}/graph/source,
   GET /api/v1/runs/{id}/events?since_seq&limit (ordered, seq-numbered),
   GET /api/v1/runs/{id}/usage, POST /api/v1/runs/{id}/cancel.
 No undocumented DB access, no UI scraping.
@@ -89,6 +90,7 @@ class FabroClient:
         token: str | None = None,
         timeout: float = 5.0,
         transport: httpx.BaseTransport | None = None,
+        *, trust_env: bool = True,
     ):
         url = (base_url or os.environ.get("FORGE_FABRO_URL") or DEFAULT_URL).rstrip("/")
         if url.endswith("/api/v1"):
@@ -105,7 +107,7 @@ class FabroClient:
         ).encode()).hexdigest()
         headers = {"Authorization": f"Bearer {token}"} if token else {}
         self._inventory_transport = transport
-        self._http = httpx.Client(base_url=url, headers=headers, timeout=timeout, transport=transport)
+        self._http = httpx.Client(base_url=url, headers=headers, timeout=timeout, transport=transport, trust_env=trust_env)
 
     def close(self):
         self._http.close()
@@ -134,6 +136,41 @@ class FabroClient:
 
     def system_info(self) -> dict:
         return self._get("/api/v1/system/info")
+
+    def bounded_get(self, path: str, *, timeout_s: float, max_bytes: int) -> bytes:
+        """Read exact response bytes from the selected Fabro without proxies or redirects."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise FabroUnavailable("BOUNDED_GET_SYNC_IN_ASYNC_CONTEXT")
+        if (not path.startswith("/api/v1/") or type(timeout_s) not in (int, float) or not 0 < timeout_s <= 10
+                or type(max_bytes) is not int or not 0 < max_bytes <= 512 * 1024):
+            raise FabroUnavailable("BOUNDED_GET_LIMIT_INVALID")
+        if self._inventory_transport is not None and not isinstance(self._inventory_transport, httpx.AsyncBaseTransport):
+            raise FabroUnavailable("BOUNDED_GET_ASYNC_TRANSPORT_UNSUPPORTED")
+
+        async def read():
+            async with asyncio.timeout(timeout_s), httpx.AsyncClient(
+                base_url=self._http.base_url, headers={**self._http.headers, "accept-encoding": "identity"},
+                timeout=timeout_s, transport=self._inventory_transport, trust_env=False, follow_redirects=False,
+            ) as transport, transport.stream("GET", path) as response:
+                if response.status_code != 200 or response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise FabroUnavailable("BOUNDED_GET_RESPONSE_REFUSED")
+                content = bytearray()
+                async for block in response.aiter_raw(chunk_size=65536):
+                    if len(content) + len(block) > max_bytes:
+                        raise FabroUnavailable("BOUNDED_GET_BODY_LIMIT")
+                    content.extend(block)
+                return bytes(content)
+
+        try:
+            return asyncio.run(read())
+        except TimeoutError:
+            raise FabroUnavailable("BOUNDED_GET_TIMEOUT") from None
+        except httpx.HTTPError:
+            raise FabroUnavailable("BOUNDED_GET_TRANSPORT_UNAVAILABLE") from None
 
     def list_runs(self, limit: int = 50, status: str | None = None) -> list[dict]:
         return self._get("/api/v1/runs", **{"page[limit]": limit, "status": status}).get("data", [])

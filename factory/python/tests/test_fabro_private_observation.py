@@ -1,0 +1,279 @@
+import asyncio
+import importlib.util
+import json
+import os
+import socket
+import time
+from contextlib import ExitStack
+from dataclasses import replace
+from hashlib import sha256
+from pathlib import Path
+
+import httpx
+import pytest
+
+from forge_factory.afo.durable import Refused
+from forge_factory.common import REPO_ROOT
+from forge_factory.fabro import private_observation as private
+from forge_factory.fabro.client import FabroClient
+
+
+GRAPH = b"digraph marker { start -> exit }\n"
+TOKEN = "probe-token"
+
+
+def streamed(value, *, status=200, headers=None):
+    raw = value if isinstance(value, bytes) else json.dumps(value).encode()
+    return httpx.Response(status, stream=httpx.ByteStream(raw), headers=headers)
+
+
+class Catalog:
+    def __init__(self, work):
+        self.work = str(work)
+        self.labels = {"forge": "order", "afo_attempt": "attempt", "afo_agent": "job", "afo_nonce": "nonce"}
+        self.rows = [self.row()]
+        self.detail = self.row(state="running")
+        self.graph = GRAPH
+        self.calls = []
+
+    def row(self, run_id="run-1", *, state="submitted", work=None):
+        return {"id": run_id, "labels": self.labels.copy(), "source_directory": work or self.work,
+                "lifecycle": {"status": {"kind": state}}}
+
+    async def request(self, request):
+        path = request.url.path
+        self.calls.append((request.method, path))
+        assert request.method == "GET" and request.headers["authorization"] == "Bearer " + TOKEN
+        if path == "/api/v1/system/info":
+            return streamed({"version": "0.362.0-nightly.0", "storage_engine": "sqlite", "storage_dir": self.work})
+        if path == "/api/v1/runs":
+            return streamed({"data": self.rows, "meta": {"total": len(self.rows), "has_more": False}})
+        if path == "/api/v1/runs/run-1":
+            return streamed(self.detail)
+        if path == "/api/v1/runs/run-1/graph/source":
+            return streamed(self.graph)
+        pytest.fail(f"Unexpected request: {path}")
+
+
+@pytest.fixture
+def observer(tmp_path, monkeypatch):
+    catalog = Catalog(tmp_path)
+    instance = private.PrivateFabroInstance("http://127.0.0.1:7777", "0.362.0-nightly.0", 10, "boot", "100", 1, "net",
+                                           "/example/fabro", "binary-sha", (1, 2), str(tmp_path), (1, 3), (1, 4), "55")
+    expected = private.ExpectedRun("order", "attempt", "job", "nonce", str(tmp_path), sha256(GRAPH).hexdigest())
+    checks = []
+
+    def pinned(base_url, *, token, trust_env):
+        assert base_url == instance.base_url and trust_env is False
+        return FabroClient(base_url, token=token, trust_env=trust_env, transport=httpx.MockTransport(catalog.request))
+
+    monkeypatch.setattr(private, "FabroClient", pinned)
+    monkeypatch.setattr(private, "_revalidate", checks.append)
+    return catalog, instance, expected, checks
+
+
+def test_observation_uses_exact_immutable_identity_and_current_lifecycle(observer):
+    catalog, instance, expected, checks = observer
+    result = private.observe_run(instance, expected, token=TOKEN, returned_id="run-1")
+    assert result.instance == instance and result.run_id == "run-1" and result.native_state == "running"
+    assert result.graph_sha256 == expected.graph_sha256 and dict(result.labels) == catalog.labels
+    assert checks == [instance, instance]
+
+
+def test_complete_fresh_inventory_without_candidate_keeps_returned_id_uncertain(observer):
+    catalog, instance, expected, checks = observer
+    catalog.rows = []
+    assert private.observe_run(instance, expected, token=TOKEN, returned_id="missing") is None
+    assert checks == [instance, instance]
+    assert len(catalog.calls) == 3
+
+
+@pytest.mark.parametrize("problem, reason", [
+    ("missing_label_map", "LABELS_INVALID"), ("malformed_label_map", "LABELS_INVALID"),
+    ("foreign_source", "RUN_MISMATCH"), ("foreign_detail", "RUN_MISMATCH"),
+    ("graph", "GRAPH_MISMATCH"), ("returned_id", "RUN_MISMATCH"),
+    ("known_foreign_returned_id", "RUN_MISMATCH"), ("duplicate", "RUN_AMBIGUOUS"),
+    ("state", "RUN_STATE_INVALID"), ("run_path", "RUN_MISMATCH"),
+    ("unsafe_returned_id", "EXPECTATION_INVALID"), ("empty_credential", "CREDENTIAL_REQUIRED"),
+])
+def test_invalid_observations_are_never_adoptable(observer, problem, reason):
+    catalog, instance, expected, _ = observer
+    returned_id, token = "run-1", TOKEN
+    if problem == "missing_label_map":
+        unrelated = catalog.row("unrelated")
+        unrelated.pop("labels")
+        catalog.rows.append(unrelated)
+    elif problem == "malformed_label_map":
+        unrelated = catalog.row("unrelated")
+        unrelated["labels"] = {"unrelated": True}
+        catalog.rows.append(unrelated)
+    elif problem == "foreign_source":
+        catalog.rows[0]["source_directory"] = "/foreign"
+    elif problem == "foreign_detail":
+        catalog.detail["labels"]["afo_agent"] = "foreign"
+    elif problem == "graph":
+        catalog.graph = GRAPH + b"changed"
+    elif problem == "returned_id":
+        returned_id = "run-2"
+    elif problem == "known_foreign_returned_id":
+        other = catalog.row("foreign")
+        other["labels"] = {"forge": "foreign"}
+        catalog.rows = [other]
+        returned_id = "foreign"
+    elif problem == "duplicate":
+        catalog.rows.append(catalog.row("run-2"))
+    elif problem == "state":
+        catalog.detail["lifecycle"]["status"]["kind"] = "invalid"
+    elif problem == "run_path":
+        catalog.rows[0]["id"] = "../foreign"
+        returned_id = None
+    elif problem == "unsafe_returned_id":
+        returned_id = "../foreign"
+    else:
+        token = ""
+    with pytest.raises(Refused, match=reason):
+        private.observe_run(instance, expected, token=token, returned_id=returned_id)
+    if problem in ("unsafe_returned_id", "empty_credential"):
+        assert catalog.calls == []
+
+
+@pytest.mark.parametrize("problem", ["credentials", "incomplete", "oversized", "compressed", "malformed_json"])
+def test_http_errors_and_unbounded_or_ambiguous_responses_refuse(observer, monkeypatch, problem):
+    catalog, instance, expected, _ = observer
+    original = catalog.request
+
+    async def refused(request):
+        route = request.url.path
+        if problem == "credentials":
+            return streamed({"ignored": TOKEN}, status=401)
+        if problem == "incomplete" and route == "/api/v1/runs":
+            return streamed({"data": [], "meta": {"has_more": True}})
+        if problem == "oversized" and route.endswith("/graph/source"):
+            return streamed(b"x" * (private.GRAPH_BYTES + 1))
+        if problem == "compressed" and route.endswith("/graph/source"):
+            return streamed(GRAPH, headers={"Content-Encoding": "gzip"})
+        if problem == "malformed_json" and route == "/api/v1/runs/run-1":
+            return streamed(f'{{"{TOKEN}":1,"{TOKEN}":2}}'.encode())
+        return await original(request)
+
+    monkeypatch.setattr(catalog, "request", refused)
+    reason = "RESPONSE_INVALID" if problem == "malformed_json" else "HTTP_OBSERVATION_UNAVAILABLE"
+    with pytest.raises(Refused, match=reason) as exc:
+        private.observe_run(instance, expected, token=TOKEN)
+    assert TOKEN not in str(exc.value)
+
+
+@pytest.mark.parametrize("has_candidate", [False, True])
+def test_freshness_is_rechecked_after_final_instance_validation(observer, monkeypatch, has_candidate):
+    catalog, instance, expected, checks = observer
+    if not has_candidate:
+        catalog.rows = []
+    clock = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: clock + (1.1 if len(checks) == 2 else 0))
+    with pytest.raises(Refused, match="INVENTORY_STALE"):
+        private.observe_run(instance, expected, token=TOKEN)
+
+
+def test_observation_deadline_counts_time_spent_revalidating_the_runtime(observer, monkeypatch):
+    _, instance, expected, checks = observer
+    system_clock = time.clock_gettime
+    boot = system_clock(time.CLOCK_BOOTTIME)
+
+    def clock(clock_id):
+        if clock_id == time.CLOCK_BOOTTIME:
+            return boot + (6.1 if len(checks) == 2 else 0)
+        return system_clock(clock_id)
+
+    monkeypatch.setattr(time, "clock_gettime", clock)
+    with pytest.raises(Refused, match="OBSERVATION_TIMEOUT"):
+        private.observe_run(instance, expected, token=TOKEN)
+
+
+def test_slow_stream_has_a_cancellable_total_deadline():
+    class Slow(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(10):
+                await asyncio.sleep(.03)
+                yield b"part"
+
+    with FabroClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, stream=Slow()))) as api:
+        with pytest.raises(private.FabroUnavailable, match="BOUNDED_GET_TIMEOUT"):
+            api.bounded_get("/api/v1/runs/run-1/graph/source", timeout_s=.08, max_bytes=1024)
+
+
+@pytest.fixture
+def lab():
+    selected = os.environ.get("FORGE_PRIVATE_FABRO_BINARY")
+    if not selected:
+        pytest.skip("Set FORGE_PRIVATE_FABRO_BINARY for the disposable authenticated Fabro tests")
+    spec = importlib.util.spec_from_file_location("fabro_identity_fixture", REPO_ROOT / "evidence/egm-hierarchical-mape-k"
+                                                 / "r3-het/probe-private-fabro-identity.py")
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    return probe, Path(selected).resolve(strict=True)
+
+
+def test_live_private_observer_pins_process_listener_database_and_graph(tmp_path, lab):
+    probe, binary = lab
+    with ExitStack() as stack:
+        provider = stack.enter_context(socket.socket())
+        provider.bind(("127.0.0.1", 0))
+        provider.listen()
+        one = stack.enter_context(probe.instance(binary, tmp_path / "one", provider.getsockname()[1]))
+        two = stack.enter_context(probe.instance(binary, tmp_path / "two", provider.getsockname()[1]))
+        seeded = []
+        for item, name in ((one, "work-a"), (two, "work-b")):
+            process, base, token, storage, _, info = item
+            storage.chmod(0o700)
+            with httpx.Client(base_url=base, headers={"Authorization": f"Bearer {token}"}, trust_env=False) as api:
+                _, run_id = probe.marker(api, tmp_path / name)
+            capture = private.capture_instance(process, base, storage, binary, info["version"])
+            seeded.append((capture, run_id, token))
+
+        instance, run_id, token = seeded[0]
+        peer, peer_run, wrong_token = seeded[1]
+        labels = probe.LABELS
+        expected = private.ExpectedRun(labels["forge"], labels["afo_attempt"], labels["afo_agent"], labels["afo_nonce"],
+                                      str(tmp_path / "work-a"), sha256(probe.GRAPH.encode()).hexdigest())
+        observed = private.observe_run(instance, expected, token=token, returned_id=run_id)
+        assert observed.run_id == run_id and observed.native_state == "submitted"
+        assert instance.sqlite_id != peer.sqlite_id and instance.listener_inode != peer.listener_inode
+
+        with pytest.raises(Refused, match="RUN_MISMATCH"):
+            private.observe_run(peer, expected, token=wrong_token, returned_id=peer_run)
+        with pytest.raises(Refused, match="HTTP_OBSERVATION_UNAVAILABLE"):
+            private.observe_run(instance, expected, token=wrong_token)
+        with pytest.raises(Refused, match="RUNTIME_CUSTODY_CHANGED"):
+            private.observe_run(replace(instance, base_url=peer.base_url), expected, token=wrong_token)
+        with pytest.raises(Refused, match="INSTANCE_CHANGED"):
+            private.observe_run(replace(instance, sqlite_id=peer.sqlite_id), expected, token=token)
+        with pytest.raises(Refused, match="EXECUTABLE_CHANGED"):
+            private.capture_instance(one[0], one[1], one[3], Path("/usr/bin/true").resolve(), one[5]["version"])
+
+        db_dir = one[3] / "db"
+        moved = one[3] / "real-db"
+        db_dir.rename(moved)
+        db_dir.symlink_to(moved, target_is_directory=True)
+        try:
+            with pytest.raises(Refused, match="RUNTIME_UNAVAILABLE"):
+                private.observe_run(instance, expected, token=token)
+        finally:
+            db_dir.unlink()
+            moved.rename(db_dir)
+        assert [row["id"] for row in one[4].run_inventory().rows] == [run_id]
+        assert [row["id"] for row in two[4].run_inventory().rows] == [peer_run]
+
+
+def test_live_replacement_on_original_port_cannot_prove_the_old_instance(tmp_path, lab, monkeypatch):
+    probe, binary = lab
+    with probe.instance(binary, tmp_path / "before", 1) as first:
+        first[3].chmod(0o700)
+        original = private.capture_instance(first[0], first[1], first[3], binary, first[5]["version"])
+    port = int(original.base_url.rsplit(":", 1)[1])
+    monkeypatch.setattr(probe, "unused_port", lambda: port)
+    with probe.instance(binary, tmp_path / "replacement", 1) as replacement:
+        assert replacement[1] == original.base_url
+        expected = private.ExpectedRun("order", "attempt", "job", "nonce", str(tmp_path), sha256(GRAPH).hexdigest())
+        with pytest.raises(Refused, match="PROCESS_UNAVAILABLE|INSTANCE_CHANGED|RUNTIME_CUSTODY_CHANGED"):
+            private.observe_run(original, expected, token=replacement[2])
+        assert replacement[4].run_inventory().rows == ()
