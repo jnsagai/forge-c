@@ -2,6 +2,8 @@
 
 **Revision 0.1 · Design-derived plan.** Approved architecture and its exact digest are recorded in the [baseline](architecture-baseline.md). Implementation readiness is assessed against the [six independent findings](../../../../evidence/egm-hierarchical-mape-k/r2/targeted_review_report.md) and the [interface contracts](contracts.md).
 
+The [heterogeneous integration design](het-integration-design.md) and [native CPU experiment design](native-experiment-design.md) document the scoped proposals. The [heterogeneous follow-up](../../../../evidence/egm-hierarchical-mape-k/r3-het/targeted-review.md) and [native CPU review](../../../../evidence/egm-hierarchical-mape-k/r3-native/targeted-review.md) retain the independent findings and distinguish reproduced evidence from held runtime work.
+
 | Increment | Entry and scope | Required exit evidence |
 | --- | --- | --- |
 | SDD-1 | Reviewed design and explicit owner approval of architectural decisions. Work in the Feature 014 extension on draft PR #59. | Freeze the requirement, contract, task and verification IDs. Verify every cross-link and the byte-identical design baseline. Review the open execution decisions separately. |
