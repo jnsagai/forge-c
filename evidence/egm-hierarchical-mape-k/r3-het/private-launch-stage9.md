@@ -100,3 +100,17 @@ PYTHONPATH=factory/python python3 "$FORGE_REVIEW_WORKTREE/evidence/egm-hierarchi
 ```
 
 The two initial Stage 9 technical reviewers held the B1 design. The [resolution report](goldfish_review_report.md) preserves their findings and how the revised validator contract addresses them. Signed validation, native AFO launch, and the model-pair trial still require separate evidence.
+
+### Direct native intake and tool checks
+
+The same fixture also completed the native `intake` entry point directly with `--private-preflight`. The first run with `/usr/bin:/bin` correctly blocked the defensive C check because it could not resolve the installed `clang` command. The rerun pinned the path to `/usr/local/bin:/usr/bin:/bin` and supplied the archived PlantUML JAR. Both role probes passed defensive C and PlantUML validation. The sealed stage receipt matched the prepared order and the accepted SWE.2 receipt, and both status files recorded `STAGE_COMPLETE` for intake. There was no handoff, Fabro submission or provider connection. This is native stage and toolchain evidence ahead of the signed dispatch integration.
+
+| Evidence identity | SHA-256 |
+| --- | --- |
+| Extended preparation probe | `d01f9a88b7d75df2024d94641baa7f442b824ece0d993886fe63868345ec08ba` |
+| Direct intake report | `e2e7852e6d841fd2c4881d9a4dbd0c557135dcce3beaf9e18c2cd30659f1f3d6` |
+| Native intake stage receipt | `8e49718d47cb8ee27cb5b6e6e8576acc86f53b2b88d162c6aec2972405afeca5` |
+| PlantUML JAR | `796e464ece7c2d4ea1d6b75b26603f703bd1032c6e728940d3131963db76441d` |
+| Clang executable | `42bbcce53e9906fcd764a77acab9b693e8c495dbccb5491048d6625ac53f7f30` |
+
+Add `--tool-path "$PRIVATE_TOOL_PATH" --plantuml "$PINNED_PLANTUML_JAR"` to the preparation probe to reproduce the direct stage run. The two native probes then use the installed Java and Clang found on that explicit path. Use a new private report filename for each invocation.

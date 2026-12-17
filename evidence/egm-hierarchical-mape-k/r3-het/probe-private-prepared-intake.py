@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 from forge_factory.common import sha256_file
 from forge_factory.fabro.runconfig import render_run_toml
-from forge_factory.lrtx import profile, swe3_order
+from forge_factory.lrtx import profile, swe3_order, swe3_phase
 from forge_factory.lrtx.swe3_handoff import accepted_architecture
 from forge_factory.lrtx.swe3_sources import open_sources
 from forge_factory.workflow.builder import binding_for
@@ -45,7 +45,7 @@ def copy_input_snapshot(architecture, root):
     return snapshot
 
 
-def run_probe(archive, architecture, profile_id, root, port):
+def run_probe(archive, architecture, profile_id, root, port, tool_path, plantuml=None):
     archived = swe3_order.load_order(archive)
     pilot = pilot_pair(archived)
     work_order = "PRIVATE-INTAKE-SEAL-PROBE"
@@ -53,7 +53,11 @@ def run_probe(archive, architecture, profile_id, root, port):
     for folder in (root / "workorders", root / "authority", worker, worker / "preflight"):
         folder.mkdir(mode=0o700)
     architecture = copy_input_snapshot(architecture, root)
-    environment = {"PATH": os.defpath, "FORGE_STATE_DIR": str(root), "FORGE_DATA_ROOT": str(root / "data"),
+    if plantuml is not None:
+        toolchain = root / "data/toolchains/plantuml"
+        toolchain.mkdir(mode=0o700, parents=True)
+        shutil.copyfile(plantuml, toolchain / plantuml.name)
+    environment = {"PATH": tool_path, "FORGE_STATE_DIR": str(root), "FORGE_DATA_ROOT": str(root / "data"),
                    "FORGE_LRTX_GATEWAY_URL": f"http://127.0.0.1:{port}",
                    "FORGE_OPERATIONS_INTENT": str(root / "authority/operations.json")}
     with patch.dict(os.environ, environment, clear=True):
@@ -88,7 +92,7 @@ def run_probe(archive, architecture, profile_id, root, port):
         with patch.dict(os.environ, {"FORGE_LRTX_GATEWAY_URL": "http://127.0.0.1:1"}):
             changed, _ = swe3_order.graph(detail, profile_id, through="intake", private_preflight=True)
             assert graph.encode() != changed.encode()
-        return {"schema": "forge-c/private-prepared-intake-probe/1", "source_revision": source["commit"],
+        report = {"schema": "forge-c/private-prepared-intake-probe/1", "source_revision": source["commit"],
                 "scope": "prepared sealed pilot through intake", "pilot_operations": list(pilot),
                 "work_order": order["work_order"], "order_sha256": order["order_sha256"],
                 "input_receipt": order["input_receipt"], "profile": profile_id, "profile_sha256": order["profile_sha256"],
@@ -98,6 +102,23 @@ def run_probe(archive, architecture, profile_id, root, port):
                     "order": detail / "order.json", "graph": graph_path, "toml": toml,
                     "hook_binding": binding_path, "workspace_manifest": manifest_path}.items()},
                 "fabro_calls": 0}
+        if plantuml is not None:
+            assert swe3_phase.main([str(detail), "intake", "--private-preflight"]) == 0
+            receipt = json.loads((detail / "stages/intake.json").read_bytes())
+            status = json.loads((detail / "status.json").read_bytes())
+            history = json.loads((detail / "floor-progress.json").read_bytes())
+            assert receipt["order"] == order["order_sha256"] and receipt["evidence"]["swe2"] == order["input_receipt"]
+            assert receipt["sha256"] == swe3_order.identity(receipt["evidence"])
+            assert status["state"] == history["intake"]["state"] == "STAGE_COMPLETE"
+            assert not (detail / "stages/handoff.json").exists()
+            preflight = receipt["evidence"]["runtime_preflight"]
+            assert sorted(preflight["checks"]) == [
+                f"{role}/{check}" for role in ("swe3-author", "swe3-inspector") for check in ("defensive_c", "unit_plantuml")
+            ]
+            report["direct_intake"] = {"stage_receipt": receipt["sha256"], "state": status["state"],
+                                       "checks": preflight["checks"], "plantuml_sha256": sha256_file(plantuml),
+                                       "clang_sha256": sha256_file(Path(shutil.which("clang")))}
+        return report
 
 
 def main():
@@ -106,6 +127,8 @@ def main():
     parser.add_argument("--architecture", type=Path, required=True)
     parser.add_argument("--profile", required=True)
     parser.add_argument("--evidence", type=Path, required=True)
+    parser.add_argument("--plantuml", type=Path, help="Run the native intake stage directly with this local jar")
+    parser.add_argument("--tool-path", default=os.defpath, help="Explicit PATH used by the private order")
     args = parser.parse_args()
     os.umask(0o077)
     with tempfile.TemporaryDirectory(prefix="forge-private-prepared-intake-", dir="/dev/shm") as temp, socket.socket() as denied:
@@ -113,7 +136,8 @@ def main():
         denied.listen()
         denied.setblocking(False)
         report = run_probe(args.archive.resolve(strict=True), args.architecture.resolve(strict=True), args.profile, Path(temp),
-                           denied.getsockname()[1])
+                           denied.getsockname()[1], args.tool_path,
+                           args.plantuml.resolve(strict=True) if args.plantuml else None)
         try:
             connection, _ = denied.accept()
         except BlockingIOError:
