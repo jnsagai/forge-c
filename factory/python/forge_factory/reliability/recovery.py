@@ -12,6 +12,7 @@ All decisions are CRE events (cre.retry_decided, cre.circuit_*, cre.recovery_*, 
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -293,6 +294,78 @@ _PRIVATE_LAUNCH_PREFIX = "workorder_launch:private:"
 _PRIVATE_LAUNCH_STATES = {"pending": "PENDING", "hint": "DONE", "failed": "FAILED",
                           "unknown": "REQUIRES_OFFLINE_ATTENTION", "confirmed": "DONE"}
 _PRIVATE_LABEL = re.compile(r"[A-Za-z0-9._-]{1,128}")
+_AUTHORITY_SCHEMA = "forge-c/private-launch-authority/1"
+_AUTHORITY_FILES = {"policy", "signers", "grant", "signature", "revocations"}
+_AUTHORITY_ARTIFACT_LIMIT = 64 * 1024
+_AUTHORITY_LIMIT = 1024 * 1024
+_PENDING_RECEIPT_LIMIT = _AUTHORITY_LIMIT + 256
+
+
+def _authority_time(value):
+    stamp = datetime.fromisoformat(value)
+    if stamp.isoformat(timespec="microseconds") != value or not value.endswith("+00:00"):
+        raise ValueError("Noncanonical authority timestamp")
+    return stamp
+
+
+def _authority_hex(value, size=64):
+    return isinstance(value, str) and len(value) == size and re.fullmatch(r"[a-f0-9]+", value) is not None
+
+
+def _check_authority_grant(grant, files, sample):
+    if (grant.keys() != {"ref", "policy_sha256", "issued_at", "expires_at", "files"}
+            or not isinstance(grant["ref"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{1,127}", grant["ref"])
+            or not _authority_hex(grant["policy_sha256"]) or grant["files"].keys() != files
+            or not _authority_time(grant["issued_at"]) <= sample < _authority_time(grant["expires_at"])):
+        raise ValueError("Invalid authority grant")
+    for name, artifact in grant["files"].items():
+        if name == "revocations" and artifact is None:
+            continue
+        if artifact.keys() != {"sha256", "base64"} or not _authority_hex(artifact["sha256"]):
+            raise ValueError("Invalid authority file descriptor")
+        encoded = artifact["base64"]
+        if not isinstance(encoded, str) or len(encoded) > ((_AUTHORITY_ARTIFACT_LIMIT + 2) // 3) * 4:
+            raise ValueError("Authority file too large")
+        raw = base64.b64decode(encoded, validate=True)
+        if (len(raw) > _AUTHORITY_ARTIFACT_LIMIT or base64.b64encode(raw).decode("ascii") != encoded
+                or sha256_bytes(raw) != artifact["sha256"]):
+            raise ValueError("Invalid retained authority bytes")
+
+
+def private_launch_authority_digest(authority):
+    """Verify the bounded wire record before binding it to CRE launch history."""
+    labels = ("order_id", "attempt_id", "job_id", "nonce")
+    digests = ("manifest_sha256", "send_fence_sha256", "worker_marker_sha256")
+    epochs = ("operations_epoch", "scheduler_epoch", "lease_epoch", "deadline_epoch_ms")
+    clocks = ("monotonic_ns", "boottime_ns")
+    identities = ("operations_lock_id", "worker_output_id")
+    fields = (*labels, *digests, *epochs, *clocks, *identities, "schema", "source_revision", "verified_at", "boot_id",
+              "product", "worker")
+    try:
+        if (not isinstance(authority, dict) or authority.keys() != set(fields) or authority["schema"] != _AUTHORITY_SCHEMA
+                or not all(isinstance(authority[key], str) and _PRIVATE_LABEL.fullmatch(authority[key]) for key in (*labels, "boot_id"))
+                or not all(_authority_hex(authority[key]) for key in digests)
+                or not (_authority_hex(authority["source_revision"], 40) or _authority_hex(authority["source_revision"]))
+                or not all(type(authority[key]) is int and authority[key] > 0 for key in epochs)
+                or not all(type(authority[key]) is int and authority[key] >= 0 for key in clocks)):
+            raise ValueError("Invalid authority witness")
+        for key in identities:
+            pair = authority[key]
+            if not isinstance(pair, list) or len(pair) != 2 or not all(type(n) is int and n >= 0 for n in pair):
+                raise ValueError("Invalid authority file identity")
+        sample = _authority_time(authority["verified_at"])
+        delta = sample - datetime(1970, 1, 1, tzinfo=UTC)
+        sample_us = (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+        if sample_us >= authority["deadline_epoch_ms"] * 1000:
+            raise ValueError("Witness outside deadline")
+        _check_authority_grant(authority["product"], _AUTHORITY_FILES, sample)
+        _check_authority_grant(authority["worker"], _AUTHORITY_FILES | {"manifest", "worker_policy"}, sample)
+        raw = canonical_json(authority)
+        if len(raw) > _AUTHORITY_LIMIT:
+            raise ValueError("Authority witness too large")
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise RecoveryError("PRIVATE_LAUNCH_AUTHORITY_INVALID") from exc
+    return sha256_bytes(raw)
 
 
 @dataclass(frozen=True)
@@ -300,6 +373,7 @@ class PrivateLaunchPreparation:
     send_fence_sha256: str
     product_binding_id: tuple[int, int]
     product_binding_sha256: str
+    authority_sha256: str | None = None
 
     def __post_init__(self):
         for value in (self.send_fence_sha256, self.product_binding_sha256):
@@ -307,6 +381,8 @@ class PrivateLaunchPreparation:
                 raise RecoveryError("PRIVATE_LAUNCH_BINDING_INVALID")
         identity = self.product_binding_id
         if not isinstance(identity, tuple) or len(identity) != 2 or any(type(n) is not int or n < 0 for n in identity):
+            raise RecoveryError("PRIVATE_LAUNCH_BINDING_INVALID")
+        if self.authority_sha256 is not None and not _authority_hex(self.authority_sha256):
             raise RecoveryError("PRIVATE_LAUNCH_BINDING_INVALID")
 
 
@@ -355,6 +431,8 @@ class PrivateLaunchBinding:
         record = asdict(self)
         if self.preparation is None:
             del record["preparation"]
+        elif self.preparation.authority_sha256 is None:
+            del record["preparation"]["authority_sha256"]
         return sha256_bytes(canonical_json(record))
 
 
@@ -448,14 +526,15 @@ class SideEffectJournal:
         return self._write_private_launch(c, binding, check, "pending")
 
     @classmethod
-    def begin_private_launch_in(cls, c, binding: PrivateLaunchBinding, check: Callable[[], None], cre_policy: Policy) -> bool:
+    def begin_private_launch_in(cls, c, binding: PrivateLaunchBinding, check: Callable[[], None], cre_policy: Policy,
+                                *, authority=None) -> bool:
         """Use a caller-verified existing connection, without constructing a Store."""
-        return cls._write_private_launch_in(c, binding, check, "pending", cre_policy)
+        return cls._write_private_launch_in(c, binding, check, "pending", cre_policy, authority=authority)
 
     @classmethod
     def verify_private_pending(cls, c, binding: PrivateLaunchBinding, cre_policy: Policy) -> None:
         binding_sha = binding.sha256()
-        if cls._private_history(c, binding, binding_sha) != [{"kind": "pending", "binding_sha256": binding_sha}]:
+        if [receipt["kind"] for receipt in cls._private_history(c, binding, binding_sha)] != ["pending"]:
             raise RecoveryError("PRIVATE_LAUNCH_PENDING_REQUIRED")
         cls._require_private_audit(c, binding, binding_sha, cre_policy, "pending")
 
@@ -535,6 +614,34 @@ class SideEffectJournal:
             raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
 
     @staticmethod
+    def _decode_private_receipt(raw):
+        from ..afo.durable import strict_json
+
+        value = strict_json(raw, _PENDING_RECEIPT_LIMIT)
+        if not isinstance(value, dict) or canonical_json(value).decode() != raw:
+            raise ValueError("Incompatible receipt encoding")
+        return value
+
+    @classmethod
+    def private_pending_authority(cls, c, binding):
+        """Get a candidate witness. The caller must validate the full history on this connection."""
+        row = c.execute(
+            "SELECT CASE WHEN length(CAST(receipt AS BLOB)) <= ? THEN receipt END "
+            "FROM cre_side_effects WHERE idem_key=? ORDER BY seq LIMIT 1",
+            (_PENDING_RECEIPT_LIMIT, binding.key),
+        ).fetchone()
+        if not row:
+            raise RecoveryError("PRIVATE_LAUNCH_PENDING_REQUIRED")
+        try:
+            pending = cls._decode_private_receipt(row[0])
+            if pending.keys() != {"kind", "binding_sha256", "launch_authority"} or pending["kind"] != "pending":
+                raise ValueError("Witnessed launch requires a witnessed pending receipt")
+            witness = pending["launch_authority"]
+            return witness, private_launch_authority_digest(witness)
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise RecoveryError("PRIVATE_LAUNCH_HISTORY_CONFLICT") from exc
+
+    @staticmethod
     def _private_history(c, binding, binding_sha):
         from ..fabro.private_observation import RUN_ID
 
@@ -546,15 +653,15 @@ class SideEffectJournal:
         if other_nonce:
             raise RecoveryError("PRIVATE_LAUNCH_NONCE_CONFLICT")
         rows = c.execute(
-            "SELECT op_class,replay_class,status,receipt FROM cre_side_effects WHERE idem_key=? ORDER BY seq LIMIT 4",
-            (binding.key,),
+            "SELECT op_class,replay_class,status,CASE WHEN length(CAST(receipt AS BLOB)) <= ? THEN receipt END "
+            "FROM cre_side_effects WHERE idem_key=? ORDER BY seq LIMIT 4",
+            (_PENDING_RECEIPT_LIMIT, binding.key),
         ).fetchall()
+        authority_sha = binding.preparation.authority_sha256 if binding.preparation else None
         history = []
         for op_class, replay, status, raw in rows:
             try:
-                receipt = json.loads(raw)
-                if not isinstance(receipt, dict):
-                    raise ValueError("Malformed receipt")
+                receipt = SideEffectJournal._decode_private_receipt(raw)
                 kind = receipt["kind"]
                 seen_id = receipt.get("run_id")
                 keys = {"kind", "binding_sha256"}
@@ -562,11 +669,14 @@ class SideEffectJournal:
                     keys.add("run_id")
                     if not isinstance(seen_id, str) or not RUN_ID.fullmatch(seen_id):
                         raise ValueError("Invalid run ID")
+                if kind == "pending" and authority_sha is not None:
+                    keys.add("launch_authority")
+                    if private_launch_authority_digest(receipt["launch_authority"]) != authority_sha:
+                        raise ValueError("Witness digest mismatch")
                 if (set(receipt) != keys or receipt["binding_sha256"] != binding_sha or op_class != "workorder_launch"
-                        or canonical_json(receipt).decode() != raw
                         or replay != "NON_REPLAYABLE" or status != _PRIVATE_LAUNCH_STATES.get(kind)):
                     raise ValueError("Incompatible receipt")
-            except (TypeError, ValueError, KeyError) as exc:
+            except (TypeError, ValueError, KeyError, RecursionError) as exc:
                 raise RecoveryError("PRIVATE_LAUNCH_HISTORY_CONFLICT") from exc
             history.append(receipt)
         kinds = [row["kind"] for row in history]
@@ -595,11 +705,18 @@ class SideEffectJournal:
 
     @classmethod
     def _write_private_launch_in(cls, c, binding, check, kind, cre_policy, run_id=None, observed=None,
-                                 *, native_audit=False) -> bool:
+                                 *, native_audit=False, authority=None) -> bool:
         if c.in_transaction or c.isolation_level is not None or c.execute("PRAGMA synchronous").fetchone()[0] < 2:
             raise RecoveryError("PRIVATE_LAUNCH_CONNECTION_UNSAFE")
         binding_sha = binding.sha256()
         receipt = {"kind": kind, "binding_sha256": binding_sha}
+        authority_sha = binding.preparation.authority_sha256 if binding.preparation else None
+        if kind == "pending" and authority_sha is not None:
+            if private_launch_authority_digest(authority) != authority_sha:
+                raise RecoveryError("PRIVATE_LAUNCH_AUTHORITY_INVALID")
+            receipt["launch_authority"] = authority
+        elif authority is not None:
+            raise RecoveryError("PRIVATE_LAUNCH_AUTHORITY_INVALID")
         if run_id is not None:
             receipt["run_id"] = run_id
         status = _PRIVATE_LAUNCH_STATES[kind]

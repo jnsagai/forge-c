@@ -81,6 +81,8 @@ def test_intake_pins_the_manifest_is_idempotent_and_detects_conflicts(repo):
 
 @pytest.mark.parametrize("markers", [
     {"schema": "forge-c/private-prepared-launch/1"},
+    {"schema": "forge-c/private-prepared-launch/2"},
+    {"schema": "forge-c/private-prepared-launch/2", "purpose": "unrelated"},
     {"purpose": "SWE3_INTAKE_NO_INFERENCE"},
     {"schema": "forge-c/private-prepared-launch/1", "purpose": "SWE3_INTAKE_NO_INFERENCE"},
 ])

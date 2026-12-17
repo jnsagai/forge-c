@@ -179,6 +179,22 @@ def test_bound_launch_keeps_legacy_digest_and_names_preparation(private_launch):
     prepared = replace(legacy, preparation=R.PrivateLaunchPreparation("c" * 64, (4, 6), "d" * 64))
     assert legacy.sha256() == "700717d4ef9b05c867dd668d8b87d7a5b466fb19914e08518d5240f99733fd99"
     assert prepared.sha256() == "fdce574ff7ab4c41c68d189f087aa1a6774ecb60048554ba6f888c4c0d9f15ea"
+    witnessed = replace(prepared, preparation=replace(prepared.preparation, authority_sha256="e" * 64))
+    assert witnessed.sha256() == "b6419779d6701410803b0d56848e9aa9a3e0ca9b50e63a8841c680e047d0eff0"
+
+
+def test_witnessed_pending_refuses_stripped_authority(private_launch):
+    from dataclasses import replace
+
+    store, _, legacy, _ = private_launch
+    prepared = replace(legacy, preparation=R.PrivateLaunchPreparation("c" * 64, (4, 6), "d" * 64))
+    witnessed = replace(prepared, preparation=replace(prepared.preparation, authority_sha256="e" * 64))
+    with store.conn() as c:
+        assert R.SideEffectJournal.begin_private_launch_in(c, prepared, lambda: None, pol())
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_HISTORY_CONFLICT"):
+            R.SideEffectJournal.private_pending_authority(c, witnessed)
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUTHORITY_INVALID"):
+            R.SideEffectJournal.begin_private_launch_in(c, witnessed, lambda: None, pol())
 
 
 def test_private_pending_verifier_requires_exact_canonical_audit(private_launch):

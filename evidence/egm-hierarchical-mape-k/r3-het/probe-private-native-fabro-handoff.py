@@ -5,6 +5,7 @@ import ctypes
 import importlib.util
 import json
 import multiprocessing
+import base64
 import os
 import secrets
 import shutil
@@ -35,7 +36,7 @@ from forge_factory.common import REPO_ROOT, sha256_bytes, sha256_file
 from forge_factory.fabro.private_observation import ExpectedRun, _directory, capture_instance, observe_run
 from forge_factory.lrtx import heterogeneous_preflight, profile, swe3_order, swe3_preflight_cohort
 from forge_factory.reliability.policy import load as load_cre_policy
-from forge_factory.reliability.recovery import PrivateLaunchBinding, PrivateLaunchPreparation, SideEffectJournal
+from forge_factory.reliability.recovery import PrivateLaunchBinding, PrivateLaunchPreparation, SideEffectJournal, private_launch_authority_digest
 from forge_factory.reliability.store import CREStore
 
 
@@ -147,7 +148,7 @@ def enroll_fixture_worker(root, detail, worker, cohort, now, end):
 
 
 def signed_intake(root, detail, worker, intent, epoch, native, instance, plantuml, *,
-                  enroll_worker=False, claim_journal=None, cutoff_seconds=180):
+                  enroll_worker=False, claim_journal=None, cutoff_seconds=180, authority_witness=False):
     now = datetime.now(UTC)
     end = now + timedelta(seconds=cutoff_seconds + 120)
     cutoff = now + timedelta(seconds=cutoff_seconds)
@@ -175,7 +176,7 @@ def signed_intake(root, detail, worker, intent, epoch, native, instance, plantum
                "driver_class": "FIXTURE_DRIVER", "target": "fixture-board", "safety_scope": "INTAKE_ONLY",
                "model_profile": native["profile"], "submitted_utc": now.isoformat(), "deadline_utc": end.isoformat()}
     order_id = order_id_for(request["tenant_scope"], request["request_id"])
-    signed = {"schema": "forge-c/private-prepared-launch/1", "purpose": "SWE3_INTAKE_NO_INFERENCE",
+    signed = {"schema": f"forge-c/private-prepared-launch/{2 if authority_witness else 1}", "purpose": "SWE3_INTAKE_NO_INFERENCE",
               "request": {**request, "order_id": order_id}, "operations": {"epoch": epoch, "lock_id": [lock.st_dev, lock.st_ino]},
               "expires_epoch_ms": cutoff_ms, "native": native, "fabro": asdict(instance),
               "worker": {"root_name": worker.name, "cohort_manifest_sha256": heterogeneous_preflight.identity(cohort)}}
@@ -625,7 +626,8 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
     journal_hash = sha256_file(journal)
     journal_identity = journal.stat()
     request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
-                                       claim_journal=journal, cutoff_seconds=600 if send_fence or cre_boundary or native_send else 180)
+                                       claim_journal=journal, cutoff_seconds=600 if send_fence or cre_boundary or native_send else 180,
+                                       authority_witness=bool(native_send))
     envelope = root / "operator-request.json"
     envelope.write_bytes(canonical(request))
     order_id, created = submit_prepared_launch(root, REPO_ROOT, request)
@@ -1346,7 +1348,25 @@ raise SystemExit(conductor.main(arguments))
     effects, audit = cre_rows()
     assert len(effects) == len(audit) == 1 and effects[0][0] == "PENDING"
     pending = json.loads(effects[0][1])
-    assert json.loads(audit[0][0])["evidence_sha256"] == pending["binding_sha256"]
+    audit_record = json.loads(audit[0][0])
+    assert audit_record["evidence_sha256"] == pending["binding_sha256"]
+    assert "launch_authority" not in audit[0][0]
+    witness = pending["launch_authority"]
+    witness_sha = private_launch_authority_digest(witness)
+    for role, location, ref in (("product", root / "authority/product", "AUTH-PRIVATE-NATIVE-FIXTURE"),
+                                ("worker", root / "authority", FIXTURE_WORKER_GRANT)):
+        names = {"policy": "afo.yaml", "signers": "allowed-signers", "grant": f"{ref}.json", "signature": f"{ref}.sig",
+                 "revocations": "revoked.txt"}
+        if role == "worker":
+            names.update(manifest="manifest.json", worker_policy="worker.yaml")
+        assert witness[role]["ref"] == ref
+        for slot, name in names.items():
+            artifact = witness[role]["files"][slot]
+            current = location / name
+            if artifact is None:
+                assert slot == "revocations" and not current.exists()
+            else:
+                assert sha256_file(current) == sha256_bytes(base64.b64decode(artifact["base64"], validate=True))
     held = {"status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_CLAIM_HELD"}
     assert invoke("1", initial, 2, "replay") == held
     assert invoke("2", committed["afo_leases"][0][3], 2, "replay") == held
@@ -1371,10 +1391,11 @@ raise SystemExit(conductor.main(arguments))
     recovered = PrivateLaunchBinding(
         product["order_id"], json.loads(envelope.read_bytes())["manifest_sha256"], product["operations_epoch"],
         file_id(root / "conductor/private-prepared.sqlite3"), file_id(journal), file_id(stage_path.parent),
-        exact, instance, PrivateLaunchPreparation(fence[3], file_id(product_path), digest(product)),
+        exact, instance, PrivateLaunchPreparation(fence[3], file_id(product_path), digest(product), witness_sha),
     )
     assert recovered.sha256() == pending["binding_sha256"]
     report = {"send_mode": mode, "send_exit": code, "cre_binding_sha256": pending["binding_sha256"],
+              "launch_authority_sha256": witness_sha, "launch_authority_grants": 2,
               "settlement_replay": True, "cre_pending_count": 1, "cre_audit_count": 1}
     if mode not in ("positive", "lost"):
         reason = {"postcommit": EXPIRED, "cli-timeout": "PRIVATE_FABRO_CLI_TIMEOUT",

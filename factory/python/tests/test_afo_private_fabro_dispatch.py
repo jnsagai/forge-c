@@ -50,6 +50,7 @@ def parked(tmp_path):
         product=prepared._ProductAdmission("AUTH-FIXTURE", "c" * 64, 1, 2, 3600, 60, 10),
         instance=instance, work_order="PRIVATE-FIXTURE", deadline_epoch_ms=int(end.timestamp() * 1000),
         workspace=root / "workspace", author_model="fixture-author", source_revision="d" * 40,
+        witness_required=False,
     )
     pair = now - timedelta(seconds=1), end
     with _directory(root) as root_fd:

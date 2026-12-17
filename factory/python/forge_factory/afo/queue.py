@@ -34,6 +34,8 @@ from .durable import MIGRATION as DURABLE_MIGRATION
 PRIORITY = {"LOW": 0, "NORMAL": 1, "HIGH": 2}
 ACTIVE_STATES = ("ADMITTED", "RUNNING", "WAITING_RECOVERY", "VALIDATING")
 PRIVATE_INTAKE_SCOPE = "SWE3_INTAKE_NO_INFERENCE"
+PRIVATE_PREPARED_MANIFEST_V1 = "forge-c/private-prepared-launch/1"
+PRIVATE_PREPARED_MANIFEST_V2 = "forge-c/private-prepared-launch/2"
 PRIVATE_INTAKE_OWNER = "private_prepared_store"
 PRIVATE_QUEUE_FILENAME = "private-prepared.sqlite3"
 PRIVATE_QUEUE_XATTR = "user.forge.private_prepared_queue"
@@ -763,8 +765,8 @@ def _validate_intake(env: dict, *, repo: Path, approve, ordinary_submission: boo
     except ValueError:  # not a JSON launch manifest: it names no onboarding example
         launch = None
     if ordinary_submission and isinstance(launch, dict) and (
-        launch.get("schema") == "forge-c/private-prepared-launch/1"
-        or launch.get("purpose") == "SWE3_INTAKE_NO_INFERENCE"
+        launch.get("schema") in (PRIVATE_PREPARED_MANIFEST_V1, PRIVATE_PREPARED_MANIFEST_V2)
+        or launch.get("purpose") == PRIVATE_INTAKE_SCOPE
     ):
         raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
 

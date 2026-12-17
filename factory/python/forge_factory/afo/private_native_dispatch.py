@@ -325,7 +325,7 @@ def dispatch_private_native(root, source, envelope, worker_grant):
         try:
             with _prepared_private_launch_effect(root, source, envelope, worker_grant,
                                                  "private-sender-" + secrets.token_hex(16),
-                                                 before_pending=preflight) as (binding, handoff):
+                                                 before_pending=preflight, require_witness=True) as (binding, handoff):
                 expected = binding.expected
                 labels = {"forge": expected.work_order, "afo_attempt": expected.attempt_id,
                           "afo_agent": expected.job_id, "afo_nonce": expected.nonce}

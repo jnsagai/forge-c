@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import errno
 import fcntl
 import hashlib
@@ -18,7 +19,7 @@ import threading
 import time
 import tomllib
 from contextlib import ExitStack, closing, contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
@@ -38,7 +39,7 @@ from .operations import Intent
 from .queue import (PRIVATE_ADOPTION_FIELDS, PRIVATE_ADOPTION_KIND, PRIVATE_ADOPTION_VERSION, PRIVATE_CLAIM_KIND,
                     PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_VERSION,
                     PRIVATE_DISPATCH_INTENT_KIND as _DISPATCH_INTENT_KIND,
-                    PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, PRIVATE_QUEUE_FILENAME, PRIVATE_QUEUE_XATTR,
+                    PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, PRIVATE_PREPARED_MANIFEST_V2, PRIVATE_QUEUE_FILENAME, PRIVATE_QUEUE_XATTR,
                     PRIVATE_SCHEDULER_SCOPE, PRIVATE_SEND_FENCE_PREFIX, PRIVATE_SEND_FENCE_VERSION,
                     QueueError, Store, order_id_for)
 
@@ -50,6 +51,7 @@ INPUT_CHANGED = "PRIVATE_PREPARED_INPUT_CHANGED"
 INSTANCE_CHANGED = "PRIVATE_PREPARED_INSTANCE_CHANGED"
 EXPIRED = "PRIVATE_PREPARED_EXPIRED"
 JOURNAL_UNVERIFIED = "PRIVATE_PREPARED_JOURNAL_UNVERIFIED"
+LAUNCH_AUTHORITY_UNVERIFIED = "PRIVATE_LAUNCH_AUTHORITY_INVALID"
 CRE_COMMIT_UNKNOWN = "PRIVATE_PREPARED_CRE_COMMIT_UNKNOWN"
 ADOPTION_HELD = "PRIVATE_ADOPTION_PROJECTION_UNVERIFIED"
 ADOPTION_COMMIT_UNKNOWN = "PRIVATE_ADOPTION_COMMIT_UNKNOWN"
@@ -112,6 +114,12 @@ class PreparedLaunch:
     source_revision: str
     claim_custody: _ClaimCustody | None = None
     denied_provider_url: str | None = None
+    witness_required: bool = False
+    product_authority: dict | None = field(default=None, repr=False)
+    worker_authority: dict | None = field(default=None, repr=False)
+    worker_marker_sha256: str | None = None
+    worker_output_id: tuple[int, int] | None = None
+    worker_expiry_epoch_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -367,7 +375,15 @@ def _manifest(snapshot, envelope):
     return manifest
 
 
-def _product_window(snapshot, envelope):
+def _pack_grant(ref, policy_sha, window, files):
+    start, end = window
+    return {"ref": ref, "policy_sha256": policy_sha, "issued_at": start.astimezone(UTC).isoformat(timespec="microseconds"),
+            "expires_at": end.astimezone(UTC).isoformat(timespec="microseconds"),
+            "files": {name: None if raw is None else {"sha256": sha256_bytes(raw), "base64": base64.b64encode(raw).decode("ascii")}
+                      for name, raw in files.items()}}
+
+
+def _product_window(snapshot, envelope, *, capture=False):
     directory = snapshot.root / "authority/product"
     ref = envelope["authorization_ref"]
     record_file, signature_file = f"{ref}.json", f"{ref}.sig"
@@ -402,8 +418,11 @@ def _product_window(snapshot, envelope):
               effective.get("queue.priority_aging_seconds", 3600), effective.get("budgets.max_order_wall_seconds"),
               effective.get("budgets.max_model_tokens_per_order"))
     _require(all(type(value) is int and value > 0 for value in limits), AUTHORITY_CHANGED)
-    return (datetime.fromisoformat(grant["issued_utc"]), datetime.fromisoformat(grant["expires_utc"]),
-            _ProductAdmission(ref, effective.sha256, *limits))
+    window = datetime.fromisoformat(grant["issued_utc"]), datetime.fromisoformat(grant["expires_utc"])
+    names = {"policy": "afo.yaml", "signers": "allowed-signers", "grant": record_file,
+             "signature": signature_file, "revocations": "revoked.txt"}
+    packed = _pack_grant(ref, effective.sha256, window, {slot: files[name] for slot, name in names.items()}) if capture else None
+    return *window, _ProductAdmission(ref, effective.sha256, *limits), packed
 
 
 def _epoch_ms(text):
@@ -636,8 +655,9 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     graph, nodes = swe3_order.graph(detail, envelope["model_profile"], through="intake", private_preflight=True)
     _require(list(nodes) == ["intake"] and files["graph"] == graph.encode("utf-8"), INPUT_CHANGED)
     _checkout(source, native["factory_revision"])
+    witness_required = manifest["schema"] == PRIVATE_PREPARED_MANIFEST_V2
     try:
-        product_start, product_expiry, product = _product_window(snapshot, envelope)
+        product_start, product_expiry, product, product_authority = _product_window(snapshot, envelope, capture=witness_required)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, yaml.YAMLError) as exc:
         if isinstance(exc, Refused):
             raise
@@ -656,7 +676,8 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
                               workspace, detail, paths["graph"], paths["toml"], paths["hook_binding"], paths["workspace_manifest"],
                               tuple(sorted(native["files"].items())), lock_id, epoch, instance, cutoff,
                               worker_output, worker_manifest_sha256, product, native["model"], native["factory_revision"],
-                              claim_custody, native["denied_provider_url"])
+                              claim_custody, native["denied_provider_url"], witness_required=witness_required,
+                              product_authority=product_authority, worker_expiry_epoch_ms=worker_expiry)
     _checkout(source, native["factory_revision"])
     _archive(snapshot, order)
     _require(_environment(snapshot.root, source, native) == environment, INPUT_CHANGED)
@@ -720,9 +741,16 @@ def _prepared_worker_authority(root, source, envelope, worker_grant, *, snapshot
             raise Refused(AUTHORITY_CHANGED) from exc
         _require(effective.authorization_id == worker_grant, AUTHORITY_CHANGED)
         worker = CohortAuthority(effective, authority, policy_path, worker_grant)
+        captured = {}
+
+        def capture(window, files, marker_sha, output_id):
+            captured.update(worker_authority=_pack_grant(worker_grant, effective.sha256, window, files),
+                            worker_marker_sha256=marker_sha, worker_output_id=output_id)
+
+        options = {"capture_authority": capture} if evidence.witness_required else {}
         with inspect_enrolled(evidence.detail, evidence.worker_output, worker,
                               operations_lock_id=evidence.operations_lock_id,
-                              expected_manifest_sha256=evidence.worker_manifest_sha256) as (_, verify_worker):
+                              expected_manifest_sha256=evidence.worker_manifest_sha256, **options) as (_, verify_worker):
             def verify():
                 product_start, product_end = recheck()
                 worker_start, worker_end = verify_worker()
@@ -730,7 +758,7 @@ def _prepared_worker_authority(root, source, envelope, worker_grant, *, snapshot
                 return max(product_start, worker_start), min(product_end, worker_end)
 
             verify()
-            yield evidence, root_fd, verify, max_queued
+            yield replace(evidence, **captured) if captured else evidence, root_fd, verify, max_queued
 
 
 _PARKED_QUEUE_VERSION = 10
@@ -2046,15 +2074,16 @@ def _commit_private_launch(journal, check_live, expect_append, write, read_back,
         raise Refused(JOURNAL_UNVERIFIED) from exc
 
 
-def _commit_pending_launch(journal, binding, cre_policy, check_live):
+def _commit_pending_launch(journal, binding, cre_policy, check_live, *, authority=None):
     from ..reliability.recovery import SideEffectJournal
 
     def expect_append(connection):
         _require(not journal.has_history(connection, binding.expected.attempt_id), CLAIM_HELD)
         return True
 
+    options = {"authority": authority} if authority is not None else {}
     _commit_private_launch(journal, check_live, expect_append,
-                           lambda conn, check: SideEffectJournal.begin_private_launch_in(conn, binding, check, cre_policy),
+                           lambda conn, check: SideEffectJournal.begin_private_launch_in(conn, binding, check, cre_policy, **options),
                            lambda: _verify_pending_launch(journal, binding, cre_policy))
 
 
@@ -2072,6 +2101,58 @@ def _native_launch_binding(evidence, product, receipt, fd, journal, stages, prod
     return PrivateLaunchBinding(evidence.order_id, evidence.manifest_sha256, evidence.operations_epoch,
                                 _identity(os.fstat(fd)), journal.custody.journal_id, _identity(os.fstat(stages)),
                                 expected, evidence.instance, PrivateLaunchPreparation(digest(receipt), product_id, digest(product)))
+
+
+def _witness_cutoff_ms(evidence, projection):
+    from ..reliability.recovery import _authority_time
+
+    def expiry_ms(grant):
+        delta = _authority_time(grant["expires_at"]) - datetime(1970, 1, 1, tzinfo=UTC)
+        return (delta.days * 86400 + delta.seconds) * 1000 + delta.microseconds // 1000
+
+    numerator, denominator = projection.reservation.job["deadline_epoch"].as_integer_ratio()
+    return min(evidence.deadline_epoch_ms, evidence.worker_expiry_epoch_ms, numerator * 1000 // denominator,
+               expiry_ms(evidence.product_authority), expiry_ms(evidence.worker_authority))
+
+
+def _witness_identity(evidence, projection):
+    identity = {key: projection.binding[key] for key in ("order_id", "attempt_id", "job_id", "nonce", "operations_epoch", "lease_epoch")}
+    return {**identity, "manifest_sha256": evidence.manifest_sha256, "source_revision": evidence.source_revision,
+            "scheduler_epoch": projection.receipt["scheduler_epoch"], "send_fence_sha256": digest(projection.receipt),
+            "operations_lock_id": list(evidence.operations_lock_id), "worker_output_id": list(evidence.worker_output_id),
+            "worker_marker_sha256": evidence.worker_marker_sha256, "boot_id": evidence.instance.boot_id,
+            "deadline_epoch_ms": _witness_cutoff_ms(evidence, projection)}
+
+
+def _capture_launch_witness(evidence, projection, checked):
+    return {"schema": "forge-c/private-launch-authority/1", **_witness_identity(evidence, projection),
+            "verified_at": checked.isoformat(timespec="microseconds"), "monotonic_ns": time.monotonic_ns(),
+            "boottime_ns": time.clock_gettime_ns(time.CLOCK_BOOTTIME), "product": evidence.product_authority,
+            "worker": evidence.worker_authority}
+
+
+def _verify_witness_clock(witness, checked):
+    _require(Path("/proc/sys/kernel/random/boot_id").read_text().strip() == witness["boot_id"]
+             and checked >= datetime.fromisoformat(witness["verified_at"])
+             and time.monotonic_ns() >= witness["monotonic_ns"]
+             and time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= witness["boottime_ns"], LAUNCH_AUTHORITY_UNVERIFIED)
+
+
+def _read_bound_launch_history(connection, binding, cre_policy, evidence, projection):
+    from ..reliability.recovery import SideEffectJournal
+
+    if evidence.witness_required:
+        witness, sha = SideEffectJournal.private_pending_authority(connection, binding)
+        _require(all(type(witness[key]) is type(value) and witness[key] == value
+                     for key, value in _witness_identity(evidence, projection).items()), LAUNCH_AUTHORITY_UNVERIFIED)
+        for role, expected in (("product", evidence.product_authority), ("worker", evidence.worker_authority)):
+            original = witness[role]
+            # Fresh callers verify revocations against the current lists. A change to an unrelated grant
+            # does not replace the authority independently retained at the original send.
+            current_view = {**expected["files"], "revocations": original["files"]["revocations"]}
+            _require(original == {**expected, "files": current_view}, LAUNCH_AUTHORITY_UNVERIFIED)
+        binding = replace(binding, preparation=replace(binding.preparation, authority_sha256=sha))
+    return binding, SideEffectJournal.private_confirmation_history(connection, binding, cre_policy)
 
 
 def _retain_product_binding(stack, run, product, product_id):
@@ -2184,7 +2265,7 @@ def _retained_private_terminal(source, owner, fd, snapshot, journal, projection,
     from ..fabro.private_observation import IntakeCompletion, NativeTerminal, observe_run
     from ..lrtx.swe3_phase import intake_evidence
     from ..lrtx.swe3_runtime import expected_runtime
-    from ..reliability.recovery import RecoveryError, SideEffectJournal, _check_private_observation
+    from ..reliability.recovery import RecoveryError, _check_private_observation
     from . import product_job
     from .private_native_dispatch import _credentials, _verify_venue
 
@@ -2197,17 +2278,17 @@ def _retained_private_terminal(source, owner, fd, snapshot, journal, projection,
         stages = stack.enter_context(snapshot.directory(evidence.detail / "stages", code=_STAGE_SLOT_CHANGED))
         product_id = product_job.verify_private_binding(run, product)
         verify_product = _retain_product_binding(stack, run, product, product_id)
-        binding = _native_launch_binding(evidence, product, projection.receipt, fd, journal, stages, product_id)
+        candidate = _native_launch_binding(evidence, product, projection.receipt, fd, journal, stages, product_id)
         cre_policy = _pinned_cre_policy(Path(source), evidence.source_revision)
 
         def read_history():
             try:
-                return _read_private_journal(journal, lambda conn: SideEffectJournal.private_confirmation_history(
-                    conn, binding, cre_policy))
+                return _read_private_journal(journal, lambda conn: _read_bound_launch_history(
+                    conn, candidate, cre_policy, evidence, projection))
             except RecoveryError as exc:
                 raise Refused(str(exc)) from exc
 
-        historical = read_history()
+        binding, historical = read_history()
         _adoption_confirmation(adoption, historical[-1], binding)
         order = _object(snapshot.read(evidence.detail / "order.json", limit=256 * 1024), 256 * 1024, INPUT_CHANGED)
         bundle = _archive(snapshot, order)
@@ -2225,7 +2306,7 @@ def _retained_private_terminal(source, owner, fd, snapshot, journal, projection,
 
         def verify_custody():
             nonlocal signed_window
-            _require(read_history() == historical, JOURNAL_UNVERIFIED)
+            _require(read_history() == (binding, historical), JOURNAL_UNVERIFIED)
             verify_product()
             verify_receipt()
             checked, signed_window = verify_projection()
@@ -2414,11 +2495,16 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
         stages = stack.enter_context(snapshot.directory(evidence.detail / "stages", code=_STAGE_SLOT_CHANGED))
         product_id = product_job.verify_private_binding(run, product)
         verify_product = _retain_product_binding(stack, run, product, product_id)
-        binding = _native_launch_binding(evidence, product, projection.receipt, fd, journal, stages, product_id)
+        candidate = _native_launch_binding(evidence, product, projection.receipt, fd, journal, stages, product_id)
         cre_policy = _pinned_cre_policy(Path(source), evidence.source_revision)
 
+        def read_original(conn):
+            return _read_bound_launch_history(conn, candidate, cre_policy, evidence, projection)
+
         def history(conn):
-            return SideEffectJournal.private_confirmation_history(conn, binding, cre_policy)
+            checked_binding, records = read_original(conn)
+            _require(checked_binding == binding, JOURNAL_UNVERIFIED)
+            return records
 
         def check_live():
             current = _read_live_send_fence(owner, fd, marker, projection.receipt, require_live=False, allow_adopted=True)
@@ -2433,7 +2519,7 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
             verify_product()
 
         try:
-            historical = _read_private_journal(journal, history)
+            binding, historical = _read_private_journal(journal, read_original)
         except RecoveryError as exc:
             if adopt and projection.adoption is None and str(exc) == "PRIVATE_LAUNCH_PENDING_REQUIRED":
                 return settlement("PRIVATE_LAUNCH_CONFIRMATION_REQUIRED")
@@ -2496,9 +2582,10 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
 
 
 @contextmanager
-def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_id, *, before_pending=None):
+def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_id, *, before_pending=None,
+                                    require_witness=False):
     """Keep the original operations fence through the durable, non-replayable send boundary."""
-    from ..reliability.recovery import RecoveryError
+    from ..reliability.recovery import RecoveryError, private_launch_authority_digest
     from . import product_job
 
     _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1", _QUEUE_UNAVAILABLE)
@@ -2508,6 +2595,7 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
         with _queue_failures():
             authority = stack.enter_context(_prepared_worker_authority(root, source, envelope, worker_grant, snapshot=snapshot))
             evidence, root_fd, verify_worker, max_queued = authority
+            _require(not require_witness or evidence.witness_required, LAUNCH_AUTHORITY_UNVERIFIED)
             journal = stack.enter_context(_journal_custody(root_fd, evidence.claim_custody))
             try:
                 journal.clear_cold_rollback()
@@ -2538,16 +2626,23 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
             binding_id = product_job.install(evidence.workspace, product, run_directory_fd=run)
             verify_product = _retain_product_binding(stack, run, product, binding_id)
             binding = _native_launch_binding(evidence, product, receipt, fd, journal, stages, binding_id)
+            witness = None
+            if evidence.witness_required:
+                projection, (checked, _) = _read_live_send_scope(owner, fd, marker, receipt, require_live=True, allow_adopted=False)
+                witness = _capture_launch_witness(evidence, projection, checked)
+                binding = replace(binding, preparation=replace(binding.preparation, authority_sha256=private_launch_authority_digest(witness)))
 
             def verify_live():
-                current = _read_live_send_fence(owner, fd, marker, receipt)
+                current, (checked, _) = _read_live_send_scope(owner, fd, marker, receipt, require_live=True, allow_adopted=False)
                 verify_product()
                 _require(_private_entry(stages, "intake.json") is None, _STAGE_SLOT_CHANGED)
+                if witness is not None:
+                    _verify_witness_clock(witness, checked)
                 return current
 
             if before_pending is not None:
                 before_pending(evidence, binding, snapshot)
-            _commit_pending_launch(journal, binding, cre_policy, verify_live)
+            _commit_pending_launch(journal, binding, cre_policy, verify_live, authority=witness)
             try:
                 with _queue_failures():
                     verify_live()

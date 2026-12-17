@@ -5,7 +5,7 @@
   "additionalProperties": false,
   "required": ["schema", "purpose", "request", "operations", "native", "fabro", "worker", "expires_epoch_ms"],
   "properties": {
-    "schema": {"const": "forge-c/private-prepared-launch/1"},
+    "schema": {"enum": ["forge-c/private-prepared-launch/1", "forge-c/private-prepared-launch/2"]},
     "purpose": {"const": "SWE3_INTAKE_NO_INFERENCE"},
     "expires_epoch_ms": {"type": "integer", "minimum": 1},
     "request": {
