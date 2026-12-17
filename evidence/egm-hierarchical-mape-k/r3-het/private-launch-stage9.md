@@ -37,3 +37,9 @@ PYTHONPATH=factory/python python3 "$FORGE_REVIEW_WORKTREE/evidence/egm-hierarchi
 ```
 
 Scope covered by this run is public authenticated Fabro observation, private runtime custody and a synthetic script stage. AFO product admission and the real SWE.3 graph were outside the probe. HM-T09c remains open.
+
+## Bounded technical re-audit and resolution
+
+The two fresh technical reviewers assessed `128d9341813ad77a3ce83172fc378e45a740d1ff` against combined source `8ab4b8fcca1240502a0f6247d2aded12cd80c84d`. They found the read-only Phase A independently testable and held it pending explicit executable and SQLite file custody and final observation semantics. The Codebase Details reviewer also held unbounded direct response reads. Both confirmed that scope A leaves AFO admission, authoritative adoption and stage publication under the held B and C phases.
+
+The resolution requires the original live child handle at capture, matching and hashing the actual `/proc/<pid>/exe` descriptor and no-follow descriptor-relative opens for intermediate SQLite directories. It establishes a six-second deadline, raw byte limits for HTTP bodies and a one-second final two-pass inventory freshness check after the detail, graph and kernel reads. It also specifies malformed label refusal before filtering, the four exact label bindings, optional returned-ID behavior, and use of the current lifecycle from detail when immutable fields match. These controls are required in the implementation tests, including the actual GET-only observer against the disposable Fabro fixture. [Resolved observer contract](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/het-private-native-launch.md#a--verify-the-private-fabro-observation)
