@@ -110,7 +110,14 @@ def _object(raw, limit, code):
 
 def _stored_object(value, code):
     _require(isinstance(value, str), code)
-    return _object(value.encode("utf-8"), LIMIT, code)
+    try:
+        record = _object(value.encode("utf-8"), LIMIT, code)
+        canonical(record)
+    except Refused:
+        raise
+    except (ValueError, RecursionError) as exc:
+        raise Refused(code) from exc
+    return record
 
 
 def read_prepared_envelope(path):

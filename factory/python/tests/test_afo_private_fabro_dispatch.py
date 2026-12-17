@@ -244,6 +244,10 @@ def test_private_claim_reports_unknown_on_authority_cleanup_after_commit(parked,
 @pytest.mark.parametrize(("trigger", "mutation"), [
     ("afo_private_order_delete", "DELETE FROM afo_work_orders"),
     ("afo_private_claim_update", "UPDATE afo_execution_evidence SET record=CAST(record AS BLOB)"),
+    ("afo_private_claim_update", "UPDATE afo_execution_evidence"
+     " SET record=json_set(record,'$.scheduler_heartbeat_epoch',json('1e309'))"),
+    ("afo_missions_private_update", "UPDATE afo_missions"
+     " SET record=json_set(record,'$.created_at',json(char(34)||char(92)||'ud800'||char(34)))"),
     ("afo_missions_private_update", "UPDATE afo_missions SET record=CAST(record AS BLOB)"),
     ("afo_private_attempt_update", "UPDATE afo_attempts SET record=CAST(record AS BLOB)"),
     ("afo_private_outbox_update", "UPDATE afo_commands_outbox SET payload=CAST(payload AS BLOB)"),
@@ -290,6 +294,10 @@ def test_private_claim_preserves_paused_and_draining_queues(parked, setting):
     "DELETE FROM afo_work_orders",
     "DELETE FROM afo_missions WHERE mission_id LIKE 'private-native-%'",
     "UPDATE afo_execution_evidence SET sha256='different'",
+    "INSERT OR REPLACE INTO afo_control (rowid,key,value,updated_utc,actor)"
+    " SELECT rowid,'other','other','fixture','fixture' FROM afo_control WHERE key='private_prepared_store'",
+    "UPDATE OR REPLACE afo_control SET rowid=(SELECT rowid FROM afo_control WHERE key='private_prepared_store')"
+    " WHERE key='unrelated-control'",
     "INSERT OR REPLACE INTO afo_execution_evidence (rowid,job_id,kind,record,sha256)"
     " SELECT rowid,'other','OTHER','{}','x' FROM afo_execution_evidence",
     "INSERT OR REPLACE INTO afo_missions (rowid,mission_id,lineage,record)"
@@ -313,6 +321,7 @@ def test_private_claim_sql_guards_preserve_committed_projection(parked, mutation
     with closing(sqlite3.connect(parked.path)) as c, c:
         c.execute("PRAGMA foreign_keys=ON")
         c.execute("INSERT INTO afo_missions VALUES ('other-mission','other-lineage','{}')")
+        c.execute("INSERT INTO afo_control VALUES ('unrelated-control','fixture','fixture','fixture')")
         with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"):
             c.execute(mutation)
     assert parked.claim() == {**result, "replayed": True}

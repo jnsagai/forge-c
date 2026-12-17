@@ -202,6 +202,9 @@ def _prepared_claim_migration() -> str:
         FROM afo_execution_evidence WHERE kind='{PRIVATE_CLAIM_KIND}';
     """
     owner = f"EXISTS (SELECT 1 FROM afo_control WHERE key='{PRIVATE_INTAKE_OWNER}')"
+    owner_destination = f"EXISTS (SELECT 1 FROM afo_control WHERE key='{PRIVATE_INTAKE_OWNER}' AND rowid=NEW.rowid)"
+    schema += guard("afo_private_store_row_insert", "afo_control", "INSERT", owner_destination)
+    schema += guard("afo_private_store_row_update", "afo_control", "UPDATE", owner_destination)
     private_insert = f"""{owner} AND EXISTS (SELECT 1 FROM afo_work_orders)
         OR EXISTS (SELECT 1 FROM afo_work_orders o WHERE o.launch_scope IS NOT NULL AND
                    (o.rowid=NEW.rowid OR o.order_id=NEW.order_id OR (o.tenant_scope=NEW.tenant_scope AND o.request_id=NEW.request_id)))"""
