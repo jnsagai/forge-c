@@ -145,7 +145,7 @@ def test_parked_intake_is_excluded_before_ordinary_lease_or_outbox(repo):
     with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"), store.tx() as c:
         c.execute("UPDATE afo_work_orders SET state='ADMITTED' WHERE order_id=?", (parked,))
     with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"), store.tx() as c:
-        c.execute("INSERT INTO afo_attempts VALUES (?,?,?,?,?,NULL)",
+        c.execute("INSERT INTO afo_attempts (attempt_id,order_id,seq,state,record,created_utc) VALUES (?,?,?,?,?,?)",
                   ("bypass-attempt", parked, 1, "PREPARED", "{}", NOW.isoformat()))
     with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"), store.tx() as c:
         c.execute("INSERT INTO afo_commands_outbox (command_id,kind,idempotency_key,order_id,fencing_epoch,payload,state,created_utc)"
