@@ -213,7 +213,8 @@ class _AuthoritySession:
 
 
 @contextmanager
-def _authorized(detail, output, authority, *, enrolling):
+def _authorized(detail, output, authority, *, enrolling, held_operations_lock=None):
+    entered = False
     try:
         if not re.fullmatch(fr"{worker.MANAGED_ROOT_PREFIX}[0-9a-f]{{32}}", output.parent.name):
             raise Refused("PREFLIGHT_COHORT_WORKER_ROOT_INVALID")
@@ -225,16 +226,23 @@ def _authorized(detail, output, authority, *, enrolling):
             lock_identity, _ = _read(authority_fd, "operations.lock")
             manifest, digest, snapshot, settings, window = _authorization(authority_fd, authority, parent, native.order, output, detail)
             intent = Intent(authority.directory / "operations.json")
-            with intent.lock(blocking=False, dir_fd=authority_fd, lock_identity=lock_identity), native.worker_output(output) as (fd, out):
+            if held_operations_lock is not None and (enrolling or held_operations_lock != lock_identity):
+                raise Refused("PREFLIGHT_COHORT_OPERATIONS_FENCED")
+            operations_fence = (intent.lock(blocking=False, dir_fd=authority_fd, lock_identity=lock_identity)
+                                if held_operations_lock is None else nullcontext())
+            with operations_fence, native.worker_output(output) as (fd, out):
                 guard = worker.lease(output.parent / "worker.lock", dir_fd=fd) if enrolling else nullcontext(True)
                 with guard as owned:
                     if not owned:
                         raise Refused("PREFLIGHT_COHORT_WORKER_BUSY")
+                    entered = True
                     yield _AuthoritySession(native, fd, out, authority_fd, intent, lock_identity,
                                             manifest, digest, snapshot, settings, window, authority.grant_id, authority.policy_path.name)
     except Refused:
         raise
     except (OSError, KeyError, TypeError, ValueError, RuntimeError, TimeoutExpired) as exc:
+        if entered and held_operations_lock is not None:
+            raise
         raise Refused("PREFLIGHT_COHORT_CUSTODY_INVALID", type(exc).__name__) from exc
 
 
@@ -479,6 +487,44 @@ def enroll_cohort(detail, output, authority):
         os.replace(BOOTSTRAP, MARKER, src_dir_fd=fd, dst_dir_fd=fd)
         _sync(fd)
         return {"status": "ENROLLED", "cohort": digest}
+
+
+@contextmanager
+def inspect_enrolled(detail, output, authority, *, operations_lock_id, expected_manifest_sha256):
+    """Read an enrolled cohort while the authenticated caller owns its original operations lock."""
+    if operations_lock_id is None:
+        raise Refused("PREFLIGHT_COHORT_OPERATIONS_FENCED")
+    with _authorized(detail, output, authority, enrolling=False, held_operations_lock=operations_lock_id) as session:
+        if session.manifest["schema"] != EXECUTION_MANIFEST_SCHEMA or session.digest != expected_manifest_sha256:
+            raise Refused("PREFLIGHT_COHORT_MANIFEST_SCOPE_CHANGED")
+        with session.locked() as (now, issued):
+            marker, initial = _current_initial(session, issued)
+            records = _inventory(session.fd, service=True, recover=False)
+            if BOOTSTRAP in records or any(name.endswith(".stage") for name in records):
+                raise Refused("PREFLIGHT_COHORT_ENROLLMENT_INCOMPLETE")
+            if not {MARKER, STATE} <= records.keys():
+                raise Refused("PREFLIGHT_COHORT_NOT_ENROLLED")
+            _existing(records, marker, initial, session.manifest, session.settings, now=now, issued=issued)
+
+        def recheck():
+            try:
+                for path, retained in ((detail, session.native.fd), (output.parent, session.fd),
+                                       (output, session.output_fd), (authority.directory, session.authority_fd)):
+                    with progress._directory(path) as current:
+                        if progress._directory_identity(current) != progress._directory_identity(retained):
+                            raise Refused("PREFLIGHT_COHORT_CUSTODY_INVALID")
+                if _read(session.authority_fd, "operations.lock")[0] != operations_lock_id:
+                    raise Refused("PREFLIGHT_COHORT_OPERATIONS_FENCED")
+                session.verify_locked()
+                if _inventory(session.fd, service=True, recover=False) != records:
+                    raise Refused("PREFLIGHT_COHORT_ENROLLMENT_CHANGED")
+            except Refused:
+                raise
+            except (OSError, ValueError, RuntimeError) as exc:
+                raise Refused("PREFLIGHT_COHORT_CUSTODY_INVALID") from exc
+
+        recheck()
+        yield session.digest, recheck
 
 
 def reserve_attempt(detail, output, authority, *, lifetime_ms):

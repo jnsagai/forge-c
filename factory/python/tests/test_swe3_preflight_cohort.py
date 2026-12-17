@@ -127,6 +127,73 @@ def _snapshot(case):
     return {path.name: path.read_bytes() for path in case.root.iterdir() if path.is_file()}
 
 
+def _execution_case(create_case, *, native=False):
+    return create_case(native=native, resources={"cpu_ids": [min(os.sched_getaffinity(0))], "memory_max_mib": 1024},
+                       toolchain={"java": "/fixture/java", "jar": "/fixture/plantuml.jar",
+                                  "java_sha256": "0" * 64, "jar_sha256": "1" * 64})
+
+
+@pytest.mark.parametrize("native", [False, True])
+def test_read_enrolled_cohort_under_its_original_operations_fence(create_case, native):
+    case = _execution_case(create_case, native=native)
+    args = case.detail, case.output, case.authority
+    expected = identity(case.manifest)
+    assert cohort.enroll_cohort(*args) == {"status": "ENROLLED", "cohort": expected}
+    before = _snapshot(case)
+    with progress._directory(case.authority.directory) as fd:
+        lock_id, _ = cohort._read(fd, "operations.lock")
+        with case.intent.lock(blocking=False, dir_fd=fd, lock_identity=lock_id):
+            with cohort.inspect_enrolled(*args, operations_lock_id=lock_id, expected_manifest_sha256=expected) as (found, recheck):
+                assert found == expected
+                recheck()
+                with pytest.raises(Refused, match="OPERATIONS_INTENT_BUSY"):
+                    cohort.reserve_attempt(*args, lifetime_ms=4000)
+    assert _snapshot(case) == before
+
+
+@pytest.mark.parametrize("problem", ["unpublished", "staging", "wrong_manifest", "wrong_lock", "stopped"])
+def test_enrollment_inspection_refuses_unqualified_custody_without_repair(create_case, problem):
+    case = _execution_case(create_case)
+    args = case.detail, case.output, case.authority
+    expected = identity(case.manifest)
+    if problem != "unpublished":
+        cohort.enroll_cohort(*args)
+    if problem == "staging":
+        _write(case.root / cohort.STATE_STAGE, b"staged")
+    if problem == "stopped":
+        case.intent.set("STOPPED", actor="fixture-owner", reason="signed fixture stopped")
+    before = _snapshot(case)
+    errors = {"unpublished": "NOT_ENROLLED", "staging": "ENROLLMENT_INCOMPLETE",
+              "wrong_manifest": "MANIFEST_SCOPE_CHANGED", "wrong_lock": "OPERATIONS_FENCED",
+              "stopped": "OPERATIONS_FENCED"}
+    with progress._directory(case.authority.directory) as fd:
+        lock_id, _ = cohort._read(fd, "operations.lock")
+        with case.intent.lock(blocking=False, dir_fd=fd, lock_identity=lock_id):
+            requested_lock = (lock_id[0], lock_id[1] + 1) if problem == "wrong_lock" else lock_id
+            with pytest.raises(Refused, match=errors[problem]), cohort.inspect_enrolled(
+                *args, operations_lock_id=requested_lock,
+                expected_manifest_sha256="0" * 64 if problem == "wrong_manifest" else expected,
+            ):
+                pytest.fail("Unqualified worker must never produce an enrollment proof")
+    assert _snapshot(case) == before
+
+
+def test_enrollment_inspection_rechecks_the_exact_worker_state(create_case):
+    case = _execution_case(create_case)
+    args = case.detail, case.output, case.authority
+    cohort.enroll_cohort(*args)
+    with progress._directory(case.authority.directory) as fd:
+        lock_id, _ = cohort._read(fd, "operations.lock")
+        with case.intent.lock(blocking=False, dir_fd=fd, lock_identity=lock_id):
+            with cohort.inspect_enrolled(*args, operations_lock_id=lock_id,
+                                         expected_manifest_sha256=identity(case.manifest)) as (_, recheck):
+                _write(case.root / cohort.STATE_STAGE, b"unexpected unfinished write")
+                changed = _snapshot(case)
+                with pytest.raises(Refused, match="ENROLLMENT_CHANGED"):
+                    recheck()
+                assert _snapshot(case) == changed
+
+
 def test_signed_reservation_is_durable_and_fences_ordinary_worker(create_case, monkeypatch):
     import swe3_cpu_preflight as worker
 
