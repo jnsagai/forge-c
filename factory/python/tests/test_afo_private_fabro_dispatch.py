@@ -604,6 +604,41 @@ def _launch_effect(owner):
     return prepared._prepared_private_launch_effect(owner.root, prepared.REPO_ROOT, owner.envelope, "fixture", SENDER_ONE)
 
 
+def test_native_sender_refuses_legacy_before_fence_transfer(launch_effect_fixture):
+    owner, _, journal = launch_effect_fixture
+    before = _rows(owner)
+    with pytest.raises(Refused, match=prepared.LAUNCH_AUTHORITY_UNVERIFIED):
+        with prepared._prepared_private_launch_effect(owner.root, prepared.REPO_ROOT, owner.envelope, "fixture",
+                                                      SENDER_ONE, require_witness=True):
+            pytest.fail("Legacy manifest obtained a new send handoff")
+    assert _rows(owner) == before
+    assert _journal_counts(journal) == (0, 0)
+
+
+def test_witness_cutoff_floor_refuses_before_cre_write(launch_effect_fixture, monkeypatch):
+    owner, clock, journal = launch_effect_fixture
+    evidence = owner.evidence
+    evidence.witness_required = True
+    evidence.worker_output_id = (1, 2)
+    evidence.worker_marker_sha256 = "a" * 64
+    evidence.worker_expiry_epoch_ms = int(clock.window[1].timestamp() * 1000)
+    files = {slot: b"fixture" for slot in ("policy", "signers", "grant", "signature")}
+    files["revocations"] = None
+    evidence.product_authority = prepared._pack_grant("AUTH-FIXTURE", "b" * 64, clock.window, files)
+    evidence.worker_authority = prepared._pack_grant("AUTH-WORKER", "c" * 64, clock.window,
+                                                      {**files, "manifest": b"fixture", "worker_policy": b"fixture"})
+    # Model the REAL-deadline boundary where the precise send gate is still open,
+    # while the witness's millisecond cutoff has already elapsed.
+    _advance_to_lease_expiry(owner, clock)
+    base = clock.now.replace(microsecond=clock.now.microsecond // 1000 * 1000)
+    clock.now = max(clock.now, base + timedelta(microseconds=500))
+    monkeypatch.setattr(prepared, "_witness_cutoff_ms", lambda *args: int(base.timestamp() * 1000))
+    with pytest.raises(Refused, match=prepared.LAUNCH_AUTHORITY_UNVERIFIED):
+        with _launch_effect(owner):
+            pytest.fail("Out-of-window witness obtained a send handoff")
+    assert _journal_counts(journal) == (0, 0)
+
+
 def _journal_counts(path):
     with closing(sqlite3.connect(path)) as c:
         return tuple(c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]

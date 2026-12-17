@@ -2079,6 +2079,7 @@ def _commit_pending_launch(journal, binding, cre_policy, check_live, *, authorit
 
     def expect_append(connection):
         _require(not journal.has_history(connection, binding.expected.attempt_id), CLAIM_HELD)
+        SideEffectJournal.verify_private_launch_audit_absent(connection, binding.expected.attempt_id, binding.expected.nonce)
         return True
 
     options = {"authority": authority} if authority is not None else {}
@@ -2131,11 +2132,11 @@ def _capture_launch_witness(evidence, projection, checked):
             "worker": evidence.worker_authority}
 
 
-def _verify_witness_clock(witness, checked):
+def _verify_witness_clock(witness, checked, *, sampled=None):
+    monotonic, boottime = sampled if sampled is not None else (time.monotonic_ns(), time.clock_gettime_ns(time.CLOCK_BOOTTIME))
     _require(Path("/proc/sys/kernel/random/boot_id").read_text().strip() == witness["boot_id"]
              and checked >= datetime.fromisoformat(witness["verified_at"])
-             and time.monotonic_ns() >= witness["monotonic_ns"]
-             and time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= witness["boottime_ns"], LAUNCH_AUTHORITY_UNVERIFIED)
+             and monotonic >= witness["monotonic_ns"] and boottime >= witness["boottime_ns"], LAUNCH_AUTHORITY_UNVERIFIED)
 
 
 def _read_bound_launch_history(connection, binding, cre_policy, evidence, projection):
@@ -2630,7 +2631,11 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
             if evidence.witness_required:
                 projection, (checked, _) = _read_live_send_scope(owner, fd, marker, receipt, require_live=True, allow_adopted=False)
                 witness = _capture_launch_witness(evidence, projection, checked)
-                binding = replace(binding, preparation=replace(binding.preparation, authority_sha256=private_launch_authority_digest(witness)))
+                try:
+                    authority_sha = private_launch_authority_digest(witness)
+                except RecoveryError as exc:
+                    raise Refused(LAUNCH_AUTHORITY_UNVERIFIED) from exc
+                binding = replace(binding, preparation=replace(binding.preparation, authority_sha256=authority_sha))
 
             def verify_live():
                 current, (checked, _) = _read_live_send_scope(owner, fd, marker, receipt, require_live=True, allow_adopted=False)
@@ -2670,12 +2675,14 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
                     current = verify_live()
                     _require(active, _HANDOFF_EXHAUSTED)
                     if before_pending is not None:
-                        sampled = time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME)
+                        sampled = time.monotonic_ns(), time.clock_gettime_ns(time.CLOCK_BOOTTIME)
                         now, window = owner.recheck()
                         current.check_interval(now, window)
+                        if witness is not None:
+                            _verify_witness_clock(witness, now, sampled=sampled)
                         cutoff = min(window[1].timestamp(), current.reservation.job["deadline_epoch"],
                                      current.receipt["scheduler_expires_epoch"])
-                        return cutoff - now.timestamp(), *sampled
+                        return cutoff - now.timestamp(), sampled[0] / 1e9, sampled[1] / 1e9
             finally:
                 handoff_lock.release()
 

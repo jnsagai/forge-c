@@ -1,12 +1,14 @@
 """Rehearse a sealed native SWE.3 intake on disposable, model-free Fabro infrastructure."""
 
 import argparse
+import base64
 import ctypes
+import hashlib
 import importlib.util
 import json
 import multiprocessing
-import base64
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -1238,10 +1240,11 @@ import os
 import sqlite3
 import sys
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from forge_factory.afo import conductor, private_native_dispatch as sender, private_prepared_launch as prepared
+from forge_factory.reliability.recovery import SideEffectJournal
 
 root, holder, sample, boundary, *arguments = sys.argv[1:]
 root = Path(root)
@@ -1261,6 +1264,7 @@ def verify_before_cli(*args):
     with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as connection:
         assert connection.execute("SELECT status FROM cre_side_effects").fetchall() == [("PENDING",)]
         assert connection.execute("SELECT count(*) FROM cre_events").fetchone() == (1,)
+    assert boundary not in ("clock-rollback", "postcommit", "revocation-before-pending", "lost-before-pending-commit")
     if boundary in ("cli-timeout", "cli-nonzero", "cli-spawn"):
         binary = {"cli-timeout": "/usr/bin/sleep", "cli-nonzero": "/usr/bin/false", "cli-spawn": "/dev/null"}[boundary]
         with open(binary, "rb") as stand_in:
@@ -1277,15 +1281,67 @@ sender._run_cli = verify_before_cli
 if boundary == "postcommit":
     commit = prepared._commit_pending_launch
 
-    def fail_after_commit(*args):
-        commit(*args)
+    def fail_after_commit(*args, **kwargs):
+        commit(*args, **kwargs)
 
-        def refuse(*args):
+        def refuse(*args, **kwargs):
             raise prepared.Refused(prepared.EXPIRED)
 
-        prepared._read_live_send_fence = refuse
+        prepared._read_live_send_scope = refuse
 
     prepared._commit_pending_launch = fail_after_commit
+elif boundary == "clock-rollback":
+    capture = prepared._capture_launch_witness
+    commit = prepared._commit_pending_launch
+    verify_clock = prepared._verify_witness_clock
+    after_commit = False
+    checked_after_commit = 0
+
+    def capture_later(evidence, projection, checked):
+        global checked_at
+        checked_at = checked + timedelta(seconds=2)
+        return capture(evidence, projection, checked_at)
+
+    def committed(*args, **kwargs):
+        global after_commit
+        commit(*args, **kwargs)
+        after_commit = True
+
+    def move_clock_after_last_custody_check(witness, checked, **kwargs):
+        global checked_at, checked_after_commit
+        verify_clock(witness, checked, **kwargs)
+        if after_commit:
+            checked_after_commit += 1
+            if checked_after_commit == 2:
+                checked_at = checked - timedelta(seconds=1)
+
+    prepared._capture_launch_witness = capture_later
+    prepared._commit_pending_launch = committed
+    prepared._verify_witness_clock = move_clock_after_last_custody_check
+elif boundary == "revocation-before-pending":
+    commit = prepared._commit_pending_launch
+
+    def change_view(*args, **kwargs):
+        (root / "authority/revoked.txt").write_text("UNRELATED-REVOKED-FIXTURE\\n")
+        commit(*args, **kwargs)
+
+    prepared._commit_pending_launch = change_view
+elif boundary == "lost-before-pending-commit":
+    begin = SideEffectJournal.begin_private_launch_in
+
+    def interrupt(connection, binding, check, cre_policy, **kwargs):
+        calls = 0
+
+        def verify():
+            nonlocal calls
+            check()
+            calls += 1
+            if calls == 2:
+                os._exit(98)
+
+        return begin(connection, binding, verify, cre_policy, **kwargs)
+
+    SideEffectJournal.begin_private_launch_in = staticmethod(interrupt)
 elif boundary == "native-budget":
     def refuse(workspace):
         raise sender.resume.ResumeRefused("RESUME_WALL_BUDGET_EXHAUSTED")
@@ -1299,7 +1355,13 @@ raise SystemExit(conductor.main(arguments))
                 "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1", "--dispatch-private-native"]
         result = subprocess.run(executable + ["-c", child, str(root), holder, str(sample), boundary, *args],
                                 cwd=REPO_ROOT, capture_output=True, text=True, timeout=60, check=False)
-        assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
+        if result.returncode != expected:
+            response = json.loads(result.stdout) if result.stdout.startswith("{") else None
+            summary = {k: response[k] for k in ("status", "rejected", "reason")
+                       if isinstance(response, dict) and isinstance(response.get(k), str)
+                       and re.fullmatch(r"[A-Z_]{1,100}", response[k])}
+            raise AssertionError((boundary, result.returncode, summary, len(result.stderr),
+                                  hashlib.sha256(result.stderr.encode()).hexdigest()))
         return json.loads(result.stdout) if result.stdout else None
 
     def cre_rows():
@@ -1341,18 +1403,33 @@ raise SystemExit(conductor.main(arguments))
     auth_file.write_bytes(canonical(auth))
     assert invoke("2", initial, 1, "competing-owner") == {"rejected": "PRIVATE_PREPARED_SCHEDULER_BUSY"}
     assert cre_rows() == ([], [])
+    try:
+        assert invoke("1", initial, 1, "revocation-before-pending") == {"rejected": "PREFLIGHT_COHORT_AUTHORITY_CHANGED"}
+        assert cre_rows() == ([], []) and not primary[4].run_inventory().rows
+    finally:
+        (root / "authority/revoked.txt").unlink(missing_ok=True)
+
+    original_cre = sha256_file(journal)
+    assert invoke("1", initial, 98, "lost-before-pending-commit") is None
+    sidecar = journal.with_name(journal.name + "-journal")
+    cold = sidecar.read_bytes()
+    assert len(cold) >= 512 and cold[:12] == bytes(12) and sha256_file(journal) == original_cre
+    assert not primary[4].run_inventory().rows
 
     code = {"positive": 0, "lost": 90}.get(mode, 2)
     response = invoke("1", initial, code, mode)
     committed = snapshot("after-native-send")
     effects, audit = cre_rows()
+    assert not sidecar.exists()
     assert len(effects) == len(audit) == 1 and effects[0][0] == "PENDING"
     pending = json.loads(effects[0][1])
     audit_record = json.loads(audit[0][0])
     assert audit_record["evidence_sha256"] == pending["binding_sha256"]
+    assert set(audit_record["payload"]) == {"op_class", "replay_class", "state", "receipt_kind"}
     assert "launch_authority" not in audit[0][0]
     witness = pending["launch_authority"]
     witness_sha = private_launch_authority_digest(witness)
+    assert witness_sha == sha256_bytes(canonical(witness))
     for role, location, ref in (("product", root / "authority/product", "AUTH-PRIVATE-NATIVE-FIXTURE"),
                                 ("worker", root / "authority", FIXTURE_WORKER_GRANT)):
         names = {"policy": "afo.yaml", "signers": "allowed-signers", "grant": f"{ref}.json", "signature": f"{ref}.sig",
@@ -1380,9 +1457,34 @@ raise SystemExit(conductor.main(arguments))
     stage_path = detail / "stages/intake.json"
     product_path = workspace / ".forge-run/durable-binding.json"
     product = json.loads(product_path.read_bytes())
+    sealed = json.loads((root / "intake/launch.json").read_bytes())
+    worker_root = root / sealed["worker"]["root_name"]
+    for key in ("order_id", "attempt_id", "job_id", "nonce", "operations_epoch"):
+        assert witness[key] == product[key]
+    assert witness["operations_lock_id"] == sealed["operations"]["lock_id"]
+    assert witness["manifest_sha256"] == sha256_file(root / "intake/launch.json")
+    assert witness["source_revision"] == sealed["native"]["factory_revision"]
+    assert witness["boot_id"] == instance.boot_id
+    offset = 2 if mode == "clock-rollback" else 0
+    assert witness["verified_at"] == datetime.fromtimestamp(initial + offset, UTC).isoformat(timespec="microseconds")
+    assert witness["worker_marker_sha256"] == sha256_file(worker_root / swe3_preflight_cohort.MARKER)
+    worker_info = (worker_root / "preflight").stat()
+    assert witness["worker_output_id"] == [worker_info.st_dev, worker_info.st_ino]
+    booking = json.loads(committed["afo_product_jobs"][0][1])
+    worker_manifest = json.loads((root / "authority/manifest.json").read_bytes())
+    cutoffs = [sealed["expires_epoch_ms"], worker_manifest["expires_epoch_ms"], int(booking["deadline_epoch"] * 1000)]
+    for role in ("product", "worker"):
+        cutoffs.append(int(datetime.fromisoformat(witness[role]["expires_at"]).timestamp() * 1000))
+    # The fixture cutoffs are separated by at least whole seconds. The limiting one
+    # is the signed prepared cutoff, which is an exact integer number of milliseconds.
+    assert min(cutoffs) == sealed["expires_epoch_ms"] == witness["deadline_epoch_ms"]
     exact = ExpectedRun(FIXTURE_ORDER, product["attempt_id"], product["job_id"], product["nonce"],
                         str(workspace), native["files"]["graph"])
     fence, = [row for row in committed["afo_execution_evidence"] if row[1].startswith(PRIVATE_SEND_FENCE_PREFIX)]
+    fence_record = json.loads(fence[2])
+    assert witness["send_fence_sha256"] == fence[3]
+    for key in ("scheduler_epoch", "lease_epoch"):
+        assert witness[key] == fence_record[key]
 
     def file_id(path):
         info = path.stat(follow_symlinks=False)
@@ -1395,10 +1497,11 @@ raise SystemExit(conductor.main(arguments))
     )
     assert recovered.sha256() == pending["binding_sha256"]
     report = {"send_mode": mode, "send_exit": code, "cre_binding_sha256": pending["binding_sha256"],
-              "launch_authority_sha256": witness_sha, "launch_authority_grants": 2,
+              "launch_authority_sha256": witness_sha, "launch_authority_grants": 2, "pre_pending_revocation_refused": True,
+              "witness_before_commit_exit": 98, "witness_cold_rollback_sha256": sha256_bytes(cold),
               "settlement_replay": True, "cre_pending_count": 1, "cre_audit_count": 1}
     if mode not in ("positive", "lost"):
-        reason = {"postcommit": EXPIRED, "cli-timeout": "PRIVATE_FABRO_CLI_TIMEOUT",
+        reason = {"postcommit": EXPIRED, "clock-rollback": "PRIVATE_LAUNCH_AUTHORITY_INVALID", "cli-timeout": "PRIVATE_FABRO_CLI_TIMEOUT",
                   "cli-nonzero": "PRIVATE_FABRO_CLI_EXIT", "cli-spawn": "PRIVATE_FABRO_EXEC_UNCONFIRMED"}[mode]
         assert response == {"status": "SETTLEMENT_REQUIRED", "reason": reason}
         assert not stage_path.exists() and not primary[4].run_inventory().rows
@@ -1522,6 +1625,30 @@ raise SystemExit(conductor.main(arguments))
     pending = history()
     assert tuple(map(len, pending)) == (1, 1)
     original_journal = journal.read_bytes()
+    for mode, reason in (("removed", "PRIVATE_LAUNCH_HISTORY_CONFLICT"), ("other-nonce", "PRIVATE_LAUNCH_AUTHORITY_INVALID")):
+        modified = json.loads(pending[0][0][1])
+        if mode == "removed":
+            del modified["launch_authority"]
+        else:
+            modified["launch_authority"]["nonce"] = "foreign-fixture-nonce"
+        try:
+            with closing(sqlite3.connect(journal)) as connection, connection:
+                trigger, = connection.execute("SELECT sql FROM sqlite_schema WHERE name='cre_side_effects_no_update'").fetchone()
+                connection.execute("DROP TRIGGER cre_side_effects_no_update")
+                connection.execute("UPDATE cre_side_effects SET receipt=?", (canonical(modified).decode(),))
+                connection.execute(trigger)
+            assert invoke(lease_deadline, 1, "forbid-http") == {"rejected": reason}
+        finally:
+            journal.write_bytes(original_journal)
+    revocations = root / "authority/revoked.txt"
+    assert not revocations.exists()
+    try:
+        revocations.write_text("UNRELATED-REVOKED-FIXTURE\n")
+        assert invoke(lease_deadline, 2, "absent") == {"status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_FABRO_RUN_UNOBSERVED"}
+        revocations.write_text(FIXTURE_WORKER_GRANT + "\n")
+        assert invoke(lease_deadline, 1, "forbid-http") == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
+    finally:
+        revocations.unlink()
     if test_adoption:
         assert invoke(lease_deadline, 2, "forbid-http", action="--adopt-private-native") == {
             "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_LAUNCH_CONFIRMATION_REQUIRED",
@@ -2296,6 +2423,7 @@ def main():
     exercise.add_argument("--native-send-proof", action="store_true")
     exercise.add_argument("--native-send-loss-proof", action="store_true")
     exercise.add_argument("--native-send-postcommit-proof", action="store_true")
+    exercise.add_argument("--native-send-clock-rollback-proof", action="store_true")
     exercise.add_argument("--native-send-cli-timeout-proof", action="store_true")
     exercise.add_argument("--native-send-cli-nonzero-proof", action="store_true")
     exercise.add_argument("--native-send-cli-spawn-proof", action="store_true")
@@ -2358,7 +2486,7 @@ def main():
                 result = rehearse_claim_journal(root, primary, peer, captured, data)
             elif any((args.claim_proof, args.reservation_proof, args.dispatch_intent_proof, args.dispatch_intent_ack_proof,
                       args.send_fence_proof, args.cre_launch_boundary_proof, args.cre_launch_commit_loss_proof,
-                      args.native_send_proof, args.native_send_loss_proof, args.native_send_postcommit_proof,
+                      args.native_send_proof, args.native_send_loss_proof, args.native_send_postcommit_proof, args.native_send_clock_rollback_proof,
                       args.native_send_cli_timeout_proof, args.native_send_cli_nonzero_proof,
                       args.native_send_cli_spawn_proof, args.native_confirm_proof, args.native_adopt_proof,
                       args.native_terminal_evidence_proof, args.native_terminal_failure_proof, args.native_terminal_settlement_proof)):
@@ -2376,6 +2504,8 @@ def main():
                     send_mode = "lost"
                 elif args.native_send_postcommit_proof:
                     send_mode = "postcommit"
+                elif args.native_send_clock_rollback_proof:
+                    send_mode = "clock-rollback"
                 elif args.native_send_cli_timeout_proof:
                     send_mode = "cli-timeout"
                 elif args.native_send_cli_nonzero_proof:

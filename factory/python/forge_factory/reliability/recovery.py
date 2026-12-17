@@ -533,10 +533,8 @@ class SideEffectJournal:
 
     @classmethod
     def verify_private_pending(cls, c, binding: PrivateLaunchBinding, cre_policy: Policy) -> None:
-        binding_sha = binding.sha256()
-        if [receipt["kind"] for receipt in cls._private_history(c, binding, binding_sha)] != ["pending"]:
+        if [receipt["kind"] for receipt in cls.private_confirmation_history(c, binding, cre_policy)] != ["pending"]:
             raise RecoveryError("PRIVATE_LAUNCH_PENDING_REQUIRED")
-        cls._require_private_audit(c, binding, binding_sha, cre_policy, "pending")
 
     @classmethod
     def _require_private_audit(cls, c, binding, binding_sha, cre_policy, kind, *, run_id=None, absent=False):
