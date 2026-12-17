@@ -9,7 +9,7 @@ from pathlib import Path
 from ..common import REPO_ROOT, state_dir, utc_now
 from ..fabro.runconfig import create_workspace, write_run
 from ..workflow.builder import binding_for
-from . import profile, swe3_module
+from . import profile, swe3_module, swe3_preflight_progress as preflight
 from .swe2_acceptance import identity, read
 from .swe3_handoff import accepted_architecture, review_profile
 from .swe3_sources import open_sources
@@ -73,7 +73,7 @@ def selected_units(units, pilot):
 NATIVE_BATCH_STAGES = {"decomposition", "detailed_design", "specification", "independent_review", "rework"}
 
 
-def graph(order_dir, profile_id, through="handoff"):
+def graph(order_dir, profile_id, through="handoff", *, private_preflight=False):
     nodes, edges = {}, ["  start [shape=Mdiamond]", "  exit [shape=Msquare]"]
     prior = "start"
     env = {"PYTHONPATH": str(REPO_ROOT / "factory/python"), "FORGE_REPO_ROOT": str(REPO_ROOT), "FORGE_LRTX_PROFILE": profile_id}
@@ -94,6 +94,8 @@ def graph(order_dir, profile_id, through="handoff"):
         if name in NATIVE_BATCH_STAGES:
             command.append("--native-batches")
             routing = ', output_schema="routing"'
+        if private_preflight:
+            command.append("--private-preflight")
         cmd = f"{prefix} {shlex.join(command)}"
         escaped = cmd.replace("\\", "\\\\").replace('"', '\\"')
         edges.append(f'  {name} [shape=parallelogram, goal_gate=true, label="SWE.3 {name}", timeout="72h"{routing}, script="{escaped}"]')
@@ -112,7 +114,7 @@ def graph(order_dir, profile_id, through="handoff"):
     return "\n".join(["digraph swe3_vendor_design {", *edges, "}"]), nodes
 
 
-def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None, state=None):
+def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None, state=None, preflight_root=None):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,120}", wo) or through not in STAGES:
         raise ValueError("SWE3_INVALID_ORDER")
     if not pilot and through != "handoff":
@@ -138,7 +140,8 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
             raise ValueError("SWE3_PREVIOUS_ORDER_DIFFERENT_INPUT")
     root.mkdir(parents=True, exist_ok=False)
     ws, output = root / "workspace", root / "detailed-design"
-    output.mkdir()
+    output.mkdir(mode=0o700 if preflight_root is not None else 0o777)
+    preflight_binding = preflight.prepare_binding(output, preflight_root) if preflight_root is not None else None
     original = bundle["manifest"]
     product_fields = (
         "schema",
@@ -250,9 +253,14 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
     }
     if staged:
         body["staged_review_version"] = STAGED_REVIEW_VERSION
-    save(output / "order.json", {**body, "order_sha256": identity(body)})
-    save(output / "status.json", {"work_order": wo, "phase": "SWE.3", "stage": "intake", "state": "QUEUED", "at": utc_now()})
-    dot, nodes = graph(output, profile_id, through)
+    if preflight_binding is not None:
+        body["preflight"] = preflight_binding
+    queued = {"work_order": wo, "phase": "SWE.3", "stage": "intake", "state": "QUEUED", "at": utc_now()}
+    sealed = {**body, "order_sha256": identity(body)}
+    if preflight_binding is None:
+        save(output / "order.json", sealed)
+        save(output / "status.json", queued)
+    dot, nodes = graph(output, profile_id, through, private_preflight=preflight_binding is not None)
     toml = write_run(
         ws,
         dot,
@@ -260,6 +268,9 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         binding_for(wo, str(ws), nodes),
         model=roles["author"],
     )
+    if preflight_binding is not None:
+        save(output / "status.json", queued)
+        save(output / "order.json", sealed)
     return ws, toml
 
 
@@ -276,20 +287,20 @@ def load_order(root):
 def launch(wo, arch, profile_id, **kwargs):
     from ..workorder import launch_run
 
+    if kwargs.get("preflight_root") is not None:
+        raise preflight.Unavailable()
     ws, config = prepare(wo, arch, profile_id, **kwargs)
     fab = os.environ.get("FORGE_FABRO_BIN", str(Path.home() / ".fabro/bin/fabro"))
     try:
         return launch_run(ws, wo, config, fab, {"process": "SWE.3", "profile": "grouped-vendor"})
     except Exception as exc:
-        save(
-            ws.parent / "detailed-design/status.json",
-            {
+        with preflight.transaction(ws.parent / "detailed-design") as progress:
+            progress.write_status({
                 "work_order": wo,
                 "phase": "SWE.3",
                 "stage": "intake",
                 "state": "ADMISSION_BLOCKED",
                 "reason": str(exc)[:280],
                 "at": utc_now(),
-            },
-        )
+            })
         raise

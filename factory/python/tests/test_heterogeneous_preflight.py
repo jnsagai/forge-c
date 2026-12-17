@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -10,7 +11,7 @@ from uuid import uuid4
 import pytest
 
 from forge_factory.common import REPO_ROOT, sha256_file
-from forge_factory.lrtx import swe3_tasks as tasks
+from forge_factory.lrtx import swe3_preflight_progress as progress, swe3_tasks as tasks
 from forge_factory.lrtx.heterogeneous_preflight import CycleTimeout, Resources, inspection_evidence, lease, read_selection
 
 
@@ -269,6 +270,150 @@ def test_preflight_selection_requires_exact_completion_witness(lane, tmp_path):
     assert lookup(original_specs)["report_sha256"] == baseline["receipt"]
 
 
+@pytest.fixture
+def bound_lane(lane, tmp_path, monkeypatch):
+    from forge_factory.lrtx import swe3_order
+
+    worker, initial, output, policy, *_ = lane
+    tmp_path.chmod(0o700)
+    for path in (tmp_path / "orders", output.parent, output):
+        path.mkdir(mode=0o700)
+    detail = tmp_path / "orders" / "REPLAY" / "detailed-design"
+    detail.mkdir(mode=0o700, parents=True)
+    original = worker.load_order(initial)
+    unit, operation = "SWU-LL-01", "LL_Serial_Reset"
+    scope = f"{unit}-{operation}"
+    stage = "operation-specifications"
+    receipt = worker.phase.checkpoint(initial, original, scope, stage)
+    order = {key: value for key, value in original.items() if key != "order_sha256"}
+    order.update(schema="forge-c/swe3-grouped-order/1", work_order="REPLAY",
+                 preflight=progress.prepare_binding(detail, output.parent))
+    order["order_sha256"] = tasks.identity(order)
+    tasks.save(detail / "order.json", order)
+    worker.phase.checkpoint(detail, order, scope, stage, lambda: receipt)
+    monkeypatch.setattr(worker, "load_order", swe3_order.load_order)
+    attempt = worker.run_lane(detail, output, policy)
+    assert attempt["status"] == "PASS"
+    cli = [str(detail), str(output), "--reader"]
+    attach = [*cli, "attach", "--report", attempt["evidence_sha256"]]
+    detach = [*cli, "detach"]
+    return worker, detail, output, unit, operation, receipt, attach, detach
+
+
+def test_bound_native_detach_recovers_incomplete_projection(bound_lane, monkeypatch):
+    worker, detail, output, unit, operation, receipt, attach, detach = bound_lane
+    phase = worker.phase
+    read_status = lambda: tasks.read(detail / progress.STATUS)
+    read_history = lambda: tasks.read(detail / progress.HISTORY)
+    assert worker.main(attach) == 0
+    old = progress.candidate(detail, unit, operation, receipt)
+    phase.publish(detail, "construction", "RUNNING", 2, 4)
+    phase.publish(detail, "specification", "RUNNING", 7, 9, unit=unit, operation=operation, cpu_candidate=old)
+    status = read_status()
+    attachment = status["cpu_preflight"]
+    history = read_history()
+    history["construction"]["cpu_preflight"] = attachment
+    tasks.save(detail / progress.HISTORY, history)
+    expected_status = {key: value for key, value in status.items() if key != "cpu_preflight"}
+    expected_history = {stage: {key: value for key, value in row.items() if key != "cpu_preflight"}
+                        for stage, row in history.items()}
+    write = progress._save
+
+    def interrupt(fd, name, value):
+        if name == progress.HISTORY:
+            raise OSError("fixture interruption after disabled reader and status are durable")
+        write(fd, name, value)
+
+    with monkeypatch.context() as local:
+        local.setattr(progress, "_save", interrupt)
+        assert worker.main(detach) == 2
+    disabled = tasks.read(detail / progress.STATE)
+    assert disabled["enabled"] is False and disabled["generation"] == old.generation + 1
+    assert read_status() == expected_status and read_history() == history
+    assert worker.main(detach) == 0
+    assert tasks.read(detail / progress.STATE) == disabled
+    assert read_status() == expected_status and read_history() == expected_history
+
+    def announce(candidate):
+        phase.publish(detail, "specification", "RUNNING", 7, 9, unit=unit, operation=operation, cpu_candidate=candidate)
+
+    announce(old)
+    assert "cpu_preflight" not in read_status()
+    assert worker.main(attach) == 0
+    announce(old)
+    assert "cpu_preflight" not in read_status()
+    fresh = progress.candidate(detail, unit, operation, receipt)
+    assert fresh.generation == old.generation + 2
+    announce(fresh)
+    control = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))
+    fault = {"step": "detailed_design", "idle_seconds": 10, "at": "2026-01-01T00:00:00Z"}
+    original = read_status()
+    control["record_native_gap"](detail.parent, fault)
+    assert read_status() == original
+    control["record_native_gap"](detail.parent, {**fault, "step": "specification"})
+    assert (read_status()["state"], read_status()["completed"]) == ("BLOCKED", 7)
+    assert "cpu_preflight" not in read_status() and "cpu_preflight" not in read_history()["specification"]
+
+    announce(fresh)
+    assert read_status()["cpu_preflight"] == attachment
+
+    def stage_error(*_):
+        raise ValueError("fixture stage error")
+
+    monkeypatch.setattr(phase, "stage", stage_error)
+    assert phase.main([str(detail), "detailed_design", "--private-preflight"]) == 2
+    assert (read_status()["stage"], read_status()["state"], read_status()["completed"]) == ("specification", "BLOCKED", 7)
+    assert "cpu_preflight" not in read_status() and "cpu_preflight" not in read_history()["specification"]
+    output.rename(output.with_name("unavailable"))
+    announce(fresh)
+    assert read_status()["completed"] == 7 and "cpu_preflight" not in read_status()
+    assert worker.main(detach) == 0
+
+
+def test_bound_native_reader_refuses_invalid_binding(bound_lane, tmp_path, monkeypatch, capsys):
+    worker, detail, output, unit, operation, receipt, attach, detach = bound_lane
+    phase = worker.phase
+    assert worker.main(attach) == 0
+    state = (detail / progress.STATE).read_bytes()
+    assert worker.main([*attach[:-1], "0" * 64]) == 2
+    assert (detail / progress.STATE).read_bytes() == state
+    candidate = progress.candidate(detail, unit, operation, receipt)
+    status = lambda: tasks.read(detail / progress.STATUS)
+    phase.publish(detail, "specification", "RUNNING", unit=unit, operation=operation, cpu_candidate=candidate)
+    assert status()["cpu_preflight"]["report_sha256"] == attach[-1]
+    with monkeypatch.context() as local:
+        local.setattr(worker, "runtime_fingerprints", lambda: {"preflight": "0" * 64})
+        from forge_factory.lrtx import heterogeneous_preflight
+
+        local.setattr(heterogeneous_preflight, "runtime_fingerprints", worker.runtime_fingerprints)
+        phase.publish(detail, "specification", "RUNNING", unit=unit, operation=operation, cpu_candidate=candidate)
+    assert "cpu_preflight" not in status()
+    monkeypatch.setenv("FORGE_SWE3_CPU_PREFLIGHT_DIR", str(output))
+    regular = tmp_path / "ordinary" / "detailed-design"
+    regular.mkdir(parents=True)
+    phase.publish(regular, "specification", "RUNNING", unit=unit, operation=operation, cpu_candidate=candidate)
+    assert "cpu_preflight" not in tasks.read(regular / progress.STATUS)
+
+    before = {name: (detail / name).read_bytes() for name in (progress.STATUS, progress.HISTORY, "acceptance.lock", progress.STATE)}
+    alias = tmp_path / "alias"
+    alias.symlink_to(detail, target_is_directory=True)
+    assert phase.main([str(alias), "intake", "--private-preflight"]) == 2
+    assert worker.main([str(alias), *detach[1:]]) == 2
+    assert phase.main([str(detail), "intake"]) == 2
+    lock = detail / progress.PROGRESS_LOCK
+    lock.unlink()
+    lock.symlink_to(detail / "acceptance.lock")
+    assert worker.main(detach) == 2
+    lock.unlink()
+    lock.touch(mode=0o600)
+    order_file = detail / "order.json"
+    order = tasks.read(order_file)
+    tasks.save(order_file, {**order, "preflight": {**order["preflight"], "detail_id": [0, 0]}})
+    assert phase.main([str(detail), "intake", "--private-preflight"]) == 2
+    assert capsys.readouterr().err.count("SWE3_PRIVATE_PROGRESS_UNAVAILABLE") >= 5
+    assert {name: (detail / name).read_bytes() for name in before} == before
+
+
 @pytest.mark.parametrize("boundary", ["attempt-before-link", "attempt-after-link", "pointer-before-replace",
                                      "pointer-after-replace", "failure-marker-before-replace",
                                      "failure-marker-after-replace"])
@@ -436,8 +581,9 @@ worker.run_lane(detail, output, policy)
     assert {path: sha256_file(path) for path in original} == original
 
 
-def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypatch):
-    """Establish a repeatable native Inspector baseline before changing its progress reader."""
+@pytest.mark.parametrize("private", [False, True], ids=["baseline", "bound_native_inspector_inputs_across_detach"])
+def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypatch, private):
+    """Compare actual native Inspector packets and verdicts under each reader state."""
     from forge_factory.lrtx import structured, swe3_order, swe3_phase
 
     supplied = os.environ.get("FORGE_HET_NATIVE_REVIEW_FIXTURE")
@@ -449,9 +595,19 @@ def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypa
     monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path / "factory-state"))
     monkeypatch.setenv("FORGE_LRTX_GATEWAY_URL", "http://127.0.0.1:1")
     monkeypatch.delenv("FORGE_SWE3_INSPECTION_ACTIVATION", raising=False)
+    orders = tmp_path / "orders"
+    worker_root = tmp_path / "cpu-worker"
+    output = worker_root / "preflight"
+    flags = ["--native-batches"]
+    if private:
+        tmp_path.chmod(0o700)
+        for directory in (orders, worker_root, output):
+            directory.mkdir(mode=0o700)
+        flags.append("--private-preflight")
     workspace, config = swe3_order.prepare(
         "HET-NATIVE-INSPECTOR-REPLAY", architecture,
-        "local-rtx-v2-omniverse2-ornith-q38-mtp3", state=tmp_path / "orders",
+        "local-rtx-v2-omniverse2-ornith-q38-mtp3", state=orders,
+        preflight_root=worker_root if private else None,
     )
     detail = workspace.parent / "detailed-design"
     order = swe3_order.load_order(detail)
@@ -463,7 +619,7 @@ def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypa
 
     monkeypatch.setattr("socket.create_connection", unexpected_connection)
     monkeypatch.setattr(structured, "call", unexpected_connection)
-    assert swe3_phase.main([str(detail), "intake", "--native-batches"]) == 0
+    assert swe3_phase.main([str(detail), "intake", *flags]) == 0
     unit = order["units"][0]
     unit_id = unit["id"]
     for row in unit["operations"]:
@@ -476,6 +632,27 @@ def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypa
     assert decomposition["sha256"] == tasks.identity(decomposition["evidence"])
     tasks.save(detail / "stages/decomposition.json", {**decomposition, "order": order["order_sha256"]})
 
+    if private:
+        monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+        import swe3_cpu_preflight as worker
+
+        assert len(list(worker.checkpoints(detail, order))) == 24
+        policy = tmp_path / "policy.yaml"
+        policy.write_text(
+            "schema: forge-c/heterogeneous-preflight-policy/1\nenabled: true\nworkers: 1\nreserved_cores: 4\n"
+            "minimum_available_mib: 4096\nmaximum_load_fraction: 1.0\nchecks_per_cycle: 16\ndeadline_seconds: 30\n",
+            encoding="utf-8",
+        )
+        first = worker.run_lane(detail, output, policy)
+        marker = output / order["order_sha256"] / "latest.json"
+        assert (first["status"], first["pending"], marker.exists()) == ("BACKLOG", 8, False)
+        second = worker.run_lane(detail, output, policy)
+        assert (second["status"], second["checked"], second["cached"], second["model_calls"]) == ("PASS", 24, 16, 0)
+        digest = second["evidence_sha256"]
+        reader_cli = [str(detail), str(output), "--reader"]
+        assert worker.main([*reader_cli, "detach"]) == 0
+        assert "--private-preflight" in (workspace / ".forge-run/workflow.fabro").read_text()
+
     packets = []
 
     def replay(packet, **options):
@@ -483,6 +660,10 @@ def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypa
         task = packet["task"]
         assert task.startswith("inspect-")
         scope = task.removeprefix("inspect-").rsplit("-", 1)[0]
+        if private and not packets:
+            attached = {"report_sha256": digest, "operations": 1, "findings": 0} if arm == "attached" else None
+            assert tasks.read(detail / progress.STATUS).get("cpu_preflight") == attached
+            assert tasks.read(detail / progress.HISTORY)["specification"].get("cpu_preflight") == attached
         packets.append((task, tasks.identity(packet)))
         contents = packet["_messages"][1]["content"]
         excerpt_menu = contents.split("SOURCE exact-excerpt-menu-by-criterion ", 1)[1].split("\n", 1)[1]
@@ -516,12 +697,19 @@ def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypa
     monkeypatch.setattr(tasks, "utc_now", lambda: order["created_at"])
     snapshot = tmp_path / "pre-review-snapshot"
     shutil.copytree(detail, snapshot)
-    bound_files = detail / "order.json", workspace / ".forge-run/workflow.fabro", config
+    immutable_stages = tuple(sorted((detail / "stages").glob("*.json")))
+    bound_files = (detail / "order.json", workspace / ".forge-run/workflow.fabro", config, *immutable_stages)
     binding_before = tuple(map(sha256_file, bound_files))
     arms = []
-    for index in range(2):
+    trial_arms = ["disabled", "attached", "detached"] if private else ["baseline-1", "baseline-2"]
+    preserved = {"order.json", "acceptance.lock", progress.PROGRESS_LOCK, progress.STATE}
+    for arm in trial_arms:
+        if arm == "attached":
+            assert worker.main([*reader_cli, "attach", "--report", digest]) == 0
+        if arm == "detached":
+            assert worker.main([*reader_cli, "detach"]) == 0
         packets.clear()
-        assert swe3_phase.main([str(detail), "detailed_design", "--native-batches"]) == 0
+        assert swe3_phase.main([str(detail), "detailed_design", *flags]) == 0
         assert any(task.startswith(f"inspect-{unit_id}-set-") for task, _ in packets)
         assert any(task.startswith("inspect-USPEC-") for task, _ in packets)
         review = swe3_phase.checkpoint(detail, order, unit_id, "specification-review")
@@ -530,13 +718,14 @@ def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypa
         assert all(row["status"] == "FINDING" for row in review["set"].values())
         assert tuple(map(sha256_file, bound_files)) == binding_before
         arms.append((list(packets), sha256_file(review_path)))
-        if index == 0:
-            used = tmp_path / "first-review"
+        if arm != trial_arms[-1]:
+            used = tmp_path / arm
             used.mkdir()
             for entry in detail.iterdir():
-                entry.rename(used / entry.name)
-            shutil.copytree(snapshot, detail, dirs_exist_ok=True)
-    assert arms[0] == arms[1]
+                if entry.name not in preserved:
+                    entry.rename(used / entry.name)
+            shutil.copytree(snapshot, detail, dirs_exist_ok=True, ignore=shutil.ignore_patterns(*preserved))
+    assert all(arm == arms[0] for arm in arms)
 
 
 @pytest.mark.parametrize("termination", ["deadline", "explicit-stop"])

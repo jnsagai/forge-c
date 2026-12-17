@@ -106,12 +106,24 @@ def native_watchdog(db, rid):
 
 
 def record_native_gap(prior, fault):
+    from forge_factory.lrtx import swe3_preflight_progress as preflight
+
     detail = prior / "detailed-design"
-    gap = detail / "offline_gap.json"
-    if not fault or (detail / "offline_review.json").is_file() or not (detail / "status.json").is_file():
+    if not fault:
         return
-    order, status = read(detail / "order.json"), read(detail / "status.json")
+    with preflight.transaction(detail) as progress:
+        _record_native_gap(progress, prior, fault)
+
+
+def _record_native_gap(progress, prior, fault):
+    detail = progress.detail
+    gap = detail / "offline_gap.json"
+    if (detail / "offline_review.json").is_file() or not (status := progress.read("status.json")):
+        return
+    order = progress.order if progress.order is not None else read(detail / "order.json")
     if order["work_order"] != prior.name or status.get("work_order") != prior.name or status.get("stage") != fault["step"]:
+        return
+    if progress.order is not None and status.get("state") != "RUNNING":
         return
     reason = "SWE3_NATIVE_WATCHDOG:" + fault["step"] + ":" + str(fault["idle_seconds"])
     if gap.exists():
@@ -125,11 +137,7 @@ def record_native_gap(prior, fault):
             "frozen_baselines": sorted(p.name for p in (detail / "baselines").glob("*") if (p / "baseline.json").is_file()),
         })
     if status.get("state") == "RUNNING":
-        with NamedTemporaryFile(mode="w", dir=detail, delete=False) as out:
-            json.dump({**status, "state": "BLOCKED", "reason": reason, "at": fault["at"]}, out)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(out.name, detail / "status.json")
+        progress.write_status({**status, "state": "BLOCKED", "reason": reason, "at": fault["at"]})
 
 
 def matches_failure(detail, change, reason, native=None):

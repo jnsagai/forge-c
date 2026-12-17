@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 import re
+import sys
 import time
 from collections import Counter
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -16,6 +17,7 @@ from ..common import utc_now
 from . import swe3_design as design, swe3_tasks as tasks
 from . import swe3_module
 from . import swe3_order as orders
+from . import swe3_preflight_progress as preflight
 from .swe2_acceptance import identity, lock, read
 from .swe3_handoff import review_profile
 from .swe3_sources import open_sources
@@ -23,9 +25,13 @@ from .swe3_task_recovery import DeferredDraft, DraftRecovery, summary as recover
 from .swe3_tasks import NATIVE_BATCH, ContinueStage, TaskRunner, checked_receipt, native_batch, previous_orders, save
 
 
-def publish(root, name, state, completed=0, total=1, *, keep_counts=False, **fields):
-    history = root / "floor-progress.json"
-    counts = read(history) if history.is_file() else {}
+def publish(root, name, state, completed=0, total=1, *, keep_counts=False, cpu_candidate=None, **fields):
+    with preflight.transaction(root) as progress:
+        _publish(progress, name, state, completed, total, keep_counts, fields, cpu_candidate)
+
+
+def _publish(progress, name, state, completed, total, keep_counts, fields, cpu_candidate=None):
+    counts = progress.history() or {}
     prior = counts.get(name, {})
     if keep_counts and (prior.get("completed", 0), prior.get("total", 0)) > (completed, total):
         completed, total = prior["completed"], max(total, prior["total"])
@@ -33,7 +39,7 @@ def publish(root, name, state, completed=0, total=1, *, keep_counts=False, **fie
             if key in prior:
                 fields[key] = prior[key]
     value = {
-        "work_order": root.parent.name,
+        "work_order": progress.detail.parent.name,
         "phase": "SWE.3",
         "stage": name,
         "state": state,
@@ -42,9 +48,12 @@ def publish(root, name, state, completed=0, total=1, *, keep_counts=False, **fie
         "at": utc_now(),
         **fields,
     }
-    save(root / "status.json", value)
+    value.pop("cpu_preflight", None)
+    if attachment := progress.project(cpu_candidate, value):
+        value["cpu_preflight"] = attachment
+    progress.save(preflight.STATUS, value)
     counts[name] = value
-    save(history, counts)
+    progress.save(preflight.HISTORY, counts)
 
 
 def seal_specification_revision(root, receipt, items, evidence):
@@ -644,14 +653,11 @@ def staged_design(root, order, bundle, criteria, runner):
             )
 
         def review_items(entries, retained):
-            from .heterogeneous_preflight import inspection_evidence
-
-            cpu_evidence = inspection_evidence(order["order_sha256"], specifications)
-
             def announce(job, checked):
                 op, spec, _ = job
-                evidence = {"cpu_preflight": cpu_evidence} if cpu_evidence else {}
-                publish_reviews(retained | checked, operation=op, inspection_slots=slots, specification=spec, **evidence)
+                candidate = preflight.candidate(root, uid, op, specifications.get(op)) if "preflight" in order else None
+                publish_reviews(retained | checked, operation=op, inspection_slots=slots, specification=spec,
+                                cpu_candidate=candidate)
                 yield_for_verified_repair(uid)
 
             def inspect(job):
@@ -929,35 +935,25 @@ def main(argv=None):
     cli.add_argument("order", type=Path)
     cli.add_argument("stage", choices=orders.STAGES)
     cli.add_argument("--native-batches", action="store_true")
+    cli.add_argument("--private-preflight", action="store_true")
     args = cli.parse_args(argv)
     try:
-        with lock(args.order), native_batch() if args.native_batches else nullcontext():
+        with preflight.stage_scope(args.order, args.private_preflight, lock), native_batch() if args.native_batches else nullcontext():
             result = stage(args.order, args.stage)
+    except preflight.Unavailable as exc:
+        print(str(exc), file=sys.stderr, flush=True)
+        return 2
     except ContinueStage as checkpoint:
         if not args.native_batches:
             raise
         print(json.dumps({"context_updates": {"swe3_pending": True, "swe3_receipt": str(checkpoint)}}), flush=True)
         return 0
     except Exception as exc:
-        previous = read(args.order / "status.json") if (args.order / "status.json").exists() else {}
-        visible_step = args.stage
-        if args.stage == "detailed_design" and previous.get("stage") in ("specification", "static_design", "dynamic_design"):
-            visible_step = previous["stage"]
-        counts = previous if previous.get("stage") == visible_step else {}
-        context = {key: counts[key] for key in (
-            "component", "unit", "operation", "specification", "view", "review_scope",
-            "authored", "reviewed", "approved", "findings", "final_checks",
-        ) if key in counts}
-        publish(
-            args.order,
-            visible_step,
-            "BLOCKED",
-            counts.get("completed", 0),
-            counts.get("total", 1),
-            reason=str(exc)[:360],
-            error_type=type(exc).__name__,
-            **context,
-        )
+        try:
+            _record_stage_failure(args.order, args.stage, exc)
+        except preflight.Unavailable as unavailable:
+            print(str(unavailable), file=sys.stderr, flush=True)
+            return 2
         root = Path(args.order)
         source = root / "order.json"
         if source.is_file():
@@ -983,6 +979,21 @@ def main(argv=None):
     else:
         print(json.dumps(result), flush=True)
     return 2 if result.get("package") == "BLOCKED" else 0
+
+
+def _record_stage_failure(root, step, exc):
+    with preflight.transaction(root) as progress:
+        previous = progress.read(preflight.STATUS) or {}
+        visible_step = step
+        if step == "detailed_design" and previous.get("stage") in ("specification", "static_design", "dynamic_design"):
+            visible_step = previous["stage"]
+        counts = previous if previous.get("stage") == visible_step else {}
+        context = {key: counts[key] for key in (
+            "component", "unit", "operation", "specification", "view", "review_scope",
+            "authored", "reviewed", "approved", "findings", "final_checks",
+        ) if key in counts}
+        _publish(progress, visible_step, "BLOCKED", counts.get("completed", 0), counts.get("total", 1), False,
+                 {**context, "reason": str(exc)[:360], "error_type": type(exc).__name__})
 
 
 if __name__ == "__main__":

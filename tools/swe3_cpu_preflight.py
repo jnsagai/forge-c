@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sys
 import time
 from contextlib import ExitStack
 from pathlib import Path
@@ -12,6 +13,7 @@ from cre_qualification_batch import sealed
 from forge_factory.afo.durable import immutable_json
 from forge_factory.common import sha256_bytes, sha256_file, utc_now
 from forge_factory.lrtx import structured, swe3_design as design, swe3_phase as phase, swe3_tasks as tasks
+from forge_factory.lrtx import swe3_preflight_progress as progress
 from forge_factory.lrtx.heterogeneous_preflight import (
     ATTEMPT_SCHEMA, COMPLETE, POINTER_SCHEMA, REPORT_SCHEMA, CycleCancelled, CycleTimeout, Policy, Resources,
     SnapshotChanged, admission, checkpoint, completion_matches, lease, read_sealed, runtime_fingerprints,
@@ -265,14 +267,28 @@ def run_lane(detail, output, policy_path, *, active_only=False):
         return record
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("detail", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("--jobs", type=int, default=12)
     parser.add_argument("--active-only", action="store_true")
     parser.add_argument("--lane-policy", type=Path, help="Run the optional resource-aware preflight lane")
-    args = parser.parse_args()
+    parser.add_argument("--reader", choices=("attach", "detach"), help="Set the private order's progress attachment")
+    parser.add_argument("--report", help="Exact sealed report digest for attach")
+    args = parser.parse_args(argv)
+    if args.reader:
+        if args.lane_policy or args.active_only or (args.reader == "attach") != bool(args.report):
+            parser.error("Attach requires --report. Reader commands run separately from worker cycles.")
+        try:
+            state = progress.change_reader(args.detail, args.output, args.reader, args.report)
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            print(str(exc), file=sys.stderr, flush=True)
+            return 2
+        print(json.dumps(state, sort_keys=True), flush=True)
+        return 0
+    if args.report:
+        parser.error("--report requires --reader attach")
     os.umask(0o077)
     detail = args.detail.resolve(strict=not args.lane_policy)
     resolved_output = args.output.resolve()

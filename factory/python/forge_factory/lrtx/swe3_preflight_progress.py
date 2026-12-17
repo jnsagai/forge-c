@@ -1,0 +1,334 @@
+"""Private attachment control for the existing SWE.3 progress files."""
+
+import fcntl
+import os
+import re
+import stat
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
+from uuid import uuid4
+
+from ..afo.durable import strict_json
+from ..common import canonical_json, sha256_file
+from . import heterogeneous_preflight as evidence, swe3_tasks as tasks
+
+BINDING = "forge-c/swe3-preflight-binding/1"
+READER = "forge-c/swe3-preflight-reader/1"
+STATE = "cpu-preflight-reader.json"
+PROGRESS_LOCK = "cpu-preflight-progress.lock"
+STATUS = "status.json"
+HISTORY = "floor-progress.json"
+_active = ContextVar("swe3_private_progress", default=None)
+
+
+class Unavailable(ValueError):
+    def __init__(self):
+        super().__init__("SWE3_PRIVATE_PROGRESS_UNAVAILABLE")
+
+
+@contextmanager
+def _directory(path):
+    if not path.is_absolute() or ".." in path.parts or path.anchor != "/":
+        raise Unavailable()
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open("/", flags)
+    try:
+        for component in path.parts[1:]:
+            child = os.open(component, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _directory_identity(fd):
+    info = os.fstat(fd)
+    if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700:
+        raise Unavailable()
+    return [info.st_dev, info.st_ino]
+
+
+def _open_file(directory, name, flags=os.O_RDONLY, *, private=True):
+    fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & (0o077 if private else 0o022):
+        os.close(fd)
+        raise Unavailable()
+    return fd
+
+
+def _read(directory, name, *, optional=False, private=True):
+    try:
+        fd = _open_file(directory, name, private=private)
+    except FileNotFoundError:
+        if optional:
+            return None
+        raise
+    with os.fdopen(fd, "rb") as handle:
+        raw = handle.read()
+    return strict_json(raw, len(raw))
+
+
+def _save(directory, name, value):
+    temp = f".progress-{uuid4().hex}"
+    fd = _open_file(directory, temp, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(canonical_json(value) + b"\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp, name, src_dir_fd=directory, dst_dir_fd=directory)
+        os.fsync(directory)
+    finally:
+        try:
+            os.unlink(temp, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+
+
+def _common_parent(detail, output):
+    parent = detail.parent.parent.parent
+    if (detail.name != "detailed-design" or output.name != "preflight" or output.parent.parent != parent
+            or output.parent == detail.parent.parent):
+        raise Unavailable()
+    return parent
+
+
+def prepare_binding(detail, worker_root):
+    output = Path(worker_root) / "preflight"
+    parent = _common_parent(detail, output)
+    with _directory(parent) as parent_fd, _directory(detail.parent.parent) as orders_fd, \
+            _directory(detail) as detail_fd, _directory(output.parent) as worker_fd, _directory(output) as output_fd:
+        _directory_identity(orders_fd)
+        _directory_identity(worker_fd)
+        binding = {"schema": BINDING, "detail": str(detail), "output": str(output),
+                   "parent_id": _directory_identity(parent_fd), "detail_id": _directory_identity(detail_fd),
+                   "output_id": _directory_identity(output_fd)}
+        for name in ("acceptance.lock", PROGRESS_LOCK):
+            os.close(_open_file(detail_fd, name, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        return binding
+
+
+@contextmanager
+def _native(detail):
+    with ExitStack() as stack:
+        try:
+            fd = stack.enter_context(_directory(detail))
+            order = _read(fd, "order.json", private=False)
+            binding = order["preflight"]
+            output = Path(binding["output"])
+            parent = _common_parent(detail, output)
+            parent_fd = stack.enter_context(_directory(parent))
+            orders_fd = stack.enter_context(_directory(detail.parent.parent))
+            _directory_identity(orders_fd)
+            seal = evidence.identity({key: value for key, value in order.items() if key != "order_sha256"})
+            if (order["schema"] != "forge-c/swe3-grouped-order/1" or seal != order["order_sha256"]
+                    or order["work_order"] != detail.parent.name or binding["schema"] != BINDING
+                    or binding["detail"] != str(detail) or binding["parent_id"] != _directory_identity(parent_fd)
+                    or binding["detail_id"] != _directory_identity(fd)):
+                raise Unavailable()
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            raise Unavailable() from exc
+        yield Progress(detail, fd, order)
+
+
+def _has_binding(detail):
+    order_file = detail / "order.json"
+    if (detail / PROGRESS_LOCK).is_symlink() or (detail / PROGRESS_LOCK).exists():
+        return True
+    try:
+        return order_file.is_file() and "preflight" in tasks.read(order_file)
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+@contextmanager
+def stage_scope(detail, private, legacy_lock):
+    if private:
+        with _native(detail) as progress, progress.lock("acceptance.lock"):
+            token = _active.set(progress)
+            try:
+                yield
+            finally:
+                _active.reset(token)
+        return
+    if _has_binding(detail):
+        raise Unavailable()
+    token = _active.set(Progress(detail.resolve()))
+    try:
+        with legacy_lock(detail):
+            yield
+    finally:
+        _active.reset(token)
+
+
+@contextmanager
+def transaction(detail):
+    active = _active.get()
+    if active is not None and active.detail == detail:
+        with active.lock():
+            yield active
+    elif _has_binding(detail):
+        with _native(detail) as progress, progress.lock():
+            yield progress
+    else:
+        yield Progress(detail)
+
+
+@dataclass(frozen=True)
+class Candidate:
+    generation: int
+    unit: str
+    operation: str
+    receipt: str
+
+
+@dataclass(frozen=True)
+class Progress:
+    detail: Path
+    fd: int | None = None
+    order: dict | None = None
+
+    @contextmanager
+    def lock(self, name=PROGRESS_LOCK):
+        if self.fd is None:
+            yield
+            return
+        try:
+            guard = _open_file(self.fd, name, os.O_RDWR)
+        except (OSError, Unavailable) as exc:
+            raise Unavailable() from exc
+        with os.fdopen(guard, "rb+") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
+
+    def read(self, name):
+        if self.fd is not None:
+            return _read(self.fd, name, optional=True, private=False)
+        path = self.detail / name
+        return tasks.read(path) if path.is_file() else None
+
+    def save(self, name, value):
+        if self.fd is not None:
+            _save(self.fd, name, value)
+        else:
+            tasks.save(self.detail / name, value)
+
+    def reader(self):
+        order = self.order["order_sha256"]
+        state = self.read(STATE)
+        if state is None:
+            return {"schema": READER, "order": order, "generation": 0, "enabled": False, "pointer": None}
+        if (state["schema"] != READER or state["order"] != order or type(state["generation"]) is not int
+                or state["generation"] < 1 or type(state["enabled"]) is not bool
+                or (not isinstance(state["pointer"], dict) if state["enabled"] else state["pointer"] is not None)
+                or state["sha256"] != evidence.identity({key: value for key, value in state.items() if key != "sha256"})):
+            raise ValueError("Invalid preflight reader state")
+        return state
+
+    def selection(self, pointer=None):
+        binding = self.order["preflight"]
+        output = Path(binding["output"])
+        with _directory(output.parent) as worker_fd, _directory(output) as output_fd:
+            _directory_identity(worker_fd)
+            if _directory_identity(output_fd) != binding["output_id"]:
+                raise Unavailable()
+            return evidence.read_selection(output, self.order["order_sha256"], pointer=pointer)
+
+    def project(self, candidate, status):
+        if self.fd is None or candidate is None or (status["stage"], status["state"]) != ("specification", "RUNNING"):
+            return None
+        if (status.get("unit"), status.get("operation")) != (candidate.unit, candidate.operation):
+            return None
+        try:
+            state = self.reader()
+            if not state["enabled"] or state["generation"] != candidate.generation:
+                return None
+            _, report = self.selection(state["pointer"])
+            owners = [unit["id"] for unit in self.order["units"] for op in unit["operations"]
+                      if op["operation"] == candidate.operation]
+            rows = [row for row in report["rows"] if row["kind"] == "operation-specifications"
+                    and row["name"] == candidate.operation]
+            if owners != [candidate.unit] or len(rows) != 1 or rows[0]["input"] != candidate.receipt:
+                return None
+            from .swe3_phase import checkpoint
+
+            receipt = checkpoint(self.detail, self.order, f"{candidate.unit}-{candidate.operation}", "operation-specifications")
+            if evidence.identity(receipt) != candidate.receipt:
+                return None
+            runtime = report["runtime"]
+            if any(runtime.get(name) != expected for name, expected in evidence.runtime_fingerprints().items()):
+                return None
+            from .swe3_design import plantuml_jar
+
+            diagrams = any(row["kind"] == "diagram" for row in report["rows"])
+            jar = plantuml_jar() if diagrams else None
+            if diagrams and jar is None:
+                return None
+            if "plantuml" not in runtime or runtime["plantuml"] != (sha256_file(jar) if jar is not None else None):
+                return None
+            return {"report_sha256": report["sha256"], "operations": 1, "findings": len(rows[0]["issues"])}
+        except (OSError, AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+            return None
+
+    def history(self):
+        history = self.read(HISTORY)
+        if history is not None and self.fd is not None:
+            for row in history.values():
+                row.pop("cpu_preflight", None)
+        return history
+
+    def write_status(self, status):
+        if self.fd is not None:
+            status.pop("cpu_preflight", None)
+        self.save(STATUS, status)
+        if self.fd is not None and (history := self.history()) is not None:
+            self.save(HISTORY, history)
+
+
+def candidate(detail, unit, operation, receipt):
+    if receipt is None:
+        return None
+    with transaction(detail) as progress:
+        if progress.fd is not None:
+            try:
+                state = progress.reader()
+                if state["enabled"]:
+                    return Candidate(state["generation"], unit, operation, evidence.identity(receipt))
+            except (OSError, KeyError, TypeError, ValueError, RuntimeError):
+                pass
+    return None
+
+
+def change_reader(detail, output, action, report_digest=None):
+    if action not in {"attach", "detach"}:
+        raise ValueError("Invalid preflight reader command")
+    with _native(detail) as progress, progress.lock():
+        order = progress.order
+        if str(output) != order["preflight"]["output"]:
+            raise Unavailable()
+        state = progress.reader()
+        generation = state["generation"]
+        pointer = None
+        if action == "attach":
+            pointer, _ = progress.selection()
+            if not isinstance(report_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", report_digest) or pointer["receipt"] != report_digest:
+                raise ValueError("Preflight report does not match the requested digest")
+        if pointer or state["enabled"] or not generation:
+            generation += 1
+            body = {"schema": READER, "order": order["order_sha256"], "generation": generation,
+                    "enabled": pointer is not None, "pointer": pointer}
+            progress.save(STATE, {**body, "sha256": evidence.identity(body)})
+        if action == "detach":
+            status = progress.read(STATUS)
+            if status is not None:
+                progress.write_status(status)
+            elif (history := progress.history()) is not None:
+                progress.save(HISTORY, history)
+            if ("cpu_preflight" in (progress.read(STATUS) or {})
+                    or any("cpu_preflight" in row for row in (progress.read(HISTORY) or {}).values())):
+                raise ValueError("Preflight progress cleanup is incomplete")
+        return {"order_sha256": order["order_sha256"], "generation": generation, "enabled": pointer is not None}
