@@ -384,6 +384,44 @@ def test_native_prepared_intake_is_read_only(native_package):
     assert snapshot() == before
 
 
+def test_retained_product_grant_inputs_are_rechecked_before_send(native_package):
+    import base64
+
+    from forge_factory.afo.durable import Refused
+
+    case = native_package
+    names = {"policy": "afo.yaml", "signers": "allowed-signers",
+             "grant": f"{case.grant['authorization_id']}.json", "signature": case.grant["signature_ref"],
+             "revocations": "revoked.txt"}
+    with case.intent.lock():
+        for slot, name in names.items():
+            path = case.product / name
+            snapshot = case.verifier._Snapshot(case.root)
+            *_, captured = case.verifier._product_window(snapshot, case.request, capture=True)
+            if slot == "revocations":
+                assert captured["files"][slot] is None
+                path.write_bytes(b"UNRELATED-FIXTURE-REVOCATION\n")
+                try:
+                    with pytest.raises(Refused, match=case.verifier.AUTHORITY_CHANGED):
+                        snapshot.recheck()
+                finally:
+                    path.unlink()
+                continue
+            original = path.read_bytes()
+            assert base64.b64decode(captured["files"][slot]["base64"]) == original
+            displaced = path.with_suffix(path.suffix + ".displaced")
+            path.rename(displaced)
+            try:
+                with pytest.raises(Refused, match=case.verifier.AUTHORITY_CHANGED):
+                    snapshot.recheck()
+                path.touch(mode=0o600)
+                path.write_bytes(original + b"\n")
+                with pytest.raises(Refused, match=case.verifier.AUTHORITY_CHANGED):
+                    snapshot.recheck()
+            finally:
+                displaced.replace(path)
+
+
 def _replace_native_file(case, name, data):
     from forge_factory.common import sha256_file
 
