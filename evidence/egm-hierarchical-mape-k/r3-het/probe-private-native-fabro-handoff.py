@@ -1536,10 +1536,12 @@ raise SystemExit(conductor.main(arguments))
 
 def rehearse_native_adoption(executable, root, envelope, journal, before, snapshot, native):
     child = """
+import json
 import os
 import sys
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from forge_factory.afo import conductor, private_prepared_launch as prepared
 from forge_factory.afo.execution_lifecycle import Executions
 from forge_factory.fabro import private_observation
@@ -1604,6 +1606,24 @@ elif fault == "stale-observation":
 
     private_observation.observe_run = remember
     prepared.Store._transition = expire_after_projection
+elif fault == "expiry-at-commit":
+    transaction = prepared._ParkedIntake._existing_transaction
+
+    @contextmanager
+    def expire_before_commit(owner, *args, **kwargs):
+        verify = kwargs["before_commit"]
+
+        def verify_and_expire(connection):
+            global observed_at
+            verify(connection)
+            manifest = json.loads((Path(owner.root) / "intake/launch.json").read_bytes())
+            observed_at = datetime.fromtimestamp(manifest["expires_epoch_ms"] / 1000, UTC)
+
+        kwargs["before_commit"] = verify_and_expire
+        with transaction(owner, *args, **kwargs) as result:
+            yield result
+
+    prepared._ParkedIntake._existing_transaction = expire_before_commit
 elif fault == "forbid-http":
     def forbidden(*args, **kwargs):
         raise AssertionError("Corrupt or unauthorized custody reached observation")
@@ -1633,6 +1653,7 @@ raise SystemExit(conductor.main(arguments))
     assert invoke(lease_deadline, 2, "stale-observation") == {
         "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_LAUNCH_OBSERVATION_STALE",
     }
+    assert invoke(lease_deadline, 2, "expiry-at-commit") == {"status": "SETTLEMENT_REQUIRED", "reason": EXPIRED}
     assert sha256_file(queue_path) == original_queue and snapshot("after-expired-observation") == before
     assert invoke(lease_deadline, 93, "after-cas") is None
     assert sidecar.read_bytes()[:12] == bytes(12)
@@ -1682,6 +1703,14 @@ raise SystemExit(conductor.main(arguments))
     }
     assert sha256_file(queue_path) == written and sha256_file(journal) == original_cre and not sidecar.exists()
     assert snapshot("after-adoption-replay") == adopted
+    original_bytes = queue_path.read_bytes()
+    try:
+        with closing(sqlite3.connect(queue_path)) as connection, connection:
+            connection.execute("DELETE FROM afo_lifecycle_events WHERE type='afo.attempt_running'")
+        assert invoke(lease_deadline + 1, 1, "forbid-http") == {"rejected": "PRIVATE_ADOPTION_PROJECTION_UNVERIFIED"}
+    finally:
+        queue_path.write_bytes(original_bytes)
+    assert sha256_file(queue_path) == written and snapshot("after-adoption-event-control") == adopted
     return {"adoption_precommit_exit": 93, "adoption_postcommit_exit": 94, "adoption_replayed": True,
             "adoption_receipt_sha256": row[3], "adoption_queue_sha256": written,
             "adoption_execution_revision": 3, "adoption_resource_lease": "HELD"}, adopted

@@ -46,8 +46,10 @@ PRIVATE_ADOPTION_KIND = "PRIVATE_PREPARED_NATIVE_ADOPTION"
 PRIVATE_ADOPTION_FIELDS = (
     "schema", "order_id", "attempt_id", "command_id", "job_id", "nonce", "operations_epoch", "scheduler_epoch",
     "lease_epoch", "order_version", "execution_revision", "source_revision", "run_id", "binding_sha256",
-    "confirmation_sha256", "send_fence_sha256", "attempt_sha256", "order_sha256", "command_sha256", "recorded_at",
+    "confirmation_sha256", "send_fence_sha256", "attempt_sha256", "order_sha256", "command_sha256",
+    "prior_events_sha256", "recorded_at",
 )
+CONDUCTOR_EVENT_PRODUCER = "afo-conductor"
 PRIVATE_SCHEDULER_SCOPE = "private-prepared-scheduler"
 MIGRATIONS = [
     # v1 - AFO-T016
@@ -484,7 +486,7 @@ def _private_adoption_migration():
     types = " AND ".join(f"json_type(NEW.record,'$.{field}') IS '{'integer' if field in number_fields else 'text'}'"
                          for field in fields)
     hashes = ("binding_sha256", "confirmation_sha256", "send_fence_sha256", "attempt_sha256",
-              "order_sha256", "command_sha256")
+              "order_sha256", "command_sha256", "prior_events_sha256")
     hashes_valid = " AND ".join(f"length({values[field]})=64 AND {values[field]} NOT GLOB '*[^0-9a-f]*'" for field in hashes)
     bound = f"""
     EXISTS (SELECT 1 FROM afo_private_current_transfer f
@@ -649,7 +651,7 @@ def _reject_private_queue(path):
 
 
 class Store:
-    def __init__(self, path: Path | None = None, producer: str = "afo-conductor", *, must_exist: bool | None = None,
+    def __init__(self, path: Path | None = None, producer: str = CONDUCTOR_EVENT_PRODUCER, *, must_exist: bool | None = None,
                  _prepared_connection: sqlite3.Connection | None = None):
         import os
 
@@ -820,21 +822,33 @@ class Store:
 
     # -- events (T018) -------------------------------------------------------------------------------------------
     def _event(
-        self, c, etype: str, order_id: str, attempt_id: str | None = None, payload: dict | None = None, severity: str = "INFO"
+        self, c, etype: str, order_id: str, attempt_id: str | None = None, payload: dict | None = None,
+        severity: str = "INFO", *, occurred_utc: str | None = None,
     ) -> str:
+        n = c.execute("SELECT COUNT(*) FROM afo_lifecycle_events WHERE order_id=?", (order_id,)).fetchone()[0]
+        rec = self._event_record(etype, order_id, attempt_id, payload, severity, n, occurred_utc or utc_now(), self.producer)
+        c.execute(
+            "INSERT OR IGNORE INTO afo_lifecycle_events (event_id, occurred_utc, type, order_id, attempt_id, record)"
+            " VALUES (?,?,?,?,?,?)",
+            (rec["event_id"], rec["occurred_utc"], rec["type"], order_id, attempt_id, json.dumps(rec)),
+        )
+        return rec["event_id"]
+
+    @staticmethod
+    def _event_record(etype, order_id, attempt_id, payload, severity, ordinal, occurred_utc,
+                      producer=CONDUCTOR_EVENT_PRODUCER):
         payload = payload or {}
         etype = "afo." + re.sub(r"[^a-z0-9_]+", "_", etype.lower()).strip("_")  # contract: ^afo\.[a-z0-9_]+$
         psha = sha256_bytes(canonical_json(payload))
-        n = c.execute("SELECT COUNT(*) FROM afo_lifecycle_events WHERE order_id=?", (order_id,)).fetchone()[0]
-        eid = "afo-ev-" + sha256_bytes(canonical_json([etype, order_id, attempt_id, psha, n]))[:24]
+        eid = "afo-ev-" + sha256_bytes(canonical_json([etype, order_id, attempt_id, psha, ordinal]))[:24]
         rec = {
             "schema_version": "1.0",
             "event_id": eid,
-            "occurred_utc": utc_now(),
+            "occurred_utc": occurred_utc,
             "type": etype,
             "order_id": order_id,
             "attempt_id": attempt_id,
-            "producer_id": self.producer,
+            "producer_id": producer,
             "correlation_id": order_id,
             "payload_sha256": psha,
             "severity": severity,
@@ -842,12 +856,7 @@ class Store:
             "evidence_refs": [],
         }
         contracts.require("queue-event", rec)
-        c.execute(
-            "INSERT OR IGNORE INTO afo_lifecycle_events (event_id, occurred_utc, type, order_id, attempt_id, record)"
-            " VALUES (?,?,?,?,?,?)",
-            (eid, rec["occurred_utc"], etype, order_id, attempt_id, json.dumps({**rec, "payload": payload})),
-        )
-        return eid
+        return {**rec, "payload": payload}
 
     def events(self, order_id: str | None = None) -> list[dict]:
         with self.tx() as c:
@@ -928,7 +937,8 @@ class Store:
         return oid, True
 
     # -- order transitions (T019) --------------------------------------------------------------------------------
-    def _transition(self, c, oid: str, to: str, reason: str, expect_version: int | None = None, **fields) -> bool:
+    def _transition(self, c, oid: str, to: str, reason: str, expect_version: int | None = None, *,
+                    event_at=None, **fields) -> bool:
         row = c.execute("SELECT state, version FROM afo_work_orders WHERE order_id=?", (oid,)).fetchone()
         if row is None:
             raise QueueError("NO_SUCH_ORDER", oid)
@@ -961,7 +971,7 @@ class Store:
         ).rowcount
         if n != 1:
             raise QueueError("CAS_LOST", oid)
-        self._event(c, f"state:{to}", oid, payload={"from": row["state"], "reason": reason})
+        self._event(c, f"state:{to}", oid, payload={"from": row["state"], "reason": reason}, occurred_utc=event_at)
         return True
 
     def transition(self, oid: str, to: str, reason: str, expect_version: int | None = None, **fields) -> bool:
@@ -1224,7 +1234,7 @@ class Store:
                 for r in c.execute("SELECT * FROM afo_attempts WHERE order_id=? ORDER BY seq", (oid,))
             ]
 
-    def _attempt_transition(self, c, aid: str, to: str, **record_fields) -> None:
+    def _attempt_transition(self, c, aid: str, to: str, *, event_at=None, **record_fields) -> None:
         r = c.execute("SELECT * FROM afo_attempts WHERE attempt_id=?", (aid,)).fetchone()
         if r is None:
             raise QueueError("NO_SUCH_ATTEMPT", aid)
@@ -1242,7 +1252,7 @@ class Store:
             "UPDATE afo_attempts SET state=?, record=?, finished_utc=? WHERE attempt_id=?",
             (to, json.dumps(rec), rec.get("finished_utc"), aid),
         )
-        self._event(c, f"attempt:{to}", r["order_id"], aid, {"from": r["state"]})
+        self._event(c, f"attempt:{to}", r["order_id"], aid, {"from": r["state"]}, occurred_utc=event_at)
 
     def attempt_transition(self, aid: str, to: str, **record_fields) -> None:
         with self.tx() as c:

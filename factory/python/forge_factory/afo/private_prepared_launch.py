@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import fcntl
 import hashlib
 import math
 import os
@@ -696,10 +697,12 @@ def _open_descriptors():
     return found
 
 
-def _clear_cold_rollback(directory, name, check_names, verify_readonly, code):
+def _clear_cold_rollback(directory, database, database_fd, check_names, verify_readonly, code):
     found = check_names()
     if found is None:
         return
+    name = database + "-journal"
+    database_revision = _revision(os.fstat(database_fd))
     with os.fdopen(os.open(name, FILE_FLAGS, dir_fd=directory), "rb") as rollback:
         def verify_cold():
             current = check_names()
@@ -710,9 +713,21 @@ def _clear_cold_rollback(directory, name, check_names, verify_readonly, code):
 
         verify_cold()
         verify_readonly(verify_cold)
-        verify_cold()
-        os.unlink(name, dir_fd=directory)
-        os.fsync(directory)
+        with os.fdopen(os.open(database, FILE_FLAGS | os.O_RDWR, dir_fd=directory), "rb") as guard:
+            identity = database_revision[:2]
+            _require({fd for fd, value in _open_descriptors().items() if value == identity}
+                     == {database_fd, guard.fileno()}, code)
+            try:
+                # The Linux SQLite VFS uses POSIX record locks on this inode.
+                # Cover its shared, reserved and pending bytes without letting
+                # SQLite recover a possibly changed sidecar while opening it.
+                fcntl.lockf(guard.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError as exc:
+                raise Refused(code) from exc
+            _require(_revision(os.fstat(guard.fileno())) == _revision(os.fstat(database_fd)) == database_revision, code)
+            verify_cold()
+            os.unlink(name, dir_fd=directory)
+            os.fsync(directory)
 
 
 @contextmanager
@@ -795,7 +810,7 @@ class _PrivateJournal:
                 self.check_schema(connection, include_audit=True)
                 check_cold()
 
-        _clear_cold_rollback(self.directory, "incidents.sqlite3-journal",
+        _clear_cold_rollback(self.directory, "incidents.sqlite3", self.fd,
                              lambda: self.check_names(allow_rollback=True), verify_readonly, JOURNAL_UNVERIFIED)
         self.check_names()
 
@@ -989,8 +1004,8 @@ class _ParkedIntake:
         return self.evidence.order_id, True
 
     @contextmanager
-    def _existing_transaction(self, fd, marker, *, links=1, before_commit=None, adopting=False):
-        _require(not adopting or before_commit is not None, ADOPTION_HELD)
+    def _existing_transaction(self, fd, marker, *, links=1, before_commit=None, adopting=False, authorize_commit=None):
+        _require(not adopting or (before_commit is not None and authorize_commit is not None), ADOPTION_HELD)
         self._check_existing(fd, marker, links, check_authority=not adopting)
         anchor = Path(f"/proc/self/fd/{self.directory}") / _QUEUE_NAME
         committing = False
@@ -1021,6 +1036,7 @@ class _ParkedIntake:
                     _require(current is not None and _revision(current) == _revision(journal)
                              and any(_revision(os.fstat(opened)) == _revision(journal) for opened in rollback_fds),
                              _QUEUE_CUSTODY)
+                    authorize_commit()
                 connection.execute("COMMIT")
             os.fsync(self.directory)
         except (sqlite3.Error, OSError) as exc:
@@ -1052,7 +1068,7 @@ class _ParkedIntake:
                 _require(version in (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION), _QUEUE_CUSTODY)
                 check_cold()
 
-        _clear_cold_rollback(self.directory, name, check_names, verify_readonly, _QUEUE_CUSTODY)
+        _clear_cold_rollback(self.directory, _QUEUE_NAME, fd, check_names, verify_readonly, _QUEUE_CUSTODY)
         self._sidecars(_QUEUE_NAME)
 
     def _submit_existing(self, marker, pending):
@@ -1583,6 +1599,28 @@ class _SendProjection:
             _require(now >= datetime.fromisoformat(self.adoption["recorded_at"]), ADOPTION_HELD)
 
 
+def _adoption_events(connection, adoption=None):
+    rows = connection.execute(
+        "SELECT seq,event_id,occurred_utc,type,order_id,attempt_id,record FROM afo_lifecycle_events ORDER BY seq LIMIT 4097"
+    ).fetchall()
+    _require(len(rows) <= 4096, ADOPTION_HELD)
+    if adoption is None:
+        return digest([dict(row) for row in rows])
+    _require(len(rows) >= 2, ADOPTION_HELD)
+    prior = rows[:-2]
+    fields = ("event_id", "occurred_utc", "type", "order_id", "attempt_id")
+    expected_events = (
+        ("attempt:RUNNING", adoption["attempt_id"], {"from": "DISPATCH_PENDING"}),
+        ("state:RUNNING", None, {"from": "ADMITTED", "reason": f"Fabro run {adoption['run_id']} receipted"}),
+    )
+    for ordinal, (row, (kind, attempt_id, payload)) in enumerate(zip(rows[-2:], expected_events, strict=True), len(prior)):
+        expected = Store._event_record(kind, adoption["order_id"], attempt_id, payload, "INFO",
+                                       ordinal, adoption["recorded_at"])
+        _require(all(row[field] == expected[field] for field in fields)
+                 and _stored_object(row["record"], ADOPTION_HELD) == expected, ADOPTION_HELD)
+    return digest([dict(row) for row in prior])
+
+
 class _PrivateSendFence:
     def __init__(self, claim, evidence, profile):
         self.claim, self.evidence, self.profile = claim, evidence, profile
@@ -1659,7 +1697,8 @@ class _PrivateSendFence:
                                                   "operations_epoch", "lease_epoch", "attempt_sha256")}
             fixed.update(schema="forge-c/private-prepared-native-adoption/1", scheduler_epoch=epoch,
                          order_version=order_version, source_revision=self.evidence.source_revision,
-                         send_fence_sha256=digest(predecessor), order_sha256=order_sha, command_sha256=command_sha)
+                         send_fence_sha256=digest(predecessor), order_sha256=order_sha, command_sha256=command_sha,
+                         prior_events_sha256=_adoption_events(connection, adoption))
             try:
                 stamp = datetime.fromisoformat(adoption["recorded_at"])
                 _require(stamp.utcoffset() == timedelta(0) and intent_epoch <= stamp.timestamp() < deadline
@@ -1786,7 +1825,7 @@ def _read_send_projection(owner, fd, marker, connection, *, allow_adopted=False)
 
 def _read_live_send_fence(owner, fd, marker, receipt=None, *, require_live=True, allow_adopted=False):
     def named_queue():
-        owner._check_existing(fd, marker, 1)
+        owner._check_existing(fd, marker, 1, check_authority=not allow_adopted)
         owner._sidecars(_QUEUE_NAME)
         _require(_private_entry(owner.directory, _QUEUE_PENDING) is None, _QUEUE_CUSTODY)
 
@@ -1947,18 +1986,28 @@ def _adopt_confirmed_native(owner, fd, marker, original, binding, observed, conf
     if original.adoption is not None:
         _require(reopened().adoption == original.adoption, ADOPTION_HELD)
         verify_bound()
+        _, window = owner.recheck()
         _check_private_observation(binding, observed)
+        original.check_interval(datetime.now(UTC), window, require_live=False)
         return result(original.adoption, True)
 
+    commit_window = None
+
     def verify_before_commit(connection):
+        nonlocal commit_window
         current = _read_send_projection(owner, fd, marker, connection, allow_adopted=True)
         check_same_send(current)
         _require(current.adoption == adoption, ADOPTION_HELD)
-        current.check_interval(*owner.recheck(), require_live=False)
+        checked_at, commit_window = owner.recheck()
+        current.check_interval(checked_at, commit_window, require_live=False)
         verify_bound()
-        _check_private_observation(binding, observed)
 
-    with owner._existing_transaction(fd, marker, before_commit=verify_before_commit, adopting=True) as (store, conn, version):
+    def authorize_commit():
+        _check_private_observation(binding, observed)
+        original.check_interval(datetime.now(UTC), commit_window, require_live=False)
+
+    with owner._existing_transaction(fd, marker, before_commit=verify_before_commit, adopting=True,
+                                     authorize_commit=authorize_commit) as (store, conn, version):
         _require(version == PRIVATE_SEND_FENCE_VERSION, ADOPTION_HELD)
         current = _read_send_projection(owner, fd, marker, conn)
         check_same_send(current)
@@ -1976,21 +2025,21 @@ def _adopt_confirmed_native(owner, fd, marker, original, binding, observed, conf
                         source_revision=owner.evidence.source_revision, run_id=observed.run_id,
                         binding_sha256=binding.sha256(), confirmation_sha256=digest(confirmed),
                         send_fence_sha256=digest(current.receipt), order_sha256=current.order_sha256,
-                        command_sha256=current.command_sha256, recorded_at=stamp)
+                        command_sha256=current.command_sha256, prior_events_sha256=_adoption_events(conn), recorded_at=stamp)
         Store._migrate(conn, through=PRIVATE_ADOPTION_VERSION)
         owner._check_queue(conn, marker, expected_version=PRIVATE_ADOPTION_VERSION)
         conn.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
                      (job_id, PRIVATE_ADOPTION_KIND, canonical(adoption).decode(), digest(adoption)))
         Executions(store).adopt_private_in(conn, execution, binding, observed, stamp)
         store._attempt_transition(conn, named["attempt_id"], "RUNNING", fabro_run_id=observed.run_id,
-                                  factory_revision=owner.evidence.source_revision)
+                                  factory_revision=owner.evidence.source_revision, event_at=stamp)
         _require(conn.execute(
             "UPDATE afo_commands_outbox SET state='ACKED',ack_ref=?"
             " WHERE command_id=? AND state='IN_FLIGHT' AND ack_ref IS NULL",
             (f"fabro_run:{observed.run_id}", named["command_id"]),
         ).rowcount == 1, ADOPTION_HELD)
         _require(store._transition(conn, named["order_id"], "RUNNING", f"Fabro run {observed.run_id} receipted",
-                                   expect_version=adoption["order_version"]), ADOPTION_HELD)
+                                   expect_version=adoption["order_version"], event_at=stamp), ADOPTION_HELD)
     try:
         _require(reopened().adoption == adoption, ADOPTION_HELD)
         verify_bound()
@@ -2028,6 +2077,10 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
         owner.clear_cold_queue_rollback(fd, marker)
         projection = _read_live_send_fence(owner, fd, marker, require_live=False, allow_adopted=True)
         product = _launch_product(projection)
+        if adopt and projection.adoption is None and not _read_private_journal(
+            journal, lambda connection: journal.has_history(connection, product["attempt_id"]),
+        ):
+            return settlement("PRIVATE_LAUNCH_CONFIRMATION_REQUIRED")
         run = stack.enter_context(snapshot.directory(evidence.workspace / ".forge-run"))
         stages = stack.enter_context(snapshot.directory(evidence.detail / "stages", code=_STAGE_SLOT_CHANGED))
         product_id = product_job.verify_private_binding(run, product)
@@ -2053,6 +2106,8 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
         try:
             historical = _read_private_journal(journal, history)
         except RecoveryError as exc:
+            if adopt and str(exc) == "PRIVATE_LAUNCH_PENDING_REQUIRED":
+                return settlement("PRIVATE_LAUNCH_CONFIRMATION_REQUIRED")
             raise Refused(str(exc)) from exc
         current = historical[-1]
         if adopt and current["kind"] != "confirmed":
@@ -2082,6 +2137,10 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
                 return _adopt_confirmed_native(owner, fd, marker, projection, binding, observed, confirmed, verify_bound)
             except RecoveryError as exc:
                 return settlement(str(exc))
+            except Refused as exc:
+                if exc.code == EXPIRED:
+                    return settlement(exc.code)
+                raise
             except QueueError as exc:
                 if exc.code in (COMMIT_UNKNOWN, ADOPTION_COMMIT_UNKNOWN):
                     return settlement(ADOPTION_COMMIT_UNKNOWN)

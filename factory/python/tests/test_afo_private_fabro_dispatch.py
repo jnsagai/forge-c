@@ -6,6 +6,8 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import time
 from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -1586,6 +1588,56 @@ def test_native_confirmation_conductor_action_and_held_result(monkeypatch, tmp_p
     with pytest.raises(SystemExit) as mixed:
         conductor.main([*toggles, "--dispatch-private-native"])
     assert mixed.value.code == 2
+
+
+def test_adoption_conductor_selects_the_typed_native_action(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(prepared, "read_prepared_envelope", lambda path: {"scope": "test"})
+
+    def run(root, source, envelope, grant, *, adopt):
+        assert root == tmp_path and envelope == {"scope": "test"} and grant == "grant" and adopt
+        return {"status": "NATIVE_ADOPTED", "run_id": "native-exact", "adoption_sha256": "a" * 64, "replayed": False}
+
+    monkeypatch.setattr(prepared, "_confirm_prepared_native", run)
+    assert conductor.main(["--private-prepared-root", str(tmp_path), "--private-envelope", str(tmp_path / "request.json"),
+                           "--private-worker-grant", "grant", "--max-cycles", "1", "--adopt-private-native"]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "NATIVE_ADOPTED"
+
+
+def test_cold_rollback_cleanup_refuses_an_active_sqlite_writer(tmp_path):
+    database = tmp_path / "state.sqlite3"
+    rollback = database.with_name(database.name + "-journal")
+    with closing(sqlite3.connect(database)) as setup, setup:
+        setup.execute("CREATE TABLE sample (value TEXT)")
+    child = """
+import sqlite3
+import sys
+c = sqlite3.connect(sys.argv[1], isolation_level=None)
+c.execute("PRAGMA cache_spill=OFF")
+c.execute("BEGIN IMMEDIATE")
+c.execute("INSERT INTO sample VALUES ('uncommitted')")
+print("ready", flush=True)
+sys.stdin.readline()
+c.execute("ROLLBACK")
+"""
+    with subprocess.Popen([sys.executable, "-B", "-c", child, str(database)], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as writer:
+        try:
+            assert writer.stdout.readline().strip() == "ready"
+            original = rollback.read_bytes()
+            assert original[:12] == bytes(12)
+            with _directory(tmp_path) as directory, database.open("rb") as retained:
+                def verify(check):
+                    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as reader:
+                        reader.execute("BEGIN")
+                        assert reader.execute("SELECT COUNT(*) FROM sample").fetchone()[0] == 0
+                        check()
+
+                with pytest.raises(Refused, match=prepared._QUEUE_CUSTODY):
+                    prepared._clear_cold_rollback(directory, database.name, retained.fileno(), rollback.stat,
+                                                 verify, prepared._QUEUE_CUSTODY)
+            assert rollback.read_bytes() == original
+        finally:
+            writer.communicate("\n", timeout=5)
 
 
 @pytest.mark.parametrize("native_state", ("running", "succeeded"))
