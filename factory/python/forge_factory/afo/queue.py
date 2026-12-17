@@ -230,15 +230,19 @@ class Store:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self.tx() as c:
-            c.execute("CREATE TABLE IF NOT EXISTS afo_schema_version (version INTEGER NOT NULL, applied_utc TEXT NOT NULL)")
-            have = c.execute("SELECT COALESCE(MAX(version), 0) FROM afo_schema_version").fetchone()[0]
-            for v, sql in enumerate(MIGRATIONS, 1):
-                if v > have:
-                    # one statement per line end ';' (trigger bodies keep their inner '; ' on one line)
-                    for stmt in (s for s in re.split(r";[ \t]*\n", sql) if s.strip()):  # inside the IMMEDIATE tx
-                        c.execute(stmt)
-                    c.execute("INSERT INTO afo_schema_version VALUES (?, ?)", (v, utc_now()))
+            self._migrate(c)
         self.path.chmod(0o600)
+
+    @staticmethod
+    def _migrate(c) -> None:
+        c.execute("CREATE TABLE IF NOT EXISTS afo_schema_version (version INTEGER NOT NULL, applied_utc TEXT NOT NULL)")
+        have = c.execute("SELECT COALESCE(MAX(version), 0) FROM afo_schema_version").fetchone()[0]
+        for v, sql in enumerate(MIGRATIONS, 1):
+            if v > have:
+                # one statement per line end ';' (trigger bodies keep their inner '; ' on one line)
+                for stmt in (s for s in re.split(r";[ \t]*\n", sql) if s.strip()):  # inside the IMMEDIATE tx
+                    c.execute(stmt)
+                c.execute("INSERT INTO afo_schema_version VALUES (?, ?)", (v, utc_now()))
 
     def _check_existing(self):
         import os
@@ -395,37 +399,40 @@ class Store:
         """Returns (order_id, created). Raises QueueError(REJECTED_INTAKE codes / CONFLICT)."""
         oid = _validate_intake(env, repo=repo, approve=approve, ordinary_submission=True)
         with self.tx() as c:
-            row = c.execute("SELECT manifest_sha256 FROM afo_work_orders WHERE order_id=?", (oid,)).fetchone()
-            if row is not None:
-                if row["manifest_sha256"] != env["manifest_sha256"]:
-                    raise QueueError(
-                        "CONFLICT",
-                        f"{env['request_id']} already submitted with another manifest",
-                        ("intake_conflict", oid, None, {"manifest_sha256": env["manifest_sha256"]}, "WARN"),
-                    )
-                return oid, False
-            queued = c.execute("SELECT COUNT(*) FROM afo_work_orders WHERE state IN ('QUEUED','PAUSED')").fetchone()[0]
-            if queued >= max_queued:
-                raise QueueError("INTAKE_BACKLOG_FULL", f"{queued} >= {max_queued}")
-            now = time.time()
-            c.execute(
-                "INSERT INTO afo_work_orders (order_id, tenant_scope, request_id, manifest_sha256, input_manifest_ref,"
-                " envelope, priority, state, created_utc, created_epoch) VALUES (?,?,?,?,?,?,?,?,?,?)",
-                (
-                    oid,
-                    env["tenant_scope"],
-                    env["request_id"],
-                    env["manifest_sha256"],
-                    env["input_manifest_ref"],
-                    json.dumps(env, sort_keys=True),
-                    env.get("priority", "NORMAL"),
-                    "SUBMITTED",
-                    utc_now(),
-                    now,
-                ),
-            )
-            self._event(c, "submitted", oid, payload={"request_id": env["request_id"]})
-            self._transition(c, oid, "QUEUED", "intake checks passed")
+            return self._submit_in(c, env, oid, max_queued)
+
+    def _submit_in(self, c, env: dict, oid: str, max_queued: int) -> tuple[str, bool]:
+        row = c.execute("SELECT manifest_sha256 FROM afo_work_orders WHERE order_id=?", (oid,)).fetchone()
+        if row is not None:
+            if row["manifest_sha256"] != env["manifest_sha256"]:
+                raise QueueError(
+                    "CONFLICT",
+                    f"{env['request_id']} already submitted with another manifest",
+                    ("intake_conflict", oid, None, {"manifest_sha256": env["manifest_sha256"]}, "WARN"),
+                )
+            return oid, False
+        queued = c.execute("SELECT COUNT(*) FROM afo_work_orders WHERE state IN ('QUEUED','PAUSED')").fetchone()[0]
+        if queued >= max_queued:
+            raise QueueError("INTAKE_BACKLOG_FULL", f"{queued} >= {max_queued}")
+        now = time.time()
+        c.execute(
+            "INSERT INTO afo_work_orders (order_id, tenant_scope, request_id, manifest_sha256, input_manifest_ref,"
+            " envelope, priority, state, created_utc, created_epoch) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (
+                oid,
+                env["tenant_scope"],
+                env["request_id"],
+                env["manifest_sha256"],
+                env["input_manifest_ref"],
+                json.dumps(env, sort_keys=True),
+                env.get("priority", "NORMAL"),
+                "SUBMITTED",
+                utc_now(),
+                now,
+            ),
+        )
+        self._event(c, "submitted", oid, payload={"request_id": env["request_id"]})
+        self._transition(c, oid, "QUEUED", "intake checks passed")
         return oid, True
 
     # -- order transitions (T019) --------------------------------------------------------------------------------
