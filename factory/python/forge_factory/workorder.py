@@ -26,13 +26,16 @@ from .release.finalize import finalize
 from .workflow.builder import binding_for, build
 
 
-def factory_revision() -> dict:
-    """CRE-FR-014: the exact factory source revision that runs this work order (commit + dirty flag)."""
+def factory_revision(*, require_observed: bool = False) -> dict:
+    """Record factory source provenance, with strict Git probes when requested."""
 
     def git(*a: str) -> str:
         try:
-            return subprocess.run(["git", *a], cwd=REPO_ROOT, capture_output=True, text=True, timeout=20).stdout.strip()
+            return subprocess.run(["git", *a], cwd=REPO_ROOT, capture_output=True, text=True,
+                                  timeout=20, check=require_observed).stdout.strip()
         except (OSError, subprocess.SubprocessError):
+            if require_observed:
+                raise
             return ""
 
     commit = git("rev-parse", "HEAD")

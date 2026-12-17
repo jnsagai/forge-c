@@ -113,6 +113,8 @@ def graph(order_dir, profile_id, through="handoff"):
 
 
 def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None, state=None):
+    from ..workorder import factory_revision
+
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,120}", wo) or through not in STAGES:
         raise ValueError("SWE3_INVALID_ORDER")
     if not pilot and through != "handoff":
@@ -136,6 +138,7 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         po = load_order(previous)
         if po["input_receipt"] != upstream["receipt_sha256"] or po["profile_sha256"] != prof["_sha256"]:
             raise ValueError("SWE3_PREVIOUS_ORDER_DIFFERENT_INPUT")
+    revision = {**factory_revision(require_observed=True), "basis": "recorded_at_prepare"}
     root.mkdir(parents=True, exist_ok=False)
     ws, output = root / "workspace", root / "detailed-design"
     output.mkdir()
@@ -163,13 +166,19 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         "aspice_development",
         "aspice_resume_contract_version",
     )
+    local_profile = {"id": profile_id, "version": prof["version"], "config": prof["_path"],
+                     "config_sha256": prof["_sha256"]}
+    semantic = ((prof.get("safec") or {}).get("engine") or {}).get("semantic_profile")
+    if semantic == "register-io-0.2":
+        local_profile["semantic_profile"] = semantic
     man = {
         **{k: original[k] for k in product_fields if k in original},
         "work_order": wo,
         "created_at": utc_now(),
+        "factory_revision": revision,
         "purpose": "ASPICE_ONLY",
         "phase_scope": {"stop_after": "SWE.3", "predecessor": upstream["work_order"]},
-        "local_profile": {"id": profile_id, "config_sha256": prof["_sha256"]},
+        "local_profile": local_profile,
         "swe3_design_first": {"input_receipt": upstream["receipt_sha256"], "qualification_only": bool(pilot)},
     }
     # Reuse the exact sealed inputs. Each product workspace owns its own copy of the delivered implementation.
@@ -250,8 +259,6 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
     }
     if staged:
         body["staged_review_version"] = STAGED_REVIEW_VERSION
-    save(output / "order.json", {**body, "order_sha256": identity(body)})
-    save(output / "status.json", {"work_order": wo, "phase": "SWE.3", "stage": "intake", "state": "QUEUED", "at": utc_now()})
     dot, nodes = graph(output, profile_id, through)
     toml = write_run(
         ws,
@@ -259,7 +266,10 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         title,
         binding_for(wo, str(ws), nodes),
         model=roles["author"],
+        provider=prof["provider"],
     )
+    save(output / "order.json", {**body, "order_sha256": identity(body)})
+    save(output / "status.json", {"work_order": wo, "phase": "SWE.3", "stage": "intake", "state": "QUEUED", "at": utc_now()})
     return ws, toml
 
 
