@@ -14,7 +14,7 @@ import sys
 import tomllib
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -274,7 +274,8 @@ def _product_window(snapshot, envelope):
             decision = authz.verify(grant, policy_sha256=effective.sha256, mode=effective.mode, action=action,
                                     request=request, now=now, base=stage, allowed_signers=signers)
             _require(decision.allow, decision.code)
-    return _epoch_ms(grant["issued_utc"]), _epoch_ms(grant["expires_utc"]), effective.get("queue.max_queued_orders")
+    return (datetime.fromisoformat(grant["issued_utc"]), datetime.fromisoformat(grant["expires_utc"]),
+            effective.get("queue.max_queued_orders"))
 
 
 def _epoch_ms(text):
@@ -509,8 +510,10 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     order = _prepared_files(snapshot, native, workspace, envelope["model_profile"], paths, files, nodes)
     worker_expiry, worker_output, worker_manifest_sha256 = _checked_worker(snapshot, manifest, order, detail)
     cutoff = manifest["expires_epoch_ms"]
-    request_expiry = _epoch_ms(envelope["deadline_utc"]) if "deadline_utc" in envelope else cutoff
-    _require(cutoff <= min(product_expiry, worker_expiry, request_expiry), EXPIRED)
+    seconds, milliseconds = divmod(cutoff, 1000)
+    cutoff_at = datetime.fromtimestamp(seconds, UTC) + timedelta(milliseconds=milliseconds)
+    request_expiry = datetime.fromisoformat(envelope["deadline_utc"]) if "deadline_utc" in envelope else cutoff_at
+    _require(cutoff <= worker_expiry and cutoff_at <= min(product_expiry, request_expiry), EXPIRED)
     custody = manifest.get("claim_custody")
     claim_custody = _ClaimCustody(tuple(custody["journal_directory_id"]), tuple(custody["journal_id"])) if custody else None
     evidence = PreparedLaunch(envelope["manifest_sha256"], manifest["request"]["order_id"], native["work_order"],
@@ -526,7 +529,8 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
         with snapshot.directory(intent.path.parent) as current:
             _require(_identity(os.fstat(current)) == _identity(os.fstat(authority_fd)), AUTHORITY_CHANGED)
             _check_intent(snapshot, intent, current, epoch, lock_id)
-        _require(product_start <= int(datetime.now(UTC).timestamp() * 1000) < cutoff, EXPIRED)
+        _require(product_start <= datetime.now(UTC) < cutoff_at, EXPIRED)
+        return product_start, cutoff_at
 
     recheck()
     return evidence, recheck, max_queued
@@ -579,9 +583,10 @@ def _prepared_worker_authority(root, source, envelope, worker_grant):
                               operations_lock_id=evidence.operations_lock_id,
                               expected_manifest_sha256=evidence.worker_manifest_sha256) as (_, verify_worker):
             def verify():
-                recheck()
-                verify_worker()
+                product_start, product_end = recheck()
+                worker_start, worker_end = verify_worker()
                 _revalidate(evidence.instance)
+                return max(product_start, worker_start), min(product_end, worker_end)
 
             verify()
             yield evidence, root_fd, verify, max_queued
@@ -717,9 +722,13 @@ def _prepared_claim_authority(root, source, envelope, worker_grant):
     with _prepared_worker_authority(root, source, envelope, worker_grant) as (evidence, root_fd, verify_worker, max_queued):
         with _claim_journal(root_fd, evidence.claim_custody, f"{evidence.order_id}-a1") as verify_journal:
             def verify():
-                verify_worker()
+                start, end = verify_worker()
                 verify_journal()
+                checked_at = datetime.now(UTC)
+                _require(start <= checked_at < end, EXPIRED)
+                return checked_at, (start, end)
 
+            verify()
             yield evidence, root_fd, verify, max_queued
 
 

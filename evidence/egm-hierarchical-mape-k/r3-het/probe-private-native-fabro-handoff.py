@@ -527,7 +527,7 @@ def rehearse_worker_proof(root, primary, peer, instance, data):
 
 
 def rehearse_claim_journal(root, primary, peer, instance, data):
-    from forge_factory.afo.private_prepared_launch import JOURNAL_UNVERIFIED, _prepared_claim_authority
+    from forge_factory.afo import private_prepared_launch as prepared
 
     _, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
@@ -538,15 +538,36 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
         assert connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
     journal.chmod(0o600)
     original_hash = sha256_file(journal)
-    request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
-                                       claim_journal=journal)
+    request, _, _, _, cutoff = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
+                                            claim_journal=journal)
     order_id, created = submit_prepared_launch(root, REPO_ROOT, request)
     assert created
     prepared_files = {name: sha256_file(path) for name, path in manifests.items()}
     worker_files = {path.name: sha256_file(path) for path in worker.iterdir() if path.is_file()}
-    with _prepared_claim_authority(root, REPO_ROOT, request, FIXTURE_WORKER_GRANT) as (proof, _, verify, _):
+    expire_on_read = expired = False
+    original_journal = prepared._claim_journal
+
+    class QualificationClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cutoff.astimezone(tz or UTC) if expired else datetime.now(tz)
+
+    @contextmanager
+    def advance_after_journal_read(*args):
+        with original_journal(*args) as read:
+            def check():
+                nonlocal expired
+                read()
+                expired = expire_on_read
+
+            yield check
+
+    with (patch.object(prepared, "datetime", QualificationClock),
+          patch.object(prepared, "_claim_journal", advance_after_journal_read),
+          prepared._prepared_claim_authority(root, REPO_ROOT, request, FIXTURE_WORKER_GRANT) as (proof, _, verify, _)):
         assert proof.order_id == order_id and proof.claim_custody.journal_id != instance.sqlite_id
-        verify()
+        valid_at, (start, end) = verify()
+        assert start <= valid_at < end
         original = journal.with_suffix(".held")
         journal.rename(original)
         try:
@@ -555,13 +576,21 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
             try:
                 verify()
             except Refused as exc:
-                assert exc.code == JOURNAL_UNVERIFIED, exc.code
+                assert exc.code == prepared.JOURNAL_UNVERIFIED, exc.code
                 replacement_refusal = exc.code
             else:
                 raise RuntimeError("The joined claim proof accepted a replacement CRE journal")
         finally:
             original.replace(journal)
         verify()
+        expire_on_read = True
+        try:
+            verify()
+        except Refused as exc:
+            assert exc.code == prepared.EXPIRED, exc.code
+            expiry_refusal = exc.code
+        else:
+            raise RuntimeError("The claim proof accepted authority that expired during the journal check")
     queue = root / "conductor/private-prepared.sqlite3"
     with closing(sqlite3.connect(f"{queue.as_uri()}?mode=ro", uri=True)) as connection:
         assert connection.execute("SELECT state FROM afo_work_orders").fetchall() == [("QUEUED",)]
@@ -575,7 +604,8 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
         assert inventory.fresh() and not inventory.rows
     return {"schema": "forge-c/private-native-journal-custody-proof/1", "source_revision": native["factory_revision"],
             "order_id": order_id, "input_receipt": native["input_receipt"], "journal_sha256": original_hash,
-            "replacement_refusal": replacement_refusal, "prepared_files_unchanged": len(prepared_files),
+            "replacement_refusal": replacement_refusal, "expiry_refusal": expiry_refusal,
+            "prepared_files_unchanged": len(prepared_files),
             "worker_records_unchanged": len(worker_files), "original_runs": 0, "peer_runs": 0,
             "afo_attempts": 0, "afo_outbox": 0}
 
