@@ -2,6 +2,8 @@
 
 The private Conductor has qualified the [atomic queue claim](private-fabro-claim.md) on the signed disposable venue. B2 now needs the existing product job, mission execution and inference ownership records for that same identity. This increment applies only to the no-inference prepared intake. It ends at `RESERVED`, before native dispatch intent, CRE launch journal writes or Fabro launch. [B2 contract](het-private-dispatch.md)
 
+**Revision 0.1 · Implemented in the isolated private Conductor route.** The product reservation persists at `RESERVED` and uses the existing mission, product and liveness records. [Verification and review evidence](../../../../evidence/egm-hierarchical-mape-k/r3-het/private-dispatch-stage9/private-product-reservation-review.md)
+
 ## Detailed Implementation Plan
 
 ### One reservation under the original fence
