@@ -2498,6 +2498,7 @@ def _historical_fingerprint(root, detail, journal, envelope):
 
 def _invoke_historical_settlement(executable, root, envelope, *, expected=0, checked_at=0, fault="none"):
     child = """
+import json
 import os
 import socket
 import sys
@@ -2611,7 +2612,8 @@ raise SystemExit(status)
                "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1", "--settle-ended-private-native"]
     run = subprocess.run(executable + ["-c", child, str(checked_at), str(root), fault, str(expected), *options], cwd=REPO_ROOT,
                          capture_output=True, text=True, timeout=60, check=False)
-    diagnostic = json.loads(run.stderr) if run.returncode == 2 and expected == 0 and run.stderr.startswith("[") else None
+    lines = run.stderr.splitlines()
+    diagnostic = json.loads(lines[-1]) if run.returncode != expected and lines and lines[-1].startswith("[[") else None
     assert run.returncode == expected, (fault, run.returncode, sha256_bytes(run.stdout.encode()), diagnostic)
     result = json.loads(run.stdout)
     if expected == 2:

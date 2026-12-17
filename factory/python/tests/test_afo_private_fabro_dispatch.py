@@ -1981,6 +1981,11 @@ def test_private_settlement_writer_projects_or_rolls_back_together(launch_effect
             restored = prepared._read_send_projection(owner, fd, marker, c, settlement=(receipt, settle.digest(receipt)))
             assert (restored.adoption, restored.receipt) == (projection.adoption, projection.receipt)
             if result == "healthy":
+                settle._projection_rows(c, receipt, verify_encoding=True)
+                disposition, reason, attempt_state, _ = settle._outcome(receipt["terminal_proof"])
+                events = settle._settlement_events(receipt, disposition, reason, attempt_state)
+                prepared._event_prefix(prepared._lifecycle_events(c), receipt["order_id"], events,
+                                       receipt["settled_at"], settle.SETTLEMENT_HELD, exact_encoding=True)
                 settle._check_bound_settlement(owner, restored, receipt, *owner.recheck())
                 for bad_time in (at - timedelta(seconds=1), at + timedelta(seconds=1)):
                     with pytest.raises(Refused, match=settle.SETTLEMENT_HELD):

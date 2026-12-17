@@ -118,7 +118,7 @@ def _read_settlement(c, job):
     return settlement, sha
 
 
-def _projection_rows(c, binding, *, canonical_records=False):
+def _projection_rows(c, binding, *, verify_encoding=False):
     rows = {}
     for label, table, column, json_column in (
         ("attempt", "afo_attempts", "attempt_id", "record"), ("order", "afo_work_orders", "order_id", "envelope"),
@@ -128,19 +128,32 @@ def _projection_rows(c, binding, *, canonical_records=False):
         row = c.execute(f"SELECT * FROM {table} WHERE {column}=?", (binding[column],)).fetchone()
         if not row:
             raise Refused(SETTLEMENT_HELD)
-        rows[label] = {**dict(row), json_column: _projection_record(row[json_column], canonical_records)}
+        rows[label] = {**dict(row), json_column: _projection_record(row[json_column], label, verify_encoding)}
     owner = c.execute("SELECT * FROM afo_resource_ownership WHERE resource='inference'").fetchone()
     if not owner:
         raise Refused(SETTLEMENT_HELD)
-    rows["inference"] = {**dict(owner), "record": _projection_record(owner["record"], canonical_records)}
+    rows["inference"] = {**dict(owner), "record": _projection_record(owner["record"], "inference", verify_encoding)}
     return rows
 
 
-def _projection_record(raw, canonical_records):
+def _projection_record(raw, label, verify_encoding):
     value = json.loads(raw)
-    if canonical_records and (not isinstance(value, dict) or canonical(value).decode() != raw):
-        raise Refused(SETTLEMENT_HELD)
+    if verify_encoding:
+        # v14 uses the ordinary queue serializers for the attempt and envelope.
+        if label == "attempt":
+            encoded = json.dumps(value)
+        elif label == "order":
+            encoded = json.dumps(value, sort_keys=True)
+        else:
+            encoded = canonical(value).decode()
+        if not isinstance(value, dict) or encoded != raw:
+            raise Refused(SETTLEMENT_HELD)
     return value
+
+
+def _settlement_events(settlement, disposition, reason, attempt_state):
+    return (("attempt:" + attempt_state, settlement["attempt_id"], {"from": "RUNNING"}),
+            ("state:" + disposition, None, {"from": "RUNNING", "reason": reason}))
 
 
 def _new_settlement(c, projection, proof, provider, stamp):
@@ -199,10 +212,8 @@ def _settled_predecessor(c, settlement, sha, adoption):
     for label in ("attempt", "order", "command", "execution"):
         if digest(rows[label]) != settlement[label + "_sha256"]:
             raise Refused(SETTLEMENT_HELD)
-    lifecycle = _event_prefix(_lifecycle_events(c), order["order_id"], (
-        ("attempt:" + attempt_state, attempt["attempt_id"], {"from": "RUNNING"}),
-        ("state:" + disposition, None, {"from": "RUNNING", "reason": reason}),
-    ), stamp, SETTLEMENT_HELD)
+    lifecycle = _event_prefix(_lifecycle_events(c), order["order_id"],
+                              _settlement_events(settlement, disposition, reason, attempt_state), stamp, SETTLEMENT_HELD)
     if digest([dict(row) for row in lifecycle]) != settlement["prior_events_sha256"]:
         raise Refused(SETTLEMENT_HELD)
     return _SettledPredecessor({**attempt, "record": canonical(att).decode()},
@@ -344,7 +355,7 @@ def _historical_readback(source, owner, fd, marker, snapshot, journal, manifest,
     from ..reliability.recovery import SideEffectJournal
     from . import product_job
     from .private_prepared_launch import (
-        _INTAKE_RECEIPT_BYTES, _PrivateQueueCustody, _adoption_confirmation, _expected_intake,
+        _INTAKE_RECEIPT_BYTES, _PrivateQueueCustody, _adoption_confirmation, _event_prefix, _expected_intake,
         _lifecycle_events,
         _launch_binding_from_fence, _pinned_cre_policy, _read_private_adoption, _read_private_journal,
         _read_send_projection, _replay_terminal, _require, _retain_intake_receipt, _retain_product_binding,
@@ -363,9 +374,10 @@ def _historical_readback(source, owner, fd, marker, snapshot, journal, manifest,
              and adoption["source_revision"] == identity.source_revision
              and all(adoption[key] == receipt[key] for key in ("nonce", "command_id", "scheduler_epoch", "lease_epoch")),
              SETTLEMENT_HELD)
-    _projection_rows(reader, receipt, canonical_records=True)
-    for event in _lifecycle_events(reader)[-2:]:
-        _projection_record(event["record"], True)
+    _projection_rows(reader, receipt, verify_encoding=True)
+    disposition, reason, attempt_state, _ = _outcome(receipt["terminal_proof"])
+    _event_prefix(_lifecycle_events(reader), identity.order_id, _settlement_events(receipt, disposition, reason, attempt_state),
+                  receipt["settled_at"], SETTLEMENT_HELD, exact_encoding=True)
     product = {**fixed, "nonce": adoption["nonce"], "mission_id": receipt["mission_id"]}
     cre_policy = _pinned_cre_policy(Path(source), identity.source_revision)
     with ExitStack() as stack:

@@ -6,6 +6,7 @@ import base64
 import errno
 import fcntl
 import hashlib
+import json
 import math
 import os
 import re
@@ -1796,7 +1797,7 @@ def _lifecycle_events(connection):
     return rows
 
 
-def _event_prefix(rows, order_id, expected_events, recorded_at, code):
+def _event_prefix(rows, order_id, expected_events, recorded_at, code, *, exact_encoding=False):
     _require(len(rows) >= len(expected_events), code)
     prior = rows[:-len(expected_events)]
     fields = ("event_id", "occurred_utc", "type", "order_id", "attempt_id")
@@ -1805,7 +1806,8 @@ def _event_prefix(rows, order_id, expected_events, recorded_at, code):
         expected = Store._event_record(kind, order_id, attempt_id, payload, "INFO", ordinal, recorded_at)
         previous_seq += 1
         _require(row["seq"] == previous_seq and all(row[field] == expected[field] for field in fields)
-                 and _stored_object(row["record"], code) == expected, code)
+                 and _stored_object(row["record"], code) == expected
+                 and (not exact_encoding or json.dumps(expected) == row["record"]), code)
     return prior
 
 
