@@ -1265,6 +1265,7 @@ class _ParkedIntake(_PrivateQueueCustody):
                 if before_commit is not None:
                     before_commit(connection)
                 if adopting:
+                    authorize_commit()
                     if settling:
                         self._check_existing(fd, marker, links, check_authority=False)
                         _require(_private_entry(self.directory, _QUEUE_PENDING) is None, _QUEUE_CUSTODY)
@@ -1272,7 +1273,6 @@ class _ParkedIntake(_PrivateQueueCustody):
                     _require(current is not None and _revision(current) == _revision(journal)
                              and any(_revision(os.fstat(opened)) == _revision(journal) for opened in rollback_fds),
                              _QUEUE_CUSTODY)
-                    authorize_commit()
                 committing = before_commit is not None
                 connection.execute("COMMIT")
             os.fsync(self.directory)

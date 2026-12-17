@@ -672,7 +672,7 @@ def _same_projection(first, second):
     return (first.adoption, first.receipt, first.binding) == (second.adoption, second.receipt, second.binding)
 
 
-def _write_ended_settlement(custody, launch, cause, queue_revision):
+def _write_ended_settlement(custody, launch, cause, queue_revision, mark_committed):
     from ..fabro.private_observation import observe_run
     from ..reliability.recovery import _check_private_observation
     from .private_native_dispatch import _credentials, _reserve_quiescent_provider
@@ -713,6 +713,8 @@ def _write_ended_settlement(custody, launch, cause, queue_revision):
         verify_cause()
         verify_provider()
         _check_private_observation(launch.binding, observed)
+        if _revision(os.fstat(fd)) != queue_revision:
+            raise Refused(SETTLEMENT_HELD)
 
     with ExitStack() as stack:
         verify_before_observation()
@@ -732,8 +734,9 @@ def _write_ended_settlement(custody, launch, cause, queue_revision):
                                    terminal_evidence=True, authorize_read=verify_before_observation)
             if observed is None or observed.terminal is None or observed.run_id != adoption["run_id"]:
                 raise Refused(SETTLEMENT_HELD)
+            verify_before_observation()
+            verify_provider()
             _check_private_observation(launch.binding, observed)
-            verify_cause()
             proof = _terminal_proof(evidence, adoption, launch.binding, observed.terminal, observed.native_state,
                                     launch.raw_receipt, launch.receipt_id, custody.order, proof_order, ended=True)
             stamped = authority_clock.now(UTC).isoformat(timespec="microseconds")
@@ -743,7 +746,8 @@ def _write_ended_settlement(custody, launch, cause, queue_revision):
             sha = digest(receipt)
             store._migrate_private_settlement_in(connection, ended=True)
             _commit_projection(store, connection, receipt, execution)
-        return receipt, sha
+        mark_committed()
+    return receipt, sha
 
 
 def finalize_ended_private_native(root, source, envelope, worker_grant):
@@ -751,6 +755,11 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
     from .private_prepared_launch import COMMIT_UNKNOWN, _retained_historical_custody, _revision
 
     committed = False
+
+    def mark_committed():
+        nonlocal committed
+        committed = True
+
     try:
         with _retained_historical_custody(root, source, envelope) as custody, ExitStack() as stack:
             _recover_ended_cold(source, custody, worker_grant)
@@ -767,8 +776,7 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
             custody.verify(revision)
             if version == PRIVATE_ENDED_SETTLEMENT_VERSION:
                 return result
-            receipt, sha = _write_ended_settlement(custody, launch, cause, revision)
-            committed = True
+            receipt, sha = _write_ended_settlement(custody, launch, cause, revision, mark_committed)
             revision = _revision(os.fstat(fd))
             with _read_image(owner, fd, marker, allow_ended=True) as (reader, settled_version):
                 if settled_version != PRIVATE_ENDED_SETTLEMENT_VERSION:

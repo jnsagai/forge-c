@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
@@ -634,8 +635,9 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
     journal = initialize_claim_journal(root)
     journal_hash = sha256_file(journal)
     journal_identity = journal.stat()
+    cutoff_seconds = 300 if ended_writer == "expired" else 600 if send_fence or cre_boundary or native_send else 180
     request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
-                                       claim_journal=journal, cutoff_seconds=600 if send_fence or cre_boundary or native_send else 180,
+                                       claim_journal=journal, cutoff_seconds=cutoff_seconds,
                                        authority_witness=bool(native_send), time_scoped_signer=time_scoped_signer)
     envelope = root / "operator-request.json"
     envelope.write_bytes(canonical(request))
@@ -1558,8 +1560,12 @@ raise SystemExit(conductor.main(arguments))
         return {**report, "reason": reason}, committed
 
     if defer_terminal:
-        observed = load_probe("fabro-identity").wait_for(lambda: observe_run(instance, exact, token=primary[2]), primary[0])
-        assert observed.native_state in {"queued", "running"} and not stage_path.exists()
+        def running():
+            observation = observe_run(instance, exact, token=primary[2])
+            return observation if observation and observation.native_state == "running" else None
+
+        observed = load_probe("fabro-identity").wait_for(running, primary[0])
+        assert not stage_path.exists()
         assert len(primary[4].run_inventory().rows) == 1 and snapshot("before-native-terminal") == committed
         return {**report, "original_runs": 1, "native_run": observed.run_id, "native_state": observed.native_state,
                 "native_graph_sha256": exact.graph_sha256, "denied_provider_url": native["denied_provider_url"]}, committed
@@ -1948,7 +1954,7 @@ raise SystemExit(conductor.main(arguments))
     sidecar = queue_path.with_name(queue_path.name + "-journal")
     lease_deadline = before["afo_leases"][0][3]
     cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
-    assert native["native_state"] in {"queued", "running", "succeeded", "failed"}
+    assert native["native_state"] in {"running", "succeeded", "failed"}
     assert invoke(lease_deadline, 1, "forbid-http", grant="WRONG") == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
     assert invoke(cutoff, 1, "forbid-http") == {"rejected": EXPIRED}
     assert invoke(lease_deadline, 2, "stale-observation") == {
@@ -2336,7 +2342,7 @@ sample, fault, *options = sys.argv[1:]
 class Clock(datetime):
     @classmethod
     def now(cls, tz=None):
-        return datetime.fromtimestamp(float(sample), tz or UTC)
+        return datetime.now(tz or UTC) if sample == "real" else datetime.fromtimestamp(float(sample), tz or UTC)
 prepared.datetime = Clock
 if fault == "after-execution":
     write = Executions._write
@@ -2370,6 +2376,9 @@ elif fault in ("control-during-observation", "journal-during-observation"):
         path.write_bytes(path.read_bytes())
         return result
     private_observation.observe_run = interrupted
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Changed custody reached the settlement mutation")
+    terminal._commit_projection = forbidden
 elif fault == "foreign-native-result":
     observe = private_observation.observe_run
     def foreign(*args, **kwargs):
@@ -2385,6 +2394,16 @@ elif fault == "precommit-io-error":
         with transaction(owner, *args, authorize_commit=verify, **kwargs) as result:
             yield result
     prepared._ParkedIntake._existing_transaction = interrupted
+elif fault == "provider-cleanup-error":
+    from forge_factory.afo import private_native_dispatch as sender
+    reserve = sender._reserve_quiescent_provider
+    def interrupted(stack, evidence):
+        result = reserve(stack, evidence)
+        def fail_cleanup():
+            raise OSError("fixture failed provider cleanup after commit")
+        stack.callback(fail_cleanup)
+        return result
+    sender._reserve_quiescent_provider = interrupted
 elif fault == "forbid-http":
     def forbidden(*args, **kwargs):
         raise AssertionError("Ended replay attempted a fresh native observation")
@@ -2436,20 +2455,28 @@ raise SystemExit(status)
     elif kind == "revoked":
         revocations.write_text(FIXTURE_WORKER_GRANT + " # fixture authority ended\n")
     else:
-        at = cutoff + 1
+        while (remaining := cutoff - time.time()) > 0:
+            assert primary[0].poll() is None
+            time.sleep(min(remaining, 1))
+        at = "real"
+    receipt_after_authority = None
     if native_gate is not None:
         job = json.loads(before["afo_product_jobs"][0][1])
         exact = ExpectedRun(FIXTURE_ORDER, job["attempt_id"], job["job_id"], job["nonce"],
                             str(detail.parent / "workspace"), native["native_graph_sha256"])
         observed = observe_run(instance, exact, token=primary[2], returned_id=native["native_run"])
-        assert observed.native_state in {"queued", "running"} and not (detail / "stages/intake.json").exists()
+        assert observed.native_state == "running" and not (detail / "stages/intake.json").exists()
         before_terminal = _historical_fingerprint(root, detail, journal, envelope)
         assert invoke(at, 2) == held
         assert _historical_fingerprint(root, detail, journal, envelope) == before_terminal
         expected = "PRIVATE_PREPARED_AUTHORITY_CHANGED" if kind == "stop" else EXPIRED
-        assert _invoke_terminal_evidence(executable, root, envelope, detail, at, fault="forbid-http", expected=1) == {
+        active_check_at = time.time() if at == "real" else at
+        assert _invoke_terminal_evidence(executable, root, envelope, detail, active_check_at, fault="forbid-http", expected=1) == {
             "rejected": expected,
         }
+        gate_released_after = datetime.now(UTC)
+        if kind == "expired":
+            assert gate_released_after.timestamp() >= cutoff
         native_gate.close()
 
         def collect_terminal():
@@ -2457,7 +2484,10 @@ raise SystemExit(status)
             return observation if observation.native_state in {"succeeded", "failed"} else None
 
         observed = load_probe("fabro-identity").wait_for(collect_terminal, primary[0])
-        assert observed.native_state == "succeeded" and (detail / "stages/intake.json").is_file()
+        assert observed.native_state == "succeeded"
+        intake = json.loads((detail / "stages/intake.json").read_bytes())
+        receipt_after_authority = intake["at"]
+        assert datetime.fromisoformat(receipt_after_authority) >= gate_released_after
         tokens = primary[4].get_run(observed.run_id)["usage"]["tokens"]
         assert not any(tokens.values())
         native.update(native_state=observed.native_state, token_usage=tokens)
@@ -2487,6 +2517,12 @@ raise SystemExit(status)
             assert invoke(at, 97, "after-commit") is None
             reply = invoke(at, fault="forbid-http")
             assert reply["replayed"] is True
+        elif kind == "revoked":
+            assert invoke(at, 2, "provider-cleanup-error") == {
+                "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_COMMIT_UNKNOWN",
+            }
+            reply = invoke(at, fault="forbid-http")
+            assert reply["replayed"] is True
         else:
             reply = invoke(at)
             assert reply["replayed"] is False
@@ -2513,6 +2549,8 @@ raise SystemExit(status)
         return {"ended_writer_ack": reply, "ended_writer_cause": kind.upper(), "ended_writer_cold_rollbacks": cold_hashes,
                 "ended_writer_protected_evidence_preserved": True,
                 "ended_writer_terminal_after_authority": native_gate is not None,
+                "ended_writer_late_intake_utc": receipt_after_authority,
+                "ended_writer_original_cutoff_epoch": cutoff,
                 "ended_writer_refused_concurrent_control_and_cre": kind == "stop"}, after
     finally:
         if kind == "revoked":
