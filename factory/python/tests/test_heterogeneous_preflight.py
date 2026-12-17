@@ -179,6 +179,109 @@ def test_offline_comparison_reports_identical_evidence_and_no_delivery_rate(lane
     assert result["matching_timings"].keys() == {"baseline", "lane"}
 
 
+def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypatch):
+    """Establish a repeatable native Inspector baseline before changing its progress reader."""
+    from forge_factory.lrtx import structured, swe3_order, swe3_phase
+
+    supplied = os.environ.get("FORGE_HET_NATIVE_REVIEW_FIXTURE")
+    if not supplied:
+        pytest.skip("Set FORGE_HET_NATIVE_REVIEW_FIXTURE to a sealed native order with a complete first unit")
+    archive = Path(supplied).resolve(strict=True)
+    archived = swe3_order.load_order(archive)
+    architecture = os.environ.get("FORGE_HET_NATIVE_REVIEW_ARCHITECTURE", archived["architecture"])
+    monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path / "factory-state"))
+    monkeypatch.setenv("FORGE_LRTX_GATEWAY_URL", "http://127.0.0.1:1")
+    monkeypatch.delenv("FORGE_SWE3_INSPECTION_ACTIVATION", raising=False)
+    workspace, config = swe3_order.prepare(
+        "HET-NATIVE-INSPECTOR-REPLAY", architecture,
+        "local-rtx-v2-omniverse2-ornith-q38-mtp3", state=tmp_path / "orders",
+    )
+    detail = workspace.parent / "detailed-design"
+    order = swe3_order.load_order(detail)
+    for key in ("input_receipt", "criteria_sha256", "units"):
+        assert order[key] == archived[key], key
+
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("The isolated Inspector replay attempted a network connection")
+
+    monkeypatch.setattr("socket.create_connection", unexpected_connection)
+    monkeypatch.setattr(structured, "call", unexpected_connection)
+    assert swe3_phase.main([str(detail), "intake", "--native-batches"]) == 0
+    unit = order["units"][0]
+    unit_id = unit["id"]
+    for row in unit["operations"]:
+        scope = f"{unit_id}-{row['operation']}"
+        for step in ("operation-contract", "operation-specifications"):
+            receipt = swe3_phase.checkpoint(archive, archived, scope, step)
+            swe3_phase.checkpoint(detail, order, scope, step, lambda receipt=receipt: receipt)
+    decomposition = tasks.read(archive / "stages/decomposition.json")
+    assert decomposition["order"] == archived["order_sha256"]
+    assert decomposition["sha256"] == tasks.identity(decomposition["evidence"])
+    tasks.save(detail / "stages/decomposition.json", {**decomposition, "order": order["order_sha256"]})
+
+    packets = []
+
+    def replay(packet, **options):
+        assert packet["role"] == "swe3-inspector"
+        task = packet["task"]
+        assert task.startswith("inspect-")
+        scope = task.removeprefix("inspect-").rsplit("-", 1)[0]
+        packets.append((task, tasks.identity(packet)))
+        contents = packet["_messages"][1]["content"]
+        excerpt_menu = contents.split("SOURCE exact-excerpt-menu-by-criterion ", 1)[1].split("\n", 1)[1]
+        menus, _ = json.JSONDecoder().raw_decode(excerpt_menu)
+        answer = {
+            check: {
+                **next(iter(menus[check].values())),
+                "status": "FINDING",
+                "evaluation": "Deterministic negative protocol fixture.",
+                "action": "Review the scoped fixture evidence.",
+                "target": scope.removesuffix("-set"),
+                "work_product": "UNIT" if scope.endswith("-set") else "USPEC",
+                "classification": "MISSING_EVIDENCE" if check == "IQ-12" else "TECHNICAL",
+            }
+            for check in packet["output_schema"]["properties"]
+        }
+        assert not structured.validate(answer, packet["output_schema"])
+        return {"doc": answer, "errors": [], "wall_ms": 0, "usage": {}}
+
+    review_path = detail / "stages" / f"unit-{unit_id}-specification-review.json"
+    native_publish = swe3_phase.publish
+
+    def publish_through_unit(root, stage, status, *args, **fields):
+        native_publish(root, stage, status, *args, **fields)
+        if stage == "specification" and review_path.is_file():
+            raise tasks.ContinueStage("FIXTURE_UNIT_REVIEW_COMPLETE")
+
+    monkeypatch.setattr(structured, "call", replay)
+    monkeypatch.setattr(swe3_phase, "publish", publish_through_unit)
+    monkeypatch.setattr(swe3_phase, "utc_now", lambda: order["created_at"])
+    monkeypatch.setattr(tasks, "utc_now", lambda: order["created_at"])
+    snapshot = tmp_path / "pre-review-snapshot"
+    shutil.copytree(detail, snapshot)
+    bound_files = detail / "order.json", workspace / ".forge-run/workflow.fabro", config
+    binding_before = tuple(map(sha256_file, bound_files))
+    arms = []
+    for index in range(2):
+        packets.clear()
+        assert swe3_phase.main([str(detail), "detailed_design", "--native-batches"]) == 0
+        assert any(task.startswith(f"inspect-{unit_id}-set-") for task, _ in packets)
+        assert any(task.startswith("inspect-USPEC-") for task, _ in packets)
+        review = swe3_phase.checkpoint(detail, order, unit_id, "specification-review")
+        assert review["items"] and review["set"]
+        assert all(row["status"] == "FINDING" for checks in review["items"].values() for row in checks.values())
+        assert all(row["status"] == "FINDING" for row in review["set"].values())
+        assert tuple(map(sha256_file, bound_files)) == binding_before
+        arms.append((list(packets), sha256_file(review_path)))
+        if index == 0:
+            used = tmp_path / "first-review"
+            used.mkdir()
+            for entry in detail.iterdir():
+                entry.rename(used / entry.name)
+            shutil.copytree(snapshot, detail, dirs_exist_ok=True)
+    assert arms[0] == arms[1]
+
+
 @pytest.mark.parametrize("termination", ["deadline", "explicit-stop"])
 def test_native_worker_termination_and_checkpoint_reuse(tmp_path, monkeypatch, termination):
     """Use a sealed caller-supplied native replay and the real preflight worker in its own cgroup."""

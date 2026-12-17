@@ -49,6 +49,21 @@ The December 17 replay used `0ff819897da04ce88623a27946d920eb08465fb4`, the same
 
 All five checkpoint envelopes remained byte-identical. The replay recorded zero model calls and zero Fabro dispatches. Its operator evidence SHA-256 is `9e0ce18adb33ecc2820c8391a9b6177e8e79865e3eb8dab5ed9b496e0612adb8`. HET-R1 acceptance requires detachment from both progress files on the same order, including older rows, with the sealed checkpoint and Inspector input digests preserved.
 
+### Native Inspector baseline fixture
+
+Run the staged Inspector fixture against a sealed private archive with a complete first unit and its accepted upstream architecture and SWE.1 source. The architecture override lets an isolated copy resolve files from the private replay directory. The test verifies that the accepted input receipt, criteria and unit inventory equal the archived values. It executes native intake, then runs the actual grouped detailed-design stage twice from the same pre-review state. An offline transport stub supplies negative fixture replies using exact excerpts from the actual packet. Both arms must invoke item and set inspection, produce identical packets and negative verdict receipts, and preserve the order, graph and TOML identities.
+
+```bash
+FORGE_HET_NATIVE_REVIEW_FIXTURE="$ARCHIVED_DETAIL" \
+FORGE_HET_NATIVE_REVIEW_ARCHITECTURE="$COPIED_ACCEPTED_ARCHITECTURE" \
+FORGE_DATA_ROOT="$PINNED_TOOLCHAINS" PYTHONPATH=factory/python python3 -m pytest -q \
+  factory/python/tests/test_heterogeneous_preflight.py -k native_staged_inspector_fixture
+```
+
+The December 17 prepared-order rehearsal captured 85 item packets and one set packet in each baseline execution. Both produced identical packet-sequence and negative-review checkpoint digests, with zero network calls. Rehearsal record SHA-256 `cc3d661a453fe5a6b412a3f11d2c55451e9b623b08e8aea5caf85a5aea4a0089`. Reader-state equivalence and authenticated native launch remain integration checks.
+
+The paired fixture ran in the 576-test regression with zero failures, errors or skips. All 15 static design checks passed. JUnit SHA-256 `203caf093835fefd44e978d51fe50dbd8202743c4ca8a9ea96ae77cfa8ca6976`. The worker also checked the rehearsal unit's 24 operation envelopes using the private 4 GiB policy and the regular 16-check cycle limit. Its first cycle returned `BACKLOG` with eight checks pending and no pointer. Its second reused all 16 cached checks and published a complete passing receipt with zero model calls. The order and receipt evidence SHA-256 is `340a269658426c28cda2f8609b19d5bd6269bc8e1f25630165ce2e81540c508a`.
+
 ## Isolated rehearsal and rollback
 
 Use a private isolated copy of the native order and its bound inputs. Copy `config/factory/heterogeneous-preflight.yaml` into that worker's root and enable only the copy. Start the optional tool without an outer `flock`; it takes the existing worker root lock itself. Use a scoped launcher timeout for any subprocess that outlives the cooperative cycle limit.
