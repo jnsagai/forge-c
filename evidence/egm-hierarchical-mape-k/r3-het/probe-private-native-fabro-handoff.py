@@ -617,7 +617,7 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
                            send_fence=False, cre_boundary=None, native_send=None, native_confirm=False,
-                           native_adopt=False, native_terminal=False, provider=None):
+                           native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -905,9 +905,11 @@ conductor.main()
         cre_evidence, last_snapshot = rehearse_cre_boundary(executable, root, envelope, journal, Path(job["binding"]),
                                                            detail, last_snapshot, snapshot, cre_boundary)
     if native_send:
+        if fail_intake:
+            (detail / "acceptance.lock").chmod(0o400)
         native_evidence, last_snapshot = rehearse_native_send(
             executable, root, envelope, journal, workspace, detail, instance, primary, peer, native, provider,
-            last_snapshot, snapshot, native_send,
+            last_snapshot, snapshot, native_send, fail_intake=fail_intake,
         )
     if native_confirm:
         native_evidence.update(rehearse_native_confirmation(
@@ -921,7 +923,14 @@ conductor.main()
         native_evidence.update(adoption_evidence)
         last_action = "--adopt-private-native"
     if native_terminal:
-        native_evidence.update(rehearse_terminal_evidence(executable, root, envelope, detail, journal, last_snapshot, native_evidence))
+        native_evidence.update(rehearse_terminal_evidence(
+            executable, root, envelope, detail, journal, last_snapshot, native_evidence, prior_intake,
+        ))
+        intent.set("RUNNING", actor="fixture", reason="change private epoch without stopping")
+        native_evidence["terminal_epoch_refusal"] = _invoke_terminal_evidence(
+            executable, root, envelope, detail, last_snapshot["afo_leases"][0][3] + 1, fault="forbid-http", expected=1,
+        )["rejected"]
+        assert native_evidence["terminal_epoch_refusal"] == "PRIVATE_PREPARED_AUTHORITY_CHANGED"
     intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
     if native_terminal:
         native_evidence["terminal_stop_refusal"] = _invoke_terminal_evidence(
@@ -1214,7 +1223,7 @@ print(json.dumps(evidence))
 
 
 def rehearse_native_send(executable, root, envelope, journal, workspace, detail, instance, primary, peer,
-                         native, provider, before, snapshot, mode):
+                         native, provider, before, snapshot, mode, *, fail_intake=False):
     child = """
 import os
 import sqlite3
@@ -1369,30 +1378,34 @@ raise SystemExit(conductor.main(arguments))
 
     def terminal():
         inspection = observe_run(instance, exact, token=primary[2])
-        return inspection if inspection and inspection.native_state == "succeeded" else None
+        return inspection if inspection and inspection.native_state in {"succeeded", "failed"} else None
 
     observed = load_probe("fabro-identity").wait_for(terminal, primary[0])
     if mode == "positive":
         assert response["status"] == "NATIVE_OBSERVED" and response["run_id"] == observed.run_id
     token_usage = primary[4].get_run(observed.run_id)["usage"]["tokens"]
     assert not any(token_usage.values())
+    native_terminal = observe_run(instance, exact, token=primary[2], returned_id=observed.run_id, terminal_evidence=True)
+    assert len(primary[4].run_inventory().rows) == 1 and snapshot("after-native-intake-event-read") == committed
+    result = {**report, "original_runs": 1, "native_run": observed.run_id, "native_state": observed.native_state,
+              "token_usage": token_usage}
+    if fail_intake:
+        assert native_terminal.native_state == "failed" and native_terminal.terminal.reason == "workflow_error"
+        assert native_terminal.terminal.intake is None and not stage_path.exists()
+        return {**result, "native_terminal_reason": native_terminal.terminal.reason}, committed
+    assert native_terminal.native_state == "succeeded" and native_terminal.terminal.reason == "completed"
     completed, = [event for event in primary[4].iter_events(observed.run_id)
                   if event["event"] == "stage.completed" and event.get("node_id") == "intake"]
     stage = json.loads(stage_path.read_bytes())
     assert stage["order"] == native["order_sha256"] and stage["evidence"]["swe2"] == native["input_receipt"]
     assert stage["sha256"] == swe3_order.identity(stage["evidence"])
     assert sorted(path.stem for path in stage_path.parent.glob("*.json")) == ["intake"]
-    assert len(primary[4].run_inventory().rows) == 1
-    native_terminal = observe_run(instance, exact, token=primary[2], returned_id=observed.run_id, terminal_evidence=True)
-    assert native_terminal.native_state == "succeeded" and native_terminal.terminal.reason == "completed"
     intake = native_terminal.terminal.intake
     assert intake.sequence == completed["seq"] and intake.event_sha256 == digest(completed)
     assert intake.receipt_sha256 == sha256_file(stage_path)
-    assert snapshot("after-native-intake-event-read") == committed
-    return {**report, "original_runs": 1, "native_run": observed.run_id, "native_state": observed.native_state,
+    return {**result,
             "native_stage_receipt": stage["sha256"], "native_intake_event_seq": completed["seq"],
-            "native_intake_event_sha256": digest(completed), "native_intake_file_sha256": intake.receipt_sha256,
-            "token_usage": token_usage}, committed
+            "native_intake_event_sha256": digest(completed), "native_intake_file_sha256": intake.receipt_sha256}, committed
 
 
 def rehearse_native_confirmation(executable, root, envelope, journal, workspace, detail, before, snapshot, native,
@@ -1669,7 +1682,7 @@ raise SystemExit(conductor.main(arguments))
     sidecar = queue_path.with_name(queue_path.name + "-journal")
     lease_deadline = before["afo_leases"][0][3]
     cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
-    assert native["native_state"] == "succeeded"
+    assert native["native_state"] in {"succeeded", "failed"}
     assert invoke(lease_deadline, 1, "forbid-http", grant="WRONG") == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
     assert invoke(cutoff, 1, "forbid-http") == {"rejected": EXPIRED}
     assert invoke(lease_deadline, 2, "stale-observation") == {
@@ -1783,10 +1796,25 @@ class FixtureClock(datetime):
         return observed_at.astimezone(tz or UTC)
 
 prepared.datetime = FixtureClock
-if fault == "forbid-http":
+cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
+if fault in {"forbid-http", "expire-before-http"}:
     def forbidden(*args, **kwargs):
         raise AssertionError("Unverified terminal evidence reached Fabro")
     private_observation.observe_run = forbidden
+if fault == "expire-before-http":
+    retain = prepared._retain_intake_receipt
+
+    def retain_with_expiry(*args):
+        raw, identity, verify = retain(*args)
+
+        def verify_and_expire():
+            global observed_at
+            verify()
+            observed_at = datetime.fromtimestamp(cutoff, UTC)
+
+        return raw, identity, verify_and_expire
+
+    prepared._retain_intake_receipt = retain_with_expiry
 elif fault == "expired-sample":
     observe = private_observation.observe_run
 
@@ -1800,6 +1828,8 @@ try:
     with prepared._prepared_private_terminal_evidence(
         root, prepared.REPO_ROOT, prepared.read_prepared_envelope(envelope), grant,
     ) as (proof, verify):
+        if fault == "expiry-after-yield":
+            observed_at = datetime.fromtimestamp(cutoff, UTC)
         if fault in {"replace-receipt", "replace-source"}:
             target = detail / "stages/intake.json"
             if fault == "replace-source":
@@ -1816,6 +1846,8 @@ try:
         verify()
         print(json.dumps(asdict(proof)))
 except (Refused, QueueError) as exc:
+    import traceback
+    traceback.print_exc()
     print(json.dumps({"rejected": exc.code}))
     raise SystemExit(1)
 """
@@ -1825,41 +1857,69 @@ except (Refused, QueueError) as exc:
     return json.loads(run.stdout)
 
 
-def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adopted, native):
+def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adopted, native, prior_intake):
     lease_deadline = adopted["afo_leases"][0][3]
     cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
     queue = root / "conductor/private-prepared.sqlite3"
     receipt = detail / "stages/intake.json"
     delivery = Path(json.loads((detail / "order.json").read_bytes())["source"]).parent / "delivered"
     delivery_index = delivery / "intake.json"
-    original = {path: sha256_file(path) for path in (queue, journal, receipt, delivery_index)}
+    original = {path: sha256_file(path) for path in (queue, journal, delivery_index)}
 
     def invoke(**kwargs):
         return _invoke_terminal_evidence(executable, root, envelope, detail, kwargs.pop("at", lease_deadline + 1), **kwargs)
 
     verified = invoke()
+    assert verified["run_id"] == native["native_run"] and verified["adoption_sha256"] == native["adoption_receipt_sha256"]
+    assert invoke() == verified
+    assert not adopted["afo_request_ledger"]
+    assert not any(row[0] == "generation" and row[1] for row in adopted["afo_resource_ownership"])
+    if native["native_state"] == "failed":
+        assert verified["status"] == "NATIVE_FAILED" and verified["native_reason"] == native["native_terminal_reason"]
+        assert verified["receipt_id"] is None and verified["event_sha256"] is None and not receipt.exists()
+        assert {path: sha256_file(path) for path in original} == original
+        return {"terminal_evidence": verified, "terminal_proof_sha256": digest(verified), "terminal_replayed": True,
+                "terminal_controls": ["authenticated-native-failure"], "terminal_protected_files_byte_identical": len(original)}
+    original[receipt] = sha256_file(receipt)
     assert verified["status"] == "VERIFIED_INTAKE" and verified["run_id"] == native["native_run"]
     assert verified["evidence_sha256"] == native["native_stage_receipt"]
     assert verified["receipt_sha256"] == original[receipt] == native["native_intake_file_sha256"]
     assert verified["event_sha256"] == native["native_intake_event_sha256"]
-    assert verified["adoption_sha256"] == native["adoption_receipt_sha256"]
-    assert invoke() == verified
+    assert verified["receipt_at"] == json.loads(receipt.read_bytes())["at"]
+    assert verified["advertised_receipt_sha256"] == verified["receipt_sha256"]
     saved = receipt.with_name("intake-fixture-original.json")
     receipt.rename(saved)
     try:
         missing = invoke()
         assert missing["status"] == "PRIVATE_INTAKE_RECEIPT_UNPROVEN" and missing["receipt_id"] is None
+        assert missing["receipt_sha256"] is None and missing["advertised_receipt_sha256"] == original[receipt]
+        copied = json.loads(saved.read_bytes())
+        copied["at"] = "2025-01-01T00:00:00+00:00"
+        receipt.write_bytes(canonical(copied) + b"\n")
+        stale = invoke()
+        assert stale["status"] == "PRIVATE_INTAKE_RECEIPT_UNPROVEN" and stale["receipt_sha256"] == sha256_file(receipt)
+        assert stale["advertised_receipt_sha256"] == original[receipt] and stale["evidence_sha256"] is None
+        old_receipt = json.loads(prior_intake)
+        assert old_receipt["stage"] == "intake" and old_receipt["sha256"] == swe3_order.identity(old_receipt["evidence"])
+        assert old_receipt["order"] != copied["order"]
+        receipt.write_bytes(prior_intake)
+        old = invoke()
+        assert old["status"] == "PRIVATE_INTAKE_RECEIPT_UNPROVEN" and old["receipt_sha256"] == sha256_file(receipt)
+        assert old["advertised_receipt_sha256"] == original[receipt] and old["evidence_sha256"] is None
         altered = json.loads(saved.read_bytes())
         altered["evidence"]["requirements"].append("SUBSTITUTED-FIXTURE-ONLY")
         altered["sha256"] = digest(altered["evidence"])
         receipt.write_bytes(canonical(altered) + b"\n")
         substituted = invoke()
         assert substituted["status"] == "PRIVATE_INTAKE_RECEIPT_UNPROVEN" and substituted["evidence_sha256"] is None
+        assert substituted["receipt_sha256"] == sha256_file(receipt) != substituted["advertised_receipt_sha256"]
     finally:
         saved.replace(receipt)
     assert invoke(expected=1, fault="replace-receipt") == {"rejected": "PRIVATE_PREPARED_INTAKE_SLOT_CHANGED"}
     assert invoke(expected=1, fault="replace-source") == {"rejected": "PRIVATE_PREPARED_INPUT_CHANGED"}
     assert invoke(expected=1, fault="expired-sample") == {"rejected": "PRIVATE_LAUNCH_OBSERVATION_STALE"}
+    assert invoke(expected=1, fault="expire-before-http") == {"rejected": EXPIRED}
+    assert invoke(expected=1, fault="expiry-after-yield") == {"rejected": EXPIRED}
     assert invoke(expected=1, fault="forbid-http", grant="WRONG") == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
     assert invoke(expected=1, fault="forbid-http", at=cutoff) == {"rejected": EXPIRED}
     prior = delivery_index.read_bytes()
@@ -1870,6 +1930,15 @@ def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adop
         assert invoke(expected=1, fault="forbid-http") == {"rejected": "PRIVATE_PREPARED_INPUT_CHANGED"}
     finally:
         delivery_index.write_bytes(prior)
+    stages = receipt.parent
+    saved_stages = stages.with_name("stages-fixture-original")
+    stages.rename(saved_stages)
+    stages.mkdir(mode=0o700)
+    try:
+        assert invoke(expected=1, fault="forbid-http") == {"rejected": "PRIVATE_LAUNCH_HISTORY_CONFLICT"}
+    finally:
+        stages.rmdir()
+        saved_stages.replace(stages)
     for db in (queue, journal):
         sidecar = db.with_name(db.name + "-journal")
         with closing(sqlite3.connect(db, isolation_level=None)) as live:
@@ -1891,12 +1960,22 @@ def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adop
             assert sidecar.read_bytes() == before
         finally:
             sidecar.unlink()
+        for suffix in ("-wal", "-shm"):
+            side = db.with_name(db.name + suffix)
+            side.write_bytes(b"fixture-only")
+            try:
+                assert invoke(expected=1, fault="forbid-http")["rejected"] in {
+                    "PRIVATE_QUEUE_CUSTODY_CHANGED", "PRIVATE_PREPARED_JOURNAL_UNVERIFIED",
+                }
+                assert side.read_bytes() == b"fixture-only"
+            finally:
+                side.unlink()
     assert {path: sha256_file(path) for path in original} == original
-    assert not adopted["afo_request_ledger"]
-    assert not any(row[0] == "generation" and row[1] for row in adopted["afo_resource_ownership"])
     return {"terminal_evidence": verified, "terminal_proof_sha256": digest(verified), "terminal_replayed": True,
-            "terminal_controls": ["missing-receipt", "substituted-receipt", "replaced-receipt", "replaced-source",
-                                  "omitted-delivery", "stale-observation", "wrong-grant", "expiry", "live-and-cold-sidecars"],
+            "terminal_controls": ["missing-receipt", "stale-valid-receipt", "copied-prior-intake", "substituted-receipt", "replaced-receipt",
+                                  "replaced-source", "replaced-stage-directory", "omitted-delivery", "stale-observation",
+                                  "wrong-grant", "expiry", "expiry-before-http", "expiry-at-consumption",
+                                  "live-and-cold-rollback", "wal-and-shm-sidecars"],
             "terminal_protected_files_byte_identical": len(original)}
 
 
@@ -1904,6 +1983,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
         parser.add_argument(f"--{arg}", type=Path, required=True)
+    parser.add_argument("--prior-intake", type=Path)
     exercise = parser.add_mutually_exclusive_group()
     exercise.add_argument("--park-only", action="store_true")
     exercise.add_argument("--bound-journal", action="store_true")
@@ -1925,7 +2005,11 @@ def main():
     exercise.add_argument("--native-confirm-proof", action="store_true")
     exercise.add_argument("--native-adopt-proof", action="store_true")
     exercise.add_argument("--native-terminal-evidence-proof", action="store_true")
+    exercise.add_argument("--native-terminal-failure-proof", action="store_true")
     args = parser.parse_args()
+    if args.native_terminal_evidence_proof and args.prior_intake is None:
+        parser.error("--native-terminal-evidence-proof needs --prior-intake from an earlier native order")
+    prior_intake = args.prior_intake.read_bytes() if args.prior_intake is not None else None
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
     probe = load_probe("fabro-identity")
@@ -1974,7 +2058,8 @@ def main():
                       args.native_send_proof, args.native_send_loss_proof, args.native_send_postcommit_proof,
                       args.native_send_cli_timeout_proof, args.native_send_cli_nonzero_proof,
                       args.native_send_cli_spawn_proof, args.native_confirm_proof, args.native_adopt_proof,
-                      args.native_terminal_evidence_proof)):
+                      args.native_terminal_evidence_proof, args.native_terminal_failure_proof)):
+                terminal_proof = args.native_terminal_evidence_proof or args.native_terminal_failure_proof
                 cre_mode = None
                 if args.cre_launch_boundary_proof:
                     cre_mode = "first-handoff"
@@ -1983,7 +2068,7 @@ def main():
                 send_mode = None
                 if args.native_send_proof:
                     send_mode = "positive"
-                elif args.native_send_loss_proof or args.native_confirm_proof or args.native_adopt_proof or args.native_terminal_evidence_proof:
+                elif args.native_send_loss_proof or args.native_confirm_proof or args.native_adopt_proof or terminal_proof:
                     send_mode = "lost"
                 elif args.native_send_postcommit_proof:
                     send_mode = "postcommit"
@@ -1998,13 +2083,15 @@ def main():
                     intent_mode = "lost-response"
                 elif args.dispatch_intent_ack_proof or args.send_fence_proof or cre_mode or send_mode:
                     intent_mode = "acknowledged"
-                adopt = args.native_adopt_proof or args.native_terminal_evidence_proof
+                adopt = args.native_adopt_proof or terminal_proof
                 result = rehearse_private_claim(root, primary, peer, captured, data,
                                                 book_product=args.reservation_proof or intent_mode is not None,
                                                 dispatch_intent=intent_mode, send_fence=args.send_fence_proof,
                                                 cre_boundary=cre_mode, native_send=send_mode,
                                                 native_confirm=args.native_confirm_proof or adopt, native_adopt=adopt,
-                                                native_terminal=args.native_terminal_evidence_proof, provider=provider)
+                                                native_terminal=terminal_proof, fail_intake=args.native_terminal_failure_proof,
+                                                prior_intake=prior_intake,
+                                                provider=provider)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port

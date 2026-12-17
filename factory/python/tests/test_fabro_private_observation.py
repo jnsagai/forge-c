@@ -130,7 +130,7 @@ def test_complete_native_stream_with_unproven_intake(observer, problem):
     assert found.terminal == private.NativeTerminal("completed") and catalog.event_cursors == [1, 3, 5]
 
 
-@pytest.mark.parametrize("problem", ["foreign_run", "cursor_repeat", "cursor_gap", "malformed_meta", "contradictory_end",
+@pytest.mark.parametrize("problem", ["foreign_run", "cursor_repeat", "cursor_gap", "malformed_meta", "contradictory_end", "empty_start",
                                      "oversized", "too_many_pages"])
 def test_unverified_native_event_transport_refuses_terminal_evidence(observer, monkeypatch, problem):
     catalog, instance, expected, _ = observer
@@ -145,6 +145,8 @@ def test_unverified_native_event_transport_refuses_terminal_evidence(observer, m
         catalog.event_pages[1]["meta"]["has_more"] = 1
     elif problem == "contradictory_end":
         catalog.event_pages[1]["meta"]["has_more"] = False
+    elif problem == "empty_start":
+        catalog.event_pages[1] = {"data": [], "meta": {"has_more": False}}
     elif problem == "oversized":
         catalog.event_pages[1] = b" " * (private.EVENT_PAGE_BYTES + 1)
     else:

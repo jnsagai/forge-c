@@ -267,7 +267,7 @@ def _read_terminal_events(observer, run_id, start, boot):
         if not isinstance(rows, list) or type(has_more) is not bool or len(rows) > EVENT_PAGE_SIZE:
             break
         if not rows:
-            if not has_more and (expected_empty or page_index == 0):
+            if not has_more and expected_empty:
                 return collected
             break
         if expected_empty or page_index == EVENT_PAGES:

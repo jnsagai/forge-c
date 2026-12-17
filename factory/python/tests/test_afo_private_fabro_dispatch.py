@@ -1686,10 +1686,10 @@ def test_terminal_intake_rejects_resealed_substitutions_of_any_bound_field(field
     receipt = {"order": "order", "stage": "intake", "at": "2026-12-17T00:00:00+00:00", "evidence": evidence,
                "sha256": digest(evidence)}
     raw = canonical(receipt) + b"\n"
-    assert prepared._intake_evidence_seal(raw, sha256_bytes(raw), "order", evidence) == receipt["sha256"]
+    assert prepared._intake_receipt_fields(raw, sha256_bytes(raw), "order", evidence) == (receipt["sha256"], receipt["at"])
     substitute = {**evidence, field: "altered"}
     altered = canonical({**receipt, "evidence": substitute, "sha256": digest(substitute)}) + b"\n"
-    assert prepared._intake_evidence_seal(altered, sha256_bytes(altered), "order", evidence) is None
+    assert prepared._intake_receipt_fields(altered, sha256_bytes(altered), "order", evidence) == (None, None)
 
 
 @pytest.mark.parametrize("native_state", ("running", "succeeded"))

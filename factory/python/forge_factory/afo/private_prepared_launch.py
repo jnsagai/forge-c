@@ -131,6 +131,8 @@ class _PrivateTerminalProof:
     receipt_directory_id: tuple[int, int]
     receipt_id: tuple[int, int] | None
     receipt_sha256: str | None
+    advertised_receipt_sha256: str | None
+    receipt_at: str | None
     evidence_sha256: str | None
     event_sequence: int | None
     event_sha256: str | None
@@ -191,8 +193,10 @@ def read_prepared_envelope(path):
 class _Snapshot:
     """Record named private objects and compare them from fresh paths under the original lock."""
 
-    def __init__(self, root):
+    def __init__(self, root, *, retain_archive=False):
         self.root = root
+        self.retain_archive = retain_archive
+        self.retained_archive = None
         self.directories = {}
         self.directory_codes = {}
         self.absent_directories = set()
@@ -240,7 +244,7 @@ class _Snapshot:
         identity = _identity(info)
         _require(self.directories.setdefault(path, identity) == identity, code)
 
-    def read(self, path, *, limit=LIMIT, optional=False, mode=None, code=INPUT_CHANGED):
+    def read(self, path, *, limit=LIMIT, optional=False, mode=None, mode_mask=0o077, code=INPUT_CHANGED):
         try:
             with self.directory(path.parent, optional=optional) as parent:
                 try:
@@ -256,7 +260,7 @@ class _Snapshot:
                     with os.fdopen(fd, "rb") as handle:
                         info = os.fstat(fd)
                         _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-                                 and info.st_nlink == 1 and not info.st_mode & 0o077
+                                 and info.st_nlink == 1 and not info.st_mode & mode_mask
                                  and (mode is None or stat.S_IMODE(info.st_mode) == mode), code)
                         observed = _revision(info)
                         _require(info.st_size <= limit, code)
@@ -267,14 +271,17 @@ class _Snapshot:
             if isinstance(exc, Refused) and exc.code == code:
                 raise
             raise Refused(code) from exc
-        record = (observed, raw, limit, optional, mode, code)
+        record = (observed, raw, limit, optional, mode, mode_mask, code)
         _require(self.files.setdefault(path, record) == record, code)
         return raw
 
     def read_archive(self, path, *, optional=False):
         from ..lrtx.request_measurement import MAX_REQUEST_BYTES
 
-        return self.read(path, limit=MAX_REQUEST_BYTES, optional=optional)
+        # The private directory chain controls access to the single-link archived file.
+        raw = self.read(path, limit=MAX_REQUEST_BYTES, optional=True, mode_mask=0)
+        _require(optional or raw is not None, INPUT_CHANGED)
+        return raw
 
     def archive_files(self, root):
         found, pending = set(), [root]
@@ -298,8 +305,8 @@ class _Snapshot:
             with self.directory(path) as fd:
                 if path in self.directory_listings:
                     _require(tuple(sorted(os.listdir(fd))) == self.directory_listings[path], INPUT_CHANGED)
-        for path, (_, _, limit, optional, mode, code) in self.files.items():
-            self.read(path, limit=limit, optional=optional, mode=mode, code=code)
+        for path, (_, _, limit, optional, mode, mode_mask, code) in self.files.items():
+            self.read(path, limit=limit, optional=optional, mode=mode, mode_mask=mode_mask, code=code)
 
 
 def _checkout(source, expected_commit):
@@ -479,8 +486,13 @@ def _checked_fabro(snapshot, record, denied_provider_url, expected_image=None):
         raise Refused(INSTANCE_CHANGED) from exc
 
 
-def _archive(snapshot, order, *, retain=False):
+def _archive(snapshot, order):
     from ..lrtx.swe3_sources import open_sources
+
+    if snapshot.retained_archive is not None:
+        order_digest, bundle = snapshot.retained_archive
+        _require(order_digest == digest(order), INPUT_CHANGED)
+        return bundle
 
     def location(key, leaf):
         path = Path(order[key])
@@ -494,7 +506,7 @@ def _archive(snapshot, order, *, retain=False):
     source = location("source", "workspace")
     with snapshot.directory(source.parent / "delivered"):
         pass
-    readers = {"read_bytes": snapshot.read_archive, "archive_files": snapshot.archive_files} if retain else {}
+    readers = {"read_bytes": snapshot.read_archive, "archive_files": snapshot.archive_files} if snapshot.retain_archive else {}
     try:
         bundle = open_sources(architecture, source, **readers)
     except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
@@ -503,6 +515,8 @@ def _archive(snapshot, order, *, retain=False):
     _require(handoff["work_order"] == order["upstream_order"] == architecture.parent.name
              and handoff["source"]["order"] == source.parent.name
              and handoff["receipt_sha256"] == order["input_receipt"], INPUT_CHANGED)
+    if snapshot.retain_archive:
+        snapshot.retained_archive = digest(order), bundle
     return bundle
 
 
@@ -2060,19 +2074,19 @@ def _retain_intake_receipt(stack, stages):
     return raw, _identity(info), verify_receipt
 
 
-def _intake_evidence_seal(raw, advertised, order_sha, expected_evidence):
+def _intake_receipt_fields(raw, advertised, order_sha, expected_evidence):
     if raw is None or sha256_bytes(raw) != advertised:
-        return None
+        return None, None
     try:
         receipt = _object(raw, _INTAKE_RECEIPT_BYTES, _INTAKE_RECEIPT_UNPROVEN)
         if (set(receipt) != {"order", "stage", "at", "evidence", "sha256"} or receipt["order"] != order_sha
                 or receipt["stage"] != "intake" or datetime.fromisoformat(receipt["at"]).utcoffset() != timedelta(0)
                 or canonical(receipt["evidence"]) != canonical(expected_evidence)
                 or receipt["sha256"] != digest(expected_evidence)):
-            return None
+            return None, None
     except (TypeError, ValueError, RecursionError, Refused):
-        return None
-    return receipt["sha256"]
+        return None, None
+    return receipt["sha256"], receipt["at"]
 
 
 @contextmanager
@@ -2087,7 +2101,7 @@ def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
 
     _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1", _QUEUE_UNAVAILABLE)
     root = Path(root)
-    snapshot = _Snapshot(root)
+    snapshot = _Snapshot(root, retain_archive=True)
     with ExitStack() as stack, _queue_failures():
         evidence, root_fd, verify_worker, max_queued = stack.enter_context(
             _prepared_worker_authority(root, source, envelope, worker_grant, snapshot=snapshot))
@@ -2119,26 +2133,27 @@ def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
         historical = read_history()
         _adoption_confirmation(adoption, historical[-1], binding)
         order = _object(snapshot.read(evidence.detail / "order.json", limit=256 * 1024), 256 * 1024, INPUT_CHANGED)
-        bundle = _archive(snapshot, order, retain=True)
+        bundle = _archive(snapshot, order)
         expected = intake_evidence(order, bundle, order["units"], expected_runtime())
         _verify_venue(evidence.instance)
         token, _ = _credentials(snapshot, evidence.instance)
 
+        raw, receipt_id, verify_receipt = _retain_intake_receipt(stack, stages)
+
         def verify_custody():
-            current = _read_live_send_fence(owner, fd, marker, projection.receipt, require_live=False, allow_adopted=True)
-            _require(current.adoption == adoption, ADOPTION_HELD)
             _require(read_history() == historical, JOURNAL_UNVERIFIED)
             verify_product()
+            verify_receipt()
+            current = _read_live_send_fence(owner, fd, marker, projection.receipt, require_live=False, allow_adopted=True)
+            _require(current.adoption == adoption, ADOPTION_HELD)
 
-        raw, receipt_id, verify_receipt = _retain_intake_receipt(stack, stages)
         verify_custody()
-        verify_receipt()
         observed = observe_run(evidence.instance, binding.expected, token=token, returned_id=adoption["run_id"],
                                terminal_evidence=True)
         _require(observed is not None and observed.terminal is not None, _TERMINAL_UNOBSERVED)
         terminal = observed.terminal
         intake = terminal.intake
-        seal = _intake_evidence_seal(raw, intake.receipt_sha256, order["order_sha256"], expected) if intake else None
+        seal, receipt_at = _intake_receipt_fields(raw, intake.receipt_sha256, order["order_sha256"], expected) if intake else (None, None)
         status = "NATIVE_FAILED" if observed.native_state == "failed" else (
             "VERIFIED_INTAKE" if seal is not None else _INTAKE_RECEIPT_UNPROVEN
         )
@@ -2146,14 +2161,14 @@ def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
                                       digest(asdict(evidence.instance)), evidence.manifest_sha256, digest(adoption),
                                       adoption["confirmation_sha256"], digest(projection.receipt), adoption["job_id"],
                                       adoption["attempt_id"], adoption["nonce"], adoption["lease_epoch"],
-                                      binding.receipt_directory_id, receipt_id, intake.receipt_sha256 if intake else None,
-                                      seal, intake.sequence if intake else None, intake.event_sha256 if intake else None)
+                                      binding.receipt_directory_id, receipt_id, sha256_bytes(raw) if raw is not None else None,
+                                      intake.receipt_sha256 if intake else None, receipt_at, seal,
+                                      intake.sequence if intake else None, intake.event_sha256 if intake else None)
         active = True
 
         def verify_consumption():
             _require(active, _TERMINAL_UNOBSERVED)
             verify_custody()
-            verify_receipt()
             try:
                 _check_private_observation(binding, observed)
             except RecoveryError as exc:
