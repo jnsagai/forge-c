@@ -41,4 +41,6 @@ The Codebase Details and Implementation Readiness Goldfish reviewed revision `a8
 
 Commit `53b214ac` extracted the existing attempt transition body into a helper that accepts the caller's open transaction. The original public method still opens its own transaction and invokes the same FSM, schema and event checks. The change supplies the atomic private claim with a reusable primitive. It neither creates scoped commands nor enables dispatch. The existing queue and reconciliation suites passed all 24 cases. JUnit SHA-256 `eef0edb14550b7b8c928f13908b6126854738aa47bb1bf20bd5e113e2690abc7`.
 
+The final draft branch at `db953655` passed all 87 selected cases inside a loopback-only namespace, including the two disposable authenticated Fabro integrations. The selection covers the queue, reconciliation, ordinary recovery, CRE dispatch admission and Phase A observer. JUnit SHA-256 `7d03a98f31714703d5c35a2539bd94fea7c05b804a3e14a23e2cff24f0ba4cda`. The static design suite passed 15 checks and SDD-1 verified all 14 requirement references.
+
 The [OCI fixture](../private-launch-stage9.md#ownership-preserving-loopback-venue) cleared the environmental check for sealed intake transport after the re-audit. The scoped adapter and EXP-001 still require their own implementation and verification.
