@@ -2,7 +2,7 @@
 
 **Target** [Signed prepared intake for the private SWE.3 launch](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/het-private-prepared-intake.md), full revision 0.1 at `ff313edcac66e59130110f7a0ffb168dab508847`.
 
-**Status** Five proposed fixes incorporated under the standing approval for aligned corrections. One bounded design re-audit remains. The independent Codebase Details and Implementation Readiness reviewers used fresh contexts and reviewed combined source `53a581206b0f23c007aa370d87e8231937c7afab`. Both initially held implementation.
+**Status** Five proposed fixes incorporated under the standing approval for aligned corrections. The bounded technical re-audit and editorial review are recorded below. The independent Codebase Details and Implementation Readiness reviewers used fresh contexts and reviewed combined source `53a581206b0f23c007aa370d87e8231937c7afab`. Both initially held implementation.
 
 ## Prioritized Findings and Resolution
 
@@ -29,3 +29,5 @@ Two fresh-context technical Goldfish independently reviewed `5da16a002d7fd5f969b
 | Major · Both | Ordinary `git status` can write the index while qualifying read-only behavior. Python imports can also write bytecode. | Pin the no-optional-lock Git and fresh no-bytecode process settings, and verify checkout/index custody in tests. |
 
 B2 retains the semantic mapping from the signed AFO `driver_class`, `target` and `safety_scope` to the product job. For B1 the complete envelope and the exact verified native paths and files share one signed digest. Both gates also check expiry independently.
+
+The independent Style Goldfish reviewed revision `0fe06dd44226d9859a94fdf401d66c26a1047ca5`, document SHA-256 `859efcaca02f90fce33752e6d1e8b3bd3c67a6545de530cbf06c1efdd1504810`. It found no editorial blocker. The revised contract now lists exact file paths, orders the environment and authority checks, places the clock after the final comparisons and separates the fixture, pass conditions, refusal cases and zero-effect criteria.

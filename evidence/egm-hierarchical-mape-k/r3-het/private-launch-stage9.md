@@ -114,3 +114,9 @@ The same fixture also completed the native `intake` entry point directly with `-
 | Clang executable | `42bbcce53e9906fcd764a77acab9b693e8c495dbccb5491048d6625ac53f7f30` |
 
 Add `--tool-path "$PRIVATE_TOOL_PATH" --plantuml "$PINNED_PLANTUML_JAR"` to the preparation probe to reproduce the direct stage run. The two native probes then use the installed Java and Clang found on that explicit path. Use a new private report filename for each invocation.
+
+### Signed manifest contract
+
+The [new Draft 2020-12 schema](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/private-prepared-launch.schema.json) covers the exact native, worker and Fabro identity records and no-inference intake purpose. Its contract tests passed all 24 cases, including all five prepared file hashes, the no-digest-cycle request shape, and reconstruction of the existing AFO envelope and order ID. The schema alone checks document shape. The planned descriptor and signature verifier is still open. Contract JUnit SHA-256 `577c57930d4006c8fcd2b375c6387ddbb6a58f6d6a5f51ec05f99b22be7193ac`.
+
+The schema, AFO policy and queue regression ran 47 cases with 46 passing. The one failure was the existing shipped-policy test, which expects `PILOT` based on a signature file's existence even after that grant expires. The unchanged combined baseline reproduced the same failure. A separate read-only clock check confirmed the current policy permits the unmodified grant within its signed period and reports `AUTH_NOT_CURRENT` at expiry and now. No policy or grant was changed. Broader JUnit SHA-256 `d6cb682afd40991fe63dd12a1297c1dac6f9836f85ebbcfef13394e198289775`.
