@@ -22,3 +22,5 @@ The focused command used `PYTHONPATH=factory/python`, `FORGE_REPO_ROOT` set to t
 | EXP-HET-001B | BLOCKED pending the same resource and a verified completed A baseline. |
 | EXP-HET-001C | BLOCKED pending qualified B, reviewed resource arbitration and owner authorization. |
 | EGM integration | Technical Plan drafted. Native Goldfish review, resolution and owner approval of the reviewed scope are pending. |
+
+The scoped implementation is available for independent code review in draft [PR #60](https://github.com/jnsagai/forge-c/pull/60) at `271db3060cb5220bfccdb814c433ea77b08a303b`, based on PR #58. The implementation and regression files are byte-identical to their source in `80819097`. The scoped branch passed 573 targeted tests and all 15 static design checks. Its private JUnit evidence SHA-256 is `1bf4e08b8349396cf2c1dbe192cd2a6178e88fec4a6dbebbfa1e4e43870687ff`. The earlier 576-test run covered the separate compute profiles as well. PR #59 remains the gated integration target.
