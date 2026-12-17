@@ -1627,12 +1627,18 @@ raise SystemExit(conductor.main(arguments))
     pending = history()
     assert tuple(map(len, pending)) == (1, 1)
     original_journal = journal.read_bytes()
-    for mode, reason in (("removed", "PRIVATE_LAUNCH_HISTORY_CONFLICT"), ("other-nonce", "PRIVATE_LAUNCH_AUTHORITY_INVALID")):
+    invalid_witnesses = [
+        ("removed", "PRIVATE_LAUNCH_HISTORY_CONFLICT"), ("other-nonce", "PRIVATE_LAUNCH_AUTHORITY_INVALID"),
+        ("edited-kernel-clock", "PRIVATE_LAUNCH_HISTORY_CONFLICT"),
+    ]
+    for mode, reason in invalid_witnesses:
         modified = json.loads(pending[0][0][1])
         if mode == "removed":
             del modified["launch_authority"]
-        else:
+        elif mode == "other-nonce":
             modified["launch_authority"]["nonce"] = "foreign-fixture-nonce"
+        else:
+            modified["launch_authority"]["boottime_ns"] -= 1
         try:
             with closing(sqlite3.connect(journal)) as connection, connection:
                 trigger, = connection.execute("SELECT sql FROM sqlite_schema WHERE name='cre_side_effects_no_update'").fetchone()
@@ -1668,7 +1674,7 @@ raise SystemExit(conductor.main(arguments))
             authz.sign(grant_path, fixture_key)
             signers.write_bytes(b"fixture-worker " + fixture_key.with_suffix(".pub").read_bytes())
             decision = authz.verify(replacement, policy_sha256=replacement["policy_sha256"], mode="PILOT",
-                                    action="het_preflight_check", request={"order_id": native["work_order"]},
+                                    action="het_preflight_check", request={"order_id": FIXTURE_ORDER},
                                     now=datetime.fromtimestamp(lease_deadline, UTC),
                                     base=authority, allowed_signers=signers)
             assert decision.allow, decision.code
@@ -1737,6 +1743,19 @@ raise SystemExit(conductor.main(arguments))
     assert audit["evidence_sha256"] == native["cre_binding_sha256"]
     assert audit["payload"]["confirmation_receipt_sha256"] == digest(receipt)
 
+    # Only the original PENDING receipt may carry this authenticated witness.
+    confirmed_journal = journal.read_bytes()
+    copied = {**receipt, "launch_authority": json.loads(pending[0][0][1])["launch_authority"]}
+    try:
+        with closing(sqlite3.connect(journal)) as connection, connection:
+            trigger, = connection.execute("SELECT sql FROM sqlite_schema WHERE name='cre_side_effects_no_update'").fetchone()
+            connection.execute("DROP TRIGGER cre_side_effects_no_update")
+            connection.execute("UPDATE cre_side_effects SET receipt=? WHERE status='DONE'", (canonical(copied).decode(),))
+            connection.execute(trigger)
+        assert invoke(lease_deadline + 1, 1, "forbid-http") == {"rejected": "PRIVATE_LAUNCH_HISTORY_CONFLICT"}
+    finally:
+        journal.write_bytes(confirmed_journal)
+
     written = sha256_file(journal)
     assert invoke(lease_deadline + 1) == {"status": "NATIVE_CONFIRMED", "run_id": native["native_run"],
                                           "binding_sha256": native["cre_binding_sha256"], "replayed": True}
@@ -1744,6 +1763,9 @@ raise SystemExit(conductor.main(arguments))
     assert snapshot("after-native-confirmation") == before
     assert sha256_file(root / "conductor/private-prepared.sqlite3") == original_queue
     return {"confirmation_precommit_exit": 91, "confirmation_postcommit_exit": 92,
+            "confirmation_rejects_stripped_and_edited_witness": True,
+            "confirmation_rejects_witness_copied_to_later_receipt": True,
+            "confirmation_rejects_valid_replacement_worker_grant": True,
             "confirmation_replayed": True, "confirmation_receipt_sha256": digest(receipt),
             "confirmation_audit_sha256": digest(audit), "confirmation_queue_sha256": original_queue}
 

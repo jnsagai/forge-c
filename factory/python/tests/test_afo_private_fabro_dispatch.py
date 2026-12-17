@@ -615,6 +615,20 @@ def test_native_sender_refuses_legacy_before_fence_transfer(launch_effect_fixtur
     assert _journal_counts(journal) == (0, 0)
 
 
+def test_witness_cutoff_floors_the_exact_stored_real():
+    # This stored REAL is slightly below the integer millisecond to which
+    # binary floating-point multiplication rounds it.
+    deadline = 1_800_000_000.004
+    assert int(deadline * 1000) == 1_800_000_000_004
+    grant = {"expires_at": "2027-01-15T08:01:00.000000+00:00"}
+    evidence = SimpleNamespace(
+        deadline_epoch_ms=1_800_000_010_000, worker_expiry_epoch_ms=1_800_000_020_000,
+        product_authority=grant, worker_authority=grant,
+    )
+    projection = SimpleNamespace(reservation=SimpleNamespace(job={"deadline_epoch": deadline}))
+    assert prepared._witness_cutoff_ms(evidence, projection) == 1_800_000_000_003
+
+
 def test_witness_cutoff_floor_refuses_before_cre_write(launch_effect_fixture, monkeypatch):
     owner, clock, journal = launch_effect_fixture
     evidence = owner.evidence
