@@ -21,6 +21,7 @@ PROGRESS_LOCK = "cpu-preflight-progress.lock"
 STATUS = "status.json"
 HISTORY = "floor-progress.json"
 _active = ContextVar("swe3_private_progress", default=None)
+_BINDING_KEYS = {"schema", "output", "detail", "parent_id", "detail_id", "output_id"}
 
 
 class Unavailable(ValueError):
@@ -120,6 +121,11 @@ def _native(detail):
             order = _read(fd, "order.json", private=False)
             binding = order["preflight"]
             output = Path(binding["output"])
+            if (binding.keys() != _BINDING_KEYS or str(output) != binding["output"]
+                    or not isinstance(binding["output_id"], list) or len(binding["output_id"]) != 2
+                    or any(type(value) is not int or value < 0 for value in binding["output_id"])
+                    or binding["output_id"][1] == 0):
+                raise Unavailable()
             parent = _common_parent(detail, output)
             parent_fd = stack.enter_context(_directory(parent))
             orders_fd = stack.enter_context(_directory(detail.parent.parent))
@@ -149,6 +155,8 @@ def _has_binding(detail):
 def stage_scope(detail, private, legacy_lock):
     if private:
         with _native(detail) as progress, progress.lock("acceptance.lock"):
+            with progress.lock():
+                pass
             token = _active.set(progress)
             try:
                 yield
@@ -163,6 +171,12 @@ def stage_scope(detail, private, legacy_lock):
             yield
     finally:
         _active.reset(token)
+
+
+def check_stage(detail, order):
+    active = _active.get()
+    if "preflight" in order and (active is None or active.detail != detail or active.order != order):
+        raise Unavailable()
 
 
 @contextmanager
@@ -236,7 +250,7 @@ class Progress:
             _directory_identity(worker_fd)
             if _directory_identity(output_fd) != binding["output_id"]:
                 raise Unavailable()
-            return evidence.read_selection(output, self.order["order_sha256"], pointer=pointer)
+            return evidence.read_selection(output, self.order["order_sha256"], pointer=pointer, directory_fd=output_fd)
 
     def project(self, candidate, status):
         if self.fd is None or candidate is None or (status["stage"], status["state"]) != ("specification", "RUNNING"):

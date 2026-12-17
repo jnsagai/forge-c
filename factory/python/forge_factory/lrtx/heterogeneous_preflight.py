@@ -7,7 +7,7 @@ import os
 import re
 import stat
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal
@@ -150,8 +150,8 @@ def runtime_fingerprints(script: Path | None = None) -> dict:
     return runtime
 
 
-def read_sealed(path: Path, *, sync=False) -> dict:
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def read_sealed(path: Path | str, *, sync=False, dir_fd=None) -> dict:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     with os.fdopen(fd, "rb") as handle:
         if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
             raise ValueError("Preflight evidence must be a regular file")
@@ -183,16 +183,31 @@ def completion_matches(report: dict, attempt: dict) -> bool:
     )
 
 
-def read_selection(directory: Path, order: str, *, pointer: dict | None = None) -> tuple[dict, dict]:
+def read_selection(directory: Path, order: str, *, pointer: dict | None = None, directory_fd=None) -> tuple[dict, dict]:
     """Return the selected pointer and report after verifying the completed attempt."""
     if not re.fullmatch(r"[0-9a-f]{64}", order):
         raise ValueError("Invalid preflight order digest")
-    location = directory / order
-    attempts = directory / "attempts"
-    for path in (directory.parent, directory, location, attempts):
-        worker_directory(path)
+    with ExitStack() as stack:
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        if directory_fd is None:
+            worker_directory(directory.parent)
+            worker_directory(directory)
+            directory_fd = os.open(directory, flags)
+            stack.callback(os.close, directory_fd)
+        location = os.open(order, flags, dir_fd=directory_fd)
+        stack.callback(os.close, location)
+        attempts = os.open("attempts", flags, dir_fd=directory_fd)
+        stack.callback(os.close, attempts)
+        for descriptor in (directory_fd, location, attempts):
+            info = os.fstat(descriptor)
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                raise ValueError("Preflight selection directory is not private")
+        return _read_selection(location, attempts, order, pointer)
+
+
+def _read_selection(location, attempts, order, pointer):
     if pointer is None:
-        pointer = read_sealed(location / "latest.json")
+        pointer = read_sealed("latest.json", dir_fd=location)
     elif pointer.get("sha256") != identity({key: value for key, value in pointer.items() if key != "sha256"}):
         raise ValueError("Invalid preflight pointer seal")
     key, receipt, witness = (pointer.get(field) for field in ("input", "receipt", "attempt_sha256"))
@@ -201,10 +216,10 @@ def read_selection(directory: Path, order: str, *, pointer: dict | None = None) 
             or not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in (key, receipt, witness))
             or not isinstance(attempt_id, str) or not re.fullmatch(r"[0-9a-f]{32}", attempt_id)):
         raise ValueError("Invalid preflight pointer scope")
-    attempt = read_sealed(attempts / f"{attempt_id}.json")
+    attempt = read_sealed(f"{attempt_id}.json", dir_fd=attempts)
     if attempt.get("sha256") != witness or attempt.get("attempt") != attempt_id:
         raise ValueError("Preflight attempt does not match the pointer")
-    report = read_sealed(location / f"{key}.json")
+    report = read_sealed(f"{key}.json", dir_fd=location)
     if ((report.get("order"), report.get("input"), report.get("sha256")) != (order, key, receipt)
             or not completion_matches(report, attempt)):
         raise ValueError("Preflight report does not match the completed attempt")

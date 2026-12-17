@@ -371,23 +371,43 @@ def test_bound_native_detach_recovers_incomplete_projection(bound_lane, monkeypa
 
 
 def test_bound_native_reader_refuses_invalid_binding(bound_lane, tmp_path, monkeypatch, capsys):
+    from forge_factory.lrtx import heterogeneous_preflight
+
     worker, detail, output, unit, operation, receipt, attach, detach = bound_lane
     phase = worker.phase
     assert worker.main(attach) == 0
     state = (detail / progress.STATE).read_bytes()
     assert worker.main([*attach[:-1], "0" * 64]) == 2
+    assert worker.main([str(detail), f"{output.parent}/./preflight", *detach[2:]]) == 2
     assert (detail / progress.STATE).read_bytes() == state
     candidate = progress.candidate(detail, unit, operation, receipt)
     status = lambda: tasks.read(detail / progress.STATUS)
     phase.publish(detail, "specification", "RUNNING", unit=unit, operation=operation, cpu_candidate=candidate)
     assert status()["cpu_preflight"]["report_sha256"] == attach[-1]
     with monkeypatch.context() as local:
-        local.setattr(worker, "runtime_fingerprints", lambda: {"preflight": "0" * 64})
-        from forge_factory.lrtx import heterogeneous_preflight
-
-        local.setattr(heterogeneous_preflight, "runtime_fingerprints", worker.runtime_fingerprints)
+        local.setattr(heterogeneous_preflight, "runtime_fingerprints", lambda: {"preflight": "0" * 64})
         phase.publish(detail, "specification", "RUNNING", unit=unit, operation=operation, cpu_candidate=candidate)
     assert "cpu_preflight" not in status()
+    replacement = output.with_name("replacement")
+    displaced = output.with_name("displaced")
+    shutil.copytree(output, replacement)
+    witness, = (output / "attempts").glob("*.json")
+    witness_payload = witness.read_bytes()
+    read_selected = heterogeneous_preflight.read_selection
+
+    def replace_before_read(*args, **kwargs):
+        output.rename(displaced)
+        replacement.rename(output)
+        (displaced / "attempts" / witness.name).unlink()
+        return read_selected(*args, **kwargs)
+
+    with monkeypatch.context() as local:
+        local.setattr(heterogeneous_preflight, "read_selection", replace_before_read)
+        phase.publish(detail, "specification", "RUNNING", unit=unit, operation=operation, cpu_candidate=candidate)
+    assert "cpu_preflight" not in status()
+    output.rename(replacement)
+    displaced.rename(output)
+    witness.write_bytes(witness_payload)
     monkeypatch.setenv("FORGE_SWE3_CPU_PREFLIGHT_DIR", str(output))
     regular = tmp_path / "ordinary" / "detailed-design"
     regular.mkdir(parents=True)
@@ -400,6 +420,9 @@ def test_bound_native_reader_refuses_invalid_binding(bound_lane, tmp_path, monke
     assert phase.main([str(alias), "intake", "--private-preflight"]) == 2
     assert worker.main([str(alias), *detach[1:]]) == 2
     assert phase.main([str(detail), "intake"]) == 2
+    assert phase.main([f"{detail.parent}/./detailed-design", "intake", "--private-preflight"]) == 2
+    with pytest.raises(progress.Unavailable):
+        phase.stage(detail, "intake")
     lock = detail / progress.PROGRESS_LOCK
     lock.unlink()
     lock.symlink_to(detail / "acceptance.lock")
@@ -408,9 +431,15 @@ def test_bound_native_reader_refuses_invalid_binding(bound_lane, tmp_path, monke
     lock.touch(mode=0o600)
     order_file = detail / "order.json"
     order = tasks.read(order_file)
-    tasks.save(order_file, {**order, "preflight": {**order["preflight"], "detail_id": [0, 0]}})
-    assert phase.main([str(detail), "intake", "--private-preflight"]) == 2
-    assert capsys.readouterr().err.count("SWE3_PRIVATE_PROGRESS_UNAVAILABLE") >= 5
+    body = {key: value for key, value in order.items() if key != "order_sha256"}
+    bindings = ({**body["preflight"], "detail_id": [0, 0]},
+                {key: value for key, value in body["preflight"].items() if key != "output_id"})
+    for binding in bindings:
+        invalid = {**body, "preflight": binding}
+        tasks.save(order_file, {**invalid, "order_sha256": tasks.identity(invalid)})
+        assert phase.main([str(detail), "intake", "--private-preflight"]) == 2
+        assert worker.main(detach) == 2
+    assert capsys.readouterr().err.count("SWE3_PRIVATE_PROGRESS_UNAVAILABLE") == 10
     assert {name: (detail / name).read_bytes() for name in before} == before
 
 
@@ -582,7 +611,7 @@ worker.run_lane(detail, output, policy)
 
 
 @pytest.mark.parametrize("private", [False, True], ids=["baseline", "bound_native_inspector_inputs_across_detach"])
-def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypatch, private):
+def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypatch, private, record_property):
     """Compare actual native Inspector packets and verdicts under each reader state."""
     from forge_factory.lrtx import structured, swe3_order, swe3_phase
 
@@ -726,6 +755,14 @@ def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypa
                     entry.rename(used / entry.name)
             shutil.copytree(snapshot, detail, dirs_exist_ok=True, ignore=shutil.ignore_patterns(*preserved))
     assert all(arm == arms[0] for arm in arms)
+    if private:
+        packets, verdict = arms[0]
+        record_property("ordered_packet_sha256", tasks.identity(packets))
+        record_property("sealed_verdict_sha256", verdict)
+        record_property("item_packets_per_arm", sum(task.startswith("inspect-USPEC-") for task, _ in packets))
+        record_property("set_packets_per_arm", sum(task.startswith(f"inspect-{unit_id}-set-") for task, _ in packets))
+        record_property("replay_order_sha256", order["order_sha256"])
+        record_property("worker_report_sha256", digest)
 
 
 @pytest.mark.parametrize("termination", ["deadline", "explicit-stop"])

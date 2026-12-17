@@ -269,19 +269,23 @@ def run_lane(detail, output, policy_path, *, active_only=False):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("detail", type=Path)
-    parser.add_argument("output", type=Path)
+    parser.add_argument("detail")
+    parser.add_argument("output")
     parser.add_argument("--jobs", type=int, default=12)
     parser.add_argument("--active-only", action="store_true")
     parser.add_argument("--lane-policy", type=Path, help="Run the optional resource-aware preflight lane")
     parser.add_argument("--reader", choices=("attach", "detach"), help="Set the private order's progress attachment")
     parser.add_argument("--report", help="Exact sealed report digest for attach")
     args = parser.parse_args(argv)
+    detail_path = Path(args.detail)
+    output_path = Path(args.output)
     if args.reader:
         if args.lane_policy or args.active_only or (args.reader == "attach") != bool(args.report):
             parser.error("Attach requires --report. Reader commands run separately from worker cycles.")
         try:
-            state = progress.change_reader(args.detail, args.output, args.reader, args.report)
+            if str(detail_path) != args.detail or str(output_path) != args.output:
+                raise progress.Unavailable()
+            state = progress.change_reader(detail_path, output_path, args.reader, args.report)
         except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
             print(str(exc), file=sys.stderr, flush=True)
             return 2
@@ -290,12 +294,12 @@ def main(argv=None):
     if args.report:
         parser.error("--report requires --reader attach")
     os.umask(0o077)
-    detail = args.detail.resolve(strict=not args.lane_policy)
-    resolved_output = args.output.resolve()
+    detail = detail_path.resolve(strict=not args.lane_policy)
+    resolved_output = output_path.resolve()
     if resolved_output == detail.parent or resolved_output.is_relative_to(detail.parent):
         parser.error("Preflight evidence must be stored outside the native work order")
     if args.lane_policy:
-        record = run_lane(detail, args.output.absolute(), args.lane_policy, active_only=args.active_only)
+        record = run_lane(detail, output_path.absolute(), args.lane_policy, active_only=args.active_only)
         print(json.dumps(record, sort_keys=True), flush=True)
         return 2 if record["status"] in {"FAILED", "VERSION_CONFLICT", "TIMED_OUT", "FAILURE_LEDGER_INVALID"} else 0
     if args.active_only and any((detail / terminal).is_file() for terminal in ("offline_review.json", "offline_gap.json")):

@@ -816,6 +816,7 @@ def scoped_progress(root, name, completed, total, **fields):
 def stage(root, name):
     root = Path(root).resolve()
     order = orders.load_order(root)
+    preflight.check_stage(root, order)
     idx = orders.STAGES.index(name)
     if idx > orders.STAGES.index(order["through"]):
         raise ValueError("SWE3_STEP_OUTSIDE_ORDER")
@@ -932,12 +933,16 @@ def stage(root, name):
 
 def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("order", type=Path)
+    cli.add_argument("order")
     cli.add_argument("stage", choices=orders.STAGES)
     cli.add_argument("--native-batches", action="store_true")
     cli.add_argument("--private-preflight", action="store_true")
     args = cli.parse_args(argv)
+    raw_order = args.order
+    args.order = Path(raw_order)
     try:
+        if args.private_preflight and str(args.order) != raw_order:
+            raise preflight.Unavailable()
         with preflight.stage_scope(args.order, args.private_preflight, lock), native_batch() if args.native_batches else nullcontext():
             result = stage(args.order, args.stage)
     except preflight.Unavailable as exc:
