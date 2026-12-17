@@ -83,6 +83,15 @@
         "listener_inode": {"$ref": "#/$defs/positiveDecimal"}
       }
     },
+    "claim_custody": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["journal_directory_id", "journal_id"],
+      "properties": {
+        "journal_directory_id": {"$ref": "#/$defs/fileIdentity"},
+        "journal_id": {"$ref": "#/$defs/fileIdentity"}
+      }
+    },
     "worker": {
       "type": "object",
       "additionalProperties": false,

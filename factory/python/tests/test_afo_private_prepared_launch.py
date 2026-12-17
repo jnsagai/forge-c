@@ -257,6 +257,100 @@ def native_package(tmp_path, monkeypatch):
             shutil.rmtree(root)
 
 
+@pytest.fixture
+def claim_journal(tmp_path):
+    import os
+    from forge_factory.afo import private_prepared_launch as prepared
+    from forge_factory.reliability.store import CREStore
+
+    directory = tmp_path / "supervisor"
+    directory.mkdir(mode=0o700)
+    path = directory / "incidents.sqlite3"
+    store = CREStore(path)
+    with store.conn() as connection:
+        assert connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+    path.chmod(0o600)
+    custody = prepared._ClaimCustody(prepared._identity(directory.stat()), prepared._identity(path.stat()))
+    fd = os.open(tmp_path, prepared.DIRECTORY_FLAGS)
+    try:
+        yield path, fd, custody
+    finally:
+        os.close(fd)
+
+
+def test_claim_journal_rechecks_fresh_history_without_writing(claim_journal):
+    import sqlite3
+    from contextlib import closing
+
+    from forge_factory.afo import private_prepared_launch as prepared
+    from forge_factory.afo.durable import Refused
+
+    path, fd, custody = claim_journal
+    old = path.read_bytes()
+    attempt = "afo-0123456789abcdef-a1"
+    with prepared._claim_journal(fd, custody, attempt) as verify:
+        verify()
+        assert path.read_bytes() == old
+        with closing(sqlite3.connect(path)) as writer, writer:
+            writer.execute("INSERT INTO cre_side_effects(idem_key,op_class,replay_class,status,at)"
+                           " VALUES (?,?,?,?,?)",
+                           (f"workorder_launch:private:{attempt}0:unrelated", "workorder_launch",
+                            "NON_REPLAYABLE", "PENDING", "fixture"))
+        verify()
+        with closing(sqlite3.connect(path)) as writer, writer:
+            writer.execute("INSERT INTO cre_side_effects(idem_key,op_class,replay_class,status,at)"
+                           " VALUES (?,?,?,?,?)",
+                           (f"workorder_launch:private:{attempt}:existing", "workorder_launch",
+                            "NON_REPLAYABLE", "PENDING", "fixture"))
+        handed_off = path.read_bytes()
+        with pytest.raises(Refused, match=prepared.CLAIM_HELD):
+            verify()
+        assert path.read_bytes() == handed_off
+    assert len(list(path.parent.iterdir())) == 1
+
+
+@pytest.mark.parametrize("damage", ["unsigned", "missing", "mode", "copy", "directory", "sidecar", "schema", "busy"])
+def test_claim_journal_refuses_unverified_custody(claim_journal, damage):
+    import shutil
+    import sqlite3
+    from contextlib import ExitStack, closing
+
+    from forge_factory.afo import private_prepared_launch as prepared
+    from forge_factory.afo.durable import Refused
+
+    path, fd, custody = claim_journal
+    attempt = "afo-0123456789abcdef-a1"
+    with ExitStack() as stack:
+        if damage == "unsigned":
+            custody = None
+        elif damage == "missing":
+            path.unlink()
+        elif damage == "mode":
+            path.chmod(0o644)
+        elif damage == "copy":
+            copy = path.with_suffix(".copy")
+            shutil.copyfile(path, copy)
+            copy.chmod(0o600)
+            copy.replace(path)
+        elif damage == "directory":
+            held = path.parent.with_name("held")
+            path.parent.rename(held)
+            path.parent.mkdir(mode=0o700)
+            (held / path.name).rename(path)
+        elif damage == "sidecar":
+            path.with_name(path.name + "-journal").touch(mode=0o600)
+        elif damage == "schema":
+            with closing(sqlite3.connect(path)) as writer, writer:
+                writer.execute("DROP TRIGGER cre_side_effects_no_update")
+        elif damage == "busy":
+            blocker = stack.enter_context(closing(sqlite3.connect(path)))
+            blocker.execute("BEGIN EXCLUSIVE")
+
+        with pytest.raises(Refused, match=prepared.JOURNAL_UNVERIFIED):
+            with prepared._claim_journal(fd, custody, attempt):
+                pytest.fail("Unverified CRE custody was accepted")
+
+
 def test_native_prepared_intake_is_read_only(native_package):
     import subprocess
     from pathlib import Path

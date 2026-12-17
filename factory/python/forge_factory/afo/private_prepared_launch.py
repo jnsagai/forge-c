@@ -38,9 +38,17 @@ AUTHORITY_CHANGED = "PRIVATE_PREPARED_AUTHORITY_CHANGED"
 INPUT_CHANGED = "PRIVATE_PREPARED_INPUT_CHANGED"
 INSTANCE_CHANGED = "PRIVATE_PREPARED_INSTANCE_CHANGED"
 EXPIRED = "PRIVATE_PREPARED_EXPIRED"
+JOURNAL_UNVERIFIED = "PRIVATE_PREPARED_JOURNAL_UNVERIFIED"
+CLAIM_HELD = "PRIVATE_PREPARED_CLAIM_HELD"
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 NATIVE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,120}")
+
+
+@dataclass(frozen=True)
+class _ClaimCustody:
+    journal_directory_id: tuple[int, int]
+    journal_id: tuple[int, int]
 
 
 @dataclass(frozen=True)
@@ -61,6 +69,7 @@ class PreparedLaunch:
     deadline_epoch_ms: int
     worker_output: Path
     worker_manifest_sha256: str
+    claim_custody: _ClaimCustody | None = None
 
 
 def _require(condition, code):
@@ -222,6 +231,8 @@ def _manifest(snapshot, envelope):
         _require(order_id == order_id_for(request["tenant_scope"], request["request_id"]), BAD_MANIFEST)
         instance = manifest["fabro"]
         for pair in (manifest["operations"]["lock_id"], instance["executable_id"], instance["storage_id"], instance["sqlite_id"]):
+            _require(all(type(value) is int for value in pair), BAD_MANIFEST)
+        for pair in manifest.get("claim_custody", {}).values():
             _require(all(type(value) is int for value in pair), BAD_MANIFEST)
         _require(all(type(value) is int for value in (manifest["operations"]["epoch"], manifest["expires_epoch_ms"],
                                                       instance["uid"], instance["pid"])), BAD_MANIFEST)
@@ -500,10 +511,12 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     cutoff = manifest["expires_epoch_ms"]
     request_expiry = _epoch_ms(envelope["deadline_utc"]) if "deadline_utc" in envelope else cutoff
     _require(cutoff <= min(product_expiry, worker_expiry, request_expiry), EXPIRED)
+    custody = manifest.get("claim_custody")
+    claim_custody = _ClaimCustody(tuple(custody["journal_directory_id"]), tuple(custody["journal_id"])) if custody else None
     evidence = PreparedLaunch(envelope["manifest_sha256"], manifest["request"]["order_id"], native["work_order"],
                               workspace, detail, paths["graph"], paths["toml"], paths["hook_binding"], paths["workspace_manifest"],
                               tuple(sorted(native["files"].items())), lock_id, epoch, instance, cutoff,
-                              worker_output, worker_manifest_sha256)
+                              worker_output, worker_manifest_sha256, claim_custody)
     _checkout(source, native["factory_revision"])
     _archive(snapshot, order)
     _require(_environment(snapshot.root, source, native) == environment, INPUT_CHANGED)
@@ -588,9 +601,9 @@ def _private_entry(directory, name):
         return None
 
 
-def _private_file(info, links=1):
+def _private_file(info, links=1, *, code=_QUEUE_CUSTODY):
     _require(info is not None and stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
-             and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == links, _QUEUE_CUSTODY)
+             and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == links, code)
 
 
 def _queue_xattr(descriptor):
@@ -623,6 +636,90 @@ def _private_connection(path, expected, *, readonly=False):
                      for fd, identity in _open_descriptors().items()), _QUEUE_CUSTODY)
         connection.row_factory = sqlite3.Row
         yield connection
+
+
+def _cre_effect_schema(connection):
+    return [tuple(row) for row in connection.execute(
+        "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE tbl_name='cre_side_effects' ORDER BY type,name"
+    )]
+
+
+@cache
+def _cre_reference_schema():
+    from ..reliability.store import MIGRATIONS as CRE_MIGRATIONS
+
+    with closing(sqlite3.connect(":memory:")) as connection:
+        for _, _, sql in CRE_MIGRATIONS:
+            connection.executescript(sql)
+        return tuple(version for version, _, _ in CRE_MIGRATIONS), _cre_effect_schema(connection)
+
+
+@contextmanager
+def _claim_journal(root_fd, custody, attempt_id):
+    """Check current journal history on the inode authorized by the signed product manifest."""
+    from ..reliability.recovery import _PRIVATE_LAUNCH_PREFIX
+
+    name = "incidents.sqlite3"
+    _require(custody is not None, JOURNAL_UNVERIFIED)
+    with ExitStack() as stack:
+        try:
+            directory = os.open("supervisor", DIRECTORY_FLAGS, dir_fd=root_fd)
+            stack.callback(os.close, directory)
+            fd = os.open(name, FILE_FLAGS, dir_fd=directory)
+            stack.callback(os.close, fd)
+
+            def verify_names():
+                folder = _private_entry(root_fd, "supervisor")
+                _require(folder is not None and stat.S_ISDIR(folder.st_mode) and folder.st_uid == os.getuid()
+                         and stat.S_IMODE(folder.st_mode) == 0o700
+                         and _identity(folder) == _identity(os.fstat(directory)) == custody.journal_directory_id,
+                         JOURNAL_UNVERIFIED)
+                info = _private_entry(directory, name)
+                _private_file(info, code=JOURNAL_UNVERIFIED)
+                _private_file(os.fstat(fd), code=JOURNAL_UNVERIFIED)
+                header = os.pread(fd, 20, 0)
+                _require(_identity(info) == _identity(os.fstat(fd)) == custody.journal_id
+                         and header.startswith(b"SQLite format 3\x00") and header[18:20] == b"\x01\x01"
+                         and all(_private_entry(directory, name + suffix) is None
+                                 for suffix in ("-wal", "-shm", "-journal")), JOURNAL_UNVERIFIED)
+
+            verify_names()
+            target = Path(f"/proc/self/fd/{directory}") / name
+            connection = stack.enter_context(_private_connection(target, custody.journal_id, readonly=True))
+            versions, schema = _cre_reference_schema()
+        except (OSError, sqlite3.Error, Refused) as exc:
+            raise Refused(JOURNAL_UNVERIFIED) from exc
+
+        def verify():
+            try:
+                verify_names()
+                found = tuple(row[0] for row in connection.execute(
+                    "SELECT version FROM cre_schema_version ORDER BY version LIMIT ?", (len(versions) + 1,)
+                ))
+                _require(found == versions and _cre_effect_schema(connection) == schema, JOURNAL_UNVERIFIED)
+                history = connection.execute(
+                    "SELECT 1 FROM cre_side_effects WHERE idem_key GLOB ? LIMIT 1",
+                    (f"{_PRIVATE_LAUNCH_PREFIX}{attempt_id}:*",),
+                ).fetchone()
+                verify_names()
+            except (OSError, sqlite3.Error) as exc:
+                raise Refused(JOURNAL_UNVERIFIED) from exc
+            _require(history is None, CLAIM_HELD)
+
+        verify()
+        yield verify
+
+
+@contextmanager
+def _prepared_claim_authority(root, source, envelope, worker_grant):
+    """Join original Fabro, worker and CRE journal custody under one operations fence."""
+    with _prepared_worker_authority(root, source, envelope, worker_grant) as (evidence, root_fd, verify_worker, max_queued):
+        with _claim_journal(root_fd, evidence.claim_custody, f"{evidence.order_id}-a1") as verify_journal:
+            def verify():
+                verify_worker()
+                verify_journal()
+
+            yield evidence, root_fd, verify, max_queued
 
 
 def _queue_schema(connection):

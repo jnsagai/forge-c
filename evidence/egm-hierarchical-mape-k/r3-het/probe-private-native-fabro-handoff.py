@@ -146,7 +146,8 @@ def enroll_fixture_worker(root, detail, worker, cohort, now, end):
     assert result == {"status": "ENROLLED", "cohort": heterogeneous_preflight.identity(cohort)}
 
 
-def signed_intake(root, detail, worker, intent, epoch, native, instance, plantuml, *, enroll_worker=False):
+def signed_intake(root, detail, worker, intent, epoch, native, instance, plantuml, *,
+                  enroll_worker=False, claim_journal=None):
     now = datetime.now(UTC)
     end = now + timedelta(minutes=5)
     cutoff = now + timedelta(minutes=3)
@@ -178,6 +179,10 @@ def signed_intake(root, detail, worker, intent, epoch, native, instance, plantum
               "request": {**request, "order_id": order_id}, "operations": {"epoch": epoch, "lock_id": [lock.st_dev, lock.st_ino]},
               "expires_epoch_ms": cutoff_ms, "native": native, "fabro": asdict(instance),
               "worker": {"root_name": worker.name, "cohort_manifest_sha256": heterogeneous_preflight.identity(cohort)}}
+    if claim_journal is not None:
+        directory_info, journal_info = claim_journal.parent.stat(), claim_journal.stat()
+        signed["claim_custody"] = {"journal_directory_id": [directory_info.st_dev, directory_info.st_ino],
+                                   "journal_id": [journal_info.st_dev, journal_info.st_ino]}
     launch = root / "intake/launch.json"
     launch.write_bytes(canonical(signed))
     request["manifest_sha256"] = sha256_file(launch)
@@ -521,6 +526,60 @@ def rehearse_worker_proof(root, primary, peer, instance, data):
             "original_runs": 0, "peer_runs": 0}
 
 
+def rehearse_claim_journal(root, primary, peer, instance, data):
+    from forge_factory.afo.private_prepared_launch import JOURNAL_UNVERIFIED, _prepared_claim_authority
+
+    _, detail, worker, intent, epoch, native, manifests = data
+    jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
+    journal = root / "supervisor/incidents.sqlite3"
+    journal.parent.mkdir(mode=0o700, exist_ok=True)
+    store = CREStore(journal)
+    with store.conn() as connection:
+        assert connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+    journal.chmod(0o600)
+    original_hash = sha256_file(journal)
+    request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
+                                       claim_journal=journal)
+    order_id, created = submit_prepared_launch(root, REPO_ROOT, request)
+    assert created
+    prepared_files = {name: sha256_file(path) for name, path in manifests.items()}
+    worker_files = {path.name: sha256_file(path) for path in worker.iterdir() if path.is_file()}
+    with _prepared_claim_authority(root, REPO_ROOT, request, FIXTURE_WORKER_GRANT) as (proof, _, verify, _):
+        assert proof.order_id == order_id and proof.claim_custody.journal_id != instance.sqlite_id
+        verify()
+        original = journal.with_suffix(".held")
+        journal.rename(original)
+        try:
+            journal.write_bytes(original.read_bytes())
+            assert sha256_file(journal) == original_hash
+            try:
+                verify()
+            except Refused as exc:
+                assert exc.code == JOURNAL_UNVERIFIED, exc.code
+                replacement_refusal = exc.code
+            else:
+                raise RuntimeError("The joined claim proof accepted a replacement CRE journal")
+        finally:
+            original.replace(journal)
+        verify()
+    queue = root / "conductor/private-prepared.sqlite3"
+    with closing(sqlite3.connect(f"{queue.as_uri()}?mode=ro", uri=True)) as connection:
+        assert connection.execute("SELECT state FROM afo_work_orders").fetchall() == [("QUEUED",)]
+        assert connection.execute("SELECT COUNT(*) FROM afo_attempts").fetchone()[0] == 0
+        assert connection.execute("SELECT COUNT(*) FROM afo_commands_outbox").fetchone()[0] == 0
+    assert {path.name: sha256_file(path) for path in worker.iterdir() if path.is_file()} == worker_files
+    assert {name: sha256_file(path) for name, path in manifests.items()} == prepared_files == native["files"]
+    assert sha256_file(journal) == original_hash
+    for fabro in (primary, peer):
+        inventory = fabro[4].run_inventory()
+        assert inventory.fresh() and not inventory.rows
+    return {"schema": "forge-c/private-native-journal-custody-proof/1", "source_revision": native["factory_revision"],
+            "order_id": order_id, "input_receipt": native["input_receipt"], "journal_sha256": original_hash,
+            "replacement_refusal": replacement_refusal, "prepared_files_unchanged": len(prepared_files),
+            "worker_records_unchanged": len(worker_files), "original_runs": 0, "peer_runs": 0,
+            "afo_attempts": 0, "afo_outbox": 0}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
@@ -529,6 +588,7 @@ def main():
     exercise.add_argument("--park-only", action="store_true")
     exercise.add_argument("--bound-journal", action="store_true")
     exercise.add_argument("--worker-proof", action="store_true")
+    exercise.add_argument("--claim-journal-proof", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -571,6 +631,8 @@ def main():
                 result = rehearse_bound_journal(root, primary, peer, binary, captured, data)
             elif args.worker_proof:
                 result = rehearse_worker_proof(root, primary, peer, captured, data)
+            elif args.claim_journal_proof:
+                result = rehearse_claim_journal(root, primary, peer, captured, data)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port
