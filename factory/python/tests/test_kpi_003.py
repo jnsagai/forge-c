@@ -99,6 +99,13 @@ def test_kpi_ac_k02_initial_inspection_immutable_and_ac_k03_attempts():
     assert get(snap, "K04", status="READY_FOR_OFFLINE_REVIEW")["value"] == 1  # one unique unit, not two
 
 
+def test_factory_rolled_yield_excludes_a_blocked_package_with_all_first_pass_inspections():
+    cases = order("O1", "O1", "2026-10-14T00:30:00Z", ALL_PASS, "BLOCKED", "2026-10-14T09:00:00Z")
+    report = E.snapshot(cases, W0, W1)
+    assert get(report, "K03")["value"] == 0
+    assert get(report, "K04", status="BLOCKED")["value"] == 1
+
+
 # ---------------- KPI-T005/T010/T017 ------------------------------------------------------------------------------
 def test_kpi_t005_t017_replay_duplicates_order_and_crash_parity():
     evs = order("O1", "O1", "2026-10-14T00:30:00Z", ALL_PASS, "READY_FOR_OFFLINE_REVIEW", "2026-10-14T09:00:00Z")
@@ -110,7 +117,7 @@ def test_kpi_t005_t017_replay_duplicates_order_and_crash_parity():
     partial = E.snapshot(evs[:4], W0, W1)  # "crash" mid-stream, then full replay
     resumed = E.snapshot(evs[:4] + evs[4:], W0, W1)
     assert partial["event_set_digest"] != one["event_set_digest"] and E.serialize(resumed) == E.serialize(one)
-    assert one["formula_version"].startswith("kpi-engine-0.5.0+")
+    assert one["formula_version"].startswith(f"{E.ENGINE_VERSION}+")
 
 
 def test_kpi_t010_snapshot_schema_and_checksum_ready():

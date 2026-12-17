@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field
@@ -16,13 +17,14 @@ from ...inspection.ears import check_file
 from ...inspection.guideline import check_workspace
 from ...inspection.implementation import check_implementation
 from ...inspection.regmap import check_regmap
-from ..sdk import Operation, ToolContext, ToolInput, build_server, result
+from ..sdk import Operation, ToolContext, ToolDenied, ToolInput, build_server, result
 
 
 class ValidateIn(ToolInput):
     path: str = Field(default=".", max_length=200)
     check: Literal["ears", "hal_guideline", "register_map", "implementation", "swe3_all", "architecture", "plantuml",
-                   "markdown", "json", "csv"] = "markdown"
+                   "unit_plantuml", "defensive_c", "markdown", "json", "csv"] = "markdown"
+    candidate: str | None = None  # optional unfrozen SWE.3 diagram revision to render before writing it
 
 
 class DocIn(ToolInput):
@@ -90,10 +92,13 @@ def _brownfield_swe3(ctx: ToolContext, a: ValidateIn) -> dict:
     return result(ctx, verdict, f"SWE.3 delivered-code checks ({a.check}): {len(blocking)} blocking, {len(info)} "
                   "recorded findings", [ctx.store(json.dumps(reps, indent=1).encode(), "json")], (blocking + info)[:30],
                   {"blocking": len(blocking), "recorded_findings": len(info)}, "forge-brownfield-checks",
-                  input_obj=a.model_dump())
+                  input_obj=a.model_dump(exclude_none=True))
 
 
 def validate_artifact(ctx: ToolContext, a: ValidateIn) -> dict:
+    if a.candidate is not None and a.check != "unit_plantuml":
+        raise ToolDenied("SWE3_UNIT_DIAGRAM_CANDIDATE_CHECK", a.check)
+    inputs = a.model_dump(exclude_none=True)
     if a.check in BROWNFIELD_CHECKS:
         from ...brownfield import is_brownfield, manifest_of
 
@@ -105,7 +110,7 @@ def validate_artifact(ctx: ToolContext, a: ValidateIn) -> dict:
         return result(ctx, rep["verdict"], f"HAL guideline: {len(rep['violations'])} violations",
                       [ctx.store(json.dumps(rep, indent=1).encode(), "json")], issues,
                       {"files_checked": len(rep["files_checked"])}, "forge-guideline-check",
-                      input_obj=a.model_dump())
+                      input_obj=inputs)
     if a.check == "swe3_all":  # one call for the three deterministic SWE.3 verification checks (saves agent turns)
         g, r, i = check_workspace(ctx.workspace), check_regmap(ctx.workspace), check_implementation(ctx.workspace)
         issues = ([f"{v['rule']}:{v['file'].split('/')[-1]}:{v['line']}:{v['detail'][:60]}" for v in g["violations"]]
@@ -117,7 +122,7 @@ def validate_artifact(ctx: ToolContext, a: ValidateIn) -> dict:
                                             indent=1).encode(), "json")], issues[:30],
                       {"guideline_violations": len(g["violations"]), "register_map_findings": len(r["major_findings"]),
                        "implementation_findings": len(i["major_findings"])}, "forge-swe3-checks",
-                      input_obj=a.model_dump())
+                      input_obj=inputs)
     if a.check == "plantuml":  # SWE.2 static + dynamic views (syntax with pinned PlantUML, content vs architecture)
         from ...inspection.views import check_views
 
@@ -125,29 +130,72 @@ def validate_artifact(ctx: ToolContext, a: ValidateIn) -> dict:
         summary = f"Canonical architecture views (static + dynamic): {len(rep['major_findings'])} findings"
         metrics = {**rep["stats"], "requested_path": a.path, "validation_scope": "CANONICAL_ARCHITECTURE_VIEWS"}
         return result(ctx, rep["verdict"], summary, [], rep["major_findings"][:30], metrics,
-                      "plantuml", input_obj=a.model_dump())
+                      "plantuml", input_obj=inputs)
     if a.check == "implementation":
         rep = check_implementation(ctx.workspace)
         return result(ctx, rep["verdict"], f"SWE.3 implementation completeness: {len(rep['major_findings'])} findings",
                       [ctx.store(json.dumps(rep, indent=1).encode(), "json")], rep["major_findings"][:30],
-                      rep["stats"], "forge-implementation-check", input_obj=a.model_dump())
+                      rep["stats"], "forge-implementation-check", input_obj=inputs)
     if a.check == "register_map":
         rep = check_regmap(ctx.workspace)
         return result(ctx, rep["verdict"], f"register map vs RM0486: {len(rep['major_findings'])} findings",
                       [ctx.store(json.dumps(rep, indent=1).encode(), "json")], rep["major_findings"][:30],
-                      rep["stats"], "forge-regmap-check", input_obj=a.model_dump())
+                      rep["stats"], "forge-regmap-check", input_obj=inputs)
     if a.check == "architecture":
         rep = check_architecture(ctx.workspace)
         return result(ctx, rep["verdict"], f"SWE.2 architecture: {len(rep['major_findings'])} findings",
                       [ctx.store(json.dumps(rep, indent=1).encode(), "json")], rep["major_findings"][:30],
-                      rep["stats"], "forge-architecture-check", input_obj=a.model_dump())
+                      rep["stats"], "forge-architecture-check", input_obj=inputs)
     p = ctx.path(a.path, must_exist=True, kind="file")
+    if a.check == "defensive_c":
+        from ...inspection.defensive_c import inspect_source
+        from .build import PROFILES, includes
+
+        relative = p.relative_to(ctx.workspace)
+        if (ctx.phase != "SWE.3" or p.suffix not in {".c", ".h"} or len(relative.parts) < 3
+                or relative.parts[0] != "software" or relative.parts[1] not in {"hal", "ll", "src"}):
+            raise ToolDenied("SWE3_DEFENSIVE_C_SCOPE", a.path)
+        profile = "host-clang"
+        rep = inspect_source(ctx.workspace, p, [*PROFILES[profile]["flags"], *includes(ctx, profile)])
+        issues = ([f"{row['rule']}:{row['line']}:{row['function']}:{row['parameter']}" for row in rep.get("findings", [])]
+                  + ([rep["issue"]] if rep.get("issue") else []))
+        ref = ctx.store(json.dumps(rep, sort_keys=True).encode(), "json")
+        return result(ctx, rep["status"], "SWE.3 direct output-parameter lint", [ref], issues,
+                      {"source_sha256": rep["source_sha256"], "definitions": rep.get("definitions_checked", 0),
+                       "output_parameters": rep.get("output_parameters_checked", 0)},
+                      "clang", rep.get("tool_version", "unavailable"), input_obj=inputs)
+    if a.check == "unit_plantuml":
+        from tempfile import TemporaryDirectory
+
+        from ...common import sha256_bytes, sha256_file
+        from ...inspection.swtrace import DESIGN_DIR, render_ok
+
+        if ctx.phase != "SWE.3" or p.suffix != ".puml" or not p.is_relative_to(ctx.workspace / DESIGN_DIR):
+            raise ToolDenied("SWE3_UNIT_DIAGRAM_SCOPE", a.path)
+        before = sha256_file(p)
+        source_hash = before
+        if a.candidate is None:
+            passed, issue = render_ok(p)
+        else:
+            if ctx.role != "swe3-author":
+                raise ToolDenied("SWE3_UNIT_DIAGRAM_CANDIDATE_ROLE", ctx.role)
+            source = a.candidate.encode()
+            source_hash = sha256_bytes(source)
+            with TemporaryDirectory() as td:
+                candidate = Path(td) / p.name
+                candidate.write_bytes(source)
+                passed, issue = render_ok(candidate)
+        if sha256_file(p) != before:
+            passed, issue = False, "SWE3_UNIT_DIAGRAM_CHANGED_DURING_RENDER"
+        return result(ctx, "PASS" if passed else "FAIL", "SWE.3 unit diagram render",
+                      issues=[] if passed else [issue], metrics={"source_sha256": source_hash,
+                      "validation_scope": "SWE3_UNIT_DIAGRAM"}, tool="plantuml", input_obj=inputs)
     if a.check == "ears":
         rep = check_file(p)
         return result(ctx, rep["verdict"], f"EARS: {rep['requirements']} reqs, {len(rep['major_findings'])} major",
                       [ctx.store(json.dumps(rep, indent=1).encode(), "json")],
                       rep["major_findings"] + rep["minor_findings"], {"requirements": rep["requirements"]},
-                      "forge-ears-check", input_obj=a.model_dump())
+                      "forge-ears-check", input_obj=inputs)
     text = p.read_text(encoding="utf-8", errors="replace")
     issues = []
     if a.check == "markdown":
@@ -172,7 +220,7 @@ def validate_artifact(ctx: ToolContext, a: ValidateIn) -> dict:
         elif len({len(r) for r in rows}) != 1:
             issues.append("CSV_RAGGED")
     return result(ctx, "PASS" if not issues else "FAIL", f"{a.check}: {len(issues)} issues", [], issues,
-                  {"bytes": len(text)}, "forge-artifact-check", input_obj=a.model_dump())
+                  {"bytes": len(text)}, "forge-artifact-check", input_obj=inputs)
 
 
 def unsupported(name: str):
@@ -187,7 +235,7 @@ OPERATIONS = [
               "Read an immutable inputs/ document by character offset or bounded literal search (onboarding roles only)."),
     Operation("validate_artifact", ValidateIn, validate_artifact,
               "Validate a workproduct (ears|hal_guideline|register_map|implementation|swe3_all|architecture|plantuml|"
-              "markdown|json|csv)."),
+              "unit_plantuml|defensive_c|markdown|json|csv)."),
     Operation("render_diagram", DocIn, unsupported("plantuml"), "Render PlantUML (disabled)."),
     Operation("build_docs", DocIn, unsupported("mkdocs"), "Build MkDocs site (disabled)."),
 ]

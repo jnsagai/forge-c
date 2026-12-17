@@ -1,0 +1,19 @@
+[Unit]
+Description=Forge-C independent CPU qualification worker
+
+[Service]
+Type=oneshot
+Slice=forge-qualification.slice
+Environment=FORGE_CRE_ISOLATION=bubblewrap
+Environment=FORGE_DATA_ROOT=@QUALIFICATION_DATA_ROOT@
+Environment=FORGE_REPO_ROOT=@QUALIFICATION_REPO_ROOT@
+Environment=PYTHONPATH=@FACTORY_PYTHONPATH@
+ExecStart=@PYTHON@ -B @CPU_WORKER_ROOT@/cre_cpu_qualification_worker.py @CPU_WORKER_ROOT@ --jobs 16
+Nice=10
+CPUWeight=25
+CPUQuota=1600%
+MemoryHigh=64G
+MemoryMax=84G
+IOWeight=25
+TimeoutStartSec=12min
+UMask=0077

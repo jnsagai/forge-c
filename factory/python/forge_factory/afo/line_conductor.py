@@ -457,13 +457,17 @@ def order_rec(ws: Path, *, now: float | None = None, lookback_s: float | None = 
                   and ws.parent.name not in include):
         return None
     ph, tag = parse_wo(wo)
-    target = (man.get("phase_scope") or {}).get("stop_after") or ph or "SWE.6"
+    scope = man.get("phase_scope")
+    invalid_scope = scope is not None and (not isinstance(scope, dict) or
+                    (scope.get("stop_after") is not None and scope["stop_after"] not in PHASES))
+    target = (scope.get("stop_after") if isinstance(scope, dict) else None) or ph or "SWE.6"
     log = _gate_log(ws)
     passed = {e.get("phase") for e in log if e.get("step") == "inspect" and _result(e) == "PASS"}
     rid = (run / "fabro_run_id").read_text().strip() if (run / "fabro_run_id").is_file() else None
     busy = [*run.glob("lrtx/*/visit-state.json"), *run.glob("tool-progress/*")]
     activity = max(mt + [q.stat().st_mtime for q in busy if q.is_file()])  # the order's last recorded activity
-    return {"activity": activity, "wo": wo, "ws": ws, "rel": f"workorders/{ws.parent.name}/workspace",
+    return {**({"metadata_issue": "WORK_ORDER_PHASE_SCOPE_INVALID"} if invalid_scope else {}),
+            "activity": activity, "wo": wo, "ws": ws, "rel": f"workorders/{ws.parent.name}/workspace",
             "tag": tag or "UNKNOWN",
             "phase": target if target in PHASES else "SWE.6", "created": _ts(man.get("created_at")) or min(mt),
             "rid": rid, "package": _load(run / "package.json"), "log": log, "passed": passed,
@@ -715,6 +719,10 @@ def classify_order(rec: dict, life: str | None, capa_of: dict, *, completed_run=
     from ..inspection import defects
     from .bundle import blocked_phase, build
 
+    if code := rec.get("metadata_issue"):
+        return {"class":"INFRA", "phase":rec["phase"], "error_code":code, "route":"WORK_ORDER_METADATA",
+                "codes":[code], "fingerprint":"sup1-"+_h(code,rec["wo"])[:40], "status":"OPEN", "capa":None,
+                "evidence":[{"kind":"manifest","ref":f"{rec['rel']}/.forge-run/manifest.json"}]}
     if rec["phase"] in rec["passed"]:
         return None
     scoped = (rec["package"] or {}).get("inspection_outcome") or {}
@@ -723,6 +731,16 @@ def classify_order(rec: dict, life: str | None, capa_of: dict, *, completed_run=
 
         if terminal_outcome(rec["ws"]) == scoped:
             return None  # Settled scoped order; downstream dependencies still require a native PASS.
+    from ..inspection import native_process_acceptance as native
+    from ..inspection.process_acceptance import MANUAL, is_manual_hold
+
+    if native.outcome(rec["ws"], rec["phase"]) == scoped and scoped:
+        return None
+    if any(native.verified(rec["ws"], phase).get("status") == MANUAL for phase in native.PHASES):
+        return None
+
+    if is_manual_hold(rec["ws"]):
+        return None  # The operator chose to perform the next rework. Recovery must not dispatch another automatic run.
     if (rec["package"] or {}).get("package_status") == READY:
         return None  # packaged for offline review: a packaging-only (PKG) order's carried phases all passed
     kind = (life or "").split(":")[0]

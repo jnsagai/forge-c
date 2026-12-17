@@ -46,6 +46,30 @@ def test_rcc_keeps_its_exact_heading_rule():
     assert parse_section(MODER.replace("GPIOx_MODER) (x = A to H, N to Q)", "RCC_CR)"), "RCC")["reset"] == "0xFFFFFFFF"
 
 
+@pytest.mark.parametrize("prefix,physical,positions,mask", [
+    ("TIM", "21, 20, 6, 5, 4", (21, 20, 6, 5, 4), 0x00300070),
+    ("SPI", "23, 12:10, 4", (23, 12, 11, 10, 4), 0x00801C10),
+])
+def test_documented_discrete_fields_keep_their_physical_bits(prefix, physical, positions, mask):
+    from forge_factory.brownfield.checks import _expected_mask
+    from forge_factory.inspection.regmap import field_positions
+
+    name = f"{prefix}_CTRL"
+    register = parse_section(f"#### Control ({name})\nAddress offset: 0x10\n"
+                             f"Bits {physical} SOURCE[4:0]: selection\nBit 7 MODE: operating mode\n"
+                             "Bits 8, 8, 2 INVALID[2:0]: duplicate\nBits 6, 4 SHORT[2:0]: incomplete\n", prefix)
+    assert register["discrete_fields"] == {"SOURCE": positions}
+    assert field_positions(register, "SOURCE") == positions
+    assert field_positions(register, "MODE") == (7,)
+    assert field_positions(register, "UNKNOWN") == ()
+    rm = {name: register}
+    assert _expected_mask(f"{name}_SOURCE_Msk", name, "SOURCE_Msk", rm) == ("mask", mask)
+    assert _expected_mask(f"{name}_SOURCE_Pos", name, "SOURCE_Pos", rm) == ("pos", 4)
+    assert _expected_mask(f"{name}_SOURCE_4", name, "SOURCE_4", rm) == ("mask", 1 << positions[0])
+    assert _expected_mask(f"{name}_SOURCE_5", name, "SOURCE_5", rm) is None
+    assert mask & (1 << 7) == 0
+
+
 def _regs(rm, pfx):
     files, _ = WO.split_sections(rm.read_text(), rm.stem)
     return {r["name"]: r for r in (parse_section(t, pfx) for t in files.values()) if r}

@@ -1,0 +1,17 @@
+[Unit]
+Description=Forge-C factory performance snapshot
+ConditionPathIsDirectory=@FACTORY_STATE@/workorders
+
+[Service]
+Type=oneshot
+Slice=forge-qualification.slice
+Environment=FORGE_REPO_ROOT=@FACTORY_RUNTIME@
+Environment=FORGE_STATE_DIR=@FACTORY_STATE@
+Environment=PYTHONPATH=@FACTORY_RUNTIME@/factory/python
+ExecStart=@PYTHON@ -B -m forge_factory.kpi.floor_snapshot --scope "@FACTORY_LABEL@" --output @FACTORY_KPI_FILE@
+Nice=12
+CPUWeight=25
+CPUQuota=100%
+MemoryMax=512M
+TimeoutStartSec=45s
+UMask=0077

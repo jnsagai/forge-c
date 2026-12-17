@@ -13,10 +13,11 @@ import json
 import re
 from pathlib import Path
 
-from ..common import sha256_bytes, utc_now
 from ..brownfield import manifest_of
+from ..common import sha256_bytes, utc_now
+from ..inspection import native_process_acceptance as native
+from ..inspection import process_acceptance, recovery_context, recovery_findings
 from ..inspection.ears import STARTUP_NO_CALL
-from ..inspection import recovery_context, recovery_findings
 from . import structured as S
 from . import visit as V
 
@@ -646,6 +647,8 @@ def _norm_path(p: str) -> str:
 
 def validate_verdict(doc: dict, paths: set[str], ws: Path | None = None, phase: str = "", item: str = "") -> list[str]:
     out = recovery_findings.validate(doc) if "repairs" in doc else []
+    if ws is not None and phase in native.PHASES and item == native.doc_id(phase) and native.selected(ws, phase):
+        out += native.validate_editorial(ws, phase, doc)
     if ws is not None and doc["verdict"] == "FAIL":
         out += fact_conflicts(ws, phase, item, doc["findings"])
     if doc["verdict"] == "FAIL" and not doc["findings"]:
@@ -811,6 +814,7 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
     items = [c for c in st.applicable(st.checklist(phase))["checks"]
              if c.get("required") and not c.get("deterministic_check")]
     paths = {s["path"] for s in srcs}
+    native_review = native.selected(ws, phase)
     verdicts, issues, contested, withdrawn, lessons = {}, [], {}, {}, {}
     quality, set_found, unjudged = {}, {}, []
     previous_checks = {}
@@ -842,14 +846,20 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
     for it in items:
         # the checkpoint key binds the verdict to the baseline it judged: a new baseline is a new task
         task = f"inspect:{bl['baseline_hash'][:16]}:{it['id']}"
-        les = item_lessons(ws, phase, it["id"], srcs)
-        ipaths = paths | ({LESSON_SOURCE} if les else set())
+        item_sources = srcs
+        if native_review and it["id"] == native.doc_id(phase):
+            artifact = native.policy(ws, phase)["documentation"]
+            item_sources = [source for source in srcs if source["path"] == artifact]
+        les = item_lessons(ws, phase, it["id"], item_sources) if item_sources is srcs else []
+        ipaths = paths | ({LESSON_SOURCE} if les else set()) if item_sources is srcs else {artifact}
         lessons[it["id"]] = [{k: x[k] for k in ("id", "version", "sha256", "purpose")} for x in les]
         rec = V.run_task(ws, phase, task,
-                         lambda fi, pr, it=it, les=les: item_packet(ws, phase, it, bl, srcs, model, fi, pr, les,
-                                                                    quality.get(it["id"]), previous_checks.get(it["id"])),
+                         lambda fi, pr, it=it, les=les, sources=item_sources:
+                         item_packet(ws, phase, it, bl, sources, model, fi, pr, les,
+                                     quality.get(it["id"]), previous_checks.get(it["id"])),
                          lambda d, it=it, ipaths=ipaths: validate_verdict(d, ipaths, ws, phase, it["id"])
-                         + recovery_findings.validate_closure(d, previous_checks.get(it["id"], {})), budget)
+                         + recovery_findings.validate_closure(d, previous_checks.get(it["id"], {})), budget,
+                         **({"reuse_failed_inspection": False} if native_review else {}))
         d = rec["doc"]
         if rec["status"] != "VALID":
             exhausted = _retry_exhaustion(ws, phase, bl, it["id"], rec, budget)
@@ -914,7 +924,7 @@ def _visit(ws: Path, phase: str, model: str, budget: dict) -> dict:
         # instead of a REINSPECT/REWORK loop (30 cycles on L44E)
         return _reply(ws, phase, "FAILED", [f"LRTX_INSPECTION_RECORD_DENIED:{i}" for i in res.get("issues") or []]
                       or ["LRTX_INSPECTION_RECORD_DENIED"], budget)
-    if phase == "SWE.1" and res["status"] == "PASS":
+    if phase == "SWE.1" and res["status"] == "PASS" and not process_acceptance.selected(ws):
         partial.propose(st, model, budget)
     status = "PASS" if res["status"] == "PASS" else "REWORK"
     notes = [f"LRTX_INSPECTOR_FINDING_CONTESTED:{i}: {c}" for i, cs in contested.items() for c in cs]

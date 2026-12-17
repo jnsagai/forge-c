@@ -1,275 +1,303 @@
-# Forge-C — Safety-bounded self-optimization
+# Forge-C — Safety-bounded hierarchical MAPE-K
 
-**Status:** experimental, offline MVP. No production authorization.  
-**Initial environment:** OmniVerse2 CPU qualification lane; GPU remains production.  
-**Related:** [Dark Factory architecture v0.4](DARK-FACTORY-ARCHITECTURE-v0.4.md),
-[operations](OPERATIONS-v0.4.md), LRTX model-exchange exporter.
+**Status:** architecture proposal and read-only integration increment (PR #59,
+stacked on PR #58). Neither qualification nor production deployment is authorized
+by this document. References are to the underlying versioned implementation,
+not a new parallel manager.
 
-## 1. Goal
+## 1. Architectural decision
 
-Maximize **correct, independently accepted work products per wall-clock hour**
-instead of maximizing model tokens per second. Reduce computation that does not
-improve work-product quality. This is process optimization, not relaxation of
-ASPICE or functional safety obligations. The quality oracle and release policy
-are outside the optimizer's authority.
+Adopt hierarchical Monitor–Analyze–Plan–Execute–Knowledge (MAPE-K) as the
+cross-cutting architectural pattern for the existing Forge-C control,
+optimization, reliability and knowledge planes. Preserve the existing
+[Dark Factory architecture](DARK-FACTORY-ARCHITECTURE-v0.4.md) and
+[continuous-improvement operating contract](continuous-improvement-agent.md).
+The managed system is the software engineering factory, including its product
+workflows, model runtimes, tools, services, resources and acceptance artifacts.
+A successful product workflow is not by itself evidence that the factory is
+self-adapting.
 
-A product workflow repairs product defects; the existing supervisor repairs
-factory incidents. The new optimization lane improves **how** the factory works,
-using past executions as measurements and experiments as evidence. These three
-loops must remain separately authorized.
+The architecture distinguishes immediate recovery, causal corrective and
+preventive action, and proactive efficiency improvement. They use shared
+knowledge and existing verification machinery, but have different purposes
+and authorization boundaries.
 
 ```mermaid
 flowchart TD
-    GPU[GPU production: version-pinned Author and Inspector] --> OBS[Read-only telemetry]
-    OBS --> ANALYZE[Deterministic profiler / hypotheses]
-    ANALYZE --> BACKLOG[Experiment backlog]
-    BACKLOG --> PATCH[Scoped candidate change in isolated worktree]
-    PATCH --> CPU[CPU: matched baseline and candidate fixtures]
-    CPU --> ORACLE[Independent oracle and deterministic checks]
-    ORACLE --> GATE[Advisory comparison gate]
-    GATE -->|Rejected / blocked| BACKLOG
-    GATE -->|Eligible| REVIEW[Human review of evidence and protected diff]
-    REVIEW --> CANARY[Explicit GPU canary authorization]
-    CANARY -->|Regression| ROLLBACK[Revert to pinned baseline]
-    CANARY -->|No regression and approval| PROMOTE[Versioned production promotion]
-    PROMOTE --> GPU
-    PROMOTE --> KNOWLEDGE[Validated lessons and experiment journal]
-    KNOWLEDGE --> BACKLOG
+    POLICY[Owner policy, safety and release constraints]
+    SUP[Existing supervisor / conductor / admission authority]
+    HEAL[Self-healing: operational recovery]
+    CONFIG[Self-configuration: approved runtime and work-order configuration]
+    OPT[Self-optimization: Continuous Improvement Agent]
+    GUARD[Self-protection: independent enforcement and invariants]
+    CRE[CRE reliability assurance: registry, reproducer, prevention, promotion gate]
+    CAPA[CAPA: verified corrective and preventive action]
+    LAB[Isolated CPU qualification]
+    CANARY[Explicit GPU canary and change control]
+    PROD[GPU 4C production: author, independent inspector, deterministic gates]
+    KNOW[Existing knowledge and incident ledgers / sealed evidence]
+    POLICY --> SUP
+    POLICY --> GUARD
+    SUP --> HEAL
+    SUP --> CONFIG
+    SUP --> OPT
+    HEAL --> CRE
+    CRE --> CAPA
+    CAPA --> LAB
+    OPT --> LAB
+    CONFIG --> LAB
+    LAB --> CRE
+    CRE --> CANARY
+    GUARD --> CANARY
+    CANARY --> PROD
+    PROD --> SUP
+    PROD --> OPT
+    PROD --> KNOW
+    KNOW --> CAPA
+    KNOW --> OPT
+    KNOW --> HEAL
+    GUARD --> PROD
 ```
 
-Only **profiler hypotheses and the advisory comparison gate** are implemented
-by this PR. The other boxes describe planned integration, not delivered runtime
-capabilities. No daemon, production connection, tool dispatch, scheduled run,
-candidate patch generation, actual GPU canary, or automatic promotion is added.
+Arrows express logical responsibility and feedback, not a new executable
+scheduler. In this increment the existing supervisor and admission
+mechanisms retain authority. A higher-level arbitration policy is a future
+integration of those mechanisms, not a second supervisor.
 
-## 2. Boundaries
+## 2. Loop decomposition and authorities
 
-| Plane | CPU qualification | GPU production |
-|---|---|---|
-| Runtime | Separate existing CPU-only server, endpoint, process and state | Existing pinned 4C configuration |
-| Data | Frozen authorized fixture snapshots; separate worktree and outputs | Live work orders; metrics may be observed read-only |
-| Change authority | One allowlisted optimization per experiment | Explicit owner-approved release only |
-| Safety and quality | Independent reference oracle, same required checks | Existing independent Inspector and all gates |
-| Resources | Resource-controlled best-effort work | Priority; qualification pauses on production degradation |
+| Loop | Monitor | Analyze | Plan | Execute | Knowledge |
+|---|---|---|---|---|---|
+| Self-healing (fast) | Existing model-free probes, health/heartbeat, incident events | Supervisor router and CRE failure classifier | Existing recovery policy, bounded retry/breaker, scoped repair dispatcher | Existing Fabro or independent repair worker, verified rollback | Incident and CRE ledgers; validated repair lessons |
+| Self-configuration (event-driven) | Runtime inventory, immutable work-order input and role status | Existing readiness, compatibility, resource checks | Pinned runtime/change manifest, role/owner review | Existing authorized conductor/admission; reversible changes only as allowed | Versioned runtime manifests, qualifications, work-order provenance |
+| Self-optimization (slow) | PR #58 observer, sealed model-call and manufacturing KPIs, private exchange export | Existing report assessment, evidence-linked improvement proposal | Native hypothesis/experiment and independent supervisor + maintainer approval | Isolated matched CPU replay, CRE qualification, native changed-runtime review, separate GPU canary | Improvement ledger, CRE evidence, measured comparison and validated lessons |
+| Self-protection (continuous) | Scope, policy, evidence hashes, privileges, resource telemetry | Deterministic invariant enforcement, audit and detection | Deny, contain, pause, offline escalation under existing policy | Existing sandbox, role grants, quality gates, supervisor, release controls | Protected policy versions, audit events, retractions |
 
-The optimizer must not alter policies, mandatory checklist coverage, release
-criteria, evidence integrity, input requirements, independent Inspector identity,
-test oracles, security permissions, model signatures, or production endpoints.
-Noncompliance results in BLOCKED, never a conditional PASS. No ISO 26262,
-ASPICE capability, safety release, or production release can be inferred from
-an experiment result.
+A CAPA is a causal sub-loop within CRE, not a generic recovery attempt:
+Monitor = registered occurrence; Analyze = triage and frozen reproducer;
+Plan = verified cause, correction and preventive test; Execute = isolated
+candidate plus independent verification and authorized change; Knowledge =
+CAPA history, reproducer, prevention and effectiveness observations. A
+recurrence reopens the existing CAPA and retracts affected lessons. No new
+CAPA state machine or failure registry is introduced.
 
-Before integrating a runner, enforce these constraints outside the LLM with
-isolated service account, filesystem permissions, process/cgroup limits, egress
-restrictions, and an allowlisted diff checker. The experiment agent must not have
-a write-capable production Git credential. Never put raw model exchanges,
-customer code, credentials or audit evidence in a public experiment branch.
-Keep private outputs on the workstation; only sanitized aggregate measurements
-or authorized fixtures may be shared.
+### Arbitration policy (design target; no new runtime in PR #59)
 
-## 3. M0: implemented CLI (read-only, no dependencies beyond Python)
+1. Immutable product and protection constraints have precedence over every
+   adaptive objective. Quality, mandatory evidence, traceability, independent
+   inspection and acceptance policy must not be weakened.
+2. Live recovery and production continuity have priority over experimental
+   work; if production latency, memory pressure, IO or thermals degrade, the
+   authorized resource controller suspends qualification first.
+3. Keep the existing per-scope leases, bounded retries and circuit breakers.
+   No concurrent adaptation of the same candidate/configuration. Changes that
+   affect different loops require explicit interaction review rather than
+   independently deploying two changes against the same baseline.
+4. Escalate an unrepairable or exhausted incident to offline attention.
+   Reject or preserve an unproven optimization as an experiment; never
+   silently lower an acceptance threshold or repeatedly retry without evidence.
+5. The proposal agent cannot write live runtime state, change the verifier,
+   frozen fixtures, policy or protected files, approve itself, or self-promote.
+   Any later automation must run through existing authorization, model-free
+   supervision and change control. No administrative capability is granted
+   by this proposal.
 
-Use the checkout and Python environment of the isolated qualification line.
-The existing exporter writes private reports; do not commit them. Point the
-export at the correct Fabro store and selected run(s), not a whole production
-history by default.
+The timescales are relative to the workload, not new polling settings:
+protection is continuous, repair is event/health-poll driven, configuration is
+event driven, and optimization analyzes completed/representative windows or
+qualified opportunities. Knowledge updates only on verified events and can
+expire/retract.
 
-```bash
-umask 077
-python -m forge_factory.lrtx.model_exchanges runs --db "$FABRO_DB"
-python -m forge_factory.lrtx.model_exchanges export \
-    --db "$FABRO_DB" --run "$RUN_ID" --out "$AUDIT_DIR"
+## 3. Use the existing implementation (no duplication)
 
-python -m forge_factory.lrtx.self_optimize propose \
-    --nodes "$AUDIT_DIR/nodes.csv" --limit 10
-```
-
-The planner uses the actual exporter column names and emits only JSON status,
-node identifiers, aggregate counts and suggested experiment classes. It flags
-identical tool calls, repeated visits/retries, large output per call (excluding
-nodes with observed truncation), and large prompt per call. Initial output and
-prompt thresholds (respectively 1,000 and 8,000 tokens per call) are deliberately
-simple observation heuristics, not estimates of redundant tokens or universal
-limits. Ranking is by observed node model time, **not projected savings**.
-A repeated tool call can be necessary; a large prompt can be appropriate.
-No hypothesis itself changes the workflow.
-
-### 3.1 Paired comparison
-
-```bash
-python -m forge_factory.lrtx.self_optimize evaluate \
-    --manifest "$QUALIFICATION_DIR/experiment-results.json"
-```
-
-The evaluator accepts a JSON manifest with this exact top-level shape:
-
-```text
-schema                    "forge-c/self-optimize/1"
-experiment_id             unique experiment identifier (e.g. EXP-001)
-change                    exactly one supported change name, see §5
-lane                      "cpu-qualification"
-fixture_manifest_sha256   SHA-256 of frozen independent fixture definitions
-baseline_config_sha256    SHA-256 of frozen baseline config
-candidate_config_sha256   SHA-256 of changed candidate config
-cases                     [{id, expected_verdict: PASS | FAIL}, ...]
-pairs                     [{case_id, repeat, baseline: trial, candidate: trial}, ...]
-```
-
-Each trial has exactly the following attributes:
-
-| Attribute | Meaning |
+| Contract / mechanism | Authority |
 |---|---|
-| run_id | Unique Fabro run identifier; no duplicates across either side |
-| context_sha256 | Digest of matched execution context (fixture, seed/sampling settings, model blob hashes, runtime/build, CPU placement, prompt/context limits, tools, meter, load protocol); excludes only the declared experimental config delta |
-| config_sha256 | Corresponding full baseline/candidate configuration hash |
-| evidence_sha256 | Digest of independent runner evidence bundle for this trial |
-| verdict | PASS / FAIL / BLOCKED according to the observed product run |
-| input_tokens | Actual metered input tokens for the complete trial, including repair/retry calls; counting definition must be matched |
-| output_tokens | Actual metered generated tokens for the complete trial, including hidden reasoning counts only when the runtime's output count includes them, never double-counting |
-| wall_ms | End-to-end wall-clock duration in milliseconds, positive |
-| checks | Exact boolean keys listed in the module's REQUIRED_CHECKS |
+| Private model-exchange export, native KPI measurement, sealed case-level snapshots | Existing LRTX exporter, PR #58 floor/KPI workers, improvement_efficiency |
+| Opportunity, assessment, proposed experiment, two independent eligibility reviewers | PR #58 continuous_improvement.Store and MCP; approval authorizes **isolated qualification only** |
+| Fault fingerprint, reproducer, causal contrast, preventive test, recurrence and effectiveness | Native CRE/CapaRegistry, existing CAPA lifecycle |
+| Policy, security and quality qualification, frozen golden and holdout suite | Native CRE promotion evaluator; hard gates determine result, not speed |
+| Paired comparison of quality and speed | PR #58 improvement_comparison.Comparison, sealed comparison.json |
+| Role review for changed successor runtime | PR #58 improvement_pre_run: continuous-improvement, author, inspector, supervisor, maintainer; exact candidate and every listed change |
+| Supervisor admission and actual release/change control | Existing runtime admission, supervisor and owner authorization; no new path |
+| Verified lessons, expiry and retraction | Existing Knowledge Store and CRE links, not a new knowledge store |
 
-The independent runner must produce all six checks: fixture oracle (including
-expected finding identities/severities for defective fixtures), mandatory
-evidence completeness, traceability, Inspector independence, quality-gate
-integrity, and no unexpected changes. A negative fixture is a deliberate defect:
-the correct outcome is FAIL, with the expected defects identified; a PASS on
-that fixture is a false acceptance. A true `quality_gate_integrity` for a negative
-fixture means the gate operated correctly, **not** that the bad artifact passed.
-A BLOCKED, missing result, false assertion or wrong verdict is not acceptable.
+CRE has an existing seven-step promotion gate (protected files; policy
+integrity; reproducer; prevention; process/quality; golden benchmark;
+holdout). **Do not implement another promotion gate.** Its
+ELIGIBLE_FOR_OFFLINE_REVIEW never authorizes deployment. Its declared mode
+must be read from the relevant deployed policy, not from assumptions about
+main; the repository policy remains OBSERVE_ONLY unless legitimately changed.
 
-**Trust limitation of M0:** the evaluator validates field structure, hash
-format, matching config/context claims, unique run IDs, balanced pairs and
-outcomes. It does not retrieve the underlying artifacts, recompute the fixture
-or evidence hashes, prove measurement authenticity, verify the scope of the
-actual configuration diff, attest execution on CPU or authenticate the runner.
-The manifest must be constructed outside the optimizer from independently
-collected measurements; never let the candidate manufacture the check values.
-An eligible report is merely a review signal; runner provenance and actual
-evidence must be verified before any canary. The manifest is not a signed
-qualification package.
+PR #58 already defines quality-first comparison: no quality regression,
+and a demonstrated quality gain or speed gain without speed-measure
+regression. It also binds comparison evidence to the candidate runtime and
+predecessor and requires all five role evaluations. The original PR #59
+prototype's independent heuristic planner and fixed 20%/15%/p95 gate are
+removed. Thresholds belong in the trusted, pre-registered native experiment
+Comparison measures, not a separate optimizer policy or a retrospective
+candidate choice. Per-artifact generated tokens, total closure time, retry
+tokens, cache and tail latency can be included as native measures with
+explicit units, matching inputs and definitions. Never count fixture-level
+FAIL as product acceptance; false acceptances are quality regressions.
 
-### 3.2 Gate and metric definitions
+### Corrective versus proactive work
 
-- Require at least one known-good and one known-defective fixture, the same
-  set of at least three repeats for every fixture, and exactly one baseline
-  and one candidate per pair. Require unique run IDs and matching context hash
-  inside each pair. A broader representative fixture suite and more repeats
-  are mandatory before drawing general conclusions about production.
-- Require every baseline run to satisfy the independent oracle; otherwise
-  the experiment is BLOCKED. Require every candidate to satisfy it, otherwise
-  REJECTED. A missing required check is invalid input, not a pass.
-- Generated tokens per approved positive artifact =
-  total output tokens across **all** trials (including expected negative
-  runs and retries) divided by independently correct positive approvals.
-  The denominator is kept identical through the quality gate. Input tokens
-  are reported separately (cached and uncached breakdown belongs in the
-  full runner evidence). Counts alone are not a proxy for elapsed time.
-- Initial thresholds: at least 20% lower generated tokens per approved artifact,
-  at least 15% lower **total** wall time, no more than 10% regression in
-  the nearest-rank p95 of candidate/baseline paired wall-clock ratios.
-  Tail and aggregate metrics limit tradeoffs hidden by averages.
-  These owner-reviewable research defaults are not validated production targets;
-  relaxations require a separate policy change, never an optimizer patch.
-- Always report `production_authorized: false`. Exit codes:
-  0 for hypotheses or ELIGIBLE_FOR_GPU_CANARY_REVIEW; 1 for REJECTED;
-  2 for BLOCKED/malformed evidence. No command performs a promotion.
+- **Corrective:** a classified failure/nonconformity already tracked in the
+  CRE registry requires its existing CAPA, frozen RPR and preventive evidence.
+  Reopen an existing CAPA on recurrence instead of creating duplicates.
+- **Opportunity:** a slower-than-desired but conforming process enters the
+  Continuous Improvement Agent's proposal ledger, not a fabricated CAPA.
+  If experiments expose a real defect, link to the native CAPA process.
+- Both use CRE qualification of the affected change and the PR #58 paired
+  comparison / role admission path when a runtime change is requested.
+  Module-independent process improvement is not permission to change product
+  acceptance requirements.
 
-The synthetic unittest fixtures exercise all branches without starting a model.
-A demonstration of improvement on synthetic data is not a hardware result.
+## 4. Native evidence crosswalk — implemented in this PR
+
+The revised self_optimize module is a read-only projection of existing
+records. It reads a selected sealed improvement brief using Store.brief,
+the native proposal disposition using Store.disposition, and the specified
+CAPA and CRE promotion records from the existing incident database using
+SQLite URI mode=ro/query_only (CREStore's normal constructor migrates and
+must not be invoked for this read). It validates the existing CRE JSON
+contracts and ledger projection. It uses native Change models and, when
+explicitly requested, delegates review/comparison evaluation to the native
+improvement_pre_run.check. It neither creates nor advances a CAPA, proposal,
+promotion record, experiment or reviewer decision.
+
+```bash
+PYTHONPATH=factory/python python -m forge_factory.lrtx.self_optimize \
+  --improvement-db /approved/path/improvement.sqlite3 \
+  --evidence-id "$IMPROVEMENT_BRIEF_SHA256" \
+  --kind corrective \
+  --cre-db /approved/path/incidents.sqlite3 \
+  --capa-id "$EXISTING_CRE_CAPA_ID" \
+  --promotion-id "$EXISTING_CRE_PROMOTION_DECISION_ID"
+```
+
+For a proactive opportunity use `--kind opportunity`; omit CAPA unless it
+already exists and is relevant. At the early proposal stage promotion and
+review evidence may not exist; omit those arguments. Use
+`--review-directory /approved/path/pre-run-reviews/WO-...` to inspect the
+existing request, evaluations and comparison in the native format. Do not
+infer a full admission from the displayed native check: native check_successor
+also verifies runtime overlay, qualification receipt and local changed CAPA.
+
+The crosswalk emits only references/statuses, not raw logs, free-text
+proposals, findings, private evidence bodies or model reasoning. The following
+optional reference entries use **the exact existing Change schema** and are
+intended for the trusted qualification runner to include in a *new* native
+qualification receipt and review request alongside all required native changes:
+
+| Change.id | Change.evidence |
+|---|---|
+| CI-PROPOSAL | Existing content-addressed proposal ID |
+| CRE-CAPA:<id> | SHA-256 of canonical current CAPA record |
+| CRE-PROMOTION:<id> | SHA-256 of canonical existing CRE decision record |
+
+All entries must be included in the qualification receipt before calculating
+its digest and collecting the existing role evaluations; never retrofit an
+approved request. These are provenance references, not extra approval states.
+Native local line CAPAs (e.g. LCAPA) must not be confused with global CRE CAPA
+IDs; explicitly map relevant IDs in the qualification evidence. Preserve the
+native FACTORY_RUNTIME_DIFF and actual changed local CAPA entries.
+
+At review time the trusted runner recomputes these references and verifies
+the same candidate and provenance. The crosswalk displays whether a reference
+matches currently selected records; a reopened/changed CAPA can make an old
+reference stale even if historical native reviews remain readable.
+A mismatch, missing evidence or reopened relevant cause requires independent
+review through existing controls, not editing historical receipts. The
+crosswalk itself never returns an approval; TRACE_ONLY means records were
+read, not that they are sufficient, authorized, fresh or mutually causal.
+An eligible native review is shown separately from reference matching.
+The operator-supplied selection is not proof of causal association.
+
+**Hash domain distinction:** a CRE decision binds the SHA-256 of the Git tree
+listing and policy/benchmark; a runtime review binds the runtime overlay
+manifest SHA-256 and qualification receipt. They are distinct hash domains
+and must not be equated. The trusted qualification runner must establish
+their provenance mapping to the same candidate, verify actual evidence
+contents and authenticate the reviewer/runner. This read-only increment does
+not enforce that mapping in live admission, verify signatures, run CPU/GPU
+inference, schedule experiments, or open a release channel.
+
+CLI code 0 = readable trace only, code 2 = unavailable/invalid reference.
+Every output has production_authorized=false. No persistent ledger or
+second state transition is introduced.
+
+## 5. OmniVerse2 CPU / GPU workflow (next increment)
+
+1. Inspect actual deployment revisions and CPU model/runtime digests, including
+   Ornith and Qwen template, quantization, placement, context, affinity, seed,
+   batch size and memory residency. Use separate ports, worktrees, state and
+   low-priority qualification slice already described in PR #58. Protect GPU
+   production; do not assume CPU and GPU are resource-independent.
+2. Read native KPIs and an existing improvement brief. Record an opportunity
+   using the existing MCP assessment/proposal mechanism. Obtain the supervisor
+   and maintainer native qualification authorization. For defects, link the
+   existing CAPA/reproducer and prevention tests.
+3. Freeze comparable valid and defective fixtures with independent expected
+   results, golden and hidden holdout suites outside candidate scope. Predeclare
+   sampling, repeats, cold/warm protocol, token meter, closure time, quality
+   and thresholds. Run matched baseline/candidate CPU tests in randomized or
+   interleaved order; include all repeats, retries, repairs and failure outcomes.
+   CPU model quality is a screen; do not extrapolate wall-clock speed to GPU.
+4. Use the existing CRE promotion evaluator on the candidate and baseline
+   commit (FIX with RPR for a defect; CHANGE for a process opportunity). No
+   skip-quality for release qualification. Bind actual candidate, frozen
+   fixture hashes, oracle results and CRE decision into the existing sealed
+   comparison and qualification receipt; collect the crosswalk references from
+   native records. A qualified defect also needs its native CAPA lifecycle
+   evidence; do not mark EFFECTIVE from synthetic or single-run data.
+5. For a changed runtime gather the native five independent role evaluations
+   of this exact request, all changes, comparison and receipt. Preserve
+   existing changed-runtime admission. Separately authorize the GPU canary
+   with the real production model/runtime on isolated work. Repeat matched
+   quality/time checks; only owner change control may approve rollout.
+6. Monitor real subsequent comparable exposures. Use CRE effectiveness
+   evaluation and lesson validation/retraction; on regression use the native
+   rollback and incident/CAPA mechanisms. Record negative results in existing
+   provenance/measurement ledgers. Reopen rather than erase failed experiments.
+
+### First experiment
+
+EXP-001: compact Author output on an unchanged, qualified workflow. Measure
+generated tokens per independently accepted artifact, total closure time, first
+pass approvals, retries, false accepts, mandatory evidence and required
+rationale. Pre-register fixture-specific thresholds and native balanced
+quality/speed measures. Preserve all ASPICE artifacts and safety/process
+requirements. Compare native baseline and candidate outputs, not narrative
+length alone. Subsequent experiment opportunities: structured inspection,
+delta repair, tool result reuse with invalidation, context selectivity,
+adaptive effort, deterministic offload and stop-on-verified-evidence.
+
+## 6. Traceability, validation and implementation boundaries
+
+| Increment | Deliverable |
+|---|---|
+| Current PR #59 | Architectural decision, hierarchy, responsibility/authority mapping and read-only native evidence crosswalk; tests using actual PR #58 source and synthetic native stores |
+| Next | Integrate crosswalk into trusted CPU runner that assembles existing comparison/qualification receipts and verifies candidate/provenance mapping; run EXP-001 using existing services |
+| Later | Coordinate resource arbitration through existing supervisor/conductor, then controlled canary, rollback and verified learning via native control plane |
+
+Test the integration without models:
 
 ```bash
 PYTHONPATH=factory/python python -m unittest discover \
     -s factory/python/tests -p test_self_optimize.py -v
 ```
 
-## 4. M1: implement the CPU experiment runner next (not in M0)
+Tests use native improvement, pre-run comparison and CRE store code, including
+stale CAPA reference detection, missing evidence, pending role reviews and the
+absence of a separate production authority. Full qualification on OmniVerse2,
+authentication of linked evidence, actual CPU/GPU efficacy, full CI and
+active production authorization are not established by these tests.
 
-1. **Discovery and isolation:** inventory actual 4C production commit, workflow
-   and prompt versions, Fabro store, locally deployed CPU model digests/runtime
-   and GPU resource usage. Do not infer identity merely from filenames or
-   quantization labels. Check actual CPU-only placement via runtime telemetry.
-   Use separate ports, data roots, job IDs, worktrees, state and logs. Preserve
-   immutable product inputs. Verify no experimental deployment or process is
-   attached to the live production tree.
-2. **Freeze:** snapshot the baseline config and approved fixture manifest,
-   including positive, deliberately defective, boundary and ambiguity cases.
-   Associate expected finding IDs, gate/evidence templates, traceability and
-   possible upstream invalidations. Use authorized fixtures from SWE.1–SWE.6;
-   start with a small matched subset and expand. Keep a holdout set inaccessible
-   during candidate generation to avoid overfitting. Hash artifacts and tool
-   versions; record seeds/sampling parameters and load protocol.
-3. **Run:** change only one prompt/config property in the candidate. Execute
-   interleaved or randomized baseline/candidate orders with identical CPU
-   model files, prompt template, context, quantization, affinity, threads,
-   tools, seeds where supported, and comparable initial cache state. Record
-   cold and warm runs separately; do not mix measurements. Include all
-   repeated and failed calls, not selected successful attempts. Avoid
-   concurrent heavy CPU jobs in a paired measurement unless the same
-   controlled concurrency is part of both conditions.
-4. **Protect:** use CPU service cgroup and resource guard that pauses
-   qualification if production GPU service degrades (latency, VRAM, host
-   memory pressure, swap activity, thermals or power considerations).
-   Determine limits by measuring this host, not by guessing. Ensure
-   production tasks and compilation have headroom; CPU and GPU still share
-   host memory, IO, power and thermal budgets.
-5. **Observe:** export sanitized per-node metrics plus full end-to-end wall
-   time, acceptance state, retries, tool time and token counts from trusted
-   process/run events. Treat missing counters as unknown, not zero. Capture
-   artifact/evidence hashes and independent oracle results in append-only
-   records owned by the runner, not the model. Recompute and verify hashes,
-   trust boundary and actual changed paths before invoking M0.
-6. **Evaluate:** run independent reference checks and the advisory comparison.
-   Archive manifests, logs and rejection reasons. Add a confidence interval
-   and sample-size policy for a representative suite before any regular
-   promotion. Do not cherry-pick repeats, change fixture outcomes or tune
-   thresholds to rescue a candidate.
-7. **Canary:** after review, explicitly authorize an isolated GPU run with the
-   actual pinned production model and runtime. Re-run matched quality and
-   throughput checks, including load. A CPU result shows algorithm/workflow
-   promise, not GPU speed or behavior. Do not let a candidate write live
-   production work products during canary.
-8. **Promote:** owner-approved versioned change with independent evidence,
-   protected-diff enforcement, rollback commit/config and health guard.
-   Stage rollout; rollback on any quality or throughput regression. Record
-   lessons only after verification, with provenance and retraction support.
+## 7. Foundations
 
-## 5. Initial experiment backlog
-
-| ID | Change field | Experiment | Preserve |
-|---|---|---|---|
-| EXP-001 | concise-output | Author: do work, emit compact result; eliminate redundant narration | Complete workproducts, required rationale and tools |
-| EXP-002 | structured-inspection | Inspector: verdict, findings, evidence references | All checklist items, separate session, finding accuracy |
-| EXP-003 | delta-repair | Repair only findings and impacted dependencies | Full reinspection where required; upstream invalidation |
-| EXP-004 | deduplicate-tools | Reuse unchanged, successful deterministic read results | Invalidate cache on artifact change; do not suppress required repeats |
-| EXP-005 | context-selectivity | Refer to evidence; avoid redundant tool output/context | Required context, cache/prefix behavior, causal dependencies |
-| EXP-006 | adaptive-effort | Task-calibrated reasoning, escalation on uncertainty/failure | Difficult and safety-relevant work retains needed effort |
-| EXP-007 | deterministic-offload | Use deterministic validation instead of LLM judgment where specified | Tool coverage, versioning, failure reporting |
-| EXP-008 | stop-on-evidence | Orchestrator stops only after verified completion | Independent gate, quality and evidence completion |
-
-Start with EXP-001 alone on a small known-good and known-defect suite. If the
-CPU context and templates match GPU use, token counts may transfer; elapsed time
-will not necessarily transfer. A short visible response does not imply less
-reasoning, tool IO or total execution time.
-
-## 6. M2/M3: self-optimization control loop (future)
-
-Use a separately authorized deterministic scheduler and finite state machine:
-OBSERVED → PROPOSED → OWNER/ALLOWLIST ELIGIBLE → CANDIDATE → CPU QUALIFICATION
-→ REJECTED/BLOCKED or GPU CANARY REVIEW → GPU CANARY → PROMOTION REVIEW →
-VERSIONED RELEASE or ROLLBACK. Persist experiment IDs, configuration hashes,
-evidence references and status transitions; make retries idempotent and bounded.
-Store failure/rejected hypotheses as lessons to prevent recurrent experiments.
-Stop experimentation when no useful improvement is found or quotas expire;
-there is no incentive to generate more experiments than the evidence supports.
-
-The proposal agent may draft a narrow patch only after the control plane grants
-an allowed change; it cannot change the gate, its own permissions, the oracle,
-the frozen fixtures, or promotion policy. Consider independent review, signed
-runner attestations and reproducible qualification before enabling unattended
-experiments. Automatic production promotion is explicitly out of scope.
-
-The knowledge plane stores effect sizes, workloads, applicability limits,
-negative results, regression evidence and withdrawal conditions. Optimize
-for accepted work products per hour under mandatory safety/process constraints,
-rather than rewarding token cuts independently of task success.
+Kephart & Chess, *The Vision of Autonomic Computing* (IEEE Computer, 2003),
+and IBM's MAPE-K autonomic manager pattern provide the conceptual foundation.
+The Forge-C design extends the pattern with independent reliability assurance,
+explicit qualification of adaptations and safety/process constraints; it does
+not imply ISO 26262 compliance, an ASPICE capability rating or a safety release.

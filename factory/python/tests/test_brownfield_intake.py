@@ -65,6 +65,21 @@ def test_build_failure_blocks_with_the_build_evidence(tmp_path):
     assert "error" in rec["build_check"]["log"]
 
 
+@pytest.mark.parametrize("module, style, compiler", [("tim", "cmsis", "arm-none-eabi-gcc"), ("spi", "forge", "clang")])
+def test_compilation_receipt_is_stable_across_fresh_build_directories(module, style, compiler):
+    import shutil
+
+    if not shutil.which(compiler):
+        pytest.skip(f"{compiler} is unavailable")
+    source = {f"software/ll/{module}.c": b"int instrument(void) { return 0; }\n"}
+    original = D.build_check(source, style, ["FIRST_CONFIGURATION"])
+    repeated = D.build_check(source, style, ["FIRST_CONFIGURATION"])
+    changed = D.build_check(source, style, ["SECOND_CONFIGURATION"])
+    assert original == repeated and original["status"] == "PASS"
+    assert "-I<delivery>/software/ll" in original["command"]
+    assert original["command"] != changed["command"]
+
+
 def test_functions_outside_the_scope_are_listed_as_excluded(tmp_path):
     ex = example_copy(tmp_path, mutate=lambda s: s["delivery"]["scope"].update(functions=SCOPE[:4]))
     WO.prepare(ex, "WO-BF-4")

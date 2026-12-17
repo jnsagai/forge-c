@@ -1,7 +1,18 @@
+<!--
+Sync Impact Report
+- Version change 0.4.0 to 0.5.0
+- Added Principle XI on module-independent factory changes
+- Updated .specify/templates/plan-template.md, spec-template.md and tasks-template.md
+- Removed sections none
+-->
 # Forge-C Constitution
 
-**Version:** 0.4.0 (proposed implementation baseline)  
-**Adopted for the implementation plan:** 2026-10-14  
+**Version:** 0.5.0 (proposed implementation baseline)
+
+**Adopted for the implementation plan:** 2026-10-14
+
+**Last amended:** 2026-12-12
+
 **Ratification:** pending external engineering review; this does not constitute a safety-process sign-off.
 
 ## I. Safety and correctness precede optimization
@@ -43,6 +54,20 @@ The supervisor is model-free. Agent output is compact structured status/issue da
 ## X. Open-source-first and clean interfaces
 
 No commercial API or licensed tool is mandatory for the v0.4 factory runtime. Build/test/static coverage/tool wrappers must be reproducible and pin versions/licences. MISRA text and official ISO publications are not included and may require separate organizational access. A model or MCP server cannot certify tool confidence, ASPICE capability or functional-safety compliance.
+
+## XI. Factory changes are independent of the current module
+
+Every factory correction or improvement MUST apply across modules. This applies to every SWE process,
+the twin, Omniverse2, maintainer changes, hotfixes and CAPAs. Shared code, prompts, gates and recovery
+rules MUST use the same contracts for every module. Hardware facts, product policies, source excerpts
+and module-specific evidence belong to versioned inputs consumed through those contracts.
+
+Implementation and promotion MUST verify module independence. For behavior exercised through module
+inputs, the same code and rules MUST pass on the motivating case and on an independent case for a
+different module. Tests may use representative fixtures. For infrastructure that consumes no module
+identity or product data, the evidence MUST cover its module-independent interface. Promotion MUST
+reject shared changes that specialize the factory for the current module. The check applies even to
+urgent repairs and when there is an active run.
 
 ## Governance
 

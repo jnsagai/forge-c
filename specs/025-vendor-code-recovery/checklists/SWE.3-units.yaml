@@ -1,0 +1,198 @@
+# Draft checklist for grouped vendor-recovery units. Existing phase gates supply the acceptance policy.
+schema: forge-c/swe3-unit-checklist/1
+phase: SWE.3
+status: draft
+phase_checklist: factory/checklists/v0.4-brownfield/SWE.3.yaml
+
+uspec_quality:
+  source: config/factory/swe1-requirements-quality.yaml
+  # Inherit the individual and set criteria. Their subjects here are USPEC items and the allocated unit contracts.
+  adaptations:
+    IQ-08:
+      property: Source-supported technical detail
+      criterion: Name the exact API, types, state, register effects or call ordering when they define the unit contract. Ground each prescribed implementation choice in the accepted sources or a reviewed design decision.
+    IQ-10:
+      property: Appropriate unit design detail
+      criterion: Give the inputs, preconditions and observable result at the unit boundary in sufficient detail to implement and independently verify the operation.
+    IQ-11:
+      criterion: Use EARS with one shall obligation, the named unit or operation, controlled API terms and a defined condition when applicable.
+    SQ-01:
+      criterion: Account for each allocated SWE.1 obligation and SWE.2 operation, scenario, interface or constraint. Explain derived unit obligations and any scope exceptions against the accepted sources.
+    SQ-06:
+      criterion: Resolve the links in both directions across SWE.1, SWE.2, the unit, its USPECs and the implementation symbols. Compare their meaning at each boundary.
+    SQ-10:
+      criterion: For each USPEC, SWE.4 can identify the exact operation, set the preconditions and inputs, and determine the expected outcome from the specification and its linked contract.
+
+review:
+  record_fields:
+    - order
+    - baseline_id
+    - unit_id
+    - item_id
+    - check_id
+    - applicability
+    - evidence_refs
+    - evidence_and_dependency_digests
+    - checklist_version
+    - inspector_identity
+    - verdict
+  verdicts:
+    PASS: The independently reviewed evidence meets the applicable check.
+    FAIL: Record the observed gap, expected result and independent closure condition.
+    NOT_INSPECTED: Keep the item pending until valid evidence and a verdict are available.
+    NOT_APPLICABLE: Cite the scope evidence and the applicability rule.
+  reuse:
+    - Seal each valid verdict and retain its original inspection and baseline references.
+    - Reuse a PASS only when identity, review controls, scoped work products and dependencies match.
+    - Reopen changed items and actual consumers of changed shared dependencies. Recompute final acceptance.
+  rework_checklist: [expected_correction, change, closure_evidence, adjacent_checks]
+
+stages:
+  - id: intake
+    unit_types: [accepted_input, inherited_finding]
+    checks:
+      - id: S3-IN-01
+        phase_checks: [SWE3-01, SWE3-06]
+        verify: Verify the accepted SWE.1 and SWE.2 receipts, scoped target and material hashes. Identify the development environment, applicable HSI, safety scope and allocated safety requirements, and applicable configuration or calibration data. Record the scope decision when ASIL B methods are applied to a QM order.
+        evidence: Accepted receipts, target and build manifests, device references, HAL guideline, original delivery and applicable safety input references.
+      - id: S3-IN-02
+        phase_checks: [SWE3-01, SWE3-06]
+        verify: Keep upstream findings linked. Check inherited assumptions against current implementation evidence and retain any limits, affected behavior and revalidation steps.
+        evidence: Original finding, accepted assumption and downstream application or revised disposition.
+
+  - id: decomposition
+    unit_types: [software_unit, operation_allocation]
+    checks:
+      - id: S3-UN-01
+        phase_checks: [SWE3-01, SWE3-06]
+        verify: The unit has a stable ID, one parent SWC, coherent responsibility and explicit operation and helper ownership. Explain a single-function unit, split interface or grouping exception.
+        evidence: Unit inventory and static model, current operation inventory, and rationale where applicable.
+      - id: S3-UN-02
+        phase_checks: [SWE3-01, SWE3-06, SWE3-09]
+        verify: Every applicable public operation resolves to one implementation owner for the variant. Internal calls, shared helpers and dependency directions resolve without changing the accepted SWE.2 boundary.
+        evidence: Operation-to-unit map, accepted SWE.2 interface references, and linked scope dispositions.
+
+  - id: detailed_design
+    unit_types: [unit_contract, dynamic_scenario, state_transition, design_decision]
+    checks:
+      - id: S3-DD-01
+        phase_checks: [SWE3-01, SWE3-02, SWE3-10]
+        verify: Define exact signatures, types and units, valid input and output domains, states, ownership, initialization, errors and side effects at implementation granularity.
+        evidence: Static PlantUML, unit specification and cited delivery or hardware reference.
+      - id: S3-DD-02
+        phase_checks: [SWE3-01, SWE3-03, SWE3-10]
+        verify: Show significant call order, guards, valid and error paths, and recovery or cleanup. Use sequences for interactions, activities for complex control flow and states when state affects behavior.
+        evidence: Scenario or transition IDs, PlantUML, architecture links and applicability rationale for omitted views.
+      - id: S3-DD-03
+        phase_checks: [SWE3-02, SWE3-03, SWE3-05]
+        verify: Explain applicable task, ISR and DMA contexts, synchronization, lifetimes, register effects, memory ownership and control or data dependencies. Trace limits to approved allocations and state the basis of estimates.
+        evidence: State and interface contracts, cited HSI and device sections, and resource evidence with assumptions.
+      - id: S3-DD-04
+        phase_checks: [SWE3-01, SWE3-06]
+        verify: Document the rationale and any supported alternatives for design choices with an impact on behavior, trace, safety or verification. Keep the diagrams and decisions consistent.
+        evidence: Decision IDs and links to affected model elements, source references and verification implications.
+      - id: S3-DD-05
+        phase_checks: [SWE3-02, SWE3-03, SWE3-06, SWE3-10]
+        verify: Identify applicable range, plausibility and integrity checks at each unit boundary. Bind limits, allowed values, cross-field conditions and any protected data to the accepted design inputs. Define detection, error reporting, reaction and relevant timing for each allocated mechanism.
+        evidence: Unit contract and source locators, decision or mechanism ID, and PlantUML showing the guard and reaction where behavior is affected.
+
+  - id: specification
+    unit_types: [unit_specification_item, trace_link]
+    checks:
+      - id: S3-SP-01
+        phase_checks: [SWE3-01, SWE3-06, SWE3-10]
+        verify: Judge each individual USPEC against the adapted IQ criteria. Verify one EARS obligation, an exact operation, a reproducible precondition or trigger where applicable and one observable expected result. Identify the observation point and any referenced contract. Split independently failing outcomes.
+        evidence: Per-USPEC verdicts, operation and symbol, statement, linked SWE.1 and SWE.2 elements, and a SWE.4 verification objective with an independent expected result.
+      - id: S3-SP-02
+        phase_checks: [SWE3-06, SWE3-10]
+        verify: Apply the adapted SQ criteria to the complete set. Check semantic agreement and coverage of applicable nominal, boundary and error behavior across requirements, operations, USPECs and code. Check unique IDs and both trace directions, including each USPEC's own operation within a multi-operation unit.
+        evidence: Set-quality verdicts, variant and scenario coverage, operation and symbol locators, and generated trace matrices.
+
+  - id: construction
+    unit_types: [implementation_symbol, local_repair]
+    checks:
+      - id: S3-CO-01
+        phase_checks: [SWE3-02, SWE3-04, SWE3-06, SWE3-07, SWE3-09]
+        verify: Bind each symbol to its design and USPEC. Identify the applicable ST sections and automated rules for the pinned variant. Independently review their results and the remaining semantic rules, including HAL/LL layering, lifecycle, state, callback, interrupt and DMA behavior where applicable. Judge each deviation against the delivered code and the accepted design.
+        evidence: Exact symbol and hash, section or rule, tool result or inspection evidence, applicability and disposition of each difference.
+      - id: S3-CO-02
+        phase_checks: [SWE3-02, SWE3-08, SWE3-09]
+        verify: The original delivery is intact. Any corrected copy changes only the authorized API behavior for a verified source divergence and carries a testable defect bound to a pinned authority.
+        evidence: Scoped authorization, source discrepancy, patch, original and revised hashes, and code provenance.
+      - id: S3-CO-03
+        phase_checks: [SWE3-02, SWE3-04, SWE3-07, SWE3-09]
+        verify: Check the declared direction, constness, nullability and bounds of pointers. Keep output-only pointees write-only, calculate in local variables where needed, and keep pointer arithmetic within the declared object and usage. Review aliases and justified exceptions against the accepted interface.
+        evidence: Signature, exact declaration and code references, applicable defensive lint results, data-flow evidence for aliases, and any inspector-reviewed justification.
+      - id: S3-CO-04
+        phase_checks: [SWE3-02, SWE3-04, SWE3-06, SWE3-10]
+        verify: Check approved unit boundary guards before dependent operations or side effects. On each success and failure path, verify the specified output and state outcome, including a safe value, explicit invalid status or preservation where required. Verify allocated plausibility and integrity checks and their reactions in the release build.
+        evidence: Trace from each approved condition and outcome to its implementation branches, control-flow evidence, and SWE.4 verification inputs for boundary, inconsistent and corrupt data when applicable.
+
+  - id: verification
+    unit_types: [tool_result, conformance_result, review_evidence]
+    checks:
+      - id: S3-VE-01
+        phase_checks: [SWE3-01, SWE3-06, SWE3-10]
+        verify: Before freezing, render each required PlantUML view offline. On failure, return the affected draft and exact diagnostic to the author for an internal syntax-repair loop. Continue inspection only after each final revision renders. Resolve stable IDs, check trace completeness and validate applicable ReqIF.
+        evidence: Render results tied to exact source hashes, compiler diagnostics and recheck evidence when needed, matrix validation, applicable ReqIF XSD validation and tool versions.
+      - id: S3-VE-02
+        phase_checks: [SWE3-02, SWE3-03, SWE3-04, SWE3-05, SWE3-07, SWE3-08, SWE3-09]
+        verify: Check compilation, applicable device register definitions and static analysis on the exact candidate. Measure build size and available stack evidence. State analysis coverage and unresolved results.
+        evidence: Compiler targets, tool reports, register probes, size or stack reports and structured deviations.
+      - id: S3-VE-03
+        phase_checks: [SWE3-02, SWE3-06, SWE3-08, SWE3-09]
+        verify: For a local correction, the same independent conformance check detects the original defect and confirms the corrected behavior. Required regressions pass on the corrected copy.
+        evidence: Paired results on exact design and code hashes, required regressions and reviewed change record.
+      - id: S3-VE-04
+        phase_checks: [SWE3-04, SWE3-06, SWE3-07, SWE3-10]
+        verify: Run scoped defensive C checks on the final revision. Record which properties and source regions were analyzed. Provide independent evidence for remaining semantic checks and transfer each applicable guard or fault reaction to SWE.4 with its expected result.
+        evidence: Revision-bound lint report, per-operation review or analysis evidence and linked SWE.4 verification objectives from the approved design.
+
+  - id: independent_review
+    unit_types: [unit_verdict, phase_acceptance]
+    checks:
+      - id: S3-RV-01
+        phase_checks: [SWE3-01, SWE3-03, SWE3-04, SWE3-06, SWE3-10]
+        verify: Review each applicable checklist item against frozen evidence. Check tool claims, alternative justifications, upstream limitations and any affected adjacent units before issuing a verdict.
+        evidence: Independent review identity, scope, digests and evidence-linked verdict or finding.
+      - id: S3-RV-02
+        phase_checks: [SWE3-01, SWE3-04, SWE3-06, SWE3-09, SWE3-10]
+        verify: Apply existing shared acceptance controls to the complete phase. Every required work product, open finding and verified rework disposition is visible in the offline package and SWE.4 handoff.
+        evidence: Acceptance settings and receipt, complete verdict inventory and downstream revalidation obligations.
+
+asil_b_design_practices:
+  authority: ISO 26262-6:2018 clauses 4.3, 5.4.3 and 8, Tables 1, 5 and 6
+  source: https://www.iso.org/standard/68388.html
+  applicability: Record the approved safety scope and applicable allocated software requirements, architecture and HSI. Have the inspector evaluate applicability and the evidence for any alternative.
+  method_selection: Prefer higher-rated entries for ASIL B and justify how the selected method or combination meets the relevant objective under clause 4.3.
+  coding_guidelines: Map the six ASIL B highly recommended Table 1 topics to evidence for complexity control, the permitted language subset, strong typing, unambiguous graphical notation, style guides and naming conventions. Record applicable defensive and concurrency practices separately.
+  design_properties:
+    - {id: ISO6-8.4.3-A, property: Consistency, evidence: 'Agreement among design views, interfaces and trace records.'}
+    - {id: ISO6-8.4.3-B, property: Comprehensibility, evidence: 'Defined terminology, legible behavior views and precise operation contracts.'}
+    - {id: ISO6-8.4.3-C, property: Maintainability, evidence: Cohesive responsibilities and explicit dependencies with linked design decisions.}
+    - {id: ISO6-8.4.3-D, property: Verifiability, evidence: 'Observable conditions, expected results and traceable verification inputs.'}
+  notations:
+    - {id: ISO6-T05-1A, asil_b: '++', verify: Use clear natural-language unit specifications and rationale.}
+    - {id: ISO6-T05-1B, asil_b: '++', verify: Assess the applicability of informal notation and its value for the unit.}
+    - {id: ISO6-T05-1C, asil_b: '+', verify: Use the selected PlantUML notation for the detailed design model.}
+  implementation:
+    - {id: ISO6-T06-1A, asil_b: '++', verify: Check single entry and exit, evidence: Control-flow report and justified deviations.}
+    - {id: ISO6-T06-1B, asil_b: '++', verify: Check dynamic allocation and required creation-time checks if used, evidence: Allocation scan and design or execution evidence.}
+    - {id: ISO6-T06-1C, asil_b: '++', verify: Check initialization before use on all applicable paths, evidence: Data-flow report and initialization paths.}
+    - {id: ISO6-T06-1D, asil_b: '++', verify: Check unintended reuse of variable names, evidence: Symbol and scope analysis.}
+    - {id: ISO6-T06-1F, asil_b: '++', verify: Check pointer restrictions and applicable bounds and lifetimes, evidence: Pointer analysis and source-linked contracts.}
+    - {id: ISO6-T06-1G, asil_b: '++', verify: Check implicit conversions, evidence: Conversion diagnostics and relevant type contracts.}
+    - {id: ISO6-T06-1H, asil_b: '++', verify: Check for hidden data and control flow, evidence: Call graph and shared-state or callback review.}
+    - {id: ISO6-T06-1I, asil_b: '++', verify: Check unconditional jumps, evidence: Control-flow analysis and independent deviations review.}
+  implementation_properties:
+    - {id: ISO6-8.4.5-A, property: Correct execution order, evidence: Call order matches applicable architectural behavior and state constraints.}
+    - {id: ISO6-8.4.5-B, property: Consistent unit interfaces, evidence: Matching provider and consumer contracts and implementation signatures.}
+    - {id: ISO6-8.4.5-C, property: Correct control and data flow, evidence: 'Inputs, branches, state updates and effects agree within and between units.'}
+    - {id: ISO6-8.4.5-D, property: Simplicity, evidence: Scoped responsibilities and a rationale for necessary complexity.}
+    - {id: ISO6-8.4.5-E, property: Readability and comprehensibility, evidence: 'Consistent naming, understandable code and clear state and branch descriptions.'}
+    - {id: ISO6-8.4.5-F, property: Robustness, evidence: Evidence for handling implausible inputs and applicable failure paths.}
+    - {id: ISO6-8.4.5-G, property: Suitability for modification, evidence: Traceable change impact and contained dependencies.}
+    - {id: ISO6-8.4.5-H, property: Verifiability, evidence: Checkable outcomes and evidence for the implementation under review.}
+  work_products:
+    '8.5.1': Software unit design specification
+    '8.5.2': Software unit implementation

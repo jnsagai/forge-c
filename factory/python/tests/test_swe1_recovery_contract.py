@@ -82,6 +82,37 @@ def test_document_limit_is_admitted_only_with_its_source_and_a_real_verification
     assert "RECOVERY_VERIFICATION_INTENT" in dict(source.behavior_findings(wrong, [src]))
 
 
+@pytest.mark.parametrize("family", ["COUNTER", "SERIAL", "CONVERTER"])
+def test_recovered_assertion_obligation_uses_the_selected_build(family):
+    operation = f"HAL_{family}_Configure"
+    path = "inputs/vendor/config.h"
+    header = ("#ifndef VENDOR_CONFIG_H\n#define VENDOR_CONFIG_H\n#ifdef USE_FULL_ASSERT\n"
+              "#define assert_param(expr) ((expr) ? (void)0U : assert_failed(__FILE__, __LINE__))\n"
+              "#else\n#define assert_param(expr) ((void)0U)\n#endif\n#endif\n").encode()
+    rows = {path: {"sha256": sha256_bytes(header)}}
+    build = {"delivery": {"build": {"defines": [family]}}}
+    configuration = source.selected_no_op_assertion(build, rows, {path: header})
+    assert configuration["selected_definition"] == {
+        "path": path, "locator": "assert_param:L6-L6", "sha256": rows[path]["sha256"],
+        "text": "#define assert_param(expr) ((void)0U)",
+    }
+    code = {"kind": "vendor_code", "input_id": "IN-06", "locator": f"{operation}:L10-L14", "operation": operation,
+            "text": f"void {operation}(int value) {{ assert_param(IS_VALID(value)); }}",
+            "assertion_configuration": configuration}
+    request = {
+        "statement": f"When {operation} is called, the driver shall validate the input, asserting on an invalid parameter.",
+        "precondition": "the driver is initialized", "operations": [operation],
+        "links": [{"kind": "derive", "input_id": "IN-06", "locator": code["locator"]}],
+        "verification_criterion": "Invoke the operation with a value outside the supported range and observe the assertion hook.",
+    }
+    assert "RECOVERY_ASSERTION_BUILD_SCOPE" in dict(source.behavior_findings(request, [code]))
+    assert not source.behavior_findings({**request, "precondition": "the build enables USE_FULL_ASSERT"}, [code])
+    assert not source.behavior_findings(request, [{**code, "text": "void fn(void) { assert_failed(0, 0); }"}])
+    assert not source.behavior_findings({**request, "statement": "When called, the driver shall configure the valid input."}, [code])
+    build["delivery"]["build"]["defines"].append("USE_FULL_ASSERT=1")
+    assert source.selected_no_op_assertion(build, rows, {path: header}) is None
+
+
 def test_split_review_uses_independent_inspector_and_keeps_a_replayable_ledger(tmp_path, monkeypatch):
     from forge_factory.inspection.engine import Store
 

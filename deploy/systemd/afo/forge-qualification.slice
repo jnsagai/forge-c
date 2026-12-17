@@ -1,0 +1,9 @@
+[Unit]
+Description=Shared host capacity for Forge-C background verification
+
+[Slice]
+CPUWeight=25
+CPUQuota=1600%
+MemoryHigh=64G
+MemoryMax=84G
+IOWeight=25

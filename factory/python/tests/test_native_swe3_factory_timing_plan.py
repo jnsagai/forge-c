@@ -73,6 +73,13 @@ def test_no_timing_ownership_instruction_outside_the_explicit_scope(options):
 def test_frozen_e014_graph_nodes_outside_the_two_intentional_author_changes(options, exclude, expected):
     # Values measured from a separate clean e014fd86 worktree, not generated from candidate expectations.
     dot = graph(**options).replace(builder._env(), "<ENV>").replace(sys.executable, "<PY>")
+    # The later SWE.3 workshop requires this exact instruction with and without a timing allocation.
+    # Check its presence and scope before comparing every other byte with the original timing regression.
+    diagram_instruction = ("Use forge-docs-mcp.validate_artifact with check=unit_plantuml on each diagram. "
+                           "Fix each rendering failure in its draft and recheck internally before returning PASS. ")
+    assert {node: text.count(diagram_instruction) for node, text in prompt_map(dot).items()
+            if diagram_instruction in text} == {"swe3_author": 1}
+    dot = dot.replace(diagram_instruction, "", 1)
     unchanged = {name: attrs for _, _, _, name, attrs in statements(dot)
                  if name not in {"swe6_author", *exclude}}
     assert hashlib.sha256(json.dumps(unchanged, sort_keys=True).encode()).hexdigest() == expected

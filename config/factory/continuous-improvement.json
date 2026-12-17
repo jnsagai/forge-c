@@ -1,0 +1,22 @@
+{
+  "schema": "forge-c/continuous-improvement/1",
+  "skill": "factory/skills/continuous-improvement/SKILL.md",
+  "mcp_tools": ["list_improvement_briefs", "get_improvement_brief", "submit_improvement_proposal", "submit_report_assessment"],
+  "proposer": "gpt-subagent",
+  "database": "~/.local/state/forge-c/continuous-improvement/evidence.sqlite3",
+  "poll_seconds": 30,
+  "sources": {
+    "twin": "http://127.0.0.1:32447/floor.json",
+    "omniverse2": "http://127.0.0.1:32381/floor.json?line=local"
+  },
+  "reviewers": {
+    "supervisor": {
+      "lines": ["twin"],
+      "heartbeat": "~/.local/share/forge-c/twin-omniverse/state/supervisor/twin-tim-campaign.json"
+    },
+    "maintainer": {
+      "lines": ["twin"],
+      "heartbeat": "~/.local/share/forge-c/twin-omniverse/state/supervisor/twin-tim-maintainer.json"
+    }
+  }
+}

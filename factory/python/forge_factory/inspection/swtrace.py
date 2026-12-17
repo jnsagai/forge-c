@@ -200,9 +200,38 @@ def parse_units(text: str) -> list[dict]:
         if s:
             body = s.group(2)
             tr = re.search(r"Traces?\s*:\s*(.*)$", body, re.I)
-            cur["specs"].append({"id": s.group(1), "text": re.sub(r"\s*Traces?\s*:.*$", "", body, flags=re.I).strip(),
-                                 "swrs": sorted(set(SWR_RX.findall(tr.group(1)))) if tr else []})
+            statement = (body[:tr.start()] if tr else body).strip()
+            operation = re.search(r"\s+Operation\s*:\s*(.*)$", statement, re.I)
+            spec = {"id": s.group(1), "text": (statement[:operation.start()] if operation else statement).strip(),
+                    "swrs": sorted(set(SWR_RX.findall(tr.group(1)))) if tr else []}
+            if tr:
+                scenarios = sorted(set(re.findall(r"\bSC_[A-Z][A-Z0-9_]*_\d+\b", tr.group(1))))
+                if scenarios:
+                    spec["architecture_parents"] = scenarios
+            if operation:
+                spec["operation"] = operation.group(1).strip().strip("`")
+            cur["specs"].append(spec)
     return units
+
+
+def specification_operation(unit: dict, spec: dict) -> str:
+    """Resolve the reviewed obligation's operation without using implementation or test behavior."""
+    from . import ears
+
+    owned = unit["functions"]
+    matched = ears.match(spec["text"])
+    subject = matched[1]["system"].strip() if matched else ""
+    actor = re.sub(r"^(?:function|operation|API)\s+|\s+(?:function|operation|API)$", "", subject, flags=re.I)
+    if "operation" in spec:
+        target = spec["operation"]
+        if target not in owned or (actor in owned and target != actor):
+            raise ValueError(f"UNIT:SPEC_OPERATION_CONFLICT:{spec['id']}:{target}")
+        return target
+    if actor in owned:
+        return actor
+    if len(owned) == 1:
+        return owned[0]
+    raise ValueError(f"UNIT:SPEC_OPERATION_REQUIRED:{spec['id']} (name its API as the EARS subject or add Operation: <API>)")
 
 
 def _plantuml_jar() -> Path | None:
@@ -214,22 +243,44 @@ def render_ok(puml: Path) -> tuple[bool, str]:
     jar = _plantuml_jar()
     if jar is None or not shutil.which("java"):
         return False, "PLANTUML_NOT_AVAILABLE"
-    with tempfile.TemporaryDirectory() as td:
-        r = subprocess.run(["java", "-Djava.awt.headless=true", "-jar", str(jar), "-tsvg", "-failfast2", "-o", td,
-                            str(puml)], capture_output=True, text=True, timeout=120)
-    if r.returncode == 0:
-        return True, ""
-    # CAPA-033 (r115): 'No diagram found' alone did not tell the author what to fix: add the syntax-check line
-    syn = subprocess.run(["java", "-Djava.awt.headless=true", "-jar", str(jar), "-syntax"], input=puml.read_text(
-        errors="replace"), capture_output=True, text=True, timeout=120)
-    detail = " ".join(syn.stdout.split())[:120]
+    java = ["java", "-Djava.awt.headless=true", "-DPLANTUML_SECURITY_PROFILE=SANDBOX", "-jar", str(jar)]
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            r = subprocess.run([*java, "-tsvg", "-failfast2", "-o", td, str(puml)],
+                               capture_output=True, text=True, timeout=120)
+            if r.returncode == 0:
+                return (True, "") if any(Path(td).glob("*.svg")) else (False, "PLANTUML_NO_RENDERED_VIEW")
+        # CAPA-033 (r115): report the actual syntax line so the author can repair the existing draft.
+        syn = subprocess.run([*java, "-syntax"], input=puml.read_text(errors="replace"),
+                             capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        return False, "PLANTUML_RENDER_TIMEOUT"
+    syntax = syn.stdout.partition("\nERROR\n")
+    detail = " ".join(("ERROR\n" + syntax[2] if syntax[1] else syn.stdout).split())[:120]
     text = puml.read_text(errors="replace")
     first = text.lstrip()[:12]
     hint = "" if first.startswith("@startuml") else " (the file must start with @startuml and end with @enduml)"
     located = _syntax_location(syn.stdout, text)
     if located:  # CAPA-139: the actionable part first - the file line, its text and the likely cause
         return False, f"{located}{hint}; syntax: {detail}"
-    return False, f"{' '.join((r.stderr or r.stdout).split())[:80]}; syntax: {detail}{hint}"
+    return False, f"syntax: {detail}{hint}; {' '.join((r.stderr or r.stdout).split())[:80]}"
+
+
+def unit_render_findings(ws: Path, checked=()) -> list[str]:
+    """Check supplemental detailed-design views in the same author freeze gate."""
+    root = ws / DESIGN_DIR
+    if not root.resolve().is_relative_to(ws.resolve()):
+        return [f"UNIT:DESIGN_OUTSIDE_SCOPE:{DESIGN_DIR}"]
+    findings = []
+    for path in sorted(set(root.rglob("*.puml")) - set(checked)):
+        relative = path.relative_to(ws).as_posix()
+        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+            findings.append(f"UNIT:DESIGN_OUTSIDE_SCOPE:{relative}")
+            continue
+        passed, issue = render_ok(path)
+        if not passed:
+            findings.append(f"UNIT:DESIGN_RENDER_FAILED:{relative}:{issue[:200]}")
+    return findings
 
 
 _ACTIVITY_KEYWORD_AS_ACTION = re.compile(
@@ -259,7 +310,7 @@ def _syntax_location(syntax_out: str, text: str) -> str:
     return out
 
 
-def unit_reqif(unit: dict, swr_text: dict[str, str]) -> str:
+def unit_reqif(unit: dict, swr_text: dict[str, str], architecture_text: dict[str, str] | None = None) -> str:
     """ReqIF 1.2 for ONE unit: USPEC objects, the SWR objects they refine, 'refines' relations."""
     def _id(*parts: str) -> str:
         return "_" + hashlib.sha256("|".join(parts).encode()).hexdigest()[:24]
@@ -267,7 +318,7 @@ def unit_reqif(unit: dict, swr_text: dict[str, str]) -> str:
     a, T = quoteattr, "2026-01-01T00:00:00Z"
     dt = _id("DT", "string")
     sot_u, sot_r, srt, st = _id("SOT", "uspec"), _id("SOT", "swr"), _id("SRT", "refines"), _id("ST", unit["id"])
-    ad = {k: _id("AD", k) for k in ("ForeignID", "Text", "Unit", "SWC", "rForeignID", "rText")}
+    ad = {k: _id("AD", k) for k in ("ForeignID", "Text", "Unit", "SWC", "Operation", "rForeignID", "rText", "aForeignID", "aText")}
 
     def attr(k: str, name: str) -> str:
         return (f'<ATTRIBUTE-DEFINITION-STRING IDENTIFIER="{ad[k]}" LAST-CHANGE="{T}" LONG-NAME={a(name)}><TYPE>'
@@ -278,10 +329,14 @@ def unit_reqif(unit: dict, swr_text: dict[str, str]) -> str:
         return (f'<ATTRIBUTE-VALUE-STRING THE-VALUE={a(v)}><DEFINITION><ATTRIBUTE-DEFINITION-STRING-REF>{ad[k]}'
                 f'</ATTRIBUTE-DEFINITION-STRING-REF></DEFINITION></ATTRIBUTE-VALUE-STRING>')
 
+    explicit = any(s.get("operation") for s in unit["specs"])
+    def operation_attr(spec):
+        return val("Operation", spec["operation"]) if spec.get("operation") else ""
+
     swrs = sorted({r for s in unit["specs"] for r in s["swrs"]})
     objs = [f'<SPEC-OBJECT IDENTIFIER="{_id("SO", s["id"])}" LAST-CHANGE="{T}" LONG-NAME={a(s["id"])}><VALUES>'
             f'{val("ForeignID", s["id"])}{val("Text", s["text"])}{val("Unit", unit["id"])}{val("SWC", unit["swc"] or "")}'
-            f'</VALUES><TYPE><SPEC-OBJECT-TYPE-REF>{sot_u}</SPEC-OBJECT-TYPE-REF></TYPE></SPEC-OBJECT>'
+            f'{operation_attr(s)}</VALUES><TYPE><SPEC-OBJECT-TYPE-REF>{sot_u}</SPEC-OBJECT-TYPE-REF></TYPE></SPEC-OBJECT>'
             for s in unit["specs"]]
     objs += [f'<SPEC-OBJECT IDENTIFIER="{_id("SWR", r)}" LAST-CHANGE="{T}" LONG-NAME={a(r)}><VALUES>'
              f'{val("rForeignID", r)}{val("rText", swr_text.get(r, ""))}</VALUES><TYPE><SPEC-OBJECT-TYPE-REF>{sot_r}'
@@ -290,6 +345,25 @@ def unit_reqif(unit: dict, swr_text: dict[str, str]) -> str:
             f'{_id("SO", s["id"])}</SPEC-OBJECT-REF></SOURCE><TARGET><SPEC-OBJECT-REF>{_id("SWR", r)}</SPEC-OBJECT-REF>'
             f'</TARGET><TYPE><SPEC-RELATION-TYPE-REF>{srt}</SPEC-RELATION-TYPE-REF></TYPE></SPEC-RELATION>'
             for s in unit["specs"] for r in s["swrs"]]
+    scenarios = sorted({parent for spec in unit["specs"] for parent in spec.get("architecture_parents", [])})
+    scenario_type = _id("SOT", "architecture scenario")
+    scenario_relation = _id("SRT", "refines architecture scenario")
+    scenario_types = ""
+    if scenarios:
+        scenario_types = (f'<SPEC-OBJECT-TYPE IDENTIFIER="{scenario_type}" LAST-CHANGE="{T}" LONG-NAME="Architectural Scenario">'
+                          f'<SPEC-ATTRIBUTES>{attr("aForeignID", "ReqIF.ForeignID")}{attr("aText", "ReqIF.Text")}</SPEC-ATTRIBUTES>'
+                          f'</SPEC-OBJECT-TYPE><SPEC-RELATION-TYPE IDENTIFIER="{scenario_relation}" LAST-CHANGE="{T}" '
+                          'LONG-NAME="refines architecture scenario"/>')
+        for parent in scenarios:
+            objs.append(f'<SPEC-OBJECT IDENTIFIER="{_id("SC", parent)}" LAST-CHANGE="{T}" LONG-NAME={a(parent)}><VALUES>'
+                        f'{val("aForeignID", parent)}{val("aText", (architecture_text or {}).get(parent, parent))}</VALUES>'
+                        f'<TYPE><SPEC-OBJECT-TYPE-REF>{scenario_type}</SPEC-OBJECT-TYPE-REF></TYPE></SPEC-OBJECT>')
+        for spec in unit["specs"]:
+            for parent in spec.get("architecture_parents", []):
+                rels.append(f'<SPEC-RELATION IDENTIFIER="{_id("SR", spec["id"], parent)}" LAST-CHANGE="{T}">'
+                            f'<SOURCE><SPEC-OBJECT-REF>{_id("SO", spec["id"])}</SPEC-OBJECT-REF></SOURCE>'
+                            f'<TARGET><SPEC-OBJECT-REF>{_id("SC", parent)}</SPEC-OBJECT-REF></TARGET>'
+                            f'<TYPE><SPEC-RELATION-TYPE-REF>{scenario_relation}</SPEC-RELATION-TYPE-REF></TYPE></SPEC-RELATION>')
     hier = "".join(f'<SPEC-HIERARCHY IDENTIFIER="{_id("SH", s["id"])}" LAST-CHANGE="{T}"><OBJECT><SPEC-OBJECT-REF>'
                    f'{_id("SO", s["id"])}</SPEC-OBJECT-REF></OBJECT></SPEC-HIERARCHY>' for s in unit["specs"])
     title = f"Unit specification {unit['id']} {unit['name']}".strip()
@@ -305,11 +379,11 @@ def unit_reqif(unit: dict, swr_text: dict[str, str]) -> str:
             'MAX-LENGTH="4096"/></DATATYPES><SPEC-TYPES>'
             f'<SPEC-OBJECT-TYPE IDENTIFIER="{sot_u}" LAST-CHANGE="{T}" LONG-NAME="Unit Specification Item">'
             f'<SPEC-ATTRIBUTES>{attr("ForeignID", "ReqIF.ForeignID")}{attr("Text", "ReqIF.Text")}{attr("Unit", "Unit")}'
-            f'{attr("SWC", "SWC")}</SPEC-ATTRIBUTES></SPEC-OBJECT-TYPE>'
+            f'{attr("SWC", "SWC")}{attr("Operation", "Operation") if explicit else ""}</SPEC-ATTRIBUTES></SPEC-OBJECT-TYPE>'
             f'<SPEC-OBJECT-TYPE IDENTIFIER="{sot_r}" LAST-CHANGE="{T}" LONG-NAME="Software Requirement">'
             f'<SPEC-ATTRIBUTES>{attr("rForeignID", "ReqIF.ForeignID")}{attr("rText", "ReqIF.Text")}</SPEC-ATTRIBUTES>'
             f'</SPEC-OBJECT-TYPE>'
-            f'<SPEC-RELATION-TYPE IDENTIFIER="{srt}" LAST-CHANGE="{T}" LONG-NAME="refines"/>'
+            f'{scenario_types}<SPEC-RELATION-TYPE IDENTIFIER="{srt}" LAST-CHANGE="{T}" LONG-NAME="refines"/>'
             f'<SPECIFICATION-TYPE IDENTIFIER="{st}" LAST-CHANGE="{T}" LONG-NAME="Unit Specification"/></SPEC-TYPES>'
             f'<SPEC-OBJECTS>{"".join(objs)}</SPEC-OBJECTS>'
             + (f'<SPEC-RELATIONS>{"".join(rels)}</SPEC-RELATIONS>' if rels else "")
@@ -373,6 +447,7 @@ def check_units(ws: Path, arch_model: dict | None = None, render: bool = True, e
     # CAPA-028: the scaffold's placeholder markers must all be replaced by the author
     f += [f"UNIT:SPEC_TODO:{s['id']}" for u in units for s in u["specs"] if "TODO" in s["text"]]
     f += [f"UNIT:UNIT_TODO:{u['id']}" for u in units if "TODO" in u["name"]]
+    rendered = set()
     for u in units:
         if u["swc"] not in dev:
             f.append(f"UNIT:SWC_NOT_DEVELOPED_HERE:{u['id']}:{u['swc']}")
@@ -408,8 +483,11 @@ def check_units(ws: Path, arch_model: dict | None = None, render: bool = True, e
                 f.append(f"UNIT:DESIGN_MISSING_SPEC_REF:{u['id']}:{','.join(missing_spec[:3])}")
             if render:
                 ok, why = render_ok(design)
+                rendered.add(design)
                 if not ok:
                     f.append(f"UNIT:DESIGN_RENDER_FAILED:{u['id']}:{why[:200]}")  # CAPA-139: was [:80]
+    if render:
+        f += unit_render_findings(ws, checked=rendered)
     refined = {r for u in units for s in u["specs"] for r in s["swrs"]}
     allocated_dev = {r for s in dev for r in model.get("allocation", {}).get(s, [])}
     comp = component_constraints(ws)

@@ -1197,6 +1197,7 @@ def run(
     from .inspection.provided_early_code import enabled as early_provided_code_enabled
 
     structured = local_profile_structured(local, manifest, model)
+    from .inspection import process_acceptance
     from .inspection.partial import MARKER, TERMINAL_DEFAULT_MARKER, in_scope, terminal_scope
 
     if (structured and structured.get("two_phase_inspection") and not structured.get("demonstration")
@@ -1205,9 +1206,27 @@ def run(
         if terminal_scope(manifest):
             structured["partial_inspection_terminal"] = True
             manifest[MARKER] = TERMINAL_DEFAULT_MARKER
+            if (acceptance := process_acceptance.binding(manifest)) is not None:
+                manifest[process_acceptance.MARKER] = acceptance
         else:
             manifest[MARKER] = 1
         (ws / ".forge-run/manifest.json").write_text(pretty_json(manifest))
+    if local and not (acp_authors or acp_inspectors or (structured or {}).get("demonstration")):
+        from .inspection import native_process_acceptance
+        from .inspection.engine import PHASES, Store
+
+        active = phases or PHASES
+        planned = [phase for phase in active
+                   if not stop_after or PHASES.index(phase) <= PHASES.index(stop_after)]
+        bindings = native_process_acceptance.bind(Store(ws), manifest, planned)
+        if bindings:
+            if structured is None:
+                structured = {"phases": [], "inspect_phases": [], "model": model}
+            structured["inspect_phases"] = [phase for phase in PHASES
+                                            if phase in bindings or phase in structured["inspect_phases"]]
+            manifest[native_process_acceptance.MARKER] = bindings
+            structured["phase_acceptance"] = list(bindings)
+            (ws / ".forge-run/manifest.json").write_text(pretty_json(manifest))
     graph, nodes = build(
         wo,
         goal=f"{manifest['driver']} for {manifest['target'].get('part_number')} (offline review)",
@@ -1337,7 +1356,7 @@ def run(
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--example", type=Path, required=True)
+    ap.add_argument("--example", type=Path)
     ap.add_argument("--purpose", choices=("DEVELOPMENT", "FORMAL_REVIEW", "ASPICE_ONLY", "QM"), default="DEVELOPMENT",
                     help="development defers SSA/TAA signatures; QM selects owner-classified quality management; ASPICE_ONLY excludes safety assurance; "
                          "formal review retains strict policy")
@@ -1411,7 +1430,23 @@ def main(argv: list[str] | None = None) -> int:
                     help="full canonical upstream defect/review snapshot hash; requires --rework-source-phase")
     ap.add_argument("--target-proof-carry-promotion", type=Path,
                     help="explicit bounded JSON reference to an exact eligible creator-to-consumer CRE registry row; not a decision document")
+    ap.add_argument("--swe3-from", type=Path, help="sealed aligned SWE.2 architecture for a grouped vendor SWE.3 order")
+    ap.add_argument("--swe3-previous", type=Path, help="prior grouped SWE.3 detailed-design directory for verified reuse")
+    ap.add_argument("--swe3-pilot-operation", action="append", default=[], help="explicit qualification-only operation")
+    ap.add_argument("--swe3-through", default="handoff", help="last stage of a qualification-only order")
     a = ap.parse_args(argv)
+    if a.swe3_from:
+        from .lrtx.swe3_order import launch
+
+        if (a.purpose != "ASPICE_ONLY" or a.stop_after != "SWE.3" or not a.profile or a.resume_from or a.example
+                or a.durable_launch or a.rework_from or a.intake_only):
+            ap.error("--swe3-from requires --purpose ASPICE_ONLY, --stop-after SWE.3 and --profile")
+        rid = launch(a.wo, a.swe3_from, a.profile, pilot=a.swe3_pilot_operation, through=a.swe3_through,
+                     previous=a.swe3_previous)
+        print(json.dumps({"work_order": a.wo, "fabro_run_id": rid, "phase": "SWE.3", "status": "ADMITTED"}))
+        return 0
+    if not a.example or a.swe3_pilot_operation or a.swe3_previous or a.swe3_through != "handoff":
+        ap.error("select an --example or supply an explicit --swe3-from order")
     quality = json.loads(a.quality.read_text()) if a.quality else None
     from .afo.durable import Refused
     from .afo.line_liveness import ClaimUncertain
