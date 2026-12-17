@@ -11,17 +11,25 @@ from .durable import Refused
 from .mission_ledger import MissionLedger
 
 
-def reserve(store, binding, body, *, eff=None, measurement=None):
-    from . import local_agent
-    from .policy import load
+def require_binding_access(store, binding):
+    from .product_job import require_model_access
 
-    eff = eff or load()
     if (
         not isinstance(binding, dict)
         or not {"job_id", "nonce", "request_id"} <= set(binding)
         or not set(binding) <= {"job_id", "nonce", "request_id", "role"}
+        or not isinstance(binding["job_id"], str)
     ):
         raise Refused("GENERATION_BINDING_REQUIRED")
+    require_model_access(store, binding["job_id"])
+
+
+def reserve(store, binding, body, *, eff=None, measurement=None):
+    from . import local_agent
+    from .policy import load
+
+    require_binding_access(store, binding)
+    eff = eff or load()
     product = binding["job_id"].startswith("afo-product-")
     if product:
         from types import SimpleNamespace
@@ -179,12 +187,20 @@ def start(store, rec, body):
     from .durable import digest
     from .policy import load
 
-    eff = load()
+    from .product_job import _require_model_access_in
+
     with store.tx() as c:
+        pending = c.execute("SELECT job_id FROM afo_request_ledger WHERE request_id=?", (rec["request_id"],)).fetchone()
+        if pending is None:
+            raise Refused("REQUEST_START_FENCED")
+        _require_model_access_in(c, pending["job_id"])
+        if pending["job_id"] != rec["job_id"]:
+            raise Refused("REQUEST_START_FENCED")
         if rec["job_id"].startswith("afo-product-"):
             row = c.execute("SELECT record FROM afo_product_jobs WHERE job_id=?", (rec["job_id"],)).fetchone()
         else:
             row = c.execute("SELECT record FROM afo_local_agent_jobs WHERE job_id=?", (rec["job_id"],)).fetchone()
+    eff = load()
     job = json.loads(row[0]) if row else {}
     order = store.order(job["order_id"]) if job else None
     line_product = rec["job_id"].startswith("afo-product-") and job.get("line_role_authority_ref")
@@ -221,4 +237,4 @@ def start(store, rec, body):
                  else local_agent.authorized(order, eff, job["model"]))
         )
 
-    return MissionLedger(store).start_request(rec["request_id"], authorize=authorized)
+    return MissionLedger(store).start_request(rec["request_id"], authorize=authorized, expected_job_id=rec["job_id"])

@@ -615,7 +615,7 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
             "afo_attempts": 0, "afo_outbox": 0}
 
 
-def rehearse_private_claim(root, primary, peer, instance, data):
+def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False):
     _, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -634,8 +634,9 @@ def rehearse_private_claim(root, primary, peer, instance, data):
     arguments = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
                  "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1"]
 
-    def invoke(payload, expected=0):
-        result = subprocess.run(executable + payload + arguments, cwd=REPO_ROOT, capture_output=True,
+    def invoke(payload, expected=0, *, booking=False):
+        extra = ["--reserve-private-product"] if booking else []
+        result = subprocess.run(executable + payload + arguments + extra, cwd=REPO_ROOT, capture_output=True,
                                 text=True, timeout=30, check=False)
         assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
         return json.loads(result.stdout) if result.stdout else None
@@ -650,6 +651,8 @@ def rehearse_private_claim(root, primary, peer, instance, data):
             rows = {table: offline.execute(f"SELECT * FROM {table}").fetchall() for table in (
                 "afo_schema_version", "afo_work_orders", "afo_attempts", "afo_commands_outbox",
                 "afo_execution_evidence", "afo_missions", "afo_mission_orders", "afo_leases", "afo_lifecycle_events",
+                "afo_product_jobs", "afo_mission_executions", "afo_execution_liveness", "afo_resource_ownership",
+                "afo_request_ledger",
             )}
             rows["sqlite_schema"] = offline.execute(
                 "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"
@@ -708,10 +711,68 @@ conductor.main()
     assert invoke(["-m", "forge_factory.afo.conductor"]) == expected
     assert submit_prepared_launch(root, REPO_ROOT, request) == (order_id, False)
     assert snapshot("after-replay") == committed
+    booking_evidence = {}
+    last_snapshot = committed
+    if book_product:
+        assert invoke(["-c", """
+import os
+from forge_factory.afo import conductor, product_job
+
+reserve = product_job._reserve_job_in
+
+def interrupt(*args, **kwargs):
+    reserve(*args, **kwargs)
+    os._exit(81)
+
+product_job._reserve_job_in = interrupt
+conductor.main()
+"""], 81, booking=True) is None
+        assert snapshot("after-booking-interruption") == committed
+        assert invoke(["-c", """
+import os
+from contextlib import contextmanager
+from forge_factory.afo import conductor, private_prepared_launch as prepared
+
+transaction = prepared._ParkedIntake._existing_transaction
+
+@contextmanager
+def lose_response(owner, *args, **kwargs):
+    with transaction(owner, *args, **kwargs) as result:
+        yield result
+    os._exit(82)
+
+prepared._ParkedIntake._existing_transaction = lose_response
+conductor.main()
+"""], 82, booking=True) is None
+        booked = snapshot("booked")
+        changed = {"afo_product_jobs", "afo_mission_executions", "afo_execution_liveness", "afo_resource_ownership"}
+        assert {name for name in committed if committed[name] != booked[name]} == changed
+        assert all(len(booked[name]) == 1 for name in changed)
+        job = json.loads(booked["afo_product_jobs"][0][1])
+        accounts = json.loads(booked["afo_mission_executions"][0][3])
+        live = json.loads(booked["afo_execution_liveness"][0][3])
+        ownership, = booked["afo_resource_ownership"]
+        assert job["execution_scope"] == "SWE3_INTAKE_NO_INFERENCE" and job["profile"] == native["profile"]
+        assert job["model"] == native["model"] and job["claim_sha256"] == evidence[3] and job["nonce"] == expected["nonce"]
+        assert accounts["reserved_tokens"] == accounts["charge"] == 1 and accounts["reported_tokens"] is None
+        assert live["admission_state"] == "RESERVED" and live["execution_liveness"] == "NOT_STARTED"
+        assert live["identity_state"] == "NONE" and live["native_run_ids"] == [] and live["resource_lease"] == "HELD"
+        assert (ownership[0], ownership[1], ownership[2]) == ("inference", job["job_id"], live["lease_epoch"])
+        booked_receipt = invoke(["-m", "forge_factory.afo.conductor"], booking=True)
+        assert booked_receipt == {"status": "RESERVED", "order_id": order_id, "attempt_id": expected["attempt_id"],
+                                  "job_id": job["job_id"], "nonce": expected["nonce"], "lease_epoch": live["lease_epoch"],
+                                  "replayed": True}
+        assert snapshot("after-booking-replay") == booked
+        assert not Path(job["binding"]).exists() and not (detail / "stages/intake.json").exists()
+        last_snapshot = booked
+        booking_evidence = {"booking_pre_commit_exit": 81, "booking_post_commit_exit": 82, "booking_replayed": True,
+                            "job_state": live["admission_state"], "execution_state": live["execution_liveness"],
+                            "lease_epoch": live["lease_epoch"], "booked_tokens": accounts["reserved_tokens"],
+                            "request_rows": len(booked["afo_request_ledger"])}
     intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
-    stopped = invoke(["-m", "forge_factory.afo.conductor"], 1)
+    stopped = invoke(["-m", "forge_factory.afo.conductor"], 1, booking=book_product)
     assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
-    assert snapshot("after-stop") == committed
+    assert snapshot("after-stop") == last_snapshot
     attempt, = committed["afo_attempts"]
     command, = committed["afo_commands_outbox"]
     assert attempt[0:4] == (expected["attempt_id"], order_id, 1, "DISPATCH_PENDING")
@@ -735,7 +796,7 @@ conductor.main()
             "exact_replay": True, "malformed_worker_grant": bad_grant["rejected"], "stopped_replay": stopped["rejected"],
             "attempt_state": "DISPATCH_PENDING", "command_state": "IN_FLIGHT",
             "prepared_files_unchanged": len(prepared_files), "worker_records_unchanged": len(worker_files),
-            "cre_journal_unchanged": True, "original_runs": 0, "peer_runs": 0}
+            "cre_journal_unchanged": True, "original_runs": 0, "peer_runs": 0, **booking_evidence}
 
 
 def main():
@@ -748,6 +809,7 @@ def main():
     exercise.add_argument("--worker-proof", action="store_true")
     exercise.add_argument("--claim-journal-proof", action="store_true")
     exercise.add_argument("--claim-proof", action="store_true")
+    exercise.add_argument("--reservation-proof", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -792,8 +854,8 @@ def main():
                 result = rehearse_worker_proof(root, primary, peer, captured, data)
             elif args.claim_journal_proof:
                 result = rehearse_claim_journal(root, primary, peer, captured, data)
-            elif args.claim_proof:
-                result = rehearse_private_claim(root, primary, peer, captured, data)
+            elif args.claim_proof or args.reservation_proof:
+                result = rehearse_private_claim(root, primary, peer, captured, data, book_product=args.reservation_proof)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port

@@ -247,7 +247,10 @@ class MissionLedger:
     ) -> dict:
         if any(type(n) is not int or n < 0 for n in (input_tokens, output_cap)):
             raise Refused("REQUEST_LIMIT_INVALID")
+        from .product_job import _require_model_access_in
+
         with self.store.tx() as c:
+            _require_model_access_in(c, job_id)
             old = c.execute("SELECT record FROM afo_request_ledger WHERE request_id=?", (request_id,)).fetchone()
             if old:
                 rec = json.loads(old[0])
@@ -317,12 +320,21 @@ class MissionLedger:
             )
             return {**rec, "replay": False}
 
-    def start_request(self, request_id, *, authorize):
+    def start_request(self, request_id, *, authorize, expected_job_id=None):
+        from .product_job import _require_model_access_in
+
         with self.store.tx() as c:
-            row = c.execute("SELECT record,state FROM afo_request_ledger WHERE request_id=?", (request_id,)).fetchone()
-            if not row or row["state"] != "RESERVED":
+            row = c.execute("SELECT record,state,job_id,mission_id FROM afo_request_ledger WHERE request_id=?",
+                            (request_id,)).fetchone()
+            if not row:
                 raise Refused("REQUEST_START_FENCED")
+            _require_model_access_in(c, row["job_id"])
             rec = json.loads(row["record"])
+            if (row["state"] != "RESERVED" or not isinstance(rec, dict)
+                    or (rec.get("request_id"), rec.get("job_id"), rec.get("mission_id"))
+                    != (request_id, row["job_id"], row["mission_id"])
+                    or (expected_job_id is not None and row["job_id"] != expected_job_id)):
+                raise Refused("REQUEST_START_FENCED")
             if c.execute(
                 "SELECT 1 FROM afo_execution_evidence WHERE job_id=? AND kind='GENERATION_FENCE'", (rec["job_id"],)
             ).fetchone():

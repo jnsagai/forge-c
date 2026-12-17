@@ -12,6 +12,7 @@ from .durable import Refused, canonical, digest, immutable_json
 from .execution_lifecycle import Executions
 from .mission_ledger import MissionLedger
 from .mission_lifetime import end as mission_end
+from .queue import PRIVATE_INTAKE_SCOPE
 
 
 def product_workspace(attempt, work_order):
@@ -195,6 +196,35 @@ def resolve(store, job_id):
     return job
 
 
+def require_model_access(store, job_id):
+    if isinstance(job_id, str) and job_id.startswith("afo-product-"):
+        with store.tx() as c:
+            _require_model_access_in(c, job_id, required=True)
+
+
+def _require_model_access_in(c, job_id, *, required=False):
+    if not isinstance(job_id, str) or not job_id.startswith("afo-product-"):
+        return
+    row = c.execute("SELECT record FROM afo_product_jobs WHERE job_id=?", (job_id,)).fetchone()
+    if row is None:
+        if required:
+            raise Refused("PRODUCT_JOB_UNBOUND")
+        return
+    try:
+        job = json.loads(row[0])
+    except (ValueError, TypeError) as exc:
+        raise Refused("PRODUCT_JOB_UNBOUND") from exc
+    if not isinstance(job, dict) or job.get("job_id") != job_id:
+        raise Refused("PRODUCT_JOB_UNBOUND")
+    order = c.execute("SELECT launch_scope FROM afo_work_orders WHERE order_id=?", (job.get("order_id"),)).fetchone()
+    if _no_inference_scope(job, order[0] if order is not None else None):
+        raise Refused("PRIVATE_PREPARED_INFERENCE_REFUSED")
+
+
+def _no_inference_scope(job, launch_scope):
+    return PRIVATE_INTAKE_SCOPE in (job.get("execution_scope"), launch_scope)
+
+
 def from_native(store, native_id, *, client=None):
     with store.tx() as c:
         rows = c.execute("SELECT record FROM afo_execution_liveness").fetchall()
@@ -217,6 +247,7 @@ def from_native(store, native_id, *, client=None):
                 client.close()
         labels = native.get("labels") or {}
         job_id = labels.get("afo_agent")
+        require_model_access(store, job_id)
         execution = Executions(store).get(job_id) if job_id else None
         if (
             not execution
@@ -233,6 +264,7 @@ def from_native(store, native_id, *, client=None):
     if len(matches) != 1 or matches[0]["identity_state"] != "CONFIRMED":
         raise Refused("NATIVE_REQUEST_IDENTITY_UNCONFIRMED")
     rec = matches[0]
+    require_model_access(store, rec["job_id"])
     return {"job_id": rec["job_id"], "nonce": rec["launch_nonce"]}
 
 
@@ -248,10 +280,12 @@ def reconcile(store, eff, client, *, job_ids=None):
             jobs = [json.loads(r[0]) for jid in job_ids if
                     (r := c.execute("SELECT record FROM afo_product_jobs WHERE job_id=?", (jid,)).fetchone())]
     for job in jobs:
+        order = store.order(job["order_id"])
+        if _no_inference_scope(job, order.get("launch_scope") if order else None):
+            continue
         rec = ex.get(job["job_id"])
         if not rec:
             continue
-        order = store.order(job["order_id"])
         rec = _failed_outcome(ex, job, rec, order)
         if rec["resource_lease"] == "RELEASED":
             continue

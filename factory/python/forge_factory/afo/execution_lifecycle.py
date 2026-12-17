@@ -41,7 +41,17 @@ class Executions:
                 raise Refused("EXECUTION_IDENTITY_REBOUND")
             return old
         epoch = MissionLedger(self.store)._acquire_inference_in(c, job_id, mission_id)
-        rec = {
+        rec = self._reserved_record(job_id, mission_id, nonce, epoch)
+        validate("execution-lifecycle", rec)
+        c.execute(
+            "INSERT INTO afo_execution_liveness VALUES (?,?,?,?)",
+            (rec["execution_id"], job_id, mission_id, canonical(rec).decode()),
+        )
+        return rec
+
+    @staticmethod
+    def _reserved_record(job_id: str, mission_id: str, nonce: str, epoch: int) -> dict:
+        return {
             "schema_version": "1.0",
             "mission_id": mission_id,
             "job_id": job_id,
@@ -64,12 +74,6 @@ class Executions:
             "outcome_evidence_ref": None,
             "last_reconciled_at": None,
         }
-        validate("execution-lifecycle", rec)
-        c.execute(
-            "INSERT INTO afo_execution_liveness VALUES (?,?,?,?)",
-            (rec["execution_id"], job_id, mission_id, canonical(rec).decode()),
-        )
-        return rec
 
     def _write(self, rec: dict, expected_revision: int) -> dict:
         validate("execution-lifecycle", rec)

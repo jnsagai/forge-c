@@ -244,19 +244,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--private-prepared-root", type=Path)
     ap.add_argument("--private-envelope", type=Path)
     ap.add_argument("--private-worker-grant")
+    ap.add_argument("--reserve-private-product", action="store_true")
     a = ap.parse_args(argv)
     private = (a.private_prepared_root, a.private_envelope, a.private_worker_grant)
-    if any(value is not None for value in private):
+    if a.reserve_private_product or any(value is not None for value in private):
         if not all(private) or a.max_cycles != 1:
             ap.error("Private claim requires the root, envelope, worker grant and --max-cycles 1")
         from ..common import REPO_ROOT
         from .durable import Refused
-        from .private_prepared_launch import claim_prepared_launch, read_prepared_envelope
+        from .private_prepared_launch import claim_prepared_launch, read_prepared_envelope, reserve_prepared_product
         from .queue import QueueError
 
         try:
             envelope = read_prepared_envelope(a.private_envelope)
-            result = claim_prepared_launch(a.private_prepared_root, REPO_ROOT, envelope, a.private_worker_grant)
+            action = reserve_prepared_product if a.reserve_private_product else claim_prepared_launch
+            result = action(a.private_prepared_root, REPO_ROOT, envelope, a.private_worker_grant)
         except (Refused, QueueError) as exc:
             print(json.dumps({"rejected": exc.code}))
             return 1

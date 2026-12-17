@@ -43,6 +43,7 @@ INSTANCE_CHANGED = "PRIVATE_PREPARED_INSTANCE_CHANGED"
 EXPIRED = "PRIVATE_PREPARED_EXPIRED"
 JOURNAL_UNVERIFIED = "PRIVATE_PREPARED_JOURNAL_UNVERIFIED"
 CLAIM_HELD = "PRIVATE_PREPARED_CLAIM_HELD"
+RESERVATION_HELD = "PRIVATE_PREPARED_RESERVATION_HELD"
 COMMIT_UNKNOWN = "PRIVATE_PREPARED_COMMIT_UNKNOWN"
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -62,6 +63,8 @@ class _ProductAdmission:
     max_queued: int
     max_concurrent: int
     aging_seconds: int
+    wall_seconds: int
+    token_cap: int
 
 
 @dataclass(frozen=True)
@@ -83,6 +86,8 @@ class PreparedLaunch:
     worker_output: Path
     worker_manifest_sha256: str
     product: _ProductAdmission
+    author_model: str
+    source_revision: str
     claim_custody: _ClaimCustody | None = None
 
 
@@ -301,7 +306,8 @@ def _product_window(snapshot, envelope):
                                     request=request, now=now, base=stage, allowed_signers=signers)
             _require(decision.allow, decision.code)
     limits = (effective.get("queue.max_queued_orders"), effective.get("queue.max_concurrent_workorders"),
-              effective.get("queue.priority_aging_seconds", 3600))
+              effective.get("queue.priority_aging_seconds", 3600), effective.get("budgets.max_order_wall_seconds"),
+              effective.get("budgets.max_model_tokens_per_order"))
     _require(all(type(value) is int and value > 0 for value in limits), AUTHORITY_CHANGED)
     return (datetime.fromisoformat(grant["issued_utc"]), datetime.fromisoformat(grant["expires_utc"]),
             _ProductAdmission(ref, effective.sha256, *limits))
@@ -548,7 +554,7 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     evidence = PreparedLaunch(envelope["manifest_sha256"], manifest["request"]["order_id"], native["work_order"],
                               workspace, detail, paths["graph"], paths["toml"], paths["hook_binding"], paths["workspace_manifest"],
                               tuple(sorted(native["files"].items())), lock_id, epoch, instance, cutoff,
-                              worker_output, worker_manifest_sha256, product, claim_custody)
+                              worker_output, worker_manifest_sha256, product, native["model"], native["factory_revision"], claim_custody)
     _checkout(source, native["factory_revision"])
     _archive(snapshot, order)
     _require(_environment(snapshot.root, source, native) == environment, INPUT_CHANGED)
@@ -947,7 +953,8 @@ class _ParkedIntake:
             os.fsync(self.root_fd)
         return result
 
-    def claim(self, *, entering_commit=None):
+    @contextmanager
+    def _enrolled_queue(self):
         self._current()
         marker = _queue_xattr(self.root_fd)
         _require(marker is not None and _private_entry(self.directory, _QUEUE_PENDING) is None, _QUEUE_CUSTODY)
@@ -956,6 +963,10 @@ class _ParkedIntake:
             proof = self._authentic(_QUEUE_NAME, fd, marker)
             _require((proof["order_id"], proof["envelope_sha256"])
                      == (self.evidence.order_id, self.request_digest), _QUEUE_CUSTODY)
+            yield fd, marker
+
+    def claim(self, *, entering_commit=None):
+        with self._enrolled_queue() as (fd, marker):
             claim = _PreparedClaim(self.evidence, self.envelope, _identity(os.fstat(fd)))
 
             def verify_before_commit(connection):
@@ -982,6 +993,39 @@ class _ParkedIntake:
         return {key: receipt[key] for key in ("order_id", "attempt_id", "command_id", "nonce")} | {
             "status": "CLAIMED", "replayed": replayed,
         }
+
+    def reserve_product(self, *, entering_commit=None):
+        with self._enrolled_queue() as (fd, marker):
+            claim = _PreparedClaim(self.evidence, self.envelope, _identity(os.fstat(fd)))
+
+            def verify_before_commit(connection):
+                nonlocal authority_window
+                _require(claim.replay(connection) == receipt, CLAIM_HELD)
+                _require(reservation.read(connection) == lease_epoch, RESERVATION_HELD)
+                checked_at, authority_window = self.recheck()
+                reservation.check_deadline(checked_at)
+                if entering_commit is not None:
+                    entering_commit()
+
+            with self._existing_transaction(fd, marker, before_commit=verify_before_commit) as (store, connection, version):
+                _require(version == _CLAIM_QUEUE_VERSION, CLAIM_HELD)
+                receipt = claim.replay(connection)
+                order = claim._order(connection, code=CLAIM_HELD)
+                reservation = _PrivateReservation(self.evidence, self.envelope["model_profile"], order, receipt)
+                checked_at, authority_window = self.recheck()
+                reservation.check_deadline(checked_at)
+                lease_epoch = reservation.read(connection)
+                replayed = lease_epoch is not None
+                if not replayed:
+                    lease_epoch = reservation.book(store, connection, checked_at)
+            if replayed:
+                start, end = authority_window
+                checked_at = datetime.now(UTC)
+                _require(start <= checked_at < end, EXPIRED)
+                reservation.check_deadline(checked_at)
+        return {"status": "RESERVED", "order_id": receipt["order_id"], "attempt_id": receipt["attempt_id"],
+                "nonce": receipt["nonce"], "job_id": reservation.job["job_id"], "lease_epoch": lease_epoch,
+                "replayed": replayed}
 
     def submit(self):
         self._current()
@@ -1170,6 +1214,84 @@ class _PreparedClaim:
                      record["scheduler_epoch"], None, None, canonical(self._payload(record, record_sha)).decode()), CLAIM_HELD)
 
 
+class _PrivateReservation:
+    """Bind the existing product and inference records to one sealed no-inference claim."""
+
+    def __init__(self, checked, profile, order, receipt):
+        from .product_job import _job_id
+
+        self.job = {
+            "job_id": _job_id(receipt["attempt_id"]), "nonce": receipt["nonce"],
+            "mission_id": receipt["mission_id"], "order_id": receipt["order_id"], "attempt_id": receipt["attempt_id"],
+            "operations_epoch": receipt["operations_epoch"], "workspace": str(checked.workspace),
+            "binding": str(checked.workspace / ".forge-run/durable-binding.json"), "profile": profile,
+            "model": checked.author_model, "factory_revision": {"commit": checked.source_revision, "dirty": False},
+            "policy_sha256": checked.product.policy_sha256, "reserved_tokens": 1, "work_class": "PRODUCT",
+            "deadline_epoch": min(checked.deadline_epoch_ms / 1000, order["created_epoch"] + checked.product.wall_seconds),
+            "execution_scope": PRIVATE_INTAKE_SCOPE, "qualification_only": True, "acceptance": "UNACCEPTED",
+            "claim_sha256": digest(receipt),
+        }
+        _require(checked.product.token_cap >= self.job["reserved_tokens"], RESERVATION_HELD)
+
+    def check_deadline(self, checked_at):
+        _require(checked_at.timestamp() < self.job["deadline_epoch"], EXPIRED)
+
+    @staticmethod
+    def _only(connection, table):
+        rows = connection.execute(f"SELECT * FROM {table} LIMIT 2").fetchall()  # fixed existing table names
+        _require(len(rows) <= 1, RESERVATION_HELD)
+        return rows[0] if rows else None
+
+    def read(self, connection):
+        from .execution_lifecycle import Executions
+
+        job = self.job
+        stored = self._only(connection, "afo_product_jobs")
+        accounting = self._only(connection, "afo_mission_executions")
+        execution = self._only(connection, "afo_execution_liveness")
+        owner = connection.execute("SELECT * FROM afo_resource_ownership WHERE resource='inference'").fetchone()
+        holder = owner["holder"] if owner is not None else None
+        _require(holder in (None, job["job_id"]), "INFERENCE_EXECUTION_BUSY")
+        _require(not connection.execute(
+            "SELECT EXISTS (SELECT 1 FROM afo_request_ledger)"
+            " OR EXISTS (SELECT 1 FROM afo_resource_ownership WHERE resource='generation' AND holder IS NOT NULL)"
+            " OR EXISTS (SELECT 1 FROM afo_execution_evidence WHERE kind<>?)", (PRIVATE_CLAIM_KIND,),
+        ).fetchone()[0], RESERVATION_HELD)
+        if stored is None and accounting is None and execution is None and holder is None:
+            return None
+        _require(stored is not None and accounting is not None and execution is not None and holder is not None,
+                 RESERVATION_HELD)
+        _require(stored["job_id"] == job["job_id"] and stored["record"] == canonical(job).decode(), RESERVATION_HELD)
+        rec = _stored_object(accounting["record"], RESERVATION_HELD)
+        created_at = rec.get("created_at")
+        expected = {
+            "identity": job["job_id"], "kind": "PRODUCT", "reserved_tokens": 1, "reported_tokens": None,
+            "charge": 1, "imported": False, "evidence_refs": [], "created_at": created_at,
+        }
+        _require((accounting["identity"], accounting["mission_id"], accounting["kind"])
+                 == (job["job_id"], job["mission_id"], "PRODUCT")
+                 and isinstance(created_at, str) and canonical(expected).decode() == accounting["record"], RESERVATION_HELD)
+        epoch = owner["epoch"]
+        _require(type(epoch) is int and epoch > 0 and owner["record"] == canonical({
+            "mission_id": job["mission_id"], "lease_expiry_releases": False,
+        }).decode(), RESERVATION_HELD)
+        required = Executions._reserved_record(job["job_id"], job["mission_id"], job["nonce"], epoch)
+        _require((execution["execution_id"], execution["job_id"], execution["mission_id"], execution["record"])
+                 == (required["execution_id"], job["job_id"], job["mission_id"], canonical(required).decode()),
+                 RESERVATION_HELD)
+        return epoch
+
+    def book(self, store, connection, checked_at):
+        from .product_job import _reserve_job_in
+
+        def reject_existing(_):
+            raise Refused(RESERVATION_HELD)
+
+        _, execution = _reserve_job_in(store, connection, self.job, check_existing=reject_existing,
+                                       now=checked_at.timestamp())
+        return execution["lease_epoch"]
+
+
 @contextmanager
 def _queue_failures():
     try:
@@ -1205,6 +1327,15 @@ def submit_prepared_launch(root, source, envelope):
 
 def claim_prepared_launch(root, source, envelope, worker_grant):
     """Commit or replay one authenticated private scheduling receipt."""
+    return _prepared_queue_action(root, source, envelope, worker_grant, _ParkedIntake.claim)
+
+
+def reserve_prepared_product(root, source, envelope, worker_grant):
+    """Book the authenticated claim in the existing product and inference ledgers."""
+    return _prepared_queue_action(root, source, envelope, worker_grant, _ParkedIntake.reserve_product)
+
+
+def _prepared_queue_action(root, source, envelope, worker_grant, action):
     if os.environ.get("FORGE_DURABLE_AUTONOMY") == "1":
         raise QueueError(_QUEUE_UNAVAILABLE)
     committing = False
@@ -1219,7 +1350,7 @@ def claim_prepared_launch(root, source, envelope, worker_grant):
                 fd = os.open("conductor", DIRECTORY_FLAGS, dir_fd=root_fd)
                 try:
                     owner = _ParkedIntake(Path(root), root_fd, fd, evidence, envelope, max_queued, recheck)
-                    return owner.claim(entering_commit=entering_commit)
+                    return action(owner, entering_commit=entering_commit)
                 finally:
                     os.close(fd)
         except (sqlite3.Error, OSError) as exc:

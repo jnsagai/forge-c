@@ -1,6 +1,7 @@
 """Private queue transaction controls. Signed runtime coverage uses the disposable Fabro probe."""
 
 import errno
+import json
 import os
 import sqlite3
 from contextlib import closing, contextmanager
@@ -24,7 +25,7 @@ def parked(tmp_path):
     end = now + timedelta(minutes=3)
     envelope = {
         "request_id": "PRIVATE-CLAIM-FIXTURE", "tenant_scope": "private", "manifest_sha256": "a" * 64,
-        "input_manifest_ref": "launch.json",
+        "input_manifest_ref": "launch.json", "model_profile": "fixture-profile",
     }
     oid = queue.order_id_for(envelope["tenant_scope"], envelope["request_id"])
     instance = PrivateFabroInstance(
@@ -34,8 +35,9 @@ def parked(tmp_path):
     checked = SimpleNamespace(
         order_id=oid, manifest_sha256=envelope["manifest_sha256"], operations_epoch=6, operations_lock_id=(1, 6),
         claim_custody=prepared._ClaimCustody((1, 7), (1, 8)), worker_manifest_sha256="b" * 64,
-        product=prepared._ProductAdmission("AUTH-FIXTURE", "c" * 64, 1, 2, 3600),
+        product=prepared._ProductAdmission("AUTH-FIXTURE", "c" * 64, 1, 2, 3600, 60, 10),
         instance=instance, work_order="PRIVATE-FIXTURE", deadline_epoch_ms=int(end.timestamp() * 1000),
+        workspace=root / "workspace", author_model="fixture-author", source_revision="d" * 40,
     )
     pair = now - timedelta(seconds=1), end
     with _directory(root) as root_fd:
@@ -60,7 +62,8 @@ def _rows(owner):
             table: c.execute(f"SELECT * FROM {table}").fetchall()
             for table in ("afo_schema_version", "afo_work_orders", "afo_attempts", "afo_commands_outbox",
                           "afo_execution_evidence", "afo_missions", "afo_mission_orders", "afo_leases",
-                          "afo_lifecycle_events")
+                          "afo_lifecycle_events", "afo_product_jobs", "afo_mission_executions",
+                          "afo_execution_liveness", "afo_resource_ownership", "afo_request_ledger")
         }
 
 
@@ -332,3 +335,296 @@ def test_incomplete_private_conductor_arguments_do_not_initialize_runtime(monkey
     with pytest.raises(SystemExit) as exc:
         conductor.main(["--private-prepared-root", str(tmp_path), "--max-cycles", "1"])
     assert exc.value.code == 2
+
+
+def test_private_product_booking_uses_the_same_claim_and_replays_read_only(parked):
+    claim = parked.claim()
+    before = _rows(parked)
+    result = parked.reserve_product()
+    assert result == {"status": "RESERVED", "order_id": claim["order_id"], "attempt_id": claim["attempt_id"],
+                      "job_id": result["job_id"], "nonce": claim["nonce"], "lease_epoch": 1, "replayed": False}
+    after = _rows(parked)
+    changed = {"afo_product_jobs", "afo_mission_executions", "afo_execution_liveness", "afo_resource_ownership"}
+    assert {name for name in after if before[name] != after[name]} == changed
+    assert all(len(after[name]) == 1 for name in changed)
+    job = json.loads(after["afo_product_jobs"][0][1])
+    assert job["model"] == "fixture-author" and job["profile"] == "fixture-profile"
+    assert job["deadline_epoch"] == before["afo_work_orders"][0][10] + 60
+    assert not parked.evidence.workspace.exists()
+    assert parked.reserve_product() == {**result, "replayed": True}
+    assert _rows(parked) == after
+
+
+def test_private_product_refuses_to_book_an_unclaimed_order(parked):
+    before = _rows(parked)
+    with pytest.raises(Refused, match=prepared.CLAIM_HELD):
+        parked.reserve_product()
+    assert _rows(parked) == before
+
+
+@pytest.mark.parametrize("anomaly,code", [
+    ("orphan_generation", prepared.RESERVATION_HELD),
+    ("orphan_execution", prepared.RESERVATION_HELD),
+    ("other_inference_owner", "INFERENCE_EXECUTION_BUSY"),
+])
+def test_private_booking_refuses_conflicting_resource_records(parked, anomaly, code):
+    parked.claim()
+    with closing(sqlite3.connect(parked.path)) as c, c:
+        if anomaly == "orphan_execution":
+            c.execute("INSERT INTO afo_mission_executions VALUES ('extra','fixture','PRODUCT','{}')")
+        else:
+            c.execute("INSERT INTO afo_resource_ownership VALUES (?,?,1,'{}')",
+                      ("generation" if anomaly == "orphan_generation" else "inference", "fixture"))
+    before = _rows(parked)
+    with pytest.raises(Refused, match=code):
+        parked.reserve_product()
+    assert _rows(parked) == before
+
+
+@pytest.mark.parametrize("corruption", [
+    "DELETE FROM afo_resource_ownership WHERE resource='inference'",
+    "UPDATE afo_execution_liveness SET record=json_set(record,'$.revision',2)",
+    "UPDATE afo_mission_executions SET record=json_set(record,'$.charge',json('true'))",
+    "INSERT INTO afo_request_ledger VALUES ('unknown','does-not-match','does-not-match','RESERVED','{}')",
+])
+def test_private_booking_never_repairs_an_incomplete_or_advanced_projection(parked, corruption):
+    parked.claim()
+    parked.reserve_product()
+    with closing(sqlite3.connect(parked.path)) as c, c:
+        c.execute(corruption)
+    before = _rows(parked)
+    with pytest.raises(Refused, match=prepared.RESERVATION_HELD):
+        parked.reserve_product()
+    assert _rows(parked) == before
+
+
+@pytest.mark.parametrize("cutoff", ["signed", "wall"])
+def test_private_booking_rolls_back_if_expired_at_final_verification(parked, monkeypatch, cutoff):
+    parked.claim()
+    before = _rows(parked)
+    read = prepared._PrivateReservation.read
+    now, window = parked.recheck()
+    projection_read = False
+
+    def final_read(self, connection):
+        nonlocal projection_read
+        result = read(self, connection)
+        projection_read = result is not None
+        return result
+
+    def verify():
+        if projection_read and cutoff == "signed":
+            raise Refused(prepared.EXPIRED)
+        return (now + timedelta(seconds=61) if projection_read else now), window
+
+    monkeypatch.setattr(parked, "recheck", verify)
+    monkeypatch.setattr(prepared._PrivateReservation, "read", final_read)
+    with pytest.raises(Refused, match=prepared.EXPIRED):
+        parked.reserve_product()
+    assert _rows(parked) == before
+
+
+@pytest.mark.parametrize("error_boundary", ["commit", "close", "fsync"])
+def test_private_booking_recovers_unknown_commit_or_cleanup(parked, monkeypatch, error_boundary):
+    parked.claim()
+    open_connection, fsync = prepared._private_connection, os.fsync
+
+    @contextmanager
+    def connection_fault(*args, **kwargs):
+        with open_connection(*args, **kwargs) as connection:
+            class Connection:
+                def execute(self, sql, parameters=()):
+                    result = connection.execute(sql, parameters)
+                    if sql == "COMMIT" and error_boundary == "commit":
+                        raise sqlite3.OperationalError("fixture lost COMMIT response")
+                    return result
+
+            yield Connection()
+        if error_boundary == "close":
+            raise OSError(errno.EIO, "fixture connection close failure")
+
+    def directory_fault(fd):
+        if error_boundary == "fsync" and fd == parked.directory:
+            raise OSError(errno.EIO, "fixture directory sync failure")
+        return fsync(fd)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(prepared, "_private_connection", connection_fault)
+        scoped.setattr(os, "fsync", directory_fault)
+        with pytest.raises(queue.QueueError, match=prepared.COMMIT_UNKNOWN):
+            parked.reserve_product()
+    committed = _rows(parked)
+    assert len(committed["afo_product_jobs"]) == 1
+    assert parked.reserve_product()["replayed"] is True
+    assert _rows(parked) == committed
+
+
+def test_private_product_commit_can_finish_after_wall_cutoff_but_replay_refuses(parked, monkeypatch):
+    parked.claim()
+    now, window = parked.recheck()
+    fsync = os.fsync
+    late = False
+
+    def synchronized(fd):
+        nonlocal late
+        result = fsync(fd)
+        if fd == parked.directory:
+            late = True
+        return result
+
+    def verify():
+        return (now + timedelta(seconds=61) if late else now), window
+
+    monkeypatch.setattr(parked, "recheck", verify)
+    monkeypatch.setattr(os, "fsync", synchronized)
+    result = parked.reserve_product()
+    assert result["status"] == "RESERVED" and not result["replayed"] and late
+    before = _rows(parked)
+    with pytest.raises(Refused, match=prepared.EXPIRED):
+        parked.reserve_product()
+    assert _rows(parked) == before
+
+
+def test_private_booking_checks_replay_expiry_after_queue_close(parked, monkeypatch):
+    parked.claim()
+    parked.reserve_product()
+    now, _ = parked.recheck()
+    fsync = os.fsync
+    late = False
+
+    def synchronized(fd):
+        nonlocal late
+        result = fsync(fd)
+        if fd == parked.directory:
+            late = True
+        return result
+
+    class ReplayClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now + timedelta(seconds=61) if late else now
+
+    before = _rows(parked)
+    monkeypatch.setattr(prepared, "datetime", ReplayClock)
+    monkeypatch.setattr(os, "fsync", synchronized)
+    with pytest.raises(Refused, match=prepared.EXPIRED):
+        parked.reserve_product()
+    assert _rows(parked) == before
+
+
+def test_private_booking_reports_unknown_when_authority_teardown_fails(parked, monkeypatch):
+    parked.claim()
+
+    @contextmanager
+    def authority(*args):
+        yield parked.evidence, parked.root_fd, parked.recheck, parked.max_queued
+        raise OSError(errno.EIO, "fixture authority close failure")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(prepared, "_prepared_claim_authority", authority)
+        with pytest.raises(queue.QueueError, match=prepared.COMMIT_UNKNOWN):
+            prepared.reserve_prepared_product(parked.root, None, parked.envelope, "fixture")
+    before = _rows(parked)
+    assert parked.reserve_product()["replayed"] is True
+    assert _rows(parked) == before
+
+
+@pytest.fixture
+def offline_booking(parked, tmp_path):
+    import shutil
+
+    parked.claim()
+    booking = parked.reserve_product()
+    path = tmp_path / "offline-afo.sqlite3"
+    shutil.copyfile(parked.path, path)
+    return queue.Store(path), booking
+
+
+@pytest.mark.parametrize("route", ["explicit", "confirmed_header", "unadopted_header", "missing_product"])
+def test_private_product_gateway_refuses_before_measurement_or_adoption(offline_booking, tmp_path, monkeypatch, route):
+    import asyncio
+    import httpx
+
+    from forge_factory import llm_gateway
+    from forge_factory.afo import provider_recovery
+    from forge_factory.afo.execution_lifecycle import Executions
+    from forge_factory.fabro import client as fabro
+    from forge_factory.lrtx import request_measurement
+
+    store, booked = offline_booking
+    lookups = []
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A private product reached provider discovery, measurement, generation or legacy adoption")
+
+    def get_run(native_id):
+        lookups.append(native_id)
+        return {"labels": {"afo_agent": booked["job_id"], "afo_nonce": booked["nonce"]}}
+
+    monkeypatch.setattr(queue, "Store", lambda: store)
+    monkeypatch.setattr(provider_recovery, "current_instance", unexpected)
+    monkeypatch.setattr(request_measurement, "measure", unexpected)
+    monkeypatch.setattr(Executions, "adopt", unexpected)
+    monkeypatch.setattr(fabro, "load_token", lambda: "fixture")
+    monkeypatch.setattr(fabro, "FabroClient", lambda **kwargs: SimpleNamespace(get_run=get_run, close=lambda: None))
+    monkeypatch.setenv("FORGE_DURABLE_NATIVE_HEADER", "1")
+    monkeypatch.setenv("FORGE_GATEWAY_ROUTES", json.dumps({"fixture-author": "http://offline"}))
+    monkeypatch.setenv("FORGE_GATEWAY_REQUEST_MEASUREMENT", json.dumps({"fixture-author": request_measurement.METHOD}))
+    monkeypatch.delenv("FORGE_GATEWAY_REQUIRE_GPU", raising=False)
+    monkeypatch.delenv("FORGE_GATEWAY_MAX_INFLIGHT", raising=False)
+
+    if route != "explicit":
+        with store.tx() as c:
+            live = Executions._get_in(c, booked["job_id"])
+            live.update(admission_state="DISPATCH_INTENT_RECORDED", execution_liveness="POSSIBLY_LIVE",
+                        identity_state="UNCONFIRMED")
+            if route == "confirmed_header":
+                live.update(identity_state="CONFIRMED", execution_liveness="LIVE", native_run_ids=["fixture-native"])
+            if route == "missing_product":
+                c.execute("DELETE FROM afo_product_jobs WHERE job_id=?", (booked["job_id"],))
+            c.execute("UPDATE afo_execution_liveness SET record=? WHERE job_id=?", (json.dumps(live), booked["job_id"]))
+
+    body = {"model": "fixture-author", "messages": [{"role": "user", "content": "fixture"}], "max_tokens": 1}
+    headers = {}
+    if route == "explicit":
+        body["forge_execution"] = {"job_id": booked["job_id"], "nonce": booked["nonce"], "request_id": "fixture-request"}
+    else:
+        headers["x-session-id"] = "fixture-native"
+
+    async def send():
+        app = llm_gateway.create_app("http://offline", tmp_path / "meter.jsonl", transport=httpx.MockTransport(unexpected))
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://gateway") as client:
+            return await client.post("/v1/chat/completions", json=body, headers=headers)
+
+    response = asyncio.run(send())
+    expected = "PRODUCT_JOB_UNBOUND" if route == "missing_product" else "PRIVATE_PREPARED_INFERENCE_REFUSED"
+    assert response.status_code == 429 and response.json() == {"error": {"type": expected}}
+    assert lookups == (["fixture-native"] if route in ("unadopted_header", "missing_product") else [])
+    with store.tx() as c:
+        assert c.execute("SELECT COUNT(*) FROM afo_request_ledger").fetchone()[0] == 0
+
+
+def test_private_model_start_checks_the_persisted_request_before_caller_supplied_job(offline_booking, monkeypatch):
+    from forge_factory.afo import provider_recovery, request_admission
+    from forge_factory.afo.mission_ledger import MissionLedger
+
+    store, booked = offline_booking
+    binding = {"job_id": booked["job_id"], "nonce": booked["nonce"], "request_id": "fixture-request"}
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Private request reached provider discovery or authorization")
+
+    monkeypatch.setattr(provider_recovery, "current_instance", unexpected)
+    with pytest.raises(Refused, match="PRIVATE_PREPARED_INFERENCE_REFUSED"):
+        request_admission.reserve(store, binding, {})
+    with store.tx() as c:
+        job = json.loads(c.execute("SELECT record FROM afo_product_jobs").fetchone()[0])
+        record = {"job_id": job["job_id"], "mission_id": job["mission_id"], "request_id": binding["request_id"]}
+        c.execute("INSERT INTO afo_request_ledger VALUES (?,?,?,'RESERVED',?)",
+                  (record["request_id"], record["mission_id"], record["job_id"], json.dumps(record)))
+    with pytest.raises(Refused, match="PRIVATE_PREPARED_INFERENCE_REFUSED"):
+        request_admission.start(store, {**record, "job_id": "fixture-other-job"}, {})
+    with pytest.raises(Refused, match="PRIVATE_PREPARED_INFERENCE_REFUSED"):
+        MissionLedger(store).start_request(record["request_id"], authorize=unexpected)
+    with store.tx() as c:
+        assert c.execute("SELECT state FROM afo_request_ledger").fetchone()[0] == "RESERVED"

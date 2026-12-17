@@ -601,6 +601,7 @@ def create_app(
 
         store = Store()
         try:
+            durable.require_binding_access(store, binding)
             if body.get("model") in measurement_policy:
                 from .afo.durable import digest
                 from .afo.provider_recovery import current_instance
