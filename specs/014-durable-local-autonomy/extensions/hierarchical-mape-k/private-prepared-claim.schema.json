@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Forge-C private prepared AFO claim",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema", "order_id", "admitted_order_version", "attempt_id", "command_id", "nonce", "launch_scope",
+    "manifest_sha256", "envelope_sha256", "operations_epoch", "operations_lock_id", "scheduler_owner",
+    "scheduler_epoch", "scheduler_expires_epoch", "queue_id", "journal_id", "worker_manifest_sha256",
+    "mission_id", "mission_sha256", "fabro_instance_sha256", "product_policy_sha256", "product_grant",
+    "work_order", "dispatch_epoch"
+  ],
+  "properties": {
+    "schema": {"const": "forge-c/private-prepared-claim/1"},
+    "order_id": {"$ref": "#/$defs/orderId"},
+    "admitted_order_version": {"type": "integer", "minimum": 2},
+    "attempt_id": {"$ref": "#/$defs/attemptId"},
+    "command_id": {"$ref": "#/$defs/commandId"},
+    "nonce": {"$ref": "#/$defs/nonce"},
+    "launch_scope": {"const": "SWE3_INTAKE_NO_INFERENCE"},
+    "manifest_sha256": {"$ref": "#/$defs/sha256"},
+    "envelope_sha256": {"$ref": "#/$defs/sha256"},
+    "operations_epoch": {"type": "integer", "minimum": 1},
+    "operations_lock_id": {"$ref": "#/$defs/fileIdentity"},
+    "scheduler_owner": {"type": "string", "pattern": "^private-conductor-[1-9][0-9]*(?![\\s\\S])"},
+    "scheduler_epoch": {"type": "integer", "minimum": 1},
+    "scheduler_expires_epoch": {"type": "number", "exclusiveMinimum": 0},
+    "queue_id": {"$ref": "#/$defs/fileIdentity"},
+    "journal_id": {"$ref": "#/$defs/fileIdentity"},
+    "worker_manifest_sha256": {"$ref": "#/$defs/sha256"},
+    "mission_id": {"type": "string", "pattern": "^private-native-[a-f0-9]{64}(?![\\s\\S])"},
+    "mission_sha256": {"$ref": "#/$defs/sha256"},
+    "fabro_instance_sha256": {"$ref": "#/$defs/sha256"},
+    "product_policy_sha256": {"$ref": "#/$defs/sha256"},
+    "product_grant": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{1,63}(?![\\s\\S])"},
+    "work_order": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{1,120}(?![\\s\\S])"},
+    "dispatch_epoch": {"type": "integer", "minimum": 1}
+  },
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}(?![\\s\\S])"},
+    "orderId": {"type": "string", "pattern": "^afo-[a-f0-9]{16}(?![\\s\\S])"},
+    "attemptId": {"type": "string", "pattern": "^afo-[a-f0-9]{16}-a1(?![\\s\\S])"},
+    "commandId": {"type": "string", "pattern": "^afo-cmd-[a-f0-9]{20}(?![\\s\\S])"},
+    "nonce": {"type": "string", "pattern": "^[a-f0-9]{32}(?![\\s\\S])"},
+    "fileIdentity": {
+      "type": "array",
+      "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "integer", "minimum": 1}],
+      "items": false,
+      "minItems": 2
+    }
+  }
+}
