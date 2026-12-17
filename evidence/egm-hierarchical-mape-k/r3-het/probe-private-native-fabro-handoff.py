@@ -1284,8 +1284,20 @@ raise SystemExit(conductor.main(arguments))
     auth_file.write_bytes(canonical(auth))
     assert invoke("1", initial, 1, "wrong-token") == {"rejected": "PRIVATE_FABRO_CREDENTIAL_UNVERIFIED"}
     assert cre_rows() == ([], [])
+    server_env = primary[3] / "server.env"
+    original_env = server_env.read_bytes()
+    try:
+        server_env.write_bytes(original_env.replace(primary[2].encode(), b"fabro_dev_wrong"))
+        assert invoke("1", initial, 1, "catalog-authentication") == {
+            "rejected": "PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE",
+        }
+        assert cre_rows() == ([], [])
+    finally:
+        server_env.write_bytes(original_env)
     auth["servers"][primary[1]]["token"] = primary[2]
     auth_file.write_bytes(canonical(auth))
+    assert invoke("2", initial, 1, "competing-owner") == {"rejected": "PRIVATE_PREPARED_SCHEDULER_BUSY"}
+    assert cre_rows() == ([], [])
 
     code = {"positive": 0, "lost": 90, "postcommit": 2}[mode]
     response = invoke("1", initial, code, mode)
@@ -1335,14 +1347,18 @@ raise SystemExit(conductor.main(arguments))
     observed = load_probe("fabro-identity").wait_for(terminal, primary[0])
     if mode == "positive":
         assert response["status"] == "NATIVE_OBSERVED" and response["run_id"] == observed.run_id
-    assert not any(primary[4].get_run(observed.run_id)["usage"]["tokens"].values())
+    token_usage = primary[4].get_run(observed.run_id)["usage"]["tokens"]
+    assert not any(token_usage.values())
+    completed, = [event for event in primary[4].iter_events(observed.run_id)
+                  if event["event"] == "stage.completed" and event.get("node_id") == "intake"]
     stage = json.loads(stage_path.read_bytes())
     assert stage["order"] == native["order_sha256"] and stage["evidence"]["swe2"] == native["input_receipt"]
     assert stage["sha256"] == swe3_order.identity(stage["evidence"])
     assert sorted(path.stem for path in stage_path.parent.glob("*.json")) == ["intake"]
     assert len(primary[4].run_inventory().rows) == 1
     return {**report, "original_runs": 1, "native_run": observed.run_id, "native_state": observed.native_state,
-            "native_stage_receipt": stage["sha256"]}, committed
+            "native_stage_receipt": stage["sha256"], "native_intake_event_seq": completed["seq"],
+            "native_intake_event_sha256": digest(completed), "token_usage": token_usage}, committed
 
 
 def main():

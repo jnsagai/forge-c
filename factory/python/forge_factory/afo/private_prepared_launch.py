@@ -1861,6 +1861,7 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
                     raise Refused(JOURNAL_UNVERIFIED) from exc
                 with _queue_failures():
                     current = verify_live()
+                    _require(active, _HANDOFF_EXHAUSTED)
                     if before_pending is not None:
                         sampled = time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME)
                         now, window = owner.recheck()
@@ -1868,7 +1869,6 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
                         cutoff = min(window[1].timestamp(), current.reservation.job["deadline_epoch"],
                                      current.receipt["scheduler_expires_epoch"])
                         return cutoff - now.timestamp(), *sampled
-                _require(active, _HANDOFF_EXHAUSTED)
             finally:
                 handoff_lock.release()
 

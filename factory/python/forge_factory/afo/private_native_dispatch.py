@@ -149,13 +149,15 @@ def _run_cli(arguments, fd, workspace, environment, timeout):
         return "PRIVATE_FABRO_SPAWN_FAILED"
     while (remaining := _elapsed_budget(timeout, *sample)) > 0:
         try:
-            return "PRIVATE_FABRO_CLI_EXIT" if process.wait(timeout=min(remaining, 0.25)) else None
+            result = process.wait(timeout=min(remaining, 0.25))
         except subprocess.TimeoutExpired:
             continue
+        if _elapsed_budget(timeout, *sample) <= 0:
+            return "PRIVATE_FABRO_CLI_TIMEOUT"
+        return "PRIVATE_FABRO_CLI_EXIT" if result else None
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
-    with suppress(subprocess.TimeoutExpired):
-        process.wait(timeout=2)
+    process.wait()
     return "PRIVATE_FABRO_CLI_TIMEOUT"
 
 

@@ -4,14 +4,17 @@ import errno
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
 from forge_factory.afo import conductor, private_prepared_launch as prepared, queue
+from forge_factory.afo import private_native_dispatch as sender
 from forge_factory.afo.durable import Refused
 from forge_factory.afo.execution_lifecycle import Executions
 from forge_factory.fabro.private_observation import PrivateFabroInstance
@@ -1425,3 +1428,85 @@ def test_private_model_start_checks_the_persisted_request_before_caller_supplied
         MissionLedger(store).start_request(record["request_id"], authorize=unexpected)
     with store.tx() as c:
         assert c.execute("SELECT state FROM afo_request_ledger").fetchone()[0] == "RESERVED"
+
+
+def test_private_target_credentials_and_environment(tmp_path, monkeypatch):
+    root = tmp_path / "scope"
+    storage = root / "storage"
+    home = root / "cli-home"
+    config = home / ".fabro"
+    for path in (root, storage, home, config):
+        path.mkdir(mode=0o700)
+    instance = SimpleNamespace(storage=str(storage), base_url="http://127.0.0.1:6789")
+
+    def private_file(path, content):
+        path.write_text(content)
+        path.chmod(0o600)
+
+    secret = "fabro_dev_fixture"
+    servers = {instance.base_url: {"kind": "dev-token", "token": secret, "logged_in_at": "2026-01-01T00:00:00Z"}}
+    private_file(storage / "server.env", f"SESSION_SECRET=fixture\nFABRO_DEV_TOKEN={secret}\n")
+    auth_file = config / "auth.json"
+    private_file(auth_file, json.dumps({"servers": servers}))
+    private_file(config / "settings.toml", f'_version = 1\n[cli.target]\ntype = "http"\nurl = "{instance.base_url}/api/v1"\n')
+    monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:7777")
+    monkeypatch.setenv("FABRO_DEV_TOKEN", "ambient_credential")
+    snapshot = prepared._Snapshot(root)
+    token, environment = sender._credentials(snapshot, instance)
+    assert token == secret
+    assert environment == {"HOME": str(home), "FORGE_FABRO_HOME": str(home), "PATH": sender.os.environ["PATH"],
+                           "FABRO_SERVER": instance.base_url + "/api/v1", "LANG": "C.UTF-8",
+                           "FABRO_NO_UPGRADE_CHECK": "1", "FABRO_TELEMETRY": "off"}
+    servers["http://127.0.0.1:6788"] = servers[instance.base_url]
+    private_file(auth_file, json.dumps({"servers": servers}))
+    with pytest.raises(Refused, match=sender._CREDENTIAL):
+        sender._credentials(prepared._Snapshot(root), instance)
+    with pytest.raises(Refused, match=sender._CREDENTIAL):
+        snapshot.recheck()
+
+
+def test_detached_cli_exec_uses_the_retained_inode(tmp_path):
+    binary = tmp_path / "binary"
+    shutil.copyfile("/usr/bin/true", binary)
+    binary.chmod(0o700)
+    info = binary.stat()
+    instance = SimpleNamespace(executable=str(binary), executable_id=(info.st_dev, info.st_ino),
+                               executable_sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+    with ExitStack() as stack:
+        fd, _ = sender._pin_cli(stack, instance)
+        binary.rename(tmp_path / "original")
+        shutil.copyfile("/usr/bin/false", binary)
+        binary.chmod(0o700)
+        assert sender._run_cli([str(binary)], fd, tmp_path, {}, 2) is None
+
+
+def test_cli_timeout_reaps_its_own_process(tmp_path):
+    binary = Path("/usr/bin/sleep")
+    with binary.open("rb") as stream:
+        assert sender._run_cli([str(binary), "20"], stream.fileno(), tmp_path, {}, 0.1) == "PRIVATE_FABRO_CLI_TIMEOUT"
+    binary = Path("/usr/bin/false")
+    with binary.open("rb") as stream:
+        assert sender._run_cli([str(binary)], stream.fileno(), tmp_path, {}, 1) == "PRIVATE_FABRO_CLI_EXIT"
+
+
+def test_original_namespace_must_match():
+    foreign = SimpleNamespace(pid=os.getpid(), network_namespace="net:[0]")
+    with pytest.raises(Refused, match=sender._VENUE):
+        sender._verify_venue(foreign)
+
+
+def test_native_conductor_exit_codes_are_scoped(monkeypatch, tmp_path, capsys):
+    envelope = tmp_path / "envelope.json"
+    monkeypatch.setattr("forge_factory.afo.private_prepared_launch.read_prepared_envelope", lambda path: {"scope": "test"})
+    args = ["--private-prepared-root", str(tmp_path), "--private-envelope", str(envelope),
+            "--private-worker-grant", "grant", "--max-cycles", "1", "--dispatch-private-native"]
+    result = {"status": "SETTLEMENT_REQUIRED", "reason": "stub"}
+    monkeypatch.setattr(sender, "dispatch_private_native", lambda *args: result)
+    assert conductor.main(args) == 2
+    assert json.loads(capsys.readouterr().out) == result
+    result = {"status": "NATIVE_OBSERVED", "run_id": "test"}
+    assert conductor.main(args) == 0
+    assert json.loads(capsys.readouterr().out) == result
+    with pytest.raises(SystemExit) as incomplete:
+        conductor.main(["--dispatch-private-native"])
+    assert incomplete.value.code == 2
