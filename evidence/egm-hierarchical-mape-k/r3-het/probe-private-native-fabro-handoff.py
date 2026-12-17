@@ -336,10 +336,13 @@ def rehearse(root, primary, peer, binary, instance, data):
                 "controller_exit": controller.exitcode, "outbox": store.commands()[0]["state"], "b1_package_digest": sealed.manifest_sha256}
 
 
-def rehearse_parked_intake(root, primary, peer, instance, data):
+def rehearse_parked_intake(root, primary, peer, instance, data, *, witnessed_before_send=False):
     _, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
-    request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar)
+    journal = initialize_claim_journal(root) if witnessed_before_send else None
+    request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar,
+                                       enroll_worker=witnessed_before_send, claim_journal=journal,
+                                       authority_witness=witnessed_before_send)
     envelope = root / "operator-request.json"
     envelope.write_bytes(canonical(request))
     command = [sys.executable, "-B", "-X", f"pycache_prefix={root / 'empty-bytecode'}",
@@ -365,10 +368,14 @@ def rehearse_parked_intake(root, primary, peer, instance, data):
     for instance_row in (primary, peer):
         inventory = instance_row[4].run_inventory()
         assert inventory.fresh() and not inventory.rows
+    ended = {}
+    if witnessed_before_send:
+        intent.set("STOPPED", actor="fixture", reason="inspect witnessed predecessor after STOP")
+        ended = observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 10)
     return {"schema": "forge-c/private-native-fabro-parked-intake-probe/1", "source_revision": native["factory_revision"],
             "input_receipt": native["input_receipt"], "order_id": expected_order, "state": "QUEUED",
             "scope": rows[0][2], "envelope_sha256": rows[0][3], "events": events, "changed_prepared_files": 0,
-            "attempts": 0, "outbox": 0, "fabro_runs": 0, "idempotent_replay": True}
+            "attempts": 0, "outbox": 0, "fabro_runs": 0, "idempotent_replay": True, **ended}
 
 
 def rehearse_bound_journal(root, primary, peer, binary, instance, data):
@@ -626,10 +633,48 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
             "afo_attempts": 0, "afo_outbox": 0}
 
 
+def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, expected_version):
+    from forge_factory.afo import private_prepared_launch as prepared
+
+    protected = _historical_fingerprint(root, detail, journal, envelope)
+    launch = root / "intake/launch.json"
+    sealed = json.loads(launch.read_bytes())
+    assert sealed["schema"] == prepared.PRIVATE_PREPARED_MANIFEST_V2
+    with prepared._retained_historical_custody(root, REPO_ROOT, request) as custody:
+        assert custody.control["mode"] == "STOPPED" and custody.control["epoch"] > custody.owner.evidence.operations_epoch
+        revision = prepared._revision(os.fstat(custody.fd))
+        queue = Path(f"/proc/self/fd/{custody.owner.directory}") / "private-prepared.sqlite3"
+        with prepared._private_connection(queue, revision[:2], readonly=True) as reader:
+            reader.execute("BEGIN")
+            assert custody.owner._check_queue(reader, custody.marker) == expected_version
+            orders = reader.execute("SELECT order_id, state FROM afo_work_orders").fetchall()
+            assert [tuple(row) for row in orders] == [(custody.owner.evidence.order_id, "QUEUED" if expected_version == 10 else "ADMITTED")]
+            attempt_id = f"{orders[0]['order_id']}-a1"
+            claims = reader.execute("SELECT record FROM afo_execution_evidence WHERE kind=?",
+                                    (prepared.PRIVATE_CLAIM_KIND,)).fetchall()
+            assert len(claims) == (expected_version != 10)
+            nonce = json.loads(claims[0][0])["nonce"] if claims else None
+
+        def verify_absence(cre):
+            assert not custody.journal.has_history(cre, attempt_id)
+            if nonce is None:
+                assert not SideEffectJournal._private_attempt_audit_ids(cre, attempt_id, 1)
+            else:
+                SideEffectJournal.verify_private_launch_audit_absent(cre, attempt_id, nonce)
+
+        prepared._read_private_journal(custody.journal, verify_absence)
+        custody.verify(revision)
+    assert _historical_fingerprint(root, detail, journal, envelope) == protected
+    return {"prepared_manifest_schema": sealed["schema"], "ended_predecessor_version": expected_version,
+            "ended_same_source_custody_verified": True, "ended_cre_attempt_namespace_absent": True,
+            "ended_predecessor_preserved": True}
+
+
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
                            send_fence=False, cre_boundary=None, native_send=None, native_confirm=False,
                            native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None,
-                           settle_terminal=None, settle_ack=None, historical_terminal=False, time_scoped_signer=False, ended_writer=None):
+                           settle_terminal=None, settle_ack=None, historical_terminal=False, time_scoped_signer=False,
+                           ended_writer=None, witnessed_before_send=False):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -638,7 +683,7 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
     cutoff_seconds = 300 if ended_writer == "expired" else 600 if send_fence or cre_boundary or native_send else 180
     request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
                                        claim_journal=journal, cutoff_seconds=cutoff_seconds,
-                                       authority_witness=bool(native_send), time_scoped_signer=time_scoped_signer)
+                                       authority_witness=bool(native_send or witnessed_before_send), time_scoped_signer=time_scoped_signer)
     envelope = root / "operator-request.json"
     envelope.write_bytes(canonical(request))
     order_id, created = submit_prepared_launch(root, REPO_ROOT, request)
@@ -994,6 +1039,8 @@ conductor.main()
     stopped = invoke(["-m", "forge_factory.afo.conductor"], 1, action=last_action)
     assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
     assert snapshot("after-stop") == last_snapshot
+    if witnessed_before_send:
+        native_evidence.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 12 if send_fence else 11))
     attempt, = committed["afo_attempts"]
     command, = committed["afo_commands_outbox"]
     assert attempt[0:4] == (expected["attempt_id"], order_id, 1, "DISPATCH_PENDING")
@@ -3153,7 +3200,11 @@ def main():
     parser.add_argument("--historical-terminal-settlement", action="store_true")
     parser.add_argument("--historical-time-scoped-signer", action="store_true")
     parser.add_argument("--ended-native-settlement", choices=("stop", "revoked", "expired"))
+    parser.add_argument("--witnessed-before-send", action="store_true")
     args = parser.parse_args()
+    if args.witnessed_before_send and not any((args.park_only, args.claim_proof, args.reservation_proof,
+                                              args.dispatch_intent_ack_proof, args.send_fence_proof)):
+        parser.error("--witnessed-before-send requires a parked, claim, reservation, dispatch intent or send fence proof")
     ended_outcomes = {"healthy", "failed"} if args.ended_native_settlement == "revoked" else {"healthy"}
     if args.ended_native_settlement and (not args.native_terminal_settlement_proof or args.historical_terminal_settlement
                                          or args.terminal_settlement_outcome not in ended_outcomes):
@@ -3204,7 +3255,8 @@ def main():
             data = prepare_package(root, args.architecture.resolve(strict=True), args.archive.resolve(strict=True),
                                    args.plantuml.resolve(strict=True), port)
             if args.park_only:
-                result = rehearse_parked_intake(root, primary, peer, captured, data)
+                result = rehearse_parked_intake(root, primary, peer, captured, data,
+                                                witnessed_before_send=args.witnessed_before_send)
             elif args.bound_journal:
                 result = rehearse_bound_journal(root, primary, peer, binary, captured, data)
             elif args.worker_proof:
@@ -3257,7 +3309,8 @@ def main():
                                                 settle_ack=args.terminal_settlement_ack or ("crash" if settle_terminal == "healthy" else "clean"),
                                                 historical_terminal=args.historical_terminal_settlement,
                                                 time_scoped_signer=args.historical_time_scoped_signer,
-                                                ended_writer=args.ended_native_settlement)
+                                                ended_writer=args.ended_native_settlement,
+                                                witnessed_before_send=args.witnessed_before_send)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port
