@@ -9,7 +9,6 @@ from contextlib import ExitStack
 from pathlib import Path
 from uuid import uuid4
 
-from cre_qualification_batch import sealed
 from forge_factory.afo.durable import immutable_json
 from forge_factory.common import sha256_bytes, sha256_file, utc_now
 from forge_factory.lrtx import structured, swe3_design as design, swe3_phase as phase, swe3_tasks as tasks
@@ -60,6 +59,32 @@ def preflight(detail, output, jobs):
         return _preflight(detail, output, jobs)
 
 
+def _result_directory(path):
+    require_ordinary_output(path)
+    with progress._directory(path.parent) as parent:
+        try:
+            os.mkdir(path.name, mode=0o700, dir_fd=parent)
+        except FileExistsError:
+            pass
+        flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        os.close(os.open(path.name, flags, dir_fd=parent))
+
+
+def _result_record(path):
+    require_ordinary_output(path)
+    with progress._directory(path.parent) as directory:
+        try:
+            return read_sealed(path.name, dir_fd=directory)
+        except FileNotFoundError:
+            return None
+
+
+def _save_result(path, record):
+    require_ordinary_output(path)
+    with progress._directory(path.parent) as directory:
+        progress._save(directory, path.name, record)
+
+
 def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
     order = load_order(detail)
     entries = list(checkpoints(detail, order))
@@ -77,11 +102,12 @@ def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
     identity = tasks.identity({"order": order["order_sha256"], "runtime": runtime, "entries": entries})
     location = output / order["order_sha256"]
     if boundary:
-        worker_directory(location, create=True)
-        worker_directory(location / "checks", create=True)
+        worker_directory(location)
+        worker_directory(location / "checks")
+    for path in (output, location, location / "checks"):
+        _result_directory(path)
     report_path = location / f"{identity}.json"
-    if report_path.exists() or (boundary and report_path.is_symlink()):
-        report = read_sealed(report_path) if boundary else sealed(report_path)
+    if (report := _result_record(report_path)) is not None:
         if report.get("input") != identity or report.get("order") != order["order_sha256"]:
             raise SnapshotChanged("PREFLIGHT_REPORT_SCOPE_MISMATCH")
         if boundary:
@@ -128,7 +154,7 @@ def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
         sealed_row = {**row, "sha256": tasks.identity(row)}
         if boundary:
             boundary()
-        tasks.save(cache, sealed_row)
+        _save_result(cache, sealed_row)
         return sealed_row
 
     work = []
@@ -136,8 +162,7 @@ def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
     for position, entry in enumerate(entries):
         kind, _, name, _ = entry
         receipt_hash, cache = binding(entry)
-        if cache.exists() or (boundary and cache.is_symlink()):
-            record = read_sealed(cache) if boundary else sealed(cache)
+        if (record := _result_record(cache)) is not None:
             if (record.get("kind"), record.get("name"), record.get("input")) != (kind, name, receipt_hash):
                 raise SnapshotChanged("PREFLIGHT_CACHE_SCOPE_MISMATCH")
             cached[position] = record
@@ -164,7 +189,7 @@ def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
             "runtime": runtime, "model_calls": 0, "rows": results,
             "result": "FINDINGS" if any(row["issues"] for row in results) else "PASS"}
     report = {**body, "sha256": tasks.identity(body)}
-    tasks.save(report_path, report)
+    _save_result(report_path, report)
     return report if not boundary else {**report, "cached_checks": len(cached), "pending_checks": 0}
 
 
@@ -311,6 +336,11 @@ def main(argv=None):
     if args.report:
         parser.error("--report requires --reader attach")
     os.umask(0o077)
+    try:
+        require_ordinary_namespace(output_path)
+    except ManagedOutput as exc:
+        print(str(exc), file=sys.stderr, flush=True)
+        return 2
     detail = detail_path.resolve(strict=not args.lane_policy)
     resolved_output = output_path.resolve()
     if resolved_output == detail.parent or resolved_output.is_relative_to(detail.parent):

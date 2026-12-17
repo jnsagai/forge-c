@@ -31,7 +31,7 @@ def create_case(tmp_path, monkeypatch):
     monkeypatch.delenv("FORGE_OWNER_DEVELOPMENT_SHA256", raising=False)
     monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
 
-    def create(*, retained_bytes=20_000, native=False, grant_action="het_preflight_check"):
+    def create(*, retained_bytes=20_000, native=False, grant_action="het_preflight_check", malformed_worker_policy=False):
         replay = tmp_path / "private-replay"
         orders, auth_dir = replay / "orders", replay / "authority"
         root = replay / (MANAGED_ROOT_PREFIX + "1" * 32)
@@ -71,6 +71,8 @@ def create_case(tmp_path, monkeypatch):
         worker_policy = auth_dir / "worker.yaml"
         _write(worker_policy, b"schema: forge-c/heterogeneous-preflight-policy/1\nenabled: true\nworkers: 1\n"
                b"reserved_cores: 4\nminimum_available_mib: 4096\nmaximum_load_fraction: 1.0\nchecks_per_cycle: 3\ndeadline_seconds: 30\n")
+        if malformed_worker_policy:
+            _write(worker_policy, b"workers: [\n")
         ref = "AUTH-HET-FIXTURE"
         pol = yaml.safe_load(policy.POLICY_PATH.read_bytes())
         pol.update(mode="PILOT", authorization_ref=ref)
@@ -215,6 +217,20 @@ def test_authority_refuses_wrong_action_before_enrollment(create_case):
     assert _snapshot(case) == before
 
 
+def test_authority_refuses_invalid_signed_worker_policy_and_grant_shape(create_case):
+    case = create_case(malformed_worker_policy=True)
+    args = case.detail, case.output, case.authority
+    before = _snapshot(case)
+    with pytest.raises(Refused, match="WORKER_POLICY_INVALID"):
+        cohort.enroll_cohort(*args)
+    grant_path = case.authority.directory / f"{case.authority.grant_id}.json"
+    grant = tasks.read(grant_path)
+    _write(grant_path, canonical_json({**grant, "scope": ["COHORT-REPLAY"]}))
+    with pytest.raises(Refused, match="GRANT_SCOPE_CHANGED"):
+        cohort.enroll_cohort(*args)
+    assert _snapshot(case) == before
+
+
 def test_authority_and_cohort_bindings_cannot_be_substituted(create_case, monkeypatch):
     case = create_case()
     args = case.detail, case.output, case.authority
@@ -334,3 +350,21 @@ def test_concurrent_reservations_consume_one_attempt_until_expiry(create_case, m
     with pytest.raises(Refused, match="OPEN_INTENT_EXPIRED"):
         cohort.reserve_attempt(*args, lifetime_ms=5000)
     assert _snapshot(case) == before
+
+
+def test_self_sealed_reservation_start_must_be_inside_current_authority(create_case):
+    case = create_case()
+    args = case.detail, case.output, case.authority
+    cohort.enroll_cohort(*args)
+    cohort.reserve_attempt(*args, lifetime_ms=5000)
+    grant_path = case.authority.directory / f"{case.authority.grant_id}.json"
+    grant_start = datetime.fromisoformat(tasks.read(grant_path)["issued_utc"])
+    start = int(grant_start.timestamp() * 1000) - 500
+    initial = cohort._initial(case.manifest, identity(case.manifest))[1]
+    for outside in (start, int(datetime.now(UTC).timestamp() * 1000) + 60_000):
+        intent = cohort._launch(case.manifest, identity(case.manifest), 5000, 2, outside)
+        _write(case.root / cohort.STATE, cohort._encode(cohort._reserved(initial, intent)))
+        observed = _snapshot(case)
+        with pytest.raises(Refused, match="STATE_INVALID"):
+            cohort.reserve_attempt(*args, lifetime_ms=5000)
+        assert _snapshot(case) == observed

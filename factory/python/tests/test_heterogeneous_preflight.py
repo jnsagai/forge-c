@@ -207,15 +207,61 @@ def test_ordinary_entry_points_refuse_reserved_namespace_before_work(lane, tmp_p
 
     native_detail = tmp_path / "orders" / "REPLAY" / "detailed-design"
     native_detail.mkdir(parents=True)
+    tasks.save(native_detail / "offline_review.json", {"state": "COMPLETE"})
     env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "factory/python")}
     for script, args in (
         ("swe3_cpu_preflight.py", [str(native_detail), str(alias / "preflight")]),
+        ("swe3_cpu_preflight.py", [str(native_detail), str(alias / "preflight"), "--active-only"]),
         ("benchmark_heterogeneous_preflight.py", [str(native_detail), "--policy", str(policy), "--output", str(alias / "comparison.json")]),
     ):
         finished = subprocess.run([sys.executable, str(REPO_ROOT / "tools" / script), *args], env=env,
                                   capture_output=True, text=True, timeout=10)
         assert finished.returncode == 2 and "PREFLIGHT_MANAGED_ROOT_REQUIRES_ADMISSION" in finished.stderr
         assert not managed.exists()
+
+
+def test_ordinary_entry_point_refuses_linked_result_directories(lane, tmp_path):
+    worker, detail, output, _, *_ = lane
+    managed = tmp_path / (MANAGED_ROOT_PREFIX + "0" * 32)
+    managed.mkdir(mode=0o700)
+    output.parent.mkdir(mode=0o700)
+    output.mkdir()
+    location = output / worker.load_order(detail)["order_sha256"]
+    location.symlink_to(managed, target_is_directory=True)
+    with pytest.raises(ManagedOutput, match="REQUIRES_ADMISSION"):
+        worker.preflight(detail, output, 1)
+    location.unlink()
+    location.mkdir()
+    (location / "checks").symlink_to(managed, target_is_directory=True)
+    with pytest.raises(ManagedOutput, match="REQUIRES_ADMISSION"):
+        worker.preflight(detail, output, 1)
+    assert not list(managed.iterdir())
+
+
+def test_benchmark_refuses_replaced_report_parent(lane, tmp_path, monkeypatch, capsys):
+    import benchmark_heterogeneous_preflight as benchmark
+
+    _, _, _, policy, *_ = lane
+    managed = tmp_path / (MANAGED_ROOT_PREFIX + "0" * 32)
+    managed.mkdir(mode=0o700)
+    output_root = tmp_path / "ordinary-report"
+    output_root.mkdir()
+    native_detail = tmp_path / "orders" / "REPLAY" / "detailed-design"
+    native_detail.mkdir(parents=True)
+    load = benchmark.Policy.load
+
+    def redirect(path):
+        current = load(path)
+        output_root.rmdir()
+        output_root.symlink_to(managed, target_is_directory=True)
+        return current
+
+    monkeypatch.setattr(benchmark.Policy, "load", redirect)
+    monkeypatch.setattr(sys, "argv", ["benchmark", str(native_detail), "--policy", str(policy), "--output", str(output_root / "result.json")])
+    with pytest.raises(SystemExit) as exc:
+        benchmark.main()
+    assert exc.value.code == 2 and "PREFLIGHT_MANAGED_ROOT_REQUIRES_ADMISSION" in capsys.readouterr().err
+    assert not list(managed.iterdir())
 
 
 def test_ordinary_entry_point_and_paired_unit_share_worker_lease(lane, tmp_path, monkeypatch):

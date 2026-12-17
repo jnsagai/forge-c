@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+from subprocess import TimeoutExpired
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -97,8 +98,9 @@ def _authorization(fd, authority, root, order, output, detail):
     if any(manifest[key] != value for key, value in expected.items()):
         raise Refused("PREFLIGHT_COHORT_MANIFEST_SCOPE_CHANGED")
     digest = worker.identity(manifest)
-    if (not isinstance(grant, dict) or grant.get("authorization_id") != ref or grant.get("signature_ref") != f"{ref}.sig"
-            or (grant.get("scope") or {}).get("order_ids") != [order["work_order"]]
+    scope = grant.get("scope") if isinstance(grant, dict) else None
+    if (not isinstance(scope, dict) or grant.get("authorization_id") != ref or grant.get("signature_ref") != f"{ref}.sig"
+            or scope.get("order_ids") != [order["work_order"]]
             or grant.get("signed_runbook_ref") != f"het-preflight:{digest}"):
         raise Refused("PREFLIGHT_COHORT_GRANT_SCOPE_CHANGED")
     now = datetime.now(UTC)
@@ -119,7 +121,10 @@ def _authorization(fd, authority, root, order, output, detail):
     window = _grant_times(grant)
     if manifest["expires_epoch_ms"] > int(window[1].timestamp() * 1000):
         raise Refused("PREFLIGHT_COHORT_OUTLIVES_AUTHORITY")
-    settings = worker.Policy.model_validate(yaml.safe_load(snapshot["worker.yaml"][1]))
+    try:
+        settings = worker.Policy.model_validate(yaml.safe_load(snapshot["worker.yaml"][1]))
+    except (ValueError, yaml.YAMLError) as exc:
+        raise Refused("PREFLIGHT_COHORT_WORKER_POLICY_INVALID", type(exc).__name__) from exc
     if not settings.enabled:
         raise Refused("PREFLIGHT_COHORT_POLICY_DISABLED")
     return manifest, digest, snapshot, settings, window
@@ -150,14 +155,16 @@ def _authorized(detail, output, authority, *, enrolling):
                         raise Refused("PREFLIGHT_COHORT_OPERATIONS_FENCED")
                     now = datetime.now(UTC)
                     now_ms = int(now.timestamp() * 1000)
-                    if not window[0] <= now < window[1] or now_ms >= manifest["expires_epoch_ms"]:
+                    delta = window[0] - datetime.fromtimestamp(0, UTC)
+                    issued_ms = (delta.days * 86400 + delta.seconds) * 1000 + (delta.microseconds + 999) // 1000
+                    if not window[0] <= now < window[1] or not issued_ms <= now_ms < manifest["expires_epoch_ms"]:
                         raise Refused("PREFLIGHT_COHORT_EXPIRED")
                     if os.listdir(out):
                         raise Refused("PREFLIGHT_COHORT_WORKER_OUTPUT_NOT_EMPTY")
-                    yield fd, manifest, digest, settings, now_ms
+                    yield fd, manifest, digest, settings, now_ms, issued_ms
     except Refused:
         raise
-    except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError, TimeoutExpired) as exc:
         raise Refused("PREFLIGHT_COHORT_CUSTODY_INVALID", type(exc).__name__) from exc
 
 
@@ -214,7 +221,7 @@ def _reserved(initial, intent):
             "checks_reserved": intent["checks"], "open_attempt": intent}
 
 
-def _existing(records, marker, initial, manifest, settings):
+def _existing(records, marker, initial, manifest, settings, *, now, issued):
     if records.keys() != {MARKER, STATE} or records[MARKER] != marker:
         raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
     raw = records[STATE]
@@ -232,21 +239,23 @@ def _existing(records, marker, initial, manifest, settings):
         raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
     elapsed = intent["runtime_ms"] + intent["stop_grace_ms"]
     deadline = intent["deadline_epoch_ms"]
-    expected = _launch(manifest, initial["cohort"], elapsed, intent["checks"], deadline - elapsed)
+    start = deadline - elapsed
+    expected = _launch(manifest, initial["cohort"], elapsed, intent["checks"], start)
     if (intent["checks"] != min(settings.checks_per_cycle, manifest["limits"]["checks"])
             or elapsed > min(settings.deadline_seconds * 1000, manifest["limits"]["elapsed_ms"])
-            or not elapsed < deadline <= manifest["expires_epoch_ms"] or raw != _encode(_reserved(initial, expected))):
+            or not issued <= start <= now or deadline > manifest["expires_epoch_ms"]
+            or raw != _encode(_reserved(initial, expected))):
         raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
     return expected
 
 
 def enroll_cohort(detail, output, authority):
-    with _authorized(detail, output, authority, enrolling=True) as (fd, manifest, digest, settings, _):
+    with _authorized(detail, output, authority, enrolling=True) as (fd, manifest, digest, settings, now, issued):
         marker, initial = _initial(manifest, digest)
         zero = _encode(initial)
         records = _inventory(fd)
         if MARKER in records:
-            _existing(records, marker, initial, manifest, settings)
+            _existing(records, marker, initial, manifest, settings, now=now, issued=issued)
             _sync(fd)
             return {"status": "EXISTING", "cohort": digest}
         if (records and records.get(BOOTSTRAP) != marker) or records.get(STATE, zero) != zero:
@@ -263,10 +272,10 @@ def enroll_cohort(detail, output, authority):
 
 
 def reserve_attempt(detail, output, authority, *, lifetime_ms):
-    with _authorized(detail, output, authority, enrolling=False) as (fd, manifest, digest, settings, now):
+    with _authorized(detail, output, authority, enrolling=False) as (fd, manifest, digest, settings, now, issued):
         marker, initial = _initial(manifest, digest)
         records = _inventory(fd)
-        prior = _existing(records, marker, initial, manifest, settings)
+        prior = _existing(records, marker, initial, manifest, settings, now=now, issued=issued)
         if prior is not None:
             if now >= prior["deadline_epoch_ms"]:
                 raise Refused("PREFLIGHT_COHORT_OPEN_INTENT_EXPIRED")
