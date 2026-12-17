@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import fcntl
-import json
 import os
 import re
+import stat
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -15,8 +15,14 @@ from typing import Annotated, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..afo.durable import strict_json
 from ..common import REPO_ROOT, canonical_json, sha256_bytes, sha256_file
 from ..reliability.parallel import memory_available_mb
+
+REPORT_SCHEMA = "forge-c/swe3-cpu-preflight/1"
+ATTEMPT_SCHEMA = "forge-c/heterogeneous-preflight-attempt/1"
+POINTER_SCHEMA = "forge-c/swe3-cpu-preflight-pointer/2"
+COMPLETE = ("PASS", "FINDINGS")
 
 
 class Policy(BaseModel):
@@ -88,11 +94,38 @@ def checkpoint(deadline: float) -> None:
         raise CycleTimeout("PREFLIGHT_CYCLE_DEADLINE")
 
 
+def worker_directory(path: Path, *, create=False) -> None:
+    """Validate opt-in worker directories before opening their records."""
+    if path.absolute() != path.resolve():
+        raise ValueError("Linked preflight directory")
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        if not create:
+            return
+        worker_directory(path.parent, create=True)
+        path.mkdir(mode=0o700, exist_ok=True)
+        info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        raise ValueError("Preflight directory is not private")
+
+
 @contextmanager
 def lease(path: Path):
     """Use the same kernel lock as the existing preflight service."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
+    worker_directory(path.parent, create=True)
+
+    def require_lock_file(info):
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError("Preflight worker lock is not a private regular file")
+
+    try:
+        require_lock_file(path.lstat())
+    except FileNotFoundError:
+        pass
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    with os.fdopen(fd, "r+b") as handle:
+        require_lock_file(os.fstat(handle.fileno()))
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -117,13 +150,37 @@ def runtime_fingerprints(script: Path | None = None) -> dict:
     return runtime
 
 
-def read_sealed(path: Path) -> dict:
-    if path.is_symlink():
-        raise ValueError("Linked preflight evidence")
-    record = json.loads(path.read_bytes())
+def read_sealed(path: Path, *, sync=False) -> dict:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as handle:
+        if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+            raise ValueError("Preflight evidence must be a regular file")
+        raw = handle.read()
+        if sync:
+            os.fsync(handle.fileno())
+    record = strict_json(raw, len(raw))
     if not isinstance(record, dict) or record.get("sha256") != identity({k: v for k, v in record.items() if k != "sha256"}):
         raise ValueError("Invalid preflight evidence seal")
     return record
+
+
+def completion_matches(report: dict, attempt: dict) -> bool:
+    rows = report.get("rows")
+    return (
+        report.get("schema") == REPORT_SCHEMA and attempt.get("schema") == ATTEMPT_SCHEMA
+        and report.get("order") == attempt.get("order")
+        and report.get("input") == attempt.get("input_sha256")
+        and report.get("sha256") == attempt.get("evidence_sha256")
+        and report.get("result") in COMPLETE and report["result"] == attempt.get("status")
+        and isinstance(rows, list) and type(attempt.get("checked")) is int and attempt["checked"] == len(rows) > 0
+        and all(isinstance(row, dict) and row.get("kind") in ("operation-contract", "operation-specifications", "diagram")
+                and isinstance(row.get("name"), str) and isinstance(row.get("input"), str)
+                and isinstance(row.get("issues"), list) for row in rows)
+        and (report["result"] == "FINDINGS") == any(row["issues"] for row in rows)
+        and type(attempt.get("pending")) is int and attempt["pending"] == 0
+        and type(report.get("model_calls")) is int and report["model_calls"] == 0
+        and type(attempt.get("model_calls")) is int and attempt["model_calls"] == 0
+    )
 
 
 def inspection_evidence(order: str, specifications: dict, directory: Path | None = None) -> dict | None:
@@ -137,17 +194,22 @@ def inspection_evidence(order: str, specifications: dict, directory: Path | None
         return None
     try:
         location = directory / order
-        if location.is_symlink():
-            return None
+        attempts = directory / "attempts"
+        for path in (directory.parent, directory, location, attempts):
+            worker_directory(path)
         pointer = read_sealed(location / "latest.json")
-        key = pointer.get("input", "")
-        if (pointer.get("schema") != "forge-c/swe3-cpu-preflight-pointer/1" or pointer.get("order") != order
-                or not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{64}", key)):
+        key, receipt, witness = (pointer.get(field) for field in ("input", "receipt", "attempt_sha256"))
+        attempt_id = pointer.get("attempt")
+        if (pointer.get("schema") != POINTER_SCHEMA or pointer.get("order") != order
+                or not all(isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) for value in (key, receipt, witness))
+                or not isinstance(attempt_id, str) or not re.fullmatch(r"[0-9a-f]{32}", attempt_id)):
+            return None
+        attempt = read_sealed(attempts / f"{attempt_id}.json")
+        if attempt.get("sha256") != witness or attempt.get("attempt") != attempt_id:
             return None
         report = read_sealed(location / f"{key}.json")
-        if (report.get("schema") != "forge-c/swe3-cpu-preflight/1" or report.get("input") != key
-                or report.get("order") != order or report.get("sha256") != pointer.get("receipt")
-                or report.get("model_calls") != 0 or report.get("result") not in {"PASS", "FINDINGS"}):
+        if ((report.get("order"), report.get("input"), report.get("sha256")) != (order, key, receipt)
+                or not completion_matches(report, attempt)):
             return None
         runtime = report.get("runtime")
         if not isinstance(runtime, dict) or any(runtime.get(name) != expected for name, expected in runtime_fingerprints().items()):
@@ -159,5 +221,5 @@ def inspection_evidence(order: str, specifications: dict, directory: Path | None
             return None
         return {"report_sha256": report["sha256"], "operations": len(matches),
                 "findings": sum(len(row["issues"]) for row in matches.values())}
-    except (OSError, KeyError, TypeError, ValueError):
+    except (OSError, KeyError, TypeError, ValueError, RuntimeError):
         return None

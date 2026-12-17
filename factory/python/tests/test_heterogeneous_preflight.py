@@ -179,6 +179,249 @@ def test_offline_comparison_reports_identical_evidence_and_no_delivery_rate(lane
     assert result["matching_timings"].keys() == {"baseline", "lane"}
 
 
+def test_preflight_selection_requires_exact_completion_witness(lane, tmp_path):
+    worker, detail, output, policy, _, write = lane
+    order = worker.load_order(detail)
+    order_sha256 = order["order_sha256"]
+    operation = "LL_Serial_Reset"
+    marker = output / order_sha256 / "latest.json"
+
+    def current():
+        return {operation: worker.phase.checkpoint(detail, order, f"SWU-LL-01-{operation}", "operation-specifications")}
+
+    def lookup(specs=None):
+        return inspection_evidence(order_sha256, current() if specs is None else specs, output)
+
+    result = worker.run_lane(detail, output, policy)
+    baseline = worker.read_sealed(marker)
+    assert baseline["schema"] == "forge-c/swe3-cpu-preflight-pointer/2"
+    attempt_path = output / "attempts" / f"{baseline['attempt']}.json"
+    attempt = worker.read_sealed(attempt_path)
+    assert baseline["attempt_sha256"] == attempt["sha256"]
+    assert lookup()["report_sha256"] == result["evidence_sha256"]
+    attempt_body = {key: value for key, value in attempt.items() if key != "sha256"}
+    pointer_body = {key: value for key, value in baseline.items() if key != "sha256"}
+
+    for fields in (
+        {"attempt": "0" * 32}, {"order": "0" * 64}, {"input_sha256": "0" * 64}, {"evidence_sha256": "0" * 64},
+        {"status": "FINDINGS"}, {"checked": 2}, {"checked": True}, {"pending": False}, {"model_calls": False},
+    ):
+        changed = {**attempt_body, **fields}
+        changed_seal = tasks.identity(changed)
+        tasks.save(attempt_path, {**changed, "sha256": changed_seal})
+        pointer = {**pointer_body, "attempt_sha256": changed_seal}
+        tasks.save(marker, {**pointer, "sha256": tasks.identity(pointer)})
+        assert lookup() is None, fields
+    tasks.save(marker, baseline)
+    attempt_path.unlink()
+    assert lookup() is None
+    outside = tmp_path / "other-attempts"
+    (output / "attempts").rename(outside)
+    tasks.save(outside / attempt_path.name, attempt)
+    (output / "attempts").symlink_to(outside, target_is_directory=True)
+    assert lookup() is None
+    assert worker.run_lane(detail, output, policy)["status"] == "FAILED"
+    assert len(list(outside.glob("*.json"))) == 1
+    (output / "attempts").unlink()
+    outside.rename(output / "attempts")
+    checks = marker.parent / "checks"
+    checks.rename(tmp_path / "other-checks")
+    checks.symlink_to(tmp_path / "other-checks", target_is_directory=True)
+    assert worker.run_lane(detail, output, policy)["status"] == "FAILED"
+    checks.unlink()
+    (tmp_path / "other-checks").rename(checks)
+
+    obsolete = {"schema": "forge-c/swe3-cpu-preflight-pointer/1", "order": order_sha256,
+                "receipt": baseline["receipt"], "input": baseline["input"]}
+    tasks.save(marker, {**obsolete, "sha256": tasks.identity(obsolete)})
+    assert lookup() is None
+    tasks.save(marker, baseline)
+
+    original_specs = current()
+    write(operation, "Use the revised source.")
+    result = worker.run_lane(detail, output, policy)
+    assert result["status"] == "PASS" and lookup()["report_sha256"] == result["evidence_sha256"]
+    assert result["evidence_sha256"] != baseline["receipt"]
+    assert worker.read_sealed(attempt_path) == attempt
+    new_pointer = worker.read_sealed(marker)
+    new_report_path = marker.parent / f"{new_pointer['input']}.json"
+    recorded_report = worker.read_sealed(new_report_path)
+    tasks.save(marker, baseline)
+    incomplete = {**{key: value for key, value in recorded_report.items() if key != "sha256"}, "rows": []}
+    tasks.save(new_report_path, {**incomplete, "sha256": tasks.identity(incomplete)})
+    assert worker.run_lane(detail, output, policy)["status"] == "VERSION_CONFLICT"
+    assert worker.read_sealed(marker) == baseline
+    tasks.save(new_report_path, recorded_report)
+    assert lookup(original_specs)["report_sha256"] == baseline["receipt"]
+
+
+@pytest.mark.parametrize("boundary", ["attempt-before-link", "attempt-after-link", "pointer-before-replace",
+                                     "pointer-after-replace", "failure-marker-before-replace",
+                                     "failure-marker-after-replace"])
+def test_preflight_selection_requires_exact_completion_failure_order(lane, monkeypatch, boundary):
+    worker, detail, output, policy, _, write = lane
+    assert worker.run_lane(detail, output, policy)["status"] == "PASS"
+    order = worker.load_order(detail)["order_sha256"]
+    marker = output / order / "latest.json"
+    previous = marker.read_bytes()
+    write("LL_Serial_Reset", "Use the revised source.")
+    failure_marker = output / "last-failure.json"
+    if boundary.startswith("failure-marker-"):
+        # A previous observed failure of this same input makes clearing the marker necessary.
+        with monkeypatch.context() as inject:
+            def fail_check(*args):
+                raise RuntimeError("fixture check failure")
+
+            inject.setattr(worker.design, "specification_behavior_issues", fail_check)
+            assert worker.run_lane(detail, output, policy)["status"] == "FAILED"
+    attempts = set((output / "attempts").glob("*.json"))
+    immutable = worker.immutable_json
+    save = tasks.save
+
+    def interrupt_attempt(path, value):
+        if boundary == "attempt-before-link":
+            raise OSError("fixture failure before the attempt name is linked")
+        result = immutable(path, value)
+        if boundary == "attempt-after-link":
+            raise OSError("fixture failure after the attempt name is linked")
+        return result
+
+    def interrupt_projection(path, value):
+        if path == marker and boundary == "pointer-before-replace":
+            raise OSError("fixture failure before the pointer replaces the selection")
+        if path == failure_marker and boundary == "failure-marker-before-replace":
+            raise OSError("fixture failure writing the existing failure marker")
+        save(path, value)
+        if path == marker and boundary == "pointer-after-replace":
+            raise OSError("fixture failure after the pointer replaces the selection")
+        if path == failure_marker and boundary == "failure-marker-after-replace":
+            raise OSError("fixture failure after the failure marker replaces the prior record")
+
+    monkeypatch.setattr(worker, "immutable_json", interrupt_attempt)
+    monkeypatch.setattr(tasks, "save", interrupt_projection)
+    result = worker.run_lane(detail, output, policy)
+    reason = {
+        "attempt": "PREFLIGHT_ATTEMPT_WRITE_FAILED",
+        "pointer": "PREFLIGHT_POINTER_WRITE_FAILED",
+        "failure": "PREFLIGHT_FAILURE_LEDGER_WRITE_FAILED",
+    }[boundary.split("-", 1)[0]]
+    assert result["status"] == "FAILED" and result["reason"] == reason
+    assert worker.read_sealed(failure_marker)["failures"] == (0 if boundary == "failure-marker-after-replace" else 1)
+    new_attempts = set((output / "attempts").glob("*.json")) - attempts
+    if boundary == "attempt-before-link":
+        assert not new_attempts
+    else:
+        committed, = new_attempts
+        assert worker.read_sealed(committed)["status"] == "PASS"
+    if boundary == "pointer-after-replace" or boundary.startswith("failure-marker-"):
+        assert marker.read_bytes() != previous
+        pointer = worker.read_sealed(marker)
+        assert pointer["attempt"] == committed.stem
+        assert pointer["attempt_sha256"] == worker.read_sealed(committed)["sha256"]
+    else:
+        assert marker.read_bytes() == previous
+
+
+def test_preflight_selection_requires_exact_completion_and_current_boundary(lane, monkeypatch):
+    worker, detail, output, policy, _, write = lane
+    assert worker.run_lane(detail, output, policy, active_only=True)["status"] == "PASS"
+    order = worker.load_order(detail)["order_sha256"]
+    marker = output / order / "latest.json"
+    previous = marker.read_bytes()
+    attempts = set((output / "attempts").glob("*.json"))
+    write("LL_Serial_Reset", "Use the revised source.")
+    persist = worker.immutable_json
+
+    def finish_order_after_attempt(path, value):
+        result = persist(path, value)
+        tasks.save(detail / "offline_gap.json", {"fixture": "order closed after check completion"})
+        return result
+
+    monkeypatch.setattr(worker, "immutable_json", finish_order_after_attempt)
+    stopped = worker.run_lane(detail, output, policy, active_only=True)
+    assert stopped["status"] == "CANCELLED"
+    assert stopped["reason"] == "NATIVE_WORK_ORDER_FINISHED"
+    recorded, = set((output / "attempts").glob("*.json")) - attempts
+    assert worker.read_sealed(recorded)["status"] == "PASS"
+    assert marker.read_bytes() == previous
+
+
+def test_native_worker_exit_before_attempt_keeps_report_unselected(tmp_path, monkeypatch):
+    supplied = os.environ.get("FORGE_HET_NATIVE_FIXTURE")
+    if not supplied:
+        pytest.skip("Set FORGE_HET_NATIVE_FIXTURE to an isolated sealed detailed-design directory")
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    import swe3_cpu_preflight as worker
+
+    source = Path(supplied).resolve(strict=True)
+    detail = tmp_path / "orders" / source.parent.name / "detailed-design"
+    shutil.copytree(source, detail)
+    original = {path: sha256_file(path) for path in [detail / "order.json", *detail.glob("stages/*.json")]}
+    order = worker.load_order(detail)
+    order_sha256 = order["order_sha256"]
+    entries = list(worker.checkpoints(detail, order))
+    specs = {name: receipt for kind, _, name, receipt in entries if kind == "operation-specifications"}
+    assert 2 <= len(entries) <= 256 and specs and any(kind == "diagram" for kind, *_ in entries)
+    assert worker.design.plantuml_jar(), "FORGE_DATA_ROOT must name the pinned PlantUML toolchain"
+
+    output = tmp_path / "worker/preflight"
+    policy_path = tmp_path / "policy.yaml"
+    policy_path.write_text(
+        "schema: forge-c/heterogeneous-preflight-policy/1\nenabled: true\nworkers: 1\n"
+        "reserved_cores: 4\nminimum_available_mib: 4096\nmaximum_load_fraction: 1.0\n"
+        f"checks_per_cycle: {len(entries)}\ndeadline_seconds: 90\n"
+    )
+    env = {
+        **os.environ,
+        "FORGE_REPO_ROOT": str(REPO_ROOT),
+        "PYTHONPATH": os.pathsep.join(map(str, (REPO_ROOT / "factory/python", REPO_ROOT / "tools"))),
+    }
+    injected_exit = """
+import os
+import sys
+from pathlib import Path
+import swe3_cpu_preflight as worker
+
+detail, output, policy = map(Path, sys.argv[1:])
+
+def interrupt_attempt(writer):
+    def write(path, value):
+        if path.parent == output / 'attempts' and 'attempt' in value:
+            os._exit(73)
+        return writer(path, value)
+    return write
+
+worker.tasks.save = interrupt_attempt(worker.tasks.save)
+if hasattr(worker, 'immutable_json'):
+    worker.immutable_json = interrupt_attempt(worker.immutable_json)
+worker.run_lane(detail, output, policy)
+"""
+    args = list(map(str, (detail, output, policy_path)))
+    stopped = subprocess.run([sys.executable, "-B", "-c", injected_exit, *args], env=env,
+                             capture_output=True, text=True, timeout=30)
+    assert stopped.returncode == 73, stopped.stderr
+    location = output / order_sha256
+    report_path, = location.glob("[0-9a-f]*.json")
+    report = worker.read_sealed(report_path)
+    assert report["result"] in {"PASS", "FINDINGS"} and len(report["rows"]) == len(entries)
+    assert not list((output / "attempts").glob("*.json"))
+    assert not (location / "latest.json").exists()
+    assert inspection_evidence(order_sha256, specs, output) is None
+
+    result = subprocess.run(
+        [sys.executable, "-B", str(REPO_ROOT / "tools/swe3_cpu_preflight.py"), *args[:2], "--lane-policy", args[2]],
+        env=env, check=True, capture_output=True, text=True, timeout=30,
+    )
+    resumed = json.loads(result.stdout)
+    assert resumed["status"] == report["result"] and resumed["cached"] == len(entries)
+    assert resumed["model_calls"] == 0
+    assert inspection_evidence(order_sha256, specs, output) == {
+        "report_sha256": report["sha256"], "operations": len(specs),
+        "findings": sum(len(row["issues"]) for row in report["rows"] if row["kind"] == "operation-specifications"),
+    }
+    assert {path: sha256_file(path) for path in original} == original
+
+
 def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypatch):
     """Establish a repeatable native Inspector baseline before changing its progress reader."""
     from forge_factory.lrtx import structured, swe3_order, swe3_phase

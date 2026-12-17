@@ -4,15 +4,18 @@ import argparse
 import json
 import os
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from uuid import uuid4
 
 from cre_qualification_batch import sealed
+from forge_factory.afo.durable import immutable_json
 from forge_factory.common import sha256_bytes, sha256_file, utc_now
 from forge_factory.lrtx import structured, swe3_design as design, swe3_phase as phase, swe3_tasks as tasks
 from forge_factory.lrtx.heterogeneous_preflight import (
-    CycleCancelled, CycleTimeout, Policy, Resources, SnapshotChanged, admission, checkpoint, lease, read_sealed,
-    runtime_fingerprints,
+    ATTEMPT_SCHEMA, COMPLETE, POINTER_SCHEMA, REPORT_SCHEMA, CycleCancelled, CycleTimeout, Policy, Resources,
+    SnapshotChanged, admission, checkpoint, completion_matches, lease, read_sealed, runtime_fingerprints,
+    worker_directory,
 )
 from forge_factory.lrtx.swe3_order import load_order
 from forge_factory.reliability.parallel import ordered_map
@@ -61,10 +64,17 @@ def preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
     runtime = runtime_fingerprints(Path(__file__))
     runtime["plantuml"] = sha256_file(jar) if jar else None
     identity = tasks.identity({"order": order["order_sha256"], "runtime": runtime, "entries": entries})
-    report_path = output / order["order_sha256"] / f"{identity}.json"
-    if report_path.exists():
-        report = sealed(report_path)
+    location = output / order["order_sha256"]
+    if boundary:
+        worker_directory(location, create=True)
+        worker_directory(location / "checks", create=True)
+    report_path = location / f"{identity}.json"
+    if report_path.exists() or (boundary and report_path.is_symlink()):
+        report = read_sealed(report_path) if boundary else sealed(report_path)
         if report.get("input") != identity or report.get("order") != order["order_sha256"]:
+            raise SnapshotChanged("PREFLIGHT_REPORT_SCOPE_MISMATCH")
+        if boundary and (report.get("runtime") != runtime or not isinstance(report.get("rows"), list)
+                         or len(report["rows"]) != len(entries)):
             raise SnapshotChanged("PREFLIGHT_REPORT_SCOPE_MISMATCH")
         return report if not boundary else {**report, "cached_checks": len(entries), "pending_checks": 0}
 
@@ -73,7 +83,7 @@ def preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
         receipt_hash = tasks.identity(receipt)
         key = tasks.identity({"runtime": runtime, "order": order["order_sha256"], "kind": kind,
                               "unit": unit["id"], "name": name, "input": receipt_hash})
-        return receipt_hash, output / order["order_sha256"] / "checks" / f"{key}.json"
+        return receipt_hash, location / "checks" / f"{key}.json"
 
     def check(entry, receipt_hash, cache):
         if boundary:
@@ -110,8 +120,8 @@ def preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
     for position, entry in enumerate(entries):
         kind, _, name, _ = entry
         receipt_hash, cache = binding(entry)
-        if cache.exists():
-            record = sealed(cache)
+        if cache.exists() or (boundary and cache.is_symlink()):
+            record = read_sealed(cache) if boundary else sealed(cache)
             if (record.get("kind"), record.get("name"), record.get("input")) != (kind, name, receipt_hash):
                 raise SnapshotChanged("PREFLIGHT_CACHE_SCOPE_MISMATCH")
             cached[position] = record
@@ -134,7 +144,7 @@ def preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
         if pending:
             return {"result": "BACKLOG", "order": order["order_sha256"], "rows": results,
                     "model_calls": 0, "cached_checks": len(cached), "pending_checks": pending}
-    body = {"schema": "forge-c/swe3-cpu-preflight/1", "order": order["order_sha256"], "input": identity,
+    body = {"schema": REPORT_SCHEMA, "order": order["order_sha256"], "input": identity,
             "runtime": runtime, "model_calls": 0, "rows": results,
             "result": "FINDINGS" if any(row["issues"] for row in results) else "PASS"}
     report = {**body, "sha256": tasks.identity(body)}
@@ -153,9 +163,15 @@ def run_lane(detail, output, policy_path, *, active_only=False):
     if reason or finished():
         return {"status": reason or "NO_ACTIVE_WORK", "backend": "cpu", "model_calls": 0}
 
-    with lease(output.parent / "worker.lock") as owned:
-        if not owned:
-            return {"status": "LEASE_BUSY", "backend": "cpu", "model_calls": 0}
+    with ExitStack() as stack:
+        try:
+            owned = stack.enter_context(lease(output.parent / "worker.lock"))
+            if not owned:
+                return {"status": "LEASE_BUSY", "backend": "cpu", "model_calls": 0}
+            worker_directory(output, create=True)
+            worker_directory(output / "attempts", create=True)
+        except (OSError, RuntimeError, ValueError):
+            return {"status": "FAILED", "reason": "PREFLIGHT_EVIDENCE_PATH_INVALID", "backend": "cpu", "model_calls": 0}
         started = time.monotonic()
         deadline = started + policy.deadline_seconds
         attempt = uuid4().hex
@@ -190,18 +206,24 @@ def run_lane(detail, output, policy_path, *, active_only=False):
                 raise CycleCancelled("NATIVE_WORK_ORDER_FINISHED")
 
         record = {
-            "schema": "forge-c/heterogeneous-preflight-attempt/1", "attempt": attempt,
-            "backend": "cpu", "model_calls": 0, "resources": vars(resources),
+            "schema": ATTEMPT_SCHEMA, "attempt": attempt, "backend": "cpu", "model_calls": 0, "resources": vars(resources),
         }
         try:
             report = preflight(detail, output, policy.workers, checks_per_cycle=policy.checks_per_cycle, boundary=boundary)
             record.update(status=report["result"], order=report["order"], evidence_sha256=report.get("sha256"),
                           checked=len(report["rows"]), pending=report["pending_checks"], cached=report.get("cached_checks", 0))
             if report.get("sha256"):
+                record["input_sha256"] = report["input"]
+                location = output / report["order"]
+                original_report = read_sealed(location / f"{report['input']}.json", sync=True)
+                if not completion_matches(original_report, record):
+                    raise SnapshotChanged("PREFLIGHT_REPORT_SCOPE_MISMATCH")
+                directory_fd = os.open(location, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
                 boundary()
-                pointer = {"schema": "forge-c/swe3-cpu-preflight-pointer/1", "order": report["order"],
-                           "input": report["input"], "receipt": report["sha256"]}
-                tasks.save(output / report["order"] / "latest.json", {**pointer, "sha256": tasks.identity(pointer)})
         except CycleCancelled as exc:
             record.update(status="CANCELLED", reason=str(exc))
         except CycleTimeout as exc:
@@ -211,11 +233,30 @@ def run_lane(detail, output, policy_path, *, active_only=False):
         except (OSError, RuntimeError, ValueError) as exc:
             record.update(status="FAILED", reason=type(exc).__name__)
         record.update(finished_at=utc_now(), elapsed_seconds=round(time.monotonic() - started, 6))
-        tasks.save(output / "attempts" / f"{attempt}.json", {**record, "sha256": tasks.identity(record)})
+        witness = tasks.identity(record)
+        try:
+            immutable_json(output / "attempts" / f"{attempt}.json", {**record, "sha256": witness})
+        except (OSError, ValueError):
+            record.update(status="FAILED", reason="PREFLIGHT_ATTEMPT_WRITE_FAILED")
+        if record["status"] in COMPLETE:
+            pointer = {"schema": POINTER_SCHEMA, "order": record["order"], "input": record["input_sha256"],
+                       "receipt": record["evidence_sha256"], "attempt": attempt, "attempt_sha256": witness}
+            try:
+                boundary()
+                tasks.save(output / record["order"] / "latest.json", {**pointer, "sha256": tasks.identity(pointer)})
+            except CycleCancelled as exc:
+                record.update(status="CANCELLED", reason=str(exc))
+            except CycleTimeout as exc:
+                record.update(status="TIMED_OUT", reason=str(exc))
+            except (OSError, ValueError):
+                record.update(status="FAILED", reason="PREFLIGHT_POINTER_WRITE_FAILED")
         failed = record["status"] in {"FAILED", "TIMED_OUT"}
         if failed or consecutive:
             marker = {"input_version": input_version, "failures": consecutive + 1 if failed else 0, "attempt": attempt}
-            tasks.save(failure_path, {**marker, "sha256": tasks.identity(marker)})
+            try:
+                tasks.save(failure_path, {**marker, "sha256": tasks.identity(marker)})
+            except (OSError, ValueError):
+                record.update(status="FAILED", reason="PREFLIGHT_FAILURE_LEDGER_WRITE_FAILED")
         return record
 
 
@@ -228,16 +269,17 @@ def main():
     parser.add_argument("--lane-policy", type=Path, help="Run the optional resource-aware preflight lane")
     args = parser.parse_args()
     os.umask(0o077)
-    detail, output = args.detail.resolve(strict=not args.lane_policy), args.output.resolve()
-    if output == detail.parent or output.is_relative_to(detail.parent):
+    detail = args.detail.resolve(strict=not args.lane_policy)
+    resolved_output = args.output.resolve()
+    if resolved_output == detail.parent or resolved_output.is_relative_to(detail.parent):
         parser.error("Preflight evidence must be stored outside the native work order")
     if args.lane_policy:
-        record = run_lane(detail, output, args.lane_policy, active_only=args.active_only)
+        record = run_lane(detail, args.output.absolute(), args.lane_policy, active_only=args.active_only)
         print(json.dumps(record, sort_keys=True), flush=True)
         return 2 if record["status"] in {"FAILED", "VERSION_CONFLICT", "TIMED_OUT", "FAILURE_LEDGER_INVALID"} else 0
     if args.active_only and any((detail / terminal).is_file() for terminal in ("offline_review.json", "offline_gap.json")):
         return
-    report = preflight(detail, output, args.jobs)
+    report = preflight(detail, resolved_output, args.jobs)
     print(report["result"], len(report["rows"]), report["sha256"], flush=True)
 
 
