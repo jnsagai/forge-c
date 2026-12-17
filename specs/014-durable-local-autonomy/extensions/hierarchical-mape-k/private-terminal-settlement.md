@@ -4,13 +4,15 @@ The [parent dispatch contract](het-private-dispatch.md#b23--exact-adoption-cance
 
 ## Detailed Implementation Plan
 
-| Existing owner | Scoped change |
+| File | Scoped change |
 | --- | --- |
-| `factory/python/forge_factory/afo/private_prepared_launch.py`, `factory/python/forge_factory/afo/private_native_dispatch.py` and `factory/python/forge_factory/fabro/private_observation.py` | Reuse the terminal custody context and expose its prepared writer inputs internally. Retain the checked `run.completed` event identity separately from the intake event. Reuse the denied-provider socket reservation. Add active signed settlement and exact replay through the original queue, authority, journal and evidence. |
+| `factory/python/forge_factory/afo/private_terminal_settlement.py` | Own the signed settlement action, canonical record, readback and replay. Use the existing protected queue, runtime authority, CRE journal and retained receipt. |
+| `factory/python/forge_factory/afo/private_prepared_launch.py`, `factory/python/forge_factory/afo/private_native_dispatch.py` and `factory/python/forge_factory/fabro/private_observation.py` | Supply retained queue, source and CRE custody, the denied-provider socket reservation and the checked `run.completed` event identity. |
 | `factory/python/forge_factory/afo/queue.py` | Add a private v14 migration available only inside the protected settlement transaction. Preserve the v10–v13 enrollment, claim, send and adoption paths. Guard the exact evidence and terminal projection sequence. |
 | `factory/python/forge_factory/afo/execution_lifecycle.py` | Record scoped `NATIVE_TERMINAL` and `QUIESCENCE` evidence in the adopted execution and project quiescence and the final outcome through the existing CAS. Legacy status-only evidence is insufficient for the marked job. |
 | `factory/python/forge_factory/afo/mission_ledger.py` | Share the existing release logic on the supplied protected SQL connection. Require the exact held inference job and epoch plus the no-inference provider, request and generation checks. |
 | `factory/python/forge_factory/afo/qualification_state.py` | Extend `can_close` with a marked-intake predicate for the existing neutral `QUALIFICATION_RECORDED` state. Preserve the ordinary role-protocol predicate. |
+| `factory/python/forge_factory/afo/product_job.py` | Use the persisted product and order scope to keep ordinary execution reconciliation, evidence writes and lease release off the signed settlement path. |
 | `factory/python/forge_factory/afo/conductor.py` | Wire a named private settlement action with the existing signed envelope and worker grant. The controller reports compact disposition and replay status. |
 | `factory/python/tests/test_afo_private_fabro_dispatch.py` and `evidence/egm-hierarchical-mape-k/r3-het/probe-private-native-fabro-handoff.py` | Test lease, queue, evidence and restart invariants at both SQL commit boundaries through the existing loopback venue wrapper. |
 
@@ -37,7 +39,7 @@ Derive `NATIVE_TERMINAL` from that immutable receipt with the exact fields `sche
 | `VERIFIED_INTAKE` | `SUCCEEDED` with `PRIVATE_NATIVE_INTAKE_VERIFIED` | `QUALIFICATION_RECORDED` with `QUALIFICATION_ONLY_NO_PRODUCT_ACCEPTANCE` as the event reason and no terminal failure reason |
 | `PRIVATE_INTAKE_RECEIPT_UNPROVEN` with `succeeded/completed` and authenticated terminal-event evidence | `FAILED` with `PRIVATE_INTAKE_RECEIPT_UNPROVEN` | `BLOCKED` with the same reason |
 | `NATIVE_FAILED` with a known reason other than `cancelled` | `FAILED` with `PRIVATE_NATIVE_FAILED:<native reason>` | `BLOCKED` with the same reason |
-| `NATIVE_FAILED/cancelled`, `succeeded/partial_success` without separately qualified terminal-event evidence, or uncertain proof | No state change | `SETTLEMENT_REQUIRED`. Keep the held reservation and exact launch acknowledgment |
+| `NATIVE_FAILED/cancelled`, `succeeded/partial_success` without separately qualified terminal-event evidence, or uncertain proof | Stays `RUNNING` | Stays `RUNNING` with the reservation `HELD` and the original launch acknowledgment |
 
 The attempt uses `settled_at` for `finished_utc`, appends the single settlement evidence reference and keeps `terminal_package_status` empty. The order and attempt each use the same event stamp. The one-shot `--settle-private-native` action is mutually exclusive with other private actions. It uses the existing root, envelope, worker grant and one-cycle limit. It returns these results.
 
@@ -54,6 +56,20 @@ For replay, verify the current signed product and worker window, original operat
 The provider endpoint is the envelope's signed IPv4 loopback address and TCP port. Verify the loopback-only venue and reserve the port across IPv4 addresses with a nonlistening wildcard bind. In the same original network namespace, reserve IPv6 with a separate nonlistening wildcard bind and `IPV6_V6ONLY=1` so the port cannot acquire a listener on another loopback address. Accept an absent IPv6 socket table only when the original namespace's loopback IPv6 disable flag and address inventory both attest that IPv6 is disabled. Read the kernel TCP state without a provider request. Treat the protected port appearing in either endpoint in any state except fully closed as unresolved, and fail closed on unreadable or malformed state. Ignore the distinct signed Fabro ports. Preserve the bound socket identities through COMMIT. This proves no active socket at the settlement boundary. Historical connection-attempt counts come from the isolated trace and are a separate verification assertion.
 
 ### Verification
+
+Run each outcome in a fresh scratch directory inside the [same network-isolated venue used for terminal custody](../../../../evidence/egm-hierarchical-mape-k/r3-het/private-dispatch-stage9/private-terminal-evidence-review.md#final-custody-qualification). Use its pinned clean composition as the predecessor and apply the settlement revisions. The one-order probe requires the pinned Fabro executable, accepted architecture, sealed detailed design, PlantUML JAR and prior intake receipt. The following commands run inside that venue with the corresponding read-only input paths and writable scratch output.
+
+```bash
+for outcome in healthy unproven failed; do
+  python -B evidence/egm-hierarchical-mape-k/r3-het/probe-private-native-fabro-venue.py \
+    --native-terminal-settlement-proof --terminal-settlement-outcome "$outcome" \
+    --binary "$FABRO_BINARY" --archive "$SEALED_ARCHIVE" --architecture "$APPROVED_ARCHITECTURE" \
+    --plantuml "$PLANTUML_JAR" --prior-intake "$PRIOR_INTAKE" \
+    --venue-evidence "$SCRATCH/$outcome-venue.json" --evidence "$SCRATCH/$outcome-result.json"
+done
+```
+
+For the traced arm, prefix the probe command with `strace -f -e trace=connect,execve,execveat -o "$SCRATCH/$outcome-process.strace"`. Retain the command, full source revision, input and binary hashes, arm, exit status, and result. The healthy arm loses its first response deliberately and checks replay. The blocked arms check their first response and replay. Record model-free terminal evidence independently of subsequent CPU model qualification.
 
 - Run `--native-terminal-settlement-proof` through `probe-private-native-fabro-venue.py` in the disposable loopback venue. Sign the original send, CRE confirmation, adoption and terminal settlement to one exact clean composition and record its full revision and binary hash. Demonstrate verified intake, stable unproven intake and authentic native failure. Include an occupied denied provider port while the ledger is empty and incomplete or conflicting native terminal evidence. Record the original launch, scoped evidence, one lease release and two terminal events. Confirm zero native model tokens, request rows, owned generation and provider attempts, with no product package or independent quality-gate change.
 - Terminate the process after the execution CAS and after lease release but before COMMIT, then after COMMIT before an acknowledged response. At both precommit points record original main-file bytes and the authentic cold journal before any SQLite verification connection can recover or remove it. Start a fresh settlement process and verify records, lease epoch, canonical state and replay. Repeat traced and untraced within separate scratch. Count zero native HTTP requests on v14 replay. Hold on altered adoption, missing lifecycle events, coherent future or pre-adoption settlement stamps, compound wrong visits with a contradictory terminal sequence, proof expiry, changed queue or CRE identity, a foreign rollback journal inserted between preflight and writer entry, active provider/request ownership, and an unavailable observation. Exercise occupied IPv4 and IPv6 loopback with an empty ledger and confirm unrelated Fabro peer ports do not block settlement. Exercise ordinary attempt, product, request and recovery paths to confirm they cannot adopt a marked terminal release from legacy status-only evidence.

@@ -2078,9 +2078,11 @@ from forge_factory.afo.execution_lifecycle import Executions
 from forge_factory.afo.mission_ledger import MissionLedger
 from forge_factory.fabro import private_observation
 
-at, fault, root, *arguments = sys.argv[1:]
+at, fault, root, detail, *arguments = sys.argv[1:]
 root = Path(root)
 manifest = json.loads((root / "intake/launch.json").read_bytes())
+intake = Path(detail) / "stages/intake.json"
+original_intake = intake.with_name("intake-fixture-held-original.json")
 
 class FixtureClock(datetime):
     @classmethod
@@ -2125,7 +2127,7 @@ elif fault in ("foreign-journal", "cancelled"):
             output.write(b"foreign rollback file inserted after native observation")
         return value
     private_observation.observe_run = control
-elif fault == "expire-at-commit":
+elif fault in ("expire-at-commit", "late-receipt-replacement"):
     from forge_factory.afo import private_native_dispatch as sender
     reserve = sender._reserve_quiescent_provider
     def expire(*args, **kwargs):
@@ -2133,7 +2135,11 @@ elif fault == "expire-at-commit":
         def verify_and_expire():
             global at
             verify()
-            at = manifest["expires_epoch_ms"] / 1000
+            if fault == "expire-at-commit":
+                at = manifest["expires_epoch_ms"] / 1000
+            else:
+                intake.rename(original_intake)
+                intake.write_bytes(original_intake.read_bytes())
         return result, verify_and_expire
     sender._reserve_quiescent_provider = expire
 elif fault in ("provider-v4", "provider-v6"):
@@ -2143,7 +2149,11 @@ elif fault in ("provider-v4", "provider-v6"):
         peer.bind((address, provider.port))
         peer.listen()
         sys.exit(conductor.main(arguments))
-sys.exit(conductor.main(arguments))
+try:
+    sys.exit(conductor.main(arguments))
+finally:
+    if original_intake.exists():
+        original_intake.replace(intake)
 """
     at = before["afo_leases"][0][3] + 1
     queue_path = root / "conductor/private-prepared.sqlite3"
@@ -2157,7 +2167,7 @@ sys.exit(conductor.main(arguments))
     def invoke(checked_at=at, expected=0, fault="none", grant=FIXTURE_WORKER_GRANT):
         options = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
                    "--private-worker-grant", grant, "--max-cycles", "1", "--settle-private-native"]
-        run = subprocess.run(executable + ["-c", child, str(checked_at), fault, str(root), *options], cwd=REPO_ROOT,
+        run = subprocess.run(executable + ["-c", child, str(checked_at), fault, str(root), str(detail), *options], cwd=REPO_ROOT,
                              capture_output=True, text=True, timeout=60, check=False)
         assert run.returncode == expected, (fault, run.returncode, run.stdout, run.stderr)
         return json.loads(run.stdout) if run.stdout else None
@@ -2182,6 +2192,9 @@ sys.exit(conductor.main(arguments))
             assert sidecar.read_bytes() == b"foreign rollback file inserted after native observation"
             sidecar.unlink()
             assert invoke(expected=2, fault="expire-at-commit") == {"status": "SETTLEMENT_REQUIRED", "reason": EXPIRED}
+            assert invoke(expected=2, fault="late-receipt-replacement") == {
+                "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_INTAKE_SLOT_CHANGED",
+            }
             assert not sidecar.exists() and sha256_file(queue_path) == original_queue
             for name, code in (("after-execution", 95), ("after-release", 96)):
                 assert invoke(expected=code, fault=name) is None

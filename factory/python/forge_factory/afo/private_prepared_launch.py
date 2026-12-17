@@ -1120,6 +1120,9 @@ class _ParkedIntake:
                     before_commit(connection)
                     committing = True
                 if adopting:
+                    if settling:
+                        self._check_existing(fd, marker, links, check_authority=False)
+                        _require(_private_entry(self.directory, _QUEUE_PENDING) is None, _QUEUE_CUSTODY)
                     current = _private_entry(self.directory, _QUEUE_NAME + "-journal")
                     _require(current is not None and _revision(current) == _revision(journal)
                              and any(_revision(os.fstat(opened)) == _revision(journal) for opened in rollback_fds),

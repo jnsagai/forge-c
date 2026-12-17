@@ -636,11 +636,16 @@ def _private_settlement_migration():
     scoped_kinds = f"'{kind}','NATIVE_TERMINAL','QUIESCENCE'"
     evidence = exact_settlement("""s.job_id=NEW.job_id AND json_extract(NEW.record,'$.job_id')=s.job_id
         AND json_extract(NEW.record,'$.settlement_sha256')=s.sha256 AND json_extract(NEW.record,'$.lease_epoch')=s.lease_epoch
+        AND length(NEW.sha256)=64 AND NEW.sha256 NOT GLOB '*[^0-9a-f]*'
         AND (NEW.kind='NATIVE_TERMINAL' AND json_extract(NEW.record,'$.schema')='forge-c/private-native-terminal/1'
+             AND (SELECT COUNT(*) FROM json_each(NEW.record))=8
              AND json_extract(NEW.record,'$.run_id')=json_extract(s.terminal_proof,'$.run_id')
              AND json_extract(NEW.record,'$.native_state')=json_extract(s.terminal_proof,'$.native_state')
              AND json_extract(NEW.record,'$.native_reason')=json_extract(s.terminal_proof,'$.native_reason')
+             AND length(json_extract(NEW.record,'$.terminal_proof_sha256'))=64
+             AND json_extract(NEW.record,'$.terminal_proof_sha256') NOT GLOB '*[^0-9a-f]*'
              OR NEW.kind='QUIESCENCE' AND json_extract(NEW.record,'$.schema')='forge-c/private-native-quiescence/1'
+             AND (SELECT COUNT(*) FROM json_each(NEW.record))=7
              AND json_extract(NEW.record,'$.evidence_ref')='private-native-quiescent:'||s.sha256
              AND json_extract(NEW.record,'$.provider')=s.provider
              AND EXISTS (SELECT 1 FROM afo_execution_evidence t WHERE t.job_id=s.job_id AND t.kind='NATIVE_TERMINAL'

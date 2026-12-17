@@ -1861,6 +1861,19 @@ def test_private_settlement_writer_projects_or_rolls_back_together(launch_effect
             assert settle._read_settlement(c, projection.adoption["job_id"]) == (receipt, settle.digest(receipt))
             restored = prepared._read_send_projection(owner, fd, marker, c, settlement=(receipt, settle.digest(receipt)))
             assert (restored.adoption, restored.receipt) == (projection.adoption, projection.receipt)
+            if result == "healthy":
+                c.execute("SAVEPOINT simulate_storage_corruption")
+                try:
+                    c.execute("DROP TRIGGER afo_private_settlement_update")
+                    _, quiet = settle._scoped_evidence(receipt)
+                    quiet["provider"] = {**quiet["provider"], "active_sockets": False}
+                    c.execute("UPDATE afo_execution_evidence SET record=?,sha256=? WHERE kind='QUIESCENCE'",
+                              (settle.canonical(quiet).decode(), settle.digest(quiet)))
+                    with pytest.raises(Refused, match=settle.SETTLEMENT_HELD):
+                        settle._read_settlement(c, projection.adoption["job_id"])
+                finally:
+                    c.execute("ROLLBACK TO simulate_storage_corruption")
+                    c.execute("RELEASE simulate_storage_corruption")
 
         def transact():
             nonlocal receipt
@@ -1869,6 +1882,9 @@ def test_private_settlement_writer_projects_or_rolls_back_together(launch_effect
                 assert version == 13
                 receipt, execution = settle._new_settlement(c, projection, proof, provider, at.isoformat())
                 store._migrate_private_settlement_in(c)
+                if result == "healthy":
+                    with pytest.raises(sqlite3.IntegrityError, match=settle.SETTLEMENT_HELD):
+                        c.execute("UPDATE afo_resource_ownership SET holder=NULL,epoch=epoch+1 WHERE resource='inference'")
                 settle._commit_projection(store, c, receipt, execution)
 
         receipt = None

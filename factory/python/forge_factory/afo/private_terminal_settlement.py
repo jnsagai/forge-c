@@ -363,13 +363,16 @@ def settle_private_native(root, source, envelope, worker_grant):
                     _check_bound_settlement(owner, projection, receipt, *interval)
                 return interval
 
-            def authorize_commit():
+            def verify_before_commit(_):
                 verify_provider()
+                verify()
+
+            def authorize_commit():
                 verify(custody=False)
 
             with ExitStack() as stack:
                 with owner._existing_transaction(fd, marker, adopting=True, settling=True,
-                                                 before_commit=lambda _: verify(), authorize_commit=authorize_commit) as (store, c, _):
+                                                 before_commit=verify_before_commit, authorize_commit=authorize_commit) as (store, c, _):
                     projection = _read_send_projection(owner, fd, marker, c, allow_adopted=True)
                     if projection.adoption is None:
                         raise Refused(SETTLEMENT_HELD)
