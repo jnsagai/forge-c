@@ -195,6 +195,37 @@ def test_private_pending_verifier_requires_exact_canonical_audit(private_launch)
             journal.verify_private_pending(c, binding, pol())
 
 
+@pytest.mark.parametrize("outcome", (None, "DONE", "FAILED", "REQUIRES_OFFLINE_ATTENTION"))
+def test_scoped_cre_confirmation_binds_run_to_audit_and_replays(private_launch, outcome):
+    store, journal, binding, observe = private_launch
+    with store.conn() as c:
+        assert journal.begin_private_launch_in(c, binding, lambda: None, pol())
+        if outcome:
+            assert journal.note_private_launch(c, binding, lambda: None, outcome, "r" * 128 if outcome == "DONE" else None)
+        assert journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
+        assert not journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
+        receipts = journal.private_confirmation_history(c, binding, pol())
+        assert len(receipts) == (3 if outcome else 2)
+        assert receipts[-1] == {"kind": "confirmed", "binding_sha256": binding.sha256(), "run_id": "r" * 128}
+        records = [json.loads(row[0]) for row in c.execute("SELECT record FROM cre_events")]
+        confirmed, = [event for event in records if event["payload"]["receipt_kind"] == "confirmed"]
+        assert confirmed["payload"]["confirmation_receipt_sha256"] == R.sha256_bytes(R.canonical_json(receipts[-1]))
+        assert confirmed["evidence_sha256"] == binding.sha256()
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_HISTORY_CONFLICT"):
+            journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe("other"))
+
+
+def test_scoped_cre_confirmation_refuses_orphan_audit(private_launch):
+    store, journal, binding, observe = private_launch
+    with store.conn() as c:
+        assert journal.begin_private_launch_in(c, binding, lambda: None, pol())
+        orphan = journal._private_event(binding, binding.sha256(), pol(), "confirmed", run_id="r" * 128)
+        assert CREStore._insert_event(c, orphan)
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
+        assert c.execute("SELECT status FROM cre_side_effects").fetchall()[0][0] == "PENDING"
+
+
 def test_private_launch_two_writers_commit_only_one_pending(private_launch):
     from concurrent.futures import ThreadPoolExecutor
     from dataclasses import replace

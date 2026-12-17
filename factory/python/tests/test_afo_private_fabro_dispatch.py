@@ -1570,3 +1570,19 @@ def test_native_conductor_exit_codes_are_scoped(monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit) as incomplete:
         conductor.main(["--dispatch-private-native"])
     assert incomplete.value.code == 2
+
+
+def test_native_confirmation_conductor_action_and_held_result(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(prepared, "read_prepared_envelope", lambda path: {"scope": "test"})
+    toggles = ["--private-prepared-root", str(tmp_path), "--private-envelope", str(tmp_path / "request.json"),
+               "--private-worker-grant", "grant", "--max-cycles", "1", "--confirm-private-native"]
+    result = {"status": "NATIVE_CONFIRMED", "run_id": "test", "binding_sha256": "a" * 64, "replayed": True}
+    monkeypatch.setattr(prepared, "_confirm_prepared_native", lambda *args: result)
+    assert conductor.main(toggles) == 0
+    assert json.loads(capsys.readouterr().out) == result
+    result = {"status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_FABRO_RUN_UNOBSERVED"}
+    assert conductor.main(toggles) == 2
+    assert json.loads(capsys.readouterr().out) == result
+    with pytest.raises(SystemExit) as mixed:
+        conductor.main([*toggles, "--dispatch-private-native"])
+    assert mixed.value.code == 2

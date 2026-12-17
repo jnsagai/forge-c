@@ -1685,7 +1685,7 @@ def _pinned_cre_policy(source, revision):
     return effective
 
 
-def _read_live_send_fence(owner, fd, marker, receipt):
+def _read_live_send_fence(owner, fd, marker, receipt=None, *, require_live=True):
     claim = _PreparedClaim(owner.evidence, owner.envelope, _identity(os.fstat(fd)))
     fence = _PrivateSendFence(claim, owner.evidence, owner.envelope["model_profile"])
 
@@ -1700,29 +1700,36 @@ def _read_live_send_fence(owner, fd, marker, receipt):
         connection.execute("BEGIN")
         owner._check_queue(connection, marker, expected_version=PRIVATE_SEND_FENCE_VERSION)
         projection = fence.read(connection, PRIVATE_SEND_FENCE_VERSION)
-        _require(projection.receipt == receipt, SEND_FENCE_HELD)
+        if receipt is not None:
+            _require(projection.receipt == receipt, SEND_FENCE_HELD)
     named_queue()
-    projection.check_interval(*owner.recheck())
+    projection.check_interval(*owner.recheck(), require_live=require_live)
     return projection
+
+
+def _read_private_journal(journal, inspect):
+    journal.check_names()
+    with _private_connection(journal.path, journal.custody.journal_id, readonly=True) as reader:
+        reader.execute("BEGIN")
+        journal.check_schema(reader, include_audit=True)
+        result = inspect(reader)
+        journal.check_names()
+    journal.check_names()
+    return result
 
 
 def _verify_pending_launch(journal, binding, cre_policy):
     from ..reliability.recovery import SideEffectJournal
 
-    journal.check_names()
-    with _private_connection(journal.path, journal.custody.journal_id, readonly=True) as reader:
-        reader.execute("BEGIN")
-        journal.check_schema(reader, include_audit=True)
-        SideEffectJournal.verify_private_pending(reader, binding, cre_policy)
-        journal.check_names()
-    journal.check_names()
+    _read_private_journal(journal, lambda conn: SideEffectJournal.verify_private_pending(conn, binding, cre_policy))
 
 
-def _commit_pending_launch(journal, binding, cre_policy, check_live):
-    from ..reliability.recovery import RecoveryError, SideEffectJournal
+def _commit_private_launch(journal, check_live, expect_append, write, read_back):
+    from ..reliability.recovery import RecoveryError
 
     checked_writer = entering_commit = False
     before_writes = {}
+    appending = None
     try:
         check_live()
         journal.check_names()
@@ -1733,31 +1740,34 @@ def _commit_pending_launch(journal, binding, cre_policy, check_live):
             journal.check_schema(writer, include_audit=True)
 
             def verify_writer():
-                nonlocal checked_writer, entering_commit, before_writes
-                rollback = journal.check_names(allow_rollback=checked_writer and writer.in_transaction)
+                nonlocal checked_writer, entering_commit, before_writes, appending
+                allow_rollback = checked_writer and appending and writer.in_transaction
+                rollback = journal.check_names(allow_rollback=allow_rollback)
                 rollback_fds = []
-                if checked_writer:
+                if allow_rollback:
                     _require(rollback is not None, JOURNAL_UNVERIFIED)
                     rollback_fds = [fd for fd, identity in _open_descriptors().items()
                                     if identity == _identity(rollback) and before_writes.get(fd) != identity]
                     _require(bool(rollback_fds), JOURNAL_UNVERIFIED)
                 journal.check_schema(writer, include_audit=True)
                 if not checked_writer:
-                    _require(not journal.has_history(writer, binding.expected.attempt_id), CLAIM_HELD)
+                    appending = expect_append(writer)
                 check_live()
-                current = journal.check_names(allow_rollback=checked_writer and writer.in_transaction)
-                if checked_writer:
+                current = journal.check_names(allow_rollback=allow_rollback)
+                if allow_rollback:
                     _require(current is not None and _revision(current) == _revision(rollback)
                              and any(_revision(os.fstat(fd)) == _revision(rollback) for fd in rollback_fds), JOURNAL_UNVERIFIED)
-                else:
+                elif not checked_writer:
                     before_writes = _open_descriptors()
-                entering_commit = checked_writer
+                entering_commit = checked_writer and appending
                 checked_writer = True
 
-            _require(SideEffectJournal.begin_private_launch_in(writer, binding, verify_writer, cre_policy), CLAIM_HELD)
+            changed = write(writer, verify_writer)
+            _require(changed is appending, JOURNAL_UNVERIFIED)
         journal.check_names()
         os.fsync(journal.directory)
-        _verify_pending_launch(journal, binding, cre_policy)
+        read_back()
+        return changed
     except (OSError, sqlite3.Error, RecoveryError, Refused) as exc:
         if entering_commit:
             raise QueueError(CRE_COMMIT_UNKNOWN) from exc
@@ -1768,11 +1778,119 @@ def _commit_pending_launch(journal, binding, cre_policy, check_live):
         raise Refused(JOURNAL_UNVERIFIED) from exc
 
 
+def _commit_pending_launch(journal, binding, cre_policy, check_live):
+    from ..reliability.recovery import SideEffectJournal
+
+    def expect_append(connection):
+        _require(not journal.has_history(connection, binding.expected.attempt_id), CLAIM_HELD)
+        return True
+
+    _commit_private_launch(journal, check_live, expect_append,
+                           lambda conn, check: SideEffectJournal.begin_private_launch_in(conn, binding, check, cre_policy),
+                           lambda: _verify_pending_launch(journal, binding, cre_policy))
+
+
+def _launch_product(projection):
+    job = projection.reservation.job
+    return {key: job[key] for key in ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")}
+
+
+def _native_launch_binding(evidence, product, receipt, fd, journal, stages, product_id):
+    from ..fabro.private_observation import ExpectedRun
+    from ..reliability.recovery import PrivateLaunchBinding, PrivateLaunchPreparation
+
+    expected = ExpectedRun(evidence.work_order, product["attempt_id"], product["job_id"], product["nonce"],
+                           str(evidence.workspace), dict(evidence.file_hashes)["graph"])
+    return PrivateLaunchBinding(evidence.order_id, evidence.manifest_sha256, evidence.operations_epoch,
+                                _identity(os.fstat(fd)), journal.custody.journal_id, _identity(os.fstat(stages)),
+                                expected, evidence.instance, PrivateLaunchPreparation(digest(receipt), product_id, digest(product)))
+
+
+def _confirm_prepared_native(root, source, envelope, worker_grant):
+    """Confirm an exact original effect without any send, scheduler transfer or AFO adoption."""
+    from ..fabro.private_observation import observe_run
+    from ..reliability.recovery import RecoveryError, SideEffectJournal
+    from . import product_job
+    from .private_native_dispatch import _credentials, _verify_venue
+
+    def settlement(reason):
+        return {"status": "SETTLEMENT_REQUIRED", "reason": reason}
+
+    _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1", _QUEUE_UNAVAILABLE)
+    root = Path(root)
+    snapshot = _Snapshot(root)
+    with ExitStack() as stack, _queue_failures():
+        evidence, root_fd, verify_worker, max_queued = stack.enter_context(
+            _prepared_worker_authority(root, source, envelope, worker_grant, snapshot=snapshot))
+        journal = stack.enter_context(_journal_custody(root_fd, evidence.claim_custody))
+        try:
+            journal.clear_cold_rollback()
+        except (OSError, sqlite3.Error, Refused) as exc:
+            raise Refused(JOURNAL_UNVERIFIED) from exc
+        directory = os.open("conductor", DIRECTORY_FLAGS, dir_fd=root_fd)
+        stack.callback(os.close, directory)
+        owner = _ParkedIntake(root, root_fd, directory, evidence, envelope, max_queued,
+                              lambda: _checked_launch_window(verify_worker))
+        fd, marker = stack.enter_context(owner._enrolled_queue())
+        projection = _read_live_send_fence(owner, fd, marker, require_live=False)
+        product = _launch_product(projection)
+        run = stack.enter_context(snapshot.directory(evidence.workspace / ".forge-run"))
+        stages = stack.enter_context(snapshot.directory(evidence.detail / "stages", code=_STAGE_SLOT_CHANGED))
+        product_id = product_job.verify_private_binding(run, product)
+        binding = _native_launch_binding(evidence, product, projection.receipt, fd, journal, stages, product_id)
+        cre_policy = _pinned_cre_policy(Path(source), evidence.source_revision)
+
+        def history(conn):
+            return SideEffectJournal.private_confirmation_history(conn, binding, cre_policy)
+
+        try:
+            historical = _read_private_journal(journal, history)
+        except RecoveryError as exc:
+            raise Refused(str(exc)) from exc
+        _verify_venue(evidence.instance)
+        token, _ = _credentials(snapshot, evidence.instance)
+        try:
+            observed = observe_run(evidence.instance, binding.expected, token=token)
+        except Refused as exc:
+            return settlement(exc.code)
+        if observed is None:
+            return settlement("PRIVATE_FABRO_RUN_UNOBSERVED")
+
+        def check_live():
+            _read_live_send_fence(owner, fd, marker, projection.receipt, require_live=False)
+            _require(product_job.verify_private_binding(run, product) == product_id, product_job._BINDING_REFUSED)
+
+        current = historical[-1]
+        if current["kind"] in ("hint", "confirmed") and current["run_id"] != observed.run_id:
+            return settlement("PRIVATE_LAUNCH_NATIVE_ID_CONFLICT")
+        confirmed = {"kind": "confirmed", "binding_sha256": binding.sha256(), "run_id": observed.run_id}
+
+        def expect_append(conn):
+            _require(history(conn) == historical, JOURNAL_UNVERIFIED)
+            return current != confirmed
+
+        def read_back():
+            expected = historical if current == confirmed else historical + [confirmed]
+            _require(_read_private_journal(journal, history) == expected, JOURNAL_UNVERIFIED)
+
+        try:
+            changed = _commit_private_launch(
+                journal, check_live, expect_append,
+                lambda conn, check: SideEffectJournal.confirm_private_launch_in(conn, binding, check, cre_policy, observed),
+                read_back,
+            )
+        except (QueueError, Refused) as exc:
+            if exc.code in (CRE_COMMIT_UNKNOWN, "PRIVATE_LAUNCH_OBSERVATION_STALE"):
+                return settlement(exc.code)
+            raise
+        return {"status": "NATIVE_CONFIRMED", "run_id": observed.run_id,
+                "binding_sha256": binding.sha256(), "replayed": not changed}
+
+
 @contextmanager
 def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_id, *, before_pending=None):
     """Keep the original operations fence through the durable, non-replayable send boundary."""
-    from ..fabro.private_observation import ExpectedRun
-    from ..reliability.recovery import PrivateLaunchBinding, PrivateLaunchPreparation, RecoveryError
+    from ..reliability.recovery import RecoveryError
     from . import product_job
 
     _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1", _QUEUE_UNAVAILABLE)
@@ -1797,8 +1915,7 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
                                   lambda: _checked_launch_window(verify_worker))
             fd, marker = stack.enter_context(owner._enrolled_queue())
             projection = _read_live_send_fence(owner, fd, marker, receipt)
-            job = projection.reservation.job
-            product = {key: job[key] for key in ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")}
+            product = _launch_product(projection)
             cre_policy = _pinned_cre_policy(source, evidence.source_revision)
             run = stack.enter_context(snapshot.directory(evidence.workspace / ".forge-run"))
             detail = stack.enter_context(snapshot.directory(evidence.detail))
@@ -1816,12 +1933,7 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
             binding_revision = _revision(os.fstat(binding_fd))
             binding_bytes = canonical(product)
             _require(binding_revision[:2] == binding_id, product_job._BINDING_REFUSED)
-            expected = ExpectedRun(evidence.work_order, job["attempt_id"], job["job_id"], job["nonce"],
-                                   str(evidence.workspace), dict(evidence.file_hashes)["graph"])
-            binding = PrivateLaunchBinding(evidence.order_id, evidence.manifest_sha256, evidence.operations_epoch,
-                                           _identity(os.fstat(fd)), journal.custody.journal_id, _identity(os.fstat(stages)),
-                                           expected, evidence.instance,
-                                           PrivateLaunchPreparation(digest(receipt), binding_id, digest(product)))
+            binding = _native_launch_binding(evidence, product, receipt, fd, journal, stages, binding_id)
 
             def verify_live():
                 current = _read_live_send_fence(owner, fd, marker, receipt)

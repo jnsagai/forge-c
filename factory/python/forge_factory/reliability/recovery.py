@@ -457,12 +457,20 @@ class SideEffectJournal:
         binding_sha = binding.sha256()
         if cls._private_history(c, binding, binding_sha) != [{"kind": "pending", "binding_sha256": binding_sha}]:
             raise RecoveryError("PRIVATE_LAUNCH_PENDING_REQUIRED")
-        event_id = E.event_id("cre.side_effect", f"{binding.key}|pending")
+        cls._require_private_audit(c, binding, binding_sha, cre_policy, "pending")
+
+    @classmethod
+    def _require_private_audit(cls, c, binding, binding_sha, cre_policy, kind, *, run_id=None, absent=False):
+        event_id = E.event_id("cre.side_effect", f"{binding.key}|{kind}")
         row = c.execute("SELECT type,ts_utc,record FROM cre_events WHERE event_id=?", (event_id,)).fetchone()
+        if absent and row is None:
+            return
+        if absent:
+            raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
         if row is None or row[0] != "cre.side_effect" or not isinstance(row[1], str):
             raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
         try:
-            expected = cls._private_event(binding, binding_sha, cre_policy, "pending", timestamp=row[1])
+            expected = cls._private_event(binding, binding_sha, cre_policy, kind, timestamp=row[1], run_id=run_id)
         except ValueError as exc:
             raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT") from exc
         if canonical_json(expected).decode() != row[2]:
@@ -482,6 +490,27 @@ class SideEffectJournal:
                                observed: ObservedRun) -> bool:
         _check_private_observation(binding, observed)
         return self._write_private_launch(c, binding, check, "confirmed", observed.run_id, observed)
+
+    @classmethod
+    def confirm_private_launch_in(cls, c, binding, check, cre_policy, observed):
+        """Confirm through the existing pinned CRE connection with an exact native audit."""
+        _check_private_observation(binding, observed)
+        return cls._write_private_launch_in(c, binding, check, "confirmed", cre_policy,
+                                            observed.run_id, observed, native_audit=True)
+
+    @classmethod
+    def private_confirmation_history(cls, c, binding, cre_policy):
+        binding_sha = binding.sha256()
+        history = cls._private_history(c, binding, binding_sha)
+        if not history:
+            raise RecoveryError("PRIVATE_LAUNCH_PENDING_REQUIRED")
+        receipts = {receipt["kind"]: receipt for receipt in history}
+        for kind in _PRIVATE_LAUNCH_STATES:
+            receipt = receipts.get(kind)
+            run_id = receipt["run_id"] if receipt is not None and kind == "confirmed" else None
+            cls._require_private_audit(c, binding, binding_sha, cre_policy, kind,
+                                       run_id=run_id, absent=receipt is None)
+        return history
 
     @staticmethod
     def _private_history(c, binding, binding_sha):
@@ -531,14 +560,20 @@ class SideEffectJournal:
         return self._write_private_launch_in(c, binding, check, kind, self.p, run_id, observed)
 
     @staticmethod
-    def _private_event(binding, binding_sha, cre_policy, kind, *, timestamp=None):
-        return E.build("cre.side_effect", f"{binding.key}|{kind}", {
+    def _private_event(binding, binding_sha, cre_policy, kind, *, timestamp=None, run_id=None):
+        payload = {
             "op_class": "workorder_launch", "replay_class": "NON_REPLAYABLE", "state": _PRIVATE_LAUNCH_STATES[kind],
             "receipt_kind": kind,
-        }, policy_sha256=cre_policy.sha256, correlation_id=binding.key, evidence_sha256=binding_sha, ts_utc=timestamp)
+        }
+        if run_id is not None:
+            receipt = {"kind": kind, "binding_sha256": binding_sha, "run_id": run_id}
+            payload["confirmation_receipt_sha256"] = sha256_bytes(canonical_json(receipt))
+        return E.build("cre.side_effect", f"{binding.key}|{kind}", payload, policy_sha256=cre_policy.sha256,
+                       correlation_id=binding.key, evidence_sha256=binding_sha, ts_utc=timestamp)
 
     @classmethod
-    def _write_private_launch_in(cls, c, binding, check, kind, cre_policy, run_id=None, observed=None) -> bool:
+    def _write_private_launch_in(cls, c, binding, check, kind, cre_policy, run_id=None, observed=None,
+                                 *, native_audit=False) -> bool:
         if c.in_transaction or c.isolation_level is not None or c.execute("PRAGMA synchronous").fetchone()[0] < 2:
             raise RecoveryError("PRIVATE_LAUNCH_CONNECTION_UNSAFE")
         binding_sha = binding.sha256()
@@ -546,14 +581,15 @@ class SideEffectJournal:
         if run_id is not None:
             receipt["run_id"] = run_id
         status = _PRIVATE_LAUNCH_STATES[kind]
-        event = cls._private_event(binding, binding_sha, cre_policy, kind)
+        event = cls._private_event(binding, binding_sha, cre_policy, kind, run_id=run_id if native_audit else None)
         c.execute("BEGIN IMMEDIATE")
         try:
             if check() is False:
                 raise RecoveryError("PRIVATE_LAUNCH_OWNER_REFUSED")
             if observed is not None:
                 _check_private_observation(binding, observed)
-            history = cls._private_history(c, binding, binding_sha)
+            history = (cls.private_confirmation_history(c, binding, cre_policy) if native_audit
+                       else cls._private_history(c, binding, binding_sha))
             if kind == "pending":
                 changed = not history
             elif not history:

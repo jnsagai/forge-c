@@ -616,7 +616,7 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
 
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
-                           send_fence=False, cre_boundary=None, native_send=None, provider=None):
+                           send_fence=False, cre_boundary=None, native_send=None, native_confirm=False, provider=None):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -908,6 +908,10 @@ conductor.main()
             executable, root, envelope, journal, workspace, detail, instance, primary, peer, native, provider,
             last_snapshot, snapshot, native_send,
         )
+    if native_confirm:
+        native_evidence.update(rehearse_native_confirmation(
+            executable, root, envelope, journal, workspace, detail, last_snapshot, snapshot, native_evidence,
+        ))
     intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
     stopped = invoke(["-m", "forge_factory.afo.conductor"], 1, action=last_action)
     assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
@@ -1369,6 +1373,137 @@ raise SystemExit(conductor.main(arguments))
             "native_intake_event_sha256": digest(completed), "token_usage": token_usage}, committed
 
 
+def rehearse_native_confirmation(executable, root, envelope, journal, workspace, detail, before, snapshot, native):
+    child = """
+import os
+import sys
+from datetime import UTC, datetime
+from forge_factory.afo import conductor, private_prepared_launch as prepared
+from forge_factory.fabro import private_observation
+from forge_factory.reliability.recovery import SideEffectJournal
+
+sample, fault, *arguments = sys.argv[1:]
+observed_at = datetime.fromtimestamp(float(sample), UTC)
+
+class FixtureClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return observed_at.astimezone(tz or UTC)
+
+prepared.datetime = FixtureClock
+if fault in ("before-commit", "after-commit"):
+    confirm = SideEffectJournal.confirm_private_launch_in
+
+    def interrupt(connection, binding, check, policy, observation):
+        count = 0
+
+        def verify():
+            nonlocal count
+            check()
+            count += 1
+            if count == 2 and fault == "before-commit":
+                os._exit(91)
+
+        changed = confirm(connection, binding, verify, policy, observation)
+        assert changed and fault == "after-commit"
+        os._exit(92)
+
+    SideEffectJournal.confirm_private_launch_in = staticmethod(interrupt)
+elif fault == "absent":
+    private_observation.observe_run = lambda *args, **kwargs: None
+elif fault == "forbid-http":
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Corrupt or unauthorized custody reached observation")
+
+    private_observation.observe_run = forbidden
+
+raise SystemExit(conductor.main(arguments))
+"""
+
+    def invoke(checked_at, expected=0, fault="none"):
+        args = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
+                "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1", "--confirm-private-native"]
+        result = subprocess.run(executable + ["-c", child, str(checked_at), fault, *args], cwd=REPO_ROOT,
+                                capture_output=True, text=True, timeout=60, check=False)
+        assert result.returncode == expected, (fault, result.returncode, result.stdout, result.stderr)
+        return json.loads(result.stdout) if result.stdout else None
+
+    def history():
+        with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as connection:
+            return (connection.execute("SELECT status,receipt FROM cre_side_effects ORDER BY seq").fetchall(),
+                    connection.execute("SELECT record FROM cre_events ORDER BY seq").fetchall())
+
+    lease_deadline = before["afo_leases"][0][3]
+    original_queue = sha256_file(root / "conductor/private-prepared.sqlite3")
+    pending = history()
+    assert tuple(map(len, pending)) == (1, 1)
+    original_journal = journal.read_bytes()
+    assert invoke(lease_deadline, 2, "absent") == {
+        "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_FABRO_RUN_UNOBSERVED",
+    }
+
+    stages = detail / "stages"
+    original_stages = stages.with_name("stages-proof-original")
+    stages.rename(original_stages)
+    stages.mkdir(mode=0o700)
+    try:
+        assert invoke(lease_deadline, 1, "forbid-http") == {"rejected": "PRIVATE_LAUNCH_HISTORY_CONFLICT"}
+    finally:
+        stages.rmdir()
+        original_stages.rename(stages)
+
+    binding_path = workspace / ".forge-run/durable-binding.json"
+    original_binding = binding_path.with_suffix(".proof-original")
+    binding_path.rename(original_binding)
+    binding_path.write_bytes(original_binding.read_bytes())
+    binding_path.chmod(0o400)
+    try:
+        assert invoke(lease_deadline, 1, "forbid-http") == {"rejected": "PRIVATE_LAUNCH_HISTORY_CONFLICT"}
+    finally:
+        binding_path.unlink()
+        original_binding.rename(binding_path)
+
+    try:
+        with closing(sqlite3.connect(journal)) as connection, connection:
+            trigger, = connection.execute("SELECT sql FROM sqlite_schema WHERE name='cre_events_no_update'").fetchone()
+            connection.execute("DROP TRIGGER cre_events_no_update")
+            connection.execute("UPDATE cre_events SET ts_utc='2025-01-01T00:00:00Z'")
+            connection.execute(trigger)
+        assert invoke(lease_deadline, 1, "forbid-http") == {"rejected": "PRIVATE_LAUNCH_AUDIT_CONFLICT"}
+    finally:
+        journal.write_bytes(original_journal)
+
+    cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
+    assert invoke(cutoff, 1, "forbid-http") == {"rejected": EXPIRED}
+    assert history() == pending and snapshot("before-native-confirmation") == before
+
+    assert invoke(lease_deadline, 91, "before-commit") is None
+    sidecar = journal.with_name(journal.name + "-journal")
+    assert sidecar.read_bytes()[:12] == bytes(12)
+    assert journal.read_bytes() == original_journal
+    assert history() == pending
+    assert invoke(lease_deadline, 92, "after-commit") is None
+    assert not sidecar.exists()
+    committed = history()
+    assert tuple(map(len, committed)) == (2, 2)
+    assert committed[0][0] == pending[0][0] and committed[1][0] == pending[1][0]
+    receipt = {"kind": "confirmed", "binding_sha256": native["cre_binding_sha256"], "run_id": native["native_run"]}
+    assert committed[0][1] == ("DONE", canonical(receipt).decode())
+    audit = json.loads(committed[1][1][0])
+    assert audit["evidence_sha256"] == native["cre_binding_sha256"]
+    assert audit["payload"]["confirmation_receipt_sha256"] == digest(receipt)
+
+    written = sha256_file(journal)
+    assert invoke(lease_deadline + 1) == {"status": "NATIVE_CONFIRMED", "run_id": native["native_run"],
+                                          "binding_sha256": native["cre_binding_sha256"], "replayed": True}
+    assert not sidecar.exists() and sha256_file(journal) == written and history() == committed
+    assert snapshot("after-native-confirmation") == before
+    assert sha256_file(root / "conductor/private-prepared.sqlite3") == original_queue
+    return {"confirmation_precommit_exit": 91, "confirmation_postcommit_exit": 92,
+            "confirmation_replayed": True, "confirmation_receipt_sha256": digest(receipt),
+            "confirmation_audit_sha256": digest(audit), "confirmation_queue_sha256": original_queue}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
@@ -1391,6 +1526,7 @@ def main():
     exercise.add_argument("--native-send-cli-timeout-proof", action="store_true")
     exercise.add_argument("--native-send-cli-nonzero-proof", action="store_true")
     exercise.add_argument("--native-send-cli-spawn-proof", action="store_true")
+    exercise.add_argument("--native-confirm-proof", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -1438,7 +1574,8 @@ def main():
             elif any((args.claim_proof, args.reservation_proof, args.dispatch_intent_proof, args.dispatch_intent_ack_proof,
                       args.send_fence_proof, args.cre_launch_boundary_proof, args.cre_launch_commit_loss_proof,
                       args.native_send_proof, args.native_send_loss_proof, args.native_send_postcommit_proof,
-                      args.native_send_cli_timeout_proof, args.native_send_cli_nonzero_proof, args.native_send_cli_spawn_proof)):
+                      args.native_send_cli_timeout_proof, args.native_send_cli_nonzero_proof,
+                      args.native_send_cli_spawn_proof, args.native_confirm_proof)):
                 cre_mode = None
                 if args.cre_launch_boundary_proof:
                     cre_mode = "first-handoff"
@@ -1447,7 +1584,7 @@ def main():
                 send_mode = None
                 if args.native_send_proof:
                     send_mode = "positive"
-                elif args.native_send_loss_proof:
+                elif args.native_send_loss_proof or args.native_confirm_proof:
                     send_mode = "lost"
                 elif args.native_send_postcommit_proof:
                     send_mode = "postcommit"
@@ -1465,7 +1602,8 @@ def main():
                 result = rehearse_private_claim(root, primary, peer, captured, data,
                                                 book_product=args.reservation_proof or intent_mode is not None,
                                                 dispatch_intent=intent_mode, send_fence=args.send_fence_proof,
-                                                cre_boundary=cre_mode, native_send=send_mode, provider=provider)
+                                                cre_boundary=cre_mode, native_send=send_mode,
+                                                native_confirm=args.native_confirm_proof, provider=provider)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port
