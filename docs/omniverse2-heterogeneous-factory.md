@@ -64,6 +64,12 @@ The December 17 prepared-order rehearsal captured 85 item packets and one set pa
 
 The paired fixture ran in the 576-test regression with zero failures, errors or skips. All 15 static design checks passed. JUnit SHA-256 `203caf093835fefd44e978d51fe50dbd8202743c4ca8a9ea96ae77cfa8ca6976`. The worker also checked the rehearsal unit's 24 operation envelopes using the private 4 GiB policy and the regular 16-check cycle limit. Its first cycle returned `BACKLOG` with eight checks pending and no pointer. Its second reused all 16 cached checks and published a complete passing receipt with zero model calls. The order and receipt evidence SHA-256 is `340a269658426c28cda2f8609b19d5bd6269bc8e1f25630165ce2e81540c508a`.
 
+### Worker publication failure reproduction
+
+The December 17 replay pinned PR #60 at `f5dad1dd11c84e194cec2aef0910de124bfa1265` and reused the sealed five-check fixture, including the native PlantUML view. Under the private 4 GiB policy the probe exited the worker with code 73 immediately before it wrote its attempt record. The original code had already written `latest.json`. The native evidence lookup attached specification results for two operations even though the attempt directory contained zero records.
+
+Restarting the same worker reused all five cached checks, kept the `aa08687870adabffb97456c0994a01d45993909ea82041b96cbda077f308f2c3` report and rewrote an identical pointer. Five checkpoint envelopes retained identical bytes. The two invocations recorded zero model calls and performed zero Fabro dispatches. Evidence SHA-256 is `f0e5447243fd601689310c5693a58da3185ae1b7461bfa6b0180e0036c70b145`. The reproduction establishes the need to verify a completed attempt before selecting the report for the native progress view.
+
 ## Isolated rehearsal and rollback
 
 Use a private isolated copy of the native order and its bound inputs. Copy `config/factory/heterogeneous-preflight.yaml` into that worker's root and enable only the copy. Start the optional tool without an outer `flock`; it takes the existing worker root lock itself. Use a scoped launcher timeout for any subprocess that outlives the cooperative cycle limit.
