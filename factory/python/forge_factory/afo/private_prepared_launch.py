@@ -2386,9 +2386,10 @@ def _historical_grant_files(role):
 
 def _historical_worker_grant(identity, files, grant_ref, observed_at):
     grant = _object(files["grant"], LIMIT, LAUNCH_AUTHORITY_UNVERIFIED)
+    scope = grant.get("scope")
     _require(grant.get("authorization_id") == grant_ref and grant.get("signature_ref") == f"{grant_ref}.sig"
              and grant.get("signed_runbook_ref") == f"het-preflight:{identity.worker_manifest_sha256}"
-             and (grant.get("scope") or {}).get("order_ids") == [identity.work_order], LAUNCH_AUTHORITY_UNVERIFIED)
+             and isinstance(scope, dict) and scope.get("order_ids") == [identity.work_order], LAUNCH_AUTHORITY_UNVERIFIED)
     with TemporaryDirectory(prefix="forge-private-worker-history-") as temporary:
         stage = Path(temporary)
         names = {"policy": "afo.yaml", "signers": "allowed-signers", "grant": f"{grant_ref}.json",
@@ -2417,6 +2418,10 @@ def _verified_historical_grants(identity, snapshot, envelope, manifest, order, w
     worker_manifest = _object(worker_files["manifest"], LIMIT, LAUNCH_AUTHORITY_UNVERIFIED)
     worker_expiry, _, _ = _check_worker_manifest(snapshot, manifest, order, identity.detail, worker_manifest)
     marker_raw = snapshot.read(identity.worker_output.parent / cohort.MARKER, code=AUTHORITY_CHANGED)
+    marker_sha = sha256_bytes(marker_raw)
+    worker_output_id = snapshot.directories[identity.worker_output]
+    _require(marker_sha == witness["worker_marker_sha256"] and list(worker_output_id) == witness["worker_output_id"],
+             LAUNCH_AUTHORITY_UNVERIFIED)
     retained_manifest, _, issued_ms, _ = cohort.historical_scope({cohort.MARKER: marker_raw}, identity.worker_manifest_sha256)
     marker = _object(marker_raw, LIMIT, LAUNCH_AUTHORITY_UNVERIFIED)
     marker_history = marker["historical"]
@@ -2440,8 +2445,8 @@ def _verified_historical_grants(identity, snapshot, envelope, manifest, order, w
     cutoff = _prepared_window(identity, envelope, product_end, worker_expiry)
     _require(captured_product == witness["product"] and captured_worker == witness["worker"], LAUNCH_AUTHORITY_UNVERIFIED)
     evidence = _HistoricalPreparedLaunch(**vars(identity), product=product, product_authority=captured_product,
-                                         worker_authority=captured_worker, worker_marker_sha256=sha256_bytes(marker_raw),
-                                         worker_output_id=snapshot.directories[identity.worker_output],
+                                         worker_authority=captured_worker, worker_marker_sha256=marker_sha,
+                                         worker_output_id=worker_output_id,
                                          worker_expiry_epoch_ms=worker_expiry)
     return evidence, (max(product_start, worker_start, _milliseconds_utc(issued_ms)), min(cutoff, worker_end)), observed_at
 

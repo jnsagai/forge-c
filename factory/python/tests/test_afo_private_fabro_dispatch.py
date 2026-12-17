@@ -2054,3 +2054,25 @@ def test_private_settlement_writer_projects_or_rolls_back_together(launch_effect
             assert _journal_counts(journal) == (1, 1)
             with pytest.raises(Refused, match=prepared._QUEUE_CUSTODY):
                 prepared._read_live_send_fence(owner, fd, marker, require_live=False, allow_adopted=True)
+            if result == "healthy":
+                assert owner.evidence.witness_required is False
+
+                @contextmanager
+                def active_scope(*args):
+                    yield owner, fd, marker, None, None
+
+                @contextmanager
+                def retained_terminal(source, admitted, queue_fd, snapshot, crew, active_projection, verify, *, replay):
+                    assert replay == proof
+                    assert active_projection.adoption == projection.adoption
+                    verify()
+                    yield
+
+                monkeypatch.setattr(prepared, "_private_terminal_scope", active_scope)
+                monkeypatch.setattr(prepared, "_retained_private_terminal", retained_terminal)
+                args = (owner.root, prepared.REPO_ROOT, owner.envelope, "fixture")
+                assert settle.settle_private_native(*args) == settle._settlement_result(receipt, settle.digest(receipt), replayed=True)
+                _, legacy_window = owner.recheck()
+                owner.recheck = lambda: (legacy_window[1], legacy_window)
+                assert settle.settle_private_native(*args) == {"status": "SETTLEMENT_REQUIRED", "reason": prepared.EXPIRED}
+                assert _rows(owner) == after and _journal_counts(journal) == (1, 1)
