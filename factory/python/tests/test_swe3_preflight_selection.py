@@ -305,7 +305,37 @@ def test_advisory_projection_drops_attachment_when_live_scope_changes(managed_se
 
 def test_native_stage_environment_attaches_without_importing_the_worker_cli(managed_selection):
     case = managed_selection()
-    digest = _completed(case)["evidence_sha256"]
+    assert service.start_gated(*_arguments(case), lifetime_ms=18000)["status"] == "BOUND"
+
+    def native_process(program, *paths):
+        return subprocess.run([sys.executable, "-B", "-c", program, *map(str, paths)],
+                              cwd=case.detail.parent / "workspace", timeout=20, check=True, text=True, capture_output=True,
+                              env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "factory/python"),
+                                   "FORGE_REPO_ROOT": str(REPO_ROOT)})
+
+    settle_program = """
+from importlib.util import find_spec
+from pathlib import Path
+import json
+import sys
+import time
+from forge_factory.lrtx import swe3_preflight_service as service
+
+assert find_spec('swe3_cpu_preflight') is None
+detail, output = map(Path, sys.argv[1:])
+deadline = time.monotonic() + 15
+while time.monotonic() < deadline:
+    result = service.settle_gated(detail, output)
+    if result['status'] == 'SETTLED':
+        print(json.dumps(result['settlement']))
+        break
+    time.sleep(.075)
+else:
+    raise RuntimeError('Private worker did not settle')
+"""
+    assert json.loads(native_process(settle_program, case.detail, case.output).stdout)["status"] == "PASS"
+    intent = tasks.read(case.root / cohort.STATE)["settled"][0]["intent"]
+    digest = tasks.read(case.root / cohort.control_name(intent, cohort.RESULT))["evidence_sha256"]
     selection.select_gated(*_arguments(case), 1, digest)
     progress.change_reader(case.detail, case.output, "attach", digest)
     program = """
@@ -328,10 +358,7 @@ with progress.stage_scope(detail, True, None):
 print(json.dumps([tasks.read(detail / progress.STATUS)['cpu_preflight'],
                   tasks.read(detail / progress.HISTORY)['specification']['cpu_preflight']]))
 """
-    launched = subprocess.run([sys.executable, "-B", "-c", program, str(case.detail)],
-                              cwd=case.detail.parent / "workspace", timeout=20, check=True, text=True, capture_output=True,
-                              env={**os.environ, "PYTHONPATH": str(REPO_ROOT / "factory/python"),
-                                   "FORGE_REPO_ROOT": str(REPO_ROOT)})
+    launched = native_process(program, case.detail)
     assert json.loads(launched.stdout) == [{"report_sha256": digest, "operations": 1, "findings": 0}] * 2
 
 
@@ -388,3 +415,27 @@ def test_settled_receipt_must_keep_typed_exit_and_exact_attempt_witness(managed_
     with pytest.raises(Refused, match="SELECTION_PROOF_INVALID"):
         selection.select_gated(*_arguments(case), 1, result["evidence_sha256"])
     assert not (case.root / "attempt-1-managed-selected.json").exists()
+
+
+@pytest.mark.parametrize("change", ["worker_lock", "revocation"])
+def test_projection_rechecks_custody_and_authority_after_input_validation(managed_selection, monkeypatch, change):
+    case = managed_selection()
+    digest = _completed(case)["evidence_sha256"]
+    selection.select_gated(*_arguments(case), 1, digest)
+    progress.change_reader(case.detail, case.output, "attach", digest)
+    assert all(_project(case))
+    current_inputs = selection._current_inputs
+
+    def verify_then_change(*args):
+        current_inputs(*args)
+        if change == "worker_lock":
+            path = case.root / "worker.lock"
+            path.rename(case.root / "worker-lock.fixture-original")
+            path.touch(mode=0o600)
+        else:
+            revoked = case.authority.directory / "revoked.txt"
+            revoked.write_text(case.authority.grant_id + "\n")
+            revoked.chmod(0o600)
+
+    monkeypatch.setattr(selection, "_current_inputs", verify_then_change)
+    assert _project(case) == (None, None)

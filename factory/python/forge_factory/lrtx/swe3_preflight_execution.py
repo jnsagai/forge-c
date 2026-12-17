@@ -380,8 +380,6 @@ def _terminal(detail, output, launch, bound, records):
 
 
 def _result_status(native, output_fd, intent, result, terminal, requested):
-    from swe3_cpu_preflight import checkpoints
-
     if (not result or requested or terminal.get("result") != "success"
             or terminal.get("exit_code") != os.CLD_EXITED or terminal.get("exit_status") != 0):
         return "INTERRUPTED"
@@ -397,7 +395,7 @@ def _result_status(native, output_fd, intent, result, terminal, requested):
         attempt = evidence.read_sealed(intent["nonce"][:32] + ".json", dir_fd=attempts)
     if not matches_result(report, attempt, result):
         raise Refused("PREFLIGHT_EXECUTION_RESULT_INVALID")
-    current = list(checkpoints(native.detail, native.order))
+    current = list(evidence.checkpoints(native.detail, native.order))
     expected = evidence.identity({"order": intent["order"], "runtime": report["runtime"], "entries": current})
     return result["status"] if report["input"] == expected else "VERSION_CONFLICT"
 

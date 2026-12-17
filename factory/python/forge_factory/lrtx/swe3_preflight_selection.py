@@ -167,10 +167,11 @@ def _require_original_lock(authority_fd, launch):
         raise Refused("PREFLIGHT_SELECTION_OPERATIONS_LOCK_CHANGED")
 
 
-def _require_named_output(native, output, worker_fd, output_fd):
+def _require_named_output(native, output, worker_fd, output_fd, launch):
     with native.worker_output(output) as (current_root, current_output):
         if (progress._directory_identity(current_root) != progress._directory_identity(worker_fd)
-                or progress._directory_identity(current_output) != progress._directory_identity(output_fd)):
+                or progress._directory_identity(current_output) != progress._directory_identity(output_fd)
+                or not service._worker_custody(current_root, launch)):
             raise Refused("PREFLIGHT_SELECTION_OUTPUT_CHANGED")
 
 
@@ -197,7 +198,7 @@ def select_gated(detail, output, authority, ordinal, report_digest):
             if current != recorded:
                 raise Refused("PREFLIGHT_SELECTION_SUPERSEDED")
             _validate_record(recorded, launch, settlement, pointer)
-            _require_named_output(session.native, output, session.fd, session.output_fd)
+            _require_named_output(session.native, output, session.fd, session.output_fd, launch)
             cohort._sync(session.fd)
             return {"status": "SELECTED", "selection": recorded}
         if state["open_attempt"] is not None or ordinal != len(state["settled"]):
@@ -229,7 +230,7 @@ def select_gated(detail, output, authority, ordinal, report_digest):
             stream.flush()
             os.fsync(stream.fileno())
         session.verify_locked()
-        _require_named_output(native, output, session.fd, session.output_fd)
+        _require_named_output(native, output, session.fd, session.output_fd, launch)
         if native.reader()["generation"] != generation:
             raise Refused("PREFLIGHT_SELECTION_GENERATION_CHANGED")
         service._future(launch)
@@ -260,15 +261,15 @@ def attach_scope(detail, output, report_digest):
     authority = _authority(detail, output, launch)
     with (cohort._authorized(detail, output, authority, enrolling=False) as session,
           session.native.lock("acceptance.lock", blocking=False, single_link=True), session.locked()):
-        _require_named_output(session.native, output, session.fd, session.output_fd)
         selected, launch, report = _resolve(session.native, session.fd, session.output_fd)
+        _require_named_output(session.native, output, session.fd, session.output_fd, launch)
         if proposed != selected or report["sha256"] != report_digest:
             raise Refused("PREFLIGHT_SELECTION_REPORT_CHANGED")
         _verify_session(session, launch)
         _current_inputs(session.native, launch, report)
         cohort._sync(session.fd)
         session.verify_locked()
-        _require_named_output(session.native, output, session.fd, session.output_fd)
+        _require_named_output(session.native, output, session.fd, session.output_fd, launch)
         _require_original_lock(session.authority_fd, launch)
         yield session.native, selected
 
@@ -289,13 +290,15 @@ def presenting(native, captured):
             grant = strict_json(snapshot[grant_name][1], cohort.MAX_RECORD)
             manifest = strict_json(snapshot["manifest.json"][1], cohort.MAX_RECORD)
             _current_inputs(native, launch, report)
+            if any(cohort._read(authority_fd, name, optional=name == "revoked.txt") != value for name, value in snapshot.items()):
+                raise Refused("PREFLIGHT_SELECTION_AUTHORITY_CHANGED")
             epoch = intent.read(dir_fd=authority_fd)
             now = datetime.now(UTC)
             issued, expires = cohort._grant_times(grant)
             if ((epoch["mode"], epoch["epoch"]) != ("RUNNING", manifest["operations_epoch"])
                     or not issued <= now < expires or int(now.timestamp() * 1000) >= manifest["expires_epoch_ms"]):
                 raise Refused("PREFLIGHT_SELECTION_AUTHORITY_CHANGED")
-            _require_named_output(native, output, worker_fd, output_fd)
+            _require_named_output(native, output, worker_fd, output_fd, launch)
             _require_original_lock(authority_fd, launch)
             yield report
 
