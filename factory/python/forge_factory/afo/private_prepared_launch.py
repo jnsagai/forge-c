@@ -85,6 +85,20 @@ def _object(raw, limit, code):
     return result
 
 
+def read_prepared_envelope(path):
+    try:
+        fd = os.open(path, FILE_FLAGS)
+        with os.fdopen(fd, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("envelope is not a regular file")
+            envelope = strict_json(stream.read(LIMIT + 1), LIMIT)
+            if not isinstance(envelope, dict):
+                raise ValueError("envelope is not an object")
+            return envelope
+    except (OSError, ValueError) as exc:
+        raise QueueError("PRIVATE_PREPARED_ENVELOPE_INVALID") from exc
+
+
 class _Snapshot:
     """Record named private objects and compare them from fresh paths under the original lock."""
 
@@ -732,6 +746,28 @@ class _ParkedIntake:
             os.fsync(self.directory)
         return self.evidence.order_id, True
 
+    @contextmanager
+    def _existing_transaction(self, fd, marker, *, links=1):
+        self._check_existing(fd, marker, links)
+        anchor = Path(f"/proc/self/fd/{self.directory}") / _QUEUE_NAME
+        with _private_connection(anchor, _identity(os.fstat(fd))) as connection:
+            self._check_existing(fd, marker, links)
+            connection.execute("PRAGMA synchronous=EXTRA")
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("BEGIN IMMEDIATE")
+            self._current()
+            self._check_queue(connection, marker)
+            yield Store(self.path, _prepared_connection=connection), connection
+            self._check_existing(fd, marker, links)
+            connection.execute("COMMIT")
+        os.fsync(self.directory)
+
+    def _check_existing(self, fd, marker, links):
+        self._current()
+        self._authentic(_QUEUE_NAME, fd, marker, links=links)
+        _require(_queue_xattr(self.root_fd) == marker, _QUEUE_CUSTODY)
+        self._sidecars(_QUEUE_NAME, allow_journal=True)
+
     def _submit_existing(self, marker, pending):
         fd = os.open(_QUEUE_NAME, FILE_FLAGS, dir_fd=self.directory)
         with os.fdopen(fd, "rb"):
@@ -742,27 +778,8 @@ class _ParkedIntake:
                 _require(_identity(pending) == _identity(os.fstat(fd)), _QUEUE_CUSTODY)
                 if proof["order_id"] != self.evidence.order_id or proof["envelope_sha256"] != self.request_digest:
                     raise QueueError("CONFLICT", self.evidence.order_id)
-            self._current()
-            self._sidecars(_QUEUE_NAME, allow_journal=True)
-            anchor = Path(f"/proc/self/fd/{self.directory}") / _QUEUE_NAME
-            with _private_connection(anchor, _identity(os.fstat(fd))) as connection:
-                self._current()
-                self._authentic(_QUEUE_NAME, fd, marker, links=links)
-                _require(_queue_xattr(self.root_fd) == marker, _QUEUE_CUSTODY)
-                self._sidecars(_QUEUE_NAME, allow_journal=True)
-                connection.execute("PRAGMA synchronous=EXTRA")
-                connection.execute("PRAGMA foreign_keys=ON")
-                connection.execute("BEGIN IMMEDIATE")
-                self._current()
-                self._check_queue(connection, marker)
-                store = Store(self.path, _prepared_connection=connection)
+            with self._existing_transaction(fd, marker, links=links) as (store, connection):
                 result = store._submit_in(connection, self.envelope, self.evidence.order_id, self.max_queued, private=True)
-                self._current()
-                self._authentic(_QUEUE_NAME, fd, marker, links=links)
-                _require(_queue_xattr(self.root_fd) == marker, _QUEUE_CUSTODY)
-                self._sidecars(_QUEUE_NAME, allow_journal=True)
-                connection.execute("COMMIT")
-            os.fsync(self.directory)
             if pending is not None:
                 self._current()
                 self._authentic(_QUEUE_NAME, fd, marker, links=links)

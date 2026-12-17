@@ -22,13 +22,12 @@ import getpass
 import hashlib
 import json
 import os
-import stat
 import sys
 from pathlib import Path
 
 from ..common import REPO_ROOT, state_dir
 from . import authz
-from .durable import Refused, strict_json
+from .durable import Refused
 from .policy import load
 from .queue import QueueError, Store
 
@@ -55,20 +54,10 @@ def operator_ok() -> bool:
 
 
 def _submit_private_intake(root, envelope_path):
-    from .private_prepared_launch import FILE_FLAGS, LIMIT, submit_prepared_launch
+    from .private_prepared_launch import read_prepared_envelope, submit_prepared_launch
 
     try:
-        try:
-            fd = os.open(envelope_path, FILE_FLAGS)
-            with os.fdopen(fd, "rb") as stream:
-                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                    raise ValueError("envelope is not a regular file")
-                envelope = strict_json(stream.read(LIMIT + 1), LIMIT)
-                if not isinstance(envelope, dict):
-                    raise ValueError("envelope is not an object")
-        except (OSError, ValueError) as exc:
-            raise QueueError("PRIVATE_PREPARED_ENVELOPE_INVALID") from exc
-        order_id, created = submit_prepared_launch(root, REPO_ROOT, envelope)
+        order_id, created = submit_prepared_launch(root, REPO_ROOT, read_prepared_envelope(envelope_path))
     except (QueueError, Refused) as exc:
         print(json.dumps({"rejected": exc.code, "detail": exc.detail}))
         return 2 if exc.code == "CONFLICT" else 1
