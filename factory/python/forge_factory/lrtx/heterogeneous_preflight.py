@@ -23,6 +23,7 @@ REPORT_SCHEMA = "forge-c/swe3-cpu-preflight/1"
 ATTEMPT_SCHEMA = "forge-c/heterogeneous-preflight-attempt/1"
 POINTER_SCHEMA = "forge-c/swe3-cpu-preflight-pointer/2"
 COMPLETE = ("PASS", "FINDINGS")
+MANAGED_ROOT_PREFIX = "forge-het-managed-"
 
 
 class Policy(BaseModel):
@@ -87,6 +88,25 @@ class CycleCancelled(RuntimeError):
 
 class SnapshotChanged(ValueError):
     """An original artifact revision changed before evidence publication."""
+
+
+class WorkerBusy(RuntimeError):
+    """The evidence worker root already has a lease holder."""
+
+
+class ManagedOutput(ValueError):
+    """Ordinary evidence writers cannot use reserved managed destinations."""
+
+
+def require_ordinary_namespace(path: Path) -> None:
+    for candidate in (path, path.resolve()):
+        if any(part.startswith(MANAGED_ROOT_PREFIX) for part in candidate.parts):
+            raise ManagedOutput("PREFLIGHT_MANAGED_ROOT_REQUIRES_ADMISSION")
+
+
+def require_ordinary_output(output: Path) -> None:
+    require_ordinary_namespace(output)
+    worker_directory(output)
 
 
 def checkpoint(deadline: float) -> None:

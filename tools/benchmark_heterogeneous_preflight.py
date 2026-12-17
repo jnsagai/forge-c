@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from forge_factory.common import sha256_file
-from forge_factory.lrtx.heterogeneous_preflight import Policy, identity
+from forge_factory.lrtx.heterogeneous_preflight import ManagedOutput, Policy, identity, require_ordinary_namespace
 
 from swe3_cpu_preflight import preflight, run_lane
 
@@ -22,6 +22,7 @@ def timings(values):
 
 
 def compare(detail, policy, output, repeats, max_cycles):
+    require_ordinary_namespace(output)
     rows = []
     for trial in range(1, repeats + 1):
         reports = {}
@@ -60,6 +61,10 @@ def main():
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--max-cycles", type=int, default=128)
     args = parser.parse_args()
+    try:
+        require_ordinary_namespace(args.output)
+    except ManagedOutput as exc:
+        parser.error(str(exc))
     detail, output = args.detail.resolve(strict=True), args.output.resolve()
     if output.is_relative_to(detail.parent) or args.repeat < 1 or args.max_cycles < 1:
         parser.error("Require a report outside the work order and positive repeat and cycle limits")

@@ -15,9 +15,9 @@ from forge_factory.common import sha256_bytes, sha256_file, utc_now
 from forge_factory.lrtx import structured, swe3_design as design, swe3_phase as phase, swe3_tasks as tasks
 from forge_factory.lrtx import swe3_preflight_progress as progress
 from forge_factory.lrtx.heterogeneous_preflight import (
-    ATTEMPT_SCHEMA, COMPLETE, POINTER_SCHEMA, REPORT_SCHEMA, CycleCancelled, CycleTimeout, Policy, Resources,
-    SnapshotChanged, admission, checkpoint, completion_matches, lease, read_sealed, runtime_fingerprints,
-    worker_directory,
+    ATTEMPT_SCHEMA, COMPLETE, POINTER_SCHEMA, REPORT_SCHEMA, CycleCancelled, CycleTimeout, ManagedOutput, Policy,
+    Resources, SnapshotChanged, WorkerBusy, admission, checkpoint, completion_matches, lease, read_sealed,
+    require_ordinary_namespace, require_ordinary_output, runtime_fingerprints, worker_directory,
 )
 from forge_factory.lrtx.swe3_order import load_order
 from forge_factory.reliability.parallel import ordered_map
@@ -51,7 +51,16 @@ def checkpoints(detail, order):
                 yield "diagram", unit, view, body
 
 
-def preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
+def preflight(detail, output, jobs):
+    require_ordinary_output(output)
+    with lease(output.parent / "worker.lock") as owned:
+        if not owned:
+            raise WorkerBusy("PREFLIGHT_WORKER_LEASE_BUSY")
+        require_ordinary_output(output)
+        return _preflight(detail, output, jobs)
+
+
+def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
     order = load_order(detail)
     entries = list(checkpoints(detail, order))
     if boundary:
@@ -160,6 +169,10 @@ def preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
 
 
 def run_lane(detail, output, policy_path, *, active_only=False):
+    try:
+        require_ordinary_namespace(output)
+    except ManagedOutput as exc:
+        return {"status": "FAILED", "reason": str(exc), "backend": "cpu", "model_calls": 0}
     policy = Policy.load(policy_path)
     resources = Resources.sample() if policy.enabled else None
     reason = admission(policy, resources)
@@ -172,11 +185,15 @@ def run_lane(detail, output, policy_path, *, active_only=False):
 
     with ExitStack() as stack:
         try:
+            require_ordinary_output(output)
             owned = stack.enter_context(lease(output.parent / "worker.lock"))
             if not owned:
                 return {"status": "LEASE_BUSY", "backend": "cpu", "model_calls": 0}
+            require_ordinary_output(output)
             worker_directory(output, create=True)
             worker_directory(output / "attempts", create=True)
+        except ManagedOutput as exc:
+            return {"status": "FAILED", "reason": str(exc), "backend": "cpu", "model_calls": 0}
         except (OSError, RuntimeError, ValueError):
             return {"status": "FAILED", "reason": "PREFLIGHT_EVIDENCE_PATH_INVALID", "backend": "cpu", "model_calls": 0}
         started = time.monotonic()
@@ -216,7 +233,7 @@ def run_lane(detail, output, policy_path, *, active_only=False):
             "schema": ATTEMPT_SCHEMA, "attempt": attempt, "backend": "cpu", "model_calls": 0, "resources": vars(resources),
         }
         try:
-            report = preflight(detail, output, policy.workers, checks_per_cycle=policy.checks_per_cycle, boundary=boundary)
+            report = _preflight(detail, output, policy.workers, checks_per_cycle=policy.checks_per_cycle, boundary=boundary)
             record.update(status=report["result"], order=report["order"], evidence_sha256=report.get("sha256"),
                           checked=len(report["rows"]), pending=report["pending_checks"], cached=report.get("cached_checks", 0))
             if report.get("sha256"):
@@ -304,7 +321,13 @@ def main(argv=None):
         return 2 if record["status"] in {"FAILED", "VERSION_CONFLICT", "TIMED_OUT", "FAILURE_LEDGER_INVALID"} else 0
     if args.active_only and any((detail / terminal).is_file() for terminal in ("offline_review.json", "offline_gap.json")):
         return
-    report = preflight(detail, resolved_output, args.jobs)
+    try:
+        report = preflight(detail, output_path.absolute(), args.jobs)
+    except WorkerBusy:
+        return 0
+    except (OSError, ValueError) as exc:
+        print(str(exc), file=sys.stderr, flush=True)
+        return 2
     print(report["result"], len(report["rows"]), report["sha256"], flush=True)
 
 

@@ -1,6 +1,7 @@
 import json
 import os
 import runpy
+import shlex
 import shutil
 import subprocess
 import sys
@@ -12,7 +13,9 @@ import pytest
 
 from forge_factory.common import REPO_ROOT, sha256_file
 from forge_factory.lrtx import swe3_preflight_progress as progress, swe3_tasks as tasks
-from forge_factory.lrtx.heterogeneous_preflight import CycleTimeout, Resources, inspection_evidence, lease, read_selection
+from forge_factory.lrtx.heterogeneous_preflight import (
+    CycleTimeout, MANAGED_ROOT_PREFIX, ManagedOutput, Resources, WorkerBusy, inspection_evidence, lease, read_selection,
+)
 
 
 @pytest.fixture
@@ -178,6 +181,67 @@ def test_offline_comparison_reports_identical_evidence_and_no_delivery_rate(lane
     assert result["accepted_factory_artifacts_per_hour"] is None
     assert {row["lane"]["cycles"] for row in result["rows"]} == {2}
     assert result["matching_timings"].keys() == {"baseline", "lane"}
+
+
+def test_ordinary_entry_points_refuse_reserved_namespace_before_work(lane, tmp_path, monkeypatch):
+    from benchmark_heterogeneous_preflight import compare
+
+    worker, detail, _, policy, *_ = lane
+    managed = tmp_path / (MANAGED_ROOT_PREFIX + "a" * 32)
+    alias = tmp_path / "ordinary-appearing"
+    alias.symlink_to(managed, target_is_directory=True)
+
+    def unexpected_check(*args, **kwargs):
+        pytest.fail("An ordinary writer entered the checker for a managed destination")
+
+    monkeypatch.setattr(worker, "_preflight", unexpected_check)
+    for destination in (managed, managed / "preflight", managed / "other" / "nested", alias / "preflight"):
+        with pytest.raises(ManagedOutput, match="PREFLIGHT_MANAGED_ROOT_REQUIRES_ADMISSION"):
+            worker.preflight(detail, destination, 1)
+        result = worker.run_lane(detail, destination, policy)
+        assert (result["status"], result["reason"]) == ("FAILED", "PREFLIGHT_MANAGED_ROOT_REQUIRES_ADMISSION")
+        with pytest.raises(ManagedOutput, match="PREFLIGHT_MANAGED_ROOT_REQUIRES_ADMISSION"):
+            compare(detail, policy, destination / "comparison.json", 1, 1)
+    assert not managed.exists()
+    assert not (tmp_path / "worker.lock").exists()
+
+    native_detail = tmp_path / "orders" / "REPLAY" / "detailed-design"
+    native_detail.mkdir(parents=True)
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "factory/python")}
+    for script, args in (
+        ("swe3_cpu_preflight.py", [str(native_detail), str(alias / "preflight")]),
+        ("benchmark_heterogeneous_preflight.py", [str(native_detail), "--policy", str(policy), "--output", str(alias / "comparison.json")]),
+    ):
+        finished = subprocess.run([sys.executable, str(REPO_ROOT / "tools" / script), *args], env=env,
+                                  capture_output=True, text=True, timeout=10)
+        assert finished.returncode == 2 and "PREFLIGHT_MANAGED_ROOT_REQUIRES_ADMISSION" in finished.stderr
+        assert not managed.exists()
+
+
+def test_ordinary_entry_point_and_paired_unit_share_worker_lease(lane, tmp_path, monkeypatch):
+    worker, detail, output, _, *_ = lane
+
+    def unexpected_check(*args, **kwargs):
+        pytest.fail("An ordinary writer entered the checker while another holder owned the root")
+
+    monkeypatch.setattr(worker, "_preflight", unexpected_check)
+    template = REPO_ROOT / "deploy/systemd/afo/forge-swe3-cpu-preflight.service.in"
+    command = next(line.removeprefix("ExecStart=") for line in template.read_text().splitlines() if line.startswith("ExecStart="))
+    native_detail = tmp_path / "orders" / "REPLAY" / "detailed-design"
+    native_detail.mkdir(parents=True)
+    rendered = command.replace("@PYTHON@", sys.executable).replace("@CPU_WORKER_ROOT@", str(output.parent))
+    rendered = rendered.replace("@NATIVE_ORDER_DETAIL@", str(native_detail)).replace(
+        str(output.parent / "swe3_cpu_preflight.py"), str(REPO_ROOT / "tools/swe3_cpu_preflight.py"),
+    )
+    assert shlex.split(rendered)[0] == sys.executable
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "factory/python")}
+    with lease(output.parent / "worker.lock") as owned:
+        assert owned
+        with pytest.raises(WorkerBusy, match="PREFLIGHT_WORKER_LEASE_BUSY"):
+            worker.preflight(detail, output, 1)
+        finished = subprocess.run(shlex.split(rendered), env=env, capture_output=True, text=True, timeout=10)
+        assert finished.returncode == 0 and not finished.stdout and not finished.stderr
+    assert not output.exists()
 
 
 def test_preflight_selection_requires_exact_completion_witness(lane, tmp_path):
