@@ -644,10 +644,12 @@ def _recover_ended_cold(source, custody, worker_grant):
 
     def check_names():
         owner._check_existing(fd, marker, 1, check_authority=False)
-        custody.journal.check_names()
+        custody.verify_operations_lock()
+        custody.verify_journal()
         if _private_entry(owner.directory, _QUEUE_PENDING) is not None:
             raise Refused(SETTLEMENT_HELD)
         if launch is not None and cause is not None:
+            custody.snapshot.recheck()
             _select_ended_cause(custody, launch, cause)
         return _private_entry(owner.directory, name)
 
@@ -670,11 +672,11 @@ def _same_projection(first, second):
     return (first.adoption, first.receipt, first.binding) == (second.adoption, second.receipt, second.binding)
 
 
-def _write_ended_settlement(custody, launch, cause):
+def _write_ended_settlement(custody, launch, cause, queue_revision):
     from ..fabro.private_observation import observe_run
     from ..reliability.recovery import _check_private_observation
     from .private_native_dispatch import _credentials, _reserve_quiescent_provider
-    from .private_prepared_launch import _ParkedIntake, _expected_intake, _read_send_projection, _terminal_proof
+    from .private_prepared_launch import _ParkedIntake, _expected_intake, _read_send_projection, _revision, _terminal_proof
     from .private_prepared_launch import datetime as authority_clock
 
     owner, fd, marker = custody.owner, custody.fd, custody.marker
@@ -684,13 +686,20 @@ def _write_ended_settlement(custody, launch, cause):
     writer = _ParkedIntake(owner.root, owner.root_fd, owner.directory, evidence, owner.envelope, 0, owner.recheck)
 
     def verify_cause():
+        custody.verify_operations_lock()
         _select_ended_cause(custody, launch, cause)
 
+    def verify_before_observation():
+        custody.verify(queue_revision)
+        launch.verify_files()
+        verify_cause()
+
     def verify_before_commit(connection):
+        owner.recheck()
+        custody.verify_journal()
         verify_provider()
         verify_cause()
         launch.verify_files()
-        custody.journal.check_names()
         stored = _read_settlement(connection, launch.projection.adoption["job_id"], ended=True)
         if stored != (receipt, sha):
             raise Refused(SETTLEMENT_HELD)
@@ -699,16 +708,20 @@ def _write_ended_settlement(custody, launch, cause):
             raise Refused(SETTLEMENT_HELD)
 
     def authorize_commit():
+        custody.verify_journal()
+        launch.verify_files()
         verify_cause()
+        verify_provider()
         _check_private_observation(launch.binding, observed)
 
     with ExitStack() as stack:
-        verify_cause()
+        verify_before_observation()
         provider, verify_provider = _reserve_quiescent_provider(stack, evidence)
         token, _ = _credentials(custody.snapshot, evidence.instance)
+        custody.verify(queue_revision)
         with writer._existing_transaction(fd, marker, adopting=True, settling=True, before_commit=verify_before_commit,
                                           authorize_commit=authorize_commit) as (store, connection, version):
-            if version != PRIVATE_ADOPTION_VERSION:
+            if version != PRIVATE_ADOPTION_VERSION or _revision(os.fstat(fd)) != queue_revision:
                 raise Refused(SETTLEMENT_HELD)
             projection = _read_send_projection(writer, fd, marker, connection, allow_adopted=True)
             if not _same_projection(launch.projection, projection):
@@ -716,7 +729,7 @@ def _write_ended_settlement(custody, launch, cause):
             launch.verify_files()
             adoption = projection.adoption
             observed = observe_run(evidence.instance, launch.binding.expected, token=token, returned_id=adoption["run_id"],
-                                   terminal_evidence=True, authorize_read=verify_cause)
+                                   terminal_evidence=True, authorize_read=verify_before_observation)
             if observed is None or observed.terminal is None or observed.run_id != adoption["run_id"]:
                 raise Refused(SETTLEMENT_HELD)
             _check_private_observation(launch.binding, observed)
@@ -754,7 +767,7 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
             custody.verify(revision)
             if version == PRIVATE_ENDED_SETTLEMENT_VERSION:
                 return result
-            receipt, sha = _write_ended_settlement(custody, launch, cause)
+            receipt, sha = _write_ended_settlement(custody, launch, cause, revision)
             committed = True
             revision = _revision(os.fstat(fd))
             with _read_image(owner, fd, marker, allow_ended=True) as (reader, settled_version):

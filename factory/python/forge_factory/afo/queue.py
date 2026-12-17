@@ -617,8 +617,10 @@ def _ended_settlement_cause_sql():
     original = "json_extract(NEW.record,'$.operations_epoch')"
     mode, kind = value(".control.mode"), value(".kind")
     timestamp = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]." + "[0-9]" * 6 + "+00:00"
+    observed_second = f"substr({value('.observed_at')},1,19)"
     return f"""COALESCE((
         {typed('.observed_at', 'text')} AND {value('.observed_at')} GLOB '{timestamp}'
+        AND strftime('%Y-%m-%dT%H:%M:%S',{observed_second}||'+00:00','+0 seconds') IS {observed_second}
         AND {fields('.control', control_keys)}
         AND {typed('.control.epoch', 'integer')} AND {epoch} >= 1
         AND {digest_value('.control.control_id', 'control-')}
@@ -679,11 +681,25 @@ def _private_settlement_migration(*, ended=False):
     names = ", ".join(f"'{field}'" for field in fields)
     disposition = f"""({record['disposition']} IS 'BLOCKED' OR ({record['disposition']} IS 'QUALIFICATION_RECORDED'
           AND {record['reason']} IS '{PRIVATE_INTAKE_OUTCOME}'))"""
+    ended_predecessor = ""
     if ended:
         disposition = f"""({record['disposition']} IS 'BLOCKED' AND {record['reason']} IS '{PRIVATE_ENDED_OUTCOME}'
         AND (SELECT COUNT(DISTINCT key) FROM json_each(NEW.record))={len(fields)}
         AND json_extract(NEW.record,'$.terminal_proof.status') IS 'VERIFIED_ENDED_TERMINAL'
         AND {_ended_settlement_cause_sql()})"""
+        observed_at = "json_extract(NEW.record,'$.ended_cause.observed_at')"
+        ended_predecessor = f"""
+          AND a.recorded_at<={observed_at} AND {observed_at}<={record['settled_at']}
+          AND json_extract(NEW.record,'$.terminal_proof.run_id') IS a.run_id
+          AND json_extract(NEW.record,'$.terminal_proof.job_id') IS a.job_id
+          AND json_extract(NEW.record,'$.terminal_proof.nonce') IS a.nonce
+          AND json_extract(NEW.record,'$.terminal_proof.lease_epoch') IS a.lease_epoch
+          AND (json_extract(NEW.record,'$.ended_cause.kind') IS NOT 'EXPIRED' OR EXISTS (
+              SELECT 1 FROM afo_product_jobs p WHERE p.job_id=a.job_id
+              AND json_type(p.record,'$.deadline_epoch') IS 'real'
+              AND json_extract(NEW.record,'$.ended_cause.deadline_epoch') IS json_extract(p.record,'$.deadline_epoch')
+              AND CAST(strftime('%s',substr({observed_at},1,19)||'+00:00') AS INTEGER)
+                  + CAST(substr({observed_at},21,6) AS INTEGER)/1000000.0 >= json_extract(p.record,'$.deadline_epoch')))"""
     valid = f"""CASE WHEN json_valid(NEW.record) THEN (
         {record['schema']} IS '{schema}'
         AND (SELECT COUNT(*) FROM json_each(NEW.record))={len(fields)}
@@ -703,7 +719,7 @@ def _private_settlement_migration(*, ended=False):
           AND json_extract(x.record,'$.revision')=a.execution_revision+1
           AND json_extract(x.record,'$.revision')={record['execution_revision']}
           AND json_extract(x.record,'$.resource_lease')='HELD'
-          AND json_extract(x.record,'$.execution_liveness')='LIVE')) ELSE 0 END"""
+          AND json_extract(x.record,'$.execution_liveness')='LIVE'{ended_predecessor})) ELSE 0 END"""
     scoped_kinds = f"'{kind}','NATIVE_TERMINAL','QUIESCENCE'"
     evidence = exact_settlement("""s.job_id=NEW.job_id AND json_extract(NEW.record,'$.job_id')=s.job_id
         AND json_extract(NEW.record,'$.settlement_sha256')=s.sha256 AND json_extract(NEW.record,'$.lease_epoch')=s.lease_epoch

@@ -1264,7 +1264,6 @@ class _ParkedIntake(_PrivateQueueCustody):
                     _require(bool(rollback_fds), _QUEUE_CUSTODY)
                 if before_commit is not None:
                     before_commit(connection)
-                    committing = True
                 if adopting:
                     if settling:
                         self._check_existing(fd, marker, links, check_authority=False)
@@ -1274,6 +1273,7 @@ class _ParkedIntake(_PrivateQueueCustody):
                              and any(_revision(os.fstat(opened)) == _revision(journal) for opened in rollback_fds),
                              _QUEUE_CUSTODY)
                     authorize_commit()
+                committing = before_commit is not None
                 connection.execute("COMMIT")
             os.fsync(self.directory)
         except (sqlite3.Error, OSError) as exc:
@@ -2388,13 +2388,23 @@ class _HistoricalCustody:
     control: dict
     journal_revision: tuple
 
+    def verify_operations_lock(self):
+        lock = self.owner.root / "authority/operations.lock"
+        self.snapshot.read(lock, mode=0o600, code=AUTHORITY_CHANGED)
+        _require(self.snapshot.files[lock][0][:2] == self.owner.evidence.operations_lock_id, AUTHORITY_CHANGED)
+
+    def verify_journal(self):
+        self.journal.check_names()
+        _require(_revision(os.fstat(self.journal.fd)) == self.journal_revision, JOURNAL_UNVERIFIED)
+
     def verify(self, queue_revision):
         self.owner.recheck()
+        self.verify_operations_lock()
+        self.verify_journal()
         self.owner._check_existing(self.fd, self.marker, 1, check_authority=False)
         self.owner._sidecars(_QUEUE_NAME)
         _require(_private_entry(self.owner.directory, _QUEUE_PENDING) is None
-                 and _revision(os.fstat(self.fd)) == queue_revision
-                 and _revision(os.fstat(self.journal.fd)) == self.journal_revision, _QUEUE_CUSTODY)
+                 and _revision(os.fstat(self.fd)) == queue_revision, _QUEUE_CUSTODY)
 
 
 @contextmanager
