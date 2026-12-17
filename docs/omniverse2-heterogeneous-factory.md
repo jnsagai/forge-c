@@ -102,6 +102,22 @@ At source `e2a6c0cbffd0e3db0a89893458b75a883bd9c8db`, every arm sent 85 item pac
 
 This verifies the isolated native reader. Authenticated AFO launch, managed worker budget and invocation checks, and mixed-load qualification retain their separate evidence requirements.
 
+### Managed worker reservation
+
+The private reservation code verifies the existing AFO grant, operations epoch and prepared native order. On a dedicated `forge-het-managed-<32 hex>` worker root it records enrollment, then persists the exact first launch intent before a service can start. The reservation charges one attempt, a bounded lifetime including stop grace, and the planned new checks. The storage limit covers the marker, committed state and staged replacement. A retry validates and returns the same open intent. If a replacement is visible and directory sync cannot confirm it, the caller gets an uncertain result and has no launch authority. The isolated test cases cover this condition and abrupt process exit at multiple commit points.
+
+Ordinary preflight and optional-lane writers share the worker lock. The ordinary CLI still exits successfully when the lock is occupied. The paired legacy service template delegates the lock to the worker CLI. The public preflight, lane and benchmark refuse reserved managed destinations. The tests exercise derived directory and report-path substitution. These changes apply to the paired code and template in this draft; the rehearsal ran in a separate local environment.
+
+```bash
+FORGE_HET_NATIVE_REVIEW_FIXTURE="$ARCHIVED_DETAIL" \
+FORGE_HET_NATIVE_REVIEW_ARCHITECTURE="$COPIED_ACCEPTED_ARCHITECTURE" \
+PYTHONPATH=factory/python python3 -m pytest -q factory/python/tests/test_swe3_preflight_cohort.py
+```
+
+The reservation has a signed, durable launch intent. Managed service start, invocation and child verification, service terminal settlement, and enforcing the limits on all worker outputs require the following integration increment. Production resource qualification remains subject to its separate scope and authorization.
+
+At source `2cb9c9d25f727ce44e0d9c05a5332c5316dd2000`, the final scoped regression passed 640 tests with no skips. It included signed native reservation, crash and contention controls, both staged Inspector replay fixtures, and both worker interruption and checkpoint reuse variants. An independent audit verified the fixed benchmark paths and the attempt, pointer and failure-ledger write boundaries. Regression JUnit SHA-256 `b316ae476df9fffd480c0befec46c79cebbfca3aa942ea793f96027f1924d2fa`. Independent JUnit SHA-256 `6e24d686c7735f8cd46ea3ac0f36ef44a69c04cacf5d80755c91de49ddaa1f5d`.
+
 ## Isolated rehearsal and rollback
 
 Use a private isolated copy of the native order and its bound inputs. Copy `config/factory/heterogeneous-preflight.yaml` into that worker's root and enable only the copy. Start the optional tool without an outer `flock`; it takes the existing worker root lock itself. Use a scoped launcher timeout for any subprocess that outlives the cooperative cycle limit.
