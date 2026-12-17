@@ -2081,3 +2081,105 @@ def test_private_settlement_writer_projects_or_rolls_back_together(launch_effect
                 owner.recheck = lambda: (legacy_window[1], legacy_window)
                 assert settle.settle_private_native(*args) == {"status": "SETTLEMENT_REQUIRED", "reason": prepared.EXPIRED}
                 assert _rows(owner) == after and _journal_counts(journal) == (1, 1)
+
+
+def test_ended_settlement_migration_and_ordered_release(launch_effect_fixture):
+    from dataclasses import asdict
+
+    from forge_factory.afo import private_terminal_settlement as settle
+
+    with _adopted_fixture(launch_effect_fixture, "succeeded") as (owner, fd, marker, projection, at, journal, adoption):
+        before = _rows(owner)
+        original = projection.adoption
+        proof = asdict(prepared._PrivateTerminalProof(
+            "VERIFIED_ENDED_TERMINAL", "failed", "workflow_error", original["run_id"], "1" * 64, "2" * 64,
+            adoption["adoption_sha256"], original["confirmation_sha256"], original["send_fence_sha256"],
+            original["job_id"], original["attempt_id"], original["nonce"], original["lease_epoch"], (1, 2),
+            None, None, None, None, None, None, None, None, None,
+        ))
+        cause = {"kind": "STOP", "observed_at": at.isoformat(timespec="microseconds"),
+                 "control": {"mode": "STOPPED", "epoch": original["operations_epoch"] + 1,
+                             "control_id": "control-" + "3" * 64, "intent_request_sha256": "4" * 64,
+                             "intent_path_sha256": "5" * 64}}
+        owner.evidence.denied_provider_url = "http://127.0.0.1:34567/v1"
+        provider = {"namespace": owner.evidence.instance.network_namespace, "address": "127.0.0.1", "port": 34567,
+                    "ipv6_state": "RESERVED", "active_sockets": 0}
+
+        with closing(sqlite3.connect(owner.path)) as direct:
+            with pytest.raises(queue.QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+                queue.Store._migrate(direct, through=15)
+
+        def verify(connection):
+            stored = settle._read_settlement(connection, original["job_id"], ended=True)
+            assert stored == (receipt, settle.digest(receipt))
+            restored = prepared._read_send_projection(owner, fd, marker, connection, settlement=stored)
+            assert (restored.adoption, restored.receipt, restored.intent, restored.reservation.job) == (
+                projection.adoption, projection.receipt, projection.intent, projection.reservation.job,
+            )
+            with pytest.raises(Refused, match=prepared._QUEUE_CUSTODY):
+                owner._check_queue(connection, marker, allow_settled=True)
+
+        with owner._existing_transaction(fd, marker, adopting=True, settling=True, before_commit=verify,
+                                         authorize_commit=lambda: None) as (store, connection, version):
+            assert version == queue.PRIVATE_ADOPTION_VERSION
+            receipt, execution = settle._new_settlement(connection, projection, proof, provider, at.isoformat(), ended_cause=cause)
+            store._migrate_private_settlement_in(connection, ended=True)
+            assert owner._check_queue(connection, marker, expected_version=15, allow_ended=True) == 15
+            for wrong_cause in ({**cause, "extra": 1}, {**cause, "control": {**cause["control"], "epoch": None}},
+                                {**cause, "control": {**cause["control"], "epoch": original["operations_epoch"]}}):
+                forged = {**receipt, "ended_cause": wrong_cause}
+                with pytest.raises(sqlite3.IntegrityError, match=settle.SETTLEMENT_HELD):
+                    connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                                       (receipt["job_id"], queue.PRIVATE_SETTLEMENT_KIND,
+                                        settle.canonical(forged).decode(), settle.digest(forged)))
+            with pytest.raises(sqlite3.IntegrityError, match=settle.SETTLEMENT_HELD):
+                connection.execute("UPDATE afo_resource_ownership SET holder=NULL,epoch=epoch+1 WHERE resource='inference'")
+            settle._commit_projection(store, connection, receipt, execution)
+            with pytest.raises(sqlite3.IntegrityError, match=settle.SETTLEMENT_HELD):
+                connection.execute("INSERT OR REPLACE INTO afo_execution_evidence VALUES (?,?,?,?)",
+                                   (receipt["job_id"], queue.PRIVATE_SETTLEMENT_KIND,
+                                    settle.canonical(receipt).decode(), settle.digest(receipt)))
+
+        with settle._read_image(owner, fd, marker, allow_ended=True) as (reader, version):
+            assert version == 15
+            verify(reader)
+            with pytest.raises(Refused, match=settle.SETTLEMENT_HELD):
+                settle._read_settlement(reader, original["job_id"])
+        after = _rows(owner)
+        assert after["afo_attempts"][0][3] == "CANCELLED"
+        assert [row[3] for row in after["afo_lifecycle_events"][-2:]] == ["afo.attempt_cancelled", "afo.state_blocked"]
+        assert after["afo_resource_ownership"][0][:3] == ("inference", None, original["lease_epoch"] + 1)
+        for unchanged in ("afo_commands_outbox", "afo_product_jobs", "afo_mission_executions", "afo_request_ledger"):
+            assert after[unchanged] == before[unchanged]
+        assert _journal_counts(journal) == (1, 1)
+
+
+def test_cold_page_images_require_exact_database_preimages(tmp_path):
+    database = tmp_path / "private.sqlite3"
+    with closing(sqlite3.connect(database)) as setup, setup:
+        setup.execute("CREATE TABLE sample (value TEXT)")
+        setup.execute("INSERT INTO sample VALUES ('original')")
+    before = database.read_bytes()
+    child = """
+import os
+import sqlite3
+import sys
+connection = sqlite3.connect(sys.argv[1], isolation_level=None)
+connection.execute("PRAGMA cache_spill=OFF")
+connection.execute("BEGIN EXCLUSIVE")
+connection.execute("UPDATE sample SET value='uncommitted'")
+connection.execute("CREATE TABLE pending (value TEXT)")
+os._exit(98)
+"""
+    run = subprocess.run([sys.executable, "-B", "-c", child, str(database)], check=False, timeout=15)
+    assert run.returncode == 98 and database.read_bytes() == before
+    journal = database.with_name(database.name + "-journal")
+    preserved = journal.read_bytes()
+    with database.open("rb") as main, journal.open("rb") as sidecar:
+        prepared._check_cold_page_images(main.fileno(), sidecar.fileno(), prepared._QUEUE_CUSTODY)
+    for changed in (preserved + b"\0", preserved[:-1] + bytes([preserved[-1] ^ 1])):
+        journal.write_bytes(changed)
+        with database.open("rb") as main, journal.open("rb") as sidecar:
+            with pytest.raises(Refused, match=prepared._QUEUE_CUSTODY):
+                prepared._check_cold_page_images(main.fileno(), sidecar.fileno(), prepared._QUEUE_CUSTODY)
+    assert database.read_bytes() == before

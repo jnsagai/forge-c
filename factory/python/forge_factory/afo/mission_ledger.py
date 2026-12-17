@@ -504,22 +504,27 @@ class MissionLedger:
             )
     def _release_private_owner_in(self, c, ex, proof, original_owner):
         from .product_job import _private_intake_job_in
-        from .queue import PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_VERSION
+        from .queue import (PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_ENDED_SETTLEMENT_VERSION, PRIVATE_SETTLEMENT_KIND,
+                            PRIVATE_SETTLEMENT_SCHEMA, PRIVATE_SETTLEMENT_VERSION)
 
         job_id = ex["job_id"]
         settled = c.execute("SELECT record,sha256 FROM afo_execution_evidence WHERE job_id=? AND kind=?",
                             (job_id, PRIVATE_SETTLEMENT_KIND)).fetchone()
+        record = json.loads(settled["record"]) if settled else None
+        version = c.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0]
+        schemas = {PRIVATE_SETTLEMENT_VERSION: PRIVATE_SETTLEMENT_SCHEMA,
+                   PRIVATE_ENDED_SETTLEMENT_VERSION: PRIVATE_ENDED_SETTLEMENT_SCHEMA}
         owner = c.execute("SELECT * FROM afo_resource_ownership WHERE resource='inference'").fetchone()
         if (c is not self.store._prepared_connection or not c.in_transaction
-                or c.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0] != PRIVATE_SETTLEMENT_VERSION
+                or version not in schemas or not isinstance(record, dict) or record.get("schema") != schemas[version]
                 or not _private_intake_job_in(c, job_id, required=True)
                 or ex.get("revision") != 4 or ex.get("resource_lease") != "HELD" or ex.get("execution_liveness") != "QUIESCENT"
                 or ex.get("quiescence_evidence_ref") != proof.get("evidence_ref")
                 or proof.get("schema") != "forge-c/private-native-quiescence/1"
                 or proof.get("job_id") != job_id or proof.get("lease_epoch") != ex["lease_epoch"]
-                or not settled or proof.get("settlement_sha256") != settled["sha256"]
-                or digest(json.loads(settled["record"])) != settled["sha256"]
-                or json.loads(settled["record"]).get("inference") != original_owner
+                or proof.get("settlement_sha256") != settled["sha256"]
+                or canonical(record).decode() != settled["record"] or digest(record) != settled["sha256"]
+                or record.get("inference") != original_owner
                 or not owner or (owner["holder"], owner["epoch"]) != (job_id, ex["lease_epoch"])
                 or dict(owner) != {**original_owner, "record": canonical(original_owner["record"]).decode()}):
             raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")

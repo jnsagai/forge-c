@@ -14,6 +14,7 @@ import secrets
 import shutil
 import sqlite3
 import stat
+import struct
 import subprocess
 import sys
 import threading
@@ -38,6 +39,7 @@ from .durable import Refused, canonical, digest, strict_json
 from .mission_ledger import MissionLedger, validate_limits
 from .operations import Intent
 from .queue import (PRIVATE_ADOPTION_FIELDS, PRIVATE_ADOPTION_KIND, PRIVATE_ADOPTION_VERSION, PRIVATE_CLAIM_KIND,
+                    PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_ENDED_SETTLEMENT_VERSION,
                     PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_VERSION,
                     PRIVATE_DISPATCH_INTENT_KIND as _DISPATCH_INTENT_KIND,
                     PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, PRIVATE_PREPARED_MANIFEST_V2, PRIVATE_QUEUE_FILENAME, PRIVATE_QUEUE_XATTR,
@@ -857,7 +859,39 @@ def _open_descriptors():
     return found
 
 
-def _clear_cold_rollback(directory, database, database_fd, check_names, verify_readonly, code):
+def _check_cold_page_images(database_fd, journal_fd, code):
+    """Prove that a cold journal contains only exact preimages of this database."""
+    header = os.pread(journal_fd, 28, 0)
+    database_header = os.pread(database_fd, 18, 0)
+    _require(len(header) == 28 and header[:12] == bytes(12)
+             and len(database_header) == 18 and database_header.startswith(b"SQLite format 3\0"), code)
+    nonce, pages, sector_size, page_size = struct.unpack(">4I", header[12:])
+    database_page_size = int.from_bytes(database_header[16:18], "big")
+    if database_page_size == 1:
+        database_page_size = 65536
+    _require(512 <= sector_size <= 65536 and sector_size & (sector_size - 1) == 0
+             and 512 <= page_size <= 65536 and page_size & (page_size - 1) == 0
+             and page_size == database_page_size and pages > 0
+             and os.fstat(database_fd).st_size == pages * page_size, code)
+    stride = page_size + 8
+    body = os.fstat(journal_fd).st_size - sector_size
+    records, trailing = divmod(body, stride)
+    _require(0 < records <= pages and trailing == 0
+             and os.pread(journal_fd, sector_size - 28, 28) == bytes(sector_size - 28), code)
+    seen = set()
+    for offset in range(sector_size, sector_size + body, stride):
+        record = os.pread(journal_fd, stride, offset)
+        _require(len(record) == stride, code)
+        page_number, = struct.unpack(">I", record[:4])
+        checksum, = struct.unpack(">I", record[-4:])
+        page = record[4:-4]
+        _require(1 <= page_number <= pages and page_number not in seen
+                 and checksum == (nonce + sum(page[index] for index in range(page_size - 200, -1, -200))) & 0xFFFFFFFF
+                 and page == os.pread(database_fd, page_size, (page_number - 1) * page_size), code)
+        seen.add(page_number)
+
+
+def _clear_cold_rollback(directory, database, database_fd, check_names, verify_readonly, code, *, verify_pages=False):
     found = check_names()
     if found is None:
         return
@@ -885,7 +919,10 @@ def _clear_cold_rollback(directory, database, database_fd, check_names, verify_r
             except OSError as exc:
                 raise Refused(code) from exc
             _require(_revision(os.fstat(guard.fileno())) == _revision(os.fstat(database_fd)) == database_revision, code)
+            if verify_pages:
+                _check_cold_page_images(database_fd, rollback.fileno(), code)
             verify_cold()
+            _require(_revision(os.fstat(database_fd)) == database_revision, code)
             os.unlink(name, dir_fd=directory)
             os.fsync(directory)
 
@@ -1096,14 +1133,15 @@ class _PrivateQueueCustody:
         return expected
 
     @staticmethod
-    def _check_queue(connection, marker, *, expected_version=None, allow_settled=False):
+    def _check_queue(connection, marker, *, expected_version=None, allow_settled=False, allow_ended=False):
         versions = [row[0] for row in connection.execute(
-            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (PRIVATE_SETTLEMENT_VERSION + 1,)
+            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (PRIVATE_ENDED_SETTLEMENT_VERSION + 1,)
         )]
         version = len(versions)
         record = connection.execute("SELECT value FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()
         supported = (_PARKED_QUEUE_VERSION, _CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION)
-        _require((version in supported or (allow_settled and version == PRIVATE_SETTLEMENT_VERSION))
+        _require((version in supported or (allow_settled and version == PRIVATE_SETTLEMENT_VERSION)
+                  or (allow_ended and version == PRIVATE_ENDED_SETTLEMENT_VERSION))
                  and (expected_version is None or expected_version == version)
                  and versions == list(range(1, version + 1))
                  and _queue_schema(connection) == _prepared_queue_schema(version)
@@ -1863,7 +1901,7 @@ class _PrivateSendFence:
             raise
 
     def _check_projection(self, connection, version, *, allow_adopted, settlement):
-        settled = version == PRIVATE_SETTLEMENT_VERSION and settlement is not None
+        settled = version in (PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION) and settlement is not None
         adopted = (version == PRIVATE_ADOPTION_VERSION and allow_adopted) or settled
         _require(adopted or version in (_CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION), SEND_FENCE_HELD)
         adoption = None
@@ -2034,9 +2072,11 @@ def _pinned_cre_policy(source, revision):
 def _read_send_projection(owner, fd, marker, connection, *, allow_adopted=False, settlement=None):
     claim = _PreparedClaim(owner.evidence, owner.envelope, _identity(os.fstat(fd)))
     fence = _PrivateSendFence(claim, owner.evidence, owner.envelope["model_profile"])
-    version = owner._check_queue(connection, marker, allow_settled=settlement is not None)
+    ended = settlement is not None and settlement[0]["schema"] == PRIVATE_ENDED_SETTLEMENT_SCHEMA
+    version = owner._check_queue(connection, marker, allow_settled=settlement is not None and not ended, allow_ended=ended)
+    settled_version = PRIVATE_ENDED_SETTLEMENT_VERSION if ended else PRIVATE_SETTLEMENT_VERSION
     _require(version == PRIVATE_SEND_FENCE_VERSION or (allow_adopted and version == PRIVATE_ADOPTION_VERSION)
-             or (settlement is not None and version == PRIVATE_SETTLEMENT_VERSION),
+             or (settlement is not None and version == settled_version),
              _QUEUE_CUSTODY)
     return fence.read(connection, version, allow_adopted=allow_adopted, settlement=settlement)
 

@@ -60,6 +60,10 @@ PRIVATE_SETTLEMENT_FIELDS = (
     "provider", "attempt_sha256", "order_sha256", "command_sha256", "execution_sha256", "prior_events_sha256",
     "disposition", "reason", "settled_at",
 )
+PRIVATE_ENDED_SETTLEMENT_VERSION = 15
+PRIVATE_ENDED_SETTLEMENT_SCHEMA = "forge-c/private-prepared-native-settlement/2"
+PRIVATE_ENDED_SETTLEMENT_FIELDS = (*PRIVATE_SETTLEMENT_FIELDS, "ended_cause")
+PRIVATE_ENDED_OUTCOME = "PRIVATE_LAUNCH_AUTHORITY_ENDED"
 PRIVATE_INTAKE_OUTCOME = "QUALIFICATION_ONLY_NO_PRODUCT_ACCEPTANCE"
 CONDUCTOR_EVENT_PRODUCER = "afo-conductor"
 PRIVATE_SCHEDULER_SCOPE = "private-prepared-scheduler"
@@ -587,11 +591,70 @@ def _private_adoption_migration():
     return sql
 
 
-def _private_settlement_migration():
+def _ended_settlement_cause_sql():
+    def value(path):
+        return f"json_extract(NEW.record,'$.ended_cause{path}')"
+
+    def typed(path, type_name):
+        return f"json_type(NEW.record,'$.ended_cause{path}') IS '{type_name}'"
+
+    def fields(path, names):
+        rows = f"json_each(NEW.record,'$.ended_cause{path}')"
+        keys = ", ".join(f"'{name}'" for name in names)
+        return (f"{typed(path, 'object')} AND (SELECT COUNT(*) FROM {rows})={len(names)}"
+                f" AND (SELECT COUNT(DISTINCT key) FROM {rows} WHERE key IN ({keys}))={len(names)}")
+
+    def digest_value(path, prefix=""):
+        val = value(path)
+        check = f"substr({val},{len(prefix) + 1}) NOT GLOB '*[^0-9a-f]*'"
+        if prefix:
+            check += f" AND substr({val},1,{len(prefix)}) IS '{prefix}'"
+        return f"{typed(path, 'text')} AND length({val}) = {64 + len(prefix)} AND {check}"
+
+    control_keys = ("mode", "epoch", "control_id", "intent_request_sha256", "intent_path_sha256")
+    common = ("kind", "observed_at", "control")
+    epoch = value(".control.epoch")
+    original = "json_extract(NEW.record,'$.operations_epoch')"
+    mode, kind = value(".control.mode"), value(".kind")
+    timestamp = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]." + "[0-9]" * 6 + "+00:00"
+    return f"""COALESCE((
+        {typed('.observed_at', 'text')} AND {value('.observed_at')} GLOB '{timestamp}'
+        AND {fields('.control', control_keys)}
+        AND {typed('.control.epoch', 'integer')} AND {epoch} >= 1
+        AND {digest_value('.control.control_id', 'control-')}
+        AND {digest_value('.control.intent_request_sha256')}
+        AND {digest_value('.control.intent_path_sha256')}
+        AND CASE
+          WHEN {kind} IS 'STOP' THEN ({fields('', common)} AND {mode} IS 'STOPPED' AND {epoch}>{original})
+          WHEN {kind} IS 'REVOKED' THEN ({fields('', (*common, 'revocations'))} AND {mode} IS 'RUNNING' AND {epoch}={original}
+              AND {typed('.revocations', 'object')}
+              AND (SELECT COUNT(*) FROM json_each(NEW.record,'$.ended_cause.revocations')) BETWEEN 1 AND 2
+              AND (SELECT COUNT(*) FROM json_each(NEW.record,'$.ended_cause.revocations')) =
+                  (SELECT COUNT(DISTINCT key) FROM json_each(NEW.record,'$.ended_cause.revocations'))
+              AND NOT EXISTS (SELECT 1 FROM json_each(NEW.record,'$.ended_cause.revocations')
+                              WHERE key NOT IN ('product','worker') OR type IS NOT 'text'
+                              OR length(value)!=64 OR value GLOB '*[^0-9a-f]*'))
+          WHEN {kind} IS 'EXPIRED' THEN ({fields('', (*common, 'deadline_epoch'))} AND {mode} IS 'RUNNING' AND {epoch}={original}
+              AND {typed('.deadline_epoch', 'real')} AND {value('.deadline_epoch')}>0)
+          ELSE 0 END), 0)"""
+
+
+def _private_settlement_migration(*, ended=False):
     """Authorize only the ordered terminal projection of the adopted private run."""
     kind = PRIVATE_SETTLEMENT_KIND
-    projected_fields = ", ".join(f"json_extract(record,'$.{field}') AS {field}" for field in PRIVATE_SETTLEMENT_FIELDS)
-    sql = f"""
+    fields = PRIVATE_ENDED_SETTLEMENT_FIELDS if ended else PRIVATE_SETTLEMENT_FIELDS
+    schema = PRIVATE_ENDED_SETTLEMENT_SCHEMA if ended else PRIVATE_SETTLEMENT_SCHEMA
+    projected_fields = ", ".join(f"json_extract(record,'$.{field}') AS {field}" for field in fields)
+    if ended:
+        sql = f"""
+    DROP TRIGGER afo_private_settlement_insert;
+    DROP TRIGGER afo_private_attempt_update;
+    DROP TRIGGER afo_private_order_parked_update;
+    DROP VIEW afo_private_native_settlement;
+    CREATE VIEW afo_private_native_settlement AS SELECT {projected_fields},sha256 FROM afo_execution_evidence WHERE kind='{kind}';
+    """
+    else:
+        sql = f"""
     CREATE VIEW afo_private_native_settlement AS SELECT {projected_fields},sha256 FROM afo_execution_evidence WHERE kind='{kind}';
     DROP TRIGGER afo_private_order_parked_update;
     DROP TRIGGER afo_private_attempt_update;
@@ -612,15 +675,21 @@ def _private_settlement_migration():
     def exact_settlement(condition):
         return f"EXISTS (SELECT 1 FROM afo_private_native_settlement s WHERE {condition})"
 
-    record = {field: f"json_extract(NEW.record,'$.{field}')" for field in PRIVATE_SETTLEMENT_FIELDS}
-    names = ", ".join(f"'{field}'" for field in PRIVATE_SETTLEMENT_FIELDS)
+    record = {field: f"json_extract(NEW.record,'$.{field}')" for field in fields}
+    names = ", ".join(f"'{field}'" for field in fields)
+    disposition = f"""({record['disposition']} IS 'BLOCKED' OR ({record['disposition']} IS 'QUALIFICATION_RECORDED'
+          AND {record['reason']} IS '{PRIVATE_INTAKE_OUTCOME}'))"""
+    if ended:
+        disposition = f"""({record['disposition']} IS 'BLOCKED' AND {record['reason']} IS '{PRIVATE_ENDED_OUTCOME}'
+        AND (SELECT COUNT(DISTINCT key) FROM json_each(NEW.record))={len(fields)}
+        AND json_extract(NEW.record,'$.terminal_proof.status') IS 'VERIFIED_ENDED_TERMINAL'
+        AND {_ended_settlement_cause_sql()})"""
     valid = f"""CASE WHEN json_valid(NEW.record) THEN (
-        {record['schema']} IS '{PRIVATE_SETTLEMENT_SCHEMA}'
-        AND (SELECT COUNT(*) FROM json_each(NEW.record))={len(PRIVATE_SETTLEMENT_FIELDS)}
+        {record['schema']} IS '{schema}'
+        AND (SELECT COUNT(*) FROM json_each(NEW.record))={len(fields)}
         AND NOT EXISTS (SELECT 1 FROM json_each(NEW.record) WHERE key NOT IN ({names}))
         AND length(NEW.sha256)=64 AND NEW.sha256 NOT GLOB '*[^0-9a-f]*'
-        AND ({record['disposition']} IS 'BLOCKED' OR ({record['disposition']} IS 'QUALIFICATION_RECORDED'
-          AND {record['reason']} IS '{PRIVATE_INTAKE_OUTCOME}'))
+        AND {disposition}
         AND EXISTS (SELECT 1 FROM afo_private_native_adoption a
           JOIN afo_work_orders o ON o.order_id=a.order_id JOIN afo_attempts t ON t.attempt_id=a.attempt_id
           JOIN afo_commands_outbox c ON c.command_id=a.command_id JOIN afo_execution_liveness x ON x.job_id=a.job_id
@@ -657,9 +726,9 @@ def _private_settlement_migration():
     sql += guard("afo_private_settlement_insert", "afo_execution_evidence", "INSERT",
                  f"{replacing} OR (NEW.kind='{kind}' AND (NOT ({valid}) OR EXISTS (SELECT 1 FROM afo_private_native_settlement)))"
                  f" OR (NEW.kind IN ('NATIVE_TERMINAL','QUIESCENCE') AND NOT {evidence})")
-    sql += guard("afo_private_settlement_update", "afo_execution_evidence", "UPDATE",
-                 f"OLD.kind IN ({scoped_kinds}) OR NEW.kind IN ({scoped_kinds}) OR {replacing}")
-    sql += guard("afo_private_settlement_delete", "afo_execution_evidence", "DELETE", f"OLD.kind IN ({scoped_kinds})")
+    immutable = guard("afo_private_settlement_update", "afo_execution_evidence", "UPDATE",
+                      f"OLD.kind IN ({scoped_kinds}) OR NEW.kind IN ({scoped_kinds}) OR {replacing}")
+    immutable += guard("afo_private_settlement_delete", "afo_execution_evidence", "DELETE", f"OLD.kind IN ({scoped_kinds})")
 
     quiescent = exact_settlement(f"""
         s.job_id=OLD.job_id AND json_extract(OLD.record,'$.revision')=s.execution_revision
@@ -679,8 +748,8 @@ def _private_settlement_migration():
         AND json_extract(NEW.record,'$.outcome_evidence_ref')='private-native-settlement:'||s.sha256
         AND EXISTS (SELECT 1 FROM afo_resource_ownership i WHERE i.resource='inference' AND i.holder IS NULL AND i.epoch=s.lease_epoch+1)
         AND {same_record_except('revision', 'resource_lease', 'task_outcome', 'terminal_reason', 'outcome_evidence_ref')}""")
-    sql += guard("afo_private_execution_settle", "afo_execution_liveness", "UPDATE",
-                 f"NOT ({unchanged('rowid', 'execution_id', 'job_id', 'mission_id')} AND ({quiescent} OR {execution_released}))")
+    immutable += guard("afo_private_execution_settle", "afo_execution_liveness", "UPDATE",
+                       f"NOT ({unchanged('rowid', 'execution_id', 'job_id', 'mission_id')} AND ({quiescent} OR {execution_released}))")
 
     owner_released = exact_settlement(f"""
         {unchanged('rowid', 'resource', 'record')} AND OLD.resource='inference' AND s.job_id=OLD.holder AND s.lease_epoch=OLD.epoch
@@ -693,17 +762,22 @@ def _private_settlement_migration():
            AND json_extract(x.record,'$.revision')=s.execution_revision+1
            AND json_extract(x.record,'$.execution_liveness')='QUIESCENT' AND json_extract(x.record,'$.resource_lease')='HELD'
            AND json_extract(x.record,'$.quiescence_evidence_ref')='private-native-quiescent:'||s.sha256)""")
-    sql += guard("afo_private_settlement_owner_update", "afo_resource_ownership", "UPDATE", f"NOT {owner_released}")
-    sql += guard("afo_private_settlement_owner_insert", "afo_resource_ownership", "INSERT", "1")
-    sql += guard("afo_private_settlement_owner_delete", "afo_resource_ownership", "DELETE", "1")
+    immutable += guard("afo_private_settlement_owner_update", "afo_resource_ownership", "UPDATE", f"NOT {owner_released}")
+    immutable += guard("afo_private_settlement_owner_insert", "afo_resource_ownership", "INSERT", "1")
+    immutable += guard("afo_private_settlement_owner_delete", "afo_resource_ownership", "DELETE", "1")
+    if not ended:
+        sql += immutable
 
+    attempt_state = "'CANCELLED'" if ended else "CASE WHEN s.disposition='QUALIFICATION_RECORDED' THEN 'SUCCEEDED' ELSE 'FAILED' END"
+    exit_status = "s.reason" if ended else "CASE WHEN NEW.state='SUCCEEDED' THEN 'PRIVATE_NATIVE_INTAKE_VERIFIED' ELSE s.reason END"
+    order_attempt = "'CANCELLED'" if ended else "CASE WHEN NEW.state='QUALIFICATION_RECORDED' THEN 'SUCCEEDED' ELSE 'FAILED' END"
     attempt = exact_settlement(f"""
         {unchanged('rowid', 'attempt_id', 'order_id', 'seq', 'created_utc')}
         AND s.attempt_id=OLD.attempt_id AND s.order_id=OLD.order_id AND OLD.state='RUNNING'
-        AND NEW.state=CASE WHEN s.disposition='QUALIFICATION_RECORDED' THEN 'SUCCEEDED' ELSE 'FAILED' END
+        AND NEW.state={attempt_state}
         AND json_extract(NEW.record,'$.state')=NEW.state AND NEW.finished_utc=s.settled_at
         AND json_extract(NEW.record,'$.finished_utc')=s.settled_at
-        AND json_extract(NEW.record,'$.exit_status')=CASE WHEN NEW.state='SUCCEEDED' THEN 'PRIVATE_NATIVE_INTAKE_VERIFIED' ELSE s.reason END
+        AND json_extract(NEW.record,'$.exit_status')={exit_status}
         AND json_extract(NEW.record,'$.evidence_refs')=json_insert(json_extract(OLD.record,'$.evidence_refs'),'$[#]',
                                                                   'private-native-settlement:'||s.sha256)
         AND {same_record_except('state', 'finished_utc', 'exit_status', 'evidence_refs')}
@@ -718,7 +792,7 @@ def _private_settlement_migration():
         AND NEW.version=OLD.version+1 AND NEW.state=s.disposition
         AND NEW.terminal_reason IS CASE WHEN s.disposition='BLOCKED' THEN s.reason ELSE NULL END
         AND EXISTS (SELECT 1 FROM afo_attempts a WHERE s.attempt_id=a.attempt_id
-                   AND a.state=CASE WHEN NEW.state='QUALIFICATION_RECORDED' THEN 'SUCCEEDED' ELSE 'FAILED' END)""")
+                   AND a.state={order_attempt})""")
     sql += guard("afo_private_order_parked_update", "afo_work_orders", "UPDATE", f"NOT {order}")
     return sql
 
@@ -851,17 +925,21 @@ class Store:
         self.path.chmod(0o600)
 
     @staticmethod
-    def _migrate(c, *, through: int | None = None, _settlement_writer=False) -> None:
+    def _migrate(c, *, through: int | None = None, _settlement_writer=None) -> None:
         migrations = MIGRATIONS
-        if type(through) is int and through in (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION, PRIVATE_SETTLEMENT_VERSION):
+        private_versions = (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION,
+                            PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION)
+        if type(through) is int and through in private_versions:
             migrations = [*MIGRATIONS, _prepared_claim_migration(extend_fence=True)]
             if through >= PRIVATE_ADOPTION_VERSION:
                 migrations.append(_private_adoption_migration())
-            if through == PRIVATE_SETTLEMENT_VERSION:
+            if through >= PRIVATE_SETTLEMENT_VERSION:
                 reference = c.execute("PRAGMA database_list").fetchone()[2] == ""
-                if not reference and not _settlement_writer:
+                if not reference and _settlement_writer != through:
                     raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
                 migrations.append(_private_settlement_migration())
+            if through == PRIVATE_ENDED_SETTLEMENT_VERSION:
+                migrations.append(_private_settlement_migration(ended=True))
         if through is not None and (type(through) is not int or not 1 <= through <= len(migrations)):
             raise QueueError("AFO_SCHEMA_TARGET_INVALID")
         c.execute("CREATE TABLE IF NOT EXISTS afo_schema_version (version INTEGER NOT NULL, applied_utc TEXT NOT NULL)")
@@ -875,12 +953,15 @@ class Store:
                     c.execute(stmt)
                 c.execute("INSERT INTO afo_schema_version VALUES (?, ?)", (v, utc_now()))
 
-    def _migrate_private_settlement_in(self, c):
+    def _migrate_private_settlement_in(self, c, *, ended=False):
         if (c is not self._prepared_connection or not c.in_transaction
-                or c.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0] != PRIVATE_ADOPTION_VERSION
+                or [row[0] for row in c.execute("SELECT version FROM afo_schema_version ORDER BY version LIMIT ?",
+                                                (PRIVATE_ADOPTION_VERSION + 1,))]
+                != list(range(1, PRIVATE_ADOPTION_VERSION + 1))
                 or not c.execute("SELECT 1 FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()):
             raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
-        self._migrate(c, through=PRIVATE_SETTLEMENT_VERSION, _settlement_writer=True)
+        target = PRIVATE_ENDED_SETTLEMENT_VERSION if ended else PRIVATE_SETTLEMENT_VERSION
+        self._migrate(c, through=target, _settlement_writer=target)
 
     def _check_existing(self):
         import os
