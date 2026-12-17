@@ -27,6 +27,18 @@ The exact boundary correction at `95c29745f9b37d549d75a2fecede9fa57964ac2a` uses
 
 The final source passed 41 AFO service and line startup checks with the default data root and all 15 static design checks. Service JUnit SHA-256 `391bc9b2ce4651140c608639a7b5c8c2391f350fb3615441d85e383154277375`. The combined private checkout `8ab4b8fcca1240502a0f6247d2aded12cd80c84d` passed all eight grouped role-context and preparation tests with the accepted architecture fixture. Combined JUnit SHA-256 `e6349ef3e14acb10833bf3560f1a5d9be910fee60a423d7c916ebe65d8b210ba`. All 14 requirements and their design trace links passed the SDD check.
 
+## HET-V03p qualification
+
+Source `95c29745f9b37d549d75a2fecede9fa57964ac2a` passed all 704 scoped tests with zero failures, errors or skips. JUnit SHA-256 `ed2076cef04b12757904ebb9d3575b9c18489aa6b77b43e2d435cc74c57727df`. The signed worker settled the first cycle after 16 of 24 checks. The second reused those 16 and completed the remaining eight. The three native replay states each generated 85 item packets and one set packet. The packet list, independently sealed negative verdict, accepted source and architecture inputs, native order, graph, TOML and immutable checkpoints matched across all three. Both native progress files projected advisory evidence only in the attached arm. The report recorded zero model calls. This evidence closes the private managed worker and selection checkpoint HM-T09b.
+
+| Reproduction identity | SHA-256 |
+| --- | --- |
+| Replay order | `6e2a7ff2d833173c1b5d36cf2a078987cda84a2c8fa2c5073a9987557362d2b7` |
+| Deterministic worker report | `60809ea1757393827eb1c78e050f7b5cb47aca8dee9595fec320e0b6cc44ea95` |
+| Managed eligibility receipt | `295c65889b61b908e92e4bbd6aea7f5d0dc5df83e3942c635686ef6fe4b1b260` |
+| Ordered Inspector packet list | `a423c9e7c00d22885097f296500e0daea980f1da31e0b2cf609b7d6332f42aa0` |
+| Sealed verdict in each state | `272a8a5e4d1529c6bb61f8496e1423fd46aa5666335e1bf059b737cf0ca1b698` |
+
 ## Reproduction
 
 Use the reviewed PR #60 source, the existing virtual environment, a private user systemd manager, Java and the pinned PlantUML JAR. Set `FORGE_HET_NATIVE_REVIEW_FIXTURE` to an isolated native order with its first unit complete and `FORGE_HET_NATIVE_REVIEW_ARCHITECTURE` to the verified matching architecture. The cancellation regressions use `FORGE_HET_NATIVE_FIXTURE` for the separate sealed operation and static-diagram replay. Store JUnit and worker state in private directories. The managed fixtures enforce the real workload admission policy, including available memory.
