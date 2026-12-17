@@ -1725,11 +1725,17 @@ raise SystemExit(conductor.main(arguments))
     journal_bytes = journal.read_bytes()
     try:
         with closing(sqlite3.connect(journal)) as connection, connection:
-            trigger, = connection.execute("SELECT sql FROM sqlite_schema WHERE name='cre_events_no_delete'").fetchone()
-            connection.execute("DROP TRIGGER cre_events_no_delete")
-            connection.execute("DELETE FROM cre_events WHERE json_extract(record,'$.payload.receipt_kind')='confirmed'")
-            connection.execute("DELETE FROM cre_side_effects WHERE json_extract(receipt,'$.kind')='confirmed'")
-            connection.execute(trigger)
+            connection.execute("BEGIN IMMEDIATE")
+            for table, field, key in (
+                ("cre_events", "record", "$.payload.receipt_kind"),
+                ("cre_side_effects", "receipt", "$.kind"),
+            ):
+                name = f"{table}_no_delete"
+                trigger, = connection.execute("SELECT sql FROM sqlite_schema WHERE name=?", (name,)).fetchone()
+                connection.execute(f"DROP TRIGGER {name}")
+                deleted = connection.execute(f"DELETE FROM {table} WHERE json_extract({field},?)='confirmed'", (key,))
+                assert deleted.rowcount == 1, (table, deleted.rowcount)
+                connection.execute(trigger)
         assert invoke(lease_deadline + 1, 1, "forbid-http") == {"rejected": "PRIVATE_ADOPTION_PROJECTION_UNVERIFIED"}
     finally:
         journal.write_bytes(journal_bytes)
