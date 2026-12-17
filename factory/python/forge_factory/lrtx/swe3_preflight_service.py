@@ -320,12 +320,8 @@ def _bind(detail, output, authority, argv, launch):
         return {"status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_HELLO_UNAVAILABLE"}
     reservation = launch["intent"]
     if reservation["schema"] == cohort.EXECUTION_INTENT_SCHEMA:
-        with progress._native(detail) as native, native.worker_output(output) as (fd, _), native.lock(blocking=False, single_link=True):
-            records = cohort._inventory(fd, service=True)
-            if _record(records, BOUND, reservation):
-                _, bound = _stop_inputs(fd, native, launch)
-                cohort._sync(fd)
-                return {"status": "BOUND", "invocation": bound}
+        if historical := _observe_existing_binding(detail, output, argv, launch):
+            return historical
     process = _observe(launch, argv)
     with cohort._authorized(detail, output, authority, enrolling=False) as session, session.locked() as (now, issued):
         _future(launch)
@@ -363,6 +359,23 @@ def _bind(detail, output, authority, argv, launch):
         if cutoffs:
             deadline.require_future(cutoffs)
         return {"status": "BOUND", "invocation": bound}
+
+
+def _observe_existing_binding(detail, output, argv, launch):
+    reservation = launch["intent"]
+    with progress._native(detail) as native, native.worker_output(output) as (fd, _):
+        if cohort._read(fd, cohort.control_name(reservation, BOUND), optional=True) is None:
+            return None
+        with _owner_fence(detail, output, launch), native.lock(blocking=False, single_link=True):
+            records, bound = _stop_inputs(fd, native, launch)
+            if cohort.control_name(reservation, STOP) in records:
+                return {"status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_STOP_REQUESTED"}
+            cohort._sync(fd)
+    if outcome := _terminal(launch, argv, bound["process"]):
+        return {"status": "TERMINAL", "invocation": bound, "terminal": outcome}
+    if _unit_sample(launch, argv) is None:
+        return {"status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_TERMINAL_UNPROVEN"}
+    return None  # A still-active invocation must pass the normal live binding checks.
 
 
 def _guard_cutoffs(launch):

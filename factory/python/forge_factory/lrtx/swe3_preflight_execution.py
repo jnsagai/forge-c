@@ -11,7 +11,7 @@ from pathlib import Path
 from ..afo import policy
 from ..afo.durable import Refused, strict_json
 from ..common import canonical_json, sha256_bytes, sha256_file, utc_now
-from . import heterogeneous_preflight as evidence, swe3_design as design
+from . import heterogeneous_preflight as evidence, provider_process, swe3_design as design
 from . import swe3_preflight_cohort as cohort, swe3_preflight_deadline as deadline
 from . import swe3_preflight_progress as progress, swe3_preflight_service as service
 
@@ -327,6 +327,17 @@ def _validated_state(records, native):
                                    now=manifest["expires_epoch_ms"], issued=issued), manifest
 
 
+def _unsent_expired(intent):
+    if time.time_ns() // 1_000_000 >= intent["deadline_epoch_ms"]:
+        return True
+    if (provider_process.boot_id() != intent["reserved_boot_id"]
+            or deadline.namespace(os.getpid()) != intent["reserved_time_namespace"]):
+        return False
+    lifetime = intent["runtime_ms"] + intent["stop_grace_ms"]
+    cutoff = intent["reserved_boottime_ns"] + lifetime * 1_000_000
+    return time.clock_gettime_ns(time.CLOCK_BOOTTIME) >= cutoff
+
+
 def _terminal(detail, output, launch, bound, records):
     intent = launch["intent"]
     stopped = service._record(records, service.STOPPED, intent)
@@ -423,7 +434,7 @@ def settle(detail, output):
             if launch is None:
                 if any(cohort.control_name(intent, name) in records for name in cohort.EXECUTION_RECORDS - {cohort.SETTLEMENT}):
                     raise Refused("PREFLIGHT_EXECUTION_SETTLEMENT_CHANGED")
-                if time.time_ns() // 1_000_000 < intent["deadline_epoch_ms"]:
+                if not _unsent_expired(intent):
                     return {"status": "UNRESOLVED", "reason": "PREFLIGHT_EXECUTION_RESERVATION_CURRENT"}
                 body = {"intent": intent["nonce"], "launch_sha256": None, "invocation_sha256": None,
                         "terminal": None, "managed_result_sha256": None,

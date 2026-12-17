@@ -193,7 +193,8 @@ def test_each_signed_cumulative_budget_denies_an_additional_service(executable, 
     assert state["open_attempt"] is None and state["attempts_reserved"] == 1
 
 
-def test_provably_unsent_attempt_settles_with_retained_storage_at_reservation_limit(executable, monkeypatch):
+@pytest.mark.parametrize("clock", ["utc", "boottime"])
+def test_provably_unsent_attempt_settles_with_retained_storage_at_reservation_limit(executable, monkeypatch, clock):
     case = executable
     args = case.detail, case.output, case.authority
     intent = cohort.reserve_attempt(*args, lifetime_ms=1200)["intent"]
@@ -209,11 +210,43 @@ def test_provably_unsent_attempt_settles_with_retained_storage_at_reservation_li
         with stage.open("wb") as handle:
             handle.truncate(case.manifest["limits"]["bytes"] - used)
         assert cohort.execution_room(records, output_fd, intent, intent["order"]) == case.manifest["limits"]["bytes"]
-    monkeypatch.setattr(execution.time, "time_ns", lambda: intent["deadline_epoch_ms"] * 1_000_000 + 1)
+    if clock == "utc":
+        monkeypatch.setattr(execution.time, "time_ns", lambda: intent["deadline_epoch_ms"] * 1_000_000 + 1)
+    else:
+        real_read = execution.time.clock_gettime_ns
+        lifetime = intent["runtime_ms"] + intent["stop_grace_ms"]
+        monkeypatch.setattr(execution.time, "time_ns", lambda: (intent["deadline_epoch_ms"] - lifetime - 100) * 1_000_000)
+        monkeypatch.setattr(execution.time, "clock_gettime_ns",
+                            lambda mode: intent["reserved_boottime_ns"] + lifetime * 1_000_000
+                            if mode == time.CLOCK_BOOTTIME else real_read(mode))
     settled = service.settle_gated(case.detail, case.output)
     assert settled["settlement"]["status"] == "UNSENT_EXPIRED"
     assert settled["settlement"]["bytes_retained"] == stage.stat().st_size
     assert stage.is_file() and tasks.read(case.root / cohort.STATE)["open_attempt"] is None
+
+
+def test_lost_bound_reply_returns_terminal_only_with_retained_manager_identity(executable, monkeypatch):
+    case = executable
+    args = case.detail, case.output, case.authority
+    bound = service.start_gated(*args, lifetime_ms=18000)
+    assert bound["status"] == "BOUND"
+    launch = tasks.read(case.root / "attempt-1-managed-launch.json")
+    argv = service._argv(case.detail, case.output, launch["intent"]["nonce"])
+    until = time.monotonic() + 10
+    while time.monotonic() < until:
+        if observed := service._terminal(launch, argv, bound["invocation"]["process"]):
+            break
+        time.sleep(.025)
+    assert observed["result"] == "success"
+    monkeypatch.setattr(service.manager, "start", lambda *_: pytest.fail("lost reply started a duplicate"))
+    assert service.start_gated(*args, lifetime_ms=18000) == {
+        "status": "TERMINAL", "invocation": bound["invocation"], "terminal": observed}
+    subprocess.run(["systemctl", "--user", "stop", launch["intent"]["unit"]], check=True, capture_output=True, timeout=5)
+    assert service.manager.unit(launch["manager"], launch["intent"]["unit"]) is None
+    assert service.start_gated(*args, lifetime_ms=18000) == {
+        "status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_TERMINAL_UNPROVEN"}
+    assert service.settle_gated(case.detail, case.output)["status"] == "UNRESOLVED"
+    assert tasks.read(case.root / cohort.STATE)["attempts_reserved"] == 1
 
 
 def test_added_native_checkpoint_makes_completed_private_result_stale(executable):
