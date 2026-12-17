@@ -1,7 +1,7 @@
 # Forge-C Safety-Bounded Hierarchical MAPE-K
 
 - **Author** jnsagai
-- **Status** Draft, Overview & Goals, Technical Plan and Alternatives Considered approved 2026-12-17, Detailed Implementation Plan awaiting owner review
+- **Status** Proposed for Goldfish review. The owner approved all draft sections for review on 2026-12-17. Approval of the reviewed implementation baseline is pending.
 - **Date** 2026-12-17
 
 ## Overview
