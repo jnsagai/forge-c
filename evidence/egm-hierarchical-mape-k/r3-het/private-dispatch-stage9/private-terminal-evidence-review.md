@@ -32,4 +32,19 @@ The scoped observer passed 48 focused tests. The pinned Fabro marker rehearsal e
 
 PR #60 producer commit `0102705848931b6ff6d10cb93c84811589fe135c` uses the ordinary receipt encoding and emits the same-byte digest only for the private intake-only graph. Its regression passed 437 tests with 12 managed fixture cases skipped because the optional five-check replay fixture was outside this invocation. The suite included the real PlantUML and C tool probes and matched their reported digests to the pure calculation. The JUnit SHA-256 is `915bef8be1dd049aaf6004a75219f3b25742cdc2810c9a83dc14b9e3e8730027`.
 
-The full private AFO evidence constructor, pinned source reader, disposition and settlement remain open. The next signed rehearsal exercises the real signed stage through the original queue, send, confirmation and adoption, including exact equality of the native-event commitment and the full emitted receipt bytes.
+## Signed native stage and transport
+
+Compose PR #59 commits `3613f5e27` and `bc039f43b`, PR #60 producer `010270584`, and PR #59 observer and probe `65d98752d` on the [qualified prior combined checkout](private-afo-adoption-review.md#reproduction) at `2a98ea36eb77bd2b6ed6ec908852d0265914b5bb`. The tested composition is `dc43e4230fe1625ed6c0227817109e4c3459a4c2`. Prepare fresh signed orders at that exact revision. Run `probe-private-native-fabro-venue.py --native-adopt-proof` through the same [sealed loopback venue](../private-launch-stage9.md#ownership-preserving-loopback-venue), with separate scratch for the traced and independent untraced rehearsals.
+
+Both rehearsals passed the real SWE.3 intake and each reestablished the original run through the send, CRE confirmation and AFO adoption crash controls. Exactly one run was launched and the peer inventory stayed empty in each case. The authenticated terminal observer recovered the exact intake event at sequence 22 and its commitment matched the full on-disk receipt SHA-256. The queue's table and schema snapshot matched across the event read. Neither run recorded model tokens or request ledger rows. The trace counted one descriptor-backed Fabro launch and zero gateway connections. The inference lease stayed held after adoption. It was never released by the transport read.
+
+| Evidence | Traced rehearsal | Independent untraced rehearsal |
+| --- | --- | --- |
+| Original native run | `01MA2T14T4EB9KDF9XTPF7N5F7` | `01MA2T22WWVEQ55TSZZ01FG63N` |
+| Full result JSON SHA-256 | `26c478d1042d6895a5485ce5763882d2e2575d081e58a05463100e97f8d9483d` | `fe0ebb9f0f3ef18d2189aa0da456b4795f14e591615c8908fd0f4a6e58be4490` |
+| Authenticated intake event SHA-256 | `cbc2753c5bb63ccb5125efdef539ebc91a7b890845bb2bdff72fd18fd7091cac` | `868fd7508e43e420b5beba1c4c0e2c1157a72e6d47a02dbd1e0e5b7fc7ecf71b` |
+| Exact emitted file SHA-256 | `66a5108d9e0a4538eaae55e03ea7fbfcbe399c6e8867336e5b7bd22f6228a240` | `6dcccfab5949cb74fe39f26797d68435ba6f2841f49495652ba8327dacde898e` |
+| Evidence object SHA-256 | `506e6fdad11087cd59d6afcea858dcd93a565466d2f688fcf3c1a9aab6addccf` | `506e6fdad11087cd59d6afcea858dcd93a565466d2f688fcf3c1a9aab6addccf` |
+| Process trace SHA-256 | `5ef13bd38fa7a04384894617aa664f1965d9ea6b5a95bb6ef6f4643063270b9a` | Untraced control |
+
+The traced process emitted four unknown-PID exit bookkeeping warnings and returned zero. The separate binary, source and venue pins are retained with the private evidence archive. Static design passed 15 checks and traceability validated 14 requirements on the tested composition. The full private AFO evidence constructor, pinned source reader, disposition and settlement remain open.
