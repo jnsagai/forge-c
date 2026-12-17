@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 
-from ..afo.durable import Refused, strict_json
+from ..afo.durable import Refused, digest, strict_json
 from ..lrtx import provider_process
 from .client import FabroClient, FabroUnavailable
 
@@ -26,6 +26,15 @@ OBSERVATION_SECONDS = 6.0
 SYSTEM_BYTES = 16 * 1024
 DETAIL_BYTES = 256 * 1024
 GRAPH_BYTES = 512 * 1024
+EVENT_PAGE_BYTES = 128 * 1024
+EVENT_PAGE_SIZE = 100
+EVENT_PAGES = 4
+PRIVATE_TERMINAL_DIALECT = "0.362.0-nightly.0"
+PRIVATE_INTAKE_COMMITMENT = "forge_swe3_intake_receipt_sha256"
+_FAILURE_REASONS = frozenset({"workflow_error", "publish_failed", "cancelled", "approval_denied", "terminated",
+                              "transient_infra", "budget_exhausted", "launch_failed", "bootstrap_failed",
+                              "sandbox_init_failed"})
+_TOKEN_FIELDS = frozenset({"input", "output", "reasoning", "cache_read", "cache_write"})
 
 
 @dataclass(frozen=True)
@@ -57,6 +66,19 @@ class ExpectedRun:
 
 
 @dataclass(frozen=True)
+class IntakeCompletion:
+    sequence: int
+    event_sha256: str
+    receipt_sha256: str
+
+
+@dataclass(frozen=True)
+class NativeTerminal:
+    reason: str
+    intake: IntakeCompletion | None = None
+
+
+@dataclass(frozen=True)
 class ObservedRun:
     instance: PrivateFabroInstance
     run_id: str
@@ -66,6 +88,7 @@ class ObservedRun:
     graph_sha256: str
     observed_monotonic: float
     observed_boottime: float
+    terminal: NativeTerminal | None = None
 
 
 def _file_id(info):
@@ -233,10 +256,73 @@ def _read_object(observer, path, *, timeout_s, max_bytes):
     return value
 
 
-def observe_run(instance, expected, *, token, returned_id=None):
+def _read_terminal_events(observer, run_id, start, boot):
+    collected = []
+    cursor, expected_empty = 1, False
+    for page_index in range(EVENT_PAGES + 1):
+        response = _read_object(observer, f"/api/v1/runs/{run_id}/events?since_seq={cursor}&order=asc&limit={EVENT_PAGE_SIZE}",
+                                timeout_s=_remaining(start, boot), max_bytes=EVENT_PAGE_BYTES)
+        rows, meta = response.get("data"), response.get("meta")
+        has_more = meta.get("has_more") if isinstance(meta, dict) else None
+        if not isinstance(rows, list) or type(has_more) is not bool or len(rows) > EVENT_PAGE_SIZE:
+            break
+        if not rows:
+            if not has_more and (expected_empty or page_index == 0):
+                return collected
+            break
+        if expected_empty or page_index == EVENT_PAGES:
+            break
+        for event in rows:
+            if (not isinstance(event, dict) or type(event.get("seq")) is not int or event["seq"] != cursor
+                    or event.get("run_id") != run_id or not isinstance(event.get("event"), str)):
+                raise Refused("PRIVATE_FABRO_EVENT_STREAM_UNPROVEN")
+            collected.append(event)
+            cursor += 1
+        expected_empty = not has_more
+    raise Refused("PRIVATE_FABRO_EVENT_STREAM_UNPROVEN")
+
+
+def _intake_completion(events, reason):
+    stages = [row for row in events if row["event"] == "stage.completed"]
+    terminal = [row for row in events if row["event"] == "run.completed"]
+    visits = [(node, f"{node}@1") for node in ("start", "intake", "exit")]
+    if ([(row.get("node_id"), row.get("stage_id")) for row in stages] != visits or len(terminal) != 1
+            or terminal[0]["seq"] <= stages[-1]["seq"]):
+        return None
+    if any(not isinstance(row.get("properties"), dict) or row["properties"].get("status") != "succeeded"
+           for row in [*stages, terminal[0]]) or terminal[0]["properties"].get("reason") != reason:
+        return None
+    intake = stages[1]
+    updates = intake["properties"].get("context_updates")
+    commitment = updates.get(PRIVATE_INTAKE_COMMITMENT) if isinstance(updates, dict) else None
+    if not isinstance(commitment, str) or not re.fullmatch(r"[a-f0-9]{64}", commitment):
+        return None
+    return IntakeCompletion(intake["seq"], digest(intake), commitment)
+
+
+def _terminal_evidence(observer, detail, run_id, state, start, boot):
+    if state not in {"succeeded", "failed"}:
+        return None
+    reason = detail["lifecycle"]["status"].get("reason")
+    reasons = {"completed", "partial_success"} if state == "succeeded" else _FAILURE_REASONS
+    if not isinstance(reason, str) or reason not in reasons:
+        raise Refused("PRIVATE_FABRO_TERMINAL_REASON_UNPROVEN")
+    usage = detail.get("usage")
+    tokens = usage.get("tokens") if isinstance(usage, dict) else None
+    if (not isinstance(tokens, dict) or tokens.keys() != _TOKEN_FIELDS
+            or any(type(count) is not int or count != 0 for count in tokens.values())):
+        raise Refused("PRIVATE_FABRO_NO_INFERENCE_UNPROVEN")
+    if state == "succeeded" and reason == "completed":
+        return NativeTerminal(reason, _intake_completion(_read_terminal_events(observer, run_id, start, boot), reason))
+    return NativeTerminal(reason)
+
+
+def observe_run(instance, expected, *, token, returned_id=None, terminal_evidence=False):
     """Return exact read-only evidence, or None for a fresh view with no candidate."""
     if not isinstance(token, str) or not BEARER.fullmatch(token):
         raise Refused("PRIVATE_FABRO_CREDENTIAL_REQUIRED")
+    if terminal_evidence and (instance.version != PRIVATE_TERMINAL_DIALECT or returned_id is None):
+        raise Refused("PRIVATE_FABRO_TERMINAL_SCOPE_UNSUPPORTED")
     labels = {"forge": expected.work_order, "afo_attempt": expected.attempt_id,
               "afo_agent": expected.job_id, "afo_nonce": expected.nonce}
     if not isinstance(expected.workspace, str):
@@ -287,8 +373,9 @@ def observe_run(instance, expected, *, token, returned_id=None):
                 graph_sha = hashlib.sha256(graph).hexdigest()
                 if graph_sha != expected.graph_sha256:
                     raise Refused("PRIVATE_FABRO_GRAPH_MISMATCH")
+                terminal = _terminal_evidence(observer, detail, run_id, state, start, boot) if terminal_evidence else None
                 result = ObservedRun(instance, run_id, state, expected.workspace, tuple(labels.items()), graph_sha,
-                                     inventory.observed_monotonic, inventory.observed_boottime)
+                                     inventory.observed_monotonic, inventory.observed_boottime, terminal)
     except Refused:
         raise
     except (FabroUnavailable, httpx.HTTPError, OSError, TypeError, ValueError, KeyError):

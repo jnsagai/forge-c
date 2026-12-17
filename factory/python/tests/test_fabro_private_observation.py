@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from forge_factory.afo.durable import Refused
+from forge_factory.afo.durable import Refused, digest
 from forge_factory.common import REPO_ROOT
 from forge_factory.fabro import private_observation as private
 from forge_factory.fabro.client import FabroClient
@@ -35,6 +35,8 @@ class Catalog:
         self.detail = self.row(state="running")
         self.graph = GRAPH
         self.calls = []
+        self.event_pages = {}
+        self.event_cursors = []
 
     def row(self, run_id="run-1", *, state="submitted", work=None):
         return {"id": run_id, "labels": self.labels.copy(), "source_directory": work or self.work,
@@ -52,6 +54,11 @@ class Catalog:
             return streamed(self.detail)
         if path == "/api/v1/runs/run-1/graph/source":
             return streamed(self.graph)
+        if path == "/api/v1/runs/run-1/events":
+            assert request.url.params["order"] == "asc" and request.url.params["limit"] == "100"
+            cursor = int(request.url.params["since_seq"])
+            self.event_cursors.append(cursor)
+            return streamed(self.event_pages[cursor])
         pytest.fail(f"Unexpected request: {path}")
 
 
@@ -78,6 +85,103 @@ def test_observation_uses_exact_immutable_identity_and_current_lifecycle(observe
     assert result.instance == instance and result.run_id == "run-1" and result.native_state == "running"
     assert result.graph_sha256 == expected.graph_sha256 and dict(result.labels) == catalog.labels
     assert checks == [instance, instance]
+
+
+def terminal_fixture(catalog):
+    catalog.detail["lifecycle"]["status"] = {"kind": "succeeded", "reason": "completed"}
+    catalog.detail["usage"] = {"tokens": {key: 0 for key in ("input", "output", "reasoning", "cache_read", "cache_write")}}
+    events = [
+        {"seq": sequence, "run_id": "run-1", "event": "stage.completed", "node_id": node,
+         "stage_id": f"{node}@1", "properties": {"status": "succeeded"}}
+        for sequence, node in enumerate(("start", "intake", "exit"), 1)
+    ]
+    events[1]["properties"]["context_updates"] = {private.PRIVATE_INTAKE_COMMITMENT: "a" * 64}
+    events.append({"seq": 4, "run_id": "run-1", "event": "run.completed",
+                   "properties": {"status": "succeeded", "reason": "completed"}})
+    catalog.event_pages = {1: {"data": events[:2], "meta": {"has_more": True}},
+                           3: {"data": events[2:], "meta": {"has_more": False}},
+                           5: {"data": [], "meta": {"has_more": False}}}
+    return events
+
+
+def test_terminal_evidence_requires_the_exact_native_intake_commitment(observer):
+    catalog, instance, expected, _ = observer
+    events = terminal_fixture(catalog)
+    legacy = private.observe_run(instance, expected, token=TOKEN, returned_id="run-1")
+    assert legacy.native_state == "succeeded" and legacy.terminal is None and not catalog.event_cursors
+    found = private.observe_run(instance, expected, token=TOKEN, returned_id="run-1", terminal_evidence=True)
+    assert found.terminal == private.NativeTerminal("completed", private.IntakeCompletion(2, digest(events[1]), "a" * 64))
+    assert catalog.event_cursors == [1, 3, 5]
+
+
+@pytest.mark.parametrize("problem", ["commitment_missing", "extra_work_node", "duplicate_intake", "different_terminal_reason"])
+def test_complete_native_stream_with_unproven_intake(observer, problem):
+    catalog, instance, expected, _ = observer
+    events = terminal_fixture(catalog)
+    if problem == "commitment_missing":
+        events[1]["properties"].pop("context_updates")
+    elif problem == "extra_work_node":
+        events[2]["node_id"] = "foreign"
+    elif problem == "duplicate_intake":
+        events[2].update(node_id="intake", stage_id="intake@2")
+    else:
+        events[3]["properties"]["reason"] = "partial_success"
+    found = private.observe_run(instance, expected, token=TOKEN, returned_id="run-1", terminal_evidence=True)
+    assert found.terminal == private.NativeTerminal("completed") and catalog.event_cursors == [1, 3, 5]
+
+
+@pytest.mark.parametrize("problem", ["foreign_run", "cursor_repeat", "cursor_gap", "malformed_meta", "contradictory_end",
+                                     "oversized", "too_many_pages"])
+def test_unverified_native_event_transport_refuses_terminal_evidence(observer, monkeypatch, problem):
+    catalog, instance, expected, _ = observer
+    events = terminal_fixture(catalog)
+    if problem == "foreign_run":
+        events[0]["run_id"] = "peer-run"
+    elif problem == "cursor_repeat":
+        events[2]["seq"] = 2
+    elif problem == "cursor_gap":
+        events[2]["seq"] = 4
+    elif problem == "malformed_meta":
+        catalog.event_pages[1]["meta"]["has_more"] = 1
+    elif problem == "contradictory_end":
+        catalog.event_pages[1]["meta"]["has_more"] = False
+    elif problem == "oversized":
+        catalog.event_pages[1] = b" " * (private.EVENT_PAGE_BYTES + 1)
+    else:
+        monkeypatch.setattr(private, "EVENT_PAGES", 1)
+    with pytest.raises(Refused, match="(EVENT_STREAM_UNPROVEN|HTTP_OBSERVATION_UNAVAILABLE)"):
+        private.observe_run(instance, expected, token=TOKEN, returned_id="run-1", terminal_evidence=True)
+
+
+@pytest.mark.parametrize("state, reason", [("failed", "cancelled"), ("failed", "workflow_error"),
+                                            ("succeeded", "partial_success"), ("running", None), ("dead", None)])
+def test_terminal_reason_and_live_hold_do_not_read_intake_events(observer, state, reason):
+    catalog, instance, expected, _ = observer
+    terminal_fixture(catalog)
+    catalog.detail["lifecycle"]["status"] = {"kind": state, "reason": reason}
+    found = private.observe_run(instance, expected, token=TOKEN, returned_id="run-1", terminal_evidence=True)
+    assert found.native_state == state
+    assert found.terminal == (private.NativeTerminal(reason) if reason else None)
+    assert not catalog.event_cursors
+
+
+@pytest.mark.parametrize("problem, reason", [("reason", "TERMINAL_REASON_UNPROVEN"), ("tokens", "NO_INFERENCE_UNPROVEN"),
+                                             ("run", "TERMINAL_SCOPE_UNSUPPORTED"), ("version", "TERMINAL_SCOPE_UNSUPPORTED")])
+def test_terminal_scope_refuses_missing_or_unsupported_proof(observer, problem, reason):
+    catalog, instance, expected, _ = observer
+    terminal_fixture(catalog)
+    run_id = "run-1"
+    if problem == "reason":
+        catalog.detail["lifecycle"]["status"]["reason"] = "unknown"
+    elif problem == "tokens":
+        catalog.detail["usage"]["tokens"]["input"] = 1
+    elif problem == "run":
+        run_id = None
+    else:
+        instance = replace(instance, version="untested")
+    with pytest.raises(Refused, match=reason):
+        private.observe_run(instance, expected, token=TOKEN, returned_id=run_id, terminal_evidence=True)
+    assert not catalog.event_cursors
 
 
 def test_complete_fresh_inventory_without_candidate_keeps_returned_id_uncertain(observer):

@@ -1376,9 +1376,16 @@ raise SystemExit(conductor.main(arguments))
     assert stage["sha256"] == swe3_order.identity(stage["evidence"])
     assert sorted(path.stem for path in stage_path.parent.glob("*.json")) == ["intake"]
     assert len(primary[4].run_inventory().rows) == 1
+    native_terminal = observe_run(instance, exact, token=primary[2], returned_id=observed.run_id, terminal_evidence=True)
+    assert native_terminal.native_state == "succeeded" and native_terminal.terminal.reason == "completed"
+    intake = native_terminal.terminal.intake
+    assert intake.sequence == completed["seq"] and intake.event_sha256 == digest(completed)
+    assert intake.receipt_sha256 == sha256_file(stage_path)
+    assert snapshot("after-native-intake-event-read") == committed
     return {**report, "original_runs": 1, "native_run": observed.run_id, "native_state": observed.native_state,
             "native_stage_receipt": stage["sha256"], "native_intake_event_seq": completed["seq"],
-            "native_intake_event_sha256": digest(completed), "token_usage": token_usage}, committed
+            "native_intake_event_sha256": digest(completed), "native_intake_file_sha256": intake.receipt_sha256,
+            "token_usage": token_usage}, committed
 
 
 def rehearse_native_confirmation(executable, root, envelope, journal, workspace, detail, before, snapshot, native,
