@@ -7,7 +7,7 @@ import re
 from subprocess import TimeoutExpired
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -506,6 +506,10 @@ def inspect_enrolled(detail, output, authority, *, operations_lock_id, expected_
                 raise Refused("PREFLIGHT_COHORT_NOT_ENROLLED")
             _existing(records, marker, initial, session.manifest, session.settings, now=now, issued=issued)
 
+        seconds, milliseconds = divmod(session.manifest["expires_epoch_ms"], 1000)
+        manifest_end = datetime.fromtimestamp(seconds, UTC) + timedelta(milliseconds=milliseconds)
+        verified_window = (session.window[0], min(session.window[1], manifest_end))
+
         def recheck():
             try:
                 for path, retained in ((detail, session.native.fd), (output.parent, session.fd),
@@ -522,6 +526,7 @@ def inspect_enrolled(detail, output, authority, *, operations_lock_id, expected_
                 raise
             except (OSError, ValueError, RuntimeError) as exc:
                 raise Refused("PREFLIGHT_COHORT_CUSTODY_INVALID") from exc
+            return verified_window
 
         recheck()
         yield session.digest, recheck

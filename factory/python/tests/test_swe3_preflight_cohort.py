@@ -145,7 +145,10 @@ def test_read_enrolled_cohort_under_its_original_operations_fence(create_case, n
         with case.intent.lock(blocking=False, dir_fd=fd, lock_identity=lock_id):
             with cohort.inspect_enrolled(*args, operations_lock_id=lock_id, expected_manifest_sha256=expected) as (found, recheck):
                 assert found == expected
-                recheck()
+                grant = json.loads((case.authority.directory / "AUTH-HET-FIXTURE.json").read_bytes())
+                seconds, milliseconds = divmod(case.manifest["expires_epoch_ms"], 1000)
+                assert recheck() == (datetime.fromisoformat(grant["issued_utc"]),
+                                     datetime.fromtimestamp(seconds, UTC) + timedelta(milliseconds=milliseconds))
                 with pytest.raises(Refused, match="OPERATIONS_INTENT_BUSY"):
                     cohort.reserve_attempt(*args, lifetime_ms=4000)
     assert _snapshot(case) == before
