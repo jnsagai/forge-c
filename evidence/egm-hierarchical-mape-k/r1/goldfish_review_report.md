@@ -1,8 +1,8 @@
 # Goldfish review resolution proposals
 
-Status: Awaiting owner decisions
+Status: resolved
 
-The five-stage official EGM review used ten fresh-context reviewers. The immutable [review target](design-as-reviewed.md) has SHA-256 `f141be3462467374ee967487fff14ba147f56283d45355e53071b0584d6e566b`. The [consolidated review](consolidated_review_report.md) carries the 62 source finding IDs, their severity, and links to the original reports. This record proposes dispositions only. The reviewed design remains at its original revision pending the owner decision.
+The five-stage official EGM review used ten fresh-context reviewers. The immutable [review target](design-as-reviewed.md) has SHA-256 `f141be3462467374ee967487fff14ba147f56283d45355e53071b0584d6e566b`. The [consolidated review](consolidated_review_report.md) carries the 62 source finding IDs, their severity, and links to the original reports. The owner replied `auto accept` on 2026-12-17. The fourteen proposed edits were applied in one documentation batch. One Nit was declined as documented below. The r1 snapshot stays immutable. Revised design verification and the owner baseline decision follow separately.
 
 ## MAPEK-B01 · Blocker · PROPOSE FIX
 
@@ -122,6 +122,6 @@ A per-checkpoint index would add index mutation and retention checks. The curren
 
 **Evidence:** Independent readers cited ambiguous terms, sample scope and unsupported reading of the comparable deterministic result.
 
-## Owner decision
+## Resolution outcome
 
-Reply `auto accept` to apply the proposed edits together, comment on individual items, ask for an interactive breakdown, or continue with the current design. Any unresolved blocker prevents implementation in its scope. The next revision requires targeted independent review and a separate explicit owner baseline approval.
+The owner accepted all fourteen proposed fixes. Counts are fourteen accepted, zero contested, zero escalated, one declined and zero owner decisions outstanding for this resolution batch. The design review and implementation approval remain distinct. The next revision is frozen and assessed independently in the targeted follow-up.
