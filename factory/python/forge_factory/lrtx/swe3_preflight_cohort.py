@@ -42,6 +42,7 @@ SERVICE_RECORDS = {"managed-launch.json", "managed-worker.json", "managed-invoca
                    "managed-stop-request.json", "managed-stopped.json"}
 RESULT = "managed-result.json"
 SETTLEMENT = "managed-settlement.json"
+SELECTED = "managed-selected.json"
 EXECUTION_RECORDS = SERVICE_RECORDS | {RESULT, SETTLEMENT}
 MAX_ATTEMPTS = 64
 SERVICE_STAGES = {f".{name}.stage" for name in SERVICE_RECORDS}
@@ -188,24 +189,27 @@ class _AuthoritySession:
     intent_grant: str
     policy_name: str
 
+    def verify_locked(self):
+        if any(_read(self.authority_fd, name, optional=name == "revoked.txt") != checked
+               for name, checked in self.snapshot.items()):
+            raise Refused("PREFLIGHT_COHORT_AUTHORITY_CHANGED")
+        intent_state = self.intent.read(dir_fd=self.authority_fd)
+        if (intent_state["mode"], intent_state["epoch"]) != ("RUNNING", self.manifest["operations_epoch"]):
+            raise Refused("PREFLIGHT_COHORT_OPERATIONS_FENCED")
+        now = datetime.now(UTC)
+        now_ms = int(now.timestamp() * 1000)
+        delta = self.window[0] - datetime.fromtimestamp(0, UTC)
+        issued_ms = (delta.days * 86400 + delta.seconds) * 1000 + (delta.microseconds + 999) // 1000
+        if not self.window[0] <= now < self.window[1] or not issued_ms <= now_ms < self.manifest["expires_epoch_ms"]:
+            raise Refused("PREFLIGHT_COHORT_EXPIRED")
+        if self.manifest["schema"] != EXECUTION_MANIFEST_SCHEMA and os.listdir(self.output_fd):
+            raise Refused("PREFLIGHT_COHORT_WORKER_OUTPUT_NOT_EMPTY")
+        return now_ms, issued_ms
+
     @contextmanager
     def locked(self):
         with self.native.lock(blocking=False, single_link=True):
-            if any(_read(self.authority_fd, name, optional=name == "revoked.txt") != checked
-                   for name, checked in self.snapshot.items()):
-                raise Refused("PREFLIGHT_COHORT_AUTHORITY_CHANGED")
-            intent_state = self.intent.read(dir_fd=self.authority_fd)
-            if (intent_state["mode"], intent_state["epoch"]) != ("RUNNING", self.manifest["operations_epoch"]):
-                raise Refused("PREFLIGHT_COHORT_OPERATIONS_FENCED")
-            now = datetime.now(UTC)
-            now_ms = int(now.timestamp() * 1000)
-            delta = self.window[0] - datetime.fromtimestamp(0, UTC)
-            issued_ms = (delta.days * 86400 + delta.seconds) * 1000 + (delta.microseconds + 999) // 1000
-            if not self.window[0] <= now < self.window[1] or not issued_ms <= now_ms < self.manifest["expires_epoch_ms"]:
-                raise Refused("PREFLIGHT_COHORT_EXPIRED")
-            if self.manifest["schema"] != EXECUTION_MANIFEST_SCHEMA and os.listdir(self.output_fd):
-                raise Refused("PREFLIGHT_COHORT_WORKER_OUTPUT_NOT_EMPTY")
-            yield now_ms, issued_ms
+            yield self.verify_locked()
 
 
 @contextmanager
@@ -234,7 +238,7 @@ def _authorized(detail, output, authority, *, enrolling):
         raise Refused("PREFLIGHT_COHORT_CUSTODY_INVALID", type(exc).__name__) from exc
 
 
-def _inventory(fd, *, service=False):
+def _inventory(fd, *, service=False, recover=True):
     expected = {"worker.lock", "preflight", BOOTSTRAP, MARKER, STATE, MARKER_STAGE, STATE_STAGE}
     stages = {MARKER_STAGE, STATE_STAGE}
     if service:
@@ -244,7 +248,7 @@ def _inventory(fd, *, service=False):
     if service:
         for name in names - expected:
             found = re.fullmatch(r"(\.)?attempt-([1-9][0-9]?)-(managed-[a-z-]+\.json)(\.stage)?", name)
-            if (found and int(found[2]) <= MAX_ATTEMPTS and found[3] in EXECUTION_RECORDS
+            if (found and int(found[2]) <= MAX_ATTEMPTS and found[3] in EXECUTION_RECORDS | {SELECTED}
                     and bool(found[1]) == bool(found[4])):
                 expected.add(name)
                 if found[1]:
@@ -257,8 +261,9 @@ def _inventory(fd, *, service=False):
     records = {name: _read(fd, name)[1] for name in names - {"worker.lock", "preflight"}}
     for staging in stages:
         if staging in records:
-            os.unlink(staging, dir_fd=fd)
-            os.fsync(fd)
+            if recover:
+                os.unlink(staging, dir_fd=fd)
+                os.fsync(fd)
             records.pop(staging)
     return records
 
@@ -395,6 +400,7 @@ def _execution_state(records, marker, initial, manifest, settings, *, now, issue
             raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
         permitted |= {control_name(intent, name) for name in EXECUTION_RECORDS}
         if completed:
+            permitted.add(control_name(intent, SELECTED))
             raw = records.get(control_name(intent, SETTLEMENT))
             receipt = strict_json(raw, MAX_RECORD) if raw is not None else None
             if (not isinstance(receipt, dict) or receipt.get("sha256") != row["settlement_sha256"]

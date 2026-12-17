@@ -605,5 +605,12 @@ def stop_gated(detail, output):
 def settle_gated(detail, output):
     """Reconcile a managed execution without making its evidence selectable."""
     from .swe3_preflight_execution import settle
+    from .swe3_preflight_selection import reconcile_reader
 
-    return settle(detail, output)
+    settled = settle(detail, output)
+    if settled["status"] == "SETTLED":
+        try:
+            reconcile_reader(detail, output)
+        except progress.Unavailable:
+            pass  # The next owner poll or publication will recheck advisory state.
+    return settled

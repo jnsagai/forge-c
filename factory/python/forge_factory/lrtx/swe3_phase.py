@@ -49,11 +49,12 @@ def _publish(progress, name, state, completed, total, keep_counts, fields, cpu_c
         **fields,
     }
     value.pop("cpu_preflight", None)
-    if attachment := progress.project(cpu_candidate, value):
-        value["cpu_preflight"] = attachment
-    progress.save(preflight.STATUS, value)
-    counts[name] = value
-    progress.save(preflight.HISTORY, counts)
+    with progress.publication_attachment(cpu_candidate, value) as attachment:
+        if attachment:
+            value["cpu_preflight"] = attachment
+        progress.save(preflight.STATUS, value)
+        counts[name] = value
+        progress.save(preflight.HISTORY, counts)
 
 
 def seal_specification_revision(root, receipt, items, evidence):

@@ -32,7 +32,8 @@ def create_case(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
 
     def create(*, retained_bytes=20_000, native=False, grant_action="het_preflight_check", malformed_worker_policy=False,
-               resources=None, elapsed_ms=5000, absolute=False, toolchain=None, attempts=1, checks=2, render_archive=None):
+               resources=None, elapsed_ms=5000, absolute=False, toolchain=None, attempts=1, checks=2,
+               render_archive=None, cycle_checks=3):
         replay = tmp_path / "private-replay"
         orders, auth_dir = replay / "orders", replay / "authority"
         root = replay / (MANAGED_ROOT_PREFIX + "1" * 32)
@@ -80,7 +81,8 @@ def create_case(tmp_path, monkeypatch):
         epoch = intent.set("RUNNING", actor="fixture-owner", reason="private cohort replay", initialize=True)["epoch"]
         worker_policy = auth_dir / "worker.yaml"
         _write(worker_policy, b"schema: forge-c/heterogeneous-preflight-policy/1\nenabled: true\nworkers: 1\n"
-               b"reserved_cores: 4\nminimum_available_mib: 4096\nmaximum_load_fraction: 1.0\nchecks_per_cycle: 3\ndeadline_seconds: 30\n")
+               b"reserved_cores: 4\nminimum_available_mib: 4096\nmaximum_load_fraction: 1.0\n"
+               + f"checks_per_cycle: {cycle_checks}\ndeadline_seconds: 30\n".encode())
         if malformed_worker_policy:
             _write(worker_policy, b"workers: [\n")
         ref = "AUTH-HET-FIXTURE"

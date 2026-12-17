@@ -17,6 +17,9 @@ from forge_factory.lrtx.heterogeneous_preflight import (
     CycleTimeout, MANAGED_ROOT_PREFIX, ManagedOutput, Resources, WorkerBusy, inspection_evidence, lease, read_selection,
 )
 
+from test_swe3_preflight_selection import create_case, managed_selection
+from test_swe3_preflight_execution import _settle
+
 
 @pytest.fixture
 def lane(tmp_path, monkeypatch):
@@ -759,10 +762,10 @@ worker.run_lane(detail, output, policy)
     assert {path: sha256_file(path) for path in original} == original
 
 
-@pytest.mark.parametrize("private", [False, True], ids=["baseline", "bound_native_inspector_inputs_across_detach"])
-def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypatch, private, record_property):
+@pytest.mark.parametrize("variant", ["baseline", "bound", "managed"])
+def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypatch, variant, record_property, request):
     """Compare actual native Inspector packets and verdicts under each reader state."""
-    from forge_factory.lrtx import structured, swe3_order, swe3_phase
+    from forge_factory.lrtx import structured, swe2_acceptance, swe3_order, swe3_phase, swe3_sources
 
     supplied = os.environ.get("FORGE_HET_NATIVE_REVIEW_FIXTURE")
     if not supplied:
@@ -777,17 +780,28 @@ def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypa
     worker_root = tmp_path / "cpu-worker"
     output = worker_root / "preflight"
     flags = ["--native-batches"]
+    private = variant != "baseline"
     if private:
-        tmp_path.chmod(0o700)
-        for directory in (orders, worker_root, output):
-            directory.mkdir(mode=0o700)
         flags.append("--private-preflight")
-    workspace, config = swe3_order.prepare(
-        "HET-NATIVE-INSPECTOR-REPLAY", architecture,
-        "local-rtx-v2-omniverse2-ornith-q38-mtp3", state=orders,
-        preflight_root=worker_root if private else None,
-    )
-    detail = workspace.parent / "detailed-design"
+    if variant == "managed":
+        from forge_factory.lrtx import swe3_preflight_cohort as cohort, swe3_preflight_selection as selection
+        from forge_factory.lrtx import swe3_preflight_service as service
+
+        case = request.getfixturevalue("managed_selection")(checks=24, attempts=2, cycle=16)
+        detail, output = case.detail, case.output
+        workspace = detail.parent / "workspace"
+        config = workspace / ".forge-run/workflow.toml"
+    else:
+        if private:
+            tmp_path.chmod(0o700)
+            for directory in (orders, worker_root, output):
+                directory.mkdir(mode=0o700)
+        workspace, config = swe3_order.prepare(
+            "HET-NATIVE-INSPECTOR-REPLAY", architecture,
+            "local-rtx-v2-omniverse2-ornith-q38-mtp3", state=orders,
+            preflight_root=worker_root if private else None,
+        )
+        detail = workspace.parent / "detailed-design"
     order = swe3_order.load_order(detail)
     for key in ("input_receipt", "criteria_sha256", "units"):
         assert order[key] == archived[key], key
@@ -815,17 +829,34 @@ def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypa
         import swe3_cpu_preflight as worker
 
         assert len(list(worker.checkpoints(detail, order))) == 24
-        policy = tmp_path / "policy.yaml"
-        policy.write_text(
-            "schema: forge-c/heterogeneous-preflight-policy/1\nenabled: true\nworkers: 1\nreserved_cores: 4\n"
-            "minimum_available_mib: 4096\nmaximum_load_fraction: 1.0\nchecks_per_cycle: 16\ndeadline_seconds: 30\n",
-            encoding="utf-8",
-        )
-        first = worker.run_lane(detail, output, policy)
         marker = output / order["order_sha256"] / "latest.json"
-        assert (first["status"], first["pending"], marker.exists()) == ("BACKLOG", 8, False)
-        second = worker.run_lane(detail, output, policy)
-        assert (second["status"], second["checked"], second["cached"], second["model_calls"]) == ("PASS", 24, 16, 0)
+        if variant == "managed":
+            for ordinal, expected in ((1, "BACKLOG"), (2, "PASS")):
+                assert service.start_gated(detail, output, case.authority, lifetime_ms=18000)["status"] == "BOUND"
+                settled = _settle(case)["settlement"]
+                assert settled["status"] == expected, settled
+                intent = tasks.read(case.root / cohort.STATE)["settled"][ordinal - 1]["intent"]
+                result = tasks.read(case.root / cohort.control_name(intent, cohort.RESULT))
+                if ordinal == 1:
+                    assert (result["checked"], result["pending"], marker.exists()) == (16, 8, False)
+            second = result
+            chosen = selection.select_gated(detail, output, case.authority, 2, second["evidence_sha256"])
+            assert chosen["status"] == "SELECTED" and not marker.exists()
+            report = tasks.read(output / order["order_sha256"] / (result["input_sha256"] + ".json"))
+            assert report["model_calls"] == 0
+            record_property("selected_eligibility_sha256", chosen["selection"]["sha256"])
+        else:
+            policy = tmp_path / "policy.yaml"
+            policy.write_text(
+                "schema: forge-c/heterogeneous-preflight-policy/1\nenabled: true\nworkers: 1\nreserved_cores: 4\n"
+                "minimum_available_mib: 4096\nmaximum_load_fraction: 1.0\nchecks_per_cycle: 16\ndeadline_seconds: 30\n",
+                encoding="utf-8",
+            )
+            first = worker.run_lane(detail, output, policy)
+            assert (first["status"], first["pending"], marker.exists()) == ("BACKLOG", 8, False)
+            second = worker.run_lane(detail, output, policy)
+            assert second["model_calls"] == 0
+        assert (second["status"], second["checked"], second["cached"]) == ("PASS", 24, 16)
         digest = second["evidence_sha256"]
         reader_cli = [str(detail), str(output), "--reader"]
         assert worker.main([*reader_cli, "detach"]) == 0
@@ -876,7 +907,16 @@ def test_native_staged_inspector_fixture_replays_same_packets(tmp_path, monkeypa
     snapshot = tmp_path / "pre-review-snapshot"
     shutil.copytree(detail, snapshot)
     immutable_stages = tuple(sorted((detail / "stages").glob("*.json")))
-    bound_files = (detail / "order.json", workspace / ".forge-run/workflow.fabro", config, *immutable_stages)
+    source, architecture = Path(order["source"]), Path(order["architecture"])
+    upstream = swe3_sources.open_sources(architecture, source)
+    delivery = source.parent / "delivered"
+    baseline = architecture / "baselines" / upstream["handoff"]["baseline"]
+    bound_files = (detail / "order.json", workspace / ".forge-run/workflow.fabro", config, *immutable_stages,
+                   *(swe3_sources.input_file(source, path) for path in sorted(upstream["files"])), delivery / "intake.json",
+                   *(delivery / "files" / row["path"] for row in upstream["delivery"]["files"]),
+                   architecture / swe2_acceptance.FINAL, architecture / "review-checkpoint.json",
+                   *sorted(architecture.glob("inspection-[0-9]*.json")),
+                   *sorted(path for path in baseline.rglob("*") if path.is_file()))
     binding_before = tuple(map(sha256_file, bound_files))
     arms = []
     trial_arms = ["disabled", "attached", "detached"] if private else ["baseline-1", "baseline-2"]

@@ -276,7 +276,7 @@ class Progress:
         with self.worker_output(output) as (_, output_fd):
             return evidence.read_selection(output, self.order["order_sha256"], pointer=pointer, directory_fd=output_fd)
 
-    def project(self, candidate, status):
+    def project(self, candidate, status, *, managed_report=None):
         if self.fd is None or candidate is None or (status["stage"], status["state"]) != ("specification", "RUNNING"):
             return None
         if (status.get("unit"), status.get("operation")) != (candidate.unit, candidate.operation):
@@ -285,7 +285,10 @@ class Progress:
             state = self.reader()
             if not state["enabled"] or state["generation"] != candidate.generation:
                 return None
-            _, report = self.selection(state["pointer"])
+            if managed_report is None:
+                _, report = self.selection(state["pointer"])
+            else:
+                report = managed_report
             owners = [unit["id"] for unit in self.order["units"] for op in unit["operations"]
                       if op["operation"] == candidate.operation]
             rows = [row for row in report["rows"] if row["kind"] == "operation-specifications"
@@ -297,20 +300,43 @@ class Progress:
             receipt = checkpoint(self.detail, self.order, f"{candidate.unit}-{candidate.operation}", "operation-specifications")
             if evidence.identity(receipt) != candidate.receipt:
                 return None
-            runtime = report["runtime"]
-            if any(runtime.get(name) != expected for name, expected in evidence.runtime_fingerprints().items()):
-                return None
-            from .swe3_design import plantuml_jar
+            if managed_report is None:
+                runtime = report["runtime"]
+                if any(runtime.get(name) != expected for name, expected in evidence.runtime_fingerprints().items()):
+                    return None
+                from .swe3_design import plantuml_jar
 
-            diagrams = any(row["kind"] == "diagram" for row in report["rows"])
-            jar = plantuml_jar() if diagrams else None
-            if diagrams and jar is None:
-                return None
-            if "plantuml" not in runtime or runtime["plantuml"] != (sha256_file(jar) if jar is not None else None):
-                return None
+                diagrams = any(row["kind"] == "diagram" for row in report["rows"])
+                jar = plantuml_jar() if diagrams else None
+                if diagrams and jar is None:
+                    return None
+                if "plantuml" not in runtime or runtime["plantuml"] != (sha256_file(jar) if jar is not None else None):
+                    return None
             return {"report_sha256": report["sha256"], "operations": 1, "findings": len(rows[0]["issues"])}
         except (OSError, AttributeError, KeyError, TypeError, ValueError, RuntimeError):
             return None
+
+    @contextmanager
+    def publication_attachment(self, candidate, status):
+        if self.fd is None or candidate is None or (status["stage"], status["state"]) != ("specification", "RUNNING"):
+            yield None
+            return
+        from . import swe3_preflight_selection as selection
+
+        output = Path(self.order["preflight"]["output"])
+        if not selection.managed(output):
+            yield self.project(candidate, status)
+            return
+        with ExitStack() as stack:
+            attachment = None
+            try:
+                reader = self.reader()
+                if reader["enabled"] and reader["generation"] == candidate.generation:
+                    report = stack.enter_context(selection.presenting(self, reader["pointer"]))
+                    attachment = self.project(candidate, status, managed_report=report)
+            except (OSError, AttributeError, KeyError, TypeError, ValueError, RuntimeError):
+                pass
+            yield attachment
 
     def history(self):
         history = self.read(HISTORY)
@@ -341,32 +367,47 @@ def candidate(detail, unit, operation, receipt):
     return None
 
 
+def _save_reader(progress, state, pointer):
+    body = {"schema": READER, "order": progress.order["order_sha256"], "generation": state["generation"] + 1,
+            "enabled": pointer is not None, "pointer": pointer}
+    progress.save(STATE, {**body, "sha256": evidence.identity(body)})
+    return {"order_sha256": body["order"], "generation": body["generation"], "enabled": body["enabled"]}
+
+
+def detach_locked(progress, output, state):
+    if str(output) != progress.order["preflight"]["output"]:
+        raise Unavailable()
+    if output.parent.name.startswith(evidence.MANAGED_ROOT_PREFIX) or state["enabled"] or not state["generation"]:
+        result = _save_reader(progress, state, None)
+    else:
+        result = {"order_sha256": progress.order["order_sha256"], "generation": state["generation"], "enabled": False}
+    status = progress.read(STATUS)
+    if status is not None:
+        progress.write_status(status)
+    elif (history := progress.history()) is not None:
+        progress.save(HISTORY, history)
+    if ("cpu_preflight" in (progress.read(STATUS) or {})
+            or any("cpu_preflight" in row for row in (progress.read(HISTORY) or {}).values())):
+        raise ValueError("Preflight progress cleanup is incomplete")
+    return result
+
+
 def change_reader(detail, output, action, report_digest=None):
     if action not in {"attach", "detach"}:
         raise ValueError("Invalid preflight reader command")
+    if action == "attach" and output.parent.name.startswith(evidence.MANAGED_ROOT_PREFIX):
+        from . import swe3_preflight_selection as selection
+
+        with selection.attach_scope(detail, output, report_digest) as (progress, pointer):
+            return _save_reader(progress, progress.reader(), pointer)
     with _native(detail) as progress, progress.lock():
         order = progress.order
         if str(output) != order["preflight"]["output"]:
             raise Unavailable()
         state = progress.reader()
-        generation = state["generation"]
-        pointer = None
-        if action == "attach":
-            pointer, _ = progress.selection()
-            if not isinstance(report_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", report_digest) or pointer["receipt"] != report_digest:
-                raise ValueError("Preflight report does not match the requested digest")
-        if pointer or state["enabled"] or not generation:
-            generation += 1
-            body = {"schema": READER, "order": order["order_sha256"], "generation": generation,
-                    "enabled": pointer is not None, "pointer": pointer}
-            progress.save(STATE, {**body, "sha256": evidence.identity(body)})
         if action == "detach":
-            status = progress.read(STATUS)
-            if status is not None:
-                progress.write_status(status)
-            elif (history := progress.history()) is not None:
-                progress.save(HISTORY, history)
-            if ("cpu_preflight" in (progress.read(STATUS) or {})
-                    or any("cpu_preflight" in row for row in (progress.read(HISTORY) or {}).values())):
-                raise ValueError("Preflight progress cleanup is incomplete")
-        return {"order_sha256": order["order_sha256"], "generation": generation, "enabled": pointer is not None}
+            return detach_locked(progress, output, state)
+        pointer, _ = progress.selection()
+        if not isinstance(report_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", report_digest) or pointer["receipt"] != report_digest:
+            raise ValueError("Preflight report does not match the requested digest")
+        return _save_reader(progress, state, pointer)

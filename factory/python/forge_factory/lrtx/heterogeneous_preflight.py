@@ -95,7 +95,7 @@ class WorkerBusy(RuntimeError):
 
 
 class ManagedOutput(ValueError):
-    """Ordinary evidence writers cannot use reserved managed destinations."""
+    """Ordinary evidence operations cannot use reserved managed destinations."""
 
 
 def require_ordinary_namespace(path: Path) -> None:
@@ -210,6 +210,7 @@ def completion_matches(report: dict, attempt: dict) -> bool:
 
 def read_selection(directory: Path, order: str, *, pointer: dict | None = None, directory_fd=None) -> tuple[dict, dict]:
     """Return the selected pointer and report after verifying the completed attempt."""
+    require_ordinary_namespace(directory)
     if not re.fullmatch(r"[0-9a-f]{64}", order):
         raise ValueError("Invalid preflight order digest")
     with ExitStack() as stack:
