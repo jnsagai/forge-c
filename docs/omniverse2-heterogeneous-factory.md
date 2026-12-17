@@ -12,6 +12,21 @@ This scoped review tree passed 573 targeted tests covering preflight, staged SWE
 
 Aggregate proof references include the HET-R0 test report (`76fb2db95072a394ede56a5da33fe3c28191ab4738c2084dd4f96fa80b55a`), deterministic replay report (`e91a3d62433e4f5884bea59173cc586267a228590fa78c2f8d25f3148981532b`) and disable rehearsal (`48c7065bee9218d0fc727770d20818db0624daef143021f8a3d96affdfc7e406`). The raw fixtures and logs stay in the authorized private replay store.
 
+### HET-R0 reproduction
+
+The December 17 isolated replay pinned PR #60 at `271db3060cb5220bfccdb814c433ea77b08a303b` and PR #58 at `a22e48c5a3c0584017623fc764a9115f74cbce5b`. The sealed fixture order `38fc19eaf992964e5b6d1c1cd3d076a55d20a151d13a3af169dcafa2641e0fb0` reused the same accepted input receipt and five native checkpoints, including PlantUML.
+
+| Check | Result | Report SHA-256 |
+| --- | --- | --- |
+| Default policy | `DISABLED`, zero model calls. The requested worker directory remained absent. | `48c7065bee9218d0fc727770d20818db0624daef143021f8a3d96affdfc7e406` |
+| Enabled 16 GiB guardrail | All three lane trials deferred at `MEMORY_HEADROOM`. The original preflight passed the five checks each time. | `0d746ea08ce6dfb4741101780ec25c894f793750d6baf17e1f08ea30a52d82af` |
+| Isolated 4 GiB positive control | All three pairs gave the same `aa08687870adabffb97456c0994a01d45993909ea82041b96cbda077f308f2c3` receipt. The lane used three cycles of up to two checks. Original and lane median times were 1.257 and 1.565 s across three pairs. | `2fc266a8171663358c0f1bc962c360f0a5bec9f6b4422b83dd93aaa8f35889a6` |
+| Scoped regression | 573 passed with zero failures, errors or skips. The repository static design check passed all 15 assertions. | `3b09d79c3e35bbd62eedf5e5d47329f15ef4c340a8b2e74c64bd80b8c7d5e638` |
+
+Use the benchmark command below with the sealed five-check fixture, pinned PlantUML `plantuml-asl-1.2026.8.jar` (`796e464ece7c2d4ea1d6b75b26603f703bd1032c6e728940d3131963db76441d`) and three repeats. Keep the 16 GiB guardrail for the first arm. For the private positive control only, set `minimum_available_mib: 4096` and `checks_per_cycle: 2` in the enabled policy copy. The comparison records no accepted-artifact throughput.
+
+A local transient systemd test stopped an isolated parent and a blocked child in the same cgroup in 4.452 s under a three-second runtime and one-second stop deadline. An unrelated process survived. The report SHA-256 is `24f4f98da42b1261813e3854672737a16a74c980c9ba30e36d30eca9bdd3e4a4`. This fixture establishes the host's deadline behavior. Native worker cancellation and same-order detach are the next integration checks under review.
+
 ## Isolated rehearsal and rollback
 
 Use a private isolated copy of the native order and its bound inputs. Copy `config/factory/heterogeneous-preflight.yaml` into that worker's root and enable only the copy. Start the optional tool without an outer `flock`; it takes the existing worker root lock itself. Use a scoped launcher timeout for any subprocess that outlives the cooperative cycle limit.
@@ -26,7 +41,7 @@ PYTHONPATH=factory/python python3 tools/benchmark_heterogeneous_preflight.py \
   --repeat 3 --output "$ISOLATED_WORKER/comparison.json"
 ```
 
-Set `FORGE_SWE3_CPU_PREFLIGHT_DIR` only on the isolated workflow when testing attachment behavior. Set the private policy to `enabled: false` to stop new cycles, and unset the attachment variable to restore ordinary inspection status. The worker retains already sealed evidence. A hard timeout may stop only the isolated worker process tree. Verify the untouched live order and service read-only after the rehearsal.
+Set `FORGE_SWE3_CPU_PREFLIGHT_DIR` only in the isolated process when testing attachment lookup. Set the private policy to `enabled: false` to stop new cycles. The worker retains already sealed evidence. Detaching an attachment from the same generated graph is part of the reviewed integration scope. A hard timeout test targets only the isolated worker process tree. Check the live order and services separately through read-only observation.
 
 ## Review boundaries
 
