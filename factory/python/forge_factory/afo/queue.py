@@ -146,20 +146,32 @@ def order_id_for(tenant: str, request_id: str) -> str:
 
 def validate_intake(env: dict, *, repo: Path, approve=None) -> str:
     """Validate the normal intake material without writing queue state."""
+    return _validate_intake(env, repo=repo, approve=approve, ordinary_submission=False)
+
+
+def _validate_intake(env: dict, *, repo: Path, approve, ordinary_submission: bool) -> str:
     errs = contracts.errors("work-order", env)
     if errs:
         raise QueueError("INTAKE_SCHEMA", errs[0])
     mpath = (repo / env["input_manifest_ref"]).resolve()
     if repo.resolve() not in mpath.parents or not mpath.is_file():
         raise QueueError("INTAKE_MANIFEST_MISSING", env["input_manifest_ref"])
-    if hashlib.sha256(mpath.read_bytes()).hexdigest() != env["manifest_sha256"]:
+    manifest = mpath.read_bytes()
+    if hashlib.sha256(manifest).hexdigest() != env["manifest_sha256"]:
         raise QueueError("INTAKE_MANIFEST_HASH_MISMATCH", env["input_manifest_ref"])
-    from ..onboarding import intake_check  # feature 016 (FR-016): onboarding work orders need the approval first
 
     try:
-        launch = json.loads(mpath.read_text())
+        launch = json.loads(manifest.decode("utf-8"))
     except ValueError:  # not a JSON launch manifest: it names no onboarding example
         launch = None
+    if ordinary_submission and isinstance(launch, dict) and (
+        launch.get("schema") == "forge-c/private-prepared-launch/1"
+        or launch.get("purpose") == "SWE3_INTAKE_NO_INFERENCE"
+    ):
+        raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+
+    from ..onboarding import intake_check  # feature 016 (FR-016): onboarding work orders need the approval first
+
     ob = intake_check(repo, launch) if isinstance(launch, dict) else None
     if ob:
         raise QueueError("INTAKE_ONBOARDING_NOT_APPROVED", ob)
@@ -381,7 +393,7 @@ class Store:
     # -- intake (T017, T022) -------------------------------------------------------------------------------------
     def submit(self, env: dict, *, repo: Path, max_queued: int, approve=None) -> tuple[str, bool]:
         """Returns (order_id, created). Raises QueueError(REJECTED_INTAKE codes / CONFLICT)."""
-        oid = validate_intake(env, repo=repo, approve=approve)
+        oid = _validate_intake(env, repo=repo, approve=approve, ordinary_submission=True)
         with self.tx() as c:
             row = c.execute("SELECT manifest_sha256 FROM afo_work_orders WHERE order_id=?", (oid,)).fetchone()
             if row is not None:

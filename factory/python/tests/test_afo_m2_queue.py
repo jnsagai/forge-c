@@ -6,11 +6,12 @@ import multiprocessing as mp
 import subprocess
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 import yaml
 from forge_factory.afo import authz, cli, policy, scheduler
-from forge_factory.afo.queue import QueueError, Store
+from forge_factory.afo.queue import QueueError, Store, validate_intake
 from forge_factory.common import REPO_ROOT
 
 NOW = datetime.now(UTC)
@@ -75,6 +76,54 @@ def test_intake_pins_the_manifest_is_idempotent_and_detects_conflicts(repo):
     with pytest.raises(QueueError) as e:
         s.submit(_env(repo, rid="X4", name="m4"), repo=repo, max_queued=10, approve=lambda env: (False, "AUTH_REVOKED"))
     assert e.value.code == "INTAKE_NOT_APPROVED"
+
+
+@pytest.mark.parametrize("markers", [
+    {"schema": "forge-c/private-prepared-launch/1"},
+    {"purpose": "SWE3_INTAKE_NO_INFERENCE"},
+    {"schema": "forge-c/private-prepared-launch/1", "purpose": "SWE3_INTAKE_NO_INFERENCE"},
+])
+def test_ordinary_intake_refuses_private_prepared_manifest_before_approval_or_writes(repo, monkeypatch, markers):
+    store = Store()
+    envelope = _env(repo)
+    manifest_path = repo / envelope["input_manifest_ref"]
+    raw = json.dumps(markers).encode("utf-8")
+    manifest_path.write_bytes(raw)
+    envelope["manifest_sha256"] = hashlib.sha256(raw).hexdigest()
+    expected_order_id = validate_intake(envelope, repo=repo)
+    reads = []
+    read_bytes = Path.read_bytes
+
+    def observe_read(path):
+        if path == manifest_path:
+            reads.append(path)
+        return read_bytes(path)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("Private prepared intake reached ordinary approval or a queue transaction")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "read_bytes", observe_read)
+        scoped.setattr(store, "tx", unexpected)
+        with pytest.raises(QueueError, match="^PRIVATE_PREPARED_ROUTE_REQUIRED$"):
+            store.submit(envelope, repo=repo, max_queued=10, approve=unexpected)
+        assert reads == [manifest_path]
+        with pytest.raises(QueueError, match="^INTAKE_MANIFEST_HASH_MISMATCH:"):
+            store.submit({**envelope, "manifest_sha256": "0" * 64}, repo=repo, max_queued=10, approve=unexpected)
+
+    assert store.order(expected_order_id) is None
+    assert store.commands() == []
+    assert store.events(expected_order_id) == []
+
+
+def test_ordinary_intake_still_accepts_non_json_manifest(repo):
+    store = Store()
+    envelope = _env(repo)
+    manifest = b"existing non-JSON launch input\n"
+    (repo / envelope["input_manifest_ref"]).write_bytes(manifest)
+    envelope["manifest_sha256"] = hashlib.sha256(manifest).hexdigest()
+    order_id, created = store.submit(envelope, repo=repo, max_queued=10, approve=lambda _: (True, "PILOT"))
+    assert created and store.order(order_id)["state"] == "QUEUED"
 
 
 def test_transitions_follow_the_contract_fsm_with_cas_and_audit(repo):
