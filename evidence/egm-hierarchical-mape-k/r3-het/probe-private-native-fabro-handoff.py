@@ -27,15 +27,15 @@ from forge_factory.afo.execution_lifecycle import Executions
 from forge_factory.afo.mission_ledger import MissionLedger
 from forge_factory.afo.operations import Intent
 from forge_factory.afo.private_prepared_launch import (
-    FILE_FLAGS, _prepared_launch_authority, _prepared_worker_authority, _private_connection,
+    EXPIRED, FILE_FLAGS, _prepared_launch_authority, _prepared_worker_authority, _private_connection,
     submit_prepared_launch, validate_prepared_launch,
 )
-from forge_factory.afo.queue import Store, order_id_for
+from forge_factory.afo.queue import PRIVATE_SEND_FENCE_PREFIX, Store, order_id_for
 from forge_factory.common import REPO_ROOT, sha256_bytes, sha256_file
 from forge_factory.fabro.private_observation import ExpectedRun, _directory, capture_instance, observe_run
 from forge_factory.lrtx import heterogeneous_preflight, profile, swe3_order, swe3_preflight_cohort
 from forge_factory.reliability.policy import load as load_cre_policy
-from forge_factory.reliability.recovery import PrivateLaunchBinding, SideEffectJournal
+from forge_factory.reliability.recovery import PrivateLaunchBinding, PrivateLaunchPreparation, SideEffectJournal
 from forge_factory.reliability.store import CREStore
 
 
@@ -616,14 +616,14 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
 
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
-                           send_fence=False, cre_boundary=None):
-    _, detail, worker, intent, epoch, native, manifests = data
+                           send_fence=False, cre_boundary=None, native_send=None, provider=None):
+    workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
     journal_hash = sha256_file(journal)
     journal_identity = journal.stat()
     request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
-                                       claim_journal=journal, cutoff_seconds=600 if send_fence or cre_boundary else 180)
+                                       claim_journal=journal, cutoff_seconds=600 if send_fence or cre_boundary or native_send else 180)
     envelope = root / "operator-request.json"
     envelope.write_bytes(canonical(request))
     order_id, created = submit_prepared_launch(root, REPO_ROOT, request)
@@ -639,7 +639,7 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
     def invoke(payload, expected=0, *, action=None):
         result = subprocess.run(executable + payload + arguments + ([action] if action else []),
                                 cwd=REPO_ROOT, capture_output=True,
-                                text=True, timeout=60 if cre_boundary else 30, check=False)
+                                text=True, timeout=60 if cre_boundary or native_send else 30, check=False)
         assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
         return json.loads(result.stdout) if result.stdout else None
 
@@ -717,6 +717,7 @@ conductor.main()
     dispatch_evidence = {}
     fence_evidence = {}
     cre_evidence = {}
+    native_evidence = {}
     last_snapshot = committed
     last_action = None
     if book_product:
@@ -902,6 +903,11 @@ conductor.main()
     if cre_boundary:
         cre_evidence, last_snapshot = rehearse_cre_boundary(executable, root, envelope, journal, Path(job["binding"]),
                                                            detail, last_snapshot, snapshot, cre_boundary)
+    if native_send:
+        native_evidence, last_snapshot = rehearse_native_send(
+            executable, root, envelope, journal, workspace, detail, instance, primary, peer, native, provider,
+            last_snapshot, snapshot, native_send,
+        )
     intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
     stopped = invoke(["-m", "forge_factory.afo.conductor"], 1, action=last_action)
     assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
@@ -921,18 +927,19 @@ conductor.main()
     assert {entry.name: sha256_file(entry) for entry in worker.iterdir() if entry.is_file()} == worker_files
     named_journal = journal.stat()
     assert (named_journal.st_dev, named_journal.st_ino) == (journal_identity.st_dev, journal_identity.st_ino)
-    assert (sha256_file(journal) == journal_hash) == (cre_boundary is None)
-    for fabro in (primary, peer):
+    assert (sha256_file(journal) == journal_hash) == (cre_boundary is None and native_send is None)
+    for fabro, count in ((primary, native_evidence.get("original_runs", 0)), (peer, 0)):
         inventory = fabro[4].run_inventory()
-        assert inventory.fresh() and not inventory.rows
+        assert inventory.fresh() and len(inventory.rows) == count
     return {"schema": "forge-c/private-native-atomic-claim-proof/1", "source_revision": native["factory_revision"],
             "order_id": order_id, "input_receipt": native["input_receipt"], "claim_sha256": evidence[3],
             "pre_commit_exit": 79, "post_commit_exit": 80, "rollback_version": 10, "committed_version": 11,
             "exact_replay": True, "malformed_worker_grant": bad_grant["rejected"], "stopped_replay": stopped["rejected"],
             "attempt_state": "DISPATCH_PENDING", "command_state": "IN_FLIGHT",
             "prepared_files_unchanged": len(prepared_files), "worker_records_unchanged": len(worker_files),
-            "cre_journal_unchanged": not cre_boundary, "cre_journal_identity_unchanged": True, "original_runs": 0, "peer_runs": 0,
-            **booking_evidence, **dispatch_evidence, **fence_evidence, **cre_evidence}
+            "cre_journal_unchanged": not (cre_boundary or native_send), "cre_journal_identity_unchanged": True,
+            "original_runs": 0, "peer_runs": 0,
+            **booking_evidence, **dispatch_evidence, **fence_evidence, **cre_evidence, **native_evidence}
 
 
 def rehearse_send_fence(executable, root, envelope, before, snapshot):
@@ -1187,6 +1194,157 @@ print(json.dumps(evidence))
             "cre_handoff_checked_once": handoff is not None}, committed
 
 
+def rehearse_native_send(executable, root, envelope, journal, workspace, detail, instance, primary, peer,
+                         native, provider, before, snapshot, mode):
+    child = """
+import os
+import sqlite3
+import sys
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from forge_factory.afo import conductor, private_native_dispatch as sender, private_prepared_launch as prepared
+
+root, holder, sample, boundary, *arguments = sys.argv[1:]
+root = Path(root)
+checked_at = datetime.fromtimestamp(float(sample), UTC)
+
+class FixtureClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return checked_at.astimezone(tz or UTC)
+
+prepared.datetime = FixtureClock
+sender.secrets = SimpleNamespace(token_hex=lambda size: holder * (2 * size))
+actual_cli = sender._run_cli
+
+def verify_before_cli(*args):
+    journal = root / "supervisor/incidents.sqlite3"
+    with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as connection:
+        assert connection.execute("SELECT status FROM cre_side_effects").fetchall() == [("PENDING",)]
+        assert connection.execute("SELECT count(*) FROM cre_events").fetchone() == (1,)
+    result = actual_cli(*args)
+    if boundary == "lost":
+        assert result is None, result
+        os._exit(90)
+    return result
+
+sender._run_cli = verify_before_cli
+if boundary == "postcommit":
+    commit = prepared._commit_pending_launch
+
+    def fail_after_commit(*args):
+        commit(*args)
+
+        def refuse(*args):
+            raise prepared.Refused(prepared.EXPIRED)
+
+        prepared._read_live_send_fence = refuse
+
+    prepared._commit_pending_launch = fail_after_commit
+elif boundary == "native-budget":
+    def refuse(workspace):
+        raise sender.resume.ResumeRefused("RESUME_WALL_BUDGET_EXHAUSTED")
+
+    sender.resume.remaining_seconds = refuse
+raise SystemExit(conductor.main(arguments))
+"""
+
+    def invoke(holder, sample, expected, boundary):
+        args = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
+                "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1", "--dispatch-private-native"]
+        result = subprocess.run(executable + ["-c", child, str(root), holder, str(sample), boundary, *args],
+                                cwd=REPO_ROOT, capture_output=True, text=True, timeout=60, check=False)
+        assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
+        return json.loads(result.stdout) if result.stdout else None
+
+    def cre_rows():
+        with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as connection:
+            return (connection.execute("SELECT status,receipt FROM cre_side_effects").fetchall(),
+                    connection.execute("SELECT record FROM cre_events").fetchall())
+
+    config = root / "cli-home/.fabro"
+    config.mkdir(parents=True, mode=0o700)
+    auth_file = config / "auth.json"
+    auth = {"servers": {primary[1]: {"kind": "dev-token", "token": primary[2],
+                                    "logged_in_at": datetime.now(UTC).isoformat()}}}
+    auth_file.write_bytes(canonical(auth))
+    (config / "settings.toml").write_text(
+        '_version = 1\n[cli.target]\ntype = "http"\nurl = ' + json.dumps(primary[1] + "/api/v1") + "\n"
+    )
+    initial = before["afo_leases"][0][3]
+    assert cre_rows() == ([], [])
+    for boundary, code in (("native-budget", "PRIVATE_FABRO_NATIVE_BUDGET_UNVERIFIED"),
+                           ("occupied-port", "PRIVATE_FABRO_DENIED_PORT_UNAVAILABLE")):
+        assert invoke("1", initial, 1, boundary) == {"rejected": code}
+        assert cre_rows() == ([], [])
+    provider.close()
+    auth["servers"][primary[1]]["token"] = "fabro_dev_wrong"
+    auth_file.write_bytes(canonical(auth))
+    assert invoke("1", initial, 1, "wrong-token") == {"rejected": "PRIVATE_FABRO_CREDENTIAL_UNVERIFIED"}
+    assert cre_rows() == ([], [])
+    auth["servers"][primary[1]]["token"] = primary[2]
+    auth_file.write_bytes(canonical(auth))
+
+    code = {"positive": 0, "lost": 90, "postcommit": 2}[mode]
+    response = invoke("1", initial, code, mode)
+    committed = snapshot("after-native-send")
+    effects, audit = cre_rows()
+    assert len(effects) == len(audit) == 1 and effects[0][0] == "PENDING"
+    pending = json.loads(effects[0][1])
+    assert json.loads(audit[0][0])["evidence_sha256"] == pending["binding_sha256"]
+    held = {"status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_CLAIM_HELD"}
+    assert invoke("1", initial, 2, "replay") == held
+    assert invoke("2", committed["afo_leases"][0][3], 2, "replay") == held
+    assert snapshot("after-native-send-replay") == committed
+    assert cre_rows() == (effects, audit)
+    for table in ("afo_attempts", "afo_product_jobs", "afo_mission_executions", "afo_execution_liveness",
+                  "afo_resource_ownership", "afo_request_ledger"):
+        assert before[table] == committed[table]
+    assert len(committed["afo_request_ledger"]) == 0
+    assert not peer[4].run_inventory().rows
+    stage_path = detail / "stages/intake.json"
+    product_path = workspace / ".forge-run/durable-binding.json"
+    product = json.loads(product_path.read_bytes())
+    exact = ExpectedRun(FIXTURE_ORDER, product["attempt_id"], product["job_id"], product["nonce"],
+                        str(workspace), native["files"]["graph"])
+    fence, = [row for row in committed["afo_execution_evidence"] if row[1].startswith(PRIVATE_SEND_FENCE_PREFIX)]
+
+    def file_id(path):
+        info = path.stat(follow_symlinks=False)
+        return info.st_dev, info.st_ino
+
+    recovered = PrivateLaunchBinding(
+        product["order_id"], json.loads(envelope.read_bytes())["manifest_sha256"], product["operations_epoch"],
+        file_id(root / "conductor/private-prepared.sqlite3"), file_id(journal), file_id(stage_path.parent),
+        exact, instance, PrivateLaunchPreparation(fence[3], file_id(product_path), digest(product)),
+    )
+    assert recovered.sha256() == pending["binding_sha256"]
+    report = {"send_mode": mode, "send_exit": code, "cre_binding_sha256": pending["binding_sha256"],
+              "settlement_replay": True, "cre_pending_count": 1, "cre_audit_count": 1}
+    if mode == "postcommit":
+        assert response == {"status": "SETTLEMENT_REQUIRED", "reason": EXPIRED}
+        assert not stage_path.exists() and not primary[4].run_inventory().rows
+        return report, committed
+
+    def terminal():
+        inspection = observe_run(instance, exact, token=primary[2])
+        return inspection if inspection and inspection.native_state == "succeeded" else None
+
+    observed = load_probe("fabro-identity").wait_for(terminal, primary[0])
+    if mode == "positive":
+        assert response["status"] == "NATIVE_OBSERVED" and response["run_id"] == observed.run_id
+    assert not any(primary[4].get_run(observed.run_id)["usage"]["tokens"].values())
+    stage = json.loads(stage_path.read_bytes())
+    assert stage["order"] == native["order_sha256"] and stage["evidence"]["swe2"] == native["input_receipt"]
+    assert stage["sha256"] == swe3_order.identity(stage["evidence"])
+    assert sorted(path.stem for path in stage_path.parent.glob("*.json")) == ["intake"]
+    assert len(primary[4].run_inventory().rows) == 1
+    return {**report, "original_runs": 1, "native_run": observed.run_id, "native_state": observed.native_state,
+            "native_stage_receipt": stage["sha256"]}, committed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
@@ -1203,6 +1361,9 @@ def main():
     exercise.add_argument("--send-fence-proof", action="store_true")
     exercise.add_argument("--cre-launch-boundary-proof", action="store_true")
     exercise.add_argument("--cre-launch-commit-loss-proof", action="store_true")
+    exercise.add_argument("--native-send-proof", action="store_true")
+    exercise.add_argument("--native-send-loss-proof", action="store_true")
+    exercise.add_argument("--native-send-postcommit-proof", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -1248,21 +1409,29 @@ def main():
             elif args.claim_journal_proof:
                 result = rehearse_claim_journal(root, primary, peer, captured, data)
             elif any((args.claim_proof, args.reservation_proof, args.dispatch_intent_proof, args.dispatch_intent_ack_proof,
-                      args.send_fence_proof, args.cre_launch_boundary_proof, args.cre_launch_commit_loss_proof)):
+                      args.send_fence_proof, args.cre_launch_boundary_proof, args.cre_launch_commit_loss_proof,
+                      args.native_send_proof, args.native_send_loss_proof, args.native_send_postcommit_proof)):
                 cre_mode = None
                 if args.cre_launch_boundary_proof:
                     cre_mode = "first-handoff"
                 elif args.cre_launch_commit_loss_proof:
                     cre_mode = "process-loss"
+                send_mode = None
+                if args.native_send_proof:
+                    send_mode = "positive"
+                elif args.native_send_loss_proof:
+                    send_mode = "lost"
+                elif args.native_send_postcommit_proof:
+                    send_mode = "postcommit"
                 intent_mode = None
                 if args.dispatch_intent_proof:
                     intent_mode = "lost-response"
-                elif args.dispatch_intent_ack_proof or args.send_fence_proof or cre_mode:
+                elif args.dispatch_intent_ack_proof or args.send_fence_proof or cre_mode or send_mode:
                     intent_mode = "acknowledged"
                 result = rehearse_private_claim(root, primary, peer, captured, data,
                                                 book_product=args.reservation_proof or intent_mode is not None,
                                                 dispatch_intent=intent_mode, send_fence=args.send_fence_proof,
-                                                cre_boundary=cre_mode)
+                                                cre_boundary=cre_mode, native_send=send_mode, provider=provider)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port

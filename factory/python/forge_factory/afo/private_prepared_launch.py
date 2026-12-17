@@ -14,6 +14,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import tomllib
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
@@ -101,6 +102,11 @@ class PreparedLaunch:
     author_model: str
     source_revision: str
     claim_custody: _ClaimCustody | None = None
+    denied_provider_url: str | None = None
+
+
+class _LaunchSettlementRequired(QueueError):
+    """A sender failure after the CRE commit returned successfully."""
 
 
 def _require(condition, code):
@@ -566,7 +572,8 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     evidence = PreparedLaunch(envelope["manifest_sha256"], manifest["request"]["order_id"], native["work_order"],
                               workspace, detail, paths["graph"], paths["toml"], paths["hook_binding"], paths["workspace_manifest"],
                               tuple(sorted(native["files"].items())), lock_id, epoch, instance, cutoff,
-                              worker_output, worker_manifest_sha256, product, native["model"], native["factory_revision"], claim_custody)
+                              worker_output, worker_manifest_sha256, product, native["model"], native["factory_revision"],
+                              claim_custody, native["denied_provider_url"])
     _checkout(source, native["factory_revision"])
     _archive(snapshot, order)
     _require(_environment(snapshot.root, source, native) == environment, INPUT_CHANGED)
@@ -1762,7 +1769,7 @@ def _commit_pending_launch(journal, binding, cre_policy, check_live):
 
 
 @contextmanager
-def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_id):
+def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_id, *, before_pending=None):
     """Keep the original operations fence through the durable, non-replayable send boundary."""
     from ..fabro.private_observation import ExpectedRun
     from ..reliability.recovery import PrivateLaunchBinding, PrivateLaunchPreparation, RecoveryError
@@ -1817,16 +1824,25 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
                                            PrivateLaunchPreparation(digest(receipt), binding_id, digest(product)))
 
             def verify_live():
-                _read_live_send_fence(owner, fd, marker, receipt)
+                current = _read_live_send_fence(owner, fd, marker, receipt)
                 retained = os.fstat(binding_fd)
                 _require(product_job.verify_private_binding(run, product) == binding_id
                          and _revision(retained) == binding_revision
                          and os.pread(binding_fd, len(binding_bytes) + 1, 0) == binding_bytes, product_job._BINDING_REFUSED)
                 product_job._check_binding_name(run, product_job._PRODUCT_BINDING, retained)
                 _require(_private_entry(stages, "intake.json") is None, _STAGE_SLOT_CHANGED)
+                return current
 
+            if before_pending is not None:
+                before_pending(evidence, binding, snapshot)
             _commit_pending_launch(journal, binding, cre_policy, verify_live)
-            verify_live()
+            try:
+                with _queue_failures():
+                    verify_live()
+            except (Refused, QueueError) as exc:
+                if before_pending is not None:
+                    raise _LaunchSettlementRequired(exc.code) from exc
+                raise
         active, used, pid = True, False, os.getpid()
         handoff_lock, owning_thread = threading.Lock(), threading.current_thread()
 
@@ -1844,7 +1860,14 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
                 except (OSError, sqlite3.Error) as exc:
                     raise Refused(JOURNAL_UNVERIFIED) from exc
                 with _queue_failures():
-                    verify_live()
+                    current = verify_live()
+                    if before_pending is not None:
+                        sampled = time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME)
+                        now, window = owner.recheck()
+                        current.check_interval(now, window)
+                        cutoff = min(window[1].timestamp(), current.reservation.job["deadline_epoch"],
+                                     current.receipt["scheduler_expires_epoch"])
+                        return cutoff - now.timestamp(), *sampled
                 _require(active, _HANDOFF_EXHAUSTED)
             finally:
                 handoff_lock.release()

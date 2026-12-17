@@ -247,9 +247,11 @@ def main(argv: list[str] | None = None) -> int:
     private_actions = ap.add_mutually_exclusive_group()
     private_actions.add_argument("--reserve-private-product", action="store_true")
     private_actions.add_argument("--prepare-private-dispatch", action="store_true")
+    private_actions.add_argument("--dispatch-private-native", action="store_true")
     a = ap.parse_args(argv)
     private = (a.private_prepared_root, a.private_envelope, a.private_worker_grant)
-    if a.reserve_private_product or a.prepare_private_dispatch or any(value is not None for value in private):
+    if (a.reserve_private_product or a.prepare_private_dispatch or a.dispatch_private_native
+            or any(value is not None for value in private)):
         if not all(private) or a.max_cycles != 1:
             ap.error("Private claim requires the root, envelope, worker grant and --max-cycles 1")
         from ..common import REPO_ROOT
@@ -265,12 +267,16 @@ def main(argv: list[str] | None = None) -> int:
                 action = reserve_prepared_product
             elif a.prepare_private_dispatch:
                 action = prepare_private_dispatch
+            elif a.dispatch_private_native:
+                from .private_native_dispatch import dispatch_private_native
+
+                action = dispatch_private_native
             result = action(a.private_prepared_root, REPO_ROOT, envelope, a.private_worker_grant)
         except (Refused, QueueError) as exc:
             print(json.dumps({"rejected": exc.code}))
             return 1
         print(json.dumps(result, sort_keys=True))
-        return 0
+        return 2 if result.get("status") == "SETTLEMENT_REQUIRED" else 0
     return Conductor(a.interval, a.max_cycles).run()
 
 
