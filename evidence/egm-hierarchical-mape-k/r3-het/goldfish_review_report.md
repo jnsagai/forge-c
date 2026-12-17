@@ -15,3 +15,17 @@
 | Major · Codebase Details and Blocker · Implementation Readiness | Existing schema loaders cannot see the unchecked new schema. The original fixture lacked the required pilot and a negative test could stop at the digest check. Ordinary dispatch would quarantine a loader refusal. | **PROPOSE FIX**. Load the pinned schema directly and validate the reconstructed envelope via the existing AFO schema. Pin a native scenario through intake, use signed semantically wrong controls and compare with read-only `queue.validate_intake`. Keep B1 standalone. B2 must own the existing dispatch route selection and pre-send retry on busy. [AFO intake](../../../factory/python/forge_factory/afo/queue.py) · [AFO dispatch](../../../factory/python/forge_factory/afo/dispatch.py) |
 
 The native preparation probe verifies the fixture recipe. It does not itself implement or qualify the signed B1 validator. [Preparation evidence](private-launch-stage9.md#native-preparation-rehearsal)
+
+## Bounded Stage 9 re-audit
+
+Two fresh-context technical Goldfish independently reviewed `5da16a002d7fd5f969b44f9441c4cdc3a433d2ff`, document SHA-256 `fc9be423c8a54ae48bb0abebcf28081c8876a5efe11eff2bd8e7ce422485ba91`, against the same combined source. Both held the revision. The following corrections are requirements in revision 0.3. Qualification of the resulting code remains open.
+
+| Severity and reviewer | Residual finding | Resolution |
+| --- | --- | --- |
+| Blocker · Both | A valid signature can cover a policy with raw `PILOT` mode that the existing policy loader has disabled. The action verifier alone would still accept that grant's mode and digest. | Require effective `PILOT` and the exact effective authorization ID before either action check. Test a valid signature over a floor-invalid policy. |
+| Blocker · Codebase Details | A Git check could run after the final authority read and clock sample. Replacement or expiry during that check could escape. | Complete Git, archive and other slow checks before canonical descriptor comparisons. Sample time last within the held original lock. Exercise replacement during Git and expiry during verification. |
+| Blocker · Codebase Details | Native producer inputs such as `code_mode` and `delivered` were missing from workspace comparison, and rendering an order-supplied title could reproduce an invalid TOML file. | Share the producer's inherited workspace field tuple. Verify its exact upstream projection and required fresh budget identity. Derive and check the title from the verified module and work order, and require parseable exact-generation TOML. Cover coherent re-signing with invalid native semantics. |
+| Major · Both | The worker v4 version tag was described as a full schema check. | Require the exact existing v4 top-level fields, check the signed values used by B1, and retain the existing full validation at B2. |
+| Major · Both | Ordinary `git status` can write the index while qualifying read-only behavior. Python imports can also write bytecode. | Pin the no-optional-lock Git and fresh no-bytecode process settings, and verify checkout/index custody in tests. |
+
+B2 retains the semantic mapping from the signed AFO `driver_class`, `target` and `safety_scope` to the product job. For B1 the complete envelope and the exact verified native paths and files share one signed digest. Both gates also check expiry independently.
