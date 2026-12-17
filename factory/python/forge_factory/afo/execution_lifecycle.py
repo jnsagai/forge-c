@@ -23,16 +23,24 @@ class Executions:
 
     def get(self, job_id: str) -> dict | None:
         with self.store.tx() as c:
-            row = c.execute("SELECT record FROM afo_execution_liveness WHERE job_id=?", (job_id,)).fetchone()
+            return self._get_in(c, job_id)
+
+    @staticmethod
+    def _get_in(c, job_id: str) -> dict | None:
+        row = c.execute("SELECT record FROM afo_execution_liveness WHERE job_id=?", (job_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
     def reserve(self, job_id: str, mission_id: str, nonce: str) -> dict:
-        old = self.get(job_id)
-        if old:
+        with self.store.tx() as c:
+            return self._reserve_in(c, job_id, mission_id, nonce)
+
+    def _reserve_in(self, c, job_id: str, mission_id: str, nonce: str) -> dict:
+        old = self._get_in(c, job_id)
+        if old is not None:
             if old["mission_id"] != mission_id or old["launch_nonce"] != nonce:
                 raise Refused("EXECUTION_IDENTITY_REBOUND")
             return old
-        epoch = MissionLedger(self.store).acquire_inference(job_id, mission_id)
+        epoch = MissionLedger(self.store)._acquire_inference_in(c, job_id, mission_id)
         rec = {
             "schema_version": "1.0",
             "mission_id": mission_id,
@@ -57,12 +65,11 @@ class Executions:
             "last_reconciled_at": None,
         }
         validate("execution-lifecycle", rec)
-        with self.store.tx() as c:
-            c.execute(
-                "INSERT OR IGNORE INTO afo_execution_liveness VALUES (?,?,?,?)",
-                (rec["execution_id"], job_id, mission_id, canonical(rec).decode()),
-            )
-        return self.get(job_id)
+        c.execute(
+            "INSERT INTO afo_execution_liveness VALUES (?,?,?,?)",
+            (rec["execution_id"], job_id, mission_id, canonical(rec).decode()),
+        )
+        return rec
 
     def _write(self, rec: dict, expected_revision: int) -> dict:
         validate("execution-lifecycle", rec)

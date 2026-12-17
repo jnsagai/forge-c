@@ -153,6 +153,26 @@ class MissionLedger:
         historical_counts=None,
         now=None,
     ) -> dict:
+        with self.store.tx() as c:
+            return self._execution_in(
+                c, mission_id, identity, kind, reserved_tokens=reserved_tokens, reported_tokens=reported_tokens,
+                imported=imported, evidence_refs=evidence_refs, historical_counts=historical_counts, now=now,
+            )
+
+    def _execution_in(
+        self,
+        c,
+        mission_id: str,
+        identity: str,
+        kind: str,
+        *,
+        reserved_tokens: int,
+        reported_tokens: int | None = None,
+        imported=False,
+        evidence_refs=(),
+        historical_counts=None,
+        now=None,
+    ) -> dict:
         if (
             kind not in ("PRODUCT", "DIAGNOSIS", "MAINTENANCE", "LEARNING")
             or type(reserved_tokens) is not int
@@ -167,51 +187,50 @@ class MissionLedger:
             or any(type(n) is not int or n < 0 for n in historical_counts.values())
         ):
             raise Refused("HISTORY_COUNTERS_INVALID")
-        with self.store.tx() as c:
-            row = c.execute("SELECT mission_id,record FROM afo_mission_executions WHERE identity=?", (identity,)).fetchone()
-            if row:
-                rec = json.loads(row["record"])
-                if row["mission_id"] != mission_id or rec["kind"] != kind:
-                    raise Refused("EXECUTION_IDENTITY_REBOUND")
-                if reserved_tokens != rec["reserved_tokens"]:
-                    raise Refused("EXECUTION_RESERVATION_REBOUND")
-                if historical_counts is not None:
-                    if not rec.get("imported"):
-                        raise Refused("HISTORY_COUNTERS_INVALID")
-                    if "historical_counts" in rec and rec["historical_counts"] != historical_counts:
-                        raise Refused("HISTORY_COUNTERS_REBOUND")
-                    rec["historical_counts"] = dict(historical_counts)
-                    rec["evidence_refs"] = list(dict.fromkeys([*rec.get("evidence_refs", []), *evidence_refs]))
-                if reported_tokens is not None:
-                    rec["reported_tokens"] = max(reported_tokens, rec.get("reported_tokens") or 0)
-                rec["charge"] = max(rec["charge"], rec.get("reported_tokens") or 0)
-                c.execute("UPDATE afo_mission_executions SET record=? WHERE identity=?", (canonical(rec).decode(), identity))
-                return rec
-            snap = self._snapshot(c, mission_id)
-            limits = snap["limits"]
-            if not imported:
-                if snap["unbounded_historical_usage"]:
-                    raise Refused("HISTORICAL_USAGE_REQUIRES_INDEPENDENT_BOUND")
-                if (time.time() if now is None else now) >= mission_end(limits):
-                    raise Refused("MISSION_DEADLINE_EXHAUSTED")
-                count, cap = ("attempts", "max_attempts") if kind == "PRODUCT" else ("jobs", "max_jobs")
-                if snap[count] >= limits[cap] or snap["charged_tokens"] + reserved_tokens > limits["max_tokens"]:
-                    raise Refused("MISSION_ALLOWANCE_EXHAUSTED")
-            rec = {
-                "identity": identity,
-                "kind": kind,
-                "reserved_tokens": reserved_tokens,
-                "reported_tokens": reported_tokens,
-                "charge": max(reserved_tokens, reported_tokens or 0),
-                "imported": bool(imported),
-                "evidence_refs": list(evidence_refs),
-                "created_at": utc_now(),
-                **({"historical_counts": dict(historical_counts)} if historical_counts is not None else {}),
-            }
-            c.execute(
-                "INSERT INTO afo_mission_executions VALUES (?,?,?,?)", (identity, mission_id, kind, canonical(rec).decode())
-            )
+        row = c.execute("SELECT mission_id,record FROM afo_mission_executions WHERE identity=?", (identity,)).fetchone()
+        if row:
+            rec = json.loads(row["record"])
+            if row["mission_id"] != mission_id or rec["kind"] != kind:
+                raise Refused("EXECUTION_IDENTITY_REBOUND")
+            if reserved_tokens != rec["reserved_tokens"]:
+                raise Refused("EXECUTION_RESERVATION_REBOUND")
+            if historical_counts is not None:
+                if not rec.get("imported"):
+                    raise Refused("HISTORY_COUNTERS_INVALID")
+                if "historical_counts" in rec and rec["historical_counts"] != historical_counts:
+                    raise Refused("HISTORY_COUNTERS_REBOUND")
+                rec["historical_counts"] = dict(historical_counts)
+                rec["evidence_refs"] = list(dict.fromkeys([*rec.get("evidence_refs", []), *evidence_refs]))
+            if reported_tokens is not None:
+                rec["reported_tokens"] = max(reported_tokens, rec.get("reported_tokens") or 0)
+            rec["charge"] = max(rec["charge"], rec.get("reported_tokens") or 0)
+            c.execute("UPDATE afo_mission_executions SET record=? WHERE identity=?", (canonical(rec).decode(), identity))
             return rec
+        snap = self._snapshot(c, mission_id)
+        limits = snap["limits"]
+        if not imported:
+            if snap["unbounded_historical_usage"]:
+                raise Refused("HISTORICAL_USAGE_REQUIRES_INDEPENDENT_BOUND")
+            if (time.time() if now is None else now) >= mission_end(limits):
+                raise Refused("MISSION_DEADLINE_EXHAUSTED")
+            count, cap = ("attempts", "max_attempts") if kind == "PRODUCT" else ("jobs", "max_jobs")
+            if snap[count] >= limits[cap] or snap["charged_tokens"] + reserved_tokens > limits["max_tokens"]:
+                raise Refused("MISSION_ALLOWANCE_EXHAUSTED")
+        rec = {
+            "identity": identity,
+            "kind": kind,
+            "reserved_tokens": reserved_tokens,
+            "reported_tokens": reported_tokens,
+            "charge": max(reserved_tokens, reported_tokens or 0),
+            "imported": bool(imported),
+            "evidence_refs": list(evidence_refs),
+            "created_at": utc_now(),
+            **({"historical_counts": dict(historical_counts)} if historical_counts is not None else {}),
+        }
+        c.execute(
+            "INSERT INTO afo_mission_executions VALUES (?,?,?,?)", (identity, mission_id, kind, canonical(rec).decode())
+        )
+        return rec
 
     def reserve_request(
         self,
@@ -394,20 +413,24 @@ class MissionLedger:
 
     def acquire_inference(self, job_id: str, mission_id: str) -> int:
         with self.store.tx() as c:
-            old = c.execute("SELECT holder,epoch FROM afo_resource_ownership WHERE resource='inference'").fetchone()
-            if old and old["holder"] not in (None, job_id):
-                raise Refused("INFERENCE_EXECUTION_BUSY", old["holder"])
-            if not c.execute(
-                "SELECT 1 FROM afo_mission_executions WHERE identity=? AND mission_id=?", (job_id, mission_id)
-            ).fetchone():
-                raise Refused("EXECUTION_RESERVATION_REQUIRED")
-            epoch = old["epoch"] if old and old["holder"] == job_id else (old["epoch"] + 1 if old else 1)
-            c.execute(
-                "INSERT INTO afo_resource_ownership VALUES ('inference',?,?,?) ON CONFLICT(resource) "
-                "DO UPDATE SET holder=excluded.holder,epoch=excluded.epoch,record=excluded.record",
-                (job_id, epoch, canonical({"mission_id": mission_id, "lease_expiry_releases": False}).decode()),
-            )
-            return epoch
+            return self._acquire_inference_in(c, job_id, mission_id)
+
+    @staticmethod
+    def _acquire_inference_in(c, job_id: str, mission_id: str) -> int:
+        old = c.execute("SELECT holder,epoch FROM afo_resource_ownership WHERE resource='inference'").fetchone()
+        if old and old["holder"] not in (None, job_id):
+            raise Refused("INFERENCE_EXECUTION_BUSY", old["holder"])
+        if not c.execute(
+            "SELECT 1 FROM afo_mission_executions WHERE identity=? AND mission_id=?", (job_id, mission_id)
+        ).fetchone():
+            raise Refused("EXECUTION_RESERVATION_REQUIRED")
+        epoch = old["epoch"] if old and old["holder"] == job_id else (old["epoch"] + 1 if old else 1)
+        c.execute(
+            "INSERT INTO afo_resource_ownership VALUES ('inference',?,?,?) ON CONFLICT(resource) "
+            "DO UPDATE SET holder=excluded.holder,epoch=excluded.epoch,record=excluded.record",
+            (job_id, epoch, canonical({"mission_id": mission_id, "lease_expiry_releases": False}).decode()),
+        )
+        return epoch
 
     def release_inference(self, job_id: str, *, proof: dict) -> None:
         # Only execution_lifecycle supplies an authenticated proof. A task state or cancel ACK is insufficient.

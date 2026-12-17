@@ -30,9 +30,13 @@ def product_workspace(attempt, work_order):
     return state_dir() / "workorders" / work_order / "workspace"
 
 
+def _job_id(attempt_id):
+    return "afo-product-" + digest(attempt_id)[:24]
+
+
 def prepare(store, order, attempt, nonce, manifest, eff, *, work_order=None):
     mission = MissionLedger(store).for_order(order["order_id"])
-    job_id = "afo-product-" + digest(attempt["attempt_id"])[:24]
+    job_id = _job_id(attempt["attempt_id"])
     ws = product_workspace(attempt, work_order)
     binding = {
         "job_id": job_id,
@@ -114,25 +118,60 @@ def prepare(store, order, attempt, nonce, manifest, eff, *, work_order=None):
         from .line_recovery_control import require_job_binding
 
         require_job_binding(job, control, store=store)
-    MissionLedger(store).execution(mission, job_id, "PRODUCT", reserved_tokens=job["reserved_tokens"])
+    def check_existing(prior):
+        if any(prior.get(key) != job[key] for key in ("nonce", "mission_id", "attempt_id")):
+            raise Refused("PRODUCT_JOB_REBOUND")
+        if manifest.get("line_role_authority_ref") is not None and any(prior.get(key) != job.get(key)
+                for key in ("line_role_authority_ref", "line_origin", "factory_revision", "model", "profile",
+                            "role_capabilities", "product_role_trials", "qualified_local_alternatives")):
+            raise Refused("LINE_PRODUCT_JOB_REBOUND")
+        if eff.mode == "OWNER_SUPERVISED_DEVELOPMENT" and any(
+                prior.get(key) != job.get(key)
+                for key in ("native_context", "execution_scope", "qualification_only", "acceptance")):
+            raise Refused("LINE_PRODUCT_JOB_REBOUND")
+
     with store.tx() as c:
-        old = c.execute("SELECT record FROM afo_product_jobs WHERE job_id=?", (job_id,)).fetchone()
-        if old:
-            prior = json.loads(old[0])
-            if any(prior[k] != job[k] for k in ("nonce", "mission_id", "attempt_id")):
-                raise Refused("PRODUCT_JOB_REBOUND")
-            if manifest.get("line_role_authority_ref") is not None and any(prior.get(k) != job.get(k)
-                    for k in ("line_role_authority_ref", "line_origin", "factory_revision", "model", "profile",
-                              "role_capabilities", "product_role_trials", "qualified_local_alternatives")):
-                raise Refused("LINE_PRODUCT_JOB_REBOUND")
-            if eff.mode == "OWNER_SUPERVISED_DEVELOPMENT" and any(
-                    prior.get(k) != job.get(k)
-                    for k in ("native_context", "execution_scope", "qualification_only", "acceptance")):
-                raise Refused("LINE_PRODUCT_JOB_REBOUND")
-            return prior
+        registered, _ = _reserve_job_in(store, c, job, check_existing=check_existing)
+        return registered
+
+
+def _reserve_job_in(store, c, job, *, check_existing, now=None):
+    """Keep mission accounting, product job and inference ownership in the caller's transaction."""
+    mission, job_id = job["mission_id"], job["job_id"]
+    row = c.execute("SELECT record FROM afo_product_jobs WHERE job_id=?", (job_id,)).fetchone()
+    stored = json.loads(row[0]) if row is not None else job
+    if row is not None:
+        check_existing(stored)
+        if Executions._get_in(c, job_id) is None:
+            _require_unstarted_product(c, stored)
+    MissionLedger(store)._execution_in(c, mission, job_id, "PRODUCT", reserved_tokens=job["reserved_tokens"], now=now)
+    if row is None:
         c.execute("INSERT INTO afo_product_jobs VALUES (?,?)", (job_id, canonical(job).decode()))
-    Executions(store).reserve(job_id, mission, nonce)
-    return job
+    execution = Executions(store)._reserve_in(c, job_id, mission, job["nonce"])
+    return stored, execution
+
+
+def _require_unstarted_product(c, job):
+    attempt = c.execute("SELECT state,record FROM afo_attempts WHERE order_id=? AND attempt_id=?",
+                        (job["order_id"], job["attempt_id"])).fetchone()
+    advanced = c.execute(
+        "SELECT EXISTS (SELECT 1 FROM afo_commands_outbox WHERE attempt_id=? AND (state='ACKED' OR ack_ref IS NOT NULL))"
+        " OR EXISTS (SELECT 1 FROM afo_request_ledger WHERE job_id=?)"
+        " OR EXISTS (SELECT 1 FROM afo_execution_evidence WHERE job_id=?)",
+        (job["attempt_id"], job["job_id"], job["job_id"]),
+    ).fetchone()[0]
+    if (attempt is None or attempt["state"] not in ("PREPARED", "DISPATCH_PENDING")
+            or json.loads(attempt["record"]).get("fabro_run_id") is not None or advanced):
+        raise Refused("PRODUCT_RESERVATION_HISTORY_UNPROVEN")
+    row = c.execute("SELECT kind,mission_id,record FROM afo_mission_executions WHERE identity=?",
+                    (job["job_id"],)).fetchone()
+    if row is None or (row["kind"], row["mission_id"]) != ("PRODUCT", job["mission_id"]):
+        raise Refused("PRODUCT_RESERVATION_HISTORY_UNPROVEN")
+    record = json.loads(row["record"])
+    if (record.get("identity") != job["job_id"] or record.get("kind") != "PRODUCT"
+            or record.get("reserved_tokens") != job["reserved_tokens"] or record.get("charge") != job["reserved_tokens"]
+            or record.get("reported_tokens") is not None or record.get("imported") is not False):
+        raise Refused("PRODUCT_RESERVATION_HISTORY_UNPROVEN")
 
 
 def install(ws, binding):
