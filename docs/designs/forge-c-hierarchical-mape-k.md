@@ -1,7 +1,7 @@
 # Forge-C Safety-Bounded Hierarchical MAPE-K
 
 - **Author** jnsagai
-- **Status** Draft, Overview & Goals approved 2026-12-17, Technical Plan awaiting owner review
+- **Status** Draft, Overview & Goals and Technical Plan approved 2026-12-17, Alternatives Considered awaiting owner review
 - **Date** 2026-12-17
 
 ## Overview
@@ -138,6 +138,32 @@ Freeze repeat count, sampling, cache controls, stopping rules, minimum effect an
 The implementation sequence follows M1-A CPU-only placement and evidence capture, M1-B trusted paired runner, M1-C EXP-001, then M2 shared resource coordination. HET-R0 can supply deterministic evidence while the design is reviewed. A/B/C require the separate authorization and baseline above. Any GPU canary belongs to a separately approved M3 scope; knowledge and rollback checks continue through existing mechanisms in M4. The design review and native qualification decisions bind the exact implementation increment. [PR #59 phased plan](../EGM-MAPEK-IMPLEMENTATION-PLAN.md)
 
 Keep the heterogeneous code review separate from PR #59 integration until the affected architecture is approved. The local heterogeneous branch and PR #59 share PR #58 commit `a22e48c5`. Their existing `swe3_phase.py` and `tools/swe3_cpu_preflight.py` bases match. PR #59 does not yet include the separately developed `lrtx/compute_workers.py` CPU/NPU backend. Preserve the deterministic lane as a scoped patch and qualify a laboratory backend separately before the trusted runner is allowed to use it. A branch-level test result for a compute profile is insufficient evidence that the combined PR #59 tree can dispatch it.
+
+## Alternatives Considered
+
+### A separate Autonomic Factory Manager service
+
+An independent service could hold a consolidated model of all activities and apply a single planning algorithm. That simplifies one control diagram. At execution time it would need its own view of admission, recovery ownership, experiment approvals and the state of a running job. When those views diverge, two services could act on the same runtime or each assume the other owns the rollback. The owner's reuse boundary excludes this option. The approved technical plan coordinates through the existing supervisor, AFO control and CRE mechanisms. A read-only view may join their records without owning transitions. [Current supervisor handoff and fencing](../../factory/python/forge_factory/afo/line_progress_supervisor.py)
+
+### Independent resource limits for each worker
+
+Separate CPU and memory ceilings are easy to configure and can protect an individual job from consuming the entire host. When several under-limit processes run together, they can still saturate RAM bandwidth, I/O or thermal headroom. Resource ceilings remain useful inside the existing slice. The owner's arbitration boundary requires shared admission and production priority, with the current lock arrangement and a measured host guard. A hard timeout belongs to the experiment launcher and uses the experiment's own process identity. [Qualification slice](../../deploy/systemd/afo/forge-qualification.slice), [preflight service](../../deploy/systemd/afo/forge-swe3-cpu-preflight.service.in)
+
+### CPU model authoring or repair as the first product work type
+
+A CPU Author might prepare independent drafts while the GPU performs inspection, and a CPU repair worker might free GPU time if most repairs fit a bounded scope. Both also add candidates to the same inspection queue and consume shared host memory. The sampled inspection activity and CPU token measurements do not establish which work would improve accepted artifact throughput. The owner's first experiment keeps the product intervention deterministic. Supplementary model authoring and repair require separate acceptance and throughput comparisons once the evidence backlog and production constraints are observed. [HET-R0 evidence and blocked mixed-workload tests](forge-c-heterogeneous-qualification-evidence.md)
+
+### An efficiency score and promotion policy in the optimizer
+
+A standalone score and fixed thresholds would give the Continuous Improvement Agent a simple decision during observation. The original PR #59 prototype took this approach. Its limits would constitute a second authority and could pass a change with attractive latency but an invalid independent verdict or protected-file change. PR #59 explicitly removed that mechanism. The owner requires the native paired comparison, CRE gate and changed-runtime review to decide distinct parts of qualification. [PR #59 proposal history](../SELF-OPTIMIZING-FACTORY.md)
+
+### Treat equivalent deterministic evidence as qualification for product acceptance
+
+An exact replay can prove that a new worker preserves a checker decision for the same bytes and check versions. The native Inspector still evaluates product semantics and the end-to-end gates establish the accepted outcome. Treating a preflight result as that outcome could hide false acceptance or inflate the performance numerator. The owner restricts evidence replays to deterministic qualification. A→B and B→C need independently verified, completed and comparable native outcomes. [Native independent review](../../factory/python/forge_factory/lrtx/swe3_review.py), [native disposition](../../factory/python/forge_factory/lrtx/swe3_disposition.py)
+
+### Qualification GPU venue
+
+Two venues remain viable under the approved scope. An isolated hardware-equivalent GPU keeps the current production schedule independent, provided runtime, model, driver and workload equivalence can be demonstrated. A separately authorized idle Omniverse2 window offers closer machine fidelity, provided the production order has naturally completed or the owner has placed it out of service. It also needs separate runtime and work-order state so the experiment cannot alter production. The owner chooses the venue when a verified resource or window is available. The current authorized work is local replay and passive observation.
 
 ## Evidence
 
