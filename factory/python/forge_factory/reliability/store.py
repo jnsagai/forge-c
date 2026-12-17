@@ -150,9 +150,13 @@ class CREStore:
     # -- events ---------------------------------------------------------------------------
     def insert_event(self, ev: dict) -> bool:
         with self.conn() as c:
-            cur = c.execute("INSERT OR IGNORE INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
-                            (ev["event_id"], ev["type"], ev["ts_utc"], canonical_json(ev).decode()))
-            return cur.rowcount == 1
+            return self._insert_event(c, ev)
+
+    @staticmethod
+    def _insert_event(c, ev: dict) -> bool:
+        cur = c.execute("INSERT OR IGNORE INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
+                        (ev["event_id"], ev["type"], ev["ts_utc"], canonical_json(ev).decode()))
+        return cur.rowcount == 1
 
     def events(self, type_: str | None = None) -> list[dict]:
         q, a = "SELECT record FROM cre_events", ()

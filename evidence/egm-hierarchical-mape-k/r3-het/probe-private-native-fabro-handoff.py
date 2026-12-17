@@ -6,13 +6,14 @@ import importlib.util
 import json
 import multiprocessing
 import os
+import secrets
 import shutil
 import socket
 import sqlite3
 import subprocess
 import sys
 import tempfile
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,13 +26,15 @@ from forge_factory.afo.durable import Refused, canonical, digest
 from forge_factory.afo.execution_lifecycle import Executions
 from forge_factory.afo.mission_ledger import MissionLedger
 from forge_factory.afo.operations import Intent
-from forge_factory.afo.private_prepared_launch import validate_prepared_launch
+from forge_factory.afo.private_prepared_launch import (
+    FILE_FLAGS, _prepared_launch_authority, _private_connection, submit_prepared_launch, validate_prepared_launch,
+)
 from forge_factory.afo.queue import Store, order_id_for
 from forge_factory.common import REPO_ROOT, sha256_bytes, sha256_file
-from forge_factory.fabro.private_observation import ExpectedRun, capture_instance, observe_run
+from forge_factory.fabro.private_observation import ExpectedRun, _directory, capture_instance, observe_run
 from forge_factory.lrtx import heterogeneous_preflight, profile, swe3_order, swe3_preflight_cohort
 from forge_factory.reliability.policy import load as load_cre_policy
-from forge_factory.reliability.recovery import SideEffectJournal
+from forge_factory.reliability.recovery import PrivateLaunchBinding, SideEffectJournal
 from forge_factory.reliability.store import CREStore
 
 
@@ -307,11 +310,149 @@ def rehearse_parked_intake(root, primary, peer, instance, data):
             "attempts": 0, "outbox": 0, "fabro_runs": 0, "idempotent_replay": True}
 
 
+def rehearse_bound_journal(root, primary, peer, binary, instance, data):
+    workspace, detail, worker, intent, epoch, native, manifests = data
+    jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
+    request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar)
+    order_id, created = submit_prepared_launch(root, REPO_ROOT, request)
+    assert created
+    queue = root / "conductor/private-prepared.sqlite3"
+    journal_path = root / "supervisor/incidents.sqlite3"
+    store = CREStore(journal_path)
+    with store.conn() as connection:
+        assert connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+    journal = SideEffectJournal(store, load_cre_policy())
+    cli = load_probe("fabro-cli")
+    probe = cli.load_probe()
+    home = cli.configure_cli(root, primary, peer)
+    receipt = detail / "stages/intake.json"
+
+    def identity(info):
+        return info.st_dev, info.st_ino
+
+    # These are disposable fixture labels. The real AFO order stays parked.
+    expected = ExpectedRun(FIXTURE_ORDER, f"{order_id}-fixture-a1", f"{order_id}-fixture-job", secrets.token_hex(16),
+                           str(workspace), native["files"]["graph"])
+    binding = PrivateLaunchBinding(order_id, request["manifest_sha256"], epoch,
+                                   identity(queue.stat(follow_symlinks=False)), identity(journal_path.stat(follow_symlinks=False)),
+                                   identity(detail.stat(follow_symlinks=False)), expected, instance)
+
+    @contextmanager
+    def owned_connection():
+        with _directory(journal_path.parent) as directory:
+            fd = os.open(journal_path.name, FILE_FLAGS, dir_fd=directory)
+            with os.fdopen(fd, "rb"):
+                anchor = Path(f"/proc/self/fd/{directory}") / journal_path.name
+
+                def check():
+                    assert identity(os.fstat(fd)) == identity(journal_path.stat(follow_symlinks=False)) == binding.journal_id
+                    assert identity(os.fstat(directory)) == identity(journal_path.parent.stat(follow_symlinks=False))
+                    assert identity(queue.stat(follow_symlinks=False)) == binding.queue_id
+                    assert identity(detail.stat(follow_symlinks=False)) == binding.receipt_directory_id
+                    assert not any(journal_path.with_name(journal_path.name + suffix).exists() for suffix in ("-wal", "-shm"))
+
+                check()
+                with _private_connection(anchor, binding.journal_id) as connection:
+                    check()
+                    connection.execute("PRAGMA synchronous=EXTRA")
+                    yield connection, check
+
+    def history(c):
+        return [(row[0], json.loads(row[1])) for row in c.execute(
+            "SELECT status,receipt FROM cre_side_effects WHERE idem_key=? ORDER BY seq", (binding.key,)
+        )]
+
+    def assert_prelaunch_absence():
+        # A fresh native intake has no stage directory or intake receipt.
+        assert not receipt.parent.exists() and not receipt.parent.is_symlink()
+
+    def launch_fixture():
+        with _prepared_launch_authority(root, REPO_ROOT, request) as (sealed, _, recheck, _):
+            assert sealed.order_id == binding.order_id and sealed.instance == binding.instance
+            with owned_connection() as (c, check_storage):
+                def check():
+                    recheck()
+                    check_storage()
+                    assert_prelaunch_absence()
+
+                assert journal.begin_private_launch(c, binding, check)
+                with owned_connection() as (separate, _):
+                    pending, = history(separate)
+                    assert pending[0] == "PENDING" and pending[1]["kind"] == "pending"
+                    assert separate.execute("SELECT COUNT(*) FROM cre_events").fetchone()[0] == 1
+                check()
+            cli.invoke_cli(binary, home, primary, peer, workspace,
+                           {"forge": expected.work_order, "afo_attempt": expected.attempt_id,
+                            "afo_agent": expected.job_id, "afo_nonce": expected.nonce}, root / "cli.stderr")
+            os._exit(73)
+
+    controller = multiprocessing.get_context("fork").Process(target=launch_fixture)
+    controller.start()
+    controller.join(25)
+    if controller.is_alive():
+        controller.kill()
+        controller.join(5)
+    assert controller.exitcode == 73, controller.exitcode
+
+    def terminal():
+        try:
+            observed = observe_run(instance, expected, token=primary[2])
+        except Refused as exc:
+            if exc.code not in {"PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE", "PRIVATE_FABRO_INVENTORY_STALE"}:
+                raise
+            return None
+        return observed if observed and observed.native_state in {"succeeded", "failed", "dead"} else None
+
+    probe.wait_for(terminal, primary[0])
+    with _prepared_launch_authority(root, REPO_ROOT, request) as (_, _, recheck, _):
+        with owned_connection() as (c, check_storage):
+            def check():
+                recheck()
+                check_storage()
+
+            assert not journal.begin_private_launch(c, binding, check)
+            assert [row[0] for row in history(c)] == ["PENDING"]
+
+            observed = probe.wait_for(terminal, primary[0])
+            assert observed.native_state == "succeeded"
+            assert journal.confirm_private_launch(c, binding, check, observed)
+            assert not journal.confirm_private_launch(c, binding, check, probe.wait_for(terminal, primary[0]))
+            rows = history(c)
+            assert [(status, record["kind"]) for status, record in rows] == [("PENDING", "pending"), ("DONE", "confirmed")]
+            assert rows[-1][1]["run_id"] == observed.run_id
+            audits = [json.loads(row[0])["payload"]["receipt_kind"] for row in c.execute(
+                "SELECT record FROM cre_events WHERE type='cre.side_effect' ORDER BY ts_utc"
+            )]
+            assert audits == ["pending", "confirmed"]
+
+    original, other = primary[4].run_inventory(), peer[4].run_inventory()
+    assert original.fresh() and other.fresh() and len(original.rows) == 1 and not other.rows
+    tokens = primary[4].get_run(observed.run_id)["usage"]["tokens"]
+    assert not any(tokens.values())
+    stage = json.loads(receipt.read_bytes())
+    assert stage["order"] == native["order_sha256"] and stage["evidence"]["swe2"] == native["input_receipt"]
+    assert stage["sha256"] == swe3_order.identity(stage["evidence"])
+    assert native["files"] == {name: sha256_file(path) for name, path in manifests.items()}
+    snapshot = root / "offline-private-prepared.sqlite3"
+    shutil.copyfile(queue, snapshot)
+    with closing(sqlite3.connect(f"{snapshot.as_uri()}?mode=ro", uri=True)) as c:
+        assert c.execute("SELECT state FROM afo_work_orders").fetchall() == [("QUEUED",)]
+        for table in ("afo_attempts", "afo_commands_outbox"):
+            assert c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+    return {"schema": "forge-c/private-fabro-bound-journal-probe/1", "source_revision": native["factory_revision"],
+            "order_id": order_id, "queue_state": "QUEUED", "native_run": observed.run_id,
+            "input_receipt": native["input_receipt"], "native_stage_receipt": stage["sha256"], "controller_exit": controller.exitcode,
+            "original_runs": len(original.rows), "peer_runs": len(other.rows), "token_usage": tokens,
+            "journal": rows, "audit_receipt_kinds": audits}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
         parser.add_argument(f"--{arg}", type=Path, required=True)
-    parser.add_argument("--park-only", action="store_true")
+    exercise = parser.add_mutually_exclusive_group()
+    exercise.add_argument("--park-only", action="store_true")
+    exercise.add_argument("--bound-journal", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -350,6 +491,8 @@ def main():
                                    args.plantuml.resolve(strict=True), port)
             if args.park_only:
                 result = rehearse_parked_intake(root, primary, peer, captured, data)
+            elif args.bound_journal:
+                result = rehearse_bound_journal(root, primary, peer, binary, captured, data)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port

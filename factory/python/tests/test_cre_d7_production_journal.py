@@ -53,6 +53,15 @@ def ws_of(tmp_path):
 
 
 # ---- observe-only: journaled, 002 behaviour unchanged ------------------------------------------------------------
+def test_private_fabro_key_is_refused_before_any_generic_policy_or_callback(env, monkeypatch):
+    def unexpected(*args):
+        pytest.fail("A private effect must never reach the ordinary policy or callback path")
+
+    monkeypatch.setattr(RP, "load", unexpected)
+    with pytest.raises(P.JournalRefused, match="PRIVATE_LAUNCH_BINDING_REQUIRED"):
+        P.guarded("workorder_launch", "workorder_launch:private:afo-fixture-a1:fixed_nonce", unexpected)
+
+
 def test_observe_only_records_and_shadows_but_never_changes_behaviour(env):
     calls = []
     a = P.guarded("workorder_launch", "workorder_launch:WO-A", lambda k: calls.append(k) or {"fabro_run_id": "r1"})
