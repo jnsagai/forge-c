@@ -78,3 +78,27 @@ PR #60 now returns the exact signed worker time bounds after checking its retain
 | Same-source archive and migration regressions | bd31dfa18c2d1888bc97b9e86c34cc19ff03d5f5da973fa0b5d17be756aa6090 |
 
 Use the [loopback venue](../private-launch-stage9.md#ownership-preserving-loopback-venue) with `--claim-journal-proof` and the sealed pilot archive. The independent clean-pin repeat returned both expected refusal codes. Its trace recorded exactly two Fabro executable calls, both to start disposable servers, and no connections to the inference provider port. The final regression passed 161 cases in the container. The one optional HAL checkpoint case skipped without its historical workspace and passed on the same source on the workstation. Three additional migration cases passed there, including rollback of the exact selected migration prefix. Static design passed 15 checks and SDD-1 passed all 14 requirement references. The initial local signed test selection used PR #59 alone and could not import PR #60's cohort code. The final signed suite used the stated combined pin.
+
+## Signed atomic claim and replay
+
+The existing Conductor now claims one parked order on exact schema v10 using the original operations fence and verified product and worker grants. It migrates to v11 and commits the finite mission, linked order, attempt nonce, outbox, lease and lifecycle events in one SQLite transaction. Exact v11 permits receipt replay while the signed authority remains current. Receipt replay preserves the originally committed nonce and requires no new scheduler lease or native call.
+
+The first independent implementation audit found ordinary opener, SQLite replacement, post-commit cleanup and typed replay gaps. The final source excludes the reserved private queue and its inode aliases from ordinary Store paths, protects private rows and their destination keys, preserves the owner marker, retains unknown outcomes after commit, and types malformed stored records and worker grants. The code check closed both final residuals on `2514548d7b7e2615bf44c7cdddb85f0a41239ac2`.
+
+The signed public command was exercised against the sealed native inputs, actually enrolled worker, original CRE journal and two disposable Fabro peers. A child exited after writing the attempt and before commit. Recovery returned exact v10 with byte-equivalent schema definitions and the original nine table snapshots. A second child lost its response after durable commit. The recovered v11 receipt identifies one `DISPATCH_PENDING` attempt and one `IN_FLIGHT` outbox command. A fresh public Conductor replay and an exact intake resubmission preserved every row and schema definition. The malformed worker grant and STOP each refused with unchanged queue state. Independently repeated controls preserved all five prepared files, three worker records and the original CRE journal. Both Fabro inventories were empty and the process trace had zero model provider connections.
+
+The direct controls also exercise signed and lease expiry before COMMIT, an authorized COMMIT that finishes after cutoff, a replay that expires after database close, a directory-sync failure, authority teardown failure, lease takeover, incomplete and malformed v11 records, and row-identity conflicts on protected tables. The ordinary queue control confirms that an explicit private path or inode alias cannot open or migrate the original queue.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Final signed crash and replay result | 9b2467823a0c80cdd0f10fa71b035f75b34cee6a5ee90529304524ec63440722 |
+| Final private process trace | 4cbb50cd6a06c3747c3fea5bf4d5874bdd674400e6d8785458022f7add6be8be |
+| Independent signed rerun | 5147f9a6bd809d2f7fbadded041a63f300bb47edbeb8ddfc811e842ff92de946 |
+| Independent process trace | 3dbcb2a626b763a27a79f20c49d95fb55ce22e5d6800b82efb0a1476fbe60f50 |
+| Shared loopback venue | 8c6477883c44aea664a2ab1839fded5c57251d23e04d94d0d6d74120fb6f2c15 |
+| Ordinary scheduler, queue and archive verification | fb8753f95adccf4293cf9bcbfdd6c47a8146f921ba3361f2f0d3914b24623fc2 |
+| Combined signed intake, private claim, worker, AFO and CRE regression | d9d0892c9d4d68518ce9af3b79879e09c99a6c2323963044880bb911565277ff |
+
+The combined container suite passed 226 cases. One historical HAL checkpoint case required a workspace outside the container and passed on the same-source workstation run, alongside 19 ordinary queue and scheduler cases. All 246 cases have passing evidence across the two venues. The static design checks passed all 15 cases and the SDD-1 check verified all 14 requirement references.
+
+Use the [ownership-preserving loopback venue](../private-launch-stage9.md#ownership-preserving-loopback-venue) with `--claim-proof`. The final pin composes the prior signed authority runtime `c67302cd`, the current claim schema from `a7bc3da4` and PR #59 implementation commits `fe0afe2c`, `f79bda37` and `e2e29ce5`. It keeps the worker authority API from PR #60. The phase verifies one durable claim and replay. Native send, original execution adoption, cancellation and terminal settlement remain in HM-T09c.
