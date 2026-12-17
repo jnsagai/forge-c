@@ -12,6 +12,7 @@ import pytest
 
 from forge_factory.afo import conductor, private_prepared_launch as prepared, queue
 from forge_factory.afo.durable import Refused
+from forge_factory.afo.execution_lifecycle import Executions
 from forge_factory.fabro.private_observation import PrivateFabroInstance
 
 
@@ -257,6 +258,7 @@ def test_private_claim_reports_unknown_on_authority_cleanup_after_commit(parked,
 ])
 def test_private_claim_returns_typed_hold_for_invalid_v11_projection(parked, trigger, mutation):
     parked.claim()
+    parked.reserve_product()
     with closing(sqlite3.connect(parked.path)) as c, c:
         sql = c.execute("SELECT sql FROM sqlite_schema WHERE name=?", (trigger,)).fetchone()[0]
         c.execute(f"DROP TRIGGER {trigger}")
@@ -265,6 +267,8 @@ def test_private_claim_returns_typed_hold_for_invalid_v11_projection(parked, tri
     before = _rows(parked)
     with pytest.raises(Refused, match=prepared.CLAIM_HELD):
         parked.claim()
+    with pytest.raises(Refused, match=prepared.CLAIM_HELD):
+        parked.prepare_dispatch()
     assert _rows(parked) == before
 
 
@@ -337,6 +341,138 @@ def test_incomplete_private_conductor_arguments_do_not_initialize_runtime(monkey
     assert exc.value.code == 2
 
 
+@pytest.mark.parametrize("options", [["--prepare-private-dispatch"],
+                                     ["--reserve-private-product", "--prepare-private-dispatch"]])
+def test_dispatch_intent_selector_refuses_invalid_arguments(monkeypatch, options):
+    monkeypatch.setattr(conductor, "Conductor", lambda *args: pytest.fail("ordinary conductor was opened"))
+    monkeypatch.setattr(prepared, "read_prepared_envelope", lambda *args: pytest.fail("envelope was opened"))
+    with pytest.raises(SystemExit) as exc:
+        conductor.main(options)
+    assert exc.value.code == 2
+
+
+@pytest.fixture
+def reserved_intake(parked):
+    parked.claim()
+    parked.reserve_product()
+    return parked
+
+
+def test_dispatch_intent_commits_only_lifecycle_and_bound_receipt_with_exact_replay(reserved_intake):
+    owner = reserved_intake
+    before = _rows(owner)
+    result = owner.prepare_dispatch()
+    after = _rows(owner)
+    assert {name for name in after if before[name] != after[name]} == {"afo_execution_evidence", "afo_execution_liveness"}
+    original, = before["afo_execution_evidence"]
+    assert original in after["afo_execution_evidence"]
+    receipt_row, = [row for row in after["afo_execution_evidence"] if row[1] == prepared._DISPATCH_INTENT_KIND]
+    receipt = json.loads(receipt_row[2])
+    job = json.loads(before["afo_product_jobs"][0][1])
+    reserved = json.loads(before["afo_execution_liveness"][0][3])
+    projected = json.loads(after["afo_execution_liveness"][0][3])
+    assert receipt_row == (job["job_id"], prepared._DISPATCH_INTENT_KIND, prepared.canonical(receipt).decode(),
+                           prepared.digest(receipt))
+    assert receipt["claim_sha256"] == original[3] and receipt["reservation_sha256"] == prepared.digest(job)
+    assert projected == {**reserved, "admission_state": "DISPATCH_INTENT_RECORDED", "identity_state": "UNCONFIRMED",
+                         "execution_liveness": "POSSIBLY_LIVE", "revision": 2,
+                         "last_reconciled_at": receipt["recorded_at"]}
+    assert result == {"status": "DISPATCH_INTENT_RECORDED", "order_id": job["order_id"], "attempt_id": job["attempt_id"],
+                      "job_id": job["job_id"], "nonce": job["nonce"], "lease_epoch": reserved["lease_epoch"],
+                      "revision": 2, "replayed": False}
+    assert owner.prepare_dispatch() == {**result, "replayed": True}
+    assert owner.claim()["replayed"] is True
+    with pytest.raises(Refused, match=prepared.RESERVATION_HELD):
+        owner.reserve_product()
+    assert _rows(owner) == after
+    assert not owner.evidence.workspace.exists()
+    alias = owner.path.with_name("ordinary-dispatch.sqlite3")
+    alias.hardlink_to(owner.path)
+    try:
+        with pytest.raises(queue.QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+            queue.Store(alias)
+    finally:
+        alias.unlink()
+    with owner._enrolled_queue() as (fd, marker):
+        with owner._existing_transaction(fd, marker) as (store, _, _):
+            ordinary = Executions(store)
+            for operation, args in ((ordinary.dispatch_intent, (job["job_id"],)),
+                                    (ordinary.adopt, (job["job_id"], ["unverified"])),
+                                    (ordinary.reconcile, (job["job_id"], object())),
+                                    (ordinary.settle_observed_terminal, (job["job_id"],))):
+                with pytest.raises(queue.QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+                    operation(*args)
+    assert _rows(owner) == after
+
+
+@pytest.mark.parametrize("mutation,code", [
+    ("DELETE FROM afo_product_jobs", prepared.RESERVATION_HELD),
+    ("UPDATE afo_product_jobs SET record=json_set(record,'$.nonce','different')", prepared.RESERVATION_HELD),
+    ("UPDATE afo_execution_liveness SET record=json_set(record,'$.revision',2)", prepared.DISPATCH_INTENT_HELD),
+    ("INSERT INTO afo_execution_evidence VALUES ('extra','PRIVATE_PREPARED_DISPATCH_INTENT','{}','wrong')",
+     prepared.DISPATCH_INTENT_HELD),
+    ("INSERT INTO afo_resource_ownership VALUES ('generation','other',1,'{}')", prepared.RESERVATION_HELD),
+    ("INSERT INTO afo_request_ledger VALUES ('other','other','other','RESERVED','{}')", prepared.RESERVATION_HELD),
+    ("UPDATE afo_leases SET owner_id='other'", prepared.CLAIM_HELD),
+    ("UPDATE afo_leases SET epoch=epoch+1", prepared.CLAIM_HELD),
+    ("UPDATE afo_leases SET heartbeat_epoch=heartbeat_epoch+1", prepared.CLAIM_HELD),
+])
+def test_dispatch_intent_refuses_damaged_fresh_projection(reserved_intake, mutation, code):
+    with closing(sqlite3.connect(reserved_intake.path)) as c, c:
+        c.execute(mutation)
+    before = _rows(reserved_intake)
+    with pytest.raises(Refused, match=code):
+        reserved_intake.prepare_dispatch()
+    assert _rows(reserved_intake) == before
+
+
+@pytest.mark.parametrize("mutation", [
+    "DELETE FROM afo_execution_evidence WHERE kind='PRIVATE_PREPARED_DISPATCH_INTENT'",
+    "UPDATE afo_execution_evidence SET sha256='wrong' WHERE kind='PRIVATE_PREPARED_DISPATCH_INTENT'",
+    "UPDATE afo_execution_evidence SET job_id='other' WHERE kind='PRIVATE_PREPARED_DISPATCH_INTENT'",
+    "INSERT INTO afo_execution_evidence VALUES ('extra','PRIVATE_PREPARED_DISPATCH_INTENT','{}','wrong')",
+    "UPDATE afo_execution_liveness SET record=json_set(record,'$.revision',1)",
+    "UPDATE afo_execution_liveness SET record=json_set(record,'$.last_reconciled_at','2000-01-01T00:00:00+00:00')",
+])
+def test_dispatch_intent_refuses_unmatched_replay(reserved_intake, mutation):
+    reserved_intake.prepare_dispatch()
+    with closing(sqlite3.connect(reserved_intake.path)) as c, c:
+        c.execute(mutation)
+    before = _rows(reserved_intake)
+    with pytest.raises(Refused, match=prepared.DISPATCH_INTENT_HELD):
+        reserved_intake.prepare_dispatch()
+    assert _rows(reserved_intake) == before
+
+
+def test_dispatch_intent_requires_booking(parked):
+    parked.claim()
+    before = _rows(parked)
+    with pytest.raises(Refused, match=prepared.DISPATCH_INTENT_HELD):
+        parked.prepare_dispatch()
+    assert _rows(parked) == before
+
+
+def test_dispatch_intent_allows_a_matching_elapsed_scheduler_lease(parked, monkeypatch):
+    import dataclasses
+
+    monkeypatch.setattr(parked.evidence, "product", dataclasses.replace(parked.evidence.product, wall_seconds=170))
+    parked.claim()
+    parked.reserve_product()
+    now, window = parked.recheck()
+    elapsed = now + timedelta(seconds=121)
+
+    class ElapsedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return elapsed
+
+    monkeypatch.setattr(prepared, "datetime", ElapsedClock)
+    monkeypatch.setattr(parked, "recheck", lambda: (elapsed, window))
+    result = parked.prepare_dispatch()
+    assert not result["replayed"]
+    assert parked.prepare_dispatch() == {**result, "replayed": True}
+
+
 def test_private_product_booking_uses_the_same_claim_and_replays_read_only(parked):
     claim = parked.claim()
     before = _rows(parked)
@@ -399,18 +535,27 @@ def test_private_booking_never_repairs_an_incomplete_or_advanced_projection(park
     assert _rows(parked) == before
 
 
-@pytest.mark.parametrize("cutoff", ["signed", "wall"])
-def test_private_booking_rolls_back_if_expired_at_final_verification(parked, monkeypatch, cutoff):
+@pytest.fixture(params=["booking", "dispatch"])
+def private_boundary(request, parked):
     parked.claim()
+    if request.param == "dispatch":
+        parked.reserve_product()
+        return parked, parked.prepare_dispatch, prepared.prepare_private_dispatch, "DISPATCH_INTENT_RECORDED"
+    return parked, parked.reserve_product, prepared.reserve_prepared_product, "RESERVED"
+
+
+@pytest.mark.parametrize("cutoff", ["signed", "wall"])
+def test_private_boundary_rolls_back_if_expired_at_final_verification(private_boundary, monkeypatch, cutoff):
+    parked, action, _, status = private_boundary
     before = _rows(parked)
-    read = prepared._PrivateReservation.read
+    projection = prepared._PrivateReservation._projection
     now, window = parked.recheck()
     projection_read = False
 
-    def final_read(self, connection):
+    def final_read(self, connection, **kwargs):
         nonlocal projection_read
-        result = read(self, connection)
-        projection_read = result is not None
+        result = projection(self, connection, **kwargs)
+        projection_read = result[0 if status == "RESERVED" else 2] is not None
         return result
 
     def verify():
@@ -419,21 +564,24 @@ def test_private_booking_rolls_back_if_expired_at_final_verification(parked, mon
         return (now + timedelta(seconds=61) if projection_read else now), window
 
     monkeypatch.setattr(parked, "recheck", verify)
-    monkeypatch.setattr(prepared._PrivateReservation, "read", final_read)
+    monkeypatch.setattr(prepared._PrivateReservation, "_projection", final_read)
     with pytest.raises(Refused, match=prepared.EXPIRED):
-        parked.reserve_product()
+        action()
     assert _rows(parked) == before
 
 
 @pytest.mark.parametrize("error_boundary", ["commit", "close", "fsync"])
-def test_private_booking_recovers_unknown_commit_or_cleanup(parked, monkeypatch, error_boundary):
-    parked.claim()
+def test_private_boundary_recovers_unknown_commit_or_cleanup(private_boundary, monkeypatch, error_boundary):
+    parked, action, _, _ = private_boundary
     open_connection, fsync = prepared._private_connection, os.fsync
 
     @contextmanager
     def connection_fault(*args, **kwargs):
         with open_connection(*args, **kwargs) as connection:
             class Connection:
+                def __getattr__(self, name):
+                    return getattr(connection, name)
+
                 def execute(self, sql, parameters=()):
                     result = connection.execute(sql, parameters)
                     if sql == "COMMIT" and error_boundary == "commit":
@@ -453,15 +601,15 @@ def test_private_booking_recovers_unknown_commit_or_cleanup(parked, monkeypatch,
         scoped.setattr(prepared, "_private_connection", connection_fault)
         scoped.setattr(os, "fsync", directory_fault)
         with pytest.raises(queue.QueueError, match=prepared.COMMIT_UNKNOWN):
-            parked.reserve_product()
+            action()
     committed = _rows(parked)
     assert len(committed["afo_product_jobs"]) == 1
-    assert parked.reserve_product()["replayed"] is True
+    assert action()["replayed"] is True
     assert _rows(parked) == committed
 
 
-def test_private_product_commit_can_finish_after_wall_cutoff_but_replay_refuses(parked, monkeypatch):
-    parked.claim()
+def test_private_boundary_commit_can_finish_after_wall_cutoff_but_replay_refuses(private_boundary, monkeypatch):
+    parked, action, _, status = private_boundary
     now, window = parked.recheck()
     fsync = os.fsync
     late = False
@@ -478,17 +626,17 @@ def test_private_product_commit_can_finish_after_wall_cutoff_but_replay_refuses(
 
     monkeypatch.setattr(parked, "recheck", verify)
     monkeypatch.setattr(os, "fsync", synchronized)
-    result = parked.reserve_product()
-    assert result["status"] == "RESERVED" and not result["replayed"] and late
+    result = action()
+    assert result["status"] == status and not result["replayed"] and late
     before = _rows(parked)
     with pytest.raises(Refused, match=prepared.EXPIRED):
-        parked.reserve_product()
+        action()
     assert _rows(parked) == before
 
 
-def test_private_booking_checks_replay_expiry_after_queue_close(parked, monkeypatch):
-    parked.claim()
-    parked.reserve_product()
+def test_private_boundary_checks_replay_expiry_after_queue_close(private_boundary, monkeypatch):
+    parked, action, _, _ = private_boundary
+    action()
     now, _ = parked.recheck()
     fsync = os.fsync
     late = False
@@ -509,12 +657,12 @@ def test_private_booking_checks_replay_expiry_after_queue_close(parked, monkeypa
     monkeypatch.setattr(prepared, "datetime", ReplayClock)
     monkeypatch.setattr(os, "fsync", synchronized)
     with pytest.raises(Refused, match=prepared.EXPIRED):
-        parked.reserve_product()
+        action()
     assert _rows(parked) == before
 
 
-def test_private_booking_reports_unknown_when_authority_teardown_fails(parked, monkeypatch):
-    parked.claim()
+def test_private_boundary_reports_unknown_when_authority_teardown_fails(private_boundary, monkeypatch):
+    parked, action, public_action, _ = private_boundary
 
     @contextmanager
     def authority(*args):
@@ -524,9 +672,9 @@ def test_private_booking_reports_unknown_when_authority_teardown_fails(parked, m
     with monkeypatch.context() as scoped:
         scoped.setattr(prepared, "_prepared_claim_authority", authority)
         with pytest.raises(queue.QueueError, match=prepared.COMMIT_UNKNOWN):
-            prepared.reserve_prepared_product(parked.root, None, parked.envelope, "fixture")
+            public_action(parked.root, None, parked.envelope, "fixture")
     before = _rows(parked)
-    assert parked.reserve_product()["replayed"] is True
+    assert action()["replayed"] is True
     assert _rows(parked) == before
 
 

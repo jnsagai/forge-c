@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import nullcontext
 
 from ..common import utc_now
 from ..fabro.client import run_status
@@ -75,9 +76,15 @@ class Executions:
             "last_reconciled_at": None,
         }
 
-    def _write(self, rec: dict, expected_revision: int) -> dict:
+    def _write(self, rec: dict, expected_revision: int, *, connection=None, recorded_at=None) -> dict:
         validate("execution-lifecycle", rec)
-        with self.store.tx() as c:
+        if connection is None:
+            transaction = self.store.tx()
+        else:
+            if connection is not self.store._prepared_connection or not connection.in_transaction or recorded_at is None:
+                raise Refused("PRIVATE_PREPARED_ROUTE_REQUIRED")
+            transaction = nullcontext(connection)
+        with transaction as c:
             old = c.execute("SELECT record FROM afo_execution_liveness WHERE job_id=?", (rec["job_id"],)).fetchone()
             if not old or json.loads(old[0])["revision"] != expected_revision:
                 raise Refused("EXECUTION_FENCE_STALE")
@@ -143,23 +150,21 @@ class Executions:
                 not owner or owner["holder"] != rec["job_id"] or owner["epoch"] != rec["lease_epoch"]
             ):
                 raise Refused("EXECUTION_LEASE_FENCED")
-            rec = {**rec, "revision": expected_revision + 1, "last_reconciled_at": utc_now()}
+            rec = {**rec, "revision": expected_revision + 1,
+                   "last_reconciled_at": utc_now() if connection is None else recorded_at}
             c.execute("UPDATE afo_execution_liveness SET record=? WHERE job_id=?", (canonical(rec).decode(), rec["job_id"]))
         return rec
 
     def dispatch_intent(self, job_id: str) -> dict:
         rec = self.get(job_id)
+        return self._write(self._dispatch_intent_record(rec), rec["revision"])
+
+    @staticmethod
+    def _dispatch_intent_record(rec: dict) -> dict:
         if rec["admission_state"] != "RESERVED" or rec["authorization_state"] != "VALID" or rec["task_outcome"] != "ACTIVE":
             raise Refused("EXECUTION_NOT_DISPATCHABLE")
-        return self._write(
-            {
-                **rec,
-                "admission_state": "DISPATCH_INTENT_RECORDED",
-                "identity_state": "UNCONFIRMED",
-                "execution_liveness": "POSSIBLY_LIVE",
-            },
-            rec["revision"],
-        )
+        return {**rec, "admission_state": "DISPATCH_INTENT_RECORDED", "identity_state": "UNCONFIRMED",
+                "execution_liveness": "POSSIBLY_LIVE"}
 
     def not_dispatched(self, job_id: str, *, failure_type: str) -> dict:
         """Only the local launch boundary supplies this proof; native errors never do."""

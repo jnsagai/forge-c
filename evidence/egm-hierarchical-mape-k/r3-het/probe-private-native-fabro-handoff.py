@@ -615,7 +615,7 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
             "afo_attempts": 0, "afo_outbox": 0}
 
 
-def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False):
+def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=False):
     _, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -634,9 +634,9 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
     arguments = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
                  "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1"]
 
-    def invoke(payload, expected=0, *, booking=False):
-        extra = ["--reserve-private-product"] if booking else []
-        result = subprocess.run(executable + payload + arguments + extra, cwd=REPO_ROOT, capture_output=True,
+    def invoke(payload, expected=0, *, action=None):
+        result = subprocess.run(executable + payload + arguments + ([action] if action else []),
+                                cwd=REPO_ROOT, capture_output=True,
                                 text=True, timeout=30, check=False)
         assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
         return json.loads(result.stdout) if result.stdout else None
@@ -712,8 +712,11 @@ conductor.main()
     assert submit_prepared_launch(root, REPO_ROOT, request) == (order_id, False)
     assert snapshot("after-replay") == committed
     booking_evidence = {}
+    dispatch_evidence = {}
     last_snapshot = committed
+    last_action = None
     if book_product:
+        last_action = "--reserve-private-product"
         assert invoke(["-c", """
 import os
 from forge_factory.afo import conductor, product_job
@@ -726,7 +729,7 @@ def interrupt(*args, **kwargs):
 
 product_job._reserve_job_in = interrupt
 conductor.main()
-"""], 81, booking=True) is None
+"""], 81, action=last_action) is None
         assert snapshot("after-booking-interruption") == committed
         assert invoke(["-c", """
 import os
@@ -743,7 +746,7 @@ def lose_response(owner, *args, **kwargs):
 
 prepared._ParkedIntake._existing_transaction = lose_response
 conductor.main()
-"""], 82, booking=True) is None
+"""], 82, action=last_action) is None
         booked = snapshot("booked")
         changed = {"afo_product_jobs", "afo_mission_executions", "afo_execution_liveness", "afo_resource_ownership"}
         assert {name for name in committed if committed[name] != booked[name]} == changed
@@ -758,7 +761,7 @@ conductor.main()
         assert live["admission_state"] == "RESERVED" and live["execution_liveness"] == "NOT_STARTED"
         assert live["identity_state"] == "NONE" and live["native_run_ids"] == [] and live["resource_lease"] == "HELD"
         assert (ownership[0], ownership[1], ownership[2]) == ("inference", job["job_id"], live["lease_epoch"])
-        booked_receipt = invoke(["-m", "forge_factory.afo.conductor"], booking=True)
+        booked_receipt = invoke(["-m", "forge_factory.afo.conductor"], action=last_action)
         assert booked_receipt == {"status": "RESERVED", "order_id": order_id, "attempt_id": expected["attempt_id"],
                                   "job_id": job["job_id"], "nonce": expected["nonce"], "lease_epoch": live["lease_epoch"],
                                   "replayed": True}
@@ -769,8 +772,63 @@ conductor.main()
                             "job_state": live["admission_state"], "execution_state": live["execution_liveness"],
                             "lease_epoch": live["lease_epoch"], "booked_tokens": accounts["reserved_tokens"],
                             "request_rows": len(booked["afo_request_ledger"])}
+    if dispatch_intent:
+        last_action = "--prepare-private-dispatch"
+        assert invoke(["-c", """
+import os
+from forge_factory.afo import conductor, private_prepared_launch as prepared
+
+prepare = prepared._PrivateReservation.prepare_dispatch
+
+def interrupt(*args, **kwargs):
+    prepare(*args, **kwargs)
+    os._exit(83)
+
+prepared._PrivateReservation.prepare_dispatch = interrupt
+conductor.main()
+"""], 83, action=last_action) is None
+        assert snapshot("after-intent-interruption") == last_snapshot
+        assert invoke(["-c", """
+import os
+from contextlib import contextmanager
+from forge_factory.afo import conductor, private_prepared_launch as prepared
+
+transaction = prepared._ParkedIntake._existing_transaction
+
+@contextmanager
+def lose_response(owner, *args, **kwargs):
+    with transaction(owner, *args, **kwargs) as result:
+        yield result
+    os._exit(84)
+
+prepared._ParkedIntake._existing_transaction = lose_response
+conductor.main()
+"""], 84, action=last_action) is None
+        prepared = snapshot("dispatch-intent-committed")
+        assert {name for name in last_snapshot if prepared[name] != last_snapshot[name]} == {
+            "afo_execution_evidence", "afo_execution_liveness",
+        }
+        record, = [row for row in prepared["afo_execution_evidence"] if row[1] == "PRIVATE_PREPARED_DISPATCH_INTENT"]
+        assert evidence in prepared["afo_execution_evidence"]
+        intent_record = json.loads(record[2])
+        assert (record[0], intent_record["reservation_sha256"], intent_record["claim_sha256"], record[3]) == (
+            job["job_id"], digest(job), evidence[3], digest(intent_record),
+        )
+        execution = json.loads(prepared["afo_execution_liveness"][0][3])
+        assert execution == {**live, "admission_state": "DISPATCH_INTENT_RECORDED", "identity_state": "UNCONFIRMED",
+                             "execution_liveness": "POSSIBLY_LIVE", "revision": 2,
+                             "last_reconciled_at": intent_record["recorded_at"]}
+        assert invoke(["-m", "forge_factory.afo.conductor"], action=last_action) == {
+            **booked_receipt, "status": "DISPATCH_INTENT_RECORDED", "revision": 2,
+        }
+        assert snapshot("after-intent-replay") == prepared
+        assert not Path(job["binding"]).exists() and not (detail / "stages/intake.json").exists()
+        last_snapshot = prepared
+        dispatch_evidence = {"intent_pre_commit_exit": 83, "intent_post_commit_exit": 84, "intent_replayed": True,
+                             "intent_sha256": record[3], "intent_revision": 2,
+                             "intent_execution_state": execution["execution_liveness"]}
     intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
-    stopped = invoke(["-m", "forge_factory.afo.conductor"], 1, booking=book_product)
+    stopped = invoke(["-m", "forge_factory.afo.conductor"], 1, action=last_action)
     assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
     assert snapshot("after-stop") == last_snapshot
     attempt, = committed["afo_attempts"]
@@ -796,7 +854,7 @@ conductor.main()
             "exact_replay": True, "malformed_worker_grant": bad_grant["rejected"], "stopped_replay": stopped["rejected"],
             "attempt_state": "DISPATCH_PENDING", "command_state": "IN_FLIGHT",
             "prepared_files_unchanged": len(prepared_files), "worker_records_unchanged": len(worker_files),
-            "cre_journal_unchanged": True, "original_runs": 0, "peer_runs": 0, **booking_evidence}
+            "cre_journal_unchanged": True, "original_runs": 0, "peer_runs": 0, **booking_evidence, **dispatch_evidence}
 
 
 def main():
@@ -810,6 +868,7 @@ def main():
     exercise.add_argument("--claim-journal-proof", action="store_true")
     exercise.add_argument("--claim-proof", action="store_true")
     exercise.add_argument("--reservation-proof", action="store_true")
+    exercise.add_argument("--dispatch-intent-proof", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -854,8 +913,10 @@ def main():
                 result = rehearse_worker_proof(root, primary, peer, captured, data)
             elif args.claim_journal_proof:
                 result = rehearse_claim_journal(root, primary, peer, captured, data)
-            elif args.claim_proof or args.reservation_proof:
-                result = rehearse_private_claim(root, primary, peer, captured, data, book_product=args.reservation_proof)
+            elif args.claim_proof or args.reservation_proof or args.dispatch_intent_proof:
+                result = rehearse_private_claim(root, primary, peer, captured, data,
+                                                book_product=args.reservation_proof or args.dispatch_intent_proof,
+                                                dispatch_intent=args.dispatch_intent_proof)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port

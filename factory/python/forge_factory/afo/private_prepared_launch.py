@@ -44,6 +44,8 @@ EXPIRED = "PRIVATE_PREPARED_EXPIRED"
 JOURNAL_UNVERIFIED = "PRIVATE_PREPARED_JOURNAL_UNVERIFIED"
 CLAIM_HELD = "PRIVATE_PREPARED_CLAIM_HELD"
 RESERVATION_HELD = "PRIVATE_PREPARED_RESERVATION_HELD"
+DISPATCH_INTENT_HELD = "PRIVATE_PREPARED_DISPATCH_INTENT_HELD"
+_DISPATCH_INTENT_KIND = "PRIVATE_PREPARED_DISPATCH_INTENT"
 COMMIT_UNKNOWN = "PRIVATE_PREPARED_COMMIT_UNKNOWN"
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -1027,6 +1029,40 @@ class _ParkedIntake:
                 "nonce": receipt["nonce"], "job_id": reservation.job["job_id"], "lease_epoch": lease_epoch,
                 "replayed": replayed}
 
+    def prepare_dispatch(self, *, entering_commit=None):
+        with self._enrolled_queue() as (fd, marker):
+            claim = _PreparedClaim(self.evidence, self.envelope, _identity(os.fstat(fd)))
+
+            def verify_before_commit(connection):
+                nonlocal authority_window
+                _require(claim.replay(connection) == claimed, CLAIM_HELD)
+                claim.lease(connection, claimed)
+                _, _, found = reservation._projection(connection, allow_intent=True)
+                _require(found == intent, DISPATCH_INTENT_HELD)
+                checked_at, authority_window = self.recheck()
+                reservation.check_deadline(checked_at)
+                _require(checked_at >= datetime.fromisoformat(intent["recorded_at"]), DISPATCH_INTENT_HELD)
+                if entering_commit is not None:
+                    entering_commit()
+
+            with self._existing_transaction(fd, marker, before_commit=verify_before_commit) as (store, connection, version):
+                _require(version == _CLAIM_QUEUE_VERSION, CLAIM_HELD)
+                claimed = claim.replay(connection)
+                claim.lease(connection, claimed)
+                order = claim._order(connection, code=CLAIM_HELD)
+                reservation = _PrivateReservation(self.evidence, self.envelope["model_profile"], order, claimed)
+                checked_at, authority_window = self.recheck()
+                reservation.check_deadline(checked_at)
+                intent, replayed = reservation.prepare_dispatch(store, connection, checked_at)
+            if replayed:
+                start, end = authority_window
+                checked_at = datetime.now(UTC)
+                _require(start <= checked_at < end, EXPIRED)
+                reservation.check_deadline(checked_at)
+        return {"status": "DISPATCH_INTENT_RECORDED", "order_id": claimed["order_id"],
+                "attempt_id": claimed["attempt_id"], "nonce": intent["nonce"], "job_id": intent["job_id"],
+                "lease_epoch": intent["lease_epoch"], "revision": intent["intent_revision"], "replayed": replayed}
+
     def submit(self):
         self._current()
         marker = _queue_xattr(self.root_fd)
@@ -1232,6 +1268,7 @@ class _PrivateReservation:
             "claim_sha256": digest(receipt),
         }
         self.claimed_at = receipt["scheduler_heartbeat_epoch"]
+        self.scheduler_epoch = receipt["scheduler_epoch"]
         _require(checked.product.token_cap >= self.job["reserved_tokens"], RESERVATION_HELD)
 
     def check_deadline(self, checked_at):
@@ -1244,6 +1281,10 @@ class _PrivateReservation:
         return rows[0] if rows else None
 
     def read(self, connection):
+        reserved, _, _ = self._projection(connection)
+        return reserved["lease_epoch"] if reserved is not None else None
+
+    def _projection(self, connection, *, allow_intent=False):
         from .execution_lifecycle import Executions
 
         job = self.job
@@ -1256,10 +1297,18 @@ class _PrivateReservation:
         _require(not connection.execute(
             "SELECT EXISTS (SELECT 1 FROM afo_request_ledger)"
             " OR EXISTS (SELECT 1 FROM afo_resource_ownership WHERE resource='generation' AND holder IS NOT NULL)"
-            " OR EXISTS (SELECT 1 FROM afo_execution_evidence WHERE kind<>?)", (PRIVATE_CLAIM_KIND,),
+            " OR EXISTS (SELECT 1 FROM afo_execution_evidence WHERE kind NOT IN (?,?))",
+            (PRIVATE_CLAIM_KIND, _DISPATCH_INTENT_KIND if allow_intent else PRIVATE_CLAIM_KIND),
         ).fetchone()[0], RESERVATION_HELD)
+        intent = None
+        if allow_intent:
+            rows = connection.execute("SELECT * FROM afo_execution_evidence WHERE kind=? LIMIT 2",
+                                      (_DISPATCH_INTENT_KIND,)).fetchall()
+            _require(len(rows) <= 1, DISPATCH_INTENT_HELD)
+            intent = rows[0] if rows else None
         if stored is None and accounting is None and execution is None and holder is None:
-            return None
+            _require(intent is None, DISPATCH_INTENT_HELD)
+            return None, None, None
         _require(stored is not None and accounting is not None and execution is not None and holder is not None,
                  RESERVATION_HELD)
         booking = _stored_object(stored["record"], RESERVATION_HELD)
@@ -1283,11 +1332,53 @@ class _PrivateReservation:
         _require(type(epoch) is int and epoch > 0 and owner["record"] == canonical({
             "mission_id": job["mission_id"], "lease_expiry_releases": False,
         }).decode(), RESERVATION_HELD)
-        required = Executions._reserved_record(job["job_id"], job["mission_id"], job["nonce"], epoch)
+        reserved = Executions._reserved_record(job["job_id"], job["mission_id"], job["nonce"], epoch)
+        receipt = self._check_intent_receipt(intent, reserved, booking) if intent is not None else None
+        required = reserved
+        if receipt is not None:
+            required = {**Executions._dispatch_intent_record(reserved), "revision": receipt["intent_revision"],
+                        "last_reconciled_at": receipt["recorded_at"]}
         _require((execution["execution_id"], execution["job_id"], execution["mission_id"], execution["record"])
                  == (required["execution_id"], job["job_id"], job["mission_id"], canonical(required).decode()),
-                 RESERVATION_HELD)
-        return epoch
+                 DISPATCH_INTENT_HELD if allow_intent else RESERVATION_HELD)
+        return reserved, booking, receipt
+
+    def _intent_receipt(self, reserved, booking, recorded_at):
+        return {"schema": "forge-c/private-prepared-dispatch-intent/1", "job_id": reserved["job_id"],
+                "execution_id": reserved["execution_id"], "nonce": reserved["launch_nonce"],
+                "claim_sha256": booking["claim_sha256"], "reservation_sha256": digest(booking),
+                "lease_epoch": reserved["lease_epoch"], "scheduler_epoch": self.scheduler_epoch,
+                "intent_revision": 2, "recorded_at": recorded_at}
+
+    def _check_intent_receipt(self, row, reserved, booking):
+        stored = _stored_object(row["record"], DISPATCH_INTENT_HELD)
+        try:
+            epoch = datetime.fromisoformat(stored.get("recorded_at"))
+        except (TypeError, ValueError) as exc:
+            raise Refused(DISPATCH_INTENT_HELD) from exc
+        _require(epoch.utcoffset() == timedelta(0) and epoch.isoformat() == stored["recorded_at"]
+                 and epoch >= datetime.fromisoformat(booking["reserved_utc"])
+                 and epoch.timestamp() < self.job["deadline_epoch"], DISPATCH_INTENT_HELD)
+        expected = self._intent_receipt(reserved, booking, epoch.isoformat())
+        _require((row["job_id"], row["record"], row["sha256"])
+                 == (expected["job_id"], canonical(expected).decode(), digest(expected)), DISPATCH_INTENT_HELD)
+        return expected
+
+    def prepare_dispatch(self, store, connection, checked_at):
+        from .execution_lifecycle import Executions
+
+        reserved, booking, intent = self._projection(connection, allow_intent=True)
+        _require(reserved is not None, DISPATCH_INTENT_HELD)
+        if intent is not None:
+            return intent, True
+        _require(checked_at >= datetime.fromisoformat(booking["reserved_utc"]), DISPATCH_INTENT_HELD)
+        intent = self._intent_receipt(reserved, booking, checked_at.isoformat())
+        executions = Executions(store)
+        executions._write(executions._dispatch_intent_record(reserved), reserved["revision"],
+                          connection=connection, recorded_at=intent["recorded_at"])
+        connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                           (intent["job_id"], _DISPATCH_INTENT_KIND, canonical(intent).decode(), digest(intent)))
+        return intent, False
 
     def book(self, store, connection, checked_at):
         from .product_job import _reserve_job_in
@@ -1342,6 +1433,11 @@ def claim_prepared_launch(root, source, envelope, worker_grant):
 def reserve_prepared_product(root, source, envelope, worker_grant):
     """Book the authenticated claim in the existing product and inference ledgers."""
     return _prepared_queue_action(root, source, envelope, worker_grant, _ParkedIntake.reserve_product)
+
+
+def prepare_private_dispatch(root, source, envelope, worker_grant):
+    """Record or replay the execution intent under the authenticated private queue owner."""
+    return _prepared_queue_action(root, source, envelope, worker_grant, _ParkedIntake.prepare_dispatch)
 
 
 def _prepared_queue_action(root, source, envelope, worker_grant, action):
