@@ -10,7 +10,7 @@ import stat
 import subprocess
 import sys
 import tomllib
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -86,10 +86,11 @@ class _Snapshot:
     def __init__(self, root):
         self.root = root
         self.directories = {}
+        self.directory_codes = {}
         self.files = {}
 
     @contextmanager
-    def directory(self, path):
+    def directory(self, path, *, code=None):
         path = Path(path)
         parts = path.relative_to(self.root).parts
         _require(".." not in parts, INPUT_CHANGED)
@@ -97,24 +98,27 @@ class _Snapshot:
             fd = os.dup(root_fd)
             try:
                 current = self.root
-                self._accept_directory(current, fd)
+                self._accept_directory(current, fd, code)
                 for name in parts:
                     current /= name
                     try:
                         child = os.open(name, DIRECTORY_FLAGS, dir_fd=fd)
                     except OSError as exc:
-                        code = AUTHORITY_CHANGED if current.is_relative_to(self.root / "authority") else INPUT_CHANGED
-                        raise Refused(code) from exc
+                        raise Refused(self._directory_code(current, code)) from exc
                     os.close(fd)
                     fd = child
-                    self._accept_directory(current, fd)
+                    self._accept_directory(current, fd, code)
                 yield fd
             finally:
                 os.close(fd)
 
-    def _accept_directory(self, path, fd):
+    def _directory_code(self, path, override):
+        default = AUTHORITY_CHANGED if path.is_relative_to(self.root / "authority") else INPUT_CHANGED
+        return self.directory_codes.setdefault(path, override or default)
+
+    def _accept_directory(self, path, fd, override):
         info = os.fstat(fd)
-        code = AUTHORITY_CHANGED if path.is_relative_to(self.root / "authority") else INPUT_CHANGED
+        code = self._directory_code(path, override)
         _require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, code)
         identity = _identity(info)
         _require(self.directories.setdefault(path, identity) == identity, code)
@@ -209,7 +213,7 @@ def _manifest(snapshot, envelope):
     return manifest
 
 
-def _product_expiry(snapshot, envelope):
+def _product_window(snapshot, envelope):
     directory = snapshot.root / "authority/product"
     ref = envelope["authorization_ref"]
     record_file, signature_file = f"{ref}.json", f"{ref}.sig"
@@ -240,7 +244,7 @@ def _product_expiry(snapshot, envelope):
             decision = authz.verify(grant, policy_sha256=effective.sha256, mode=effective.mode, action=action,
                                     request=request, now=now, base=stage, allowed_signers=signers)
             _require(decision.allow, decision.code)
-    return _epoch_ms(grant["expires_utc"])
+    return _epoch_ms(grant["issued_utc"]), _epoch_ms(grant["expires_utc"])
 
 
 def _epoch_ms(text):
@@ -249,9 +253,11 @@ def _epoch_ms(text):
 
 def _trusted_tool_path(path):
     def trusted(candidate):
-        candidate = Path(candidate).resolve(strict=True)
-        return all(info.st_uid == 0 and not info.st_mode & 0o022 for info in
-                   (entry.stat() for entry in (candidate, *candidate.parents)))
+        candidate = Path(candidate)
+        return candidate.resolve(strict=True) == candidate and all(
+            info.st_uid == 0 and not info.st_mode & 0o022 for info in
+            (entry.stat() for entry in (candidate, *candidate.parents))
+        )
 
     locations = path.split(os.pathsep)
     _require(all(Path(location).is_absolute() and trusted(location) for location in locations), INPUT_CHANGED)
@@ -273,7 +279,11 @@ def _environment(root, source, native):
              and os.environ.get("PATH"), INPUT_CHANGED)
     path = os.environ["PATH"]
     _trusted_tool_path(path)
-    return path, sys.executable
+    interpreter = Path(sys.executable)
+    image = interpreter.stat()
+    _require(interpreter.is_absolute() and stat.S_ISREG(image.st_mode) and not image.st_mode & 0o002
+             and image.st_uid in (0, os.getuid()) and _identity(image) == _identity(Path("/proc/self/exe").stat()), INPUT_CHANGED)
+    return path, str(interpreter), _revision(image)
 
 
 def _fabro(snapshot, record, denied_provider_url, expected_image=None):
@@ -296,7 +306,7 @@ def _fabro(snapshot, record, denied_provider_url, expected_image=None):
             _require(revision == expected_image, INSTANCE_CHANGED)
         _require(_revision(os.fstat(image.fileno())) == revision
                  and _revision(os.stat(executable.name, dir_fd=parent, follow_symlinks=False)) == revision, INSTANCE_CHANGED)
-    with snapshot.directory(storage) as root_fd, snapshot.directory(storage / "db") as db_fd:
+    with snapshot.directory(storage, code=INSTANCE_CHANGED) as root_fd, snapshot.directory(storage / "db", code=INSTANCE_CHANGED) as db_fd:
         _require(_identity(os.fstat(root_fd)) == instance.storage_id, INSTANCE_CHANGED)
         fd = os.open("fabro.sqlite3", FILE_FLAGS, dir_fd=db_fd)
         try:
@@ -335,7 +345,10 @@ def _archive(snapshot, order):
     source = location("source", "workspace")
     with snapshot.directory(source.parent / "delivered"):
         pass
-    bundle = open_sources(architecture, source)
+    try:
+        bundle = open_sources(architecture, source)
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
+        raise Refused(INPUT_CHANGED) from exc
     handoff = bundle["handoff"]
     _require(handoff["work_order"] == order["upstream_order"] == architecture.parent.name
              and handoff["source"]["order"] == source.parent.name
@@ -457,7 +470,7 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     _require(list(nodes) == ["intake"] and files["graph"] == graph.encode("utf-8"), INPUT_CHANGED)
     _checkout(source, native["factory_revision"])
     try:
-        product_expiry = _product_expiry(snapshot, envelope)
+        product_start, product_expiry = _product_window(snapshot, envelope)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, yaml.YAMLError) as exc:
         if isinstance(exc, Refused):
             raise
@@ -479,7 +492,7 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     with snapshot.directory(intent.path.parent) as current:
         _require(_identity(os.fstat(current)) == _identity(os.fstat(authority_fd)), AUTHORITY_CHANGED)
         _check_intent(snapshot, intent, current, epoch, lock_id)
-    _require(int(datetime.now(UTC).timestamp() * 1000) < cutoff, EXPIRED)
+    _require(product_start <= int(datetime.now(UTC).timestamp() * 1000) < cutoff, EXPIRED)
     return evidence
 
 
@@ -493,8 +506,11 @@ def validate_prepared_launch(root, source, envelope):
     intent = Intent(root / "authority/operations.json")
     lock_id = tuple(manifest["operations"]["lock_id"])
     try:
-        with snapshot.directory(intent.path.parent) as authority_fd, intent.lock(blocking=False, dir_fd=authority_fd,
-                                                                                   lock_identity=lock_id):
+        with snapshot.directory(intent.path.parent) as authority_fd, ExitStack() as stack:
+            try:
+                stack.enter_context(intent.lock(blocking=False, dir_fd=authority_fd, lock_identity=lock_id))
+            except OSError as exc:
+                raise Refused(AUTHORITY_CHANGED) from exc
             return _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd)
     except (OSError, TypeError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
         if isinstance(exc, Refused):

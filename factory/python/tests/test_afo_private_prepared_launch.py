@@ -326,18 +326,23 @@ def _resign_order(case):
     ("stale-epoch", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
     ("malformed", "PRIVATE_PREPARED_MANIFEST_INVALID"),
     ("lock-replaced", "OPERATIONS_LOCK_IDENTITY_CHANGED"),
+    ("lock-missing", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
     ("manifest-symlink", "PRIVATE_PREPARED_MANIFEST_INVALID"),
     ("manifest-hardlink", "PRIVATE_PREPARED_MANIFEST_INVALID"),
     ("worker-digest", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
     ("worker-window", "PRIVATE_PREPARED_EXPIRED"),
+    ("worker-path", "PRIVATE_PREPARED_AUTHORITY_CHANGED"),
+    ("worker-directory-identity", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("instance-id", "PRIVATE_PREPARED_INSTANCE_CHANGED"),
     ("instance-missing", "PRIVATE_PREPARED_INSTANCE_CHANGED"),
     ("dirty-revision", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("untrusted-path", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("path-alias", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("wrong-author", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("wrong-profile", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("wrong-pilot", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("wrong-receipt", "PRIVATE_PREPARED_INPUT_CHANGED"),
+    ("malformed-archive", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("wrong-title", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("graph", "PRIVATE_PREPARED_INPUT_CHANGED"),
     ("toml", "PRIVATE_PREPARED_INPUT_CHANGED"),
@@ -353,7 +358,7 @@ def test_native_intake_refuses_changed_signed_or_named_inputs(native_package, mo
     from forge_factory.afo import policy, private_prepared_launch as prepared
     from forge_factory.afo.durable import Refused, canonical
     from forge_factory.common import sha256_file
-    from forge_factory.lrtx import heterogeneous_preflight
+    from forge_factory.lrtx import heterogeneous_preflight, swe2_acceptance
 
     case = native_package
     if mutation == "digest":
@@ -393,6 +398,8 @@ def test_native_intake_refuses_changed_signed_or_named_inputs(native_package, mo
     elif mutation == "lock-replaced":
         case.lock.rename(case.lock.with_name("prior.lock"))
         case.lock.touch(mode=0o600)
+    elif mutation == "lock-missing":
+        case.lock.unlink()
     elif mutation in ("manifest-symlink", "manifest-hardlink"):
         private_copy = case.launch.with_name("original.json")
         case.launch.rename(private_copy)
@@ -408,6 +415,15 @@ def test_native_intake_refuses_changed_signed_or_named_inputs(native_package, mo
         case.worker_path.write_bytes(canonical(case.worker_manifest))
         case.signed["worker"]["cohort_manifest_sha256"] = heterogeneous_preflight.identity(case.worker_manifest)
         case.resign()
+    elif mutation == "worker-path":
+        case.worker_manifest["output"] = str(case.worker / "different-output")
+        case.worker_path.write_bytes(canonical(case.worker_manifest))
+        case.signed["worker"]["cohort_manifest_sha256"] = heterogeneous_preflight.identity(case.worker_manifest)
+        case.resign()
+    elif mutation == "worker-directory-identity":
+        case.order["preflight"]["output_id"][1] += 1
+        _resign_order(case)
+        case.resign()
     elif mutation == "instance-id":
         case.signed["fabro"]["sqlite_id"][1] += 1
         case.resign()
@@ -416,8 +432,12 @@ def test_native_intake_refuses_changed_signed_or_named_inputs(native_package, mo
     elif mutation == "dirty-revision":
         case.signed["native"]["factory_revision"] = "0" * 40
         case.resign()
-    elif mutation == "untrusted-path":
-        monkeypatch.setenv("PATH", str(case.root), prepend=":")
+    elif mutation in ("untrusted-path", "path-alias"):
+        path = case.root
+        if mutation == "path-alias":
+            path = case.root / "tool-alias"
+            path.symlink_to("/usr/bin", target_is_directory=True)
+        monkeypatch.setenv("PATH", str(path), prepend=":")
         monkeypatch.setattr(prepared, "_checkout", lambda *_args: pytest.fail("PATH must be verified before any Git call"))
     elif mutation == "wrong-author":
         case.signed["native"]["model"] = "unapproved-model"
@@ -438,6 +458,8 @@ def test_native_intake_refuses_changed_signed_or_named_inputs(native_package, mo
             case.worker_manifest["input_receipt"] = SHA
         _resign_order(case)
         case.resign()
+    elif mutation == "malformed-archive":
+        (Path(case.order["architecture"]) / swe2_acceptance.FINAL).write_bytes(b"[]")
     elif mutation in ("graph", "toml", "hook_binding"):
         old = case.native_files[mutation].read_bytes()
         data = old.replace(b'"intake"', b'"another node"') if mutation == "hook_binding" else old + b"\n# changed\n"
@@ -466,7 +488,8 @@ def test_native_intake_refuses_operations_contention(native_package):
         case.verifier.validate_prepared_launch(case.root, REPO_ROOT, case.request)
 
 
-@pytest.mark.parametrize("mutation", ["revocation-appeared", "directory-replaced", "changed-worker-expiry", "expired-during-validation"])
+@pytest.mark.parametrize("mutation", ["revocation-appeared", "directory-replaced", "changed-worker-expiry",
+                                     "expired-during-validation", "clock-rollback"])
 def test_native_intake_rechecks_authoritative_state_after_slow_checks(native_package, monkeypatch, mutation):
     import shutil
     from datetime import UTC, datetime, timedelta
@@ -480,7 +503,8 @@ def test_native_intake_rechecks_authoritative_state_after_slow_checks(native_pac
     class ExpiredClock(datetime):
         @classmethod
         def now(cls, tz=None):
-            return (case.now + timedelta(minutes=3)).astimezone(tz or UTC)
+            shift = timedelta(minutes=3) if mutation == "expired-during-validation" else -timedelta(seconds=6)
+            return (case.now + shift).astimezone(tz or UTC)
 
     def checkout(source, expected_commit):
         nonlocal calls
@@ -502,7 +526,7 @@ def test_native_intake_rechecks_authoritative_state_after_slow_checks(native_pac
     monkeypatch.setattr(case.verifier, "_checkout", checkout)
     expected = {"revocation-appeared": "PRIVATE_PREPARED_AUTHORITY_CHANGED", "directory-replaced": "PRIVATE_PREPARED_AUTHORITY_CHANGED",
                 "changed-worker-expiry": "PRIVATE_PREPARED_AUTHORITY_CHANGED",
-                "expired-during-validation": "PRIVATE_PREPARED_EXPIRED"}
+                "expired-during-validation": "PRIVATE_PREPARED_EXPIRED", "clock-rollback": "PRIVATE_PREPARED_EXPIRED"}
     with pytest.raises(Refused, match=expected[mutation]):
         case.verifier.validate_prepared_launch(case.root, REPO_ROOT, case.request)
     assert calls == 2
