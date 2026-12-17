@@ -125,7 +125,7 @@ def test_scoped_authority_is_rechecked_before_the_first_fabro_request(observer):
     assert not catalog.calls
 
 
-@pytest.mark.parametrize("problem", ["commitment_missing", "extra_work_node", "duplicate_intake", "different_terminal_reason"])
+@pytest.mark.parametrize("problem", ["commitment_missing", "extra_work_node", "duplicate_intake"])
 def test_complete_native_stream_with_unproven_intake(observer, problem):
     catalog, instance, expected, _ = observer
     events = terminal_fixture(catalog)
@@ -133,12 +133,26 @@ def test_complete_native_stream_with_unproven_intake(observer, problem):
         events[1]["properties"].pop("context_updates")
     elif problem == "extra_work_node":
         events[2]["node_id"] = "foreign"
-    elif problem == "duplicate_intake":
-        events[2].update(node_id="intake", stage_id="intake@2")
     else:
-        events[3]["properties"]["reason"] = "partial_success"
+        events[2].update(node_id="intake", stage_id="intake@2")
     found = private.observe_run(instance, expected, token=TOKEN, returned_id="run-1", terminal_evidence=True)
     assert found.terminal == private.NativeTerminal("completed") and catalog.event_cursors == [1, 3, 5]
+
+
+@pytest.mark.parametrize("problem", ["missing", "reason", "state", "not_last"])
+def test_succeeded_detail_with_unproven_terminal_event_holds(observer, problem):
+    catalog, instance, expected, _ = observer
+    events = terminal_fixture(catalog)
+    if problem == "missing":
+        events[3]["event"] = "checkpoint.completed"
+    elif problem == "reason":
+        events[3]["properties"]["reason"] = "partial_success"
+    elif problem == "state":
+        events[3]["properties"]["status"] = "failed"
+    else:
+        catalog.event_pages[3]["data"] = [{**events[3], "seq": 3}, {**events[2], "seq": 4}]
+    with pytest.raises(Refused, match="TERMINAL_EVENT_UNPROVEN"):
+        private.observe_run(instance, expected, token=TOKEN, returned_id="run-1", terminal_evidence=True)
 
 
 @pytest.mark.parametrize("problem", ["foreign_run", "cursor_repeat", "cursor_gap", "malformed_meta", "contradictory_end", "empty_start",

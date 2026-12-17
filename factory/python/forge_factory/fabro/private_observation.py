@@ -285,12 +285,15 @@ def _read_terminal_events(observer, run_id, start, boot):
 def _intake_completion(events, reason):
     stages = [row for row in events if row["event"] == "stage.completed"]
     terminal = [row for row in events if row["event"] == "run.completed"]
+    properties = terminal[0].get("properties") if len(terminal) == 1 else None
+    if not isinstance(properties, dict) or properties.get("status") != "succeeded" or properties.get("reason") != reason:
+        raise Refused("PRIVATE_FABRO_TERMINAL_EVENT_UNPROVEN")
     visits = [(node, f"{node}@1") for node in ("start", "intake", "exit")]
-    if ([(row.get("node_id"), row.get("stage_id")) for row in stages] != visits or len(terminal) != 1
-            or terminal[0]["seq"] <= stages[-1]["seq"]):
+    if [(row.get("node_id"), row.get("stage_id")) for row in stages] != visits:
         return None
-    if any(not isinstance(row.get("properties"), dict) or row["properties"].get("status") != "succeeded"
-           for row in [*stages, terminal[0]]) or terminal[0]["properties"].get("reason") != reason:
+    if terminal[0]["seq"] <= stages[-1]["seq"]:
+        raise Refused("PRIVATE_FABRO_TERMINAL_EVENT_UNPROVEN")
+    if any(not isinstance(row.get("properties"), dict) or row["properties"].get("status") != "succeeded" for row in stages):
         return None
     intake = stages[1]
     updates = intake["properties"].get("context_updates")
