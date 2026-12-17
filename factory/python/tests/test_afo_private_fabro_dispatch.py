@@ -1649,6 +1649,49 @@ c.execute("ROLLBACK")
             writer.communicate("\n", timeout=5)
 
 
+def test_snapshot_detects_an_archive_file_added_after_inventory(tmp_path):
+    archive = tmp_path / "delivered"
+    leaf = archive / "software" / "driver.c"
+    leaf.parent.mkdir(mode=0o700, parents=True)
+    archive.chmod(0o700)
+    leaf.touch(mode=0o600)
+    snapshot = prepared._Snapshot(tmp_path)
+    assert snapshot.archive_files(archive) == {"software/driver.c"}
+    assert snapshot.read_archive(leaf) == b""
+    snapshot.recheck()
+    (leaf.parent / "unlisted.c").touch(mode=0o600)
+    with pytest.raises(Refused, match=prepared.INPUT_CHANGED):
+        snapshot.recheck()
+
+
+def test_snapshot_detects_optional_archive_candidate_appearing_under_a_new_directory(tmp_path):
+    path = tmp_path / "source" / "software" / "driver.c"
+    snapshot = prepared._Snapshot(tmp_path)
+    assert snapshot.read_archive(path, optional=True) is None
+    snapshot.recheck()
+    path.parent.mkdir(mode=0o700, parents=True)
+    path.parent.parent.chmod(0o700)
+    path.touch(mode=0o600)
+    with pytest.raises(Refused, match=prepared.INPUT_CHANGED):
+        snapshot.recheck()
+
+
+@pytest.mark.parametrize("field", ("swe2", "source_files", "assumptions", "swe2_open_findings", "source", "requirements",
+                                   "scope", "module_operations", "deferred_for_qualification", "runtime_preflight"))
+def test_terminal_intake_rejects_resealed_substitutions_of_any_bound_field(field):
+    from forge_factory.afo.durable import canonical, digest
+    from forge_factory.common import sha256_bytes
+
+    evidence = {field: "approved", "another_member": [1, 2]}
+    receipt = {"order": "order", "stage": "intake", "at": "2026-12-17T00:00:00+00:00", "evidence": evidence,
+               "sha256": digest(evidence)}
+    raw = canonical(receipt) + b"\n"
+    assert prepared._intake_evidence_seal(raw, sha256_bytes(raw), "order", evidence) == receipt["sha256"]
+    substitute = {**evidence, field: "altered"}
+    altered = canonical({**receipt, "evidence": substitute, "sha256": digest(substitute)}) + b"\n"
+    assert prepared._intake_evidence_seal(altered, sha256_bytes(altered), "order", evidence) is None
+
+
 @pytest.mark.parametrize("native_state", ("running", "succeeded"))
 def test_scoped_adoption_of_an_exact_observation_retains_execution_lease(launch_effect_fixture, native_state):
     from dataclasses import replace

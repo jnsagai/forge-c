@@ -24,6 +24,21 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def archive_bytes(path, *, read_bytes=None, optional=False):
+    if read_bytes is not None:
+        return read_bytes(path, optional=optional)
+    if optional and not path.is_file():
+        return None
+    return path.read_bytes()
+
+
+def archive_text(path, *, read_bytes=None, optional=False):
+    if read_bytes is None:
+        return path.read_text() if not optional or path.is_file() else None
+    raw = read_bytes(path, optional=optional)
+    return raw.decode("utf-8") if raw is not None else None
+
+
 def identity(value):
     return sha256_bytes(canonical_json(value))
 
@@ -83,8 +98,8 @@ def register(run, policy, source, inputs, previous=None):
                              "resumed_from": previous.parent.name if previous else None})
 
 
-def order(run):
-    doc = read(run / RECORD)
+def order(run, *, read_bytes=None):
+    doc = json.loads(archive_bytes(run / RECORD, read_bytes=read_bytes))
     policy = doc["policy"]
     if (doc["schema"] != SCHEMA or doc["work_order"] != run.parent.name
             or policy["phase"] != PHASE or identity({k: v for k, v in policy.items() if k != "sha256"}) != policy["sha256"]):
@@ -92,9 +107,10 @@ def order(run):
     return doc
 
 
-def settings(run, policy):
+def settings(run, policy, *, read_bytes=None):
     path = run / "handoff-settings.json"
-    saved = read(path) if path.is_file() else {}
+    raw = archive_bytes(path, read_bytes=read_bytes, optional=True)
+    saved = json.loads(raw) if raw is not None else {}
     return {"enabled": saved.get("enabled", True), "manual_rework": saved.get("manual_rework", policy["manual_rework"]),
             "threshold": policy["threshold"], "revision": saved.get("revision", 0)}
 
@@ -162,12 +178,12 @@ def watch(run, doc, activity, sealed):
     return {"state": "WORKER_ACTIVE" if worker else "WORKER_UNOBSERVED", "last_verified_at": checked}
 
 
-def verify_frozen(run, baseline, design, inputs, checklist_seal):
+def verify_frozen(run, baseline, design, inputs, checklist_seal, *, read_bytes=None):
     root = run / "baselines" / baseline
     receipt = root / "baseline.json"
     if root.is_symlink() or receipt.is_symlink():
         raise ValueError("FROZEN_ARCHITECTURE_BINDING_CHANGED")
-    record = read(receipt)
+    record = json.loads(archive_bytes(receipt, read_bytes=read_bytes))
     files = record["files"]
     expected = identity({"design": design, "inputs": inputs, "checklist": checklist_seal})
     if (expected != baseline or record["baseline"] != baseline or record["inputs"] != inputs
@@ -180,22 +196,24 @@ def verify_frozen(run, baseline, design, inputs, checklist_seal):
         raise ValueError("FROZEN_ARCHITECTURE_FILES_CHANGED")
     for name in required:
         artifact = root / name
-        if artifact.is_symlink() or sha256_file(artifact) != files[name]:
+        if artifact.is_symlink() or (
+            sha256_file(artifact) if read_bytes is None else sha256_bytes(archive_bytes(artifact, read_bytes=read_bytes))
+        ) != files[name]:
             raise ValueError(f"FROZEN_ARCHITECTURE_CHANGED:{name}")
     texts = {name: design[field] for field, name in VIEWS.items() if design[field].strip()}
     texts["software_architecture.md"] = design["decisions"]
-    if any((root / name).read_text() != value.strip() + "\n" for name, value in texts.items()):
+    if any(archive_text(root / name, read_bytes=read_bytes) != value.strip() + "\n" for name, value in texts.items()):
         raise ValueError("FROZEN_ARCHITECTURE_MODEL_CHANGED")
     metadata = {k: v for k, v in design.items() if k not in (*VIEWS, "decisions")}
-    if read(root / "architecture_evidence.json") != metadata:
+    if json.loads(archive_bytes(root / "architecture_evidence.json", read_bytes=read_bytes)) != metadata:
         raise ValueError("FROZEN_ARCHITECTURE_EVIDENCE_CHANGED")
 
 
-def restore_checkpoint(previous, inputs, checklist_seal, controls):
+def restore_checkpoint(previous, inputs, checklist_seal, controls, *, read_bytes=None):
     if previous is None:
         return None, {}
-    saved = read(previous / "review-checkpoint.json")
-    registered = order(previous)
+    saved = json.loads(archive_bytes(previous / "review-checkpoint.json", read_bytes=read_bytes))
+    registered = order(previous, read_bytes=read_bytes)
     review_scopes = set(saved["reviews"]) | set(saved.get("reuse_candidates", {}))
     body = {key: value for key, value in saved.items() if key != "sha256"}
     if (identity(body) != saved["sha256"] or saved["inputs"] != inputs or saved["checklist"] != checklist_seal
@@ -205,12 +223,11 @@ def restore_checkpoint(previous, inputs, checklist_seal, controls):
             or not review_scopes <= registered["policy"]["checks"].keys()):
         raise ValueError("SWE2_PREVIOUS_REVIEW_BINDING_CHANGED")
     root = previous / "baselines" / saved["baseline"]
-    current = read(root / "architecture_evidence.json")
+    current = json.loads(archive_bytes(root / "architecture_evidence.json", read_bytes=read_bytes))
     for field, name in VIEWS.items():
-        path = root / name
-        current[field] = path.read_text().strip() if path.is_file() else ""
-    current["decisions"] = (root / "software_architecture.md").read_text().strip()
-    verify_frozen(previous, saved["baseline"], current, inputs, checklist_seal)
+        current[field] = (archive_text(root / name, read_bytes=read_bytes, optional=True) or "").strip()
+    current["decisions"] = archive_text(root / "software_architecture.md", read_bytes=read_bytes).strip()
+    verify_frozen(previous, saved["baseline"], current, inputs, checklist_seal, read_bytes=read_bytes)
     return current, {**saved.get("reuse_candidates", {}), **saved["reviews"]}
 
 

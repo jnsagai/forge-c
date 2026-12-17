@@ -54,6 +54,9 @@ ADOPTION_HELD = "PRIVATE_ADOPTION_PROJECTION_UNVERIFIED"
 ADOPTION_COMMIT_UNKNOWN = "PRIVATE_ADOPTION_COMMIT_UNKNOWN"
 _ADOPTABLE_RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{1,127}")
 _STAGE_SLOT_CHANGED = "PRIVATE_PREPARED_INTAKE_SLOT_CHANGED"
+_INTAKE_RECEIPT_BYTES = 256 * 1024
+_INTAKE_RECEIPT_UNPROVEN = "PRIVATE_INTAKE_RECEIPT_UNPROVEN"
+_TERMINAL_UNOBSERVED = "PRIVATE_NATIVE_TERMINAL_UNOBSERVED"
 _HANDOFF_EXHAUSTED = "PRIVATE_PREPARED_LAUNCH_HANDOFF_EXHAUSTED"
 CLAIM_HELD = "PRIVATE_PREPARED_CLAIM_HELD"
 RESERVATION_HELD = "PRIVATE_PREPARED_RESERVATION_HELD"
@@ -108,6 +111,29 @@ class PreparedLaunch:
     source_revision: str
     claim_custody: _ClaimCustody | None = None
     denied_provider_url: str | None = None
+
+
+@dataclass(frozen=True)
+class _PrivateTerminalProof:
+    status: str
+    native_state: str
+    native_reason: str
+    run_id: str
+    instance_sha256: str
+    manifest_sha256: str
+    adoption_sha256: str
+    confirmation_sha256: str
+    send_fence_sha256: str
+    job_id: str
+    attempt_id: str
+    nonce: str
+    lease_epoch: int
+    receipt_directory_id: tuple[int, int]
+    receipt_id: tuple[int, int] | None
+    receipt_sha256: str | None
+    evidence_sha256: str | None
+    event_sequence: int | None
+    event_sha256: str | None
 
 
 class _LaunchSettlementRequired(QueueError):
@@ -169,10 +195,12 @@ class _Snapshot:
         self.root = root
         self.directories = {}
         self.directory_codes = {}
+        self.absent_directories = set()
+        self.directory_listings = {}
         self.files = {}
 
     @contextmanager
-    def directory(self, path, *, code=None):
+    def directory(self, path, *, code=None, optional=False):
         path = Path(path)
         parts = path.relative_to(self.root).parts
         _require(".." not in parts, INPUT_CHANGED)
@@ -185,6 +213,12 @@ class _Snapshot:
                     current /= name
                     try:
                         child = os.open(name, DIRECTORY_FLAGS, dir_fd=fd)
+                    except FileNotFoundError as exc:
+                        if optional and current not in self.directories:
+                            self.absent_directories.add(current)
+                            yield None
+                            return
+                        raise Refused(self._directory_code(current, code)) from exc
                     except OSError as exc:
                         raise Refused(self._directory_code(current, code)) from exc
                     os.close(fd)
@@ -202,13 +236,16 @@ class _Snapshot:
         info = os.fstat(fd)
         code = self._directory_code(path, override)
         _require(info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700, code)
+        _require(path not in self.absent_directories, code)
         identity = _identity(info)
         _require(self.directories.setdefault(path, identity) == identity, code)
 
     def read(self, path, *, limit=LIMIT, optional=False, mode=None, code=INPUT_CHANGED):
         try:
-            with self.directory(path.parent) as parent:
+            with self.directory(path.parent, optional=optional) as parent:
                 try:
+                    if parent is None:
+                        raise FileNotFoundError(path)
                     fd = os.open(path.name, FILE_FLAGS, dir_fd=parent)
                 except FileNotFoundError:
                     if not optional:
@@ -234,10 +271,33 @@ class _Snapshot:
         _require(self.files.setdefault(path, record) == record, code)
         return raw
 
+    def read_archive(self, path, *, optional=False):
+        from ..lrtx.request_measurement import MAX_REQUEST_BYTES
+
+        return self.read(path, limit=MAX_REQUEST_BYTES, optional=optional)
+
+    def archive_files(self, root):
+        found, pending = set(), [root]
+        while pending:
+            directory = pending.pop()
+            with self.directory(directory) as fd:
+                names = tuple(sorted(os.listdir(fd)))
+                _require(self.directory_listings.setdefault(directory, names) == names, INPUT_CHANGED)
+                for name in names:
+                    path = directory / name
+                    mode = os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode
+                    if stat.S_ISDIR(mode):
+                        pending.append(path)
+                    else:
+                        _require(stat.S_ISREG(mode), INPUT_CHANGED)
+                        found.add(path.relative_to(root).as_posix())
+        return found
+
     def recheck(self):
         for path in self.directories.copy():
-            with self.directory(path):
-                pass
+            with self.directory(path) as fd:
+                if path in self.directory_listings:
+                    _require(tuple(sorted(os.listdir(fd))) == self.directory_listings[path], INPUT_CHANGED)
         for path, (_, _, limit, optional, mode, code) in self.files.items():
             self.read(path, limit=limit, optional=optional, mode=mode, code=code)
 
@@ -419,7 +479,7 @@ def _checked_fabro(snapshot, record, denied_provider_url, expected_image=None):
         raise Refused(INSTANCE_CHANGED) from exc
 
 
-def _archive(snapshot, order):
+def _archive(snapshot, order, *, retain=False):
     from ..lrtx.swe3_sources import open_sources
 
     def location(key, leaf):
@@ -434,8 +494,9 @@ def _archive(snapshot, order):
     source = location("source", "workspace")
     with snapshot.directory(source.parent / "delivered"):
         pass
+    readers = {"read_bytes": snapshot.read_archive, "archive_files": snapshot.archive_files} if retain else {}
     try:
-        bundle = open_sources(architecture, source)
+        bundle = open_sources(architecture, source, **readers)
     except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
         raise Refused(INPUT_CHANGED) from exc
     handoff = bundle["handoff"]
@@ -1964,6 +2025,147 @@ def _retain_product_binding(stack, run, product, product_id):
     return verify
 
 
+def _adoption_confirmation(adoption, current, binding):
+    _require(current["kind"] == "confirmed" and adoption["binding_sha256"] == binding.sha256()
+             and adoption["confirmation_sha256"] == digest(current) and adoption["run_id"] == current["run_id"], ADOPTION_HELD)
+
+
+def _retain_intake_receipt(stack, stages):
+    name = "intake.json"
+    try:
+        fd = os.open(name, FILE_FLAGS, dir_fd=stages)
+    except FileNotFoundError:
+        def verify_absence():
+            _require(_private_entry(stages, name) is None, _STAGE_SLOT_CHANGED)
+
+        verify_absence()
+        return None, None, verify_absence
+    except OSError as exc:
+        raise Refused(_STAGE_SLOT_CHANGED) from exc
+    stack.callback(os.close, fd)
+    info = os.fstat(fd)
+    _require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+             and not info.st_mode & 0o022 and info.st_size <= _INTAKE_RECEIPT_BYTES, _STAGE_SLOT_CHANGED)
+    revision = _revision(info)
+    raw = os.pread(fd, info.st_size + 1, 0)
+    _require(len(raw) == info.st_size, _STAGE_SLOT_CHANGED)
+
+    def verify_receipt():
+        named = _private_entry(stages, name)
+        _require(named is not None and _revision(named) == _revision(os.fstat(fd)) == revision
+                 and os.pread(fd, len(raw) + 1, 0) == raw and _revision(os.fstat(fd)) == revision,
+                 _STAGE_SLOT_CHANGED)
+
+    verify_receipt()
+    return raw, _identity(info), verify_receipt
+
+
+def _intake_evidence_seal(raw, advertised, order_sha, expected_evidence):
+    if raw is None or sha256_bytes(raw) != advertised:
+        return None
+    try:
+        receipt = _object(raw, _INTAKE_RECEIPT_BYTES, _INTAKE_RECEIPT_UNPROVEN)
+        if (set(receipt) != {"order", "stage", "at", "evidence", "sha256"} or receipt["order"] != order_sha
+                or receipt["stage"] != "intake" or datetime.fromisoformat(receipt["at"]).utcoffset() != timedelta(0)
+                or canonical(receipt["evidence"]) != canonical(expected_evidence)
+                or receipt["sha256"] != digest(expected_evidence)):
+            return None
+    except (TypeError, ValueError, RecursionError, Refused):
+        return None
+    return receipt["sha256"]
+
+
+@contextmanager
+def _prepared_private_terminal_evidence(root, source, envelope, worker_grant):
+    """Keep the original operations fence through read-only terminal evidence consumption."""
+    from ..fabro.private_observation import observe_run
+    from ..lrtx.swe3_phase import intake_evidence
+    from ..lrtx.swe3_runtime import expected_runtime
+    from ..reliability.recovery import RecoveryError, SideEffectJournal, _check_private_observation
+    from . import product_job
+    from .private_native_dispatch import _credentials, _verify_venue
+
+    _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1", _QUEUE_UNAVAILABLE)
+    root = Path(root)
+    snapshot = _Snapshot(root)
+    with ExitStack() as stack, _queue_failures():
+        evidence, root_fd, verify_worker, max_queued = stack.enter_context(
+            _prepared_worker_authority(root, source, envelope, worker_grant, snapshot=snapshot))
+        journal = stack.enter_context(_journal_custody(root_fd, evidence.claim_custody))
+        journal.check_names()
+        directory = os.open("conductor", DIRECTORY_FLAGS, dir_fd=root_fd)
+        stack.callback(os.close, directory)
+        owner = _ParkedIntake(root, root_fd, directory, evidence, envelope, max_queued,
+                              lambda: _checked_launch_window(verify_worker))
+        fd, marker = stack.enter_context(owner._enrolled_queue())
+        projection = _read_live_send_fence(owner, fd, marker, require_live=False, allow_adopted=True)
+        adoption = projection.adoption
+        _require(adoption is not None, ADOPTION_HELD)
+        product = _launch_product(projection)
+        run = stack.enter_context(snapshot.directory(evidence.workspace / ".forge-run"))
+        stages = stack.enter_context(snapshot.directory(evidence.detail / "stages", code=_STAGE_SLOT_CHANGED))
+        product_id = product_job.verify_private_binding(run, product)
+        verify_product = _retain_product_binding(stack, run, product, product_id)
+        binding = _native_launch_binding(evidence, product, projection.receipt, fd, journal, stages, product_id)
+        cre_policy = _pinned_cre_policy(Path(source), evidence.source_revision)
+
+        def read_history():
+            try:
+                return _read_private_journal(journal, lambda conn: SideEffectJournal.private_confirmation_history(
+                    conn, binding, cre_policy))
+            except RecoveryError as exc:
+                raise Refused(str(exc)) from exc
+
+        historical = read_history()
+        _adoption_confirmation(adoption, historical[-1], binding)
+        order = _object(snapshot.read(evidence.detail / "order.json", limit=256 * 1024), 256 * 1024, INPUT_CHANGED)
+        bundle = _archive(snapshot, order, retain=True)
+        expected = intake_evidence(order, bundle, order["units"], expected_runtime())
+        _verify_venue(evidence.instance)
+        token, _ = _credentials(snapshot, evidence.instance)
+
+        def verify_custody():
+            current = _read_live_send_fence(owner, fd, marker, projection.receipt, require_live=False, allow_adopted=True)
+            _require(current.adoption == adoption, ADOPTION_HELD)
+            _require(read_history() == historical, JOURNAL_UNVERIFIED)
+            verify_product()
+
+        raw, receipt_id, verify_receipt = _retain_intake_receipt(stack, stages)
+        verify_custody()
+        verify_receipt()
+        observed = observe_run(evidence.instance, binding.expected, token=token, returned_id=adoption["run_id"],
+                               terminal_evidence=True)
+        _require(observed is not None and observed.terminal is not None, _TERMINAL_UNOBSERVED)
+        terminal = observed.terminal
+        intake = terminal.intake
+        seal = _intake_evidence_seal(raw, intake.receipt_sha256, order["order_sha256"], expected) if intake else None
+        status = "NATIVE_FAILED" if observed.native_state == "failed" else (
+            "VERIFIED_INTAKE" if seal is not None else _INTAKE_RECEIPT_UNPROVEN
+        )
+        proof = _PrivateTerminalProof(status, observed.native_state, terminal.reason, observed.run_id,
+                                      digest(asdict(evidence.instance)), evidence.manifest_sha256, digest(adoption),
+                                      adoption["confirmation_sha256"], digest(projection.receipt), adoption["job_id"],
+                                      adoption["attempt_id"], adoption["nonce"], adoption["lease_epoch"],
+                                      binding.receipt_directory_id, receipt_id, intake.receipt_sha256 if intake else None,
+                                      seal, intake.sequence if intake else None, intake.event_sha256 if intake else None)
+        active = True
+
+        def verify_consumption():
+            _require(active, _TERMINAL_UNOBSERVED)
+            verify_custody()
+            verify_receipt()
+            try:
+                _check_private_observation(binding, observed)
+            except RecoveryError as exc:
+                raise Refused(str(exc)) from exc
+
+        try:
+            verify_consumption()
+            yield proof, verify_consumption
+        finally:
+            active = False
+
+
 def _adopt_confirmed_native(owner, fd, marker, original, binding, observed, confirmed, verify_bound):
     from ..reliability.recovery import _check_private_observation
     from .execution_lifecycle import Executions
@@ -2119,9 +2321,7 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
             raise Refused(str(exc)) from exc
         current = historical[-1]
         if projection.adoption is not None:
-            _require(current["kind"] == "confirmed" and projection.adoption["binding_sha256"] == binding.sha256()
-                     and projection.adoption["confirmation_sha256"] == digest(current)
-                     and projection.adoption["run_id"] == current["run_id"], ADOPTION_HELD)
+            _adoption_confirmation(projection.adoption, current, binding)
         elif adopt and current["kind"] != "confirmed":
             return settlement("PRIVATE_LAUNCH_CONFIRMATION_REQUIRED")
         _verify_venue(evidence.instance)
