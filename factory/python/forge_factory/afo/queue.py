@@ -549,20 +549,24 @@ class Store:
     def acquire_lease(self, scope: str, owner: str, ttl: float, now: float | None = None) -> int | None:
         now = now or time.time()
         with self.tx() as c:
-            r = c.execute("SELECT * FROM afo_leases WHERE scope=?", (scope,)).fetchone()
-            if r is None:
-                c.execute("INSERT INTO afo_leases VALUES (?,?,?,?,?)", (scope, owner, 1, now + ttl, now))
-                return 1
-            if r["owner_id"] == owner and r["expires_epoch"] > now:
-                c.execute("UPDATE afo_leases SET expires_epoch=?, heartbeat_epoch=? WHERE scope=?", (now + ttl, now, scope))
-                return r["epoch"]
-            if r["expires_epoch"] <= now:  # takeover after expiry: new epoch fences the old holder out
-                c.execute(
-                    "UPDATE afo_leases SET owner_id=?, epoch=epoch+1, expires_epoch=?, heartbeat_epoch=? WHERE scope=?",
-                    (owner, now + ttl, now, scope),
-                )
-                return r["epoch"] + 1
-            return None
+            return self._acquire_lease_in(c, scope, owner, ttl, now)
+
+    @staticmethod
+    def _acquire_lease_in(c, scope: str, owner: str, ttl: float, now: float) -> int | None:
+        r = c.execute("SELECT * FROM afo_leases WHERE scope=?", (scope,)).fetchone()
+        if r is None:
+            c.execute("INSERT INTO afo_leases VALUES (?,?,?,?,?)", (scope, owner, 1, now + ttl, now))
+            return 1
+        if r["owner_id"] == owner and r["expires_epoch"] > now:
+            c.execute("UPDATE afo_leases SET expires_epoch=?, heartbeat_epoch=? WHERE scope=?", (now + ttl, now, scope))
+            return r["epoch"]
+        if r["expires_epoch"] <= now:  # takeover after expiry: new epoch fences the old holder out
+            c.execute(
+                "UPDATE afo_leases SET owner_id=?, epoch=epoch+1, expires_epoch=?, heartbeat_epoch=? WHERE scope=?",
+                (owner, now + ttl, now, scope),
+            )
+            return r["epoch"] + 1
+        return None
 
     def fence_ok(self, c, scope: str, epoch: int) -> bool:
         r = c.execute("SELECT epoch FROM afo_leases WHERE scope=?", (scope,)).fetchone()
@@ -677,60 +681,67 @@ class Store:
                 raise QueueError("PRIVATE_PREPARED_ROUTE_FENCED", oid)
             if not self.fence_ok(c, scope, epoch):
                 raise QueueError("FENCED", f"epoch {epoch} is stale")
-            busy = c.execute(
-                f"SELECT COUNT(*) FROM afo_work_orders WHERE state IN ({','.join('?' * len(ACTIVE_STATES))})",  # noqa: S608 - fixed SQL text, values bound
-                ACTIVE_STATES,
-            ).fetchone()[0]
-            if busy >= max_concurrent:
-                raise QueueError("CAPACITY", f"{busy} active >= {max_concurrent}")
-            if self.control_in(c).get("paused") == "1" or self.control_in(c).get("draining") == "1":
-                raise QueueError("PAUSED")
-            self._transition(
+            return self._admit_in(c, oid, epoch=epoch, policy_sha256=policy_sha256,
+                                  authorization_id=authorization_id, max_concurrent=max_concurrent,
+                                  qualification_ref=qualification_ref, recovery_plan_id=recovery_plan_id)
+
+    def _admit_in(self, c, oid: str, *, epoch: int, policy_sha256: str, authorization_id: str | None,
+                  max_concurrent: int, qualification_ref: str | None = None,
+                  recovery_plan_id: str | None = None) -> str:
+        busy = c.execute(
+            f"SELECT COUNT(*) FROM afo_work_orders WHERE state IN ({','.join('?' * len(ACTIVE_STATES))})",  # noqa: S608 - fixed SQL text, values bound
+            ACTIVE_STATES,
+        ).fetchone()[0]
+        if busy >= max_concurrent:
+            raise QueueError("CAPACITY", f"{busy} active >= {max_concurrent}")
+        if self.control_in(c).get("paused") == "1" or self.control_in(c).get("draining") == "1":
+            raise QueueError("PAUSED")
+        self._transition(
+            c,
+            oid,
+            "ADMITTED",
+            "scheduler admission",
+            admitted_utc=utc_now(),
+            fencing_epoch=epoch,
+            policy_sha256=policy_sha256,
+            authorization_id=authorization_id,
+        )
+        seq = c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM afo_attempts WHERE order_id=?", (oid,)).fetchone()[0]
+        aid = f"{oid}-a{seq}"
+        rec = {
+            "schema_version": "1.0",
+            "order_id": oid,
+            "attempt_id": aid,
+            "attempt_seq": seq,
+            "state": "PREPARED",
+            "workspace_ref": f"pending:{aid}",
+            "factory_revision": "pending",
+            "created_utc": utc_now(),
+            "fabro_run_id": None,
+            "fabro_server": None,
+            "recovery_plan_id": recovery_plan_id,
+            "exit_status": None,
+            "terminal_package_status": None,
+            "checkpoint_refs": [],
+            "evidence_refs": [qualification_ref] if qualification_ref else [],
+            "finished_utc": None,
+        }
+        contracts.require("attempt", rec)
+        c.execute(
+            "INSERT INTO afo_attempts (attempt_id, order_id, seq, state, record, created_utc) VALUES (?,?,?,?,?,?)",
+            (aid, oid, seq, "PREPARED", json.dumps(rec), rec["created_utc"]),
+        )
+        if qualification_ref:
+            self._event(
                 c,
+                "qualification_admitted",
                 oid,
-                "ADMITTED",
-                "scheduler admission",
-                admitted_utc=utc_now(),
-                fencing_epoch=epoch,
-                policy_sha256=policy_sha256,
-                authorization_id=authorization_id,
+                aid,
+                {"qualification_ref": qualification_ref, "purpose": "ROLE_PROTOCOL_FIXTURE_NO_PRODUCT_LAUNCH"},
             )
-            seq = c.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM afo_attempts WHERE order_id=?", (oid,)).fetchone()[0]
-            aid = f"{oid}-a{seq}"
-            rec = {
-                "schema_version": "1.0",
-                "order_id": oid,
-                "attempt_id": aid,
-                "attempt_seq": seq,
-                "state": "PREPARED",
-                "workspace_ref": f"pending:{aid}",
-                "factory_revision": "pending",
-                "created_utc": utc_now(),
-                "fabro_run_id": None,
-                "fabro_server": None,
-                "recovery_plan_id": recovery_plan_id,
-                "exit_status": None,
-                "terminal_package_status": None,
-                "checkpoint_refs": [],
-                "evidence_refs": [qualification_ref] if qualification_ref else [],
-                "finished_utc": None,
-            }
-            contracts.require("attempt", rec)
-            c.execute(
-                "INSERT INTO afo_attempts (attempt_id, order_id, seq, state, record, created_utc) VALUES (?,?,?,?,?,?)",
-                (aid, oid, seq, "PREPARED", json.dumps(rec), rec["created_utc"]),
-            )
-            if qualification_ref:
-                self._event(
-                    c,
-                    "qualification_admitted",
-                    oid,
-                    aid,
-                    {"qualification_ref": qualification_ref, "purpose": "ROLE_PROTOCOL_FIXTURE_NO_PRODUCT_LAUNCH"},
-                )
-            else:
-                self._enqueue(c, "FABRO_LAUNCH", f"launch:{aid}", oid, aid, epoch, {"attempt_id": aid})
-            return aid
+        else:
+            self._enqueue(c, "FABRO_LAUNCH", f"launch:{aid}", oid, aid, epoch, {"attempt_id": aid})
+        return aid
 
     @staticmethod
     def control_in(c) -> dict:

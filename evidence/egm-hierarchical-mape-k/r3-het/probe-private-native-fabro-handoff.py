@@ -27,7 +27,8 @@ from forge_factory.afo.execution_lifecycle import Executions
 from forge_factory.afo.mission_ledger import MissionLedger
 from forge_factory.afo.operations import Intent
 from forge_factory.afo.private_prepared_launch import (
-    FILE_FLAGS, _prepared_launch_authority, _private_connection, submit_prepared_launch, validate_prepared_launch,
+    FILE_FLAGS, _prepared_launch_authority, _prepared_worker_authority, _private_connection,
+    submit_prepared_launch, validate_prepared_launch,
 )
 from forge_factory.afo.queue import Store, order_id_for
 from forge_factory.common import REPO_ROOT, sha256_bytes, sha256_file
@@ -104,7 +105,48 @@ def prepare_package(root, architecture, archive, plantuml, port):
     return workspace, detail, worker, intent, epoch, native, manifests
 
 
-def signed_intake(root, detail, worker, intent, epoch, native, instance, plantuml):
+FIXTURE_WORKER_GRANT = "AUTH-PRIVATE-WORKER-FIXTURE"
+
+
+def enroll_fixture_worker(root, detail, worker, cohort, now, end):
+    directory = root / "authority"
+    worker_policy = yaml.safe_load((REPO_ROOT / "config/factory/heterogeneous-preflight.yaml").read_bytes())
+    worker_policy["enabled"] = True
+    worker_policy_path = directory / "worker.yaml"
+    worker_policy_path.write_text(yaml.safe_dump(worker_policy))
+    settings = yaml.safe_load(policy.POLICY_PATH.read_bytes())
+    settings.update(mode="PILOT", authorization_ref=FIXTURE_WORKER_GRANT)
+    policy_path = directory / "afo.yaml"
+    policy_path.write_text(yaml.safe_dump(settings))
+    cohort.update(afo_policy_sha256=sha256_bytes(canonical(settings)),
+                  worker_policy_sha256=sha256_file(worker_policy_path))
+    java = Path(shutil.which("java", path=TOOL_PATH)).resolve(strict=True)
+    cohort["toolchain"].update(java=str(java), java_sha256=sha256_file(java))
+    (directory / "manifest.json").write_bytes(canonical(cohort))
+    (worker / "worker.lock").touch()
+    key = root / "fixture-worker-key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
+    signers = directory / "allowed-signers"
+    signers.write_bytes(b"fixture-worker " + key.with_suffix(".pub").read_bytes())
+    ref = FIXTURE_WORKER_GRANT
+    grant = {"schema_version": "1.0", "authorization_id": ref, "approver": "fixture-worker", "mode": "PILOT",
+             "approval_evidence_ref": "fixture:joined-preflight-worker", "issued_utc": (now - timedelta(seconds=2)).isoformat(),
+             "expires_utc": end.isoformat(), "allowed_actions": ["het_preflight_check"],
+             "scope": {"order_ids": [cohort["work_order"]]}, "signature_ref": f"{ref}.sig",
+             "signed_runbook_ref": f"het-preflight:{heterogeneous_preflight.identity(cohort)}",
+             "policy_sha256": cohort["afo_policy_sha256"]}
+    grant_path = directory / f"{ref}.json"
+    grant_path.write_bytes(canonical(grant))
+    authz.sign(grant_path, key)
+    key.unlink()
+    key.with_suffix(".pub").unlink()
+    effective = policy.load(policy_path, auth_base=directory, allowed_signers=signers, log=False)
+    authority = swe3_preflight_cohort.CohortAuthority(effective, directory, policy_path, ref)
+    result = swe3_preflight_cohort.enroll_cohort(detail, worker / "preflight", authority)
+    assert result == {"status": "ENROLLED", "cohort": heterogeneous_preflight.identity(cohort)}
+
+
+def signed_intake(root, detail, worker, intent, epoch, native, instance, plantuml, *, enroll_worker=False):
     now = datetime.now(UTC)
     end = now + timedelta(minutes=5)
     cutoff = now + timedelta(minutes=3)
@@ -122,7 +164,10 @@ def signed_intake(root, detail, worker, intent, epoch, native, instance, plantum
               "toolchain": {"java": "/fixtures/java", "java_sha256": "0" * 64,
                             "jar": str(plantuml), "jar_sha256": sha256_file(plantuml)}}
     assert cohort.keys() == swe3_preflight_cohort.MANIFEST_FIELDS | {"resources", "toolchain"}
-    (root / "authority/manifest.json").write_bytes(canonical(cohort))
+    if enroll_worker:
+        enroll_fixture_worker(root, detail, worker, cohort, now, end)
+    else:
+        (root / "authority/manifest.json").write_bytes(canonical(cohort))
     grant_ref = "AUTH-PRIVATE-NATIVE-FIXTURE"
     request = {"schema_version": "1.0", "request_id": "PRIVATE-SEALED-INTAKE", "tenant_scope": "model-free-probe",
                "input_manifest_ref": "launch.json", "approved_by": "fixture", "authorization_ref": grant_ref,
@@ -446,6 +491,36 @@ def rehearse_bound_journal(root, primary, peer, binary, instance, data):
             "journal": rows, "audit_receipt_kinds": audits}
 
 
+def rehearse_worker_proof(root, primary, peer, instance, data):
+    _, detail, worker, intent, epoch, native, manifests = data
+    jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
+    request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True)
+    order_id, created = submit_prepared_launch(root, REPO_ROOT, request)
+    assert created
+    pinned = tuple((path.name, sha256_file(path)) for path in sorted(worker.iterdir()) if path.is_file())
+    with _prepared_worker_authority(root, REPO_ROOT, request, FIXTURE_WORKER_GRANT) as (evidence, _, recheck, _):
+        assert evidence.order_id == order_id and evidence.worker_output == worker / "preflight"
+        recheck()
+    for fabro in (primary, peer):
+        inventory = fabro[4].run_inventory()
+        assert inventory.fresh() and not inventory.rows
+    primary[0].terminate()
+    primary[0].wait(timeout=8)
+    try:
+        with _prepared_worker_authority(root, REPO_ROOT, request, FIXTURE_WORKER_GRANT):
+            raise RuntimeError("The joined proof accepted an exited original instance")
+    except Refused as exc:
+        assert exc.code in {"PRIVATE_FABRO_PROCESS_UNAVAILABLE", "PRIVATE_FABRO_INSTANCE_CHANGED"}, exc.code
+        negative = exc.code
+    assert pinned == tuple((path.name, sha256_file(path)) for path in sorted(worker.iterdir()) if path.is_file())
+    assert native["files"] == {name: sha256_file(path) for name, path in manifests.items()}
+    return {"schema": "forge-c/private-native-worker-proof/1", "source_revision": native["factory_revision"],
+            "order_id": order_id, "input_receipt": native["input_receipt"],
+            "worker_manifest_sha256": evidence.worker_manifest_sha256, "worker_records_unchanged": len(pinned),
+            "prepared_files_unchanged": len(manifests), "exited_original_refusal": negative,
+            "original_runs": 0, "peer_runs": 0}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
@@ -453,6 +528,7 @@ def main():
     exercise = parser.add_mutually_exclusive_group()
     exercise.add_argument("--park-only", action="store_true")
     exercise.add_argument("--bound-journal", action="store_true")
+    exercise.add_argument("--worker-proof", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -493,6 +569,8 @@ def main():
                 result = rehearse_parked_intake(root, primary, peer, captured, data)
             elif args.bound_journal:
                 result = rehearse_bound_journal(root, primary, peer, binary, captured, data)
+            elif args.worker_proof:
+                result = rehearse_worker_proof(root, primary, peer, captured, data)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port

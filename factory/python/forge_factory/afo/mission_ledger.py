@@ -42,27 +42,36 @@ class MissionLedger:
             "created_at": utc_now(),
         }
         with self.store.tx() as c:
-            old = c.execute("SELECT record FROM afo_missions WHERE mission_id=? OR lineage=?", (mission_id, lineage)).fetchone()
-            if old:
-                prior = json.loads(old[0])
-                if any(prior[k] != rec[k] for k in ("mission_id", "lineage", "limits", "authorization_ref")):
-                    raise Refused("MISSION_ALLOWANCE_RESET_FORBIDDEN")
-                return prior
-            c.execute("INSERT INTO afo_missions VALUES (?,?,?)", (mission_id, lineage, canonical(rec).decode()))
+            return self._register_in(c, rec)
+
+    @staticmethod
+    def _register_in(c, rec: dict) -> dict:
+        mission_id, lineage = rec["mission_id"], rec["lineage"]
+        old = c.execute("SELECT record FROM afo_missions WHERE mission_id=? OR lineage=?", (mission_id, lineage)).fetchone()
+        if old:
+            prior = json.loads(old[0])
+            if any(prior[k] != rec[k] for k in ("mission_id", "lineage", "limits", "authorization_ref")):
+                raise Refused("MISSION_ALLOWANCE_RESET_FORBIDDEN")
+            return prior
+        c.execute("INSERT INTO afo_missions VALUES (?,?,?)", (mission_id, lineage, canonical(rec).decode()))
         return rec
 
     def link(self, mission_id: str, order_id: str, *, continuation_of: str | None = None) -> None:
         with self.store.tx() as c:
-            if not c.execute("SELECT 1 FROM afo_missions WHERE mission_id=?", (mission_id,)).fetchone():
-                raise Refused("MISSION_NOT_REGISTERED")
-            if continuation_of:
-                parent = c.execute("SELECT mission_id FROM afo_mission_orders WHERE order_id=?", (continuation_of,)).fetchone()
-                if not parent or parent[0] != mission_id:
-                    raise Refused("CONTINUATION_LINEAGE_MISMATCH")
-            old = c.execute("SELECT mission_id FROM afo_mission_orders WHERE order_id=?", (order_id,)).fetchone()
-            if old and old[0] != mission_id:
-                raise Refused("ORDER_MISSION_REBIND_FORBIDDEN")
-            c.execute("INSERT OR IGNORE INTO afo_mission_orders VALUES (?,?)", (order_id, mission_id))
+            self._link_in(c, mission_id, order_id, continuation_of=continuation_of)
+
+    @staticmethod
+    def _link_in(c, mission_id: str, order_id: str, *, continuation_of: str | None = None) -> None:
+        if not c.execute("SELECT 1 FROM afo_missions WHERE mission_id=?", (mission_id,)).fetchone():
+            raise Refused("MISSION_NOT_REGISTERED")
+        if continuation_of:
+            parent = c.execute("SELECT mission_id FROM afo_mission_orders WHERE order_id=?", (continuation_of,)).fetchone()
+            if not parent or parent[0] != mission_id:
+                raise Refused("CONTINUATION_LINEAGE_MISMATCH")
+        old = c.execute("SELECT mission_id FROM afo_mission_orders WHERE order_id=?", (order_id,)).fetchone()
+        if old and old[0] != mission_id:
+            raise Refused("ORDER_MISSION_REBIND_FORBIDDEN")
+        c.execute("INSERT OR IGNORE INTO afo_mission_orders VALUES (?,?)", (order_id, mission_id))
 
     def for_order(self, order_id: str) -> str:
         with self.store.tx() as c:

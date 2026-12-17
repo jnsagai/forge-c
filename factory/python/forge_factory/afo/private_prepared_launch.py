@@ -59,6 +59,8 @@ class PreparedLaunch:
     operations_epoch: int
     instance: PrivateFabroInstance
     deadline_epoch_ms: int
+    worker_output: Path
+    worker_manifest_sha256: str
 
 
 def _require(condition, code):
@@ -427,7 +429,7 @@ def _prepared_files(snapshot, native, workspace, profile_id, paths, files, nodes
     return order
 
 
-def _worker_expiry(snapshot, manifest, order, detail):
+def _checked_worker(snapshot, manifest, order, detail):
     from ..lrtx import heterogeneous_preflight, swe3_preflight_cohort, swe3_preflight_progress
 
     pinned = manifest["worker"]
@@ -446,7 +448,7 @@ def _worker_expiry(snapshot, manifest, order, detail):
                    "parent_id": list(snapshot.directories[snapshot.root]), "detail_id": list(snapshot.directories[detail]),
                    "output_id": list(snapshot.directories[output])}
     _require(canonical(order["preflight"]) == canonical(binding), INPUT_CHANGED)
-    return worker["expires_epoch_ms"]
+    return worker["expires_epoch_ms"], output, pinned["cohort_manifest_sha256"]
 
 
 def _check_intent(snapshot, intent, authority_fd, epoch, lock_id):
@@ -480,13 +482,14 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
         raise Refused(AUTHORITY_CHANGED) from exc
     instance, image_revision = _checked_fabro(snapshot, manifest["fabro"], native["denied_provider_url"])
     order = _prepared_files(snapshot, native, workspace, envelope["model_profile"], paths, files, nodes)
-    worker_expiry = _worker_expiry(snapshot, manifest, order, detail)
+    worker_expiry, worker_output, worker_manifest_sha256 = _checked_worker(snapshot, manifest, order, detail)
     cutoff = manifest["expires_epoch_ms"]
     request_expiry = _epoch_ms(envelope["deadline_utc"]) if "deadline_utc" in envelope else cutoff
     _require(cutoff <= min(product_expiry, worker_expiry, request_expiry), EXPIRED)
     evidence = PreparedLaunch(envelope["manifest_sha256"], manifest["request"]["order_id"], native["work_order"],
                               workspace, detail, paths["graph"], paths["toml"], paths["hook_binding"], paths["workspace_manifest"],
-                              tuple(sorted(native["files"].items())), lock_id, epoch, instance, cutoff)
+                              tuple(sorted(native["files"].items())), lock_id, epoch, instance, cutoff,
+                              worker_output, worker_manifest_sha256)
     _checkout(source, native["factory_revision"])
     _archive(snapshot, order)
     _require(_environment(snapshot.root, source, native) == environment, INPUT_CHANGED)
@@ -531,6 +534,30 @@ def validate_prepared_launch(root, source, envelope):
     """Verify one sealed intake package before any queue or Fabro operation."""
     with _prepared_launch_authority(root, source, envelope) as (evidence, _, _, _):
         return evidence
+
+
+@contextmanager
+def _prepared_worker_authority(root, source, envelope, worker_grant):
+    """Join the signed prepared order to its current enrolled preflight worker."""
+    from ..fabro.private_observation import _revalidate
+    from ..lrtx.swe3_preflight_cohort import CohortAuthority, inspect_enrolled
+
+    with _prepared_launch_authority(root, source, envelope) as (evidence, root_fd, recheck, max_queued):
+        authority = Path(root) / "authority"
+        policy_path = authority / "afo.yaml"
+        effective = policy.load(policy_path, auth_base=authority, allowed_signers=authority / "allowed-signers", log=False)
+        _require(effective.authorization_id == worker_grant, AUTHORITY_CHANGED)
+        worker = CohortAuthority(effective, authority, policy_path, worker_grant)
+        with inspect_enrolled(evidence.detail, evidence.worker_output, worker,
+                              operations_lock_id=evidence.operations_lock_id,
+                              expected_manifest_sha256=evidence.worker_manifest_sha256) as (_, verify_worker):
+            def verify():
+                recheck()
+                verify_worker()
+                _revalidate(evidence.instance)
+
+            verify()
+            yield evidence, root_fd, verify, max_queued
 
 
 _QUEUE_NAME = "private-prepared.sqlite3"
