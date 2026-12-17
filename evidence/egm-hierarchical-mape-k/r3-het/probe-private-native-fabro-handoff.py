@@ -794,7 +794,7 @@ def expire_worker(*args, **kwargs):
     return result
 
 prepared._PrivateReservation.prepare_dispatch = expire_worker
-conductor.main()
+raise SystemExit(conductor.main())
 """], 1, action=last_action)
             assert late_refusals["worker_expiry"] == {"rejected": "PREFLIGHT_COHORT_EXPIRED"}
             assert snapshot("after-worker-expiry") == last_snapshot
