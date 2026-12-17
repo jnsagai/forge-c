@@ -64,7 +64,7 @@ The two probes ran on the combined baseline `53a581206b0f23c007aa370d87e8231937c
 
 The [AFO and CRE probe](probe-private-afo-lost-ack.py) used a fixture-signed `PILOT` launch scope, the real AFO queue, a finite mission, existing outbox dispatch, product job installation and the private CLI from the first probe. The controller exited after CLI acceptance and before returning an acknowledgment. A reopened AFO store still showed `IN_FLIGHT` and `DISPATCH_PENDING`. An injected unreachable view moved the command to `UNKNOWN` while retaining the lease. The CRE `NON_REPLAYABLE` launch entry was `PENDING` and decided `REQUIRES_OFFLINE_ATTENTION` for replay. The authenticated observer found one exact run on the original instance. Passing only its verified identity to the existing reconciliation adapter moved the AFO command to `ACKED` without a second run. After separately observing native terminal success and provider quiescence, the existing owner released the lease. The peer remained empty and the fixture had zero model tokens and denied-provider connections.
 
-These are synthetic marker rehearsals with a fixture controller callback. The callback demonstrates the existing interface and fault window. Phase B still needs the signed prepared SWE.3 intake validator, scoped AFO integration, and authenticated re-validation on every adoption and cancellation path. The probe does not establish a prepared-product launch, live snapshot attachment or EXP-001 outcome.
+At combined revision `53a58120`, these synthetic marker rehearsals used a fixture controller callback. The callback demonstrates the existing interface and fault window. Phase B still needs the signed prepared SWE.3 intake validator, scoped AFO integration, and authenticated re-validation on every adoption and cancellation path. The probe does not establish a prepared-product launch, live snapshot attachment or EXP-001 outcome.
 
 | Evidence identity | SHA-256 |
 | --- | --- |
@@ -99,7 +99,7 @@ PYTHONPATH=factory/python python3 "$FORGE_REVIEW_WORKTREE/evidence/egm-hierarchi
   --profile local-rtx-v2-omniverse2-ornith-q38-mtp3 --evidence "$PRIVATE_INTAKE_EVIDENCE_FILE"
 ```
 
-The two initial Stage 9 technical reviewers held the B1 design. The [resolution report](goldfish_review_report.md) preserves their findings and how the revised validator contract addresses them. Signed validation, native AFO launch, and the model-pair trial still require separate evidence.
+The initial Stage 9 technical reviewers held the B1 design before verifier implementation. The [resolution report](goldfish_review_report.md) preserves their findings and how the revised validator contract addresses them. This preparation review covered fixture inputs. The later B1 and sealed intake sections record subsequent evidence.
 
 ### Direct native intake and tool checks
 
@@ -117,7 +117,7 @@ Add `--tool-path "$PRIVATE_TOOL_PATH" --plantuml "$PINNED_PLANTUML_JAR"` to the 
 
 ### Signed manifest contract
 
-The [new Draft 2020-12 schema](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/private-prepared-launch.schema.json) covers the exact native, worker and Fabro identity records and no-inference intake purpose. Its contract tests passed all 24 cases, including all five prepared file hashes, the no-digest-cycle request shape, and reconstruction of the existing AFO envelope and order ID. The schema alone checks document shape. The planned descriptor and signature verifier is still open. Contract JUnit SHA-256 `577c57930d4006c8fcd2b375c6387ddbb6a58f6d6a5f51ec05f99b22be7193ac`.
+The [new Draft 2020-12 schema](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/private-prepared-launch.schema.json) covers the exact native, worker and Fabro identity records and no-inference intake purpose. Its contract tests passed all 24 cases, including all five prepared file hashes, the no-digest-cycle request shape, and reconstruction of the existing AFO envelope and order ID. The schema alone checks document shape. The subsequent B1 section records descriptor and signature verification separately. Contract JUnit SHA-256 `577c57930d4006c8fcd2b375c6387ddbb6a58f6d6a5f51ec05f99b22be7193ac`.
 
 The schema, AFO policy and queue regression ran 47 cases with 46 passing. The one failure was the existing shipped-policy test, which expects `PILOT` based on a signature file's existence even after that grant expires. The unchanged combined baseline reproduced the same failure. A separate read-only clock check confirmed the current policy permits the unmodified grant within its signed period and reports `AUTH_NOT_CURRENT` at expiry and now. No policy or grant was changed. Broader JUnit SHA-256 `d6cb682afd40991fe63dd12a1297c1dac6f9836f85ebbcfef13394e198289775`.
 
@@ -163,7 +163,7 @@ B1 is qualified for read-only native intake. The remaining HM-T09c scope is the 
 
 ### B2 integration dependency
 
-The existing dispatcher accepts `commands`, a `manifest_loader` and `name_for`. Its loader runs before the outbox claim and permanently quarantines the command on a refusal. B2 must leave an operations-lock collision pending through the existing owner's defer path and repeat validation at the irreversible-send boundary under the original lock. The worker's current `_authorized` helper acquires that same operations lock. B2 must reuse its verification under the original fence without recursively locking or enrolling a worker. Generic `product_job.from_native` and `Executions.reconcile` can both adopt based on native nonce observations, so the exact-instance check must guard both paths as well as dispatch and cancellation. The existing rehearsal covers a lost reply on a synthetic run. Authenticated dispatch of a sealed native order, model placement and EXP-001 still require their own evidence. [Dispatcher](../../../factory/python/forge_factory/afo/dispatch.py) · [Product-job adoption](../../../factory/python/forge_factory/afo/product_job.py) · [Runtime reconciliation](../../../factory/python/forge_factory/afo/execution_lifecycle.py)
+The existing dispatcher accepts `commands`, a `manifest_loader` and `name_for`. Its loader runs before the outbox claim and permanently quarantines the command on a refusal. B2 must leave an operations-lock collision pending through the existing owner's defer path and repeat validation at the irreversible-send boundary under the original lock. The worker's current `_authorized` helper acquires that same operations lock. B2 must reuse its verification under the original fence without recursively locking or enrolling a worker. Generic `product_job.from_native` and `Executions.reconcile` can both adopt based on native nonce observations, so the exact-instance check must guard both paths as well as dispatch and cancellation. This review assessed the pre-adapter source at `c0a86717`. The later sealed rehearsal below verifies the native intake fixture. Authenticated operational dispatch, model placement and EXP-001 remain separate acceptance items. [Dispatcher](../../../factory/python/forge_factory/afo/dispatch.py) · [Product-job adoption](../../../factory/python/forge_factory/afo/product_job.py) · [Runtime reconciliation](../../../factory/python/forge_factory/afo/execution_lifecycle.py)
 
 ## Sealed native AFO/Fabro rehearsal
 
@@ -194,4 +194,26 @@ env -u GIT_PAGER PATH=/usr/local/bin:/usr/bin GIT_OPTIONAL_LOCKS=0 PYTHONPATH="$
   --architecture "$APPROVED_SWE2_ARCHITECTURE" --plantuml "$PINNED_PLANTUML_JAR" --evidence "$PRIVATE_NATIVE_RESULT"
 ```
 
-The rehearsal verifies intake transport, native execution and recovery on disposable fixture credentials. It does not enroll the worker or qualify the live worker grant, alternate adoption consumers, cancellation or an operational B2 deployment. Those are acceptance tests in the [file-level B2 plan](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/het-private-dispatch.md).
+This rehearsal verifies intake transport, native execution and recovery on disposable fixture credentials. Enrolled worker authority, alternate adoption consumers, AFO cancellation and operational B2 deployment are still open. Those are acceptance tests in the [file-level B2 plan](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/het-private-dispatch.md).
+
+
+## Targeted Fabro cancellation transport
+
+The [cancellation probe](probe-private-fabro-cancel-lifecycle.py) ran with the qualified Phase A source `c0a86717` and the same pinned Fabro `0.362.0-nightly.0` executable. It ran two genuine disposable Fabro workflows on distinct instances inside a rootless loopback-only network namespace. The primary and peer were both running before the cancel. The original instance returned HTTP 202, then recorded `lifecycle.status.kind=failed` and `reason=cancelled`. The authenticated Phase A observer read the same original run as `failed`. The peer completed successfully and the primary used zero model tokens. The verified response informs B2's terminal mapping. Its AFO STOP, revocation, provider quiescence and lease settlement cases remain unqualified.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Cancellation probe | `63ab7f5a0d200eddd035959394548af03c531eb5da53e2227299bfe412842b01` |
+| Cancellation result JSON | `1ed252a57934b081b80d85de7880e63d7adb8699d47de1db55d251910ea138c1` |
+| Loopback-only Phase A regression JUnit | `7e31f0670e970f3b4dc5ca3aac94b1c678b772a7c503d4b46125a7c15437c14d` |
+
+From the combined worktree, use the same pinned Fabro binary and isolated Python environment as above. Write evidence to a fresh absolute filename outside the checkout.
+
+```bash
+PYTHONPATH="$PWD/factory/python" unshare --user --map-root-user --net -- \
+  sh -c 'ip link set lo up && exec "$@"' sh "$FACTORY_PYTHON" -B \
+  "$FORGE_REVIEW_WORKTREE/evidence/egm-hierarchical-mape-k/r3-het/probe-private-fabro-cancel-lifecycle.py" \
+  --binary "$PINNED_FABRO_BINARY" --evidence "$PRIVATE_CANCEL_RESULT"
+```
+
+All 29 Phase A cases passed in the same rootless network setup. The rootless user mapping represented existing root-owned tools as UID 65534, which the B1 ownership checks reject. A disposable OCI network-none control preserved regular operator UID 1000 and had loopback only. Its full intake trial reached Fabro with `workflow_error` and did not verify successful B1-to-Fabro operation in that venue. Both results preserve the existing ownership requirements and leave a host-ownership-preserving, fully rehearsed venue as a B2 qualification prerequisite.
