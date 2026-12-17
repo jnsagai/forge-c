@@ -38,6 +38,19 @@ _OBSERVATION_RETRY = {
     "PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE", "PRIVATE_FABRO_INVENTORY_STALE",
     "PRIVATE_FABRO_OBSERVATION_TIMEOUT",
 }
+_EXEC_GATE = """\
+import os
+import sys
+import time
+
+descriptor, monotonic, boottime, *arguments = sys.argv[1:]
+if time.monotonic() >= float(monotonic) or time.clock_gettime(time.CLOCK_BOOTTIME) >= float(boottime):
+    os._exit(124)
+try:
+    os.execv(f"/proc/self/fd/{int(descriptor)}", arguments)
+except OSError:
+    os._exit(125)
+"""
 
 
 def _ip_state(*args):
@@ -158,7 +171,9 @@ def _run_cli(arguments, fd, workspace, environment, deadline):
     if _remaining(deadline) <= 0:
         return EXPIRED
     try:
-        process = subprocess.Popen(arguments, executable=f"/proc/self/fd/{fd}", pass_fds=(fd,), cwd=workspace,
+        command = ["/proc/self/exe", "-I", "-S", "-B", "-c", _EXEC_GATE, str(fd),
+                   str(deadline[0]), str(deadline[1]), *arguments]
+        process = subprocess.Popen(command, executable="/proc/self/exe", pass_fds=(fd,), cwd=workspace,
                                    env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
@@ -172,7 +187,10 @@ def _run_cli(arguments, fd, workspace, environment, deadline):
             while (remaining := _remaining(deadline)) > 0:
                 if watch.poll(math.ceil(1000 * min(remaining, 0.25))):
                     if _remaining(deadline) > 0:
-                        return "PRIVATE_FABRO_CLI_EXIT" if process.wait() else None
+                        result = process.wait()
+                        if result == 125:
+                            return "PRIVATE_FABRO_SPAWN_FAILED"
+                        return "PRIVATE_FABRO_CLI_EXIT" if result else None
                     break
         finally:
             os.close(pidfd)

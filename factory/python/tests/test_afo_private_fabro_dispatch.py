@@ -6,6 +6,7 @@ import json
 import os
 import shutil
 import sqlite3
+import time
 from contextlib import ExitStack, closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -1517,6 +1518,26 @@ def test_cli_exhausted_absolute_deadline_prevents_spawn(monkeypatch, tmp_path):
 
     monkeypatch.setattr(sender.subprocess, "Popen", unexpected)
     assert sender._run_cli(["fabro"], 17, tmp_path, {}, (0, 0)) == sender.EXPIRED
+
+
+def test_spawn_delay_exhausts_child_gate_before_fabro_exec(tmp_path, monkeypatch):
+    marker = tmp_path / "launched"
+    binary = tmp_path / "command"
+    binary.write_text('#!/bin/sh\n: > "$1"\n')
+    binary.chmod(0o700)
+    original = sender.subprocess.Popen
+
+    def delayed(*args, **kwargs):
+        time.sleep(0.13)
+        process = original(*args, **kwargs)
+        os.waitid(os.P_PID, process.pid, os.WEXITED | os.WNOWAIT)
+        return process
+
+    monkeypatch.setattr(sender.subprocess, "Popen", delayed)
+    with binary.open("rb") as stream:
+        deadline = sender._deadline(0.1, *sender._clock())
+        assert sender._run_cli([str(binary), str(marker)], stream.fileno(), tmp_path, {}, deadline) == "PRIVATE_FABRO_CLI_TIMEOUT"
+    assert not marker.exists()
 
 
 def test_post_send_observation_tolerates_transient_catalog_registration(monkeypatch):
