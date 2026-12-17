@@ -8,7 +8,7 @@ import signal
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from ..afo.durable import Refused, strict_json
@@ -16,7 +16,8 @@ from ..afo.line_launcher import flock_holders
 from ..afo.operations import Intent
 from ..common import REPO_ROOT, sha256_bytes
 from . import heterogeneous_preflight as worker, pidfd, provider_process
-from . import swe3_preflight_cohort as cohort, swe3_preflight_progress as progress, swe3_preflight_systemd as manager
+from . import swe3_preflight_cohort as cohort, swe3_preflight_deadline as deadline
+from . import swe3_preflight_progress as progress, swe3_preflight_systemd as manager
 
 LAUNCH = "managed-launch.json"
 HELLO = "managed-worker.json"
@@ -56,9 +57,12 @@ def _template(argv):
 
 
 def _record_bytes(name, body):
-    if set(body) != RECORD_FIELDS[name]:
+    guarded_hello = name == HELLO and "timers" in body
+    fields = RECORD_FIELDS[name] | ({"timers"} if guarded_hello else set())
+    if set(body) != fields:
         raise Refused("PREFLIGHT_SERVICE_RECORD_INVALID", name)
-    raw = cohort._encode({"schema": f"forge-c/swe3-preflight-{name.removeprefix('managed-').removesuffix('.json')}/1", **body})
+    version = 2 if guarded_hello else 1
+    raw = cohort._encode({"schema": f"forge-c/swe3-preflight-{name.removeprefix('managed-').removesuffix('.json')}/{version}", **body})
     if len(raw) > cohort.SERVICE_RECORD_LIMIT:
         raise Refused("PREFLIGHT_SERVICE_RECORD_LIMIT")
     return raw
@@ -136,6 +140,22 @@ def _resource_settings(session, observed):
     return {"cpus": cpus, "memory_bytes": memory}
 
 
+def _absolute_budget(reservation, observed, clock_wall, clock_boot):
+    lifetime_ns = (reservation["runtime_ms"] + reservation["stop_grace_ms"]) * 1_000_000
+    wall_end = reservation["deadline_epoch_ms"] * 1_000_000
+    reserved_boot = reservation["reserved_boottime_ns"]
+    boot_end = reserved_boot + lifetime_ns
+    wall_elapsed = clock_wall - (wall_end - lifetime_ns)
+    boot_elapsed = clock_boot - reserved_boot
+    if (observed["boot_id"] != reservation["reserved_boot_id"] or min(wall_elapsed, boot_elapsed) < 0
+            or abs(wall_elapsed - boot_elapsed) > deadline.DRIFT_NS):
+        raise Refused("PREFLIGHT_DEADLINE_RESERVATION_CLOCK_CHANGED")
+    reserved_namespace = reservation["reserved_time_namespace"]
+    if deadline.namespace(os.getpid()) != reserved_namespace or deadline.namespace(observed["pid"]) != reserved_namespace:
+        raise Refused("PREFLIGHT_DEADLINE_NAMESPACE_CHANGED")
+    return min(wall_end - clock_wall, boot_end - clock_boot), boot_end
+
+
 def _dispatch_body(session, reservation, observed, resources, argv):
     clock_boot = _boot_ns()
     clock_wall = time.time_ns()
@@ -143,22 +163,36 @@ def _dispatch_body(session, reservation, observed, resources, argv):
     if _boot_ns() - clock_boot > CLOCK_DRIFT_NS:
         raise Refused("PREFLIGHT_SERVICE_CLOCK_CHANGED")
     remaining = reservation["deadline_epoch_ms"] * 1_000_000 - clock_wall
+    boot_end = clock_boot + remaining
+    absolute = reservation["schema"] == cohort.ABSOLUTE_INTENT_SCHEMA
+    if absolute:
+        remaining, boot_end = _absolute_budget(reservation, observed, clock_wall, clock_boot)
     runtime = min(reservation["runtime_ms"] * 1000, remaining // 1000 - reservation["stop_grace_ms"] * 1000
                   - ACTIVATION_US - TIMER_MARGIN_US)
     if runtime <= 1_000:
         raise Refused("PREFLIGHT_SERVICE_ACTIVATION_BUDGET")
+    settings = {**resources, "startup_us": STARTUP_US, "stop_us": reservation["stop_grace_ms"] * 1000, "runtime_us": runtime}
+    if absolute:
+        guard_lifetime = runtime * 1000 - deadline.DRIFT_NS
+        if guard_lifetime <= deadline.BRACKET_NS:
+            raise Refused("PREFLIGHT_SERVICE_ACTIVATION_BUDGET")
+        # Runtime already reserves the activation margin and full stop grace.
+        settings["guard_deadlines_ns"] = {"realtime": clock_wall + guard_lifetime, "boottime": clock_boot + guard_lifetime}
     return {"intent": reservation, "manager": observed, "argv_sha256": worker.identity(argv),
             "operations_lock": list(session.lock_identity), "worker_lock": _lock_file(session.fd),
             "worker_root_id": progress._directory_identity(session.fd),
-            "settings": {**resources, "startup_us": STARTUP_US, "stop_us": reservation["stop_grace_ms"] * 1000, "runtime_us": runtime},
+            "settings": settings,
             "claim_mono_us": start, "activation_cutoff_mono_us": start + ACTIVATION_US,
-            "claim_boot_ns": clock_boot, "claim_epoch_ns": clock_wall, "deadline_boot_ns": clock_boot + remaining,
+            "claim_boot_ns": clock_boot, "claim_epoch_ns": clock_wall, "deadline_boot_ns": boot_end,
             "storage_limit": session.manifest["limits"]["bytes"]}
 
 
 def _unchanged_manager(launch):
     if manager.manager_identity() != launch["manager"]:
         raise Refused("PREFLIGHT_SERVICE_MANAGER_CHANGED")
+    if launch["intent"]["schema"] == cohort.ABSOLUTE_INTENT_SCHEMA:
+        if deadline.namespace(launch["manager"]["pid"]) != launch["intent"]["reserved_time_namespace"]:
+            raise Refused("PREFLIGHT_DEADLINE_NAMESPACE_CHANGED")
 
 
 def _unit_sample(launch, argv):
@@ -212,8 +246,10 @@ def _observe(launch, argv):
 
 def start_gated(detail, output, authority, *, lifetime_ms):
     with cohort._authorized(detail, output, authority, enrolling=False) as session, session.locked():
-        if session.manifest["schema"] != cohort.MANAGED_MANIFEST_SCHEMA:
+        if session.manifest["schema"] not in cohort.SERVICE_MANIFEST_SCHEMAS:
             raise Refused("PREFLIGHT_SERVICE_SIGNED_RESOURCES_REQUIRED")
+        if session.manifest["schema"] == cohort.ABSOLUTE_MANIFEST_SCHEMA:
+            deadline._libc()
     reservation = cohort.reserve_attempt(detail, output, authority, lifetime_ms=lifetime_ms)["intent"]
     argv = _argv(detail, output, reservation["nonce"])
     with cohort._authorized(detail, output, authority, enrolling=False) as session:
@@ -240,6 +276,8 @@ def start_gated(detail, output, authority, *, lifetime_ms):
             _unchanged_manager(launch)
             with session.locked():
                 _future(launch)
+                if cutoffs := _guard_cutoffs(launch):
+                    deadline.require_future(cutoffs)
             if time.monotonic_ns() // 1000 >= launch["claim_mono_us"] + STARTUP_US:
                 return {"status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_SUBMISSION_WINDOW"}
             try:
@@ -262,7 +300,7 @@ def _bind(detail, output, authority, argv, launch):
     process = _observe(launch, argv)
     with cohort._authorized(detail, output, authority, enrolling=False) as session, session.locked() as (now, issued):
         _future(launch)
-        if session.manifest["schema"] != cohort.MANAGED_MANIFEST_SCHEMA or session.digest != launch["intent"]["cohort"]:
+        if session.manifest["schema"] not in cohort.SERVICE_MANIFEST_SCHEMAS or session.digest != launch["intent"]["cohort"]:
             raise Refused("PREFLIGHT_SERVICE_BINDING_CHANGED")
         records = cohort._inventory(session.fd, service=True)
         marker, initial = cohort._initial(session.manifest, session.digest)
@@ -273,6 +311,11 @@ def _bind(detail, output, authority, argv, launch):
         hello = _record(records, HELLO)
         if hello is None or hello["launch_sha256"] != launch["sha256"] or hello["process"] != process:
             raise Refused("PREFLIGHT_SERVICE_WORKER_HELLO_CHANGED")
+        cutoffs = _guard_cutoffs(launch)
+        if cutoffs:
+            _verify_guard(launch, process, hello, cutoffs)
+        elif "timers" in hello:
+            raise Refused("PREFLIGHT_DEADLINE_READBACK_INVALID")
         lock = progress._open_file(session.fd, "worker.lock", single_link=True)
         try:
             info = os.fstat(lock)
@@ -282,7 +325,38 @@ def _bind(detail, output, authority, argv, launch):
             os.close(lock)
         bound = _publish(session.fd, records, BOUND, {"launch_sha256": launch["sha256"], "worker_sha256": hello["sha256"], "process": process},
                          launch["storage_limit"])
+        if cutoffs:
+            deadline.require_future(cutoffs)
         return {"status": "BOUND", "invocation": bound}
+
+
+def _guard_cutoffs(launch):
+    cutoffs = launch["settings"].get("guard_deadlines_ns")
+    if launch["intent"]["schema"] == cohort.ABSOLUTE_INTENT_SCHEMA:
+        if (not isinstance(cutoffs, dict) or cutoffs.keys() != deadline.CLOCKS.keys()
+                or any(not cohort._positive(value) for value in cutoffs.values())):
+            raise Refused("PREFLIGHT_DEADLINE_GUARD_INVALID")
+    elif cutoffs is not None:
+        raise Refused("PREFLIGHT_DEADLINE_GUARD_INVALID")
+    return cutoffs
+
+
+def _verify_guard(launch, proof, hello, cutoffs):
+    deadline.require_future(cutoffs)
+    deadline.verify_readback(hello.get("timers"), cutoffs)
+    pid = proof["pid"]
+    if (deadline.namespace(os.getpid()) != launch["intent"]["reserved_time_namespace"]
+            or deadline.namespace(pid) != launch["intent"]["reserved_time_namespace"]):
+        raise Refused("PREFLIGHT_DEADLINE_NAMESPACE_CHANGED")
+    try:
+        timers = Path(f"/proc/{pid}/timers").read_text()
+    except OSError as exc:
+        raise Refused("PREFLIGHT_DEADLINE_PROCESS_TIMERS_INVALID") from exc
+    deadline.verify_process_timers(pid, timers)
+    current = provider_process.identity(pid)
+    if not current or current["state"] == "Z" or any(current[key] != proof[key] for key in ("start_ticks", "boot_id", "uid")):
+        raise Refused("PREFLIGHT_SERVICE_PROCESS_CHANGED")
+    deadline.require_future(cutoffs)
 
 
 def wait_entry(detail, output, nonce):
@@ -297,22 +371,31 @@ def wait_entry(detail, output, nonce):
         if (proof["pid"] != os.getpid() or proof["invocation"] != os.environ.get("INVOCATION_ID")
                 or launch["argv_sha256"] != worker.identity(argv)):
             raise Refused("PREFLIGHT_SERVICE_WAIT_IDENTITY_MISMATCH")
-        _future(launch)
-        with worker.lease(output.parent / "worker.lock", dir_fd=fd) as owned:
-            if not owned:
-                raise Refused("PREFLIGHT_SERVICE_WORKER_LEASE_BUSY")
-            with native.lock(blocking=False, single_link=True):
-                records = cohort._inventory(fd, service=True)
-                _future(launch)
-                if _scope_state(records, native) != launch or STOP in records or not _worker_custody(fd, launch):
-                    raise Refused("PREFLIGHT_SERVICE_WAIT_FENCED")
-                _publish(fd, records, HELLO, {"launch_sha256": launch["sha256"], "process": proof}, launch["storage_limit"])
-            while True:
-                try:
+        cutoffs = _guard_cutoffs(launch)
+        if cutoffs and deadline.namespace(os.getpid()) != launch["intent"]["reserved_time_namespace"]:
+            raise Refused("PREFLIGHT_DEADLINE_NAMESPACE_CHANGED")
+        with deadline.arm(cutoffs) if cutoffs else nullcontext() as readback:
+            if readback:
+                readback()
+            _future(launch)
+            with worker.lease(output.parent / "worker.lock", dir_fd=fd) as owned:
+                if not owned:
+                    raise Refused("PREFLIGHT_SERVICE_WORKER_LEASE_BUSY")
+                with native.lock(blocking=False, single_link=True):
+                    records = cohort._inventory(fd, service=True)
                     _future(launch)
-                except Refused:
-                    return 0
-                time.sleep(0.05)
+                    if _scope_state(records, native) != launch or STOP in records or not _worker_custody(fd, launch):
+                        raise Refused("PREFLIGHT_SERVICE_WAIT_FENCED")
+                    hello = {"launch_sha256": launch["sha256"], "process": proof}
+                    if readback:
+                        hello["timers"] = readback()
+                    _publish(fd, records, HELLO, hello, launch["storage_limit"])
+                while True:
+                    try:
+                        _future(launch)
+                    except Refused:
+                        return 0
+                    time.sleep(0.05)
 
 
 def _drained(proof):

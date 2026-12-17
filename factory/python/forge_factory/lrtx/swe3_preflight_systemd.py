@@ -17,7 +17,7 @@ CGROUP_ROOT = Path("/sys/fs/cgroup")
 UNIT_KEYS = ("Id", "ActiveState", "SubState", "InvocationID", "ActiveEnterTimestampMonotonic", "Transient")
 SERVICE_KEYS = ("MainPID", "ExecMainPID", "ControlGroup", "Type", "KillMode", "Restart", "RemainAfterExit",
                 "RuntimeMaxUSec", "TimeoutStartUSec", "TimeoutStopUSec", "MemoryMax", "ExecMainStartTimestampMonotonic",
-                "ExecMainExitTimestampMonotonic", "Result", "Slice", "ExecStart")
+                "ExecMainExitTimestampMonotonic", "ExecMainCode", "ExecMainStatus", "Result", "Slice", "ExecStart")
 
 
 def _bus(*args, timeout=1):

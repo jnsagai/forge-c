@@ -25,10 +25,10 @@ def managed(create_case):
         pytest.skip("Requires an isolated systemd user manager")
     cases = []
 
-    def prepare(*, native=False, resource=True, cap=131072, cpus=None):
+    def prepare(*, native=False, resource=True, cap=131072, cpus=None, absolute=False):
         cpus = cpus if cpus is not None else [min(os.sched_getaffinity(0))]
         options = {"cpu_ids": cpus, "memory_max_mib": 128} if resource else None
-        case = create_case(native=native, resources=options, retained_bytes=cap, elapsed_ms=12000)
+        case = create_case(native=native, resources=options, retained_bytes=cap, elapsed_ms=12000, absolute=absolute)
         cases.append(case)
         cohort.enroll_cohort(case.detail, case.output, case.authority)
         return case
@@ -126,6 +126,93 @@ def test_managed_wait_manager_times_out_a_suspended_worker(managed):
     tasks.save(case.root.parent / "managed-timeout-observation.json",
                {"manager": unit, "process": proof, "observed_runtime_us": runtime, "latest_exit_mono_us": latest})
     assert service.stop_gated(case.detail, case.output)["receipt"]["result"] == "timeout"
+    assert not list(case.output.iterdir())
+
+
+def test_absolute_managed_wait_kills_stopped_worker_before_manager_runtime(managed):
+    case = managed(native=True, absolute=True)
+    bound = service.start_gated(case.detail, case.output, case.authority, lifetime_ms=8500)
+    assert bound["status"] == "BOUND"
+    proof = bound["invocation"]["process"]
+    launch = tasks.read(case.root / service.LAUNCH)
+    hello = tasks.read(case.root / service.HELLO)
+    cutoffs = launch["settings"]["guard_deadlines_ns"]
+    assert hello["schema"] == "forge-c/swe3-preflight-worker/2"
+    service.deadline.verify_readback(hello["timers"], cutoffs)
+    descriptor = pidfd.open_pid(proof["pid"])
+    try:
+        pidfd.send_signal(descriptor, signal.SIGSTOP)
+        until = time.monotonic() + 1
+        while time.monotonic() < until and provider_process.identity(proof["pid"])["state"] != "T":
+            time.sleep(.025)
+        assert provider_process.identity(proof["pid"])["state"] == "T"
+    finally:
+        os.close(descriptor)
+    until = time.monotonic() + 8
+    while time.monotonic() < until:
+        unit = service.manager.unit(launch["manager"], launch["intent"]["unit"])
+        if unit and unit["ActiveState"] == "failed":
+            break
+        time.sleep(.025)
+    assert unit["InvocationID"] == proof["invocation"] and unit["Result"] == "signal"
+    assert unit["ExecMainCode"] == os.CLD_KILLED and unit["ExecMainStatus"] == signal.SIGKILL
+    earliest_relative_expiry = proof["activation_us"] + launch["settings"]["runtime_us"]
+    assert unit["ExecMainExitTimestampMonotonic"] < earliest_relative_expiry
+    assert service.stop_gated(case.detail, case.output)["receipt"]["invocation"] == proof["invocation"]
+    tasks.save(case.root.parent / "managed-absolute-observation.json",
+               {"manager": unit, "earliest_relative_expiry_us": earliest_relative_expiry, "proof": proof, "hello": hello})
+    assert not list(case.output.iterdir())
+
+
+@pytest.mark.parametrize("clock_step", [-700_000_000, 700_000_000])
+def test_absolute_intent_refuses_a_utc_step_between_reserve_and_claim(managed, monkeypatch, clock_step):
+    case = managed(absolute=True)
+    args = case.detail, case.output, case.authority
+    intent = cohort.reserve_attempt(*args, lifetime_ms=10000)["intent"]
+    assert intent["schema"] == cohort.ABSOLUTE_INTENT_SCHEMA
+    clock = time.time_ns
+    monkeypatch.setattr(service.time, "time_ns", lambda: clock() + clock_step)
+    monkeypatch.setattr(service.manager, "start", lambda *_: pytest.fail("mismatched clock reached dispatch"))
+    with pytest.raises(Refused, match="RESERVATION_CLOCK_CHANGED"):
+        service.start_gated(*args, lifetime_ms=10000)
+    assert tasks.read(case.root / cohort.STATE)["open_attempt"] == intent
+    assert not (case.root / service.LAUNCH).exists() and not list(case.output.iterdir())
+
+
+def test_absolute_intent_refuses_a_replacement_manager_time_namespace(managed, monkeypatch):
+    case = managed(absolute=True)
+    args = case.detail, case.output, case.authority
+    intent = cohort.reserve_attempt(*args, lifetime_ms=10000)["intent"]
+    manager_pid = service.manager.manager_identity()["pid"]
+    ns = service.deadline.namespace
+    monkeypatch.setattr(service.deadline, "namespace", lambda pid: [123, 123] if pid == manager_pid else ns(pid))
+    monkeypatch.setattr(service.manager, "start", lambda *_: pytest.fail("mismatched namespace reached dispatch"))
+    with pytest.raises(Refused, match="NAMESPACE_CHANGED"):
+        service.start_gated(*args, lifetime_ms=10000)
+    assert tasks.read(case.root / cohort.STATE)["open_attempt"] == intent
+    assert not (case.root / service.LAUNCH).exists()
+
+
+def test_absolute_worker_without_observable_timers_cannot_bind_or_resubmit(managed, monkeypatch):
+    case = managed(absolute=True)
+    original = service.manager.start
+    submitted = []
+
+    def observe_send(*args):
+        submitted.append(args[1])
+        return original(*args)
+
+    def missing_timers(pid, sample):
+        raise Refused("PREFLIGHT_DEADLINE_PROCESS_TIMERS_INVALID")
+
+    monkeypatch.setattr(service.manager, "start", observe_send)
+    monkeypatch.setattr(service.deadline, "verify_process_timers", missing_timers)
+    for _ in range(2):
+        with pytest.raises(Refused, match="PROCESS_TIMERS_INVALID"):
+            service.start_gated(case.detail, case.output, case.authority, lifetime_ms=11000)
+    state = tasks.read(case.root / cohort.STATE)
+    assert submitted == [state["open_attempt"]["unit"]] and state["attempts_reserved"] == 1
+    assert (case.root / service.HELLO).is_file() and not (case.root / service.BOUND).exists()
     assert not list(case.output.iterdir())
 
 

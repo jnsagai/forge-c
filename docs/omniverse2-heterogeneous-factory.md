@@ -128,6 +128,12 @@ The private tests use temporary owner grants and a local user manager. The ordin
 
 Source `920998837731c576c6d9489e607523529ae0788c` passed 663 regression cases without failures or skips, including the native interruption, replay and Inspector-equivalence fixtures. JUnit SHA-256 `064fcb7cbbf44ad6952d7e14a0dbd1ff69785d4ee466f0a3716e1790cb72dd9a`. The 41 AFO service and line startup cases passed with their default data-root configuration. All 15 static design checks passed. Independent correction verification exercised real lost-ack recovery, same-name replacement and lock contention at the final source. Independent JUnit SHA-256 `986b3f7151830ad0453cf4db6919a47a35e409b296ce3a80230d8b354985173c`. [Stage 9 review and reproduction](https://github.com/jnsagai/forge-c/pull/59)
 
+### Absolute expiry of the private wait process
+
+The version 3 signed cohort anchors its UTC and boot-time limits at reservation and verifies the same zero-offset time domain at dispatch and binding. The worker installs two Linux one-shot timers before it takes its lease. It records readback against the sealed cutoffs, and the controller observes both timer configurations on the verified main PID before writing the invocation receipt. Systemd retains the relative timeout and the existing process-group cleanup behavior. Earlier signed manifest formats remain supported.
+
+The guest power and clock-step fixture qualifies the underlying kernel mechanism. The native managed-worker fixture checks that a stopped worker receives the timer signal before the manager runtime timeout, that the original invocation is retained and that its cgroup drains. Physical reaping may wait for host resume or manager recovery. Missing proof keeps the attempt reserved. The managed entry still performs zero checkpoint checks and produces no Inspector attachment. [Deadline contract and evidence](https://github.com/jnsagai/forge-c/pull/59)
+
 ## Isolated rehearsal and rollback
 
 Use a private isolated copy of the native order and its bound inputs. Copy `config/factory/heterogeneous-preflight.yaml` into that worker's root and enable only the copy. Start the optional tool without an outer `flock`; it takes the existing worker root lock itself. Use a scoped launcher timeout for any subprocess that outlives the cooperative cycle limit.
