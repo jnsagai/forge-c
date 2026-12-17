@@ -120,3 +120,47 @@ Add `--tool-path "$PRIVATE_TOOL_PATH" --plantuml "$PINNED_PLANTUML_JAR"` to the 
 The [new Draft 2020-12 schema](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/private-prepared-launch.schema.json) covers the exact native, worker and Fabro identity records and no-inference intake purpose. Its contract tests passed all 24 cases, including all five prepared file hashes, the no-digest-cycle request shape, and reconstruction of the existing AFO envelope and order ID. The schema alone checks document shape. The planned descriptor and signature verifier is still open. Contract JUnit SHA-256 `577c57930d4006c8fcd2b375c6387ddbb6a58f6d6a5f51ec05f99b22be7193ac`.
 
 The schema, AFO policy and queue regression ran 47 cases with 46 passing. The one failure was the existing shipped-policy test, which expects `PILOT` based on a signature file's existence even after that grant expires. The unchanged combined baseline reproduced the same failure. A separate read-only clock check confirmed the current policy permits the unmodified grant within its signed period and reports `AUTH_NOT_CURRENT` at expiry and now. No policy or grant was changed. Broader JUnit SHA-256 `d6cb682afd40991fe63dd12a1297c1dac6f9836f85ebbcfef13394e198289775`.
+
+## Phase B1 read-only verifier
+
+PR #59 source `f02eae0d7cb4201edd8a872e135b99feb5bd376f` implements `validate_prepared_launch` with the existing AFO envelope, signed policy and operations fence. The approved input and generated program checks use the existing SWE.3 source reader, producer field list, graph and TOML renderers. The verification target combined both draft substrates at `c0a867171ea2cc16471511aa8e9c6ee3d75adc66` on top of `53a581206b0f23c007aa370d87e8231937c7afab`.
+
+The fixture used the accepted SWE.2 and SWE.1 archive, an isolated OpenSSH key and operations record, and local executable and SQLite file identities. A successful result matched the ordinary read-only AFO intake order ID. The checkout index and the private tree had identical bytes and mtimes before and after the read. The fixture reserves local ports without listening and intercepts Python outbound connection calls. It does not create an AFO order row, a managed worker invocation or a Fabro run. It verifies database custody at the file boundary without treating the fixture as a live server.
+
+The first independent code review held source `08512997` for tool and interpreter ordering, malformed nested input, refusal attribution and missing race tests. The bounded recheck held `68e8a0bf` on the remaining path alias, running-interpreter identity, malformed accepted-source reader and lock/storage attribution cases. The correction pins the canonical root-owned command path and checks the interpreter against the running process image before Git or OpenSSH, scopes failures at those boundaries and translates malformed archive shapes. It also checks the product grant's lower time bound at the final fence. The final suite exercises re-signed worker path and descriptor inconsistencies, late worker changes, taken and missing operations locks, clock rollback and the actual same-commit checkout safety cases.
+
+Initial fixture runs on this workstation filled default disk scratch and falsely attributed unrelated inbound traffic on disposable listeners to the verifier. On the earlier `68e8a0bf` pin, the revised fixture and independent process-tree trace passed 63 tests and recorded zero IPv4 or IPv6 connection calls. The final fixture deletes its copied inputs and fixture-only signing key after each case. Use explicit external scratch and a canonical tool path for a reproducible clean run.
+
+```bash
+export TMPDIR="$PRIVATE_TEST_SCRATCH/temporary"
+mkdir -p "$TMPDIR"
+env -u GIT_PAGER -u SSH_AUTH_SOCK \
+  PATH=/usr/local/bin:/usr/bin GIT_OPTIONAL_LOCKS=0 \
+  PYTHONPATH="$PWD/factory/python" FORGE_HET_NATIVE_REVIEW_ARCHITECTURE="$APPROVED_SWE2_ARCHITECTURE" \
+  "$FACTORY_PYTHON" -B -X "pycache_prefix=$PRIVATE_TEST_SCRATCH/empty-bytecode" -m pytest -q -o addopts= \
+  --basetemp "$PRIVATE_TEST_SCRATCH/pytest" factory/python/tests/test_afo_private_prepared_launch.py \
+  --junitxml="$PRIVATE_TEST_SCRATCH/prepared-intake.xml"
+```
+
+Both the parent and a fresh-context Goldfish ran the final suite on `c0a86717`. Each passed all 69 cases, including 43 using the native archive, with zero failures or skips. The independent process-tree trace recorded zero IPv4 or IPv6 connection attempts.
+
+| Evidence identity | SHA-256 |
+| --- | --- |
+| Parent JUnit | `ba517d9ec80669244d63dd195e132f94cc0609369a53dfa813a1ad496ac24e94` |
+| Independent JUnit | `7806fd84839695bcf65d53b87f85f5ebf2af849f9ed45b904471a5a722fbb794` |
+| Independent process-tree connection trace | `8294c8197bff1745c93a19bd3f2df3b107ce7b35b34d1be2b6b28b375041ebca` |
+
+The separate regression covered policy, queue, disposable Fabro observation and the existing managed preflight selection. All 81 selected cases passed on their final observed attempt. Eight cases initially stopped at the existing managed-worker memory reserve, then passed in smaller reruns on the same source with the same guard. A private scratch data root on a separately mounted local volume let the original durability check run. The previously reproduced expired shipped-grant assertion was deselected from this regression.
+
+| Regression evidence | JUnit SHA-256 |
+| --- | --- |
+| Main run on private mounted storage | `e292346d0c8e63e2a532d90706ab7a0d4a2959f28b860ee8fadf445a5a53ce48` |
+| Managed selection retry, eight cases | `408b86b537eb63dbcf64b3471815063bc59ac0ed129c866ee99781fa5a3d3b1b` |
+| Managed selection retry, two cases | `989218d78ff6aa60f9ec8a83439b4919bf86f678145b384f6acc291460de110f` |
+| Final single case | `d9ee6a549ccc10e447c99c7de4f579409a4fb953e9e23d043773a600fc870970` |
+
+B1 is qualified for read-only native intake. The remaining HM-T09c scope is the authenticated dispatch, adoption and live advisory attachment.
+
+### B2 integration dependency
+
+The existing dispatcher accepts `commands`, a `manifest_loader` and `name_for`. Its loader runs before the outbox claim and permanently quarantines the command on a refusal. B2 must leave an operations-lock collision pending through the existing owner's defer path and repeat validation at the irreversible-send boundary under the original lock. The worker's current `_authorized` helper acquires that same operations lock. B2 must reuse its verification under the original fence without recursively locking or enrolling a worker. Generic `product_job.from_native` and `Executions.reconcile` can both adopt based on native nonce observations, so the exact-instance check must guard both paths as well as dispatch and cancellation. The existing rehearsal covers a lost reply on a synthetic run. Authenticated dispatch of a sealed native order, model placement and EXP-001 still require their own evidence. [Dispatcher](../../../factory/python/forge_factory/afo/dispatch.py) · [Product-job adoption](../../../factory/python/forge_factory/afo/product_job.py) · [Runtime reconciliation](../../../factory/python/forge_factory/afo/execution_lifecycle.py)
