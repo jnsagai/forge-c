@@ -674,26 +674,29 @@ class Store:
                 for r in c.execute("SELECT * FROM afo_attempts WHERE order_id=? ORDER BY seq", (oid,))
             ]
 
+    def _attempt_transition(self, c, aid: str, to: str, **record_fields) -> None:
+        r = c.execute("SELECT * FROM afo_attempts WHERE attempt_id=?", (aid,)).fetchone()
+        if r is None:
+            raise QueueError("NO_SUCH_ATTEMPT", aid)
+        if r["state"] == to:
+            return
+        if to not in ATTEMPT_EDGES.get(r["state"], set()):
+            raise QueueError(
+                "ATTEMPT_TRANSITION_DENIED",
+                f"{r['state']}->{to}",
+                ("attempt_transition_denied", r["order_id"], aid, {"from": r["state"], "to": to}, "WARN"),
+            )
+        rec = {**json.loads(r["record"]), **record_fields, "state": to}
+        contracts.require("attempt", rec)
+        c.execute(
+            "UPDATE afo_attempts SET state=?, record=?, finished_utc=? WHERE attempt_id=?",
+            (to, json.dumps(rec), rec.get("finished_utc"), aid),
+        )
+        self._event(c, f"attempt:{to}", r["order_id"], aid, {"from": r["state"]})
+
     def attempt_transition(self, aid: str, to: str, **record_fields) -> None:
         with self.tx() as c:
-            r = c.execute("SELECT * FROM afo_attempts WHERE attempt_id=?", (aid,)).fetchone()
-            if r is None:
-                raise QueueError("NO_SUCH_ATTEMPT", aid)
-            if r["state"] == to:
-                return
-            if to not in ATTEMPT_EDGES.get(r["state"], set()):
-                raise QueueError(
-                    "ATTEMPT_TRANSITION_DENIED",
-                    f"{r['state']}->{to}",
-                    ("attempt_transition_denied", r["order_id"], aid, {"from": r["state"], "to": to}, "WARN"),
-                )
-            rec = {**json.loads(r["record"]), **record_fields, "state": to}
-            contracts.require("attempt", rec)
-            c.execute(
-                "UPDATE afo_attempts SET state=?, record=?, finished_utc=? WHERE attempt_id=?",
-                (to, json.dumps(rec), rec.get("finished_utc"), aid),
-            )
-            self._event(c, f"attempt:{to}", r["order_id"], aid, {"from": r["state"]})
+            self._attempt_transition(c, aid, to, **record_fields)
 
     # -- external factory change (T051) and maintainer proposals (T048) ------------------------------------------
     def expire_waiting(self, ttl_s: float, now: float | None = None) -> list[str]:
