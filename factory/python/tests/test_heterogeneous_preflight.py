@@ -171,12 +171,13 @@ def test_inspection_consumes_only_matching_sealed_evidence(lane):
     assert inspection_evidence(order["order_sha256"], {operation: approved_before}, output) is None
 
 
-def test_offline_comparison_reports_identical_evidence_and_no_delivery_rate(lane, tmp_path):
+def test_offline_comparison_reports_identical_evidence_and_no_delivery_rate(lane, tmp_path, monkeypatch):
     from benchmark_heterogeneous_preflight import compare
 
     _, detail, _, policy, _, write = lane
     write("LL_Serial_Read")
-    result = compare(detail, policy, tmp_path / "replay.json", repeats=3, max_cycles=3)
+    monkeypatch.chdir(tmp_path)
+    result = compare(detail, policy, Path("replay.json"), repeats=3, max_cycles=3)
     assert result["all_equivalent"]
     assert result["accepted_factory_artifacts_per_hour"] is None
     assert {row["lane"]["cycles"] for row in result["rows"]} == {2}
@@ -262,6 +263,24 @@ def test_benchmark_refuses_replaced_report_parent(lane, tmp_path, monkeypatch, c
         benchmark.main()
     assert exc.value.code == 2 and "PREFLIGHT_MANAGED_ROOT_REQUIRES_ADMISSION" in capsys.readouterr().err
     assert not list(managed.iterdir())
+
+
+def test_benchmark_refuses_a_link_to_another_ordinary_report(lane, tmp_path, monkeypatch, capsys):
+    import benchmark_heterogeneous_preflight as benchmark
+
+    _, _, _, policy, *_ = lane
+    native_detail = tmp_path / "orders" / "REPLAY" / "detailed-design"
+    native_detail.mkdir(parents=True)
+    expected_parent = tmp_path / "actual-report"
+    expected_parent.mkdir()
+    target = expected_parent / "other.json"
+    alias = tmp_path / "alias.json"
+    alias.symlink_to(target)
+    monkeypatch.setattr(sys, "argv", ["benchmark", str(native_detail), "--policy", str(policy), "--output", str(alias)])
+    with pytest.raises(SystemExit) as exc:
+        benchmark.main()
+    assert exc.value.code == 2 and "Linked preflight directory" in capsys.readouterr().err
+    assert alias.is_symlink() and not target.exists() and not (tmp_path / target.name).exists()
 
 
 def test_ordinary_entry_point_and_paired_unit_share_worker_lease(lane, tmp_path, monkeypatch):
@@ -576,8 +595,8 @@ def test_preflight_selection_requires_exact_completion_failure_order(lane, monke
             inject.setattr(worker.design, "specification_behavior_issues", fail_check)
             assert worker.run_lane(detail, output, policy)["status"] == "FAILED"
     attempts = set((output / "attempts").glob("*.json"))
-    immutable = worker.immutable_json
-    save = tasks.save
+    immutable = worker._save_attempt
+    save = worker._save_result
 
     def interrupt_attempt(path, value):
         if boundary == "attempt-before-link":
@@ -598,8 +617,8 @@ def test_preflight_selection_requires_exact_completion_failure_order(lane, monke
         if path == failure_marker and boundary == "failure-marker-after-replace":
             raise OSError("fixture failure after the failure marker replaces the prior record")
 
-    monkeypatch.setattr(worker, "immutable_json", interrupt_attempt)
-    monkeypatch.setattr(tasks, "save", interrupt_projection)
+    monkeypatch.setattr(worker, "_save_attempt", interrupt_attempt)
+    monkeypatch.setattr(worker, "_save_result", interrupt_projection)
     result = worker.run_lane(detail, output, policy)
     reason = {
         "attempt": "PREFLIGHT_ATTEMPT_WRITE_FAILED",
@@ -631,20 +650,39 @@ def test_preflight_selection_requires_exact_completion_and_current_boundary(lane
     previous = marker.read_bytes()
     attempts = set((output / "attempts").glob("*.json"))
     write("LL_Serial_Reset", "Use the revised source.")
-    persist = worker.immutable_json
+    persist = worker._save_attempt
 
     def finish_order_after_attempt(path, value):
         result = persist(path, value)
         tasks.save(detail / "offline_gap.json", {"fixture": "order closed after check completion"})
         return result
 
-    monkeypatch.setattr(worker, "immutable_json", finish_order_after_attempt)
+    monkeypatch.setattr(worker, "_save_attempt", finish_order_after_attempt)
     stopped = worker.run_lane(detail, output, policy, active_only=True)
     assert stopped["status"] == "CANCELLED"
     assert stopped["reason"] == "NATIVE_WORK_ORDER_FINISHED"
     recorded, = set((output / "attempts").glob("*.json")) - attempts
     assert worker.read_sealed(recorded)["status"] == "PASS"
     assert marker.read_bytes() == previous
+
+
+def test_optional_lane_refuses_output_substitution_at_pointer_publication(lane, tmp_path, monkeypatch):
+    worker, detail, output, policy, *_ = lane
+    managed = tmp_path / (MANAGED_ROOT_PREFIX + "0" * 32)
+    managed.mkdir(mode=0o700)
+    save = worker._save_result
+
+    def redirect(path, record):
+        if path.name == "latest.json":
+            path.parent.rename(path.parent.with_name("selected-report"))
+            path.parent.symlink_to(managed, target_is_directory=True)
+        return save(path, record)
+
+    monkeypatch.setattr(worker, "_save_result", redirect)
+    outcome = worker.run_lane(detail, output, policy)
+    assert (outcome["status"], outcome["reason"]) == ("FAILED", "PREFLIGHT_POINTER_WRITE_FAILED")
+    assert len(list((output / "attempts").glob("*.json"))) == 1
+    assert not list(managed.iterdir())
 
 
 def test_native_worker_exit_before_attempt_keeps_report_unselected(tmp_path, monkeypatch):
@@ -692,9 +730,7 @@ def interrupt_attempt(writer):
         return writer(path, value)
     return write
 
-worker.tasks.save = interrupt_attempt(worker.tasks.save)
-if hasattr(worker, 'immutable_json'):
-    worker.immutable_json = interrupt_attempt(worker.immutable_json)
+worker._save_attempt = interrupt_attempt(worker._save_attempt)
 worker.run_lane(detail, output, policy)
 """
     args = list(map(str, (detail, output, policy_path)))

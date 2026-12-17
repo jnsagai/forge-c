@@ -70,19 +70,28 @@ def _result_directory(path):
         os.close(os.open(path.name, flags, dir_fd=parent))
 
 
-def _result_record(path):
+def _result_record(path, *, sync=False):
     require_ordinary_output(path)
     with progress._directory(path.parent) as directory:
         try:
-            return read_sealed(path.name, dir_fd=directory)
+            record = read_sealed(path.name, sync=sync, dir_fd=directory)
         except FileNotFoundError:
             return None
+        if sync:
+            os.fsync(directory)
+        return record
 
 
 def _save_result(path, record):
     require_ordinary_output(path)
     with progress._directory(path.parent) as directory:
         progress._save(directory, path.name, record)
+
+
+def _save_attempt(path, record):
+    require_ordinary_output(path)
+    with progress._directory(path.parent) as directory:
+        immutable_json(Path(f"/proc/self/fd/{directory}") / path.name, record)
 
 
 def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
@@ -235,9 +244,7 @@ def run_lane(detail, output, policy_path, *, active_only=False):
                 continue
         input_version = tasks.identity({"workspace": str(detail), "policy": policy.model_dump(), "stages": observed})
         try:
-            previous = read_sealed(failure_path)
-        except FileNotFoundError:
-            previous = {}
+            previous = _result_record(failure_path) or {}
         except (OSError, ValueError):
             return {"status": "FAILURE_LEDGER_INVALID", "backend": "cpu", "model_calls": 0}
         consecutive = previous.get("failures", 0) if previous.get("input_version") == input_version else 0
@@ -264,14 +271,9 @@ def run_lane(detail, output, policy_path, *, active_only=False):
             if report.get("sha256"):
                 record["input_sha256"] = report["input"]
                 location = output / report["order"]
-                original_report = read_sealed(location / f"{report['input']}.json", sync=True)
-                if not completion_matches(original_report, record):
+                original_report = _result_record(location / f"{report['input']}.json", sync=True)
+                if original_report is None or not completion_matches(original_report, record):
                     raise SnapshotChanged("PREFLIGHT_REPORT_SCOPE_MISMATCH")
-                directory_fd = os.open(location, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-                try:
-                    os.fsync(directory_fd)
-                finally:
-                    os.close(directory_fd)
                 boundary()
         except CycleCancelled as exc:
             record.update(status="CANCELLED", reason=str(exc))
@@ -284,7 +286,7 @@ def run_lane(detail, output, policy_path, *, active_only=False):
         record.update(finished_at=utc_now(), elapsed_seconds=round(time.monotonic() - started, 6))
         witness = tasks.identity(record)
         try:
-            immutable_json(output / "attempts" / f"{attempt}.json", {**record, "sha256": witness})
+            _save_attempt(output / "attempts" / f"{attempt}.json", {**record, "sha256": witness})
         except (OSError, ValueError):
             record.update(status="FAILED", reason="PREFLIGHT_ATTEMPT_WRITE_FAILED")
         if record["status"] in COMPLETE:
@@ -292,7 +294,7 @@ def run_lane(detail, output, policy_path, *, active_only=False):
                        "receipt": record["evidence_sha256"], "attempt": attempt, "attempt_sha256": witness}
             try:
                 boundary()
-                tasks.save(output / record["order"] / "latest.json", {**pointer, "sha256": tasks.identity(pointer)})
+                _save_result(output / record["order"] / "latest.json", {**pointer, "sha256": tasks.identity(pointer)})
             except CycleCancelled as exc:
                 record.update(status="CANCELLED", reason=str(exc))
             except CycleTimeout as exc:
@@ -303,7 +305,7 @@ def run_lane(detail, output, policy_path, *, active_only=False):
         if failed or consecutive:
             marker = {"input_version": input_version, "failures": consecutive + 1 if failed else 0, "attempt": attempt}
             try:
-                tasks.save(failure_path, {**marker, "sha256": tasks.identity(marker)})
+                _save_result(failure_path, {**marker, "sha256": tasks.identity(marker)})
             except (OSError, ValueError):
                 record.update(status="FAILED", reason="PREFLIGHT_FAILURE_LEDGER_WRITE_FAILED")
         return record
