@@ -32,3 +32,23 @@ Combined source `b3a9b9a4e989ae8b55253c8a4e25525a29950f07` passed 81 signed inta
 | Parked CLI probe | da8e0145b194c81bc76951c159bc4e21364e44730dfef93774fdcd4b56cdc183 |
 | Venue report | 8c6477883c44aea664a2ab1839fded5c57251d23e04d94d0d6d74120fb6f2c15 |
 | Isolated process trace | db46e3acfc3a5c4e5b2f289785fb077e0b05f8b74945dd903b51f49939b67a2f |
+
+## Bounded technical re-audit
+
+Fresh Implementation Readiness and Codebase Details Goldfish independently reviewed the exact `1997c5aa` plan and `b3a9b9a` source. Both held the claim mutation. The next candidate records the decisions below. The earlier held verdict applies until the revised design and implementation evidence establish the exact scope.
+
+| Material finding | Candidate decision |
+| --- | --- |
+| The existing queue context owns commit and can fail a directory sync after SQLite commits. The worker and B1 checks sample time before additional I/O. | Place the claim’s final verification inside the writer just before COMMIT. Read the authority and live scheduler deadline after the last verification I/O. Preserve the committed receipt on an unknown response. Test expiry before COMMIT, expiry during COMMIT, and a failed directory sync after COMMIT as separate outcomes. |
+| A second order can link to the claimed mission. The projection had ambiguous field counts, versions and epochs. | Require one link in each direction and check all six durable records. Freeze the exact schema, version and payload mapping. Keep scheduler fencing distinct from the original operations epoch. |
+| Parked intake needs explicit migration targets and exact history. CRE must verify the actual signed SQLite inode and read current history. | Specify the existing statement-by-statement migration executor’s targets and retain the original journal descriptors with a fresh read-only lookup in the commit boundary. The parked-intake custody check now rejects both missing and duplicate migration rows. |
+| Ordinary reconciliation queried native inventory on an admitted private-only queue because it had zero running orders. The earlier synthetic control began with a private order already running. | Defer native inventory for a private-only queue with no running orders. Exercise both admitted and running private states. A genuinely empty ordinary queue keeps its inventory callback. The signed public claim control remains due with the claim implementation. |
+
+The claim record schema passed Draft 2020-12 validation. The review addressed the existing isolated private work path. The sender and operational STOP still require independent verification and their existing release decision.
+
+Combined source `1d6e76f9ee3b207279ca6f7f7291f371ed518c6d` passed 99 tests in the isolated container. These include all 83 signed-intake tests and the admitted private-only and empty ordinary inventory controls. One legacy archive checkpoint case skipped because the container lacked its historical HAL workspace. The same test passed on the same source with the existing archive available on the workstation. The resulting 100 cases all have passing evidence across the two venues. The first targeted inventory check used a system Python without the repo’s HTTP dependency. The repeat used the installed project environment.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Combined signed intake and inventory regressions | c0f91c1002e3dad2a7c88eaf5d80d55de1a702c1ccf113237cacf83754d93891 |
+| Historical HAL archive checkpoint follow-up | f052998d474ca01680b09b5ce794963f5839da1deafa57d4162f580f31de740b |
