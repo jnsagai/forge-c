@@ -1230,9 +1230,10 @@ class _ParkedIntake(_PrivateQueueCustody):
 
     @contextmanager
     def _existing_transaction(self, fd, marker, *, links=1, before_commit=None, adopting=False, authorize_commit=None,
-                              settling=False):
+                              settling=False, sealed_queue_revision=None):
         _require(not adopting or (before_commit is not None and authorize_commit is not None), ADOPTION_HELD)
         _require(not settling or adopting, ADOPTION_HELD)
+        _require(sealed_queue_revision is None or settling, ADOPTION_HELD)
         self._check_existing(fd, marker, links, check_authority=not adopting)
         if settling:
             self._sidecars(_QUEUE_NAME)
@@ -1265,7 +1266,8 @@ class _ParkedIntake(_PrivateQueueCustody):
                 if before_commit is not None:
                     before_commit(connection)
                 if adopting:
-                    authorize_commit()
+                    if sealed_queue_revision is not None:
+                        authorize_commit()
                     if settling:
                         self._check_existing(fd, marker, links, check_authority=False)
                         _require(_private_entry(self.directory, _QUEUE_PENDING) is None, _QUEUE_CUSTODY)
@@ -1273,6 +1275,10 @@ class _ParkedIntake(_PrivateQueueCustody):
                     _require(current is not None and _revision(current) == _revision(journal)
                              and any(_revision(os.fstat(opened)) == _revision(journal) for opened in rollback_fds),
                              _QUEUE_CUSTODY)
+                    if sealed_queue_revision is None:
+                        authorize_commit()
+                    else:
+                        _require(_revision(os.fstat(fd)) == sealed_queue_revision, _QUEUE_CUSTODY)
                 committing = before_commit is not None
                 connection.execute("COMMIT")
             os.fsync(self.directory)
@@ -2397,14 +2403,17 @@ class _HistoricalCustody:
         self.journal.check_names()
         _require(_revision(os.fstat(self.journal.fd)) == self.journal_revision, JOURNAL_UNVERIFIED)
 
-    def verify(self, queue_revision):
-        self.owner.recheck()
-        self.verify_operations_lock()
-        self.verify_journal()
+    def verify_queue(self, queue_revision):
         self.owner._check_existing(self.fd, self.marker, 1, check_authority=False)
         self.owner._sidecars(_QUEUE_NAME)
         _require(_private_entry(self.owner.directory, _QUEUE_PENDING) is None
                  and _revision(os.fstat(self.fd)) == queue_revision, _QUEUE_CUSTODY)
+
+    def verify(self, queue_revision):
+        self.owner.recheck()
+        self.verify_operations_lock()
+        self.verify_journal()
+        self.verify_queue(queue_revision)
 
 
 @contextmanager

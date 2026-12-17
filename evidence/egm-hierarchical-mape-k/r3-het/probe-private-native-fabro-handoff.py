@@ -2347,6 +2347,9 @@ class Clock(datetime):
     def now(cls, tz=None):
         return datetime.now(tz or UTC) if sample == "real" else datetime.fromtimestamp(float(sample), tz or UTC)
 prepared.datetime = Clock
+def forbid_mutation(*args, **kwargs):
+    raise AssertionError("Changed custody reached the settlement mutation")
+
 if fault == "after-execution":
     write = Executions._write
     def interrupted(*args, **kwargs):
@@ -2379,9 +2382,20 @@ elif fault in ("control-during-observation", "journal-during-observation"):
         path.write_bytes(path.read_bytes())
         return result
     private_observation.observe_run = interrupted
-    def forbidden(*args, **kwargs):
-        raise AssertionError("Changed custody reached the settlement mutation")
-    terminal._commit_projection = forbidden
+    prepared.Store._migrate_private_settlement_in = forbid_mutation
+    terminal._commit_projection = forbid_mutation
+elif fault == "queue-during-proof":
+    build = terminal._new_settlement
+    root = Path(options[options.index("--private-prepared-root") + 1])
+    queue = root / "conductor/private-prepared.sqlite3"
+    def interrupt(*args, **kwargs):
+        result = build(*args, **kwargs)
+        info = queue.stat()
+        os.utime(queue, ns=(info.st_atime_ns, info.st_mtime_ns + 1000000))
+        return result
+    terminal._new_settlement = interrupt
+    prepared.Store._migrate_private_settlement_in = forbid_mutation
+    terminal._commit_projection = forbid_mutation
 elif fault == "foreign-native-result":
     observe = private_observation.observe_run
     def foreign(*args, **kwargs):
@@ -2422,7 +2436,10 @@ def trace(frame, event, details):
     elif event == "exception":
         exc_type, exc, _ = details
         if exc_type is not StopIteration and len(events) < 70:
-            events.append((frame.f_code.co_name, frame.f_lineno, getattr(exc, "code", exc_type.__name__)))
+            code = getattr(exc, "code", exc_type.__name__)
+            if str(exc).startswith(("PRIVATE_", "AFO_")) and str(exc).replace("_", "").isalnum():
+                code = str(exc)
+            events.append((frame.f_code.co_name, frame.f_lineno, code))
     return trace
 sys.settrace(trace)
 try:
@@ -2440,7 +2457,7 @@ raise SystemExit(status)
     cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
     held = {"status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_SETTLEMENT_FENCED"}
 
-    def invoke(checked_at, expected=0, fault="none"):
+    def invoke(checked_at, expected=0, fault="none", expected_reply=None):
         options = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
                    "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1", "--finalize-ended-private-native"]
         run = subprocess.run(executable + ["-c", child, str(checked_at), fault, *options], cwd=REPO_ROOT,
@@ -2448,7 +2465,10 @@ raise SystemExit(status)
         last = run.stderr.splitlines()[-1:]
         diagnostic = json.loads(last[0]) if last and last[0].startswith("[[") else None
         assert run.returncode == expected, (fault, run.returncode, sha256_bytes(run.stdout.encode()), diagnostic)
-        return json.loads(run.stdout) if run.stdout else None
+        reply = json.loads(run.stdout) if run.stdout else None
+        if expected_reply is not None:
+            assert reply == expected_reply, (fault, reply, diagnostic)
+        return reply
 
     assert invoke(at, 2, "forbid-http") == held
     assert _historical_fingerprint(root, detail, journal, envelope) == initial
@@ -2522,7 +2542,8 @@ raise SystemExit(status)
             assert invoke(at, 2, "forbid-http") == held
             assert _historical_fingerprint(root, detail, journal, envelope) == foreign
             sidecar.unlink()
-            for fault in ("control-during-observation", "journal-during-observation", "foreign-native-result", "precommit-io-error"):
+            for fault in ("control-during-observation", "journal-during-observation", "queue-during-proof",
+                          "foreign-native-result", "precommit-io-error"):
                 assert invoke(at, 2, fault) == held
                 assert _historical_fingerprint(root, detail, journal, envelope) == protected
             native_port = int(native["denied_provider_url"].rsplit(":", 1)[1])
@@ -2540,9 +2561,9 @@ raise SystemExit(status)
             reply = invoke(at, fault="forbid-http")
             assert reply["replayed"] is True
         elif kind == "revoked":
-            assert invoke(at, 2, "provider-cleanup-error") == {
+            invoke(at, 2, "provider-cleanup-error", expected_reply={
                 "status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_COMMIT_UNKNOWN",
-            }
+            })
             reply = invoke(at, fault="forbid-http")
             assert reply["replayed"] is True
         else:

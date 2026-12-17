@@ -713,8 +713,6 @@ def _write_ended_settlement(custody, launch, cause, queue_revision, mark_committ
         verify_cause()
         verify_provider()
         _check_private_observation(launch.binding, observed)
-        if _revision(os.fstat(fd)) != queue_revision:
-            raise Refused(SETTLEMENT_HELD)
 
     with ExitStack() as stack:
         verify_before_observation()
@@ -722,7 +720,8 @@ def _write_ended_settlement(custody, launch, cause, queue_revision, mark_committ
         token, _ = _credentials(custody.snapshot, evidence.instance)
         custody.verify(queue_revision)
         with writer._existing_transaction(fd, marker, adopting=True, settling=True, before_commit=verify_before_commit,
-                                          authorize_commit=authorize_commit) as (store, connection, version):
+                                          authorize_commit=authorize_commit,
+                                          sealed_queue_revision=queue_revision) as (store, connection, version):
             if version != PRIVATE_ADOPTION_VERSION or _revision(os.fstat(fd)) != queue_revision:
                 raise Refused(SETTLEMENT_HELD)
             projection = _read_send_projection(writer, fd, marker, connection, allow_adopted=True)
@@ -744,6 +743,7 @@ def _write_ended_settlement(custody, launch, cause, queue_revision, mark_committ
                                                   provider, stamped, ended_cause=cause)
             _check_historical_ended_interval(launch, receipt)
             sha = digest(receipt)
+            custody.verify_queue(queue_revision)
             store._migrate_private_settlement_in(connection, ended=True)
             _commit_projection(store, connection, receipt, execution)
         mark_committed()
@@ -755,10 +755,12 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
     from .private_prepared_launch import COMMIT_UNKNOWN, _retained_historical_custody, _revision
 
     committed = False
+    committed_revision = None
 
     def mark_committed():
-        nonlocal committed
+        nonlocal committed, committed_revision
         committed = True
+        committed_revision = _revision(os.fstat(fd))
 
     try:
         with _retained_historical_custody(root, source, envelope) as custody, ExitStack() as stack:
@@ -777,12 +779,12 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
             if version == PRIVATE_ENDED_SETTLEMENT_VERSION:
                 return result
             receipt, sha = _write_ended_settlement(custody, launch, cause, revision, mark_committed)
-            revision = _revision(os.fstat(fd))
+            custody.verify(committed_revision)
             with _read_image(owner, fd, marker, allow_ended=True) as (reader, settled_version):
                 if settled_version != PRIVATE_ENDED_SETTLEMENT_VERSION:
                     raise Refused(SETTLEMENT_HELD)
                 result = _historical_readback(source, custody, reader, settled_version, worker_grant)
-            custody.verify(revision)
+            custody.verify(committed_revision)
             if result != _settlement_result(receipt, sha, replayed=True):
                 raise Refused(SETTLEMENT_HELD)
             return _settlement_result(receipt, sha, replayed=False)
