@@ -163,6 +163,34 @@ def test_read_enrolled_cohort_under_its_original_operations_fence(create_case, n
     assert _snapshot(case) == before
 
 
+def test_retained_worker_grant_inputs_are_rechecked_before_send(create_case):
+    case = _execution_case(create_case)
+    args = case.detail, case.output, case.authority
+    expected = identity(case.manifest)
+    assert cohort.enroll_cohort(*args) == {"status": "ENROLLED", "cohort": expected}
+    authority = case.authority.directory
+    originals = [case.authority.policy_path, authority / "allowed-signers",
+                 authority / f"{case.authority.grant_id}.json", authority / f"{case.authority.grant_id}.sig",
+                 authority / "manifest.json", authority / "worker.yaml"]
+    with progress._directory(authority) as fd:
+        lock_id, _ = cohort._read(fd, "operations.lock")
+        with case.intent.lock(blocking=False, dir_fd=fd, lock_identity=lock_id):
+            for path in originals:
+                with cohort.inspect_enrolled(*args, operations_lock_id=lock_id,
+                                             expected_manifest_sha256=expected) as (_, verify):
+                    raw = path.read_bytes()
+                    displaced = path.with_suffix(path.suffix + ".displaced")
+                    path.rename(displaced)
+                    try:
+                        with pytest.raises(Refused, match="PREFLIGHT_COHORT_CUSTODY_INVALID"):
+                            verify()
+                        _write(path, raw + b"\n")
+                        with pytest.raises(Refused, match="PREFLIGHT_COHORT_AUTHORITY_CHANGED"):
+                            verify()
+                    finally:
+                        displaced.replace(path)
+
+
 @pytest.mark.parametrize("problem", ["unpublished", "staging", "wrong_manifest", "wrong_lock", "stopped"])
 def test_enrollment_inspection_refuses_unqualified_custody_without_repair(create_case, problem):
     case = _execution_case(create_case)
