@@ -618,7 +618,7 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
                            send_fence=False, cre_boundary=None, native_send=None, native_confirm=False,
                            native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None,
-                           settle_terminal=None):
+                           settle_terminal=None, settle_ack=None):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -929,7 +929,7 @@ conductor.main()
         ))
         if settle_terminal:
             settlement, last_snapshot = rehearse_terminal_settlement(
-                executable, root, envelope, detail, journal, last_snapshot, snapshot, native_evidence, settle_terminal,
+                executable, root, envelope, detail, journal, last_snapshot, snapshot, native_evidence, settle_terminal, settle_ack,
             )
             native_evidence.update(settlement)
             last_action = "--settle-private-native"
@@ -2062,7 +2062,7 @@ def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adop
             "provider_quiescence": provider, "terminal_protected_files_byte_identical": len(original)}
 
 
-def rehearse_terminal_settlement(executable, root, envelope, detail, journal, before, snapshot, native, outcome):
+def rehearse_terminal_settlement(executable, root, envelope, detail, journal, before, snapshot, native, outcome, ack):
     child = """
 import json
 import os
@@ -2104,14 +2104,21 @@ elif fault == "after-release":
         release(*args, **kwargs)
         os._exit(96)
     MissionLedger._release_private_owner_in = kill_after_release
-elif fault == "after-commit":
+elif fault in ("after-commit", "postcommit-receipt", "postcommit-expiry"):
     transact = prepared._ParkedIntake._existing_transaction
     @contextmanager
-    def kill_after_commit(*args, **kwargs):
+    def interrupt_readback(*args, **kwargs):
+        global at
         with transact(*args, **kwargs) as tx:
             yield tx
-        os._exit(97)
-    prepared._ParkedIntake._existing_transaction = kill_after_commit
+        if fault == "after-commit":
+            os._exit(97)
+        if fault == "postcommit-expiry":
+            at = manifest["expires_epoch_ms"] / 1000
+        else:
+            intake.rename(original_intake)
+            intake.write_bytes(original_intake.read_bytes())
+    prepared._ParkedIntake._existing_transaction = interrupt_readback
 elif fault == "forbid-http":
     def forbidden(*args, **kwargs):
         raise AssertionError("Settlement replay attempted a fresh native observation")
@@ -2156,6 +2163,7 @@ finally:
         original_intake.replace(intake)
 """
     at = before["afo_leases"][0][3] + 1
+    cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
     queue_path = root / "conductor/private-prepared.sqlite3"
     sidecar = queue_path.with_name(queue_path.name + "-journal")
     original_queue = sha256_file(queue_path)
@@ -2175,9 +2183,9 @@ finally:
     assert invoke(expected=1, fault="forbid-http", grant="WRONG") == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
     if outcome == "unproven":
         receipt.rename(removed)
-    first = None
+    first = replay = refused_replay = None
     try:
-        if outcome == "healthy":
+        if outcome == "healthy" and ack == "crash":
             for name in ("provider-v4", "provider-v6"):
                 reply = invoke(expected=2, fault=name)
                 assert reply["status"] == "SETTLEMENT_REQUIRED" and reply["reason"] in {
@@ -2203,24 +2211,34 @@ finally:
                 crash_evidence.append({"fault": name, "exit": code, "queue_sha256": original_queue,
                                        "cold_rollback_sha256": sha256_bytes(raw), "cold_rollback_bytes": len(raw)})
             assert invoke(expected=97, fault="after-commit") is None
-            assert not sidecar.exists()
+        elif ack in ("postcommit-receipt", "postcommit-expiry"):
+            first = invoke(expected=2, fault=ack)
+            assert first == {"status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_COMMIT_UNKNOWN"}
         else:
             first = invoke()
             assert first["replayed"] is False
+        assert not sidecar.exists()
         written = sha256_file(queue_path)
-        replay = invoke(fault="forbid-http")
-        assert invoke(fault="forbid-http") == replay and sha256_file(queue_path) == written != original_queue
+        if ack == "postcommit-expiry":
+            refused_replay = invoke(checked_at=cutoff, expected=1, fault="forbid-http")
+            assert refused_replay == {"rejected": EXPIRED}
+        else:
+            replay = invoke(fault="forbid-http")
+            assert invoke(fault="forbid-http") == replay
+        assert sha256_file(queue_path) == written != original_queue
         assert sha256_file(journal) == original_cre
         after = snapshot("terminal-settlement")
         expected = "QUALIFICATION_RECORDED" if outcome == "healthy" else "BLOCKED"
-        assert replay == {"status": "NATIVE_SETTLED", "run_id": native["native_run"], "disposition": expected,
-                          "settlement_sha256": replay["settlement_sha256"], "replayed": True}
-        if first:
-            assert replay == {**first, "replayed": True}
         assert after["afo_schema_version"][-1][0] == 14
         stored, = [row for row in after["afo_execution_evidence"] if row[1] == "PRIVATE_PREPARED_NATIVE_SETTLEMENT"]
         record = json.loads(stored[2])
-        assert stored[3] == digest(record) == replay["settlement_sha256"]
+        assert stored[3] == digest(record) and record["disposition"] == expected
+        acknowledgment = {"status": "NATIVE_SETTLED", "run_id": native["native_run"], "disposition": expected,
+                          "settlement_sha256": stored[3]}
+        if replay:
+            assert replay == {**acknowledgment, "replayed": True}
+        if first and first["status"] == "NATIVE_SETTLED":
+            assert first == {**acknowledgment, "replayed": False}
         assert record["terminal_proof"]["status"] == {"healthy": "VERIFIED_INTAKE", "failed": "NATIVE_FAILED",
                                                         "unproven": "PRIVATE_INTAKE_RECEIPT_UNPROVEN"}[outcome]
         execution = json.loads(after["afo_execution_liveness"][0][3])
@@ -2233,7 +2251,8 @@ finally:
         if outcome == "unproven":
             removed.replace(receipt)
     return {"terminal_settlement": replay, "settled_record": record, "settled_queue_sha256": written,
-            "precommit_crashes": crash_evidence, "postcommit_crash": 97 if outcome == "healthy" else None}, after
+            "first_settlement_response": first, "settlement_replay_refusal": refused_replay, "settlement_ack_mode": ack,
+            "precommit_crashes": crash_evidence, "postcommit_crash": 97 if crash_evidence else None}, after
 
 
 def main():
@@ -2265,7 +2284,10 @@ def main():
     exercise.add_argument("--native-terminal-failure-proof", action="store_true")
     exercise.add_argument("--native-terminal-settlement-proof", action="store_true")
     parser.add_argument("--terminal-settlement-outcome", choices=("healthy", "unproven", "failed"), default="healthy")
+    parser.add_argument("--terminal-settlement-ack", choices=("crash", "clean", "postcommit-receipt", "postcommit-expiry"))
     args = parser.parse_args()
+    if args.terminal_settlement_ack is not None and (not args.native_terminal_settlement_proof or args.terminal_settlement_outcome != "healthy"):
+        parser.error("--terminal-settlement-ack requires the healthy --native-terminal-settlement-proof arm")
     if (args.native_terminal_evidence_proof or args.native_terminal_settlement_proof) and args.prior_intake is None:
         mode = "--native-terminal-settlement-proof" if args.native_terminal_settlement_proof else "--native-terminal-evidence-proof"
         parser.error(f"{mode} needs --prior-intake from an earlier native order")
@@ -2353,7 +2375,8 @@ def main():
                                                 native_terminal=terminal_proof,
                                                 fail_intake=args.native_terminal_failure_proof or settle_terminal == "failed",
                                                 prior_intake=prior_intake,
-                                                provider=provider, settle_terminal=settle_terminal)
+                                                provider=provider, settle_terminal=settle_terminal,
+                                                settle_ack=args.terminal_settlement_ack or ("crash" if settle_terminal == "healthy" else "clean"))
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port
