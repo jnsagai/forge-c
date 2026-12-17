@@ -609,6 +609,24 @@ def test_signed_cli_parks_private_intake_and_preserves_ordinary_queue(native_pac
     assert json.loads(capsys.readouterr().out)["rejected"] == "CONFLICT"
 
 
+def test_existing_parked_queue_refuses_a_second_signed_order(native_package):
+    from forge_factory.afo.queue import QueueError
+
+    case = native_package
+    assert case.verifier.submit_prepared_launch(case.root, REPO_ROOT, case.request)[1]
+    path = case.root / "conductor/private-prepared.sqlite3"
+    baseline = path.read_bytes()
+    request_id = "SECOND-PRIVATE-INTAKE"
+    case.request["request_id"] = request_id
+    case.signed["request"]["request_id"] = request_id
+    case.signed["request"]["order_id"] = queue.order_id_for(case.request["tenant_scope"], request_id)
+    case.grant["scope"]["order_ids"] = [request_id]
+    case.resign()
+    with pytest.raises(QueueError, match="^CONFLICT:"):
+        case.verifier.submit_prepared_launch(case.root, REPO_ROOT, case.request)
+    assert path.read_bytes() == baseline
+
+
 @pytest.mark.parametrize("after_link", [False, True])
 def test_signed_parked_queue_recovers_interrupted_publication(native_package, monkeypatch, after_link):
     import errno

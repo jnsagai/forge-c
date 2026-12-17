@@ -876,8 +876,8 @@ class _ParkedIntake:
             if pending is not None:
                 _private_file(pending, 2)
                 _require(_identity(pending) == _identity(os.fstat(fd)), _QUEUE_CUSTODY)
-                if proof["order_id"] != self.evidence.order_id or proof["envelope_sha256"] != self.request_digest:
-                    raise QueueError("CONFLICT", self.evidence.order_id)
+            if proof["order_id"] != self.evidence.order_id or proof["envelope_sha256"] != self.request_digest:
+                raise QueueError("CONFLICT", self.evidence.order_id)
             with self._existing_transaction(fd, marker, links=links) as (store, connection):
                 result = store._submit_in(connection, self.envelope, self.evidence.order_id, self.max_queued, private=True)
             if pending is not None:
