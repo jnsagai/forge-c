@@ -28,6 +28,29 @@ STAGES = (
 )
 
 STAGED_REVIEW_VERSION = 1
+WORKSPACE_INHERITED_FIELDS = (
+    "schema",
+    "target",
+    "driver",
+    "peripheral",
+    "layer",
+    "inputs",
+    "delivered",
+    "delivery",
+    "code_mode",
+    "scope",
+    "guideline",
+    "quality",
+    "quality_source",
+    "rules",
+    "budgets",
+    "unit_verification",
+    "trace_profile",
+    "vendor_code_recovery",
+    "historical_safety_scope",
+    "aspice_development",
+    "aspice_resume_contract_version",
+)
 
 
 def display_title(work_order, pilot, staged, *, module):
@@ -143,36 +166,13 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
     ws, output = root / "workspace", root / "detailed-design"
     output.mkdir()
     original = bundle["manifest"]
-    product_fields = (
-        "schema",
-        "target",
-        "driver",
-        "peripheral",
-        "layer",
-        "inputs",
-        "delivered",
-        "delivery",
-        "code_mode",
-        "scope",
-        "guideline",
-        "quality",
-        "quality_source",
-        "rules",
-        "budgets",
-        "unit_verification",
-        "trace_profile",
-        "vendor_code_recovery",
-        "historical_safety_scope",
-        "aspice_development",
-        "aspice_resume_contract_version",
-    )
     local_profile = {"id": profile_id, "version": prof["version"], "config": prof["_path"],
                      "config_sha256": prof["_sha256"]}
     semantic = ((prof.get("safec") or {}).get("engine") or {}).get("semantic_profile")
     if semantic == "register-io-0.2":
         local_profile["semantic_profile"] = semantic
     man = {
-        **{k: original[k] for k in product_fields if k in original},
+        **{k: original[k] for k in WORKSPACE_INHERITED_FIELDS if k in original},
         "work_order": wo,
         "created_at": utc_now(),
         "factory_revision": revision,
