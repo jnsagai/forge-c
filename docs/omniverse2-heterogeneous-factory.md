@@ -134,6 +134,8 @@ The version 3 signed cohort anchors its UTC and boot-time limits at reservation 
 
 The guest power and clock-step fixture qualifies the underlying kernel mechanism. The native managed-worker fixture checks that a stopped worker receives the timer signal before the manager runtime timeout, that the original invocation is retained and that its cgroup drains. Physical reaping may wait for host resume or manager recovery. Missing proof keeps the attempt reserved. The managed entry still performs zero checkpoint checks and produces no Inspector attachment. [Deadline contract and evidence](https://github.com/jnsagai/forge-c/pull/59)
 
+Source `2c54c9dc1534e6398ca9e1d3474b84624a26e67c` passed all 673 scoped tests, 41 AFO service and line startup tests, and all 15 static design checks. Scoped JUnit SHA-256 `1ea1ea51f1df31d94c04517b3b3614a67f83884d5249e0b893cf50d0e804c266`. The independent audit passed all 45 focused cases and all three extra controls. Its real signed worker exited on SIGKILL 291.916 ms before the earliest manager runtime cutoff and the original cgroup drained. Audit JUnit SHA-256 `45fcb2f60297af4343234f942b8dbe27365f0904e30c2d74e17bc1091d12ecf6`. This qualification enables the next isolated checker implementation step under its own signed budgets and evidence requirements.
+
 ## Isolated rehearsal and rollback
 
 Use a private isolated copy of the native order and its bound inputs. Copy `config/factory/heterogeneous-preflight.yaml` into that worker's root and enable only the copy. Start the optional tool without an outer `flock`; it takes the existing worker root lock itself. Use a scoped launcher timeout for any subprocess that outlives the cooperative cycle limit.
