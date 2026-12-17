@@ -1,6 +1,15 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from uuid import uuid4
+
 import pytest
 
-from forge_factory.common import REPO_ROOT
+from forge_factory.common import REPO_ROOT, sha256_file
 from forge_factory.lrtx import swe3_tasks as tasks
 from forge_factory.lrtx.heterogeneous_preflight import CycleTimeout, Resources, inspection_evidence, lease
 
@@ -168,3 +177,109 @@ def test_offline_comparison_reports_identical_evidence_and_no_delivery_rate(lane
     assert result["accepted_factory_artifacts_per_hour"] is None
     assert {row["lane"]["cycles"] for row in result["rows"]} == {2}
     assert result["matching_timings"].keys() == {"baseline", "lane"}
+
+
+@pytest.mark.parametrize("termination", ["deadline", "explicit-stop"])
+def test_native_worker_termination_and_checkpoint_reuse(tmp_path, monkeypatch, termination):
+    """Use a sealed caller-supplied native replay and the real preflight worker in its own cgroup."""
+    supplied = os.environ.get("FORGE_HET_NATIVE_FIXTURE")
+    if not supplied:
+        pytest.skip("Set FORGE_HET_NATIVE_FIXTURE to an isolated sealed detailed-design directory")
+    if not shutil.which("systemd-run") or subprocess.run(
+        ["systemctl", "--user", "show-environment"], capture_output=True, timeout=5,
+    ).returncode:
+        pytest.skip("The native cancellation rehearsal requires a local systemd user manager")
+    assert shutil.which("java"), "Install the pinned offline PlantUML toolchain before qualifying this fixture"
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
+    import swe3_cpu_preflight as worker
+
+    detail = Path(supplied).resolve(strict=True)
+    order = worker.load_order(detail)
+    entries = list(worker.checkpoints(detail, order))
+    assert 2 <= len(entries) <= 256 and [i for i, entry in enumerate(entries) if entry[0] == "diagram"] == [len(entries) - 1], (
+        "Use a native fixture with at least one sealed operation checkpoint followed by a single diagram"
+    )
+    jar = worker.design.plantuml_jar()
+    assert jar, "FORGE_DATA_ROOT must name the pinned PlantUML toolchain"
+    original = {path: sha256_file(path) for path in [detail / "order.json", *detail.glob("stages/*.json")]}
+    policy_path = tmp_path / "policy.yaml"
+    policy_path.write_text(
+        "schema: forge-c/heterogeneous-preflight-policy/1\nenabled: true\nworkers: 1\n"
+        "reserved_cores: 4\nminimum_available_mib: 4096\nmaximum_load_fraction: 1.0\n"
+        f"checks_per_cycle: {len(entries)}\ndeadline_seconds: 90\n"
+    )
+    output = tmp_path / "worker/preflight"
+    java = tmp_path / "java"
+    child_record = tmp_path / "blocked-child.json"
+    java.write_text(
+        f"#!{sys.executable}\n"
+        "import json, os, signal, time\nfrom pathlib import Path\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        f"target = Path({str(child_record)!r})\n"
+        "pending = target.with_suffix('.tmp')\n"
+        "pending.write_text(json.dumps({'pid': os.getpid(), 'ppid': os.getppid(), "
+        "'cgroup': Path('/proc/self/cgroup').read_text()}))\n"
+        "pending.replace(target)\n"
+        "time.sleep(120)\n"
+    )
+    java.chmod(0o700)
+    worker_cmd = [sys.executable, "-B", str(REPO_ROOT / "tools/swe3_cpu_preflight.py"), str(detail), str(output),
+                  "--lane-policy", str(policy_path), "--active-only"]
+    environment = {**os.environ, "FORGE_REPO_ROOT": str(REPO_ROOT), "PYTHONPATH": str(REPO_ROOT / "factory/python"),
+                   "FORGE_STATE_DIR": str(tmp_path / "state"), "FORGE_DATA_ROOT": str(jar.parents[2])}
+    unit = f"forge-het-replay-{uuid4().hex}.service"
+    runtime = "12s" if termination == "deadline" else "45s"
+    unit_env = {key: environment[key] for key in ("FORGE_REPO_ROOT", "PYTHONPATH", "FORGE_STATE_DIR", "FORGE_DATA_ROOT")
+                if key in environment}
+    unit_env["PATH"] = str(tmp_path) + os.pathsep + os.environ.get("PATH", os.defpath)
+    launch = ["systemd-run", "--user", "--wait", "--pipe", "--collect", "--quiet", f"--unit={unit}",
+              "--property=Type=exec", f"--property=RuntimeMaxSec={runtime}", "--property=TimeoutStopSec=1s",
+              "--property=KillMode=control-group", *(f"--setenv={key}={value}" for key, value in unit_env.items()),
+              *worker_cmd]
+    with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) as peer:
+        try:
+            with subprocess.Popen(launch, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as manager:
+                try:
+                    cutoff = time.monotonic() + 10
+                    while not child_record.exists() and manager.poll() is None and time.monotonic() < cutoff:
+                        time.sleep(0.05)
+                    assert child_record.exists(), "The real worker never entered the blocked diagram tool"
+                    child = json.loads(child_record.read_text())
+                    instance = subprocess.run(
+                        ["systemctl", "--user", "show", unit, "-p", "InvocationID", "-p", "ControlGroup", "-p", "MainPID"],
+                        check=True, capture_output=True, text=True, timeout=5,
+                    )
+                    properties = dict(line.split("=", 1) for line in instance.stdout.splitlines())
+                    assert properties["InvocationID"] and properties["ControlGroup"] in child["cgroup"]
+                    assert child["ppid"] == int(properties["MainPID"])
+                    assert Path(f"/proc/{child['pid']}/cgroup").read_text() == child["cgroup"]
+                    if termination == "explicit-stop":
+                        subprocess.run(["systemctl", "--user", "stop", unit], check=True, timeout=5)
+                    stdout, stderr = manager.communicate(timeout=18)
+                    assert manager.returncode != 0, (stdout, stderr)
+                finally:
+                    if manager.poll() is None:
+                        subprocess.run(["systemctl", "--user", "stop", unit], capture_output=True, timeout=5)
+            for pid in (child["pid"], child["ppid"]):
+                try:
+                    state = Path(f"/proc/{pid}/stat").read_text()
+                except FileNotFoundError:
+                    continue
+                assert state.rsplit(")", 1)[1].split()[0] == "Z"
+            assert peer.poll() is None
+        finally:
+            peer.terminate()
+
+    assert not list(output.glob("*/latest.json"))
+    cache = {file: sha256_file(file) for file in output.glob("*/checks/*.json")}
+    assert len(cache) == len(entries) - 1
+    with lease(output.parent / "worker.lock") as owned:
+        assert owned
+    resumed = subprocess.run(worker_cmd, env=environment, check=True, capture_output=True, text=True, timeout=120)
+    continued = json.loads(resumed.stdout)
+    assert continued["status"] == "PASS"
+    assert (continued["cached"], continued["checked"], continued["model_calls"]) == (len(cache), len(entries), 0)
+    reference = worker.preflight(detail, tmp_path / "reference", 1)
+    assert continued["evidence_sha256"] == reference["sha256"]
+    assert {file: sha256_file(file) for file in cache} == cache
+    assert {file: sha256_file(file) for file in original} == original

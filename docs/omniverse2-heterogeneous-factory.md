@@ -25,7 +25,19 @@ The December 17 isolated replay pinned PR #60 at `271db3060cb5220bfccdb814c433ea
 
 Use the benchmark command below with the sealed five-check fixture, pinned PlantUML `plantuml-asl-1.2026.8.jar` (`796e464ece7c2d4ea1d6b75b26603f703bd1032c6e728940d3131963db76441d`) and three repeats. Keep the 16 GiB guardrail for the first arm. For the private positive control only, set `minimum_available_mib: 4096` and `checks_per_cycle: 2` in the enabled policy copy. The comparison records no accepted-artifact throughput.
 
-A local transient systemd test stopped an isolated parent and a blocked child in the same cgroup in 4.452 s under a three-second runtime and one-second stop deadline. An unrelated process survived. The report SHA-256 is `24f4f98da42b1261813e3854672737a16a74c980c9ba30e36d30eca9bdd3e4a4`. This fixture establishes the host's deadline behavior. Native worker cancellation and same-order detach are the next integration checks under review.
+A local transient systemd test stopped an isolated parent and a blocked child in the same cgroup in 4.452 s under a three-second runtime and one-second stop timeout. An unrelated process survived. The report SHA-256 is `24f4f98da42b1261813e3854672737a16a74c980c9ba30e36d30eca9bdd3e4a4`.
+
+### Worker interruption and checkpoint reuse
+
+Run the sealed native replay with at least one operation checkpoint followed by a single PlantUML checkpoint and the same pinned toolchain. The test substitutes a blocked diagram child only inside a private user unit. It exercises automatic timeout and explicit stop against the real PR #60 worker. Each case checks that the worker and child exited, an unrelated process survived, the worker lock was released and no completed report was published. The next invocation runs the real renderer and verifies byte-identical retained checkpoints and a receipt equal to an uninterrupted reference.
+
+```bash
+FORGE_HET_NATIVE_FIXTURE="$ISOLATED_DETAIL" FORGE_DATA_ROOT="$PINNED_TOOLCHAINS" \
+  PYTHONPATH=factory/python python3 -m pytest -q \
+  factory/python/tests/test_heterogeneous_preflight.py -k native_worker_termination
+```
+
+Both cases retained four checkpoints and rendered the remaining diagram on restart, yielding receipt `aa08687870adabffb97456c0994a01d45993909ea82041b96cbda077f308f2c3` with zero model calls. All 575 tests in the scoped suite passed, including both native interruption cases. The JUnit SHA-256 is `30b9768881f5a513653f7e0a7c1ab963878108f8b4645bb6e958ece187a40e5b`. Managed native launch, durable cohort accounting and same-order reader detachment remain in integration review.
 
 ## Isolated rehearsal and rollback
 
