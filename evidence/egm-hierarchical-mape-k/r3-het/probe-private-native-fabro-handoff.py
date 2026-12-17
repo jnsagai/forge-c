@@ -1224,6 +1224,12 @@ def verify_before_cli(*args):
     with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as connection:
         assert connection.execute("SELECT status FROM cre_side_effects").fetchall() == [("PENDING",)]
         assert connection.execute("SELECT count(*) FROM cre_events").fetchone() == (1,)
+    if boundary in ("cli-timeout", "cli-nonzero", "cli-spawn"):
+        binary = {"cli-timeout": "/usr/bin/sleep", "cli-nonzero": "/usr/bin/false", "cli-spawn": "/dev/null"}[boundary]
+        with open(binary, "rb") as stand_in:
+            argv = [binary, "20"] if boundary == "cli-timeout" else [binary]
+            seconds = 0.1 if boundary == "cli-timeout" else 2
+            return actual_cli(argv, stand_in.fileno(), args[2], args[3], sender._deadline(seconds, *sender._clock()))
     result = actual_cli(*args)
     if boundary == "lost":
         assert result is None, result
@@ -1299,7 +1305,7 @@ raise SystemExit(conductor.main(arguments))
     assert invoke("2", initial, 1, "competing-owner") == {"rejected": "PRIVATE_PREPARED_SCHEDULER_BUSY"}
     assert cre_rows() == ([], [])
 
-    code = {"positive": 0, "lost": 90, "postcommit": 2}[mode]
+    code = {"positive": 0, "lost": 90}.get(mode, 2)
     response = invoke("1", initial, code, mode)
     committed = snapshot("after-native-send")
     effects, audit = cre_rows()
@@ -1335,10 +1341,12 @@ raise SystemExit(conductor.main(arguments))
     assert recovered.sha256() == pending["binding_sha256"]
     report = {"send_mode": mode, "send_exit": code, "cre_binding_sha256": pending["binding_sha256"],
               "settlement_replay": True, "cre_pending_count": 1, "cre_audit_count": 1}
-    if mode == "postcommit":
-        assert response == {"status": "SETTLEMENT_REQUIRED", "reason": EXPIRED}
+    if mode not in ("positive", "lost"):
+        reason = {"postcommit": EXPIRED, "cli-timeout": "PRIVATE_FABRO_CLI_TIMEOUT",
+                  "cli-nonzero": "PRIVATE_FABRO_CLI_EXIT", "cli-spawn": "PRIVATE_FABRO_SPAWN_FAILED"}[mode]
+        assert response == {"status": "SETTLEMENT_REQUIRED", "reason": reason}
         assert not stage_path.exists() and not primary[4].run_inventory().rows
-        return report, committed
+        return {**report, "reason": reason}, committed
 
     def terminal():
         inspection = observe_run(instance, exact, token=primary[2])
@@ -1380,6 +1388,9 @@ def main():
     exercise.add_argument("--native-send-proof", action="store_true")
     exercise.add_argument("--native-send-loss-proof", action="store_true")
     exercise.add_argument("--native-send-postcommit-proof", action="store_true")
+    exercise.add_argument("--native-send-cli-timeout-proof", action="store_true")
+    exercise.add_argument("--native-send-cli-nonzero-proof", action="store_true")
+    exercise.add_argument("--native-send-cli-spawn-proof", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -1426,7 +1437,8 @@ def main():
                 result = rehearse_claim_journal(root, primary, peer, captured, data)
             elif any((args.claim_proof, args.reservation_proof, args.dispatch_intent_proof, args.dispatch_intent_ack_proof,
                       args.send_fence_proof, args.cre_launch_boundary_proof, args.cre_launch_commit_loss_proof,
-                      args.native_send_proof, args.native_send_loss_proof, args.native_send_postcommit_proof)):
+                      args.native_send_proof, args.native_send_loss_proof, args.native_send_postcommit_proof,
+                      args.native_send_cli_timeout_proof, args.native_send_cli_nonzero_proof, args.native_send_cli_spawn_proof)):
                 cre_mode = None
                 if args.cre_launch_boundary_proof:
                     cre_mode = "first-handoff"
@@ -1439,6 +1451,12 @@ def main():
                     send_mode = "lost"
                 elif args.native_send_postcommit_proof:
                     send_mode = "postcommit"
+                elif args.native_send_cli_timeout_proof:
+                    send_mode = "cli-timeout"
+                elif args.native_send_cli_nonzero_proof:
+                    send_mode = "cli-nonzero"
+                elif args.native_send_cli_spawn_proof:
+                    send_mode = "cli-spawn"
                 intent_mode = None
                 if args.dispatch_intent_proof:
                     intent_mode = "lost-response"

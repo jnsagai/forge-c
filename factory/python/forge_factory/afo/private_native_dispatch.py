@@ -3,8 +3,10 @@
 import hashlib
 import hmac
 import json
+import math
 import os
 import secrets
+import select
 import signal
 import socket
 import sqlite3
@@ -32,6 +34,10 @@ _PORT = "PRIVATE_FABRO_DENIED_PORT_UNAVAILABLE"
 _NATIVE_BUDGET = "PRIVATE_FABRO_NATIVE_BUDGET_UNVERIFIED"
 _IP = Path("/usr/bin/ip")
 _MAX_SECONDS = 20
+_OBSERVATION_RETRY = {
+    "PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE", "PRIVATE_FABRO_INVENTORY_STALE",
+    "PRIVATE_FABRO_OBSERVATION_TIMEOUT",
+}
 
 
 def _ip_state(*args):
@@ -117,12 +123,21 @@ def _pin_cli(stack, instance):
         raise Refused(INSTANCE_CHANGED) from None
 
 
-def _elapsed_budget(seconds, monotonic, boottime):
-    return seconds - max(time.monotonic() - monotonic, time.clock_gettime(time.CLOCK_BOOTTIME) - boottime)
+def _clock():
+    return time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def _deadline(seconds, monotonic, boottime):
+    return monotonic + seconds, boottime + seconds
+
+
+def _remaining(deadline):
+    monotonic, boottime = _clock()
+    return min(deadline[0] - monotonic, deadline[1] - boottime)
 
 
 def _native_budget(workspace, snapshot):
-    sample = time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME)
+    sample = _clock()
     try:
         manifest = resume._read(workspace / ".forge-run/manifest.json")
         if manifest.get("resume_identity") or manifest.get("resume_lineage"):
@@ -139,26 +154,53 @@ def _native_budget(workspace, snapshot):
     return (_MAX_SECONDS if remaining is None else remaining), *sample
 
 
-def _run_cli(arguments, fd, workspace, environment, timeout):
-    sample = time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME)
+def _run_cli(arguments, fd, workspace, environment, deadline):
+    if _remaining(deadline) <= 0:
+        return EXPIRED
     try:
         process = subprocess.Popen(arguments, executable=f"/proc/self/fd/{fd}", pass_fds=(fd,), cwd=workspace,
                                    env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, start_new_session=True)
     except OSError:
         return "PRIVATE_FABRO_SPAWN_FAILED"
-    while (remaining := _elapsed_budget(timeout, *sample)) > 0:
+    status = "PRIVATE_FABRO_CLI_TIMEOUT"
+    try:
+        pidfd = os.pidfd_open(process.pid)
         try:
-            result = process.wait(timeout=min(remaining, 0.25))
-        except subprocess.TimeoutExpired:
-            continue
-        if _elapsed_budget(timeout, *sample) <= 0:
-            return "PRIVATE_FABRO_CLI_TIMEOUT"
-        return "PRIVATE_FABRO_CLI_EXIT" if result else None
+            watch = select.poll()
+            watch.register(pidfd, select.POLLIN)
+            while (remaining := _remaining(deadline)) > 0:
+                if watch.poll(math.ceil(1000 * min(remaining, 0.25))):
+                    if _remaining(deadline) > 0:
+                        return "PRIVATE_FABRO_CLI_EXIT" if process.wait() else None
+                    break
+        finally:
+            os.close(pidfd)
+    except OSError:
+        status = "PRIVATE_FABRO_CLI_WAIT_FAILED"
     with suppress(ProcessLookupError):
         os.killpg(process.pid, signal.SIGKILL)
+    # Keep launch authority until the kernel reaps the direct child.
     process.wait()
-    return "PRIVATE_FABRO_CLI_TIMEOUT"
+    return status
+
+
+def _observe_after_send(instance, expected, token, launch_status):
+    reason = launch_status or "PRIVATE_FABRO_RUN_UNOBSERVED"
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.15)
+        try:
+            observed = observe_run(instance, expected, token=token)
+        except Refused as exc:
+            if exc.code not in _OBSERVATION_RETRY:
+                return None, exc.code
+            reason = exc.code
+        else:
+            if observed is not None:
+                return observed, None
+            reason = launch_status or "PRIVATE_FABRO_RUN_UNOBSERVED"
+    return None, reason
 
 
 def dispatch_private_native(root, source, envelope, worker_grant):
@@ -200,21 +242,18 @@ def dispatch_private_native(root, source, envelope, worker_grant):
                     native = _native_budget(evidence.workspace, snapshot)
                     verified = handoff()
                     _require(_revision(os.fstat(cli)) == revision, INSTANCE_CHANGED)
-                    timeout = min(_MAX_SECONDS, _elapsed_budget(*verified), _elapsed_budget(*native))
-                    _require(timeout > 0, EXPIRED)
+                    limits = (_deadline(_MAX_SECONDS, *_clock()), _deadline(*verified), _deadline(*native))
+                    deadline = tuple(min(samples) for samples in zip(*limits, strict=True))
                 except (Refused, QueueError) as exc:
                     return settlement(exc.code)
                 except OSError:
                     return settlement(INSTANCE_CHANGED)
-                status = _run_cli(arguments, cli, evidence.workspace, environment, timeout)
-                if status == "PRIVATE_FABRO_SPAWN_FAILED":
+                status = _run_cli(arguments, cli, evidence.workspace, environment, deadline)
+                if status in (EXPIRED, "PRIVATE_FABRO_SPAWN_FAILED"):
                     return settlement(status)
-                try:
-                    observed = observe_run(evidence.instance, expected, token=credential)
-                except Refused as exc:
-                    return settlement(exc.code)
+                observed, reason = _observe_after_send(evidence.instance, expected, credential, status)
                 if observed is None:
-                    return settlement(status or "PRIVATE_FABRO_RUN_UNOBSERVED")
+                    return settlement(reason)
                 return {"status": "NATIVE_OBSERVED", "run_id": observed.run_id,
                         "native_state": observed.native_state, "binding_sha256": binding.sha256()}
         except (Refused, QueueError) as exc:

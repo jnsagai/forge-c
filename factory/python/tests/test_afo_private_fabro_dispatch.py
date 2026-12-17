@@ -1477,22 +1477,61 @@ def test_detached_cli_exec_uses_the_retained_inode(tmp_path):
         binary.rename(tmp_path / "original")
         shutil.copyfile("/usr/bin/false", binary)
         binary.chmod(0o700)
-        assert sender._run_cli([str(binary)], fd, tmp_path, {}, 2) is None
+        assert sender._run_cli([str(binary)], fd, tmp_path, {}, sender._deadline(2, *sender._clock())) is None
 
 
 def test_cli_timeout_reaps_its_own_process(tmp_path):
     binary = Path("/usr/bin/sleep")
     with binary.open("rb") as stream:
-        assert sender._run_cli([str(binary), "20"], stream.fileno(), tmp_path, {}, 0.1) == "PRIVATE_FABRO_CLI_TIMEOUT"
+        deadline = sender._deadline(0.1, *sender._clock())
+        assert sender._run_cli([str(binary), "20"], stream.fileno(), tmp_path, {}, deadline) == "PRIVATE_FABRO_CLI_TIMEOUT"
     binary = Path("/usr/bin/false")
     with binary.open("rb") as stream:
-        assert sender._run_cli([str(binary)], stream.fileno(), tmp_path, {}, 1) == "PRIVATE_FABRO_CLI_EXIT"
+        deadline = sender._deadline(1, *sender._clock())
+        assert sender._run_cli([str(binary)], stream.fileno(), tmp_path, {}, deadline) == "PRIVATE_FABRO_CLI_EXIT"
 
 
 def test_original_namespace_must_match():
     foreign = SimpleNamespace(pid=os.getpid(), network_namespace="net:[0]")
     with pytest.raises(Refused, match=sender._VENUE):
         sender._verify_venue(foreign)
+
+
+def test_cli_readiness_at_expiry_still_terminates_group_before_reap(monkeypatch, tmp_path):
+    remaining = iter((0.25, 0.25, 0))
+    actions = []
+    watcher = SimpleNamespace(register=lambda *args: None, poll=lambda timeout: [(18, sender.select.POLLIN)])
+    process = SimpleNamespace(pid=43, wait=lambda: actions.append("reap"))
+    monkeypatch.setattr(sender, "_remaining", lambda deadline: next(remaining))
+    monkeypatch.setattr(sender.select, "poll", lambda: watcher)
+    monkeypatch.setattr(sender.subprocess, "Popen", lambda *args, **kwargs: process)
+    monkeypatch.setattr(sender, "os", SimpleNamespace(pidfd_open=lambda pid: 18, close=lambda fd: None,
+                                                     killpg=lambda pid, signal: actions.append(("kill", pid, signal))))
+    assert sender._run_cli(["fabro"], 17, tmp_path, {}, (1, 1)) == "PRIVATE_FABRO_CLI_TIMEOUT"
+    assert actions == [("kill", 43, sender.signal.SIGKILL), "reap"]
+
+
+def test_cli_exhausted_absolute_deadline_prevents_spawn(monkeypatch, tmp_path):
+    def unexpected(*args, **kwargs):
+        pytest.fail("Expired send spawned a CLI")
+
+    monkeypatch.setattr(sender.subprocess, "Popen", unexpected)
+    assert sender._run_cli(["fabro"], 17, tmp_path, {}, (0, 0)) == sender.EXPIRED
+
+
+def test_post_send_observation_tolerates_transient_catalog_registration(monkeypatch):
+    observed = SimpleNamespace(run_id="independent-catalog")
+    sequence = iter((Refused("PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE"), None, observed))
+
+    def observe(*args, **kwargs):
+        state = next(sequence)
+        if isinstance(state, Refused):
+            raise state
+        return state
+
+    monkeypatch.setattr(sender, "observe_run", observe)
+    monkeypatch.setattr(sender, "time", SimpleNamespace(sleep=lambda delay: None))
+    assert sender._observe_after_send(None, None, "credential", None) == (observed, None)
 
 
 def test_native_conductor_exit_codes_are_scoped(monkeypatch, tmp_path, capsys):
