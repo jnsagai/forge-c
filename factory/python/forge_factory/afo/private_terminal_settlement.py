@@ -7,9 +7,10 @@ import re
 import sqlite3
 import subprocess
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING, Callable
 from urllib.parse import urlsplit
 
 import yaml
@@ -21,6 +22,10 @@ from .queue import (PRIVATE_ADOPTION_KIND, PRIVATE_ADOPTION_VERSION, PRIVATE_END
                     PRIVATE_ENDED_SETTLEMENT_FIELDS, PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_ENDED_SETTLEMENT_VERSION,
                     PRIVATE_INTAKE_OUTCOME, PRIVATE_SETTLEMENT_FIELDS, PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_SCHEMA,
                     PRIVATE_SETTLEMENT_VERSION, QueueError)
+
+if TYPE_CHECKING:
+    from ..reliability.recovery import PrivateLaunchBinding
+    from .private_prepared_launch import _PrivateQueueCustody, _SendProjection
 
 SETTLEMENT_HELD = "PRIVATE_PREPARED_SETTLEMENT_FENCED"
 INTAKE_VERIFIED = "PRIVATE_NATIVE_INTAKE_VERIFIED"
@@ -366,12 +371,12 @@ def _can_close(c, order_id, attempt):
 
 
 @contextmanager
-def _read_image(owner, fd, marker, *, allow_ended=False):
+def _read_image(owner, fd, marker, *, allow_ended=False, allow_cold=False):
     from .private_prepared_launch import _QUEUE_CUSTODY, _QUEUE_NAME, _QUEUE_PENDING, _identity, _private_connection, _private_entry
 
     def verify_names():
         owner._check_existing(fd, marker, 1, check_authority=False)
-        owner._sidecars(_QUEUE_NAME)
+        owner._sidecars(_QUEUE_NAME, allow_journal=allow_cold)
         if _private_entry(owner.directory, _QUEUE_PENDING) is not None:
             raise Refused(_QUEUE_CUSTODY)
 
@@ -427,34 +432,43 @@ def _check_historical_interval(projection, receipt, observed_at, window):
     projection.check_interval(settled_at, window, require_live=False)
 
 
-def _historical_readback(source, owner, fd, marker, snapshot, journal, manifest, order, reader, worker_grant):
+@dataclass(frozen=True)
+class _HistoricalLaunch:
+    owner: "_PrivateQueueCustody"
+    projection: "_SendProjection"
+    binding: "PrivateLaunchBinding"
+    witness: dict = field(repr=False)
+    observed_at: datetime
+    window: tuple[datetime, datetime]
+    raw_receipt: bytes | None = field(repr=False)
+    receipt_id: tuple[int, int] | None
+    verify_files: Callable[[], None]
+
+
+@contextmanager
+def _authenticated_historical_launch(source, custody, reader, worker_grant, stored=None):
     from ..reliability.recovery import SideEffectJournal
     from . import product_job
     from .private_prepared_launch import (
-        _INTAKE_RECEIPT_BYTES, _PrivateQueueCustody, _adoption_confirmation, _event_prefix, _expected_intake,
-        _lifecycle_events,
-        _launch_binding_from_fence, _pinned_cre_policy, _read_private_adoption, _read_private_journal,
-        _read_send_projection, _replay_terminal, _require, _retain_intake_receipt, _retain_product_binding,
-        _terminal_proof, _verified_historical_grants, _witness_identity,
+        _INTAKE_RECEIPT_BYTES, _PrivateQueueCustody, _adoption_confirmation, _launch_binding_from_fence,
+        _pinned_cre_policy, _private_mission_id, _read_private_adoption, _read_private_journal, _read_send_projection,
+        _require, _retain_intake_receipt, _retain_product_binding, _verified_historical_grants, _witness_identity,
     )
 
+    owner, fd, marker, snapshot, journal = custody.owner, custody.fd, custody.marker, custody.snapshot, custody.journal
     identity = owner.evidence
     attempt = f"{identity.order_id}-a1"
     job = product_job._job_id(attempt)
-    stored = _read_settlement(reader, job)
-    receipt, sha = stored
     adoption = _read_private_adoption(reader)
     fixed = {"order_id": identity.order_id, "attempt_id": attempt, "job_id": job, "operations_epoch": identity.operations_epoch}
-    _require(all(type(record[key]) is type(value) and record[key] == value
-                 for record in (adoption, receipt) for key, value in fixed.items())
-             and adoption["source_revision"] == identity.source_revision
-             and all(adoption[key] == receipt[key] for key in ("nonce", "command_id", "scheduler_epoch", "lease_epoch")),
-             SETTLEMENT_HELD)
-    _projection_rows(reader, receipt, verify_encoding=True)
-    disposition, reason, attempt_state, _ = _outcome(receipt["terminal_proof"])
-    _event_prefix(_lifecycle_events(reader), identity.order_id, _settlement_events(receipt, disposition, reason, attempt_state),
-                  receipt["settled_at"], SETTLEMENT_HELD, exact_encoding=True)
-    product = {**fixed, "nonce": adoption["nonce"], "mission_id": receipt["mission_id"]}
+    _require(all(type(adoption[key]) is type(value) and adoption[key] == value for key, value in fixed.items())
+             and adoption["source_revision"] == identity.source_revision, SETTLEMENT_HELD)
+    mission = _private_mission_id(identity)
+    if stored is not None:
+        receipt, _ = stored
+        _require(all(receipt[key] == adoption[key] for key in (*fixed, "nonce", "command_id", "scheduler_epoch", "lease_epoch"))
+                 and receipt["mission_id"] == mission, SETTLEMENT_HELD)
+    product = {**fixed, "nonce": adoption["nonce"], "mission_id": mission}
     cre_policy = _pinned_cre_policy(Path(source), identity.source_revision)
     with ExitStack() as stack:
         run = stack.enter_context(snapshot.directory(identity.workspace / ".forge-run"))
@@ -477,39 +491,284 @@ def _historical_readback(source, owner, fd, marker, snapshot, journal, manifest,
             history = SideEffectJournal.private_confirmation_history(connection, binding, cre_policy)
             _adoption_confirmation(adoption, history[-1], binding)
             evidence, window, observed_at = _verified_historical_grants(
-                identity, snapshot, owner.envelope, manifest, order, witness, worker_grant,
+                identity, snapshot, owner.envelope, custody.manifest, custody.order, witness, worker_grant,
             )
             checked_owner = _PrivateQueueCustody(owner.root, owner.root_fd, owner.directory, evidence, owner.envelope, owner.recheck)
-            projection = _read_send_projection(checked_owner, fd, marker, reader, settlement=stored)
+            projection = _read_send_projection(checked_owner, fd, marker, reader, allow_adopted=True, settlement=stored)
             _require(projection.adoption == adoption
                      and all(type(witness[key]) is type(value) and witness[key] == value
                              for key, value in _witness_identity(evidence, projection).items()), SETTLEMENT_HELD)
-            _check_historical_interval(projection, receipt, observed_at, window)
-            _check_settled_provider(evidence, receipt)
-            terminal, state = _replay_terminal(receipt["terminal_proof"])
-            proof = _terminal_proof(evidence, adoption, binding, terminal, state, raw, receipt_id,
-                                    order, _expected_intake(snapshot, order))
-            _require(canonical(asdict(proof)) == canonical(receipt["terminal_proof"]), SETTLEMENT_HELD)
+            return checked_owner, projection, binding, witness, observed_at, window
+
+        def verify_files():
             verify_product()
             verify_receipt()
-            return _settlement_result(receipt, sha, replayed=True)
 
-        return _read_private_journal(journal, replay)
+        verified = _read_private_journal(journal, replay)
+        yield _HistoricalLaunch(*verified, raw, receipt_id, verify_files)
+
+
+def _check_historical_ended_interval(launch, receipt):
+    projection = launch.projection
+    cause = receipt["ended_cause"]
+    cause_at = _check_ended_cause(cause, projection.binding["operations_epoch"])
+    adopted_at = datetime.fromisoformat(projection.adoption["recorded_at"])
+    settled_at = _ended_timestamp(receipt["settled_at"])
+    operations_path = launch.owner.root / "authority/operations.json"
+    from ..common import sha256_bytes
+
+    if (adopted_at.utcoffset() != timedelta(0) or not launch.observed_at <= adopted_at <= cause_at <= settled_at
+            or cause["control"]["intent_path_sha256"] != sha256_bytes(str(operations_path).encode())):
+        raise Refused(SETTLEMENT_HELD)
+    projection.check_interval(adopted_at, launch.window, require_live=False)
+    if cause["kind"] == "EXPIRED":
+        deadline = projection.reservation.job["deadline_epoch"]
+        if cause["deadline_epoch"] != deadline or not _expired_at(cause_at, launch.window[1], deadline):
+            raise Refused(SETTLEMENT_HELD)
+
+
+def _expired_at(at, end, product_deadline):
+    delta = at - datetime(1970, 1, 1, tzinfo=UTC)
+    at_us = (delta.days * 86400 + delta.seconds) * 1_000_000 + delta.microseconds
+    numerator, denominator = product_deadline.as_integer_ratio()
+    return at >= end or at_us * denominator >= numerator * 1_000_000
+
+
+def _historical_readback(source, custody, reader, version, worker_grant):
+    from .private_prepared_launch import _event_prefix, _expected_intake, _lifecycle_events, _replay_terminal, _terminal_proof
+    from .product_job import _job_id
+
+    identity = custody.owner.evidence
+    ended = version == PRIVATE_ENDED_SETTLEMENT_VERSION
+    stored = _read_settlement(reader, _job_id(f"{identity.order_id}-a1"), ended=ended)
+    receipt, sha = stored
+    _projection_rows(reader, receipt, verify_encoding=True)
+    disposition, reason, attempt_state, _ = _settlement_disposition(receipt)
+    _event_prefix(_lifecycle_events(reader), identity.order_id, _settlement_events(receipt, disposition, reason, attempt_state),
+                  receipt["settled_at"], SETTLEMENT_HELD, exact_encoding=True)
+    with _authenticated_historical_launch(source, custody, reader, worker_grant, stored) as launch:
+        if ended:
+            _check_historical_ended_interval(launch, receipt)
+        else:
+            _check_historical_interval(launch.projection, receipt, launch.observed_at, launch.window)
+        evidence = launch.owner.evidence
+        _check_settled_provider(evidence, receipt)
+        terminal, state = _replay_terminal(receipt["terminal_proof"], ended=ended)
+        proof = _terminal_proof(evidence, launch.projection.adoption, launch.binding, terminal, state, launch.raw_receipt,
+                                launch.receipt_id, custody.order, _expected_intake(custody.snapshot, custody.order), ended=ended)
+        if canonical(asdict(proof)) != canonical(receipt["terminal_proof"]):
+            raise Refused(SETTLEMENT_HELD)
+        launch.verify_files()
+        return _settlement_result(receipt, sha, replayed=True)
 
 
 def replay_ended_private_native(root, source, envelope, worker_grant):
-    """Acknowledge an existing v14 settlement under retained historical custody."""
-    from .private_prepared_launch import _historical_terminal_scope
+    """Acknowledge an existing settlement under retained historical custody."""
+    from .private_prepared_launch import _retained_historical_custody, _revision
 
     try:
-        with _historical_terminal_scope(root, source, envelope) as (owner, fd, marker, snapshot, journal, manifest, order):
-            with _read_image(owner, fd, marker) as (reader, version):
-                if version != PRIVATE_SETTLEMENT_VERSION:
+        with _retained_historical_custody(root, source, envelope) as custody:
+            revision = _revision(os.fstat(custody.fd))
+            with _read_image(custody.owner, custody.fd, custody.marker, allow_ended=True) as (reader, version):
+                if version not in (PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION):
                     raise Refused(SETTLEMENT_HELD)
-                return _historical_readback(source, owner, fd, marker, snapshot, journal, manifest, order, reader, worker_grant)
+                result = _historical_readback(source, custody, reader, version, worker_grant)
+            custody.verify(revision)
+            return result
     except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, OverflowError, RuntimeError,
             subprocess.SubprocessError, yaml.YAMLError):
         return {"status": "SETTLEMENT_REQUIRED", "reason": SETTLEMENT_HELD}
+
+
+def _ended_revocations(custody, witness):
+    from ..common import sha256_bytes
+    from .private_prepared_launch import AUTHORITY_CHANGED
+
+    revoked = {}
+    root = custody.owner.root
+    for role, relative in (("product", "authority/product/revoked.txt"), ("worker", "authority/revoked.txt")):
+        raw = custody.snapshot.read(root / relative, optional=True, code=AUTHORITY_CHANGED)
+        if raw is None:
+            continue
+        ids = {line.split("#", 1)[0].strip() for line in raw.decode("utf-8").splitlines()}
+        ids.discard("")
+        if any(not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{1,127}", ref) for ref in ids):
+            raise Refused(SETTLEMENT_HELD)
+        if witness[role]["ref"] in ids:
+            revoked[role] = sha256_bytes(raw)
+    return revoked
+
+
+def _select_ended_cause(custody, launch, previous=None):
+    from .private_prepared_launch import AUTHORITY_CHANGED, _verify_witness_clock
+    from .private_prepared_launch import datetime as authority_clock
+
+    control = custody.control
+    custody.snapshot.read(custody.owner.root / "authority/operations.json", code=AUTHORITY_CHANGED)
+    original_epoch = launch.projection.binding["operations_epoch"]
+    adopted_at = datetime.fromisoformat(launch.projection.adoption["recorded_at"])
+    now = authority_clock.now(UTC)
+    _verify_witness_clock(launch.witness, now)
+    if not launch.observed_at <= adopted_at <= now:
+        raise Refused(SETTLEMENT_HELD)
+    launch.projection.check_interval(adopted_at, launch.window, require_live=False)
+    cause = {"observed_at": previous["observed_at"] if previous else now.isoformat(timespec="microseconds"),
+             "control": control}
+    if control["mode"] == "STOPPED" and control["epoch"] > original_epoch:
+        cause["kind"] = "STOP"
+    elif (control["mode"], control["epoch"]) == ("RUNNING", original_epoch):
+        revoked = _ended_revocations(custody, launch.witness)
+        deadline = launch.projection.reservation.job["deadline_epoch"]
+        if revoked:
+            cause.update(kind="REVOKED", revocations=revoked)
+        elif _expired_at(now, launch.window[1], deadline):
+            cause.update(kind="EXPIRED", deadline_epoch=deadline)
+        else:
+            raise Refused(SETTLEMENT_HELD)
+    else:
+        raise Refused(SETTLEMENT_HELD)
+    observed_at = _check_ended_cause(cause, original_epoch)
+    if now < observed_at or (previous is not None and previous != cause):
+        raise Refused(SETTLEMENT_HELD)
+    return cause
+
+
+def _recover_ended_cold(source, custody, worker_grant):
+    from .private_prepared_launch import _QUEUE_NAME, _QUEUE_PENDING, _clear_cold_rollback, _private_entry
+
+    owner, fd, marker = custody.owner, custody.fd, custody.marker
+    name = _QUEUE_NAME + "-journal"
+    if _private_entry(owner.directory, name) is None:
+        return
+    launch = cause = None
+
+    def check_names():
+        owner._check_existing(fd, marker, 1, check_authority=False)
+        custody.journal.check_names()
+        if _private_entry(owner.directory, _QUEUE_PENDING) is not None:
+            raise Refused(SETTLEMENT_HELD)
+        if launch is not None and cause is not None:
+            _select_ended_cause(custody, launch, cause)
+        return _private_entry(owner.directory, name)
+
+    def verify_cold_predecessor(check_cold):
+        nonlocal launch, cause
+        with _read_image(owner, fd, marker, allow_cold=True) as (reader, version):
+            if version != PRIVATE_ADOPTION_VERSION:
+                raise Refused(SETTLEMENT_HELD)
+            with _authenticated_historical_launch(source, custody, reader, worker_grant) as predecessor:
+                launch = predecessor
+                cause = _select_ended_cause(custody, predecessor)
+                predecessor.verify_files()
+                check_cold()
+
+    _clear_cold_rollback(owner.directory, _QUEUE_NAME, fd, check_names, verify_cold_predecessor,
+                         SETTLEMENT_HELD, verify_pages=True)
+
+
+def _same_projection(first, second):
+    return (first.adoption, first.receipt, first.binding) == (second.adoption, second.receipt, second.binding)
+
+
+def _write_ended_settlement(custody, launch, cause):
+    from ..fabro.private_observation import observe_run
+    from ..reliability.recovery import _check_private_observation
+    from .private_native_dispatch import _credentials, _reserve_quiescent_provider
+    from .private_prepared_launch import _ParkedIntake, _expected_intake, _read_send_projection, _terminal_proof
+    from .private_prepared_launch import datetime as authority_clock
+
+    owner, fd, marker = custody.owner, custody.fd, custody.marker
+    evidence = launch.owner.evidence
+    proof_order = _expected_intake(custody.snapshot, custody.order)
+    observed = receipt = sha = None
+    writer = _ParkedIntake(owner.root, owner.root_fd, owner.directory, evidence, owner.envelope, 0, owner.recheck)
+
+    def verify_cause():
+        _select_ended_cause(custody, launch, cause)
+
+    def verify_before_commit(connection):
+        verify_provider()
+        verify_cause()
+        launch.verify_files()
+        custody.journal.check_names()
+        stored = _read_settlement(connection, launch.projection.adoption["job_id"], ended=True)
+        if stored != (receipt, sha):
+            raise Refused(SETTLEMENT_HELD)
+        projected = _read_send_projection(writer, fd, marker, connection, settlement=stored)
+        if not _same_projection(launch.projection, projected):
+            raise Refused(SETTLEMENT_HELD)
+
+    def authorize_commit():
+        verify_cause()
+        _check_private_observation(launch.binding, observed)
+
+    with ExitStack() as stack:
+        verify_cause()
+        provider, verify_provider = _reserve_quiescent_provider(stack, evidence)
+        token, _ = _credentials(custody.snapshot, evidence.instance)
+        with writer._existing_transaction(fd, marker, adopting=True, settling=True, before_commit=verify_before_commit,
+                                          authorize_commit=authorize_commit) as (store, connection, version):
+            if version != PRIVATE_ADOPTION_VERSION:
+                raise Refused(SETTLEMENT_HELD)
+            projection = _read_send_projection(writer, fd, marker, connection, allow_adopted=True)
+            if not _same_projection(launch.projection, projection):
+                raise Refused(SETTLEMENT_HELD)
+            launch.verify_files()
+            adoption = projection.adoption
+            observed = observe_run(evidence.instance, launch.binding.expected, token=token, returned_id=adoption["run_id"],
+                                   terminal_evidence=True, authorize_read=verify_cause)
+            if observed is None or observed.terminal is None or observed.run_id != adoption["run_id"]:
+                raise Refused(SETTLEMENT_HELD)
+            _check_private_observation(launch.binding, observed)
+            verify_cause()
+            proof = _terminal_proof(evidence, adoption, launch.binding, observed.terminal, observed.native_state,
+                                    launch.raw_receipt, launch.receipt_id, custody.order, proof_order, ended=True)
+            stamped = authority_clock.now(UTC).isoformat(timespec="microseconds")
+            receipt, execution = _new_settlement(connection, projection, json.loads(canonical(asdict(proof))),
+                                                  provider, stamped, ended_cause=cause)
+            _check_historical_ended_interval(launch, receipt)
+            sha = digest(receipt)
+            store._migrate_private_settlement_in(connection, ended=True)
+            _commit_projection(store, connection, receipt, execution)
+        return receipt, sha
+
+
+def finalize_ended_private_native(root, source, envelope, worker_grant):
+    """Release the adopted private slot after current launch authority ends."""
+    from .private_prepared_launch import COMMIT_UNKNOWN, _retained_historical_custody, _revision
+
+    committed = False
+    try:
+        with _retained_historical_custody(root, source, envelope) as custody, ExitStack() as stack:
+            _recover_ended_cold(source, custody, worker_grant)
+            owner, fd, marker = custody.owner, custody.fd, custody.marker
+            revision = _revision(os.fstat(fd))
+            with _read_image(owner, fd, marker, allow_ended=True) as (reader, version):
+                if version == PRIVATE_ENDED_SETTLEMENT_VERSION:
+                    result = _historical_readback(source, custody, reader, version, worker_grant)
+                elif version == PRIVATE_ADOPTION_VERSION:
+                    launch = stack.enter_context(_authenticated_historical_launch(source, custody, reader, worker_grant))
+                    cause = _select_ended_cause(custody, launch)
+                else:
+                    raise Refused(SETTLEMENT_HELD)
+            custody.verify(revision)
+            if version == PRIVATE_ENDED_SETTLEMENT_VERSION:
+                return result
+            receipt, sha = _write_ended_settlement(custody, launch, cause)
+            committed = True
+            revision = _revision(os.fstat(fd))
+            with _read_image(owner, fd, marker, allow_ended=True) as (reader, settled_version):
+                if settled_version != PRIVATE_ENDED_SETTLEMENT_VERSION:
+                    raise Refused(SETTLEMENT_HELD)
+                result = _historical_readback(source, custody, reader, settled_version, worker_grant)
+            custody.verify(revision)
+            if result != _settlement_result(receipt, sha, replayed=True):
+                raise Refused(SETTLEMENT_HELD)
+            return _settlement_result(receipt, sha, replayed=False)
+    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, OverflowError, RuntimeError,
+            subprocess.SubprocessError, yaml.YAMLError) as exc:
+        reason = COMMIT_UNKNOWN if committed or getattr(exc, "code", None) == COMMIT_UNKNOWN else SETTLEMENT_HELD
+        return {"status": "SETTLEMENT_REQUIRED", "reason": reason}
 
 
 def settle_private_native(root, source, envelope, worker_grant):

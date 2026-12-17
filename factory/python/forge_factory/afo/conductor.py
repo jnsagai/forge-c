@@ -252,10 +252,11 @@ def main(argv: list[str] | None = None) -> int:
     private_actions.add_argument("--adopt-private-native", action="store_true")
     private_actions.add_argument("--settle-private-native", action="store_true")
     private_actions.add_argument("--settle-ended-private-native", action="store_true")
+    private_actions.add_argument("--finalize-ended-private-native", action="store_true")
     a = ap.parse_args(argv)
     private = (a.private_prepared_root, a.private_envelope, a.private_worker_grant)
     if (a.reserve_private_product or a.prepare_private_dispatch or a.dispatch_private_native or a.confirm_private_native
-            or a.adopt_private_native or a.settle_private_native or a.settle_ended_private_native
+            or a.adopt_private_native or a.settle_private_native or a.settle_ended_private_native or a.finalize_ended_private_native
             or any(value is not None for value in private)):
         if not all(private) or a.max_cycles != 1:
             ap.error("Private claim requires the root, envelope, worker grant and --max-cycles 1")
@@ -286,6 +287,10 @@ def main(argv: list[str] | None = None) -> int:
                 from .private_terminal_settlement import replay_ended_private_native
 
                 action = replay_ended_private_native
+            elif a.finalize_ended_private_native:
+                from .private_terminal_settlement import finalize_ended_private_native
+
+                action = finalize_ended_private_native
             if a.adopt_private_native:
                 result = _confirm_prepared_native(a.private_prepared_root, REPO_ROOT, envelope,
                                                   a.private_worker_grant, adopt=True)

@@ -627,7 +627,7 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
                            send_fence=False, cre_boundary=None, native_send=None, native_confirm=False,
                            native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None,
-                           settle_terminal=None, settle_ack=None, historical_terminal=False, time_scoped_signer=False):
+                           settle_terminal=None, settle_ack=None, historical_terminal=False, time_scoped_signer=False, ended_writer=None):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -934,11 +934,17 @@ conductor.main()
         native_evidence.update(adoption_evidence)
         last_action = "--adopt-private-native"
     if native_terminal:
-        if not historical_terminal:
+        if not historical_terminal and not ended_writer:
             native_evidence.update(rehearse_terminal_evidence(
                 executable, root, envelope, detail, journal, last_snapshot, native_evidence, prior_intake,
             ))
-        if settle_terminal:
+        if ended_writer:
+            finalized, last_snapshot = rehearse_ended_writer(
+                executable, root, envelope, detail, journal, intent, last_snapshot, snapshot, native_evidence, ended_writer,
+            )
+            native_evidence.update(finalized)
+            last_action = "--settle-private-native"
+        elif settle_terminal:
             if historical_terminal:
                 protected = _historical_fingerprint(root, detail, journal, envelope)
                 _invoke_historical_settlement(executable, root, envelope, expected=2, fault="forbid-grant-verification")
@@ -995,6 +1001,14 @@ conductor.main()
     for fabro, count in ((primary, native_evidence.get("original_runs", 0)), (peer, 0)):
         inventory = fabro[4].run_inventory()
         assert inventory.fresh() and len(inventory.rows) == count
+    if ended_writer:
+        primary[0].terminate()
+        primary[0].wait(timeout=15)
+        protected = _historical_fingerprint(root, detail, journal, envelope)
+        offline = _invoke_historical_settlement(executable, root, envelope)
+        assert offline == {**native_evidence["ended_writer_ack"], "replayed": True}
+        assert _historical_fingerprint(root, detail, journal, envelope) == protected
+        native_evidence["ended_writer_offline_replay"] = True
     if historical_terminal and not time_scoped_signer:
         native_evidence.update(rehearse_historical_settlement(executable, root, envelope, detail, journal, intent,
                                                               primary[0], native_evidence["ended_expiry_replay"], last_snapshot))
@@ -2289,6 +2303,145 @@ def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adop
             "provider_quiescence": provider, "terminal_protected_files_byte_identical": len(original)}
 
 
+def rehearse_ended_writer(executable, root, envelope, detail, journal, intent, before, snapshot, native, kind):
+    child = """
+import json
+import os
+import sys
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from forge_factory.afo import conductor, private_prepared_launch as prepared, private_terminal_settlement as terminal
+from forge_factory.afo.execution_lifecycle import Executions
+from forge_factory.afo.mission_ledger import MissionLedger
+from forge_factory.fabro import private_observation
+
+sample, fault, *options = sys.argv[1:]
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.fromtimestamp(float(sample), tz or UTC)
+prepared.datetime = Clock
+if fault == "after-execution":
+    write = Executions._write
+    def interrupted(*args, **kwargs):
+        result = write(*args, **kwargs)
+        if result["revision"] == 4:
+            os._exit(95)
+        return result
+    Executions._write = interrupted
+elif fault == "after-release":
+    release = MissionLedger._release_private_owner_in
+    def interrupted(*args, **kwargs):
+        release(*args, **kwargs)
+        os._exit(96)
+    MissionLedger._release_private_owner_in = interrupted
+elif fault == "after-commit":
+    transaction = prepared._ParkedIntake._existing_transaction
+    @contextmanager
+    def interrupted(*args, **kwargs):
+        with transaction(*args, **kwargs) as result:
+            yield result
+        os._exit(97)
+    prepared._ParkedIntake._existing_transaction = interrupted
+elif fault == "forbid-http":
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Ended replay attempted a fresh native observation")
+    private_observation.observe_run = forbidden
+
+events = []
+files = {prepared.__file__, terminal.__file__}
+def trace(frame, event, details):
+    if event == "call":
+        if frame.f_code.co_filename not in files:
+            return None
+        frame.f_trace_lines = False
+    elif event == "exception":
+        exc_type, exc, _ = details
+        if exc_type is not StopIteration and len(events) < 70:
+            events.append((frame.f_code.co_name, frame.f_lineno, getattr(exc, "code", exc_type.__name__)))
+    return trace
+sys.settrace(trace)
+try:
+    status = conductor.main(options)
+finally:
+    sys.settrace(None)
+if status:
+    print(json.dumps(events[-12:]), file=sys.stderr)
+raise SystemExit(status)
+"""
+    queue = root / "conductor/private-prepared.sqlite3"
+    sidecar = queue.with_name(queue.name + "-journal")
+    initial = _historical_fingerprint(root, detail, journal, envelope)
+    at = before["afo_leases"][0][3] + 1
+    cutoff = json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"] / 1000
+    held = {"status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_SETTLEMENT_FENCED"}
+
+    def invoke(checked_at, expected=0, fault="none"):
+        options = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
+                   "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1", "--finalize-ended-private-native"]
+        run = subprocess.run(executable + ["-c", child, str(checked_at), fault, *options], cwd=REPO_ROOT,
+                             capture_output=True, text=True, timeout=60, check=False)
+        last = run.stderr.splitlines()[-1:]
+        diagnostic = json.loads(last[0]) if last and last[0].startswith("[[") else None
+        assert run.returncode == expected, (fault, run.returncode, sha256_bytes(run.stdout.encode()), diagnostic)
+        return json.loads(run.stdout) if run.stdout else None
+
+    assert invoke(at, 2, "forbid-http") == held
+    assert _historical_fingerprint(root, detail, journal, envelope) == initial
+    revocations = root / "authority/revoked.txt"
+    if kind == "stop":
+        intent.set("STOPPED", actor="fixture", reason="verify ended settlement after authorized stop")
+    elif kind == "revoked":
+        revocations.write_text(FIXTURE_WORKER_GRANT + " # fixture authority ended\n")
+    else:
+        at = cutoff + 1
+    protected = _historical_fingerprint(root, detail, journal, envelope)
+    cold_hashes = []
+    try:
+        if kind == "stop":
+            sidecar.write_bytes(bytes(1024))
+            foreign = _historical_fingerprint(root, detail, journal, envelope)
+            assert invoke(at, 2, "forbid-http") == held
+            assert _historical_fingerprint(root, detail, journal, envelope) == foreign
+            sidecar.unlink()
+            for fault, exit_code in (("after-execution", 95), ("after-release", 96)):
+                assert invoke(at, exit_code, fault) is None
+                assert sidecar.read_bytes()[:12] == bytes(12)
+                assert sha256_file(queue) == protected[queue] and sha256_file(journal) == protected[journal]
+                cold_hashes.append(sha256_file(sidecar))
+            assert invoke(at, 97, "after-commit") is None
+            reply = invoke(at, fault="forbid-http")
+            assert reply["replayed"] is True
+        else:
+            reply = invoke(at)
+            assert reply["replayed"] is False
+        assert not sidecar.exists()
+        assert reply["run_id"] == native["native_run"] and reply["disposition"] == "BLOCKED"
+        assert invoke(at, fault="forbid-http") == {**reply, "replayed": True}
+        assert _invoke_historical_settlement(executable, root, envelope) == {**reply, "replayed": True}
+        for path, digest_before in protected.items():
+            if path != queue:
+                assert (sha256_file(path) if path.exists() else None) == digest_before
+        after = snapshot("ended-v15")
+        assert after["afo_schema_version"][-1][0] == 15
+        stored, = [row for row in after["afo_execution_evidence"] if row[1] == "PRIVATE_PREPARED_NATIVE_SETTLEMENT"]
+        record = json.loads(stored[2])
+        assert stored[3] == digest(record) == reply["settlement_sha256"]
+        assert record["ended_cause"]["kind"] == kind.upper() and record["reason"] == "PRIVATE_LAUNCH_AUTHORITY_ENDED"
+        assert record["terminal_proof"]["status"] == "VERIFIED_ENDED_TERMINAL"
+        assert after["afo_attempts"][0][3] == "CANCELLED"
+        assert [row[3] for row in after["afo_lifecycle_events"][-2:]] == ["afo.attempt_cancelled", "afo.state_blocked"]
+        assert len(after["afo_lifecycle_events"]) == len(before["afo_lifecycle_events"]) + 2
+        assert tuple(after["afo_resource_ownership"][0][:3]) == ("inference", None, record["lease_epoch"] + 1)
+        for unchanged in ("afo_request_ledger", "afo_commands_outbox", "afo_product_jobs", "afo_mission_executions"):
+            assert after[unchanged] == before[unchanged]
+        return {"ended_writer_ack": reply, "ended_writer_cause": kind.upper(), "ended_writer_cold_rollbacks": cold_hashes,
+                "ended_writer_protected_evidence_preserved": True}, after
+    finally:
+        if kind == "revoked":
+            revocations.unlink()
+
+
 def rehearse_terminal_settlement(executable, root, envelope, detail, journal, before, snapshot, native, outcome, ack):
     child = """
 import json
@@ -2838,7 +2991,11 @@ def main():
     parser.add_argument("--terminal-settlement-ack", choices=("crash", "clean", "postcommit-receipt", "postcommit-expiry"))
     parser.add_argument("--historical-terminal-settlement", action="store_true")
     parser.add_argument("--historical-time-scoped-signer", action="store_true")
+    parser.add_argument("--ended-native-settlement", choices=("stop", "revoked", "expired"))
     args = parser.parse_args()
+    if args.ended_native_settlement and (not args.native_terminal_settlement_proof or args.historical_terminal_settlement
+                                         or args.terminal_settlement_outcome != "healthy"):
+        parser.error("--ended-native-settlement requires the healthy terminal settlement venue")
     if args.historical_time_scoped_signer and not args.historical_terminal_settlement:
         parser.error("--historical-time-scoped-signer requires the historical terminal settlement proof")
     if args.historical_terminal_settlement and (not args.native_terminal_settlement_proof or args.terminal_settlement_outcome != "healthy"):
@@ -2937,7 +3094,8 @@ def main():
                                                 provider=provider, settle_terminal=settle_terminal,
                                                 settle_ack=args.terminal_settlement_ack or ("crash" if settle_terminal == "healthy" else "clean"),
                                                 historical_terminal=args.historical_terminal_settlement,
-                                                time_scoped_signer=args.historical_time_scoped_signer)
+                                                time_scoped_signer=args.historical_time_scoped_signer,
+                                                ended_writer=args.ended_native_settlement)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port

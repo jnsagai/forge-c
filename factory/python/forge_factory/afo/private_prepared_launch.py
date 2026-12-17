@@ -1481,6 +1481,10 @@ def _claim_validator():
     return Draft202012Validator(strict_json(path.read_bytes(), LIMIT))
 
 
+def _private_mission_id(identity):
+    return "private-native-" + digest([identity.order_id, identity.manifest_sha256])
+
+
 class _PreparedClaim:
     """One finite claim for the queue, mission and original native identities."""
 
@@ -1491,7 +1495,7 @@ class _PreparedClaim:
         self.aid = f"{self.oid}-a1"
         self.idempotency_key = f"launch:{self.aid}"
         self.cid = Store._command_id("FABRO_LAUNCH", self.idempotency_key)
-        self.mid = "private-native-" + digest([self.oid, checked.manifest_sha256])
+        self.mid = _private_mission_id(checked)
         self.key = f"order:{self.oid}"
         self.binding = {
             "schema": "forge-c/private-prepared-claim/1",
@@ -2367,11 +2371,35 @@ def _historical_control(snapshot, intent, identity, authority_fd, source):
              and (authentication["method"] == "PRIVATE_INTENT_DIRECTORY_OWNER" or facts["authentication_source_matches"])
              and (record["epoch"] > identity.operations_epoch
                   or (record["epoch"] == identity.operations_epoch and record["mode"] == "RUNNING")), AUTHORITY_CHANGED)
+    return {"mode": record["mode"], "epoch": record["epoch"], **{
+        key: context[key] for key in ("control_id", "intent_request_sha256", "intent_path_sha256")
+    }}
+
+
+@dataclass(frozen=True)
+class _HistoricalCustody:
+    owner: _PrivateQueueCustody
+    fd: int
+    marker: bytes
+    snapshot: _Snapshot
+    journal: _PrivateJournal
+    manifest: dict
+    order: dict
+    control: dict
+    journal_revision: tuple
+
+    def verify(self, queue_revision):
+        self.owner.recheck()
+        self.owner._check_existing(self.fd, self.marker, 1, check_authority=False)
+        self.owner._sidecars(_QUEUE_NAME)
+        _require(_private_entry(self.owner.directory, _QUEUE_PENDING) is None
+                 and _revision(os.fstat(self.fd)) == queue_revision
+                 and _revision(os.fstat(self.journal.fd)) == self.journal_revision, _QUEUE_CUSTODY)
 
 
 @contextmanager
-def _historical_terminal_scope(root, source, envelope):
-    """Retain custody for reading a prior settlement without current launch authority."""
+def _retained_historical_custody(root, source, envelope):
+    """Keep the original descriptors across the read or ended writer boundary."""
     root, source = Path(root), Path(source)
     _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1" and root.anchor == "/" and root != Path("/")
              and ".." not in root.parts and not root.is_relative_to(source), _QUEUE_UNAVAILABLE)
@@ -2387,7 +2415,7 @@ def _historical_terminal_scope(root, source, envelope):
         snapshot.read(intent.path, code=AUTHORITY_CHANGED)
         prepared_graph = _prepared_graph(snapshot, source, envelope, manifest)
         identity, order, verify_source = _prepared_identity(snapshot, source, envelope, manifest, prepared_graph)
-        _historical_control(snapshot, intent, identity, authority_fd, source)
+        control = _historical_control(snapshot, intent, identity, authority_fd, source)
         journal = stack.enter_context(_journal_custody(root_fd, identity.claim_custody))
         journal.check_names()
         directory = stack.enter_context(snapshot.directory(root / "conductor"))
@@ -2399,19 +2427,7 @@ def _historical_terminal_scope(root, source, envelope):
 
         owner = _PrivateQueueCustody(root, root_fd, directory, identity, envelope, verify)
         fd, marker = stack.enter_context(owner._enrolled_queue())
-        queue_revision, journal_revision = _revision(os.fstat(fd)), _revision(os.fstat(journal.fd))
-        yield owner, fd, marker, snapshot, journal, manifest, order
-        owner._check_existing(fd, marker, 1, check_authority=False)
-        owner._sidecars(_QUEUE_NAME)
-        _require(_private_entry(directory, _QUEUE_PENDING) is None
-                 and _revision(os.fstat(fd)) == queue_revision and _revision(os.fstat(journal.fd)) == journal_revision,
-                 _QUEUE_CUSTODY)
-        verify()
-        owner._check_existing(fd, marker, 1, check_authority=False)
-        owner._sidecars(_QUEUE_NAME)
-        _require(_private_entry(directory, _QUEUE_PENDING) is None
-                 and _revision(os.fstat(fd)) == queue_revision and _revision(os.fstat(journal.fd)) == journal_revision,
-                 _QUEUE_CUSTODY)
+        yield _HistoricalCustody(owner, fd, marker, snapshot, journal, manifest, order, control, _revision(os.fstat(journal.fd)))
 
 
 def _historical_grant_files(role):
@@ -2539,21 +2555,24 @@ def _expected_intake(snapshot, order):
         raise Refused(INPUT_CHANGED) from exc
 
 
-def _replay_terminal(replay):
+def _replay_terminal(replay, *, ended=False):
     from ..fabro.private_observation import IntakeCompletion, NativeTerminal
     from .private_terminal_settlement import _check_terminal_proof
 
-    _check_terminal_proof(replay)
+    _check_terminal_proof(replay, ended=ended)
     intake = (IntakeCompletion(replay["event_sequence"], replay["event_sha256"], replay["advertised_receipt_sha256"])
               if replay["event_sequence"] is not None else None)
     terminal = NativeTerminal(replay["native_reason"], intake, replay["run_event_sequence"], replay["run_event_sha256"])
     return terminal, replay["native_state"]
 
 
-def _terminal_proof(evidence, adoption, binding, terminal, state, raw, receipt_id, order, expected):
+def _terminal_proof(evidence, adoption, binding, terminal, state, raw, receipt_id, order, expected, *, ended=False):
     intake = terminal.intake
     seal, receipt_at = _intake_receipt_fields(raw, intake.receipt_sha256, order["order_sha256"], expected) if intake else (None, None)
-    status = "NATIVE_FAILED" if state == "failed" else ("VERIFIED_INTAKE" if seal is not None else _INTAKE_RECEIPT_UNPROVEN)
+    if ended:
+        status = "VERIFIED_ENDED_TERMINAL"
+    else:
+        status = "NATIVE_FAILED" if state == "failed" else ("VERIFIED_INTAKE" if seal is not None else _INTAKE_RECEIPT_UNPROVEN)
     return _PrivateTerminalProof(status, state, terminal.reason, adoption["run_id"],
                                  digest(asdict(evidence.instance)), evidence.manifest_sha256, digest(adoption),
                                  adoption["confirmation_sha256"], binding.preparation.send_fence_sha256, adoption["job_id"],

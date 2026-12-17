@@ -2097,6 +2097,7 @@ def test_ended_settlement_migration_and_ordered_release(launch_effect_fixture):
             original["job_id"], original["attempt_id"], original["nonce"], original["lease_epoch"], (1, 2),
             None, None, None, None, None, None, None, None, None,
         ))
+        proof["receipt_directory_id"] = list(proof["receipt_directory_id"])
         cause = {"kind": "STOP", "observed_at": at.isoformat(timespec="microseconds"),
                  "control": {"mode": "STOPPED", "epoch": original["operations_epoch"] + 1,
                              "control_id": "control-" + "3" * 64, "intent_request_sha256": "4" * 64,
