@@ -19,6 +19,7 @@ import tempfile
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from pathlib import Path
 from unittest.mock import patch
 
@@ -1480,12 +1481,13 @@ raise SystemExit(conductor.main(arguments))
     assert witness["worker_output_id"] == [worker_info.st_dev, worker_info.st_ino]
     booking = json.loads(committed["afo_product_jobs"][0][1])
     worker_manifest = json.loads((root / "authority/manifest.json").read_bytes())
-    cutoffs = [sealed["expires_epoch_ms"], worker_manifest["expires_epoch_ms"], int(booking["deadline_epoch"] * 1000)]
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    cutoffs = [sealed["expires_epoch_ms"], worker_manifest["expires_epoch_ms"], Fraction(booking["deadline_epoch"]) * 1000 // 1]
     for role in ("product", "worker"):
-        cutoffs.append(int(datetime.fromisoformat(witness[role]["expires_at"]).timestamp() * 1000))
-    # The fixture cutoffs are separated by at least whole seconds. The limiting one
-    # is the signed prepared cutoff, which is an exact integer number of milliseconds.
-    assert min(cutoffs) == sealed["expires_epoch_ms"] == witness["deadline_epoch_ms"]
+        cutoffs.append((datetime.fromisoformat(witness[role]["expires_at"]) - epoch) // timedelta(milliseconds=1))
+    # SQLite stores the product deadline as a REAL. When its seconds value
+    # rounds down, its exact millisecond floor can precede the signed cutoff.
+    assert min(cutoffs) == witness["deadline_epoch_ms"]
     exact = ExpectedRun(FIXTURE_ORDER, product["attempt_id"], product["job_id"], product["nonce"],
                         str(workspace), native["files"]["graph"])
     fence, = [row for row in committed["afo_execution_evidence"] if row[1].startswith(PRIVATE_SEND_FENCE_PREFIX)]

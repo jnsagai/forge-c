@@ -117,13 +117,21 @@ class _PreparedIdentity:
 
 
 @dataclass(frozen=True, kw_only=True)
-class PreparedLaunch(_PreparedIdentity):
+class _BoundPreparedIdentity(_PreparedIdentity):
     product: _ProductAdmission
     product_authority: dict | None = field(default=None, repr=False)
     worker_authority: dict | None = field(default=None, repr=False)
     worker_marker_sha256: str | None = None
     worker_output_id: tuple[int, int] | None = None
     worker_expiry_epoch_ms: int | None = None
+
+
+class PreparedLaunch(_BoundPreparedIdentity):
+    """Identity with a current product grant for the active prepared path."""
+
+
+class _HistoricalPreparedLaunch(_BoundPreparedIdentity):
+    """Identity backed by the historical grant witness for read-only replay."""
 
 
 @dataclass(frozen=True)
@@ -393,10 +401,10 @@ def _product_window(snapshot, envelope, *, capture=False):
     record_file, signature_file = f"{ref}.json", f"{ref}.sig"
     files = {name: snapshot.read(directory / name, optional=name == "revoked.txt", code=AUTHORITY_CHANGED)
              for name in ("afo.yaml", "allowed-signers", record_file, signature_file, "revoked.txt")}
-    return _verify_product_grant(envelope, files, now=datetime.now(UTC), capture=capture)
+    return _verify_product_grant(envelope, files, capture=capture)
 
 
-def _verify_product_grant(envelope, files, *, now, capture):
+def _verify_product_grant(envelope, files, *, capture, now=None):
     ref = envelope["authorization_ref"]
     record_file, signature_file = f"{ref}.json", f"{ref}.sig"
     loaded = yaml.safe_load(files["afo.yaml"])
@@ -410,6 +418,7 @@ def _verify_product_grant(envelope, files, *, now, capture):
     request = {"order_id": envelope["request_id"], "driver_class": envelope["driver_class"], "model": envelope["model_profile"]}
     _require(isinstance(scope, dict) and all(scope.get(plural) == [request[field]] for plural, field in
              (("order_ids", "order_id"), ("driver_classes", "driver_class"), ("models", "model"))), AUTHORITY_CHANGED)
+    now = datetime.now(UTC) if now is None else now
     with TemporaryDirectory(prefix="forge-private-launch-verification-") as stage:
         stage = Path(stage)
         for name, data in files.items():
@@ -654,7 +663,7 @@ def _check_intent(snapshot, intent, authority_fd, epoch, lock_id):
     _require(record["mode"] == "RUNNING" and record["epoch"] == epoch, AUTHORITY_CHANGED)
 
 
-def _prepared_identity(snapshot, source, envelope, manifest):
+def _prepared_graph(snapshot, source, envelope, manifest):
     from ..lrtx import swe3_order
 
     native = manifest["native"]
@@ -665,6 +674,12 @@ def _prepared_identity(snapshot, source, envelope, manifest):
     graph, nodes = swe3_order.graph(detail, envelope["model_profile"], through="intake", private_preflight=True)
     _require(list(nodes) == ["intake"] and files["graph"] == graph.encode("utf-8"), INPUT_CHANGED)
     _checkout(source, native["factory_revision"])
+    return environment, workspace, detail, paths, files, nodes
+
+
+def _prepared_identity(snapshot, source, envelope, manifest, prepared_graph):
+    native = manifest["native"]
+    environment, workspace, detail, paths, files, nodes = prepared_graph
     instance, image_revision = _checked_fabro(snapshot, manifest["fabro"], native["denied_provider_url"])
     order = _prepared_files(snapshot, native, workspace, envelope["model_profile"], paths, files, nodes)
     custody = manifest.get("claim_custody")
@@ -704,15 +719,16 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     epoch = manifest["operations"]["epoch"]
     lock_id = tuple(manifest["operations"]["lock_id"])
     _check_intent(snapshot, intent, authority_fd, epoch, lock_id)
-    identity, order, verify_source = _prepared_identity(snapshot, source, envelope, manifest)
+    prepared_graph = _prepared_graph(snapshot, source, envelope, manifest)
     try:
         product_start, product_expiry, product, product_authority = _product_window(
-            snapshot, envelope, capture=identity.witness_required,
+            snapshot, envelope, capture=manifest["schema"] == PRIVATE_PREPARED_MANIFEST_V2,
         )
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, yaml.YAMLError) as exc:
         if isinstance(exc, Refused):
             raise
         raise Refused(AUTHORITY_CHANGED) from exc
+    identity, order, verify_source = _prepared_identity(snapshot, source, envelope, manifest, prepared_graph)
     worker_expiry, _, _ = _checked_worker(snapshot, manifest, order, identity.detail)
     cutoff_at = _prepared_window(identity, envelope, product_expiry, worker_expiry)
     evidence = PreparedLaunch(**vars(identity), product=product, product_authority=product_authority,
@@ -1030,12 +1046,12 @@ def _prepared_queue_schema(version):
         return _queue_schema(connection)
 
 
-class _ParkedIntake:
-    """One verified writer using the AFO schema under the original operations fence."""
+class _PrivateQueueCustody:
+    """Check the existing queue names, mode and signed ownership without a writer."""
 
-    def __init__(self, root, root_fd, directory, evidence, envelope, max_queued, recheck):
+    def __init__(self, root, root_fd, directory, evidence, envelope, recheck):
         self.root, self.root_fd, self.directory = root, root_fd, directory
-        self.evidence, self.envelope, self.max_queued = evidence, envelope, max_queued
+        self.evidence, self.envelope = evidence, envelope
         self.recheck = recheck
         self.path = root / "conductor" / _QUEUE_NAME
         self.request_digest = digest(envelope)
@@ -1092,6 +1108,32 @@ class _ParkedIntake:
                  and _queue_schema(connection) == _prepared_queue_schema(version)
                  and record is not None and record["value"] == marker.decode(), _QUEUE_CUSTODY)
         return version
+
+    def _check_existing(self, fd, marker, links, *, check_authority=True):
+        self._current(check_authority=check_authority)
+        self._authentic(_QUEUE_NAME, fd, marker, links=links)
+        _require(_queue_xattr(self.root_fd) == marker, _QUEUE_CUSTODY)
+        self._sidecars(_QUEUE_NAME, allow_journal=True)
+
+    @contextmanager
+    def _enrolled_queue(self):
+        self._current()
+        marker = _queue_xattr(self.root_fd)
+        _require(marker is not None and _private_entry(self.directory, _QUEUE_PENDING) is None, _QUEUE_CUSTODY)
+        fd = os.open(_QUEUE_NAME, FILE_FLAGS, dir_fd=self.directory)
+        with os.fdopen(fd, "rb"):
+            proof = self._authentic(_QUEUE_NAME, fd, marker)
+            _require((proof["order_id"], proof["envelope_sha256"])
+                     == (self.evidence.order_id, self.request_digest), _QUEUE_CUSTODY)
+            yield fd, marker
+
+
+class _ParkedIntake(_PrivateQueueCustody):
+    """One verified writer using the AFO schema under the original operations fence."""
+
+    def __init__(self, root, root_fd, directory, evidence, envelope, max_queued, recheck):
+        super().__init__(root, root_fd, directory, evidence, envelope, recheck)
+        self.max_queued = max_queued
 
     def _write_first_image(self):
         self._current()
@@ -1200,12 +1242,6 @@ class _ParkedIntake:
                 raise QueueError(COMMIT_UNKNOWN) from exc
             raise
 
-    def _check_existing(self, fd, marker, links, *, check_authority=True):
-        self._current(check_authority=check_authority)
-        self._authentic(_QUEUE_NAME, fd, marker, links=links)
-        _require(_queue_xattr(self.root_fd) == marker, _QUEUE_CUSTODY)
-        self._sidecars(_QUEUE_NAME, allow_journal=True)
-
     def clear_cold_queue_rollback(self, fd, marker, *, settling=False):
         name = _QUEUE_NAME + "-journal"
         if _private_entry(self.directory, name) is None:
@@ -1252,18 +1288,6 @@ class _ParkedIntake:
                 os.fsync(self.directory)
             os.fsync(self.root_fd)
         return result
-
-    @contextmanager
-    def _enrolled_queue(self):
-        self._current()
-        marker = _queue_xattr(self.root_fd)
-        _require(marker is not None and _private_entry(self.directory, _QUEUE_PENDING) is None, _QUEUE_CUSTODY)
-        fd = os.open(_QUEUE_NAME, FILE_FLAGS, dir_fd=self.directory)
-        with os.fdopen(fd, "rb"):
-            proof = self._authentic(_QUEUE_NAME, fd, marker)
-            _require((proof["order_id"], proof["envelope_sha256"])
-                     == (self.evidence.order_id, self.request_digest), _QUEUE_CUSTODY)
-            yield fd, marker
 
     def claim(self, *, entering_commit=None):
         with self._enrolled_queue() as (fd, marker):
@@ -2216,6 +2240,7 @@ def _retain_product_binding(stack, run, product, product_id):
                  and _revision(retained) == revision
                  and os.pread(fd, len(expected) + 1, 0) == expected, product_job._BINDING_REFUSED)
         product_job._check_binding_name(run, product_job._PRODUCT_BINDING, retained)
+        return revision
 
     return verify
 
@@ -2250,6 +2275,7 @@ def _retain_intake_receipt(stack, stages):
         _require(named is not None and _revision(named) == _revision(os.fstat(fd)) == revision
                  and os.pread(fd, len(raw) + 1, 0) == raw and _revision(os.fstat(fd)) == revision,
                  _STAGE_SLOT_CHANGED)
+        return revision
 
     verify_receipt()
     return raw, _identity(info), verify_receipt
@@ -2279,7 +2305,8 @@ def _historical_control(snapshot, intent, identity, authority_fd, source):
              AUTHORITY_CHANGED)
     raw = snapshot.read(intent.path, code=AUTHORITY_CHANGED)
     record = _object(raw, LIMIT, AUTHORITY_CHANGED)
-    _require(raw == canonical(record) and record.get("schema") == "forge-c/operations-intent/1", AUTHORITY_CHANGED)
+    _require(raw == canonical(record) and record.get("schema") == "forge-c/operations-intent/1"
+             and type(record.get("epoch")) is int and record["epoch"] > 0, AUTHORITY_CHANGED)
     folder = source / "factory/python/forge_factory/afo"
     configuration = control_observation.configuration({
         "reader_sha256": sha256_bytes((folder / "control_observation.py").read_bytes()),
@@ -2315,7 +2342,9 @@ def _historical_terminal_scope(root, source, envelope):
         authority_fd = stack.enter_context(snapshot.directory(intent.path.parent))
         lock_id = tuple(manifest["operations"]["lock_id"])
         stack.enter_context(intent.lock(blocking=False, dir_fd=authority_fd, lock_identity=lock_id))
-        identity, order, verify_source = _prepared_identity(snapshot, source, envelope, manifest)
+        snapshot.read(intent.path, code=AUTHORITY_CHANGED)
+        prepared_graph = _prepared_graph(snapshot, source, envelope, manifest)
+        identity, order, verify_source = _prepared_identity(snapshot, source, envelope, manifest, prepared_graph)
         _historical_control(snapshot, intent, identity, authority_fd, source)
         journal = stack.enter_context(_journal_custody(root_fd, identity.claim_custody))
         journal.check_names()
@@ -2326,7 +2355,7 @@ def _historical_terminal_scope(root, source, envelope):
             snapshot.recheck()
             journal.check_names()
 
-        owner = _ParkedIntake(root, root_fd, directory, identity, envelope, 0, verify)
+        owner = _PrivateQueueCustody(root, root_fd, directory, identity, envelope, verify)
         fd, marker = stack.enter_context(owner._enrolled_queue())
         queue_revision, journal_revision = _revision(os.fstat(fd)), _revision(os.fstat(journal.fd))
         yield owner, fd, marker, snapshot, journal, manifest, order
@@ -2410,9 +2439,10 @@ def _verified_historical_grants(identity, snapshot, envelope, manifest, order, w
     )
     cutoff = _prepared_window(identity, envelope, product_end, worker_expiry)
     _require(captured_product == witness["product"] and captured_worker == witness["worker"], LAUNCH_AUTHORITY_UNVERIFIED)
-    evidence = PreparedLaunch(**vars(identity), product=product, product_authority=captured_product,
-                              worker_authority=captured_worker, worker_marker_sha256=sha256_bytes(marker_raw),
-                              worker_output_id=snapshot.directories[identity.worker_output], worker_expiry_epoch_ms=worker_expiry)
+    evidence = _HistoricalPreparedLaunch(**vars(identity), product=product, product_authority=captured_product,
+                                         worker_authority=captured_worker, worker_marker_sha256=sha256_bytes(marker_raw),
+                                         worker_output_id=snapshot.directories[identity.worker_output],
+                                         worker_expiry_epoch_ms=worker_expiry)
     return evidence, (max(product_start, worker_start, _milliseconds_utc(issued_ms)), min(cutoff, worker_end)), observed_at
 
 

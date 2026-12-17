@@ -1727,6 +1727,74 @@ def test_adoption_conductor_selects_the_typed_native_action(monkeypatch, tmp_pat
     assert json.loads(capsys.readouterr().out)["status"] == "NATIVE_ADOPTED"
 
 
+def test_historical_conductor_selects_read_only_action(monkeypatch, tmp_path, capsys):
+    from forge_factory.afo import private_terminal_settlement as settle
+
+    monkeypatch.setattr(prepared, "read_prepared_envelope", lambda path: {"scope": "test"})
+    held = {"status": "SETTLEMENT_REQUIRED", "reason": settle.SETTLEMENT_HELD}
+    monkeypatch.setattr(settle, "replay_ended_private_native", lambda *args: held)
+    options = ["--private-prepared-root", str(tmp_path), "--private-envelope", str(tmp_path / "request.json"),
+               "--private-worker-grant", "grant", "--max-cycles", "1", "--settle-ended-private-native"]
+    assert conductor.main(options) == 2
+    assert json.loads(capsys.readouterr().out) == held
+    with pytest.raises(SystemExit) as mixed:
+        conductor.main([*options, "--settle-private-native"])
+    assert mixed.value.code == 2
+
+
+def test_signed_time_scoped_signer_cannot_supply_historical_authority(tmp_path):
+    import base64
+
+    from forge_factory.afo import authz
+    from forge_factory.afo.durable import canonical
+
+    key = tmp_path / "fixture-key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True, timeout=15)
+    grant = tmp_path / "grant.json"
+    authorization = {"approver": "fixture"}
+    grant.write_bytes(canonical(authorization))
+    signature = authz.sign(grant, key)
+    signers = tmp_path / "allowed-signers"
+    public_key = key.with_suffix(".pub").read_bytes()
+
+    def role():
+        return {"files": {"signers": {"base64": base64.b64encode(signers.read_bytes()).decode()}}}
+
+    signers.write_bytes(b"fixture " + public_key)
+    assert authz.signature_valid(authorization, signature, signers)
+    assert prepared._historical_grant_files(role())["signers"] == signers.read_bytes()
+    now = datetime.now().astimezone()
+    valid_after = (now - timedelta(minutes=5)).strftime("%Y%m%d%H%M%S")
+    valid_before = (now + timedelta(minutes=5)).strftime("%Y%m%d%H%M%S")
+    signers.write_bytes(f'fixture valid-after="{valid_after}",valid-before="{valid_before}" '.encode() + public_key)
+    assert authz.signature_valid(authorization, signature, signers)
+    with pytest.raises(Refused, match=prepared.LAUNCH_AUTHORITY_UNVERIFIED):
+        prepared._historical_grant_files(role())
+
+
+def test_historical_control_refuses_float_epoch_even_with_consistent_context(tmp_path):
+    from forge_factory.afo.durable import digest
+    from forge_factory.afo.operations import Intent
+
+    directory = tmp_path / "authority"
+    directory.mkdir(mode=0o700)
+    tmp_path.chmod(0o700)
+    intent = Intent(directory / "operations.json")
+    record = intent.set("RUNNING", actor="fixture", reason="control witness", initialize=True)
+    lock = intent.path.with_suffix(".lock").stat()
+    identity = SimpleNamespace(operations_lock_id=(lock.st_dev, lock.st_ino), operations_epoch=record["epoch"])
+    snapshot = prepared._Snapshot(tmp_path)
+    with snapshot.directory(directory) as fd, intent.lock(dir_fd=fd, lock_identity=identity.operations_lock_id):
+        prepared._historical_control(snapshot, intent, identity, fd, prepared.REPO_ROOT)
+        record["epoch"] = float(record["epoch"])
+        context = record["control_context"]
+        context["intent_request_sha256"] = digest({k: record[k] for k in ("epoch", "mode", "actor", "reason", "changed_at")})
+        context["control_id"] = "control-" + digest({k: v for k, v in context.items() if k != "control_id"})
+        intent._write(record)
+        with pytest.raises(Refused, match=prepared.AUTHORITY_CHANGED):
+            prepared._historical_control(prepared._Snapshot(tmp_path), intent, identity, fd, prepared.REPO_ROOT)
+
+
 def test_scoped_adoption_waits_before_prepared_sender_has_a_cre_receipt(launch_effect_fixture):
     owner, _, journal = launch_effect_fixture
     owner.acquire_send_fence(SENDER_ONE)

@@ -118,7 +118,7 @@ def _read_settlement(c, job):
     return settlement, sha
 
 
-def _projection_rows(c, binding):
+def _projection_rows(c, binding, *, canonical_records=False):
     rows = {}
     for label, table, column, json_column in (
         ("attempt", "afo_attempts", "attempt_id", "record"), ("order", "afo_work_orders", "order_id", "envelope"),
@@ -128,12 +128,19 @@ def _projection_rows(c, binding):
         row = c.execute(f"SELECT * FROM {table} WHERE {column}=?", (binding[column],)).fetchone()
         if not row:
             raise Refused(SETTLEMENT_HELD)
-        rows[label] = {**dict(row), json_column: json.loads(row[json_column])}
+        rows[label] = {**dict(row), json_column: _projection_record(row[json_column], canonical_records)}
     owner = c.execute("SELECT * FROM afo_resource_ownership WHERE resource='inference'").fetchone()
     if not owner:
         raise Refused(SETTLEMENT_HELD)
-    rows["inference"] = {**dict(owner), "record": json.loads(owner["record"])}
+    rows["inference"] = {**dict(owner), "record": _projection_record(owner["record"], canonical_records)}
     return rows
+
+
+def _projection_record(raw, canonical_records):
+    value = json.loads(raw)
+    if canonical_records and (not isinstance(value, dict) or canonical(value).decode() != raw):
+        raise Refused(SETTLEMENT_HELD)
+    return value
 
 
 def _new_settlement(c, projection, proof, provider, stamp):
@@ -309,7 +316,8 @@ def _check_bound_settlement(owner, projection, receipt, checked, window):
 def _check_settled_provider(evidence, receipt):
     endpoint = urlsplit(evidence.denied_provider_url)
     provider = receipt["provider"]
-    if (provider.keys() != {"namespace", "address", "port", "ipv6_state", "active_sockets", "request_rows", "generation_holder"}
+    if (not isinstance(provider, dict)
+            or provider.keys() != {"namespace", "address", "port", "ipv6_state", "active_sockets", "request_rows", "generation_holder"}
             or (provider["namespace"], provider["address"], provider["port"]) != (evidence.instance.network_namespace, endpoint.hostname, endpoint.port)
             or provider["ipv6_state"] not in ("RESERVED", "DISABLED") or type(provider["port"]) is not int
             or any(type(provider[key]) is not int or provider[key] != 0 for key in ("active_sockets", "request_rows"))
@@ -336,7 +344,8 @@ def _historical_readback(source, owner, fd, marker, snapshot, journal, manifest,
     from ..reliability.recovery import SideEffectJournal
     from . import product_job
     from .private_prepared_launch import (
-        _INTAKE_RECEIPT_BYTES, _ParkedIntake, _adoption_confirmation, _expected_intake,
+        _INTAKE_RECEIPT_BYTES, _PrivateQueueCustody, _adoption_confirmation, _expected_intake,
+        _lifecycle_events,
         _launch_binding_from_fence, _pinned_cre_policy, _read_private_adoption, _read_private_journal,
         _read_send_projection, _replay_terminal, _require, _retain_intake_receipt, _retain_product_binding,
         _terminal_proof, _verified_historical_grants, _witness_identity,
@@ -354,6 +363,9 @@ def _historical_readback(source, owner, fd, marker, snapshot, journal, manifest,
              and adoption["source_revision"] == identity.source_revision
              and all(adoption[key] == receipt[key] for key in ("nonce", "command_id", "scheduler_epoch", "lease_epoch")),
              SETTLEMENT_HELD)
+    _projection_rows(reader, receipt, canonical_records=True)
+    for event in _lifecycle_events(reader)[-2:]:
+        _projection_record(event["record"], True)
     product = {**fixed, "nonce": adoption["nonce"], "mission_id": receipt["mission_id"]}
     cre_policy = _pinned_cre_policy(Path(source), identity.source_revision)
     with ExitStack() as stack:
@@ -361,12 +373,14 @@ def _historical_readback(source, owner, fd, marker, snapshot, journal, manifest,
         stages = stack.enter_context(snapshot.directory(identity.detail / "stages"))
         product_id = product_job.verify_private_binding(run, product)
         verify_product = _retain_product_binding(stack, run, product, product_id)
-        _require(snapshot.read(identity.workspace / ".forge-run" / product_job._PRODUCT_BINDING) == canonical(product),
-                 SETTLEMENT_HELD)
+        binding_path = identity.workspace / ".forge-run" / product_job._PRODUCT_BINDING
+        _require(snapshot.read(binding_path) == canonical(product)
+                 and snapshot.files[binding_path][0] == verify_product(), SETTLEMENT_HELD)
         candidate = _launch_binding_from_fence(identity, product, adoption["send_fence_sha256"], fd, journal, stages, product_id)
         raw, receipt_id, verify_receipt = _retain_intake_receipt(stack, stages)
-        retained = snapshot.read(identity.detail / "stages/intake.json", limit=_INTAKE_RECEIPT_BYTES, optional=True, mode_mask=0o022)
-        _require(raw == retained, SETTLEMENT_HELD)
+        receipt_path = identity.detail / "stages/intake.json"
+        retained = snapshot.read(receipt_path, limit=_INTAKE_RECEIPT_BYTES, optional=True, mode_mask=0o022)
+        _require(raw == retained and snapshot.files[receipt_path][0] == verify_receipt(), SETTLEMENT_HELD)
 
         def replay(connection):
             witness, authority_sha = SideEffectJournal.private_pending_authority(connection, candidate)
@@ -377,7 +391,7 @@ def _historical_readback(source, owner, fd, marker, snapshot, journal, manifest,
             evidence, window, observed_at = _verified_historical_grants(
                 identity, snapshot, owner.envelope, manifest, order, witness, worker_grant,
             )
-            checked_owner = _ParkedIntake(owner.root, owner.root_fd, owner.directory, evidence, owner.envelope, 0, owner.recheck)
+            checked_owner = _PrivateQueueCustody(owner.root, owner.root_fd, owner.directory, evidence, owner.envelope, owner.recheck)
             projection = _read_send_projection(checked_owner, fd, marker, reader, settlement=stored)
             _require(projection.adoption == adoption
                      and all(type(witness[key]) is type(value) and witness[key] == value
