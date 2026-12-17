@@ -617,7 +617,8 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
                            send_fence=False, cre_boundary=None, native_send=None, native_confirm=False,
-                           native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None):
+                           native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None,
+                           settle_terminal=None):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -926,6 +927,12 @@ conductor.main()
         native_evidence.update(rehearse_terminal_evidence(
             executable, root, envelope, detail, journal, last_snapshot, native_evidence, prior_intake,
         ))
+        if settle_terminal:
+            settlement, last_snapshot = rehearse_terminal_settlement(
+                executable, root, envelope, detail, journal, last_snapshot, snapshot, native_evidence, settle_terminal,
+            )
+            native_evidence.update(settlement)
+            last_action = "--settle-private-native"
         intent.set("RUNNING", actor="fixture", reason="change private epoch without stopping")
         native_evidence["terminal_epoch_refusal"] = _invoke_terminal_evidence(
             executable, root, envelope, detail, last_snapshot["afo_leases"][0][3] + 1, fault="forbid-http", expected=1,
@@ -2055,6 +2062,116 @@ def rehearse_terminal_evidence(executable, root, envelope, detail, journal, adop
             "provider_quiescence": provider, "terminal_protected_files_byte_identical": len(original)}
 
 
+def rehearse_terminal_settlement(executable, root, envelope, detail, journal, before, snapshot, native, outcome):
+    child = """
+import os
+import sys
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from forge_factory.afo import conductor, private_prepared_launch as prepared
+from forge_factory.afo.execution_lifecycle import Executions
+from forge_factory.afo.mission_ledger import MissionLedger
+from forge_factory.fabro import private_observation
+
+at, fault, *arguments = sys.argv[1:]
+
+class FixtureClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return datetime.fromtimestamp(float(at), tz or UTC)
+
+prepared.datetime = FixtureClock
+if fault == "after-execution":
+    write = Executions._write
+    def kill_after_execution(*args, **kwargs):
+        record = write(*args, **kwargs)
+        if record["revision"] == 4:
+            os._exit(95)
+        return record
+    Executions._write = kill_after_execution
+elif fault == "after-release":
+    release = MissionLedger._release_private_owner_in
+    def kill_after_release(*args, **kwargs):
+        release(*args, **kwargs)
+        os._exit(96)
+    MissionLedger._release_private_owner_in = kill_after_release
+elif fault == "after-commit":
+    transact = prepared._ParkedIntake._existing_transaction
+    @contextmanager
+    def kill_after_commit(*args, **kwargs):
+        with transact(*args, **kwargs) as tx:
+            yield tx
+        os._exit(97)
+    prepared._ParkedIntake._existing_transaction = kill_after_commit
+elif fault == "forbid-http":
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Settlement replay attempted a fresh native observation")
+    private_observation.observe_run = forbidden
+sys.exit(conductor.main(arguments))
+"""
+    at = before["afo_leases"][0][3] + 1
+    queue_path = root / "conductor/private-prepared.sqlite3"
+    sidecar = queue_path.with_name(queue_path.name + "-journal")
+    original_queue = sha256_file(queue_path)
+    original_cre = sha256_file(journal)
+    receipt = detail / "stages/intake.json"
+    removed = receipt.with_name("intake-settlement-fixture-removed.json")
+    crash_evidence = []
+
+    def invoke(checked_at=at, expected=0, fault="none", grant=FIXTURE_WORKER_GRANT):
+        options = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
+                   "--private-worker-grant", grant, "--max-cycles", "1", "--settle-private-native"]
+        run = subprocess.run(executable + ["-c", child, str(checked_at), fault, *options], cwd=REPO_ROOT,
+                             capture_output=True, text=True, timeout=60, check=False)
+        assert run.returncode == expected, (fault, run.returncode, run.stdout, run.stderr)
+        return json.loads(run.stdout) if run.stdout else None
+
+    assert invoke(expected=1, fault="forbid-http", grant="WRONG") == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
+    if outcome == "unproven":
+        receipt.rename(removed)
+    first = None
+    try:
+        if outcome == "healthy":
+            for name, code in (("after-execution", 95), ("after-release", 96)):
+                assert invoke(expected=code, fault=name) is None
+                raw = sidecar.read_bytes()
+                assert len(raw) >= 512 and raw[:12] == bytes(12) and sha256_file(queue_path) == original_queue
+                crash_evidence.append({"fault": name, "exit": code, "queue_sha256": original_queue,
+                                       "cold_rollback_sha256": sha256_bytes(raw), "cold_rollback_bytes": len(raw)})
+            assert invoke(expected=97, fault="after-commit") is None
+            assert not sidecar.exists()
+        else:
+            first = invoke()
+            assert first["replayed"] is False
+        written = sha256_file(queue_path)
+        replay = invoke(fault="forbid-http")
+        assert invoke(fault="forbid-http") == replay and sha256_file(queue_path) == written != original_queue
+        assert sha256_file(journal) == original_cre
+        after = snapshot("terminal-settlement")
+        expected = "QUALIFICATION_RECORDED" if outcome == "healthy" else "BLOCKED"
+        assert replay == {"status": "NATIVE_SETTLED", "run_id": native["native_run"], "disposition": expected,
+                          "settlement_sha256": replay["settlement_sha256"], "replayed": True}
+        if first:
+            assert replay == {**first, "replayed": True}
+        assert after["afo_schema_version"][-1][0] == 14
+        stored, = [row for row in after["afo_execution_evidence"] if row[1] == "PRIVATE_PREPARED_NATIVE_SETTLEMENT"]
+        record = json.loads(stored[2])
+        assert stored[3] == digest(record) == replay["settlement_sha256"]
+        assert record["terminal_proof"]["status"] == {"healthy": "VERIFIED_INTAKE", "failed": "NATIVE_FAILED",
+                                                        "unproven": "PRIVATE_INTAKE_RECEIPT_UNPROVEN"}[outcome]
+        execution = json.loads(after["afo_execution_liveness"][0][3])
+        assert (execution["revision"], execution["resource_lease"], execution["task_outcome"]) == (5, "RELEASED", "BLOCKED")
+        assert tuple(after["afo_resource_ownership"][0][:3]) == ("inference", None, record["lease_epoch"] + 1)
+        assert len(after["afo_lifecycle_events"]) == len(before["afo_lifecycle_events"]) + 2
+        for unchanged in ("afo_request_ledger", "afo_commands_outbox", "afo_product_jobs", "afo_mission_executions"):
+            assert after[unchanged] == before[unchanged]
+    finally:
+        if outcome == "unproven":
+            removed.replace(receipt)
+    return {"terminal_settlement": replay, "settled_record": record, "settled_queue_sha256": written,
+            "precommit_crashes": crash_evidence, "postcommit_crash": 97 if outcome == "healthy" else None}, after
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
@@ -2082,8 +2199,10 @@ def main():
     exercise.add_argument("--native-adopt-proof", action="store_true")
     exercise.add_argument("--native-terminal-evidence-proof", action="store_true")
     exercise.add_argument("--native-terminal-failure-proof", action="store_true")
+    exercise.add_argument("--native-terminal-settlement-proof", action="store_true")
+    parser.add_argument("--terminal-settlement-outcome", choices=("healthy", "unproven", "failed"), default="healthy")
     args = parser.parse_args()
-    if args.native_terminal_evidence_proof and args.prior_intake is None:
+    if (args.native_terminal_evidence_proof or args.native_terminal_settlement_proof) and args.prior_intake is None:
         parser.error("--native-terminal-evidence-proof needs --prior-intake from an earlier native order")
     prior_intake = args.prior_intake.read_bytes() if args.prior_intake is not None else None
     os.umask(0o077)
@@ -2134,8 +2253,9 @@ def main():
                       args.native_send_proof, args.native_send_loss_proof, args.native_send_postcommit_proof,
                       args.native_send_cli_timeout_proof, args.native_send_cli_nonzero_proof,
                       args.native_send_cli_spawn_proof, args.native_confirm_proof, args.native_adopt_proof,
-                      args.native_terminal_evidence_proof, args.native_terminal_failure_proof)):
-                terminal_proof = args.native_terminal_evidence_proof or args.native_terminal_failure_proof
+                      args.native_terminal_evidence_proof, args.native_terminal_failure_proof, args.native_terminal_settlement_proof)):
+                terminal_proof = args.native_terminal_evidence_proof or args.native_terminal_failure_proof or args.native_terminal_settlement_proof
+                settle_terminal = args.terminal_settlement_outcome if args.native_terminal_settlement_proof else None
                 cre_mode = None
                 if args.cre_launch_boundary_proof:
                     cre_mode = "first-handoff"
@@ -2165,9 +2285,10 @@ def main():
                                                 dispatch_intent=intent_mode, send_fence=args.send_fence_proof,
                                                 cre_boundary=cre_mode, native_send=send_mode,
                                                 native_confirm=args.native_confirm_proof or adopt, native_adopt=adopt,
-                                                native_terminal=terminal_proof, fail_intake=args.native_terminal_failure_proof,
+                                                native_terminal=terminal_proof,
+                                                fail_intake=args.native_terminal_failure_proof or settle_terminal == "failed",
                                                 prior_intake=prior_intake,
-                                                provider=provider)
+                                                provider=provider, settle_terminal=settle_terminal)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port

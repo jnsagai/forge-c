@@ -214,6 +214,24 @@ class Executions:
         return self._write(self._native_accepted_record(original, [observed.run_id]), original["revision"],
                            connection=connection, recorded_at=recorded_at)
 
+    def settle_private_in(self, connection, original, settlement, quiescence):
+        proof = settlement["terminal_proof"]
+        if (original["job_id"] != settlement["job_id"] or original["lease_epoch"] != settlement["lease_epoch"]
+                or original["launch_nonce"] != settlement["nonce"] or original["revision"] != 3
+                or original["native_run_ids"] != [proof["run_id"]] or original["resource_lease"] != "HELD"
+                or original["execution_liveness"] != "LIVE" or original["task_outcome"] != "ACTIVE"):
+            raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
+        stamp = settlement["settled_at"]
+        quiet = self._write({**original, "execution_liveness": "QUIESCENT",
+                             "quiescence_evidence_ref": quiescence["evidence_ref"]}, original["revision"],
+                            connection=connection, recorded_at=stamp)
+        MissionLedger(self.store)._release_inference_in(connection, original["job_id"], quiescence,
+                                                        original_owner=settlement["inference"])
+        return self._write({**quiet, "resource_lease": "RELEASED", "task_outcome": "BLOCKED",
+                            "terminal_reason": settlement["reason"],
+                            "outcome_evidence_ref": "private-native-settlement:" + quiescence["settlement_sha256"]},
+                           quiet["revision"], connection=connection, recorded_at=stamp)
+
     def outcome(self, job_id: str, outcome: str, reason: str, evidence_ref: str | None = None) -> dict:
         rec = self.get(job_id)
         if rec["task_outcome"] != "ACTIVE" and rec["task_outcome"] != outcome:

@@ -1,0 +1,393 @@
+"""Atomic projection of an independently observed private SWE.3 intake."""
+
+import json
+import os
+import re
+import sqlite3
+from contextlib import ExitStack, contextmanager
+from dataclasses import asdict, dataclass, fields
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from ..fabro.private_observation import _FAILURE_REASONS
+from .durable import Refused, canonical, digest
+from .execution_lifecycle import Executions
+from .queue import (PRIVATE_ADOPTION_KIND, PRIVATE_ADOPTION_VERSION, PRIVATE_INTAKE_OUTCOME, PRIVATE_SETTLEMENT_FIELDS,
+                    PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_SCHEMA, PRIVATE_SETTLEMENT_VERSION, QueueError, Store)
+
+SETTLEMENT_HELD = "PRIVATE_PREPARED_SETTLEMENT_FENCED"
+INTAKE_VERIFIED = "PRIVATE_NATIVE_INTAKE_VERIFIED"
+RECEIPT_UNPROVEN = "PRIVATE_INTAKE_RECEIPT_UNPROVEN"
+
+
+@dataclass(frozen=True)
+class _SettledPredecessor:
+    attempt: dict
+    execution: dict
+    inference: dict
+    lifecycle: list
+
+
+def _outcome(proof):
+    state, reason, status = (proof[key] for key in ("native_state", "native_reason", "status"))
+    if state == "succeeded" and reason == "completed" and proof.get("run_event_sha256"):
+        if status == "VERIFIED_INTAKE":
+            return "QUALIFICATION_RECORDED", PRIVATE_INTAKE_OUTCOME, "SUCCEEDED", INTAKE_VERIFIED
+        if status == RECEIPT_UNPROVEN:
+            return "BLOCKED", RECEIPT_UNPROVEN, "FAILED", RECEIPT_UNPROVEN
+    if state == "failed" and status == "NATIVE_FAILED" and reason in _FAILURE_REASONS - {"cancelled"}:
+        failed = "PRIVATE_NATIVE_FAILED:" + reason
+        return "BLOCKED", failed, "FAILED", failed
+    raise Refused("PRIVATE_NATIVE_TERMINAL_UNOBSERVED")
+
+
+def _hash(value):
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+def _check_terminal_proof(proof):
+    from .private_prepared_launch import _PrivateTerminalProof
+
+    if not isinstance(proof, dict) or proof.keys() != {field.name for field in fields(_PrivateTerminalProof)}:
+        raise Refused(SETTLEMENT_HELD)
+    _outcome(proof)
+    always_hashed = ("instance_sha256", "manifest_sha256", "adoption_sha256", "confirmation_sha256", "send_fence_sha256")
+    if not all(_hash(proof[key]) for key in always_hashed):
+        raise Refused(SETTLEMENT_HELD)
+    run_seq, intake_seq = proof["run_event_sequence"], proof["event_sequence"]
+    if proof["native_state"] == "failed":
+        if any(proof[key] is not None for key in ("event_sequence", "event_sha256", "advertised_receipt_sha256",
+                                                  "receipt_at", "evidence_sha256", "run_event_sequence", "run_event_sha256")):
+            raise Refused(SETTLEMENT_HELD)
+    elif (type(run_seq) is not int or run_seq < 1 or not _hash(proof["run_event_sha256"])
+          or (intake_seq is not None and (type(intake_seq) is not int or not 1 <= intake_seq < run_seq
+                                        or not _hash(proof["event_sha256"]) or not _hash(proof["advertised_receipt_sha256"])))
+          or (intake_seq is None and (proof["event_sha256"] is not None or proof["advertised_receipt_sha256"] is not None))):
+        raise Refused(SETTLEMENT_HELD)
+    if proof["status"] == "VERIFIED_INTAKE":
+        if (intake_seq is None or not _hash(proof["evidence_sha256"]) or not isinstance(proof["receipt_at"], str)
+                or proof["receipt_id"] is None or proof["receipt_sha256"] != proof["advertised_receipt_sha256"]):
+            raise Refused(SETTLEMENT_HELD)
+    elif proof["receipt_at"] is not None or proof["evidence_sha256"] is not None:
+        raise Refused(SETTLEMENT_HELD)
+
+
+def _scoped_evidence(settlement):
+    sha = digest(settlement)
+    proof = settlement["terminal_proof"]
+    identity = {key: settlement[key] for key in ("job_id", "lease_epoch")}
+    terminal = {"schema": "forge-c/private-native-terminal/1", "settlement_sha256": sha, **identity,
+                **{key: proof[key] for key in ("run_id", "native_state", "native_reason")},
+                "terminal_proof_sha256": digest(proof)}
+    quiet = {"schema": "forge-c/private-native-quiescence/1", "settlement_sha256": sha, **identity,
+             "native_terminal_sha256": digest(terminal), "provider": settlement["provider"],
+             "evidence_ref": "private-native-quiescent:" + sha}
+    return terminal, quiet
+
+
+def _checked_evidence(c, job, kind):
+    row = c.execute("SELECT record,sha256 FROM afo_execution_evidence WHERE job_id=? AND kind=?", (job, kind)).fetchone()
+    if not row:
+        raise Refused(SETTLEMENT_HELD)
+    value = json.loads(row["record"])
+    if row["record"] != canonical(value).decode() or row["sha256"] != digest(value) or not isinstance(value, dict):
+        raise Refused(SETTLEMENT_HELD)
+    return value, row["sha256"]
+
+
+def _read_settlement(c, job):
+    settlement, sha = _checked_evidence(c, job, PRIVATE_SETTLEMENT_KIND)
+    if settlement.keys() != set(PRIVATE_SETTLEMENT_FIELDS) or settlement["schema"] != PRIVATE_SETTLEMENT_SCHEMA:
+        raise Refused(SETTLEMENT_HELD)
+    terminal, quiet = _scoped_evidence(settlement)
+    stored_terminal, _ = _checked_evidence(c, job, "NATIVE_TERMINAL")
+    stored_quiet, _ = _checked_evidence(c, job, "QUIESCENCE")
+    if stored_terminal != terminal or stored_quiet != quiet:
+        raise Refused(SETTLEMENT_HELD)
+    return settlement, sha
+
+
+def _projection_rows(c, binding):
+    rows = {}
+    for label, table, column, json_column in (
+        ("attempt", "afo_attempts", "attempt_id", "record"), ("order", "afo_work_orders", "order_id", "envelope"),
+        ("command", "afo_commands_outbox", "command_id", "payload"),
+        ("execution", "afo_execution_liveness", "job_id", "record"),
+    ):
+        row = c.execute(f"SELECT * FROM {table} WHERE {column}=?", (binding[column],)).fetchone()
+        if not row:
+            raise Refused(SETTLEMENT_HELD)
+        rows[label] = {**dict(row), json_column: json.loads(row[json_column])}
+    owner = c.execute("SELECT * FROM afo_resource_ownership WHERE resource='inference'").fetchone()
+    if not owner:
+        raise Refused(SETTLEMENT_HELD)
+    rows["inference"] = {**dict(owner), "record": json.loads(owner["record"])}
+    return rows
+
+
+def _new_settlement(c, projection, proof, provider, stamp):
+    from .private_prepared_launch import _adoption_events
+
+    adoption = projection.adoption
+    rows = _projection_rows(c, adoption)
+    identity = {key: adoption[key] for key in ("job_id", "order_id", "attempt_id", "command_id", "nonce",
+                                                "operations_epoch", "scheduler_epoch", "lease_epoch")}
+    disposition, reason, _, _ = _outcome(proof)
+    settlement = {"schema": PRIVATE_SETTLEMENT_SCHEMA, "terminal_proof": proof, **identity,
+                  "mission_id": rows["execution"]["mission_id"], "order_version": rows["order"]["version"],
+                  "execution_revision": rows["execution"]["record"]["revision"], "inference": rows["inference"],
+                  "provider": {**provider, "request_rows": 0, "generation_holder": None},
+                  **{label + "_sha256": digest(rows[label]) for label in ("attempt", "order", "command", "execution")},
+                  "prior_events_sha256": _adoption_events(c), "disposition": disposition, "reason": reason,
+                  "settled_at": stamp}
+    return settlement, rows["execution"]["record"]
+
+
+def _settled_predecessor(c, settlement, sha, adoption):
+    from .private_prepared_launch import _event_prefix, _lifecycle_events
+
+    proof = settlement["terminal_proof"]
+    disposition, reason, attempt_state, exit_status = _outcome(proof)
+    if (settlement["disposition"], settlement["reason"]) != (disposition, reason):
+        raise Refused(SETTLEMENT_HELD)
+    for field in ("order_id", "attempt_id", "command_id", "job_id", "nonce", "operations_epoch", "scheduler_epoch", "lease_epoch"):
+        if settlement[field] != adoption[field] or type(settlement[field]) is not type(adoption[field]):
+            raise Refused(SETTLEMENT_HELD)
+    if (proof["run_id"] != adoption["run_id"] or proof["adoption_sha256"] != digest(adoption)
+            or type(settlement["order_version"]) is not int or settlement["order_version"] != adoption["order_version"] + 1
+            or type(settlement["execution_revision"]) is not int or settlement["execution_revision"] != adoption["execution_revision"] + 1):
+        raise Refused(SETTLEMENT_HELD)
+
+    rows = _projection_rows(c, settlement)
+    attempt, order, execution, inference = (rows[label] for label in ("attempt", "order", "execution", "inference"))
+    stamp = settlement["settled_at"]
+    att, ex = attempt["record"], execution["record"]
+    ref = "private-native-settlement:" + sha
+    quiet = "private-native-quiescent:" + sha
+    if ((attempt["state"], attempt["finished_utc"], att["state"], att["finished_utc"], att["exit_status"])
+            != (attempt_state, stamp, attempt_state, stamp, exit_status) or att["evidence_refs"][-1:] != [ref]
+            or (order["state"], order["version"], order["terminal_reason"])
+            != (disposition, settlement["order_version"] + 1, reason if disposition == "BLOCKED" else None)
+            or (ex["revision"], ex["resource_lease"], ex["execution_liveness"], ex["task_outcome"], ex["terminal_reason"],
+                ex["quiescence_evidence_ref"], ex["outcome_evidence_ref"], ex["last_reconciled_at"])
+            != (5, "RELEASED", "QUIESCENT", "BLOCKED", reason, quiet, ref, stamp)
+            or inference != {**settlement["inference"], "holder": None, "epoch": settlement["lease_epoch"] + 1}):
+        raise Refused(SETTLEMENT_HELD)
+    att.update(state="RUNNING", finished_utc=None, exit_status=None, evidence_refs=att["evidence_refs"][:-1])
+    attempt.update(state="RUNNING", finished_utc=None)
+    order.update(state="RUNNING", version=settlement["order_version"], terminal_reason=None)
+    ex.update(revision=3, resource_lease="HELD", execution_liveness="LIVE", task_outcome="ACTIVE", terminal_reason=None,
+              quiescence_evidence_ref=None, outcome_evidence_ref=None, last_reconciled_at=adoption["recorded_at"])
+    for label in ("attempt", "order", "command", "execution"):
+        if digest(rows[label]) != settlement[label + "_sha256"]:
+            raise Refused(SETTLEMENT_HELD)
+    lifecycle = _event_prefix(_lifecycle_events(c), order["order_id"], (
+        ("attempt:" + attempt_state, attempt["attempt_id"], {"from": "RUNNING"}),
+        ("state:" + disposition, None, {"from": "RUNNING", "reason": reason}),
+    ), stamp, SETTLEMENT_HELD)
+    if digest([dict(row) for row in lifecycle]) != settlement["prior_events_sha256"]:
+        raise Refused(SETTLEMENT_HELD)
+    return _SettledPredecessor({**attempt, "record": canonical(att).decode()},
+                               {**execution, "record": canonical(ex).decode()},
+                               {**settlement["inference"], "record": canonical(settlement["inference"]["record"]).decode()},
+                               lifecycle)
+
+
+def _commit_projection(store, c, settlement, execution):
+    """Use the already protected writer. The caller verifies the exact terminal projection before COMMIT."""
+    if c is not store._prepared_connection or not c.in_transaction:
+        raise Refused(SETTLEMENT_HELD)
+    disposition, reason, attempt_state, exit_status = _outcome(settlement["terminal_proof"])
+    if (settlement["disposition"], settlement["reason"]) != (disposition, reason):
+        raise Refused(SETTLEMENT_HELD)
+    job = settlement["job_id"]
+    aid, oid, stamp = (settlement[key] for key in ("attempt_id", "order_id", "settled_at"))
+    terminal, quiet = _scoped_evidence(settlement)
+    for kind, value in ((PRIVATE_SETTLEMENT_KIND, settlement), ("NATIVE_TERMINAL", terminal), ("QUIESCENCE", quiet)):
+        c.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)", (job, kind, canonical(value).decode(), digest(value)))
+    Executions(store).settle_private_in(c, execution, settlement, quiet)
+    prior = json.loads(c.execute("SELECT record FROM afo_attempts WHERE attempt_id=?", (aid,)).fetchone()[0])
+    store._attempt_transition(c, aid, attempt_state, event_at=stamp, finished_utc=stamp, exit_status=exit_status,
+                              evidence_refs=[*prior["evidence_refs"], "private-native-settlement:" + digest(settlement)])
+    if not store._transition(c, oid, disposition, reason, expect_version=settlement["order_version"], event_at=stamp,
+                             terminal_reason=reason if disposition == "BLOCKED" else None):
+        raise Refused(SETTLEMENT_HELD)
+
+
+def _can_close(c, order_id, attempt):
+    from .product_job import _private_intake_job_in
+
+    if c.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0] != PRIVATE_SETTLEMENT_VERSION:
+        return False
+    command = c.execute("SELECT * FROM afo_commands_outbox WHERE order_id=? AND attempt_id=? AND kind='FABRO_LAUNCH'",
+                        (order_id, attempt["attempt_id"])).fetchone()
+    product = c.execute("SELECT job_id FROM afo_product_jobs WHERE json_extract(record,'$.order_id')=?",
+                        (order_id,)).fetchall()
+    if len(product) != 1 or not command:
+        return False
+    job = product[0]["job_id"]
+    try:
+        if not _private_intake_job_in(c, job, required=True):
+            return False
+        settlement, sha = _read_settlement(c, job)
+        adoption, adoption_sha = _checked_evidence(c, job, PRIVATE_ADOPTION_KIND)
+        execution = Executions._get_in(c, job)
+        proof = settlement["terminal_proof"]
+        released = c.execute("SELECT holder,epoch FROM afo_resource_ownership WHERE resource='inference'").fetchone()
+        return (settlement["job_id"] == adoption["job_id"] == job and settlement["order_id"] == adoption["order_id"] == order_id
+                and settlement["disposition"] == "QUALIFICATION_RECORDED" and settlement["reason"] == PRIVATE_INTAKE_OUTCOME
+                and _outcome(proof)[:2] == ("QUALIFICATION_RECORDED", PRIVATE_INTAKE_OUTCOME)
+                and settlement["attempt_id"] == adoption["attempt_id"] == attempt["attempt_id"]
+                and settlement["command_id"] == adoption["command_id"] == command["command_id"]
+                and proof["adoption_sha256"] == adoption_sha
+                and attempt["fabro_run_id"] == adoption["run_id"] == proof["run_id"]
+                and attempt["state"] == "SUCCEEDED" and attempt["exit_status"] == INTAKE_VERIFIED
+                and attempt["finished_utc"] == settlement["settled_at"] and attempt["terminal_package_status"] is None
+                and attempt["evidence_refs"][-1:] == ["private-native-settlement:" + sha]
+                and command["state"] == "ACKED" and command["ack_ref"] == "fabro_run:" + proof["run_id"]
+                and execution is not None and execution["native_run_ids"] == [proof["run_id"]] and execution["revision"] == 5
+                and execution["launch_nonce"] == settlement["nonce"] and execution["task_outcome"] == "BLOCKED"
+                and execution["terminal_reason"] == PRIVATE_INTAKE_OUTCOME
+                and execution["execution_liveness"] == "QUIESCENT" and execution["resource_lease"] == "RELEASED"
+                and execution["quiescence_evidence_ref"] == "private-native-quiescent:" + sha
+                and execution["outcome_evidence_ref"] == "private-native-settlement:" + sha
+                and execution["lease_epoch"] == adoption["lease_epoch"] == settlement["lease_epoch"]
+                and released is not None and tuple(released) == (None, settlement["lease_epoch"] + 1))
+    except (Refused, KeyError, TypeError, ValueError):
+        return False
+
+
+@contextmanager
+def _read_image(owner, fd, marker):
+    from .private_prepared_launch import _QUEUE_CUSTODY, _QUEUE_NAME, _QUEUE_PENDING, _identity, _private_connection, _private_entry
+
+    def verify_names():
+        owner._check_existing(fd, marker, 1, check_authority=False)
+        owner._sidecars(_QUEUE_NAME)
+        if _private_entry(owner.directory, _QUEUE_PENDING) is not None:
+            raise Refused(_QUEUE_CUSTODY)
+
+    verify_names()
+    anchor = Path(f"/proc/self/fd/{owner.directory}") / _QUEUE_NAME
+    with _private_connection(anchor, _identity(os.fstat(fd)), readonly=True) as c:
+        c.execute("BEGIN")
+        version = owner._check_queue(c, marker, allow_settled=True)
+        if version not in (PRIVATE_ADOPTION_VERSION, PRIVATE_SETTLEMENT_VERSION):
+            raise Refused(_QUEUE_CUSTODY)
+        yield c, version
+        verify_names()
+    verify_names()
+
+
+def _check_bound_settlement(owner, projection, receipt, checked, window):
+    projection.check_interval(checked, window, require_live=False)
+    try:
+        stamp = datetime.fromisoformat(receipt["settled_at"])
+        adopted_at = datetime.fromisoformat(projection.adoption["recorded_at"])
+        if stamp.utcoffset() != timedelta(0) or stamp.isoformat() != receipt["settled_at"] or not adopted_at <= stamp <= checked:
+            raise Refused(SETTLEMENT_HELD)
+        projection.check_interval(stamp, window, require_live=False)
+    except (ValueError, TypeError) as exc:
+        raise Refused(SETTLEMENT_HELD) from exc
+    evidence = owner.evidence
+    endpoint = urlsplit(evidence.denied_provider_url)
+    provider = receipt["provider"]
+    if (provider.keys() != {"namespace", "address", "port", "ipv6_state", "active_sockets", "request_rows", "generation_holder"}
+            or (provider["namespace"], provider["address"], provider["port"]) != (evidence.instance.network_namespace, endpoint.hostname, endpoint.port)
+            or provider["ipv6_state"] not in ("RESERVED", "DISABLED") or type(provider["port"]) is not int
+            or any(type(provider[key]) is not int or provider[key] != 0 for key in ("active_sockets", "request_rows"))
+            or provider["generation_holder"] is not None):
+        raise Refused(SETTLEMENT_HELD)
+
+
+def settle_private_native(root, source, envelope, worker_grant):
+    """Settle a signed adopted intake once. The durable replay performs no HTTP observation."""
+    from .private_native_dispatch import _reserve_quiescent_provider
+    from .private_prepared_launch import (COMMIT_UNKNOWN, _private_terminal_scope, _read_send_projection,
+                                           _retained_private_terminal)
+    from .private_prepared_launch import datetime as authority_clock
+    from .product_job import _job_id
+
+    def result(receipt, sha, *, replayed):
+        return {"status": "NATIVE_SETTLED", "run_id": receipt["terminal_proof"]["run_id"],
+                "disposition": receipt["disposition"], "settlement_sha256": sha, "replayed": replayed}
+
+    observing = committed = False
+    try:
+        with _private_terminal_scope(root, source, envelope, worker_grant) as (owner, fd, marker, snapshot, journal):
+            job = _job_id(f"{owner.evidence.order_id}-a1")
+            owner.clear_cold_queue_rollback(fd, marker, settling=True)
+            with _read_image(owner, fd, marker) as (reader, version):
+                if version == PRIVATE_SETTLEMENT_VERSION:
+                    observing = True
+                    stored = _read_settlement(reader, job)
+                    projection = _read_send_projection(owner, fd, marker, reader, settlement=stored)
+
+                    def verify_replayed():
+                        current = _read_settlement(reader, job)
+                        if current != stored:
+                            raise Refused(SETTLEMENT_HELD)
+                        interval = owner.recheck()
+                        _check_bound_settlement(owner, projection, current[0], *interval)
+                        return interval
+
+                    with _retained_private_terminal(source, owner, fd, snapshot, journal, projection, verify_replayed,
+                                                    replay=stored[0]["terminal_proof"]):
+                        return result(*stored, replayed=True)
+
+            receipt = sha = None
+
+            def verify_writer():
+                if receipt is None:
+                    current = _read_send_projection(owner, fd, marker, c, allow_adopted=True)
+                else:
+                    stored = _read_settlement(c, job)
+                    if stored != (receipt, sha):
+                        raise Refused(SETTLEMENT_HELD)
+                    current = _read_send_projection(owner, fd, marker, c, settlement=stored)
+                if (current.adoption, current.receipt, current.binding) != (projection.adoption, projection.receipt, projection.binding):
+                    raise Refused(SETTLEMENT_HELD)
+                interval = owner.recheck()
+                if receipt is not None:
+                    _check_bound_settlement(owner, projection, receipt, *interval)
+                return interval
+
+            def authorize_commit():
+                verify_provider()
+                verify(custody=False)
+
+            with ExitStack() as stack:
+                with owner._existing_transaction(fd, marker, adopting=True, settling=True,
+                                                 before_commit=lambda _: verify(), authorize_commit=authorize_commit) as (store, c, _):
+                    projection = _read_send_projection(owner, fd, marker, c, allow_adopted=True)
+                    if projection.adoption is None:
+                        raise Refused(SETTLEMENT_HELD)
+                    projection.check_interval(*owner.recheck(), require_live=False)
+                    observing = True
+                    provider, verify_provider = _reserve_quiescent_provider(stack, owner.evidence)
+                    proof, verify = stack.enter_context(_retained_private_terminal(
+                        source, owner, fd, snapshot, journal, projection, verify_writer, writer=True,
+                    ))
+                    proof_document = asdict(proof)
+                    _check_terminal_proof(proof_document)
+                    receipt, execution = _new_settlement(c, projection, proof_document, provider, authority_clock.now(UTC).isoformat())
+                    sha = digest(receipt)
+                    Store._migrate(c, through=PRIVATE_SETTLEMENT_VERSION)
+                    _commit_projection(store, c, receipt, execution)
+                committed = True
+
+            with _read_image(owner, fd, marker) as (reader, version):
+                if version != PRIVATE_SETTLEMENT_VERSION or _read_settlement(reader, job) != (receipt, sha):
+                    raise Refused(SETTLEMENT_HELD)
+                current = _read_send_projection(owner, fd, marker, reader, settlement=(receipt, sha))
+                _check_bound_settlement(owner, current, receipt, *owner.recheck())
+            return result(receipt, sha, replayed=False)
+    except (Refused, QueueError) as exc:
+        if committed or observing:
+            return {"status": "SETTLEMENT_REQUIRED", "reason": COMMIT_UNKNOWN if committed else exc.code}
+        raise
+    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError) as exc:
+        if committed or observing:
+            return {"status": "SETTLEMENT_REQUIRED", "reason": COMMIT_UNKNOWN if committed else SETTLEMENT_HELD}
+        raise Refused(SETTLEMENT_HELD) from exc

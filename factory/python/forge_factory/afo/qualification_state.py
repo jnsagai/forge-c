@@ -59,6 +59,13 @@ def can_close(c, order_id):
     if not att:
         return False
     attempt = json.loads(att[0])
+    from .queue import PRIVATE_INTAKE_SCOPE
+
+    order = c.execute("SELECT launch_scope FROM afo_work_orders WHERE order_id=?", (order_id,)).fetchone()
+    if order and order[0] == PRIVATE_INTAKE_SCOPE:
+        from .private_terminal_settlement import _can_close
+
+        return _can_close(c, order_id, attempt)
     if (
         attempt.get("fabro_run_id")
         or c.execute("SELECT 1 FROM afo_commands_outbox WHERE order_id=? AND kind='FABRO_LAUNCH'", (order_id,)).fetchone()

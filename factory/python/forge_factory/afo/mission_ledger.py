@@ -462,37 +462,71 @@ class MissionLedger:
         # Only execution_lifecycle supplies an authenticated proof. A task state or cancel ACK is insufficient.
         with self.store.tx() as c:
             _require_ordinary_reconcile_in(c, job_id)
-            r = c.execute("SELECT record FROM afo_execution_liveness WHERE job_id=?", (job_id,)).fetchone()
-            if not r:
-                raise Refused("QUIESCENCE_NOT_PROVEN")
-            ex = json.loads(r[0])
-            evidence = c.execute(
-                "SELECT record,sha256 FROM afo_execution_evidence WHERE job_id=? AND kind='QUIESCENCE'", (job_id,)
-            ).fetchone()
-            if (
-                ex.get("execution_liveness") not in ("NOT_STARTED", "QUIESCENT")
-                or not evidence
-                or json.loads(evidence["record"]) != proof
-                or evidence["sha256"] != digest(proof)
-                or not proof
-            ):
-                raise Refused("QUIESCENCE_NOT_PROVEN")
-            active = c.execute(
-                "SELECT COUNT(*) FROM afo_request_ledger WHERE job_id=? AND state NOT IN ('QUIESCENT','RESERVED')", (job_id,)
-            ).fetchone()[0]
-            if active:
-                raise Refused("PROVIDER_QUIESCENCE_UNPROVEN")
+            self._release_inference_in(c, job_id, proof)
+
+    def _release_inference_in(self, c, job_id, proof, *, original_owner=None):
+        r = c.execute("SELECT record FROM afo_execution_liveness WHERE job_id=?", (job_id,)).fetchone()
+        if not r:
+            raise Refused("QUIESCENCE_NOT_PROVEN")
+        ex = json.loads(r[0])
+        evidence = c.execute(
+            "SELECT record,sha256 FROM afo_execution_evidence WHERE job_id=? AND kind='QUIESCENCE'", (job_id,)
+        ).fetchone()
+        if (
+            ex.get("execution_liveness") not in ("NOT_STARTED", "QUIESCENT")
+            or not evidence
+            or json.loads(evidence["record"]) != proof
+            or evidence["sha256"] != digest(proof)
+            or not proof
+        ):
+            raise Refused("QUIESCENCE_NOT_PROVEN")
+        if original_owner is not None:
+            self._release_private_owner_in(c, ex, proof, original_owner)
+            return
+        active = c.execute(
+            "SELECT COUNT(*) FROM afo_request_ledger WHERE job_id=? AND state NOT IN ('QUIESCENT','RESERVED')", (job_id,)
+        ).fetchone()[0]
+        if active:
+            raise Refused("PROVIDER_QUIESCENCE_UNPROVEN")
+        c.execute(
+            "UPDATE afo_resource_ownership SET holder=NULL,epoch=epoch+1 WHERE resource='inference' AND holder=?", (job_id,)
+        )
+        for rr in c.execute("SELECT request_id,record FROM afo_request_ledger WHERE job_id=?", (job_id,)).fetchall():
+            rec = json.loads(rr["record"])
+            rec.update(state="QUIESCENT", quiescence_ref=proof["evidence_ref"])
             c.execute(
-                "UPDATE afo_resource_ownership SET holder=NULL,epoch=epoch+1 WHERE resource='inference' AND holder=?", (job_id,)
+                "UPDATE afo_request_ledger SET state=?,record=? WHERE request_id=?",
+                ("QUIESCENT", canonical(rec).decode(), rr["request_id"]),
             )
-            for rr in c.execute("SELECT request_id,record FROM afo_request_ledger WHERE job_id=?", (job_id,)).fetchall():
-                rec = json.loads(rr["record"])
-                rec.update(state="QUIESCENT", quiescence_ref=proof["evidence_ref"])
-                c.execute(
-                    "UPDATE afo_request_ledger SET state=?,record=? WHERE request_id=?",
-                    ("QUIESCENT", canonical(rec).decode(), rr["request_id"]),
-                )
-                c.execute(
-                    "UPDATE afo_resource_ownership SET holder=NULL,epoch=epoch+1 WHERE resource='generation' AND holder=?",
-                    (rr["request_id"],),
-                )
+            c.execute(
+                "UPDATE afo_resource_ownership SET holder=NULL,epoch=epoch+1 WHERE resource='generation' AND holder=?",
+                (rr["request_id"],),
+            )
+    def _release_private_owner_in(self, c, ex, proof, original_owner):
+        from .product_job import _private_intake_job_in
+        from .queue import PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_VERSION
+
+        job_id = ex["job_id"]
+        settled = c.execute("SELECT record,sha256 FROM afo_execution_evidence WHERE job_id=? AND kind=?",
+                            (job_id, PRIVATE_SETTLEMENT_KIND)).fetchone()
+        owner = c.execute("SELECT * FROM afo_resource_ownership WHERE resource='inference'").fetchone()
+        if (c is not self.store._prepared_connection or not c.in_transaction
+                or c.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0] != PRIVATE_SETTLEMENT_VERSION
+                or not _private_intake_job_in(c, job_id, required=True)
+                or ex.get("revision") != 4 or ex.get("resource_lease") != "HELD" or ex.get("execution_liveness") != "QUIESCENT"
+                or ex.get("quiescence_evidence_ref") != proof.get("evidence_ref")
+                or proof.get("schema") != "forge-c/private-native-quiescence/1"
+                or proof.get("job_id") != job_id or proof.get("lease_epoch") != ex["lease_epoch"]
+                or not settled or proof.get("settlement_sha256") != settled["sha256"]
+                or digest(json.loads(settled["record"])) != settled["sha256"]
+                or json.loads(settled["record"]).get("inference") != original_owner
+                or not owner or (owner["holder"], owner["epoch"]) != (job_id, ex["lease_epoch"])
+                or dict(owner) != {**original_owner, "record": canonical(original_owner["record"]).decode()}):
+            raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
+        if c.execute("SELECT EXISTS (SELECT 1 FROM afo_request_ledger) OR EXISTS "
+                     "(SELECT 1 FROM afo_resource_ownership WHERE resource='generation' AND holder IS NOT NULL)").fetchone()[0]:
+            raise Refused("PROVIDER_QUIESCENCE_UNPROVEN")
+        updated = c.execute("UPDATE afo_resource_ownership SET holder=NULL,epoch=epoch+1 "
+                            "WHERE resource='inference' AND holder=? AND epoch=?", (job_id, ex["lease_epoch"]))
+        if updated.rowcount != 1:
+            raise Refused("EXECUTION_LEASE_FENCED")

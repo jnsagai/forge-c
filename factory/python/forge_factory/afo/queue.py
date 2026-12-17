@@ -49,6 +49,16 @@ PRIVATE_ADOPTION_FIELDS = (
     "confirmation_sha256", "send_fence_sha256", "attempt_sha256", "order_sha256", "command_sha256",
     "prior_events_sha256", "recorded_at",
 )
+PRIVATE_SETTLEMENT_VERSION = 14
+PRIVATE_SETTLEMENT_KIND = "PRIVATE_PREPARED_NATIVE_SETTLEMENT"
+PRIVATE_SETTLEMENT_SCHEMA = "forge-c/private-prepared-native-settlement/1"
+PRIVATE_SETTLEMENT_FIELDS = (
+    "schema", "terminal_proof", "job_id", "order_id", "attempt_id", "command_id", "mission_id", "nonce",
+    "operations_epoch", "scheduler_epoch", "lease_epoch", "order_version", "execution_revision", "inference",
+    "provider", "attempt_sha256", "order_sha256", "command_sha256", "execution_sha256", "prior_events_sha256",
+    "disposition", "reason", "settled_at",
+)
+PRIVATE_INTAKE_OUTCOME = "QUALIFICATION_ONLY_NO_PRODUCT_ACCEPTANCE"
 CONDUCTOR_EVENT_PRODUCER = "afo-conductor"
 PRIVATE_SCHEDULER_SCOPE = "private-prepared-scheduler"
 MIGRATIONS = [
@@ -575,6 +585,127 @@ def _private_adoption_migration():
     return sql
 
 
+def _private_settlement_migration():
+    """Authorize only the ordered terminal projection of the adopted private run."""
+    kind = PRIVATE_SETTLEMENT_KIND
+    projected_fields = ", ".join(f"json_extract(record,'$.{field}') AS {field}" for field in PRIVATE_SETTLEMENT_FIELDS)
+    sql = f"""
+    CREATE VIEW afo_private_native_settlement AS SELECT {projected_fields},sha256 FROM afo_execution_evidence WHERE kind='{kind}';
+    DROP TRIGGER afo_private_order_parked_update;
+    DROP TRIGGER afo_private_attempt_update;
+    DROP TRIGGER afo_private_execution_adopt;
+    """
+
+    def guard(name, table, action, denied):
+        return (f"CREATE TRIGGER {name} BEFORE {action} ON {table} WHEN {denied}\n"
+                "BEGIN SELECT RAISE(ABORT, 'PRIVATE_PREPARED_SETTLEMENT_FENCED'); END;\n")
+
+    def unchanged(*columns):
+        return " AND ".join(f"NEW.{column} IS OLD.{column}" for column in columns)
+
+    def same_record_except(*fields):
+        removed = ",".join(f"'$.{field}'" for field in fields)
+        return f"json_remove(NEW.record,{removed})=json_remove(OLD.record,{removed})"
+
+    def exact_settlement(condition):
+        return f"EXISTS (SELECT 1 FROM afo_private_native_settlement s WHERE {condition})"
+
+    record = {field: f"json_extract(NEW.record,'$.{field}')" for field in PRIVATE_SETTLEMENT_FIELDS}
+    names = ", ".join(f"'{field}'" for field in PRIVATE_SETTLEMENT_FIELDS)
+    valid = f"""CASE WHEN json_valid(NEW.record) THEN (
+        {record['schema']} IS '{PRIVATE_SETTLEMENT_SCHEMA}'
+        AND (SELECT COUNT(*) FROM json_each(NEW.record))={len(PRIVATE_SETTLEMENT_FIELDS)}
+        AND NOT EXISTS (SELECT 1 FROM json_each(NEW.record) WHERE key NOT IN ({names}))
+        AND length(NEW.sha256)=64 AND NEW.sha256 NOT GLOB '*[^0-9a-f]*'
+        AND ({record['disposition']} IS 'BLOCKED' OR ({record['disposition']} IS 'QUALIFICATION_RECORDED'
+          AND {record['reason']} IS '{PRIVATE_INTAKE_OUTCOME}'))
+        AND EXISTS (SELECT 1 FROM afo_private_native_adoption a
+          JOIN afo_work_orders o ON o.order_id=a.order_id JOIN afo_attempts t ON t.attempt_id=a.attempt_id
+          JOIN afo_commands_outbox c ON c.command_id=a.command_id JOIN afo_execution_liveness x ON x.job_id=a.job_id
+          JOIN afo_resource_ownership i ON i.resource='inference' AND i.holder=x.job_id
+          WHERE a.job_id=NEW.job_id AND a.job_id={record['job_id']} AND a.order_id={record['order_id']}
+          AND a.attempt_id={record['attempt_id']} AND a.command_id={record['command_id']} AND a.nonce={record['nonce']}
+          AND a.operations_epoch={record['operations_epoch']} AND a.scheduler_epoch={record['scheduler_epoch']}
+          AND a.lease_epoch=i.epoch AND a.lease_epoch={record['lease_epoch']} AND x.mission_id={record['mission_id']}
+          AND o.launch_scope='{PRIVATE_INTAKE_SCOPE}' AND o.state='RUNNING' AND o.version={record['order_version']}
+          AND o.version=a.order_version+1 AND t.state='RUNNING' AND c.state='ACKED' AND c.ack_ref='fabro_run:'||a.run_id
+          AND json_extract(x.record,'$.revision')=a.execution_revision+1
+          AND json_extract(x.record,'$.revision')={record['execution_revision']}
+          AND json_extract(x.record,'$.resource_lease')='HELD'
+          AND json_extract(x.record,'$.execution_liveness')='LIVE')) ELSE 0 END"""
+    scoped_kinds = f"'{kind}','NATIVE_TERMINAL','QUIESCENCE'"
+    evidence = exact_settlement("s.job_id=NEW.job_id AND json_extract(NEW.record,'$.job_id')=s.job_id "
+                                "AND json_extract(NEW.record,'$.settlement_sha256')=s.sha256 "
+                                "AND json_extract(NEW.record,'$.lease_epoch')=s.lease_epoch")
+    replacing = (f"EXISTS (SELECT 1 FROM afo_execution_evidence e WHERE e.kind IN ({scoped_kinds}) "
+                 "AND (e.rowid=NEW.rowid OR e.job_id=NEW.job_id AND e.kind=NEW.kind))")
+    sql += guard("afo_private_settlement_insert", "afo_execution_evidence", "INSERT",
+                 f"{replacing} OR (NEW.kind='{kind}' AND (NOT ({valid}) OR EXISTS (SELECT 1 FROM afo_private_native_settlement)))"
+                 f" OR (NEW.kind IN ('NATIVE_TERMINAL','QUIESCENCE') AND NOT {evidence})")
+    sql += guard("afo_private_settlement_update", "afo_execution_evidence", "UPDATE",
+                 f"OLD.kind IN ({scoped_kinds}) OR NEW.kind IN ({scoped_kinds}) OR {replacing}")
+    sql += guard("afo_private_settlement_delete", "afo_execution_evidence", "DELETE", f"OLD.kind IN ({scoped_kinds})")
+
+    quiescent = exact_settlement(f"""
+        s.job_id=OLD.job_id AND json_extract(OLD.record,'$.revision')=s.execution_revision
+        AND json_extract(NEW.record,'$.revision')=s.execution_revision+1
+        AND json_extract(OLD.record,'$.execution_liveness')='LIVE' AND json_extract(NEW.record,'$.execution_liveness')='QUIESCENT'
+        AND json_extract(OLD.record,'$.resource_lease')='HELD' AND json_extract(NEW.record,'$.last_reconciled_at')=s.settled_at
+        AND json_extract(NEW.record,'$.quiescence_evidence_ref')='private-native-quiescent:'||s.sha256
+        AND EXISTS (SELECT 1 FROM afo_execution_evidence q WHERE q.job_id=s.job_id AND q.kind='QUIESCENCE'
+                    AND json_extract(q.record,'$.settlement_sha256')=s.sha256)
+        AND {same_record_except('revision', 'execution_liveness', 'quiescence_evidence_ref', 'last_reconciled_at')}""")
+    execution_released = exact_settlement(f"""
+        s.job_id=OLD.job_id AND json_extract(OLD.record,'$.revision')=s.execution_revision+1
+        AND json_extract(NEW.record,'$.revision')=s.execution_revision+2
+        AND json_extract(OLD.record,'$.execution_liveness')='QUIESCENT' AND json_extract(OLD.record,'$.resource_lease')='HELD'
+        AND json_extract(NEW.record,'$.resource_lease')='RELEASED' AND json_extract(NEW.record,'$.task_outcome')='BLOCKED'
+        AND json_extract(NEW.record,'$.terminal_reason')=s.reason
+        AND json_extract(NEW.record,'$.outcome_evidence_ref')='private-native-settlement:'||s.sha256
+        AND EXISTS (SELECT 1 FROM afo_resource_ownership i WHERE i.resource='inference' AND i.holder IS NULL AND i.epoch=s.lease_epoch+1)
+        AND {same_record_except('revision', 'resource_lease', 'task_outcome', 'terminal_reason', 'outcome_evidence_ref')}""")
+    sql += guard("afo_private_execution_settle", "afo_execution_liveness", "UPDATE",
+                 f"NOT ({unchanged('rowid', 'execution_id', 'job_id', 'mission_id')} AND ({quiescent} OR {execution_released}))")
+
+    owner_released = exact_settlement(f"""
+        {unchanged('rowid', 'resource', 'record')} AND s.job_id=OLD.holder AND s.lease_epoch=OLD.epoch
+        AND NEW.holder IS NULL AND NEW.epoch=OLD.epoch+1
+        AND NOT EXISTS (SELECT 1 FROM afo_request_ledger)
+        AND NOT EXISTS (SELECT 1 FROM afo_resource_ownership g WHERE g.resource='generation' AND g.holder IS NOT NULL)
+        AND EXISTS (SELECT 1 FROM afo_execution_liveness x WHERE x.job_id=s.job_id
+           AND json_extract(x.record,'$.revision')=s.execution_revision+1
+           AND json_extract(x.record,'$.execution_liveness')='QUIESCENT' AND json_extract(x.record,'$.resource_lease')='HELD'
+           AND json_extract(x.record,'$.quiescence_evidence_ref')='private-native-quiescent:'||s.sha256)""")
+    sql += guard("afo_private_settlement_owner_update", "afo_resource_ownership", "UPDATE", f"NOT {owner_released}")
+    sql += guard("afo_private_settlement_owner_insert", "afo_resource_ownership", "INSERT", "1")
+    sql += guard("afo_private_settlement_owner_delete", "afo_resource_ownership", "DELETE", "1")
+
+    attempt = exact_settlement(f"""
+        {unchanged('rowid', 'attempt_id', 'order_id', 'seq', 'created_utc')}
+        AND s.attempt_id=OLD.attempt_id AND s.order_id=OLD.order_id AND OLD.state='RUNNING'
+        AND NEW.state=CASE WHEN s.disposition='QUALIFICATION_RECORDED' THEN 'SUCCEEDED' ELSE 'FAILED' END
+        AND json_extract(NEW.record,'$.state')=NEW.state AND NEW.finished_utc=s.settled_at
+        AND json_extract(NEW.record,'$.finished_utc')=s.settled_at
+        AND json_extract(NEW.record,'$.exit_status')=CASE WHEN NEW.state='SUCCEEDED' THEN 'PRIVATE_NATIVE_INTAKE_VERIFIED' ELSE s.reason END
+        AND json_extract(NEW.record,'$.evidence_refs')=json_insert(json_extract(OLD.record,'$.evidence_refs'),'$[#]',
+                                                                  'private-native-settlement:'||s.sha256)
+        AND {same_record_except('state', 'finished_utc', 'exit_status', 'evidence_refs')}
+        AND EXISTS (SELECT 1 FROM afo_execution_liveness x WHERE x.job_id=s.job_id
+           AND json_extract(x.record,'$.revision')=s.execution_revision+2 AND json_extract(x.record,'$.resource_lease')='RELEASED')""")
+    sql += guard("afo_private_attempt_update", "afo_attempts", "UPDATE", f"NOT {attempt}")
+    order = exact_settlement(f"""
+        {unchanged('rowid', 'order_id', 'tenant_scope', 'request_id', 'manifest_sha256', 'input_manifest_ref', 'envelope',
+                    'launch_scope', 'launch_envelope_sha256', 'created_utc', 'created_epoch', 'priority', 'not_before_epoch',
+                    'defer_count', 'waiting_since_epoch', 'admitted_utc', 'policy_sha256', 'authorization_id', 'fencing_epoch')}
+        AND s.order_id=OLD.order_id AND s.order_version=OLD.version AND OLD.state='RUNNING'
+        AND NEW.version=OLD.version+1 AND NEW.state=s.disposition
+        AND NEW.terminal_reason IS CASE WHEN s.disposition='BLOCKED' THEN s.reason ELSE NULL END
+        AND EXISTS (SELECT 1 FROM afo_attempts a WHERE s.attempt_id=a.attempt_id
+                   AND a.state=CASE WHEN NEW.state='QUALIFICATION_RECORDED' THEN 'SUCCEEDED' ELSE 'FAILED' END)""")
+    sql += guard("afo_private_order_parked_update", "afo_work_orders", "UPDATE", f"NOT {order}")
+    return sql
+
+
 class QueueError(ValueError):
     def __init__(self, code: str, detail: str = "", audit: tuple | None = None):
         super().__init__(f"{code}:{detail}" if detail else code)
@@ -705,10 +836,12 @@ class Store:
     @staticmethod
     def _migrate(c, *, through: int | None = None) -> None:
         migrations = MIGRATIONS
-        if type(through) is int and through in (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION):
+        if type(through) is int and through in (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION, PRIVATE_SETTLEMENT_VERSION):
             migrations = [*MIGRATIONS, _prepared_claim_migration(extend_fence=True)]
-            if through == PRIVATE_ADOPTION_VERSION:
+            if through >= PRIVATE_ADOPTION_VERSION:
                 migrations.append(_private_adoption_migration())
+            if through == PRIVATE_SETTLEMENT_VERSION:
+                migrations.append(_private_settlement_migration())
         if through is not None and (type(through) is not int or not 1 <= through <= len(migrations)):
             raise QueueError("AFO_SCHEMA_TARGET_INVALID")
         c.execute("CREATE TABLE IF NOT EXISTS afo_schema_version (version INTEGER NOT NULL, applied_utc TEXT NOT NULL)")

@@ -1768,6 +1768,16 @@ def test_terminal_intake_rejects_resealed_substitutions_of_any_bound_field(field
 
 @pytest.mark.parametrize("native_state", ("running", "succeeded"))
 def test_scoped_adoption_of_an_exact_observation_retains_execution_lease(launch_effect_fixture, native_state):
+    with _adopted_fixture(launch_effect_fixture, native_state) as (owner, _, _, _, _, _, _):
+        rows = _rows(owner)
+        assert rows["afo_schema_version"][-1][0] == 13
+        execution = json.loads(rows["afo_execution_liveness"][0][3])
+        assert execution["resource_lease"] == "HELD" and execution["native_run_ids"] == ["native-exact"]
+        assert execution["revision"] == 3 and execution["admission_state"] == "NATIVE_ACCEPTED"
+
+
+@contextmanager
+def _adopted_fixture(launch_effect_fixture, native_state):
     from dataclasses import replace
 
     from forge_factory.fabro.private_observation import ObservedRun
@@ -1793,12 +1803,80 @@ def test_scoped_adoption_of_an_exact_observation_retains_execution_lease(launch_
         first = prepared._adopt_confirmed_native(owner, fd, marker, projection, binding, observe(), confirmed, lambda: None)
         assert first["status"] == "NATIVE_ADOPTED" and not first["replayed"]
         rows = _rows(owner)
-        assert rows["afo_schema_version"][-1][0] == 13
-        execution = json.loads(rows["afo_execution_liveness"][0][3])
-        assert execution["resource_lease"] == "HELD" and execution["native_run_ids"] == ["native-exact"]
-        assert execution["revision"] == 3 and execution["admission_state"] == "NATIVE_ACCEPTED"
         adopted = prepared._read_live_send_fence(owner, fd, marker, require_live=False, allow_adopted=True)
         assert prepared._adopt_confirmed_native(owner, fd, marker, adopted, binding, observe(), confirmed, lambda: None) == {
             **first, "replayed": True,
         }
         assert _rows(owner) == rows and _journal_counts(journal) == (1, 1)
+        yield owner, fd, marker, adopted, clock.now, journal, first
+
+
+@pytest.mark.parametrize("result, interruption", [
+    ("healthy", None), ("unproven", None), ("failed", None), ("healthy", "revision-4"), ("healthy", "lease-release"),
+])
+def test_private_settlement_writer_projects_or_rolls_back_together(launch_effect_fixture, monkeypatch, result, interruption):
+    from forge_factory.afo import private_terminal_settlement as settle
+    from forge_factory.afo.mission_ledger import MissionLedger
+
+    original_write = Executions._write
+    original_release = MissionLedger._release_private_owner_in
+
+    def write(*args, **kwargs):
+        advanced = original_write(*args, **kwargs)
+        if interruption == "revision-4" and advanced["revision"] == 4:
+            raise RuntimeError("rehearsed interruption")
+        return advanced
+
+    def release(*args, **kwargs):
+        original_release(*args, **kwargs)
+        if interruption == "lease-release":
+            raise RuntimeError("rehearsed interruption")
+
+    with _adopted_fixture(launch_effect_fixture, "succeeded") as (owner, fd, marker, projection, at, journal, adopted):
+        monkeypatch.setattr(Executions, "_write", write)
+        monkeypatch.setattr(MissionLedger, "_release_private_owner_in", release)
+        before = _rows(owner)
+        proof = {"run_id": adopted["run_id"], "adoption_sha256": adopted["adoption_sha256"],
+                 "native_state": "failed" if result == "failed" else "succeeded",
+                 "native_reason": "workflow_error" if result == "failed" else "completed",
+                 "run_event_sha256": None if result == "failed" else "a" * 64,
+                 "status": {"healthy": "VERIFIED_INTAKE", "unproven": settle.RECEIPT_UNPROVEN, "failed": "NATIVE_FAILED"}[result]}
+        provider = {"namespace": "fixture", "address": "127.0.0.1", "port": 34567,
+                    "ipv6_state": "RESERVED", "active_sockets": 0}
+
+        def verify_before_commit(c):
+            owner._check_queue(c, marker, expected_version=14, allow_settled=True)
+            assert settle._read_settlement(c, projection.adoption["job_id"]) == (receipt, settle.digest(receipt))
+            restored = prepared._read_send_projection(owner, fd, marker, c, settlement=(receipt, settle.digest(receipt)))
+            assert (restored.adoption, restored.receipt) == (projection.adoption, projection.receipt)
+
+        def transact():
+            nonlocal receipt
+            with owner._existing_transaction(fd, marker, adopting=True, settling=True, before_commit=verify_before_commit,
+                                             authorize_commit=lambda: None) as (store, c, version):
+                assert version == 13
+                receipt, execution = settle._new_settlement(c, projection, proof, provider, at.isoformat())
+                queue.Store._migrate(c, through=14)
+                settle._commit_projection(store, c, receipt, execution)
+
+        receipt = None
+        if interruption:
+            with pytest.raises(RuntimeError, match="rehearsed interruption"):
+                transact()
+            assert _rows(owner) == before
+        else:
+            transact()
+            after = _rows(owner)
+            assert after["afo_schema_version"][-1][0] == 14
+            assert after["afo_resource_ownership"] == [("inference", None, receipt["lease_epoch"] + 1,
+                                                       before["afo_resource_ownership"][0][3])]
+            execution = json.loads(after["afo_execution_liveness"][0][3])
+            assert (execution["revision"], execution["resource_lease"], execution["task_outcome"]) == (5, "RELEASED", "BLOCKED")
+            expected_order = "QUALIFICATION_RECORDED" if result == "healthy" else "BLOCKED"
+            assert len(after["afo_lifecycle_events"]) == len(before["afo_lifecycle_events"]) + 2
+            assert after["afo_lifecycle_events"][-1][3] == "afo.state_" + expected_order.lower()
+            for table in ("afo_product_jobs", "afo_request_ledger", "afo_commands_outbox", "afo_mission_executions"):
+                assert after[table] == before[table]
+            assert _journal_counts(journal) == (1, 1)
+            with pytest.raises(Refused, match=prepared._QUEUE_CUSTODY):
+                prepared._read_live_send_fence(owner, fd, marker, require_live=False, allow_adopted=True)
