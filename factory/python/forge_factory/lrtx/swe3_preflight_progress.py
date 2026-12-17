@@ -29,10 +29,14 @@ class Unavailable(ValueError):
         super().__init__("SWE3_PRIVATE_PROGRESS_UNAVAILABLE")
 
 
-@contextmanager
-def _directory(path):
+def _require_absolute(path):
     if not path.is_absolute() or ".." in path.parts or path.anchor != "/":
         raise Unavailable()
+
+
+@contextmanager
+def _directory(path):
+    _require_absolute(path)
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open("/", flags)
     try:
@@ -91,6 +95,8 @@ def _save(directory, name, value):
 
 
 def _common_parent(detail, output):
+    _require_absolute(detail)
+    _require_absolute(output)
     parent = detail.parent.parent.parent
     if (detail.name != "detailed-design" or output.name != "preflight" or output.parent.parent != parent
             or output.parent == detail.parent.parent):
@@ -121,11 +127,13 @@ def _native(detail):
             order = _read(fd, "order.json", private=False)
             binding = order["preflight"]
             output = Path(binding["output"])
-            if (binding.keys() != _BINDING_KEYS or str(output) != binding["output"]
-                    or not isinstance(binding["output_id"], list) or len(binding["output_id"]) != 2
-                    or any(type(value) is not int or value < 0 for value in binding["output_id"])
-                    or binding["output_id"][1] == 0):
+            if binding.keys() != _BINDING_KEYS or str(output) != binding["output"]:
                 raise Unavailable()
+            for key in ("parent_id", "detail_id", "output_id"):
+                ident = binding[key]
+                if (not isinstance(ident, list) or len(ident) != 2
+                        or any(type(value) is not int or value < 0 for value in ident) or ident[1] == 0):
+                    raise Unavailable()
             parent = _common_parent(detail, output)
             parent_fd = stack.enter_context(_directory(parent))
             orders_fd = stack.enter_context(_directory(detail.parent.parent))

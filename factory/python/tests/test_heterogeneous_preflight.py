@@ -432,14 +432,17 @@ def test_bound_native_reader_refuses_invalid_binding(bound_lane, tmp_path, monke
     order_file = detail / "order.json"
     order = tasks.read(order_file)
     body = {key: value for key, value in order.items() if key != "order_sha256"}
-    bindings = ({**body["preflight"], "detail_id": [0, 0]},
-                {key: value for key, value in body["preflight"].items() if key != "output_id"})
+    bindings = (
+        {**body["preflight"], "detail_id": [0, 0]},
+        {key: value for key, value in body["preflight"].items() if key != "output_id"},
+        {**body["preflight"], "output": f"{tmp_path}/../preflight"},
+    )
     for binding in bindings:
         invalid = {**body, "preflight": binding}
         tasks.save(order_file, {**invalid, "order_sha256": tasks.identity(invalid)})
         assert phase.main([str(detail), "intake", "--private-preflight"]) == 2
-        assert worker.main(detach) == 2
-    assert capsys.readouterr().err.count("SWE3_PRIVATE_PROGRESS_UNAVAILABLE") == 10
+        assert worker.main([str(detail), binding["output"], *detach[2:]]) == 2
+    assert capsys.readouterr().err.count("SWE3_PRIVATE_PROGRESS_UNAVAILABLE") == 12
     assert {name: (detail / name).read_bytes() for name in before} == before
 
 
