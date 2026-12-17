@@ -241,7 +241,27 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="forge_factory.afo.conductor")
     ap.add_argument("--interval", type=float, default=15.0)
     ap.add_argument("--max-cycles", type=int)
+    ap.add_argument("--private-prepared-root", type=Path)
+    ap.add_argument("--private-envelope", type=Path)
+    ap.add_argument("--private-worker-grant")
     a = ap.parse_args(argv)
+    private = (a.private_prepared_root, a.private_envelope, a.private_worker_grant)
+    if any(value is not None for value in private):
+        if not all(private) or a.max_cycles != 1:
+            ap.error("Private claim requires the root, envelope, worker grant and --max-cycles 1")
+        from ..common import REPO_ROOT
+        from .durable import Refused
+        from .private_prepared_launch import claim_prepared_launch, read_prepared_envelope
+        from .queue import QueueError
+
+        try:
+            envelope = read_prepared_envelope(a.private_envelope)
+            result = claim_prepared_launch(a.private_prepared_root, REPO_ROOT, envelope, a.private_worker_grant)
+        except (Refused, QueueError) as exc:
+            print(json.dumps({"rejected": exc.code}))
+            return 1
+        print(json.dumps(result, sort_keys=True))
+        return 0
     return Conductor(a.interval, a.max_cycles).run()
 
 

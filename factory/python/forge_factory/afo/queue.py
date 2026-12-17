@@ -33,6 +33,8 @@ PRIORITY = {"LOW": 0, "NORMAL": 1, "HIGH": 2}
 ACTIVE_STATES = ("ADMITTED", "RUNNING", "WAITING_RECOVERY", "VALIDATING")
 PRIVATE_INTAKE_SCOPE = "SWE3_INTAKE_NO_INFERENCE"
 PRIVATE_INTAKE_OWNER = "private_prepared_store"
+PRIVATE_CLAIM_KIND = "PRIVATE_PREPARED_CLAIM"
+PRIVATE_SCHEDULER_SCOPE = "private-prepared-scheduler"
 MIGRATIONS = [
     # v1 - AFO-T016
     """
@@ -162,6 +164,155 @@ MIGRATIONS.append(f"""
       WHEN EXISTS (SELECT 1 FROM afo_work_orders WHERE order_id=NEW.order_id AND launch_scope IS NOT NULL)
       BEGIN SELECT RAISE(ABORT, 'PRIVATE_PREPARED_ROUTE_FENCED'); END;
 """)
+
+
+def _prepared_claim_migration() -> str:
+    """Freeze the first private claim while leaving ordinary lifecycle routes alone."""
+    def marked(row):
+        return f"EXISTS (SELECT 1 FROM afo_work_orders o WHERE o.order_id={row}.order_id AND o.launch_scope IS NOT NULL)"
+
+    def unchanged(*columns):
+        return " AND ".join(f"NEW.{column} IS OLD.{column}" for column in columns)
+
+    def has_claim(predicate):
+        return f"EXISTS (SELECT 1 FROM afo_private_claims p WHERE {predicate})"
+
+    def guard(name, table, action, when):
+        return (f"CREATE TRIGGER {name} BEFORE {action} ON {table} WHEN {when}\n"
+                "BEGIN SELECT RAISE(ABORT, 'PRIVATE_PREPARED_ROUTE_FENCED'); END;\n")
+
+    projection = {
+        "order_id": "order_id", "order_version": "admitted_order_version", "attempt_id": "attempt_id",
+        "command_id": "command_id", "scheduler_epoch": "scheduler_epoch", "nonce": "nonce", "work_order": "work_order",
+        "dispatch_epoch": "dispatch_epoch", "operations_epoch": "operations_epoch", "mission_id": "mission_id",
+        "grant_id": "product_grant", "policy_sha": "product_policy_sha256",
+    }
+    projected_fields = ", ".join(f"json_extract(record, '$.{key}') AS {column}"
+                                 for column, key in projection.items())
+    schema = f"""
+    DROP TRIGGER afo_private_order_parked_update;
+    DROP TRIGGER afo_private_attempt_parked;
+    DROP TRIGGER afo_private_outbox_parked;
+    CREATE VIEW afo_private_claims AS
+        SELECT record, sha256, {projected_fields}
+        FROM afo_execution_evidence WHERE kind='{PRIVATE_CLAIM_KIND}';
+    """
+    owner = f"EXISTS (SELECT 1 FROM afo_control WHERE key='{PRIVATE_INTAKE_OWNER}')"
+    private_insert = f"""{owner} AND EXISTS (SELECT 1 FROM afo_work_orders)
+        OR EXISTS (SELECT 1 FROM afo_work_orders o WHERE o.launch_scope IS NOT NULL AND
+                   (o.order_id=NEW.order_id OR (o.tenant_scope=NEW.tenant_scope AND o.request_id=NEW.request_id)))"""
+    schema += guard("afo_private_order_unique", "afo_work_orders", "INSERT", private_insert)
+    schema += guard("afo_private_order_delete", "afo_work_orders", "DELETE", "OLD.launch_scope IS NOT NULL")
+
+    order_identity = unchanged("order_id", "tenant_scope", "request_id", "manifest_sha256", "input_manifest_ref",
+                               "envelope", "launch_scope", "launch_envelope_sha256", "created_utc", "created_epoch")
+    order_other = unchanged("priority", "not_before_epoch", "defer_count", "terminal_reason")
+    order_claim = has_claim("""p.order_id=OLD.order_id AND NEW.version=p.order_version
+        AND NEW.fencing_epoch=p.scheduler_epoch AND NEW.authorization_id=p.grant_id AND NEW.policy_sha256=p.policy_sha
+        AND OLD.version+1=p.order_version""")
+    order_update = f"""
+        (OLD.launch_scope IS NOT NULL AND NOT ({order_identity}
+            AND ((NEW.state IN ('SUBMITTED','QUEUED','PAUSED','BLOCKED')
+                AND NOT {has_claim('p.order_id=OLD.order_id')})
+              OR (OLD.state='QUEUED' AND NEW.state='ADMITTED' AND NEW.admitted_utc IS NOT NULL
+                  AND {order_other} AND {order_claim}))))
+        OR (OLD.launch_scope IS NULL AND EXISTS (SELECT 1 FROM afo_work_orders o WHERE o.launch_scope IS NOT NULL
+            AND (o.order_id=NEW.order_id OR (o.tenant_scope=NEW.tenant_scope AND o.request_id=NEW.request_id))))
+    """
+    schema += guard("afo_private_order_parked_update", "afo_work_orders", "UPDATE", order_update)
+
+    new_order = "json_extract(NEW.record,'$.order_id')"
+    new_mission = "json_extract(NEW.record,'$.mission_id')"
+    exact_evidence = f"""
+      EXISTS (SELECT 1 FROM afo_work_orders o JOIN afo_mission_orders link ON link.order_id=o.order_id
+        JOIN afo_missions m ON m.mission_id=link.mission_id
+        JOIN afo_leases lease ON lease.scope='{PRIVATE_SCHEDULER_SCOPE}'
+        WHERE o.order_id={new_order} AND NEW.job_id='order:'||o.order_id
+          AND o.launch_scope='{PRIVATE_INTAKE_SCOPE}' AND o.state='QUEUED'
+          AND json_extract(NEW.record,'$.schema')='forge-c/private-prepared-claim/1'
+          AND json_extract(NEW.record,'$.launch_scope')=o.launch_scope
+          AND json_extract(NEW.record,'$.manifest_sha256')=o.manifest_sha256
+          AND json_extract(NEW.record,'$.envelope_sha256')=o.launch_envelope_sha256
+          AND json_extract(NEW.record,'$.admitted_order_version')=o.version+1
+          AND json_extract(NEW.record,'$.attempt_id')=o.order_id||'-a1'
+          AND m.mission_id={new_mission} AND m.lineage=m.mission_id
+          AND json_extract(m.record,'$.authorization_ref')=json_extract(NEW.record,'$.product_grant')
+          AND (SELECT COUNT(*) FROM afo_mission_orders WHERE mission_id=m.mission_id)=1
+          AND json_extract(NEW.record,'$.scheduler_epoch')=lease.epoch
+          AND json_extract(NEW.record,'$.scheduler_owner')=lease.owner_id
+          AND json_extract(NEW.record,'$.scheduler_heartbeat_epoch')=lease.heartbeat_epoch
+          AND json_extract(NEW.record,'$.scheduler_expires_epoch')=lease.expires_epoch
+          AND o.not_before_epoch<=lease.heartbeat_epoch)
+    """
+    evidence_insert = f"""NEW.kind='{PRIVATE_CLAIM_KIND}' AND
+        (EXISTS (SELECT 1 FROM afo_execution_evidence e WHERE e.kind=NEW.kind AND e.job_id=NEW.job_id)
+          OR NOT {exact_evidence})"""
+    schema += guard("afo_private_claim_insert", "afo_execution_evidence", "INSERT", evidence_insert)
+    schema += guard("afo_private_claim_update", "afo_execution_evidence", "UPDATE",
+                    f"OLD.kind='{PRIVATE_CLAIM_KIND}' OR NEW.kind='{PRIVATE_CLAIM_KIND}'")
+    schema += guard("afo_private_claim_delete", "afo_execution_evidence", "DELETE", f"OLD.kind='{PRIVATE_CLAIM_KIND}'")
+
+    for table, field in (("afo_missions", "mission_id"), ("afo_mission_orders", "order_id")):
+        def frozen(row):
+            second = "lineage" if field == "mission_id" else "mission_id"
+            return has_claim(f"p.{field}={row}.{field} OR p.mission_id={row}.{second}")
+
+        for action, condition in (("INSERT", frozen("NEW")), ("DELETE", frozen("OLD")),
+                                  ("UPDATE", f"{frozen('OLD')} OR {frozen('NEW')}")):
+            schema += guard(f"{table}_private_{action.lower()}", table, action, condition)
+
+    attempt_identity = """p.order_id=NEW.order_id AND p.attempt_id=NEW.attempt_id
+        AND NEW.seq=1 AND NEW.finished_utc IS NULL
+        AND json_extract(NEW.record,'$.order_id')=NEW.order_id
+        AND json_extract(NEW.record,'$.attempt_id')=NEW.attempt_id
+        AND json_extract(NEW.record,'$.attempt_seq')=NEW.seq
+        AND json_extract(NEW.record,'$.state')=NEW.state
+        AND json_extract(NEW.record,'$.created_utc')=NEW.created_utc"""
+    attempt_insert = has_claim(f"""{attempt_identity}
+        AND NEW.state='PREPARED'
+        AND EXISTS (SELECT 1 FROM afo_work_orders WHERE order_id=NEW.order_id AND state='ADMITTED')
+        AND NOT EXISTS (SELECT 1 FROM afo_attempts WHERE order_id=NEW.order_id OR attempt_id=NEW.attempt_id)""")
+    attempt_target = has_claim("p.attempt_id=NEW.attempt_id OR (p.order_id=NEW.order_id AND NEW.seq=1)")
+    schema += guard("afo_private_attempt_parked", "afo_attempts", "INSERT",
+                    f"({marked('NEW')} OR {attempt_target}) AND NOT {attempt_insert}")
+    attempt_update = has_claim(f"""{attempt_identity} AND OLD.state='PREPARED' AND NEW.state='DISPATCH_PENDING'
+        AND {unchanged('attempt_id', 'order_id', 'seq', 'created_utc', 'finished_utc')}
+        AND json_extract(NEW.record,'$.workspace_ref')='workorder:'||p.work_order
+        AND json_extract(NEW.record,'$.evidence_refs')=json_array('nonce:'||p.nonce,'dispatched_epoch:'||p.dispatch_epoch)
+        AND json_remove(NEW.record,'$.state','$.workspace_ref','$.evidence_refs')
+            =json_remove(OLD.record,'$.state','$.workspace_ref','$.evidence_refs')
+        AND EXISTS (SELECT 1 FROM afo_commands_outbox WHERE command_id=p.command_id AND state='IN_FLIGHT')""")
+    schema += guard("afo_private_attempt_update", "afo_attempts", "UPDATE",
+                    f"({marked('OLD')} OR {marked('NEW')} OR {attempt_target}) AND NOT {attempt_update}")
+    schema += guard("afo_private_attempt_delete", "afo_attempts", "DELETE", marked("OLD"))
+
+    command_identity = """p.order_id=NEW.order_id AND p.command_id=NEW.command_id AND p.attempt_id=NEW.attempt_id
+        AND NEW.kind='FABRO_LAUNCH' AND NEW.idempotency_key='launch:'||p.attempt_id
+        AND NEW.fencing_epoch=p.scheduler_epoch AND NEW.ack_ref IS NULL AND NEW.retry_not_before_epoch IS NULL
+        AND json_extract(NEW.payload,'$.private_claim')=p.record
+        AND json_extract(NEW.payload,'$.private_claim_sha256')=p.sha256
+        AND json_extract(NEW.payload,'$.attempt_id')=p.attempt_id
+        AND json_extract(NEW.payload,'$.operations_epoch')=p.operations_epoch"""
+    command_insert = has_claim(f"""{command_identity} AND NEW.state='PENDING' AND NEW.attempts=0
+        AND EXISTS (SELECT 1 FROM afo_attempts WHERE attempt_id=p.attempt_id AND state='PREPARED')
+        AND NOT EXISTS (SELECT 1 FROM afo_commands_outbox WHERE order_id=NEW.order_id OR command_id=NEW.command_id
+                        OR (kind=NEW.kind AND idempotency_key=NEW.idempotency_key))""")
+    command_target = has_claim("""p.command_id=NEW.command_id
+        OR (NEW.kind='FABRO_LAUNCH' AND NEW.idempotency_key='launch:'||p.attempt_id)""")
+    schema += guard("afo_private_outbox_parked", "afo_commands_outbox", "INSERT",
+                    f"({marked('NEW')} OR {command_target}) AND NOT {command_insert}")
+    command_columns = ("command_id", "kind", "idempotency_key", "order_id", "attempt_id", "fencing_epoch",
+                       "payload", "created_utc", "ack_ref", "retry_not_before_epoch")
+    command_update = has_claim(f"""{command_identity} AND {unchanged(*command_columns)}
+        AND OLD.state='PENDING' AND OLD.attempts=0 AND NEW.state='IN_FLIGHT' AND NEW.attempts=1
+        AND EXISTS (SELECT 1 FROM afo_attempts WHERE attempt_id=p.attempt_id AND state='PREPARED')""")
+    schema += guard("afo_private_outbox_update", "afo_commands_outbox", "UPDATE",
+                    f"({marked('OLD')} OR {marked('NEW')} OR {command_target}) AND NOT {command_update}")
+    schema += guard("afo_private_outbox_delete", "afo_commands_outbox", "DELETE", marked("OLD"))
+    return schema
+
+
+MIGRATIONS.append(_prepared_claim_migration())
 
 
 class QueueError(ValueError):
@@ -577,15 +728,22 @@ class Store:
         return r is not None and r["epoch"] == epoch
 
     # -- outbox (T018) -------------------------------------------------------------------------------------------
-    def _enqueue(self, c, kind: str, idem: str, oid: str, attempt_id: str | None, epoch: int, payload: dict) -> str:
+    @staticmethod
+    def _command_id(kind, idempotency_key):
+        return "afo-cmd-" + sha256_bytes(canonical_json([kind, idempotency_key]))[:20]
+
+    def _enqueue(self, c, kind: str, idem: str, oid: str, attempt_id: str | None, epoch: int, payload: dict,
+                 *, private=False) -> str:
         from .operations import Intent, configured
 
-        if kind == "FABRO_LAUNCH" and configured():
+        if private and (c is not self._prepared_connection or kind != "FABRO_LAUNCH"):
+            raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+        if not private and kind == "FABRO_LAUNCH" and configured():
             intent = Intent().read()
             if intent["mode"] != "RUNNING":
                 raise QueueError("OPERATIONS_ADMISSION_FENCED")
             payload = {**payload, "operations_epoch": intent["epoch"]}
-        cid = "afo-cmd-" + sha256_bytes(canonical_json([kind, idem]))[:20]
+        cid = self._command_id(kind, idem)
         rec = {
             "schema_version": "1.0",
             "command_id": cid,
@@ -605,8 +763,11 @@ class Store:
         cur = c.execute(
             "INSERT OR IGNORE INTO afo_commands_outbox (command_id, kind, idempotency_key, order_id, attempt_id,"
             " fencing_epoch, payload, state, created_utc) VALUES (?,?,?,?,?,?,?,?,?)",
-            (cid, kind, idem, oid, attempt_id, epoch, json.dumps(payload), "PENDING", rec["created_utc"]),
+            (cid, kind, idem, oid, attempt_id, epoch,
+             canonical_json(payload).decode() if private else json.dumps(payload), "PENDING", rec["created_utc"]),
         )
+        if private and cur.rowcount != 1:
+            raise QueueError("PRIVATE_PREPARED_CLAIM_HELD")
         if cur.rowcount:
             self._event(c, f"command:{kind}", oid, attempt_id, {"command_id": cid, "idempotency_key": idem})
         return cid
@@ -655,12 +816,20 @@ class Store:
 
     # -- scheduler (T020) and admission (T021/T022) --------------------------------------------------------------
     def next_candidate(self, aging_s: float, now: float | None = None) -> dict | None:
-        """FIFO with priority aging: effective = base priority + waited/aging_s; ties by submission time."""
-        now = now or time.time()
-        cands = [o for o in self.orders(("QUEUED",)) if o["launch_scope"] is None and o["not_before_epoch"] <= now]
-        if not cands:
-            return None
-        return max(cands, key=lambda o: (PRIORITY[o["priority"]] + (now - o["created_epoch"]) / aging_s, -o["created_epoch"]))
+        """FIFO with priority aging; ties retain submission order."""
+        with self.tx() as c:
+            return self._next_due_order(c, aging_s, now or time.time(), None)
+
+    @staticmethod
+    def _next_due_order(c, aging_s, now, launch_scope):
+        candidates = c.execute(
+            "SELECT * FROM afo_work_orders WHERE state='QUEUED' AND launch_scope IS ? AND not_before_epoch<=?"
+            " ORDER BY created_epoch", (launch_scope, now)
+        )
+        best = max(candidates, default=None, key=lambda order: (
+            PRIORITY[order["priority"]] + (now - order["created_epoch"]) / aging_s, -order["created_epoch"]
+        ))
+        return dict(best) if best is not None else None
 
     def admit(
         self,
@@ -691,7 +860,10 @@ class Store:
 
     def _admit_in(self, c, oid: str, *, epoch: int, policy_sha256: str, authorization_id: str | None,
                   max_concurrent: int, qualification_ref: str | None = None,
-                  recovery_plan_id: str | None = None) -> str:
+                  recovery_plan_id: str | None = None, expected_version: int | None = None,
+                  private_payload: dict | None = None) -> str:
+        if private_payload is not None and (c is not self._prepared_connection or expected_version is None):
+            raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
         busy = c.execute(
             f"SELECT COUNT(*) FROM afo_work_orders WHERE state IN ({','.join('?' * len(ACTIVE_STATES))})",  # noqa: S608 - fixed SQL text, values bound
             ACTIVE_STATES,
@@ -705,6 +877,7 @@ class Store:
             oid,
             "ADMITTED",
             "scheduler admission",
+            expect_version=expected_version,
             admitted_utc=utc_now(),
             fencing_epoch=epoch,
             policy_sha256=policy_sha256,
@@ -735,7 +908,10 @@ class Store:
             "INSERT INTO afo_attempts (attempt_id, order_id, seq, state, record, created_utc) VALUES (?,?,?,?,?,?)",
             (aid, oid, seq, "PREPARED", json.dumps(rec), rec["created_utc"]),
         )
-        if qualification_ref:
+        if private_payload is not None:
+            self._event(c, "attempt:PREPARED", oid, aid, {"from": None})
+            self._enqueue(c, "FABRO_LAUNCH", f"launch:{aid}", oid, aid, epoch, private_payload, private=True)
+        elif qualification_ref:
             self._event(
                 c,
                 "qualification_admitted",

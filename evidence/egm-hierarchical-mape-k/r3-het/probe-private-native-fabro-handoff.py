@@ -526,17 +526,22 @@ def rehearse_worker_proof(root, primary, peer, instance, data):
             "original_runs": 0, "peer_runs": 0}
 
 
-def rehearse_claim_journal(root, primary, peer, instance, data):
-    from forge_factory.afo import private_prepared_launch as prepared
-
-    _, detail, worker, intent, epoch, native, manifests = data
-    jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
+def initialize_claim_journal(root):
     journal = root / "supervisor/incidents.sqlite3"
     journal.parent.mkdir(mode=0o700, exist_ok=True)
     store = CREStore(journal)
     with store.conn() as connection:
         assert connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
     journal.chmod(0o600)
+    return journal
+
+
+def rehearse_claim_journal(root, primary, peer, instance, data):
+    from forge_factory.afo import private_prepared_launch as prepared
+
+    _, detail, worker, intent, epoch, native, manifests = data
+    jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
+    journal = initialize_claim_journal(root)
     original_hash = sha256_file(journal)
     request, _, _, _, cutoff = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
                                             claim_journal=journal)
@@ -610,6 +615,106 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
             "afo_attempts": 0, "afo_outbox": 0}
 
 
+def rehearse_private_claim(root, primary, peer, instance, data):
+    _, detail, worker, intent, epoch, native, manifests = data
+    jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
+    journal = initialize_claim_journal(root)
+    journal_hash = sha256_file(journal)
+    request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
+                                       claim_journal=journal)
+    envelope = root / "operator-request.json"
+    envelope.write_bytes(canonical(request))
+    order_id, created = submit_prepared_launch(root, REPO_ROOT, request)
+    assert created
+    prepared_files = {name: sha256_file(path) for name, path in manifests.items()}
+    worker_files = {path.name: sha256_file(path) for path in worker.iterdir() if path.is_file()}
+    path = root / "conductor/private-prepared.sqlite3"
+
+    executable = [sys.executable, "-B", "-X", f"pycache_prefix={root / 'empty-bytecode'}"]
+    arguments = ["--private-prepared-root", str(root), "--private-envelope", str(envelope),
+                 "--private-worker-grant", FIXTURE_WORKER_GRANT, "--max-cycles", "1"]
+
+    def invoke(payload, expected=0):
+        result = subprocess.run(executable + payload + arguments, cwd=REPO_ROOT, capture_output=True,
+                                text=True, timeout=30, check=False)
+        assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
+        return json.loads(result.stdout) if result.stdout else None
+
+    def snapshot(label):
+        backup = root / f"{label}.sqlite3"
+        shutil.copyfile(path, backup)
+        rollback = path.with_name(path.name + "-journal")
+        if rollback.exists():
+            shutil.copyfile(rollback, backup.with_name(backup.name + "-journal"))
+        with closing(sqlite3.connect(backup)) as offline:
+            return {table: offline.execute(f"SELECT * FROM {table}").fetchall() for table in (
+                "afo_schema_version", "afo_work_orders", "afo_attempts", "afo_commands_outbox",
+                "afo_execution_evidence", "afo_missions", "afo_mission_orders", "afo_leases", "afo_lifecycle_events",
+            )}
+
+    before = snapshot("before")
+    assert before["afo_schema_version"][-1][0] == 10
+    assert invoke(["-c", """
+import os
+from forge_factory.afo import conductor, queue
+
+transition = queue.Store._attempt_transition
+
+def interrupt(self, connection, *args, **kwargs):
+    transition(self, connection, *args, **kwargs)
+    os._exit(79)
+
+queue.Store._attempt_transition = interrupt
+conductor.main()
+"""], 79) is None
+    assert snapshot("after-interruption") == before
+
+    assert invoke(["-c", """
+import os
+from contextlib import contextmanager
+from forge_factory.afo import conductor, private_prepared_launch as prepared
+
+transaction = prepared._ParkedIntake._existing_transaction
+
+@contextmanager
+def lose_response(owner, *args, **kwargs):
+    with transaction(owner, *args, **kwargs) as result:
+        yield result
+    os._exit(80)
+
+prepared._ParkedIntake._existing_transaction = lose_response
+conductor.main()
+"""], 80) is None
+    committed = snapshot("committed")
+    assert committed["afo_schema_version"][-1][0] == 11
+    evidence, = committed["afo_execution_evidence"]
+    receipt = json.loads(evidence[2])
+    expected = {key: receipt[key] for key in ("order_id", "attempt_id", "command_id", "nonce")}
+    expected.update(status="CLAIMED", replayed=True)
+    assert digest(receipt) == evidence[3] and expected["order_id"] == order_id
+    assert invoke(["-m", "forge_factory.afo.conductor"]) == expected
+    assert submit_prepared_launch(root, REPO_ROOT, request) == (order_id, False)
+    assert snapshot("after-replay") == committed
+    assert len(committed["afo_attempts"]) == len(committed["afo_commands_outbox"]) == 1
+    assert len(committed["afo_missions"]) == len(committed["afo_mission_orders"]) == 1
+    assert [row[3] for row in committed["afo_lifecycle_events"]] == [
+        "afo.submitted", "afo.state_queued", "afo.state_admitted", "afo.attempt_prepared",
+        "afo.command_fabro_launch", "afo.attempt_dispatch_pending",
+    ]
+    assert {name: sha256_file(source) for name, source in manifests.items()} == prepared_files == native["files"]
+    assert {entry.name: sha256_file(entry) for entry in worker.iterdir() if entry.is_file()} == worker_files
+    assert sha256_file(journal) == journal_hash
+    for fabro in (primary, peer):
+        inventory = fabro[4].run_inventory()
+        assert inventory.fresh() and not inventory.rows
+    return {"schema": "forge-c/private-native-atomic-claim-proof/1", "source_revision": native["factory_revision"],
+            "order_id": order_id, "input_receipt": native["input_receipt"], "claim_sha256": evidence[3],
+            "pre_commit_exit": 79, "post_commit_exit": 80, "rollback_version": 10, "committed_version": 11,
+            "exact_replay": True, "attempt_state": "DISPATCH_PENDING", "command_state": "IN_FLIGHT",
+            "prepared_files_unchanged": len(prepared_files), "worker_records_unchanged": len(worker_files),
+            "cre_journal_unchanged": True, "original_runs": 0, "peer_runs": 0}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
@@ -619,6 +724,7 @@ def main():
     exercise.add_argument("--bound-journal", action="store_true")
     exercise.add_argument("--worker-proof", action="store_true")
     exercise.add_argument("--claim-journal-proof", action="store_true")
+    exercise.add_argument("--claim-proof", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -663,6 +769,8 @@ def main():
                 result = rehearse_worker_proof(root, primary, peer, captured, data)
             elif args.claim_journal_proof:
                 result = rehearse_claim_journal(root, primary, peer, captured, data)
+            elif args.claim_proof:
+                result = rehearse_private_claim(root, primary, peer, captured, data)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port

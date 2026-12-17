@@ -6,6 +6,7 @@ import errno
 import hashlib
 import os
 import re
+import secrets
 import shutil
 import sqlite3
 import stat
@@ -28,8 +29,10 @@ from ..fabro.runconfig import render_run_toml
 from ..workflow.builder import binding_for
 from . import authz, contracts, policy
 from .durable import Refused, canonical, digest, strict_json
+from .mission_ledger import MissionLedger, validate_limits
 from .operations import Intent
-from .queue import PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, QueueError, Store, order_id_for
+from .queue import (PRIVATE_CLAIM_KIND, PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE,
+                    PRIVATE_SCHEDULER_SCOPE, QueueError, Store, order_id_for)
 
 SCHEMA = REPO_ROOT / "specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/private-prepared-launch.schema.json"
 LIMIT = 64 * 1024
@@ -40,6 +43,7 @@ INSTANCE_CHANGED = "PRIVATE_PREPARED_INSTANCE_CHANGED"
 EXPIRED = "PRIVATE_PREPARED_EXPIRED"
 JOURNAL_UNVERIFIED = "PRIVATE_PREPARED_JOURNAL_UNVERIFIED"
 CLAIM_HELD = "PRIVATE_PREPARED_CLAIM_HELD"
+COMMIT_UNKNOWN = "PRIVATE_PREPARED_COMMIT_UNKNOWN"
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 NATIVE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,120}")
@@ -49,6 +53,15 @@ NATIVE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,120}")
 class _ClaimCustody:
     journal_directory_id: tuple[int, int]
     journal_id: tuple[int, int]
+
+
+@dataclass(frozen=True)
+class _ProductAdmission:
+    grant: str
+    policy_sha256: str
+    max_queued: int
+    max_concurrent: int
+    aging_seconds: int
 
 
 @dataclass(frozen=True)
@@ -69,6 +82,7 @@ class PreparedLaunch:
     deadline_epoch_ms: int
     worker_output: Path
     worker_manifest_sha256: str
+    product: _ProductAdmission
     claim_custody: _ClaimCustody | None = None
 
 
@@ -274,8 +288,11 @@ def _product_window(snapshot, envelope):
             decision = authz.verify(grant, policy_sha256=effective.sha256, mode=effective.mode, action=action,
                                     request=request, now=now, base=stage, allowed_signers=signers)
             _require(decision.allow, decision.code)
+    limits = (effective.get("queue.max_queued_orders"), effective.get("queue.max_concurrent_workorders"),
+              effective.get("queue.priority_aging_seconds", 3600))
+    _require(all(type(value) is int and value > 0 for value in limits), AUTHORITY_CHANGED)
     return (datetime.fromisoformat(grant["issued_utc"]), datetime.fromisoformat(grant["expires_utc"]),
-            effective.get("queue.max_queued_orders"))
+            _ProductAdmission(ref, effective.sha256, *limits))
 
 
 def _epoch_ms(text):
@@ -501,7 +518,7 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     _require(list(nodes) == ["intake"] and files["graph"] == graph.encode("utf-8"), INPUT_CHANGED)
     _checkout(source, native["factory_revision"])
     try:
-        product_start, product_expiry, max_queued = _product_window(snapshot, envelope)
+        product_start, product_expiry, product = _product_window(snapshot, envelope)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, yaml.YAMLError) as exc:
         if isinstance(exc, Refused):
             raise
@@ -519,7 +536,7 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     evidence = PreparedLaunch(envelope["manifest_sha256"], manifest["request"]["order_id"], native["work_order"],
                               workspace, detail, paths["graph"], paths["toml"], paths["hook_binding"], paths["workspace_manifest"],
                               tuple(sorted(native["files"].items())), lock_id, epoch, instance, cutoff,
-                              worker_output, worker_manifest_sha256, claim_custody)
+                              worker_output, worker_manifest_sha256, product, claim_custody)
     _checkout(source, native["factory_revision"])
     _archive(snapshot, order)
     _require(_environment(snapshot.root, source, native) == environment, INPUT_CHANGED)
@@ -533,7 +550,7 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
         return product_start, cutoff_at
 
     recheck()
-    return evidence, recheck, max_queued
+    return evidence, recheck, product.max_queued
 
 
 @contextmanager
@@ -593,6 +610,7 @@ def _prepared_worker_authority(root, source, envelope, worker_grant):
 
 
 _PARKED_QUEUE_VERSION = 10
+_CLAIM_QUEUE_VERSION = 11
 _QUEUE_NAME = "private-prepared.sqlite3"
 _QUEUE_PENDING = ".private-prepared.sqlite3.pending"
 _QUEUE_ATTR = "user.forge.private_prepared_queue"
@@ -793,14 +811,18 @@ class _ParkedIntake:
         return expected
 
     @staticmethod
-    def _check_queue(connection, marker):
-        _require(_queue_schema(connection) == _prepared_queue_schema(_PARKED_QUEUE_VERSION), _QUEUE_CUSTODY)
+    def _check_queue(connection, marker, *, expected_version=None):
         versions = [row[0] for row in connection.execute(
-            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (_PARKED_QUEUE_VERSION + 1,)
+            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (_CLAIM_QUEUE_VERSION + 1,)
         )]
+        version = len(versions)
         record = connection.execute("SELECT value FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()
-        _require(versions == list(range(1, _PARKED_QUEUE_VERSION + 1))
+        _require(version in (_PARKED_QUEUE_VERSION, _CLAIM_QUEUE_VERSION)
+                 and (expected_version is None or expected_version == version)
+                 and versions == list(range(1, version + 1))
+                 and _queue_schema(connection) == _prepared_queue_schema(version)
                  and record is not None and record["value"].encode() == marker, _QUEUE_CUSTODY)
+        return version
 
     def _write_first_image(self):
         self._current()
@@ -840,7 +862,7 @@ class _ParkedIntake:
                 raise QueueError("CONFLICT", self.evidence.order_id)
             anchor = Path(f"/proc/self/fd/{self.directory}") / name
             with _private_connection(anchor, _identity(os.fstat(fd)), readonly=True) as connection:
-                self._check_queue(connection, marker)
+                self._check_queue(connection, marker, expected_version=_PARKED_QUEUE_VERSION)
                 row = connection.execute("SELECT launch_scope, launch_envelope_sha256, manifest_sha256 "
                                          "FROM afo_work_orders WHERE order_id=?", (self.evidence.order_id,)).fetchone()
                 _require(row is not None and tuple(row) == (PRIVATE_INTAKE_SCOPE, self.request_digest,
@@ -857,20 +879,29 @@ class _ParkedIntake:
         return self.evidence.order_id, True
 
     @contextmanager
-    def _existing_transaction(self, fd, marker, *, links=1):
+    def _existing_transaction(self, fd, marker, *, links=1, before_commit=None):
         self._check_existing(fd, marker, links)
         anchor = Path(f"/proc/self/fd/{self.directory}") / _QUEUE_NAME
-        with _private_connection(anchor, _identity(os.fstat(fd))) as connection:
-            self._check_existing(fd, marker, links)
-            connection.execute("PRAGMA synchronous=EXTRA")
-            connection.execute("PRAGMA foreign_keys=ON")
-            connection.execute("BEGIN IMMEDIATE")
-            self._current()
-            self._check_queue(connection, marker)
-            yield Store(self.path, _prepared_connection=connection), connection
-            self._check_existing(fd, marker, links)
-            connection.execute("COMMIT")
-        os.fsync(self.directory)
+        committing = False
+        try:
+            with _private_connection(anchor, _identity(os.fstat(fd))) as connection:
+                self._check_existing(fd, marker, links)
+                connection.execute("PRAGMA synchronous=EXTRA")
+                connection.execute("PRAGMA foreign_keys=ON")
+                connection.execute("BEGIN IMMEDIATE")
+                self._current()
+                version = self._check_queue(connection, marker)
+                yield Store(self.path, _prepared_connection=connection), connection, version
+                self._check_existing(fd, marker, links)
+                if before_commit is not None:
+                    before_commit(connection)
+                    committing = True
+                connection.execute("COMMIT")
+            os.fsync(self.directory)
+        except (sqlite3.Error, OSError) as exc:
+            if committing:
+                raise QueueError(COMMIT_UNKNOWN) from exc
+            raise
 
     def _check_existing(self, fd, marker, links):
         self._current()
@@ -888,7 +919,7 @@ class _ParkedIntake:
                 _require(_identity(pending) == _identity(os.fstat(fd)), _QUEUE_CUSTODY)
             if proof["order_id"] != self.evidence.order_id or proof["envelope_sha256"] != self.request_digest:
                 raise QueueError("CONFLICT", self.evidence.order_id)
-            with self._existing_transaction(fd, marker, links=links) as (store, connection):
+            with self._existing_transaction(fd, marker, links=links) as (store, connection, _):
                 result = store._submit_in(connection, self.envelope, self.evidence.order_id, self.max_queued, private=True)
             if pending is not None:
                 self._current()
@@ -900,6 +931,40 @@ class _ParkedIntake:
                 os.fsync(self.directory)
             os.fsync(self.root_fd)
         return result
+
+    def claim(self):
+        self._current()
+        marker = _queue_xattr(self.root_fd)
+        _require(marker is not None and _private_entry(self.directory, _QUEUE_PENDING) is None, _QUEUE_CUSTODY)
+        fd = os.open(_QUEUE_NAME, FILE_FLAGS, dir_fd=self.directory)
+        with os.fdopen(fd, "rb"):
+            proof = self._authentic(_QUEUE_NAME, fd, marker)
+            _require((proof["order_id"], proof["envelope_sha256"])
+                     == (self.evidence.order_id, self.request_digest), _QUEUE_CUSTODY)
+            claim = _PreparedClaim(self.evidence, self.envelope, _identity(os.fstat(fd)))
+
+            def verify_before_commit(connection):
+                nonlocal authority_window
+                _require(claim.replay(connection) == receipt, CLAIM_HELD)
+                lease = None if replayed else claim.lease(connection, receipt)
+                checked_at, authority_window = self.recheck()
+                if lease is not None:
+                    _require(lease["heartbeat_epoch"] <= checked_at.timestamp() < lease["expires_epoch"], CLAIM_HELD)
+
+            with self._existing_transaction(fd, marker, before_commit=verify_before_commit) as (store, connection, version):
+                replayed = version == _CLAIM_QUEUE_VERSION
+                authority_window = None
+                if replayed:
+                    receipt = claim.replay(connection)
+                else:
+                    checked_at, _ = self.recheck()
+                    receipt = claim.create(store, connection, marker, checked_at)
+            if replayed:
+                start, end = authority_window
+                _require(start <= datetime.now(UTC) < end, EXPIRED)
+        return {key: receipt[key] for key in ("order_id", "attempt_id", "command_id", "nonce")} | {
+            "status": "CLAIMED", "replayed": replayed,
+        }
 
     def submit(self):
         self._current()
@@ -920,28 +985,214 @@ class _ParkedIntake:
         return self._publish(marker)
 
 
+
+@cache
+def _claim_validator():
+    path = SCHEMA.with_name("private-prepared-claim.schema.json")
+    return Draft202012Validator(strict_json(path.read_bytes(), LIMIT))
+
+
+class _PreparedClaim:
+    """One finite claim for the queue, mission and original native identities."""
+
+    def __init__(self, checked, envelope, queue_id):
+        self.checked = checked
+        self.envelope = envelope
+        self.oid = checked.order_id
+        self.aid = f"{self.oid}-a1"
+        self.idempotency_key = f"launch:{self.aid}"
+        self.cid = Store._command_id("FABRO_LAUNCH", self.idempotency_key)
+        self.mid = "private-native-" + digest([self.oid, checked.manifest_sha256])
+        self.key = f"order:{self.oid}"
+        self.binding = {
+            "schema": "forge-c/private-prepared-claim/1",
+            "order_id": self.oid, "attempt_id": self.aid, "command_id": self.cid,
+            "launch_scope": PRIVATE_INTAKE_SCOPE, "manifest_sha256": checked.manifest_sha256,
+            "envelope_sha256": digest(envelope), "operations_epoch": checked.operations_epoch,
+            "operations_lock_id": list(checked.operations_lock_id), "queue_id": list(queue_id),
+            "journal_id": list(checked.claim_custody.journal_id),
+            "worker_manifest_sha256": checked.worker_manifest_sha256, "mission_id": self.mid,
+            "fabro_instance_sha256": digest(asdict(checked.instance)),
+            "product_policy_sha256": checked.product.policy_sha256, "product_grant": checked.product.grant,
+            "work_order": checked.work_order,
+        }
+        self.mission_limits = {
+            "max_attempts": 1, "max_jobs": 0, "max_requests": 0, "max_tokens": 1, "max_tools": 0,
+            "max_corrections": 0, "deadline": checked.deadline_epoch_ms / 1000,
+        }
+
+    def _order(self, connection):
+        orders = connection.execute("SELECT * FROM afo_work_orders LIMIT 2").fetchall()
+        _require(len(orders) == 1, _QUEUE_CUSTODY)
+        order = orders[0]
+        expected = {
+            "order_id": self.oid, "tenant_scope": self.envelope["tenant_scope"],
+            "request_id": self.envelope["request_id"], "input_manifest_ref": self.envelope["input_manifest_ref"],
+            "manifest_sha256": self.binding["manifest_sha256"], "launch_scope": PRIVATE_INTAKE_SCOPE,
+            "launch_envelope_sha256": self.binding["envelope_sha256"],
+            "priority": self.envelope.get("priority", "NORMAL"),
+        }
+        _require(all(order[key] == value for key, value in expected.items())
+                 and _object(order["envelope"].encode(), LIMIT, _QUEUE_CUSTODY) == self.envelope, _QUEUE_CUSTODY)
+        return order
+
+    def _mission(self, created_at):
+        return {"mission_id": self.mid, "lineage": self.mid, "limits": self.mission_limits,
+                "authorization_ref": self.checked.product.grant, "created_at": created_at}
+
+    @staticmethod
+    def _payload(record, record_sha):
+        return {"attempt_id": record["attempt_id"], "operations_epoch": record["operations_epoch"],
+                "private_claim": record, "private_claim_sha256": record_sha}
+
+    def _refs(self, record):
+        return [f"nonce:{record['nonce']}", f"dispatched_epoch:{record['dispatch_epoch']}"]
+
+    def lease(self, connection, receipt):
+        row = connection.execute("SELECT * FROM afo_leases WHERE scope=?", (PRIVATE_SCHEDULER_SCOPE,)).fetchone()
+        _require(row is not None and (row["owner_id"], row["epoch"], row["heartbeat_epoch"], row["expires_epoch"])
+                 == (receipt["scheduler_owner"], receipt["scheduler_epoch"], receipt["scheduler_heartbeat_epoch"],
+                     receipt["scheduler_expires_epoch"]), CLAIM_HELD)
+        return row
+
+    def create(self, store, connection, marker, now):
+        order = self._order(connection)
+        due = store._next_due_order(connection, self.checked.product.aging_seconds, now.timestamp(), PRIVATE_INTAKE_SCOPE)
+        _require(order["state"] == "QUEUED" and due is not None and due["order_id"] == self.oid, CLAIM_HELD)
+        _require(not connection.execute(
+            "SELECT EXISTS (SELECT 1 FROM afo_attempts)"
+            " OR EXISTS (SELECT 1 FROM afo_commands_outbox)"
+            " OR EXISTS (SELECT 1 FROM afo_execution_evidence WHERE kind=?)"
+            " OR EXISTS (SELECT 1 FROM afo_missions WHERE mission_id=? OR lineage=?)"
+            " OR EXISTS (SELECT 1 FROM afo_mission_orders WHERE order_id=? OR mission_id=?)",
+            (PRIVATE_CLAIM_KIND, self.mid, self.mid, self.oid, self.mid),
+        ).fetchone()[0], CLAIM_HELD)
+        owner = f"private-conductor-{os.getpid()}"
+        heartbeat = now.timestamp()
+        epoch = store._acquire_lease_in(connection, PRIVATE_SCHEDULER_SCOPE, owner, 120, heartbeat)
+        _require(epoch is not None, "PRIVATE_PREPARED_SCHEDULER_BUSY")
+        Store._migrate(connection, through=_CLAIM_QUEUE_VERSION)
+        _ParkedIntake._check_queue(connection, marker, expected_version=_CLAIM_QUEUE_VERSION)
+        validate_limits(self.mission_limits)
+        mission = MissionLedger._register_in(connection, self._mission(utc_now()))
+        MissionLedger._link_in(connection, self.mid, self.oid)
+        record = {
+            **self.binding, "admitted_order_version": order["version"] + 1, "nonce": secrets.token_hex(16),
+            "scheduler_owner": owner, "scheduler_epoch": epoch, "scheduler_heartbeat_epoch": heartbeat,
+            "scheduler_expires_epoch": heartbeat + 120, "mission_sha256": digest(mission),
+            "dispatch_epoch": round(heartbeat),
+        }
+        _require(_claim_validator().is_valid(record), CLAIM_HELD)
+        record_sha = digest(record)
+        connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                           (self.key, PRIVATE_CLAIM_KIND, canonical(record).decode(), record_sha))
+        aid = store._admit_in(
+            connection, self.oid, epoch=epoch, policy_sha256=record["product_policy_sha256"],
+            authorization_id=record["product_grant"], max_concurrent=min(1, self.checked.product.max_concurrent),
+            expected_version=order["version"], private_payload=self._payload(record, record_sha),
+        )
+        _require(aid == self.aid and connection.execute(
+            "UPDATE afo_commands_outbox SET state='IN_FLIGHT',attempts=1"
+            " WHERE command_id=? AND state='PENDING' AND attempts=0", (self.cid,)
+        ).rowcount == 1, CLAIM_HELD)
+        store._attempt_transition(connection, self.aid, "DISPATCH_PENDING",
+                                  workspace_ref=f"workorder:{record['work_order']}", evidence_refs=self._refs(record))
+        return record
+
+    @staticmethod
+    def _one(connection, sql, args=()):
+        rows = connection.execute(sql, args).fetchmany(2)
+        _require(len(rows) == 1, CLAIM_HELD)
+        return rows[0]
+
+    def replay(self, connection):
+        order = self._order(connection)
+        evidence = self._one(connection, "SELECT * FROM afo_execution_evidence WHERE kind=?", (PRIVATE_CLAIM_KIND,))
+        record = _object(evidence["record"].encode(), LIMIT, CLAIM_HELD)
+        _require(evidence["job_id"] == self.key and _claim_validator().is_valid(record)
+                 and all(record[key] == value for key, value in self.binding.items())
+                 and evidence["record"].encode() == canonical(record) and evidence["sha256"] == digest(record)
+                 and record["dispatch_epoch"] == round(record["scheduler_heartbeat_epoch"])
+                 and record["scheduler_expires_epoch"] == record["scheduler_heartbeat_epoch"] + 120
+                 and order["state"] == "ADMITTED" and order["version"] == record["admitted_order_version"]
+                 and order["fencing_epoch"] == record["scheduler_epoch"]
+                 and order["authorization_id"] == record["product_grant"]
+                 and order["policy_sha256"] == record["product_policy_sha256"]
+                 and order["admitted_utc"] is not None, CLAIM_HELD)
+        mission_row = self._one(connection, "SELECT * FROM afo_missions WHERE mission_id=? OR lineage=?",
+                                (self.mid, self.mid))
+        mission = _object(mission_row["record"].encode(), LIMIT, CLAIM_HELD)
+        _require(mission_row["mission_id"] == mission_row["lineage"] == self.mid
+                 and isinstance(mission.get("created_at"), str) and mission == self._mission(mission["created_at"])
+                 and mission_row["record"].encode() == canonical(mission)
+                 and digest(mission) == record["mission_sha256"], CLAIM_HELD)
+        link = self._one(connection, "SELECT * FROM afo_mission_orders WHERE order_id=? OR mission_id=?",
+                         (self.oid, self.mid))
+        _require((link["order_id"], link["mission_id"]) == (self.oid, self.mid), CLAIM_HELD)
+        self._check_execution_projection(connection, record, evidence["sha256"])
+        return record
+
+    def _check_execution_projection(self, connection, record, record_sha):
+        attempt = self._one(connection, "SELECT * FROM afo_attempts")
+        att = _object(attempt["record"].encode(), LIMIT, CLAIM_HELD)
+        _require((attempt["attempt_id"], attempt["order_id"], attempt["seq"], attempt["state"], attempt["finished_utc"])
+                 == (self.aid, self.oid, 1, "DISPATCH_PENDING", None)
+                 and not contracts.errors("attempt", att)
+                 and att == {"schema_version": "1.0", "order_id": self.oid, "attempt_id": self.aid, "attempt_seq": 1,
+                             "state": "DISPATCH_PENDING", "workspace_ref": f"workorder:{record['work_order']}",
+                             "factory_revision": "pending", "created_utc": attempt["created_utc"], "fabro_run_id": None,
+                             "fabro_server": None, "recovery_plan_id": None, "exit_status": None,
+                             "terminal_package_status": None, "checkpoint_refs": [],
+                             "evidence_refs": self._refs(record), "finished_utc": None}, CLAIM_HELD)
+        command = self._one(connection, "SELECT * FROM afo_commands_outbox")
+        _require((command["command_id"], command["kind"], command["idempotency_key"], command["order_id"],
+                  command["attempt_id"], command["state"], command["attempts"], command["fencing_epoch"],
+                  command["ack_ref"], command["retry_not_before_epoch"], command["payload"].encode())
+                 == (self.cid, "FABRO_LAUNCH", self.idempotency_key, self.oid, self.aid, "IN_FLIGHT", 1,
+                     record["scheduler_epoch"], None, None, canonical(self._payload(record, record_sha))), CLAIM_HELD)
+
+
+@contextmanager
+def _queue_failures():
+    try:
+        yield
+    except sqlite3.Error as exc:
+        code = getattr(exc, "sqlite_errorcode", 0) & 255
+        if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise QueueError("PRIVATE_QUEUE_BUSY") from exc
+        raise QueueError(_QUEUE_UNAVAILABLE) from exc
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.EEXIST):
+            raise QueueError(_QUEUE_CUSTODY) from exc
+        raise QueueError(_QUEUE_UNAVAILABLE) from exc
+
+
 def submit_prepared_launch(root, source, envelope):
     """Park an authenticated private intake without creating an attempt or launching Fabro."""
     if os.environ.get("FORGE_DURABLE_AUTONOMY") == "1":
         raise QueueError(_QUEUE_UNAVAILABLE)
-    with _prepared_launch_authority(root, source, envelope) as (evidence, root_fd, recheck, max_queued):
+    with (_prepared_launch_authority(root, source, envelope) as (evidence, root_fd, recheck, max_queued),
+          _queue_failures()):
         try:
-            try:
-                os.mkdir("conductor", 0o700, dir_fd=root_fd)
-                os.fsync(root_fd)
-            except FileExistsError:
-                pass
-            fd = os.open("conductor", DIRECTORY_FLAGS, dir_fd=root_fd)
-            try:
-                return _ParkedIntake(Path(root), root_fd, fd, evidence, envelope, max_queued, recheck).submit()
-            finally:
-                os.close(fd)
-        except sqlite3.Error as exc:
-            code = getattr(exc, "sqlite_errorcode", 0) & 255
-            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
-                raise QueueError("PRIVATE_QUEUE_BUSY") from exc
-            raise QueueError(_QUEUE_UNAVAILABLE) from exc
-        except OSError as exc:
-            if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.EEXIST):
-                raise QueueError(_QUEUE_CUSTODY) from exc
-            raise QueueError(_QUEUE_UNAVAILABLE) from exc
+            os.mkdir("conductor", 0o700, dir_fd=root_fd)
+            os.fsync(root_fd)
+        except FileExistsError:
+            pass
+        fd = os.open("conductor", DIRECTORY_FLAGS, dir_fd=root_fd)
+        try:
+            return _ParkedIntake(Path(root), root_fd, fd, evidence, envelope, max_queued, recheck).submit()
+        finally:
+            os.close(fd)
+
+
+def claim_prepared_launch(root, source, envelope, worker_grant):
+    """Commit or replay one authenticated private scheduling receipt."""
+    if os.environ.get("FORGE_DURABLE_AUTONOMY") == "1":
+        raise QueueError(_QUEUE_UNAVAILABLE)
+    with (_prepared_claim_authority(root, source, envelope, worker_grant) as (evidence, root_fd, recheck, max_queued),
+          _queue_failures()):
+        fd = os.open("conductor", DIRECTORY_FLAGS, dir_fd=root_fd)
+        try:
+            return _ParkedIntake(Path(root), root_fd, fd, evidence, envelope, max_queued, recheck).claim()
+        finally:
+            os.close(fd)

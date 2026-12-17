@@ -67,6 +67,7 @@ def test_ordinary_consumers_exclude_private_rows_before_callbacks(admitted):
         # Stage a future private command on this disposable queue copy.
         c.execute("DROP TRIGGER afo_private_order_identity")
         c.execute("DROP TRIGGER afo_private_order_parked_update")
+        c.execute("DROP TRIGGER afo_private_outbox_update")
         c.execute("UPDATE afo_work_orders SET launch_scope=?,launch_envelope_sha256=? WHERE order_id=?",
                   (PRIVATE_INTAKE_SCOPE, "a" * 64, order_id))
     command, = store.commands()
