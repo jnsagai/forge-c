@@ -17,3 +17,18 @@ The isolated probe on combined source `0b06f304e3910ee9239cb99434747620859076ad`
 | Shared venue report | 8c6477883c44aea664a2ab1839fded5c57251d23e04d94d0d6d74120fb6f2c15 |
 
 Use the [ownership-preserving loopback venue](../private-launch-stage9.md#ownership-preserving-loopback-venue) with the pinned Fabro and sealed archive. Pass `--worker-proof` to the joined probe to verify worker custody or `--park-only` for the CLI and queue replay control. The raw traces and regression logs are retained in private evidence storage.
+
+## Claim revision 0.3 and shared transaction
+
+The follow-up Stage 9 technical and Style reviews held the mutation at `d55fea994ccbfc26c3c840e43f6ac888bbe3c47b`. The first Codebase Details invocation was incomplete. A fresh, read-only replacement returned the Codebase Details verdict. The main findings were an ambiguous source composition, missing original CRE journal identity, underspecified SQLite transitions and mission preimage, and unclear distinctions between signed authority and scheduler lease expiry. The proposed resolution at `1997c5aafa95400360b6b74611a47c18050f0c1f` specifies original signed journal custody, complete migration history, exact transaction order, a frozen receipt and the individual failure checks. The independent re-audit covers that revision.
+
+The independently scoped source change `586f410f` extracts the existing bounded CLI envelope reader and descriptor-checked queue transaction. The writer now shares one existing-file identity, journal sidecar and pre-commit verification path. The parked-intake CLI keeps its original result format. This change contains no claim mutation or dispatch entry.
+
+Combined source `b3a9b9a4e989ae8b55253c8a4e25525a29950f07` passed 81 signed intake cases with zero skips. The first container invocation omitted the required Python bytecode-cache prefix and failed at the existing source check. The repeat set the documented prefix and used the same clean source. The signed CLI probe repeated the earlier parked-path result on that pin, with one queued order, two lifecycle events, zero attempts, zero outbox commands, zero Fabro runs and no changed prepared files. Static design passed 15 checks and SDD-1 passed 14 requirement references.
+
+| Evidence | SHA-256 |
+| --- | --- |
+| Complete signed-intake regression | dbdc5075f9d4d8bd52e850103161f5422cdcddec8f4e05176e4a5cccd3380780 |
+| Parked CLI probe | da8e0145b194c81bc76951c159bc4e21364e44730dfef93774fdcd4b56cdc183 |
+| Venue report | 8c6477883c44aea664a2ab1839fded5c57251d23e04d94d0d6d74120fb6f2c15 |
+| Isolated process trace | db46e3acfc3a5c4e5b2f289785fb077e0b05f8b74945dd903b51f49939b67a2f |
