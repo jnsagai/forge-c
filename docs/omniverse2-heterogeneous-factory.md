@@ -85,7 +85,7 @@ FORGE_HET_NATIVE_REVIEW_FIXTURE="$ARCHIVED_DETAIL" \
 FORGE_HET_NATIVE_REVIEW_ARCHITECTURE="$COPIED_ACCEPTED_ARCHITECTURE" \
 FORGE_DATA_ROOT="$PINNED_TOOLCHAINS" PYTHONPATH=factory/python python3 -m pytest -q \
   factory/python/tests/test_heterogeneous_preflight.py \
-  -k 'bound_native_inspector_inputs_across_detach or incomplete_projection or invalid_binding'
+  -k '(test_native_staged_inspector_fixture_replays_same_packets and bound) or incomplete_projection or invalid_binding'
 ```
 
 The fixture executes disabled, attached and detached states on one sealed order. It reads both progress files during the first item call, compares each arm's ordered item and set packets and verifies the sealed negative verdict plus the unchanged order, workflow files and starting checkpoints. Additional controls interrupt cleanup, attempt stale publication, run the watchdog and stage failure writers, substitute the worker directory, and exercise refusal of invalid order bindings.
@@ -153,6 +153,8 @@ The private controller's `select_gated` verifies the latest settled attempt, the
 Attach on the prepared order takes the report digest and verifies the current receipt and live authority. Detach advances the private reader generation and clears both native progress views. The report and eligibility receipt remain available on disk. A later selection leaves the existing reader on its captured ordinal until explicit attachment. Expired authority or a mismatched checkpoint snapshot suppresses attachment at the next publication. The owner can also detach an idle order or recheck it through the settlement poll.
 
 The private fixture uses zero live model calls and compares the native Inspector packets, verdict and sealed source through disabled, attached and detached states. A separate fresh Python process exercises publication with the package path in the generated stage command. Authenticated Fabro integration remains a separate qualification step. [Managed selection plan and review](https://github.com/jnsagai/forge-c/pull/59)
+
+Source `95c29745f9b37d549d75a2fecede9fa57964ac2a` passed 704 scoped regression cases, 41 AFO service and startup cases, and 15 static design checks. In the signed replay, cycle one checked 16 of 24 checkpoints. Cycle two reused 16 and completed eight. Disabled, attached and detached each yielded 85 item packets and one set packet with the same verdict. Scoped JUnit SHA-256 `ed2076cef04b12757904ebb9d3575b9c18489aa6b77b43e2d435cc74c57727df`. The independent correction run passed first settlement and publication in fresh package-only processes and verified stale evidence suppression after worker lock replacement or revocation during input validation. Independent JUnit SHA-256 `d5474857df7f7a6cc4a24de225ffb2597955f1c1a28536aef21a68862730913a`. [Reproduction and review history](https://github.com/jnsagai/forge-c/pull/59)
 
 ## Isolated rehearsal and rollback
 
