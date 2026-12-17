@@ -56,10 +56,11 @@ def _directory_identity(fd):
     return [info.st_dev, info.st_ino]
 
 
-def _open_file(directory, name, flags=os.O_RDONLY, *, private=True):
+def _open_file(directory, name, flags=os.O_RDONLY, *, private=True, single_link=False):
     fd = os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600, dir_fd=directory)
     info = os.fstat(fd)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & (0o077 if private else 0o022):
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & (0o077 if private else 0o022) or single_link and info.st_nlink != 1):
         os.close(fd)
         raise Unavailable()
     return fd
@@ -215,16 +216,19 @@ class Progress:
     order: dict | None = None
 
     @contextmanager
-    def lock(self, name=PROGRESS_LOCK):
+    def lock(self, name=PROGRESS_LOCK, *, blocking=True, single_link=False):
         if self.fd is None:
             yield
             return
         try:
-            guard = _open_file(self.fd, name, os.O_RDWR)
+            guard = _open_file(self.fd, name, os.O_RDWR, single_link=single_link)
         except (OSError, Unavailable) as exc:
             raise Unavailable() from exc
         with os.fdopen(guard, "rb+") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX)
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
+            except BlockingIOError as exc:
+                raise Unavailable() from exc
             yield
 
     def read(self, name):
@@ -251,13 +255,25 @@ class Progress:
             raise ValueError("Invalid preflight reader state")
         return state
 
-    def selection(self, pointer=None):
+    @contextmanager
+    def worker_output(self, output):
         binding = self.order["preflight"]
-        output = Path(binding["output"])
-        with _directory(output.parent) as worker_fd, _directory(output) as output_fd:
+        if str(output) != binding["output"]:
+            raise Unavailable()
+        with _directory(output.parent) as worker_fd:
             _directory_identity(worker_fd)
-            if _directory_identity(output_fd) != binding["output_id"]:
-                raise Unavailable()
+            flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            output_fd = os.open(output.name, flags, dir_fd=worker_fd)
+            try:
+                if _directory_identity(output_fd) != binding["output_id"]:
+                    raise Unavailable()
+                yield worker_fd, output_fd
+            finally:
+                os.close(output_fd)
+
+    def selection(self, pointer=None):
+        output = Path(self.order["preflight"]["output"])
+        with self.worker_output(output) as (_, output_fd):
             return evidence.read_selection(output, self.order["order_sha256"], pointer=pointer, directory_fd=output_fd)
 
     def project(self, candidate, status):

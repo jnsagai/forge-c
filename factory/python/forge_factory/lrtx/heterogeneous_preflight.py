@@ -132,19 +132,23 @@ def worker_directory(path: Path, *, create=False) -> None:
 
 
 @contextmanager
-def lease(path: Path):
+def lease(path: Path, *, dir_fd=None):
     """Use the same kernel lock as the existing preflight service."""
-    worker_directory(path.parent, create=True)
-
     def require_lock_file(info):
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022:
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o022
+                or dir_fd is not None and (info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size != 0)):
             raise ValueError("Preflight worker lock is not a private regular file")
 
-    try:
-        require_lock_file(path.lstat())
-    except FileNotFoundError:
-        pass
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+    if dir_fd is None:
+        worker_directory(path.parent, create=True)
+        try:
+            require_lock_file(path.lstat())
+        except FileNotFoundError:
+            pass
+        fd = os.open(path, os.O_CREAT | flags, 0o600)
+    else:
+        fd = os.open(path.name, flags, dir_fd=dir_fd)
     with os.fdopen(fd, "r+b") as handle:
         require_lock_file(os.fstat(handle.fileno()))
         try:
