@@ -1,0 +1,211 @@
+import os
+import signal
+import subprocess
+import sys
+import time
+
+import pytest
+
+from forge_factory.afo.durable import Refused
+from forge_factory.common import canonical_json
+from forge_factory.lrtx import pidfd, provider_process, swe3_preflight_cohort as cohort, swe3_preflight_service as service
+from forge_factory.lrtx import swe3_tasks as tasks
+from forge_factory.lrtx.heterogeneous_preflight import lease
+
+from test_swe3_preflight_cohort import create_case
+
+
+@pytest.fixture
+def managed(create_case):
+    try:
+        service.manager.manager_identity()
+    except (OSError, Refused, subprocess.SubprocessError):
+        pytest.skip("Requires an isolated systemd user manager")
+    cases = []
+
+    def prepare(*, native=False, resource=True, cap=131072, cpus=None):
+        cpus = cpus if cpus is not None else [min(os.sched_getaffinity(0))]
+        options = {"cpu_ids": cpus, "memory_max_mib": 128} if resource else None
+        case = create_case(native=native, resources=options, retained_bytes=cap, elapsed_ms=12000)
+        cases.append(case)
+        cohort.enroll_cohort(case.detail, case.output, case.authority)
+        return case
+
+    try:
+        yield prepare
+    finally:
+        for case in cases:
+            state = tasks.read(case.root / cohort.STATE)
+            if intent := state["open_attempt"]:
+                # The fixture allocated this unique transient unit. Dispose of its retained test record.
+                subprocess.run(["systemctl", "--user", "stop", intent["unit"]], capture_output=True, timeout=5)
+                subprocess.run(["systemctl", "--user", "reset-failed", intent["unit"]], capture_output=True, timeout=5)
+
+
+def test_managed_invocation_recovers_lost_start_response(managed, monkeypatch):
+    case = managed(native=True)
+    launch = service.manager.start
+    submissions = []
+
+    def lose_response(*args):
+        submissions.append(args[1])
+        result = launch(*args)
+        assert result.returncode == 0, result.stderr
+        raise subprocess.TimeoutExpired("fixture suppressed the successful manager reply", 1)
+
+    monkeypatch.setattr(service.manager, "start", lose_response)
+    args = case.detail, case.output, case.authority
+    first = service.start_gated(*args, lifetime_ms=10000)
+    assert first["status"] == "BOUND"
+    proof = first["invocation"]["process"]
+    assert service.start_gated(*args, lifetime_ms=10000) == first
+    assert submissions == [tasks.read(case.root / cohort.STATE)["open_attempt"]["unit"]]
+    assert provider_process.identity(proof["pid"])["start_ticks"] == proof["start_ticks"]
+    with lease(case.root / "worker.lock") as owned:
+        assert not owned
+    assert not list(case.output.iterdir())
+    assert service.stop_gated(case.detail, case.output)["status"] == "STOPPED"
+
+
+def test_managed_stop_proves_its_own_scope_after_revocation(managed):
+    case = managed()
+    first = service.start_gated(case.detail, case.output, case.authority, lifetime_ms=10000)
+    assert first["status"] == "BOUND"
+    revocations = case.authority.directory / "revoked.txt"
+    revocations.write_text(case.authority.grant_id + "\n")
+    revocations.chmod(0o600)
+    with pytest.raises(Refused, match="AFO_POLICY_CHANGED"):
+        service.start_gated(case.detail, case.output, case.authority, lifetime_ms=10000)
+    peer = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(20)"])
+    try:
+        stopped = service.stop_gated(case.detail, case.output)
+        assert stopped["status"] == "STOPPED" and stopped["receipt"]["result"] == "signal"
+        assert service.stop_gated(case.detail, case.output) == stopped
+        assert peer.poll() is None
+    finally:
+        peer.terminate()
+        peer.wait(timeout=3)
+    assert (case.root / service.STOP).is_file() and not list(case.output.iterdir())
+
+
+def test_managed_wait_manager_times_out_a_suspended_worker(managed):
+    case = managed()
+    first = service.start_gated(case.detail, case.output, case.authority, lifetime_ms=6000)
+    assert first["status"] == "BOUND"
+    proof = first["invocation"]["process"]
+    state = tasks.read(case.root / cohort.STATE)
+    launch = tasks.read(case.root / service.LAUNCH)
+    descriptor = pidfd.open_pid(proof["pid"])
+    try:
+        assert provider_process.identity(proof["pid"])["start_ticks"] == proof["start_ticks"]
+        pidfd.send_signal(descriptor, signal.SIGSTOP)
+        until = time.monotonic() + 1
+        while time.monotonic() < until and provider_process.identity(proof["pid"])["state"] != "T":
+            time.sleep(.025)
+        assert provider_process.identity(proof["pid"])["state"] == "T"
+    finally:
+        os.close(descriptor)
+    until = time.monotonic() + 6
+    while time.monotonic() < until:
+        unit = service.manager.unit(launch["manager"], state["open_attempt"]["unit"])
+        if unit and unit["ActiveState"] == "failed":
+            break
+        time.sleep(.1)
+    assert unit["InvocationID"] == proof["invocation"] and unit["Result"] == "timeout"
+    assert service.stop_gated(case.detail, case.output)["receipt"]["result"] == "timeout"
+    assert not list(case.output.iterdir())
+
+
+def test_managed_worker_refuses_late_activation(managed, monkeypatch):
+    case = managed()
+    launch = service.manager.start
+
+    def deliver_late(*args):
+        time.sleep(service.ACTIVATION_US / 1_000_000 + .1)
+        result = launch(*args)
+        assert result.returncode == 0, result.stderr
+        return result
+
+    monkeypatch.setattr(service.manager, "start", deliver_late)
+    outcome = service.start_gated(case.detail, case.output, case.authority, lifetime_ms=10000)
+    assert outcome == {"status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_HELLO_UNAVAILABLE"}
+    launch_record = tasks.read(case.root / service.LAUNCH)
+    unit = service.manager.unit(launch_record["manager"], launch_record["intent"]["unit"])
+    assert unit["ActiveEnterTimestampMonotonic"] > launch_record["activation_cutoff_mono_us"]
+    assert unit["Result"] == "exit-code"
+    assert not (case.root / service.HELLO).exists() and not (case.root / service.BOUND).exists()
+    with lease(case.root / "worker.lock") as owned:
+        assert owned
+    assert not list(case.output.iterdir())
+
+
+def test_managed_stop_with_open_pidfd_leaves_same_name_replacement_running(managed, monkeypatch):
+    case = managed()
+    first = service.start_gated(case.detail, case.output, case.authority, lifetime_ms=11000)
+    original = first["invocation"]["process"]
+    check_target = service._observe_for_stop
+    replacement_pid = None
+
+    def replace_after_check(launch, argv, proof):
+        nonlocal replacement_pid
+        assert check_target(launch, argv, proof)
+        name = launch["intent"]["unit"]
+        subprocess.run(["systemctl", "--user", "stop", name], check=True, capture_output=True, timeout=5)
+        subprocess.run(["systemd-run", "--user", "--quiet", "--unit", name, "--property=Type=exec",
+                        "/usr/bin/sleep", "20"], check=True, capture_output=True, timeout=5)
+        replacement = service.manager.unit(launch["manager"], name)
+        assert replacement["InvocationID"] != original["invocation"] and replacement["MainPID"] > 0
+        replacement_pid = replacement["MainPID"]
+        return True
+
+    monkeypatch.setattr(service, "_observe_for_stop", replace_after_check)
+    with pytest.raises(Refused, match="PREFLIGHT_SERVICE_UNIT_CHANGED"):
+        service.stop_gated(case.detail, case.output)
+    assert replacement_pid is not None and provider_process.identity(replacement_pid)["state"] != "Z"
+    assert (case.root / service.STOP).is_file() and not (case.root / service.STOPPED).exists()
+    assert not list(case.output.iterdir())
+
+
+def test_visible_launch_claim_with_uncertain_sync_cannot_send_on_retry(managed, monkeypatch):
+    case = managed()
+    args = case.detail, case.output, case.authority
+    cohort.reserve_attempt(*args, lifetime_ms=10000)
+    sync = cohort._sync
+    interrupted = False
+
+    def uncertain_once(fd):
+        nonlocal interrupted
+        if not interrupted and (case.root / service.LAUNCH).exists():
+            interrupted = True
+            raise Refused("PREFLIGHT_COHORT_COMMIT_UNCERTAIN")
+        return sync(fd)
+
+    monkeypatch.setattr(cohort, "_sync", uncertain_once)
+    monkeypatch.setattr(service.manager, "start", lambda *_: pytest.fail("uncertain claim was submitted"))
+    with pytest.raises(Refused, match="COMMIT_UNCERTAIN"):
+        service.start_gated(*args, lifetime_ms=10000)
+    assert interrupted and (case.root / service.LAUNCH).is_file()
+    assert service.start_gated(*args, lifetime_ms=10000) == {
+        "status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_HELLO_UNAVAILABLE"}
+    assert not list(case.output.iterdir())
+
+
+@pytest.mark.parametrize("mode,reason", [
+    ("v1", "SIGNED_RESOURCES_REQUIRED"), ("cpu", "CPU_RESERVATION"), ("storage", "CONTROL_BUDGET"),
+    ("policy", "MANIFEST_SCOPE_CHANGED"), ("epoch", "OPERATIONS_FENCED"), ("resources", "GRANT_SCOPE"),
+])
+def test_managed_invocation_refuses_changed_authority_or_resources(managed, monkeypatch, mode, reason):
+    case = managed(resource=mode != "v1", cap=20000 if mode == "storage" else 131072,
+                   cpus=[max(os.sched_getaffinity(0)) + 1] if mode == "cpu" else None)
+    monkeypatch.setattr(service.manager, "start", lambda *_: pytest.fail("refused reservation was submitted"))
+    if mode == "policy":
+        with case.worker_policy.open("ab") as policy:
+            policy.write(b"\n")
+    elif mode == "epoch":
+        case.intent.set("STOPPED", actor="fixture-owner", reason="stale managed launch epoch")
+    elif mode == "resources":
+        case.manifest["resources"]["memory_max_mib"] += 1
+        (case.authority.directory / "manifest.json").write_bytes(canonical_json(case.manifest))
+    with pytest.raises(Refused, match=reason):
+        service.start_gated(case.detail, case.output, case.authority, lifetime_ms=10000)
+    assert not (case.root / service.LAUNCH).exists()

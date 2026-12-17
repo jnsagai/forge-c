@@ -31,7 +31,8 @@ def create_case(tmp_path, monkeypatch):
     monkeypatch.delenv("FORGE_OWNER_DEVELOPMENT_SHA256", raising=False)
     monkeypatch.syspath_prepend(str(REPO_ROOT / "tools"))
 
-    def create(*, retained_bytes=20_000, native=False, grant_action="het_preflight_check", malformed_worker_policy=False):
+    def create(*, retained_bytes=20_000, native=False, grant_action="het_preflight_check", malformed_worker_policy=False,
+               resources=None, elapsed_ms=5000):
         replay = tmp_path / "private-replay"
         orders, auth_dir = replay / "orders", replay / "authority"
         root = replay / (MANAGED_ROOT_PREFIX + "1" * 32)
@@ -84,7 +85,9 @@ def create_case(tmp_path, monkeypatch):
                     "input_receipt": order["input_receipt"], "detail": str(detail), "output": str(output),
                     "afo_policy_sha256": identity(pol), "worker_policy_sha256": sha256_bytes(worker_policy.read_bytes()),
                     "operations_epoch": epoch, "expires_epoch_ms": int(expiry.timestamp() * 1000), "stop_grace_ms": 1000,
-                    "limits": {"attempts": 1, "elapsed_ms": 5000, "checks": 2, "bytes": retained_bytes}}
+                    "limits": {"attempts": 1, "elapsed_ms": elapsed_ms, "checks": 2, "bytes": retained_bytes}}
+        if resources is not None:
+            manifest.update(schema=cohort.MANAGED_MANIFEST_SCHEMA, resources=resources)
         _write(auth_dir / "manifest.json", canonical_json(manifest))
         key = replay / "fixture-ed25519"
         subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", key], check=True, capture_output=True)

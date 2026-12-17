@@ -320,9 +320,22 @@ def main(argv=None):
     parser.add_argument("--lane-policy", type=Path, help="Run the optional resource-aware preflight lane")
     parser.add_argument("--reader", choices=("attach", "detach"), help="Set the private order's progress attachment")
     parser.add_argument("--report", help="Exact sealed report digest for attach")
+    parser.add_argument("--managed-wait", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     detail_path = Path(args.detail)
     output_path = Path(args.output)
+    if args.managed_wait:
+        if args.reader or args.lane_policy or args.report or args.active_only:
+            parser.error("The managed wait entry is exclusive")
+        try:
+            from forge_factory.lrtx.swe3_preflight_service import wait_entry
+
+            if str(detail_path) != args.detail or str(output_path) != args.output:
+                raise progress.Unavailable()
+            return wait_entry(detail_path, output_path, args.managed_wait)
+        except (OSError, KeyError, TypeError, ValueError, RuntimeError) as exc:
+            print(str(exc), file=sys.stderr, flush=True)
+            return 2
     if args.reader:
         if args.lane_policy or args.active_only or (args.reader == "attach") != bool(args.report):
             parser.error("Attach requires --report. Reader commands run separately from worker cycles.")

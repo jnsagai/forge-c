@@ -20,6 +20,7 @@ from ..common import canonical_json, sha256_bytes
 from . import heterogeneous_preflight as worker, swe3_preflight_progress as progress
 
 MANIFEST_SCHEMA = "forge-c/swe3-preflight-cohort-manifest/1"
+MANAGED_MANIFEST_SCHEMA = "forge-c/swe3-preflight-cohort-manifest/2"
 MARKER_SCHEMA = "forge-c/swe3-preflight-cohort-marker/1"
 STATE_SCHEMA = "forge-c/swe3-preflight-cohort/1"
 INTENT_SCHEMA = "forge-c/swe3-preflight-launch-intent/1"
@@ -28,6 +29,10 @@ MARKER = "managed-cohort.json"
 STATE = "managed-cohort-state.json"
 MARKER_STAGE = ".managed-cohort-marker.stage"
 STATE_STAGE = ".managed-cohort-state.stage"
+SERVICE_RECORDS = {"managed-launch.json", "managed-worker.json", "managed-invocation.json",
+                   "managed-stop-request.json", "managed-stopped.json"}
+SERVICE_STAGES = {f".{name}.stage" for name in SERVICE_RECORDS}
+SERVICE_RECORD_LIMIT = 16384
 LIMITS = {"attempts", "elapsed_ms", "checks", "bytes"}
 MANIFEST_FIELDS = {"schema", "order_sha256", "work_order", "input_receipt", "detail", "output", "afo_policy_sha256",
                    "worker_policy_sha256", "operations_epoch", "expires_epoch_ms", "stop_grace_ms", "limits"}
@@ -85,7 +90,21 @@ def _authorization(fd, authority, root, order, output, detail):
     snapshot["revoked.txt"] = _read(fd, "revoked.txt", optional=True)
     manifest = strict_json(snapshot["manifest.json"][1], MAX_RECORD)
     grant = strict_json(snapshot[f"{ref}.json"][1], MAX_RECORD)
-    if not isinstance(manifest, dict) or manifest.keys() != MANIFEST_FIELDS or manifest["schema"] != MANIFEST_SCHEMA:
+    if not isinstance(manifest, dict) or manifest.get("schema") not in (MANIFEST_SCHEMA, MANAGED_MANIFEST_SCHEMA):
+        raise Refused("PREFLIGHT_COHORT_MANIFEST_INVALID")
+    if manifest["schema"] == MANAGED_MANIFEST_SCHEMA:
+        resources = manifest.get("resources")
+        if not isinstance(resources, dict) or resources.keys() != {"cpu_ids", "memory_max_mib"}:
+            raise Refused("PREFLIGHT_COHORT_RESOURCES_INVALID")
+        cpus = resources["cpu_ids"]
+        if (not isinstance(cpus, list) or not 1 <= len(cpus) <= 16
+                or any(type(cpu) is not int or cpu < 0 for cpu in cpus)
+                or cpus != sorted(set(cpus)) or not _positive(resources["memory_max_mib"])):
+            raise Refused("PREFLIGHT_COHORT_RESOURCES_INVALID")
+        fields = MANIFEST_FIELDS | {"resources"}
+    else:
+        fields = MANIFEST_FIELDS
+    if manifest.keys() != fields:
         raise Refused("PREFLIGHT_COHORT_MANIFEST_INVALID")
     limits = manifest["limits"]
     if (not isinstance(limits, dict) or limits.keys() != LIMITS or not all(_positive(value) for value in limits.values())
@@ -130,6 +149,40 @@ def _authorization(fd, authority, root, order, output, detail):
     return manifest, digest, snapshot, settings, window
 
 
+@dataclass(frozen=True)
+class _AuthoritySession:
+    native: progress.Progress
+    fd: int
+    output_fd: int
+    authority_fd: int
+    intent: Intent
+    lock_identity: tuple[int, int]
+    manifest: dict
+    digest: str
+    snapshot: dict
+    settings: worker.Policy
+    window: tuple[datetime, datetime]
+
+    @contextmanager
+    def locked(self):
+        with self.native.lock(blocking=False, single_link=True):
+            if any(_read(self.authority_fd, name, optional=name == "revoked.txt") != checked
+                   for name, checked in self.snapshot.items()):
+                raise Refused("PREFLIGHT_COHORT_AUTHORITY_CHANGED")
+            intent_state = self.intent.read(dir_fd=self.authority_fd)
+            if (intent_state["mode"], intent_state["epoch"]) != ("RUNNING", self.manifest["operations_epoch"]):
+                raise Refused("PREFLIGHT_COHORT_OPERATIONS_FENCED")
+            now = datetime.now(UTC)
+            now_ms = int(now.timestamp() * 1000)
+            delta = self.window[0] - datetime.fromtimestamp(0, UTC)
+            issued_ms = (delta.days * 86400 + delta.seconds) * 1000 + (delta.microseconds + 999) // 1000
+            if not self.window[0] <= now < self.window[1] or not issued_ms <= now_ms < self.manifest["expires_epoch_ms"]:
+                raise Refused("PREFLIGHT_COHORT_EXPIRED")
+            if os.listdir(self.output_fd):
+                raise Refused("PREFLIGHT_COHORT_WORKER_OUTPUT_NOT_EMPTY")
+            yield now_ms, issued_ms
+
+
 @contextmanager
 def _authorized(detail, output, authority, *, enrolling):
     try:
@@ -145,31 +198,23 @@ def _authorized(detail, output, authority, *, enrolling):
             intent = Intent(authority.directory / "operations.json")
             with intent.lock(blocking=False, dir_fd=authority_fd, lock_identity=lock_identity), native.worker_output(output) as (fd, out):
                 guard = worker.lease(output.parent / "worker.lock", dir_fd=fd) if enrolling else nullcontext(True)
-                with guard as owned, native.lock(blocking=False, single_link=True):
+                with guard as owned:
                     if not owned:
                         raise Refused("PREFLIGHT_COHORT_WORKER_BUSY")
-                    if any(_read(authority_fd, name, optional=name == "revoked.txt") != checked for name, checked in snapshot.items()):
-                        raise Refused("PREFLIGHT_COHORT_AUTHORITY_CHANGED")
-                    intent_state = intent.read(dir_fd=authority_fd)
-                    if (intent_state["mode"], intent_state["epoch"]) != ("RUNNING", manifest["operations_epoch"]):
-                        raise Refused("PREFLIGHT_COHORT_OPERATIONS_FENCED")
-                    now = datetime.now(UTC)
-                    now_ms = int(now.timestamp() * 1000)
-                    delta = window[0] - datetime.fromtimestamp(0, UTC)
-                    issued_ms = (delta.days * 86400 + delta.seconds) * 1000 + (delta.microseconds + 999) // 1000
-                    if not window[0] <= now < window[1] or not issued_ms <= now_ms < manifest["expires_epoch_ms"]:
-                        raise Refused("PREFLIGHT_COHORT_EXPIRED")
-                    if os.listdir(out):
-                        raise Refused("PREFLIGHT_COHORT_WORKER_OUTPUT_NOT_EMPTY")
-                    yield fd, manifest, digest, settings, now_ms, issued_ms
+                    yield _AuthoritySession(native, fd, out, authority_fd, intent, lock_identity,
+                                            manifest, digest, snapshot, settings, window)
     except Refused:
         raise
     except (OSError, KeyError, TypeError, ValueError, RuntimeError, TimeoutExpired) as exc:
         raise Refused("PREFLIGHT_COHORT_CUSTODY_INVALID", type(exc).__name__) from exc
 
 
-def _inventory(fd):
+def _inventory(fd, *, service=False):
     expected = {"worker.lock", "preflight", BOOTSTRAP, MARKER, STATE, MARKER_STAGE, STATE_STAGE}
+    stages = {MARKER_STAGE, STATE_STAGE}
+    if service:
+        expected |= SERVICE_RECORDS | SERVICE_STAGES
+        stages |= SERVICE_STAGES
     names = set(os.listdir(fd))
     if not {"worker.lock", "preflight"} <= names or names - expected:
         raise Refused("PREFLIGHT_COHORT_FOREIGN_FILES")
@@ -177,7 +222,7 @@ def _inventory(fd):
     if lock:
         raise Refused("PREFLIGHT_COHORT_WORKER_LOCK_INVALID")
     records = {name: _read(fd, name)[1] for name in names - {"worker.lock", "preflight"}}
-    for staging in (MARKER_STAGE, STATE_STAGE):
+    for staging in stages:
         if staging in records:
             os.unlink(staging, dir_fd=fd)
             os.fsync(fd)
@@ -222,14 +267,18 @@ def _reserved(initial, intent):
 
 
 def _existing(records, marker, initial, manifest, settings, *, now, issued):
-    if records.keys() != {MARKER, STATE} or records[MARKER] != marker:
+    controls = records.keys() - {MARKER, STATE}
+    if (not {MARKER, STATE} <= records.keys() or records[MARKER] != marker
+            or controls and (manifest["schema"] != MANAGED_MANIFEST_SCHEMA or controls - SERVICE_RECORDS)):
         raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
     raw = records[STATE]
     zero = _encode(initial)
     limit_bytes = manifest["limits"]["bytes"]
-    if len(marker) + len(raw) > limit_bytes:
+    if sum(map(len, records.values())) > limit_bytes:
         raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
     if raw == zero:
+        if controls:
+            raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
         return None
     if len(marker) + len(zero) + len(raw) > limit_bytes:
         raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
@@ -250,10 +299,11 @@ def _existing(records, marker, initial, manifest, settings, *, now, issued):
 
 
 def enroll_cohort(detail, output, authority):
-    with _authorized(detail, output, authority, enrolling=True) as (fd, manifest, digest, settings, now, issued):
+    with _authorized(detail, output, authority, enrolling=True) as session, session.locked() as (now, issued):
+        fd, manifest, digest, settings = session.fd, session.manifest, session.digest, session.settings
         marker, initial = _initial(manifest, digest)
         zero = _encode(initial)
-        records = _inventory(fd)
+        records = _inventory(fd, service=manifest["schema"] == MANAGED_MANIFEST_SCHEMA)
         if MARKER in records:
             _existing(records, marker, initial, manifest, settings, now=now, issued=issued)
             _sync(fd)
@@ -272,9 +322,10 @@ def enroll_cohort(detail, output, authority):
 
 
 def reserve_attempt(detail, output, authority, *, lifetime_ms):
-    with _authorized(detail, output, authority, enrolling=False) as (fd, manifest, digest, settings, now, issued):
+    with _authorized(detail, output, authority, enrolling=False) as session, session.locked() as (now, issued):
+        fd, manifest, digest, settings = session.fd, session.manifest, session.digest, session.settings
         marker, initial = _initial(manifest, digest)
-        records = _inventory(fd)
+        records = _inventory(fd, service=manifest["schema"] == MANAGED_MANIFEST_SCHEMA)
         prior = _existing(records, marker, initial, manifest, settings, now=now, issued=issued)
         if prior is not None:
             if now >= prior["deadline_epoch_ms"]:
