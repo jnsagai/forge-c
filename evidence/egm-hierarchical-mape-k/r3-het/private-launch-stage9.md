@@ -81,3 +81,22 @@ PYTHONPATH=factory/python python3 "$FORGE_REVIEW_WORKTREE/evidence/egm-hierarchi
 PYTHONPATH=factory/python python3 "$FORGE_REVIEW_WORKTREE/evidence/egm-hierarchical-mape-k/r3-het/probe-private-afo-lost-ack.py" \
   --binary "$PINNED_FABRO_BINARY" --evidence "$PRIVATE_AFO_EVIDENCE_FILE"
 ```
+
+## Native preparation rehearsal
+
+Using combined source `53a581206b0f23c007aa370d87e8231937c7afab`, the [preparation probe](probe-private-prepared-intake.py) copied the approved SWE.2 and SWE.1 inputs to a private fixture, reopened them using the existing native source verifier and prepared one HAL and one LL operation through `intake`. The accepted receipt was `559391bf0d8bbedf68166c0c7e2575835d6a7d23f8e10f2b1a22c00c9dee1ddd`. The workspace manifest attested qualification-only status and the preparation commit. Graph, TOML and hook binding each matched their ordinary generator. The graph contained only the intake node and changed when the explicit denied gateway changed. Fabro calls and connections to the denied provider were both zero.
+
+The probe uses a tracked fixture profile, `local-rtx-v2-omniverse2-ornith-q38-mtp3`. The archived order's historical runtime profile was absent from the combined checkout. The fixture therefore verifies the approved input and fresh preparation bytes using the tracked profile and establishes no model-runtime capability. Paths, instance ports and preparation timestamps are unique per replay, so the resulting file digests bind that replay.
+
+| Evidence identity | SHA-256 |
+| --- | --- |
+| Preparation probe | `4def2b2aa2a0a5fe57aa11f4f1fe72c6cf6317f8737e5d740c119884ac90c05c` |
+| Private frozen-input report | `55e46b10ea9d0d8d6b7bd6132c7a55f665abcb64b5bd15ef559c617c978abcd5` |
+
+```bash
+PYTHONPATH=factory/python python3 "$FORGE_REVIEW_WORKTREE/evidence/egm-hierarchical-mape-k/r3-het/probe-private-prepared-intake.py" \
+  --archive "$PRIVATE_NATIVE_DETAIL" --architecture "$APPROVED_SWE2_ARCHITECTURE" \
+  --profile local-rtx-v2-omniverse2-ornith-q38-mtp3 --evidence "$PRIVATE_INTAKE_EVIDENCE_FILE"
+```
+
+The two initial Stage 9 technical reviewers held the B1 design. The [resolution report](goldfish_review_report.md) preserves their findings and how the revised validator contract addresses them. Signed validation, native AFO launch, and the model-pair trial still require separate evidence.
