@@ -34,3 +34,28 @@ The December 17 replay ran `swe3_order.prepare` from clean PR #59 `d0090d1e0a98c
 | Actual grouped model-role capture after source metadata was complete | `LINE_PRODUCT_MODEL_CONTEXT_EMPTY` |
 
 The proof made zero model calls and performed zero Fabro dispatches. Its SHA-256 is `a798276f7e068e310d33b3d19f17a0e70aaffbf12c6df459ed06bb7e7c1c6644`. It establishes preparation prerequisites with an explicit authorization fixture. The remaining grouped role lookup uses the existing admission boundary and still needs its own native integration evidence. [Grouped role provenance plan](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/native-grouped-role-context.md)
+
+## Stage 9 source preparation review
+
+Fresh implementation-readiness, codebase-details and style Goldfish used Google EGM 0.2.0 and examined the exact initial 27-line plan at SHA-256 `7b1883a8adbe16bab90e4d8110573d4bc87cb1e09880f456a2200f5f9d28d2a0`. The technical reviews used the exact callable source at `d0090d1e0a98cc7dff279aca32d766db88875840`. They held P1 as proposed and maintained the separate P2 hold.
+
+| Finding | Severity | Proposed resolution |
+| --- | --- | --- |
+| The standard model-profile producer emits an unlimited token marker. The Supervisor's governor would skip grouped usage checks. | Blocker | Read the Author default already selected in the actual native `workflow.toml`. Preserve the existing governor path. |
+| Assurance and floor readers can infer two roles from the model-profile default. The `UNKNOWN` outcome could incorrectly become `PARTIAL` and pass a blocking condition. | Blocker | Preserve the absent grouped model-profile record. Keep actual role evidence under P2. |
+| The common revision producer labels its evidence `recorded_at_launch`. Maintenance and recurrence consumers treat that value as an actual launch observation. | Blocker | Reuse the producer and record `recorded_at_prepare` with its observed commit and dirty state. |
+| A graph or configuration write can fail after grouped preparation already published `QUEUED`. The `launch` error handler starts after `prepare` returns. | Blocker | Publish order and queue status after the manifest, graph, policy binding and TOML writes complete. Verify an injected failure. |
+| The readiness recipe needs the exact profile, copied source layout, trust fixture and full regression entry points. | Major | Pin the previously measured pinned profile and input layout and keep real source and configuration checks. Establish the exact existing refusal codes with the native regression. |
+| The protected P2 callback still lacks a verified launch-owned exact order and file reference contract. | Major | Preserve the P2 hold under HM-T04. A source-only P1 bind contains no role, runtime or launch authorization. |
+
+The named P1 regression returned `SOURCE_FACTORY_PROVENANCE_MISMATCH` on the unmodified producer. Its baseline JUnit SHA-256 is `3ad1b826764517bd71a9c470122b9afe6abd820cd42f0041353b3b6b461a8bf5`.
+
+## Bounded preparation follow-up
+
+Two new technical Goldfish independently reviewed the revised 29-line plan at SHA-256 `4f0f46d2c287eea4383c107ff3f1aca2a9a2a1f73f86a5f3d660df0bff21d8d8` against the pinned source. They confirmed the governor and assurance issue was addressed by keeping the grouped model-profile record absent, the new revision basis describes preparation, and the proposed write ordering eliminates false `QUEUED` status for a workflow write failure. They held the grouped binder change. Independent readiness found that downstream recovery callers can write checkpoint evidence after a successful source bind. Codebase review identified that the grouped CLI bypasses ordinary `profile.select` and that the revision producer can yield a false clean claim on Git status failure. Both requested explicit grouped-order file and field authority checks.
+
+PR #59 implements the preparation-only portion. Grouped preparation requires successful Git probes, records `recorded_at_prepare` and the selected profile, writes the existing workflow files and then publishes the order and queue status. The production `line_recovery.bind` and its checkpoint-writing callers keep their previous behavior. The proposed grouped source checks are held as P1b under HM-T04, with signed request values and local order consistency called out separately. The following grouped role context and native CPU runtime remain under P2 and HM-T03b.
+
+A local producer proof showed the current assurance result was `UNKNOWN`, the governor path remained `WITHIN_BUDGET` on an empty usage fixture and an injected workflow-write failure published neither `order.json` nor `status.json`. It recorded zero model calls and zero Fabro dispatches. Producer observation SHA-256 is `1ceafbbe822f246cd3c24727d8ec55d0a674cba7ea844b40a7733a4c4d1ba7cd`. The first intermediate regression with only the producer changed reached the existing `SOURCE_MODEL_PROFILE_INVALID` refusal. Its JUnit SHA-256 is `74102ef19e957d1232851b3c6135cca03d0d130ca28cfd5179b3dd1ba2d49565`.
+
+Source commit `b1c3c66d` passed 507 scoped tests and all 15 static design checks with the installed Fabro 0.362.0-nightly.0 explicitly selected for the legacy `resume --help` capability check. The suite exercised the real grouped preparation fixture, injected Git status and workflow-write failures, observed the unchanged grouped source-binder refusal, and checked existing assurance and governor behavior. The full JUnit SHA-256 is `ac1aee3f378caf275b361bcb106358a92bc64955a87622b4a4e749881cff0cbc`. The design traceability check passed with all 14 requirements and their frozen baseline links.
