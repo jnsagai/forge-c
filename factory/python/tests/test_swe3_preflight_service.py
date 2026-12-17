@@ -3,9 +3,11 @@ import signal
 import subprocess
 import sys
 import time
+from datetime import datetime
 
 import pytest
 
+from forge_factory.afo import authz
 from forge_factory.afo.durable import Refused
 from forge_factory.common import canonical_json
 from forge_factory.lrtx import pidfd, provider_process, swe3_preflight_cohort as cohort, swe3_preflight_service as service
@@ -61,6 +63,10 @@ def test_managed_invocation_recovers_lost_start_response(managed, monkeypatch):
     assert service.start_gated(*args, lifetime_ms=10000) == first
     assert submissions == [tasks.read(case.root / cohort.STATE)["open_attempt"]["unit"]]
     assert provider_process.identity(proof["pid"])["start_ticks"] == proof["start_ticks"]
+    launch_record = tasks.read(case.root / service.LAUNCH)
+    sample = service.manager.unit(launch_record["manager"], launch_record["intent"]["unit"])
+    tasks.save(case.root.parent / "managed-start-observation.json",
+               {"successful_submissions": len(submissions), "manager": sample, "process": proof})
     with lease(case.root / "worker.lock") as owned:
         assert not owned
     assert not list(case.output.iterdir())
@@ -112,6 +118,13 @@ def test_managed_wait_manager_times_out_a_suspended_worker(managed):
             break
         time.sleep(.1)
     assert unit["InvocationID"] == proof["invocation"] and unit["Result"] == "timeout"
+    runtime = unit["ExecMainExitTimestampMonotonic"] - proof["activation_us"]
+    assert 0 < runtime <= launch["settings"]["runtime_us"] + launch["settings"]["stop_us"] + service.TIMER_MARGIN_US
+    latest = launch["claim_mono_us"] + service.ACTIVATION_US + launch["settings"]["runtime_us"]
+    latest += launch["settings"]["stop_us"] + service.TIMER_MARGIN_US
+    assert unit["ExecMainExitTimestampMonotonic"] <= latest
+    tasks.save(case.root.parent / "managed-timeout-observation.json",
+               {"manager": unit, "process": proof, "observed_runtime_us": runtime, "latest_exit_mono_us": latest})
     assert service.stop_gated(case.detail, case.output)["receipt"]["result"] == "timeout"
     assert not list(case.output.iterdir())
 
@@ -137,6 +150,56 @@ def test_managed_worker_refuses_late_activation(managed, monkeypatch):
     with lease(case.root / "worker.lock") as owned:
         assert owned
     assert not list(case.output.iterdir())
+
+
+def test_managed_bind_refuses_a_replacement_signed_cohort(managed, monkeypatch):
+    case = managed()
+    observe = service._observe
+    ref = case.authority.grant_id
+    grant_path = case.authority.directory / (ref + ".json")
+    grant = tasks.read(grant_path)
+
+    def replace_authority_after_observation(*args):
+        process = observe(*args)
+        case.manifest["resources"]["memory_max_mib"] += 1
+        (case.authority.directory / "manifest.json").write_bytes(canonical_json(case.manifest))
+        grant["signed_runbook_ref"] = "het-preflight:" + service.worker.identity(case.manifest)
+        grant_path.write_bytes(canonical_json(grant))
+        authz.sign(grant_path, case.root.parent / "fixture-ed25519").chmod(0o600)
+        return process
+
+    monkeypatch.setattr(service, "_observe", replace_authority_after_observation)
+    with pytest.raises(Refused, match="PREFLIGHT_SERVICE_BINDING_CHANGED"):
+        service.start_gated(case.detail, case.output, case.authority, lifetime_ms=10000)
+    assert (case.root / service.HELLO).is_file() and not (case.root / service.BOUND).exists()
+    assert not list(case.output.iterdir())
+
+
+def test_managed_stop_of_a_proven_invocation_survives_expired_authority(managed, monkeypatch):
+    case = managed()
+    args = case.detail, case.output, case.authority
+    assert service.start_gated(*args, lifetime_ms=10000)["status"] == "BOUND"
+
+    class PastGrantExpiry(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return datetime.fromtimestamp(case.manifest["expires_epoch_ms"] / 1000 + 1, tz)
+
+    monkeypatch.setattr(cohort, "datetime", PastGrantExpiry)
+    with pytest.raises(Refused, match="AFO_POLICY_CHANGED"):
+        service.start_gated(*args, lifetime_ms=10000)
+    assert service.stop_gated(case.detail, case.output)["status"] == "STOPPED"
+
+
+def test_manager_unloads_unit_without_retained_terminal_identity(managed):
+    case = managed()
+    assert service.start_gated(case.detail, case.output, case.authority, lifetime_ms=10000)["status"] == "BOUND"
+    launch = tasks.read(case.root / service.LAUNCH)
+    subprocess.run(["systemctl", "--user", "stop", launch["intent"]["unit"]], check=True, capture_output=True, timeout=5)
+    assert service.manager.unit(launch["manager"], launch["intent"]["unit"]) is None
+    assert service.stop_gated(case.detail, case.output) == {
+        "status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_TERMINAL_UNPROVEN"}
+    assert (case.root / service.STOP).is_file() and not (case.root / service.STOPPED).exists()
 
 
 def test_managed_stop_with_open_pidfd_leaves_same_name_replacement_running(managed, monkeypatch):

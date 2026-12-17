@@ -25,7 +25,8 @@ STOP = "managed-stop-request.json"
 STOPPED = "managed-stopped.json"
 RECORD_FIELDS = {
     LAUNCH: {"intent", "manager", "argv_sha256", "operations_lock", "worker_lock", "worker_root_id",
-             "settings", "claim_mono_us", "activation_cutoff_mono_us", "deadline_boot_ns", "storage_limit"},
+             "settings", "claim_mono_us", "activation_cutoff_mono_us", "claim_boot_ns", "claim_epoch_ns",
+             "deadline_boot_ns", "storage_limit"},
     HELLO: {"launch_sha256", "process"},
     BOUND: {"launch_sha256", "worker_sha256", "process"},
     STOP: {"invocation_sha256"},
@@ -34,6 +35,7 @@ RECORD_FIELDS = {
 ACTIVATION_US = 2_000_000
 STARTUP_US = 1_000_000
 TIMER_MARGIN_US = 750_000
+CLOCK_DRIFT_NS = 250_000_000
 
 
 def _boot_ns():
@@ -111,10 +113,13 @@ def _worker_custody(fd, launch):
 
 
 def _future(launch):
+    wall = time.time_ns()
+    boot = _boot_ns()
     if (provider_process.boot_id() != launch["manager"]["boot_id"]
-            or int(time.time_ns() // 1_000_000) >= launch["intent"]["deadline_epoch_ms"]
-            or _boot_ns() >= launch["deadline_boot_ns"]):
+            or wall >= launch["intent"]["deadline_epoch_ms"] * 1_000_000 or boot >= launch["deadline_boot_ns"]):
         raise Refused("PREFLIGHT_SERVICE_WAIT_EXPIRED")
+    if abs((wall - launch["claim_epoch_ns"]) - (boot - launch["claim_boot_ns"])) > CLOCK_DRIFT_NS:
+        raise Refused("PREFLIGHT_SERVICE_CLOCK_CHANGED")
 
 
 def _resource_settings(session, observed):
@@ -131,18 +136,23 @@ def _resource_settings(session, observed):
     return {"cpus": cpus, "memory_bytes": memory}
 
 
-def _dispatch_body(session, reservation, observed, resources, argv, now_ms):
-    runtime = min(reservation["runtime_ms"] * 1000, (reservation["deadline_epoch_ms"] - now_ms - reservation["stop_grace_ms"]) * 1000
+def _dispatch_body(session, reservation, observed, resources, argv):
+    clock_boot = _boot_ns()
+    clock_wall = time.time_ns()
+    start = time.monotonic_ns() // 1000
+    if _boot_ns() - clock_boot > CLOCK_DRIFT_NS:
+        raise Refused("PREFLIGHT_SERVICE_CLOCK_CHANGED")
+    remaining = reservation["deadline_epoch_ms"] * 1_000_000 - clock_wall
+    runtime = min(reservation["runtime_ms"] * 1000, remaining // 1000 - reservation["stop_grace_ms"] * 1000
                   - ACTIVATION_US - TIMER_MARGIN_US)
     if runtime <= 1_000:
         raise Refused("PREFLIGHT_SERVICE_ACTIVATION_BUDGET")
-    start = time.monotonic_ns() // 1000
     return {"intent": reservation, "manager": observed, "argv_sha256": worker.identity(argv),
             "operations_lock": list(session.lock_identity), "worker_lock": _lock_file(session.fd),
             "worker_root_id": progress._directory_identity(session.fd),
             "settings": {**resources, "startup_us": STARTUP_US, "stop_us": reservation["stop_grace_ms"] * 1000, "runtime_us": runtime},
             "claim_mono_us": start, "activation_cutoff_mono_us": start + ACTIVATION_US,
-            "deadline_boot_ns": _boot_ns() + (reservation["deadline_epoch_ms"] - now_ms) * 1_000_000,
+            "claim_boot_ns": clock_boot, "claim_epoch_ns": clock_wall, "deadline_boot_ns": clock_boot + remaining,
             "storage_limit": session.manifest["limits"]["bytes"]}
 
 
@@ -222,9 +232,9 @@ def start_gated(detail, output, authority, *, lifetime_ms):
         if launch is None:
             observed = manager.manager_identity()
             resources = _resource_settings(session, observed)
-            with session.locked() as (now, _):
+            with session.locked():
                 records = cohort._inventory(session.fd, service=True)
-                launch = _publish(session.fd, records, LAUNCH, _dispatch_body(session, reservation, observed, resources, argv, now),
+                launch = _publish(session.fd, records, LAUNCH, _dispatch_body(session, reservation, observed, resources, argv),
                                   session.manifest["limits"]["bytes"])
             _future(launch)
             _unchanged_manager(launch)
@@ -247,10 +257,14 @@ def _bind(detail, output, authority, argv, launch):
     else:
         return {"status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_HELLO_UNAVAILABLE"}
     process = _observe(launch, argv)
-    with cohort._authorized(detail, output, authority, enrolling=False) as session, session.locked():
+    with cohort._authorized(detail, output, authority, enrolling=False) as session, session.locked() as (now, issued):
         _future(launch)
+        if session.manifest["schema"] != cohort.MANAGED_MANIFEST_SCHEMA or session.digest != launch["intent"]["cohort"]:
+            raise Refused("PREFLIGHT_SERVICE_BINDING_CHANGED")
         records = cohort._inventory(session.fd, service=True)
-        if (_scope_state(records, session.native) != launch or STOP in records
+        marker, initial = cohort._initial(session.manifest, session.digest)
+        reservation = cohort._existing(records, marker, initial, session.manifest, session.settings, now=now, issued=issued)
+        if (reservation != launch["intent"] or _scope_state(records, session.native) != launch or STOP in records
                 or not _worker_custody(session.fd, launch) or list(session.lock_identity) != launch["operations_lock"]):
             raise Refused("PREFLIGHT_SERVICE_BINDING_CHANGED")
         hello = _record(records, HELLO)
@@ -280,6 +294,7 @@ def wait_entry(detail, output, nonce):
         if (proof["pid"] != os.getpid() or proof["invocation"] != os.environ.get("INVOCATION_ID")
                 or launch["argv_sha256"] != worker.identity(argv)):
             raise Refused("PREFLIGHT_SERVICE_WAIT_IDENTITY_MISMATCH")
+        _future(launch)
         with worker.lease(output.parent / "worker.lock", dir_fd=fd) as owned:
             if not owned:
                 raise Refused("PREFLIGHT_SERVICE_WORKER_LEASE_BUSY")

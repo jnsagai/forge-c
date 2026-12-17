@@ -118,6 +118,14 @@ The reservation has a signed, durable launch intent. Managed service start, invo
 
 At source `2cb9c9d25f727ce44e0d9c05a5332c5316dd2000`, the final scoped regression passed 640 tests with no skips. It included signed native reservation, crash and contention controls, both staged Inspector replay fixtures, and both worker interruption and checkpoint reuse variants. An independent audit verified the fixed benchmark paths and the attempt, pointer and failure-ledger write boundaries. Regression JUnit SHA-256 `b316ae476df9fffd480c0befec46c79cebbfca3aa942ea793f96027f1924d2fa`. Independent JUnit SHA-256 `6e24d686c7735f8cd46ea3ac0f36ef44a69c04cacf5d80755c91de49ddaa1f5d`.
 
+### Private managed wait invocation
+
+The version 2 signed manifest reserves the CPU set and memory cap for one private transient service. A durable dispatch claim permits one typed start request to the verified local user manager. Recovery observes that invocation after an uncertain reply and verifies the main process, actual CPU affinity, kernel memory cap, cgroup and holder of the existing worker lock. The worker's wait entry checks authority cutoffs and holds the lease. Its output stays empty.
+
+The stop request fences the verified invocation under the existing operations and native locks. The controller signals that process through its Linux pidfd. Terminal evidence requires the retained invocation and original cgroup drainage. A same-name replacement or an unloaded unit with missing terminal identity leaves the stop unproved. The awake-host runtime timer and the cooperative UTC and boot-relative cutoffs have separate tests. A hard absolute execution deadline across suspension or manager failure remains a prerequisite for checker execution.
+
+The private tests use temporary owner grants and a local user manager. The ordinary preflight lane continues through its existing entry. Integration with budgeted checker execution, report publication, cumulative restart accounting and signed native launch remains subject to their own evidence. The managed tests generate no model requests and authorize no live service changes.
+
 ## Isolated rehearsal and rollback
 
 Use a private isolated copy of the native order and its bound inputs. Copy `config/factory/heterogeneous-preflight.yaml` into that worker's root and enable only the copy. Start the optional tool without an outer `flock`; it takes the existing worker root lock itself. Use a scoped launcher timeout for any subprocess that outlives the cooperative cycle limit.
