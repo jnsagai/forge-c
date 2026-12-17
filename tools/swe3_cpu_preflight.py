@@ -73,9 +73,14 @@ def preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
         report = read_sealed(report_path) if boundary else sealed(report_path)
         if report.get("input") != identity or report.get("order") != order["order_sha256"]:
             raise SnapshotChanged("PREFLIGHT_REPORT_SCOPE_MISMATCH")
-        if boundary and (report.get("runtime") != runtime or not isinstance(report.get("rows"), list)
-                         or len(report["rows"]) != len(entries)):
-            raise SnapshotChanged("PREFLIGHT_REPORT_SCOPE_MISMATCH")
+        if boundary:
+            rows = report.get("rows")
+            if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+                raise SnapshotChanged("PREFLIGHT_REPORT_SCOPE_MISMATCH")
+            actual = [(row.get("kind"), row.get("name"), row.get("input")) for row in rows]
+            expected = [(kind, name, tasks.identity(receipt)) for kind, _, name, receipt in entries]
+            if report.get("runtime") != runtime or actual != expected:
+                raise SnapshotChanged("PREFLIGHT_REPORT_SCOPE_MISMATCH")
         return report if not boundary else {**report, "cached_checks": len(entries), "pending_checks": 0}
 
     def binding(entry):

@@ -247,10 +247,14 @@ def test_preflight_selection_requires_exact_completion_witness(lane, tmp_path):
     new_report_path = marker.parent / f"{new_pointer['input']}.json"
     recorded_report = worker.read_sealed(new_report_path)
     tasks.save(marker, baseline)
-    incomplete = {**{key: value for key, value in recorded_report.items() if key != "sha256"}, "rows": []}
-    tasks.save(new_report_path, {**incomplete, "sha256": tasks.identity(incomplete)})
-    assert worker.run_lane(detail, output, policy)["status"] == "VERSION_CONFLICT"
-    assert worker.read_sealed(marker) == baseline
+    body = {key: value for key, value in recorded_report.items() if key != "sha256"}
+    row, = body["rows"]
+    changed = {**{key: value for key, value in row.items() if key != "sha256"}, "input": "0" * 64}
+    for rows in ([], [{**changed, "sha256": tasks.identity(changed)}]):
+        incorrect = {**body, "rows": rows}
+        tasks.save(new_report_path, {**incorrect, "sha256": tasks.identity(incorrect)})
+        assert worker.run_lane(detail, output, policy)["status"] == "VERSION_CONFLICT"
+        assert worker.read_sealed(marker) == baseline
     tasks.save(new_report_path, recorded_report)
     assert lookup(original_specs)["report_sha256"] == baseline["receipt"]
 
