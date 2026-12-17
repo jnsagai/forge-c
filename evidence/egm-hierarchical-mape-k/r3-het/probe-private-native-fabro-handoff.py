@@ -615,7 +615,7 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
             "afo_attempts": 0, "afo_outbox": 0}
 
 
-def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=False):
+def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None):
     _, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -788,7 +788,9 @@ prepared._PrivateReservation.prepare_dispatch = interrupt
 conductor.main()
 """], 83, action=last_action) is None
         assert snapshot("after-intent-interruption") == last_snapshot
-        assert invoke(["-c", """
+        first_dispatch_response = None
+        if dispatch_intent == "lost-response":
+            assert invoke(["-c", """
 import os
 from contextlib import contextmanager
 from forge_factory.afo import conductor, private_prepared_launch as prepared
@@ -804,6 +806,10 @@ def lose_response(owner, *args, **kwargs):
 prepared._ParkedIntake._existing_transaction = lose_response
 conductor.main()
 """], 84, action=last_action) is None
+        else:
+            first_dispatch_response = invoke(["-m", "forge_factory.afo.conductor"], action=last_action)
+            assert first_dispatch_response == {**booked_receipt, "status": "DISPATCH_INTENT_RECORDED",
+                                               "revision": 2, "replayed": False}
         prepared = snapshot("dispatch-intent-committed")
         assert {name for name in last_snapshot if prepared[name] != last_snapshot[name]} == {
             "afo_execution_evidence", "afo_execution_liveness",
@@ -824,7 +830,9 @@ conductor.main()
         assert snapshot("after-intent-replay") == prepared
         assert not Path(job["binding"]).exists() and not (detail / "stages/intake.json").exists()
         last_snapshot = prepared
-        dispatch_evidence = {"intent_pre_commit_exit": 83, "intent_post_commit_exit": 84, "intent_replayed": True,
+        dispatch_evidence = {"intent_pre_commit_exit": 83,
+                             "intent_post_commit_exit": 84 if dispatch_intent == "lost-response" else 0,
+                             "intent_first_response_acknowledged": first_dispatch_response is not None, "intent_replayed": True,
                              "intent_sha256": record[3], "intent_revision": 2,
                              "intent_execution_state": execution["execution_liveness"]}
     intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
@@ -869,6 +877,7 @@ def main():
     exercise.add_argument("--claim-proof", action="store_true")
     exercise.add_argument("--reservation-proof", action="store_true")
     exercise.add_argument("--dispatch-intent-proof", action="store_true")
+    exercise.add_argument("--dispatch-intent-ack-proof", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -913,10 +922,15 @@ def main():
                 result = rehearse_worker_proof(root, primary, peer, captured, data)
             elif args.claim_journal_proof:
                 result = rehearse_claim_journal(root, primary, peer, captured, data)
-            elif args.claim_proof or args.reservation_proof or args.dispatch_intent_proof:
+            elif any((args.claim_proof, args.reservation_proof, args.dispatch_intent_proof, args.dispatch_intent_ack_proof)):
+                intent_mode = None
+                if args.dispatch_intent_proof:
+                    intent_mode = "lost-response"
+                elif args.dispatch_intent_ack_proof:
+                    intent_mode = "acknowledged"
                 result = rehearse_private_claim(root, primary, peer, captured, data,
-                                                book_product=args.reservation_proof or args.dispatch_intent_proof,
-                                                dispatch_intent=args.dispatch_intent_proof)
+                                                book_product=args.reservation_proof or intent_mode is not None,
+                                                dispatch_intent=intent_mode)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port
