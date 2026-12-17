@@ -249,6 +249,32 @@ def test_lost_bound_reply_returns_terminal_only_with_retained_manager_identity(e
     assert tasks.read(case.root / cohort.STATE)["attempts_reserved"] == 1
 
 
+def test_durable_unsent_settlement_fences_start_after_utc_reversal(executable, monkeypatch):
+    case = executable
+    args = case.detail, case.output, case.authority
+    intent = cohort.reserve_attempt(*args, lifetime_ms=18000)["intent"]
+    original = cohort._write
+
+    def interrupt_before_state(fd, stage, target, raw):
+        if target == cohort.STATE:
+            raise Refused("FIXTURE_STATE_COMMIT_INTERRUPTED")
+        original(fd, stage, target, raw)
+
+    with monkeypatch.context() as hooks:
+        hooks.setattr(execution.time, "time_ns", lambda: intent["deadline_epoch_ms"] * 1_000_000 + 1)
+        hooks.setattr(cohort, "_write", interrupt_before_state)
+        with pytest.raises(Refused, match="FIXTURE_STATE_COMMIT_INTERRUPTED"):
+            service.settle_gated(case.detail, case.output)
+    settlement = tasks.read(case.root / "attempt-1-managed-settlement.json")
+    assert not execution._unsent_expired(intent)
+    monkeypatch.setattr(service.manager, "start", lambda *_: pytest.fail("durably closed attempt reached the manager"))
+    with pytest.raises(Refused, match="SETTLEMENT_PENDING"):
+        service.start_gated(*args, lifetime_ms=18000)
+    assert service.settle_gated(case.detail, case.output) == {"status": "SETTLED", "settlement": settlement}
+    assert not (case.root / "attempt-1-managed-launch.json").exists()
+    assert tasks.read(case.root / cohort.STATE)["attempts_reserved"] == 1
+
+
 def test_added_native_checkpoint_makes_completed_private_result_stale(executable):
     from forge_factory.lrtx import swe3_phase, swe3_preflight_progress, swe3_order
 

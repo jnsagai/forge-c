@@ -487,6 +487,8 @@ def reserve_attempt(detail, output, authority, *, lifetime_ms):
         else:
             prior = _existing(records, marker, initial, manifest, settings, now=now, issued=issued)
         if prior is not None:
+            if prior["schema"] == EXECUTION_INTENT_SCHEMA and control_name(prior, SETTLEMENT) in records:
+                raise Refused("PREFLIGHT_COHORT_SETTLEMENT_PENDING")
             if now >= prior["deadline_epoch_ms"]:
                 raise Refused("PREFLIGHT_COHORT_OPEN_INTENT_EXPIRED")
             _sync(fd)

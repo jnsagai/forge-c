@@ -279,6 +279,8 @@ def start_gated(detail, output, authority, *, lifetime_ms):
             current = cohort._existing(records, marker, initial, session.manifest, session.settings, now=now, issued=issued)
             if current != reservation or cohort.control_name(reservation, STOP) in records:
                 raise Refused("PREFLIGHT_SERVICE_RESERVATION_FENCED")
+            if reservation["schema"] == cohort.EXECUTION_INTENT_SCHEMA and cohort.control_name(reservation, SETTLEMENT) in records:
+                raise Refused("PREFLIGHT_COHORT_SETTLEMENT_PENDING")
             launch = _record(records, LAUNCH, reservation)
             if launch is None:
                 if sum(map(len, records.values())) + 6 * cohort.SERVICE_RECORD_LIMIT > session.manifest["limits"]["bytes"]:
@@ -290,6 +292,8 @@ def start_gated(detail, output, authority, *, lifetime_ms):
             resources = _resource_settings(session, observed)
             with session.locked():
                 records = cohort._inventory(session.fd, service=True)
+                if reservation["schema"] == cohort.EXECUTION_INTENT_SCHEMA and cohort.control_name(reservation, SETTLEMENT) in records:
+                    raise Refused("PREFLIGHT_COHORT_SETTLEMENT_PENDING")
                 launch = _publish(session.fd, records, LAUNCH, _dispatch_body(session, reservation, observed, resources, argv),
                                   session.manifest["limits"]["bytes"], reservation)
             _future(launch)

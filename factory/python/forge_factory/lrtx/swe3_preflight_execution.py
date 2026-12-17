@@ -434,11 +434,16 @@ def settle(detail, output):
             if launch is None:
                 if any(cohort.control_name(intent, name) in records for name in cohort.EXECUTION_RECORDS - {cohort.SETTLEMENT}):
                     raise Refused("PREFLIGHT_EXECUTION_SETTLEMENT_CHANGED")
-                if not _unsent_expired(intent):
-                    return {"status": "UNRESOLVED", "reason": "PREFLIGHT_EXECUTION_RESERVATION_CURRENT"}
                 body = {"intent": intent["nonce"], "launch_sha256": None, "invocation_sha256": None,
-                        "terminal": None, "managed_result_sha256": None,
-                        "bytes_retained": evidence_bytes(output_fd, intent["order"]), "status": "UNSENT_EXPIRED"}
+                        "terminal": None, "managed_result_sha256": None, "status": "UNSENT_EXPIRED"}
+                if applied:
+                    if any(applied[key] != value for key, value in body.items()):
+                        raise Refused("PREFLIGHT_EXECUTION_SETTLEMENT_CHANGED")
+                    body["bytes_retained"] = applied["bytes_retained"]
+                else:
+                    if not _unsent_expired(intent):
+                        return {"status": "UNRESOLVED", "reason": "PREFLIGHT_EXECUTION_RESERVATION_CURRENT"}
+                    body["bytes_retained"] = evidence_bytes(output_fd, intent["order"])
             else:
                 if service._record(records, service.LAUNCH, intent) != launch:
                     raise Refused("PREFLIGHT_EXECUTION_SETTLEMENT_CHANGED")
