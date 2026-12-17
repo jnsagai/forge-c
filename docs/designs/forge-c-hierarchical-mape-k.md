@@ -1,7 +1,7 @@
 # Forge-C Safety-Bounded Hierarchical MAPE-K
 
 - **Author** jnsagai
-- **Status** Draft, Overview & Goals awaiting owner review
+- **Status** Draft, Overview & Goals approved 2026-12-17, Technical Plan awaiting owner review
 - **Date** 2026-12-17
 
 ## Overview
@@ -44,11 +44,100 @@ An operational recovery, a proposed speed improvement and a change to an install
 - Supervisor decisions, admission, CAPA transitions, CRE promotion and knowledge validation remain in their current authoritative components. The architecture connects them through explicit evidence and decisions.
 - Work-product acceptance continues through the current Author, independent Inspector and deterministic engineering gates. An experiment receipt describes the measured experiment and its qualification scope.
 
-## Open questions for the technical plan
+## Owner decisions before experiments
 
-- Which existing executor should run the first trusted experiment, and which deployment and dependency constraints does that choice impose?
-- Which comparable cases, independent verdicts, measures and thresholds will qualify EXP-001 before either arm runs?
-- Which existing controls can prove production resource isolation on Omniverse2 during qualification, and what condition cancels the experimental job?
+- Approve the exact representative fixtures, independent oracles, measures, thresholds and repeat counts for the selected experiment before either arm runs.
+- Confirm the isolated GPU resource or window for A/B/C and the measured resource bounds that will cancel qualification. Hardware and workload observations inform that decision.
+
+## Critical user journeys
+
+| Journey | Preconditions and trigger | Observable completion |
+| --- | --- | --- |
+| The production line prepares a new evidence revision | A sealed native checkpoint has a supported scope, the copied policy enables preflight, and the worker obtains its scoped capacity. | A deterministic report names the exact inputs and executable checks. The independent Inspector can reference a matching report as it judges the ordinary artifact. A missed or invalid report leaves the ordinary inspection path available. |
+| A verified issue recurs during qualification | The supervisor observes a matching production incident while a separate CPU job is running. | The existing resource authority defers or drains the experiment, preserves its evidence and forwards the occurrence to the current native CAPA. The affected lesson and candidate evidence need revalidation. |
+| An approved opportunity reaches a decision | Supervisor and maintainer approve a sealed improvement proposal for isolated qualification. The owner has approved the applicable design and experiment scope. | The runner returns the paired results and native gate evidence. A failed, negative or inconclusive result survives in the record. Any candidate for runtime change needs a separate exact-candidate admission request. |
+
+## Technical Plan
+
+### Component responsibilities and timescales
+
+The managed factory consists of the native work-order DAG, artifact and acceptance gates, tool and model runtime instances, physical host resources, and the sealed evidence they emit. The existing supervisor and AFO conductor own operational control. Monitoring and qualification workers act through their existing narrow permissions. MAPE-K defines responsibility and precedence within that control plane.
+
+| Loop | Monitor and analyze | Plan and execute | Knowledge and time horizon |
+| --- | --- | --- | --- |
+| Protection | Verify process and lease identity, role grants, immutable inputs and thresholds. Observe GPU availability, request queue and service time, host pressure and watchdog state. | Existing guards deny an unsafe transition. The supervisor defers or stops the isolated workload at the first qualifying pressure or telemetry failure. | Protected policy versions, host observations, refusal and rollback receipts. Continuous during admitted work. |
+| Recovery | Watch native checkpoints and terminal outcomes separately from heartbeats or token generation. Classify repeated defects with CRE. | Use the existing scoped dispatcher, independent maintainer verifier and authorized restart or rollback. Preserve the native stage and re-use verified results only where their full bindings match. | Incidents, verified CAPA, prevention and effectiveness. Event-driven with existing bounded intervals. |
+| Configuration | Compare native runtime scope, capability, exact source and current lease against the proposed change. | Existing admission admits only an authorized candidate with current evidence. Protected config changes, GPU canary and rollback scope come from the owner-authorized change record. | Versioned runtime and approval receipts. Per change. |
+| Product preflight | Observe ready sealed SWE.3 checkpoints and their content versions. | The optional deterministic worker reuses the native checkpoint validators. It produces a report under the existing CPU worker root. | Content-addressed CPU findings and provenance. Per ready checkpoint and bounded cycle. |
+| Optimization | Read sealed outcomes and model-log evidence through existing Continuous Improvement operations. Distinguish a conforming opportunity from a proven nonconformity. | Independently approve the proposal for experiment, then run paired CPU-only evaluation under the existing qualification lease and oracle. The trusted runner produces native evidence. | Proposal and comparison records, CRE outcomes and rejected hypotheses. By representative windows and admitted experiments. |
+| Learning | Analyze qualified prevention, comparison or later effectiveness evidence for a specific scope. | Existing lesson validation and retrieval perform admission, expiry, application verification and retraction. | Versioned source, applicability and consumers. On verified change or recurrence. |
+
+```mermaid
+flowchart LR
+    DAG[Native SWE workflow] --> Checkpoint[Sealed checkpoint]
+    Checkpoint --> Authoritative[Independent inspection and disposition]
+    Checkpoint --> Preflight[Optional CPU preflight]
+    Preflight --> Match[Exact optional evidence match]
+    Match --> Authoritative
+    DAG --> Observe[Sealed observations and native visits]
+    Observe --> Proposal[Continuous Improvement proposal]
+    Proposal --> Lab[Trusted isolated CPU experiment]
+    Lab --> CRE[Existing comparison and CRE checks]
+    CRE --> Review[Existing changed-runtime review]
+    Review --> Admission[Supervisor and owner-authorized admission]
+    Supervisor[Existing supervisor and AFO resource authority] --> Preflight
+    Supervisor --> Lab
+    Supervisor --> Admission
+    CRE --> Knowledge[Existing CAPA and Knowledge Store]
+    Authoritative --> Observe
+```
+
+### Interfaces, evidence and ownership
+
+- **Native artifact boundary.** The product DAG uses `swe3_order`, `swe3_phase`, `swe3_tasks`, `swe3_review` and `swe3_disposition`. The preflight may read only the sealed ready revision and its verified source and architecture. The existing implementation in `tools/swe3_cpu_preflight.py` uses `run_lane` for an opt-in cycle. Its immutable report binds the order identity, artifact receipt digest, executable checker fingerprints and the PlantUML jar when applicable. The report pointer is scoped to the order. The existing `inspection_evidence` consumer checks the pointer and report seals and matches the exact operation receipt. Evidence is advisory status metadata. The Inspector receives its ordinary review payload and closes its ordinary verdict. With the flag disabled or the evidence absent, native behavior has no dependency on the CPU lane.
+- **Admission and shared resource authority.** Use the existing `forge-qualification.slice`, `worker.lock`, and AFO job ownership. The detached qualification launcher can reuse `VerificationJobs.ensure`, `dispatch`, and `claim` to fence experiment identity, deadline, epoch and process ownership when its native lifecycle applies. One controller owns each resource decision. A job holding a verification lease still needs the applicable shared capacity before running. A separate isolated configuration root receives its own lock, and the supervising launcher controls whether that root can compete for capacity. A shared lock blocks duplicate or overlapping heavy work on the same host scope. On a disabled route the existing preflight wrapper holds `worker.lock`; the opt-in lane acquires it itself. Use one lock acquisition per worker invocation so a nested `flock` cannot defer every candidate cycle. The low-priority slice limits are ceilings, so CPU affinity, shared memory bandwidth, I/O and thermal headroom still require a measured guard.
+- **Qualification provenance.** Bind the approval to the existing proposal digest. Freeze the candidate source revision, CRE Git tree, stable export/overlay manifest, environment, tool and model versions, fixtures, baseline, holdout and independent verification before evaluation. Record the identity mapping from the actual exported tree to the overlay files. Distinct Git tree and overlay digests serve distinct purposes. Require the candidate and both result artifacts to match those receipts. The PR #59 `self_optimize.trace` is a read-only evidence projection. It can supply native `Change` references for the trusted runner to include in a *new* qualification receipt and review request. Use `improvement_comparison.Comparison`, `improvement_pre_run.check_successor` and the existing supervisor on the exact candidate. Keep the two-role experiment approval, CRE eligibility, five-role runtime review and owner change decision as separate events.
+- **Corrective evidence.** With an observed defect, record its existing CRE occurrence, freeze the reproducer, verify causal contrast and register the prevention test before an effectiveness decision. Preserve line and CRE CAPA identities through explicit evidence links. A stale or reopened CAPA invalidates affected later claims, triggers existing retraction and requires a newly bound candidate review. An opportunity with conforming output remains an ordinary improvement proposal until evidence supports classification as a defect.
+- **Oracle custody.** The trusted qualification side owns frozen baseline evidence, expected verdicts, seeded defects and holdout. Candidate process permissions prevent reading hidden expected outputs or changing their files, policy or scores. Keep private model exchanges, raw source and complete private logs in the approved evidence root. Public review gets only claim-level summaries, hashes and scope. Record token counts already supplied by the backend and preserve unknown subdivisions. Independence includes the authorized native Inspector even when a deterministic test passes.
+
+### Arbitration, state and interaction
+
+Existing safety and release constraints take precedence, followed by recovery of the live line, production work and its bounded evidence preparation, and isolated experiments in available capacity. Loss of the incumbent health signal has the same qualification effect as an exceeded limit. The experiment is fenced and the reason is recorded. Any service control targets a verified experiment-owned process group. An unresolved lock or runtime identity denies further qualification rather than releasing another process's lease. A stopped trial remains part of its cohort.
+
+| Existing state or observation | Authority and transition |
+| --- | --- |
+| CPU preflight `DISABLED`, missing input, busy lease or pressure | The isolated worker stays idle or defers. The native DAG remains eligible to continue under the normal Inspector. |
+| `BACKLOG`, timeout, changed revision or malformed seal | The worker retains already sealed matching evidence. Retry is bounded by the policy and exact input revision. A failed candidate report cannot carry acceptance and repeated failures can quarantine the worker input. |
+| Experiment ready or dispatching | Native job enrollment binds proposal, plan and scope. The existing dispatcher fences launch by epoch. The worker claims the exact job, then verifies host guard, shared capacity, read-only fixtures and CPU placement. |
+| Experiment running with guard loss, deadline or operator stop | Disable isolated intake, reach a safe checkpoint or cancel the verified child process group, preserve timed-out outcomes and release the owned capacity. Revalidate live GPU service and current order read-only. |
+| Experiment complete | The trusted runner seals the native comparison and qualification evidence. CRE may return rejected, inconclusive or eligible for offline review. Any future runtime request still needs separately bound reviews and the applicable owner authorization. |
+| Runtime window ends or rollback is requested | Use the existing scoped authority to return only the isolated worker to its disabled state in this increment. A later permitted canary needs its own pinned previous runtime and recovery proof. |
+
+### Experiment design and acceptance evidence
+
+| Scope | Controlled pair and required evidence |
+| --- | --- |
+| HET-R0 | Verify `808190979c5c8b318fc46bd66a5c3e590ccd33bb` and its provenance. Re-run baseline, disabled and enabled deterministic checks on private replay copies. Test lock collision, timeout, cancellation, quarantine, malformed and stale receipts, exact code/artifact binding, backlog and rollback. Preserve the tracked 16 GiB admission floor. An isolated control can show the positive path when the default correctly defers that workstation. |
+| EXP-HET-001A | Run the agreed cohort to independent disposition on a separately authorized equivalent GPU or an approved idle window, with the optional lane off. Bind source, model blobs/versions, role profile, toolchain, acceptance policy, fixtures, independent receipts and end-to-end wall time. This creates the completed-work denominator. |
+| EXP-HET-001B | Hold A constant and enable one deterministic worker through a copied policy in the isolated runtime. Alternate paired order, distinguish cache conditions, include all attempts, and check quality, evidence, traceability, unique artifacts and reviewer authority. A slower or inconclusive B stays disabled and does not qualify C. |
+| EXP-HET-001C | After B and resource arbitration qualify, add the separately bounded CPU lab workload while leaving the B production inputs and checks fixed. Measure product throughput and QoS and report actual independent lab outcomes separately. No lab output enters the product count. |
+| EXP-001 | In the isolated CPU lab, select exactly one Author prompt change. Keep model/template/settings, fixtures, tools, mandatory rationale, quality checks and independent Inspector fixed. Use both good and seeded-defect cases and a protected holdout. Count all terminal outcomes, generated tokens and complete closure time per independently accepted artifact. Preserve negative or inconclusive results. |
+
+Freeze repeat count, sampling, cache controls, stopping rules, minimum effect and guard thresholds before execution. Use native `Comparison` quality-first measures, preserve hard CRE gate outcomes, and report paired distributions and sample size. The proposed 15% productivity target and 5% incumbent GPU throughput guardrail await owner confirmation against the actual cohort. A single request, partial artifact counts, three offline trials or a CPU inference gain supplies no completed-work throughput comparison. A/B/C currently require a separately approved GPU resource or window. The available local RTX 4070 Laptop with about 8 GiB VRAM is not hardware-equivalent to the production RTX 6000 Ada. The live Omniverse2 GPU remains allocated to R24.
+
+### Requirements traceability and verification
+
+| Design requirement | Check and required evidence |
+| --- | --- |
+| MAPEK-R1. A worker cannot publish an accepted product or alter the Inspector's acceptance authority. | Run disabled-route and enabled integration fixtures. Compare the native Inspector payload, mandatory checks and canonical terminal receipts. Inject stale and tampered evidence. |
+| MAPEK-R2. Resource ownership and production priority remain deterministic across restart and contention. | Prove scoped lock and job identity; inject collision, loss of telemetry, pressure, timeout and launcher death. Verify stop targets and a clean subsequent isolated admission. |
+| MAPEK-R3. Native experiment, candidate and evidence identities are auditable from the originating proposal. | Validate exact digests and evidence payloads in the original native qualification and evaluation requests. Inject mismatched overlays, unrelated oracles, stale CAPA and changed artifacts. |
+| MAPEK-R4. A performance claim requires preserved quality and a matching denominator. | Run the paired protocol with independent acceptance and protected holdout. Verify false acceptance/rejection, rework and retry counts, throughput, queue and observed resource effects. Preserve negative arms. |
+| MAPEK-R5. Recovery and rollout use the existing authority and can be reversed within scope. | Rehearse cancellation and disable on an isolated job and verify live read-only process and order observations. Require independently reviewed receipts and the owner decision before testing any later GPU activation. |
+
+The implementation sequence follows M1-A CPU-only placement and evidence capture, M1-B trusted paired runner, M1-C EXP-001, then M2 shared resource coordination. HET-R0 can supply deterministic evidence while the design is reviewed. A/B/C require the separate authorization and baseline above. Any GPU canary belongs to a separately approved M3 scope; knowledge and rollback checks continue through existing mechanisms in M4. The design review and native qualification decisions bind the exact implementation increment. [PR #59 phased plan](../EGM-MAPEK-IMPLEMENTATION-PLAN.md)
+
+Keep the heterogeneous code review separate from PR #59 integration until the affected architecture is approved. The local heterogeneous branch and PR #59 share PR #58 commit `a22e48c5`. Their existing `swe3_phase.py` and `tools/swe3_cpu_preflight.py` bases match. PR #59 does not yet include the separately developed `lrtx/compute_workers.py` CPU/NPU backend. Preserve the deterministic lane as a scoped patch and qualify a laboratory backend separately before the trusted runner is allowed to use it. A branch-level test result for a compute profile is insufficient evidence that the combined PR #59 tree can dispatch it.
 
 ## Evidence
 
