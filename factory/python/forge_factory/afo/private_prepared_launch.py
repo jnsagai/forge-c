@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
 import tomllib
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -19,14 +21,14 @@ from tempfile import TemporaryDirectory
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 
-from ..common import REPO_ROOT, sha256_bytes
+from ..common import REPO_ROOT, sha256_bytes, utc_now
 from ..fabro.private_observation import PrivateFabroInstance, _directory
 from ..fabro.runconfig import render_run_toml
 from ..workflow.builder import binding_for
 from . import authz, contracts, policy
-from .durable import Refused, canonical, strict_json
+from .durable import Refused, canonical, digest, strict_json
 from .operations import Intent
-from .queue import order_id_for
+from .queue import MIGRATIONS, PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, QueueError, Store, order_id_for
 
 SCHEMA = REPO_ROOT / "specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/private-prepared-launch.schema.json"
 LIMIT = 64 * 1024
@@ -244,7 +246,7 @@ def _product_window(snapshot, envelope):
             decision = authz.verify(grant, policy_sha256=effective.sha256, mode=effective.mode, action=action,
                                     request=request, now=now, base=stage, allowed_signers=signers)
             _require(decision.allow, decision.code)
-    return _epoch_ms(grant["issued_utc"]), _epoch_ms(grant["expires_utc"])
+    return _epoch_ms(grant["issued_utc"]), _epoch_ms(grant["expires_utc"]), effective.get("queue.max_queued_orders")
 
 
 def _epoch_ms(text):
@@ -470,7 +472,7 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     _require(list(nodes) == ["intake"] and files["graph"] == graph.encode("utf-8"), INPUT_CHANGED)
     _checkout(source, native["factory_revision"])
     try:
-        product_start, product_expiry = _product_window(snapshot, envelope)
+        product_start, product_expiry, max_queued = _product_window(snapshot, envelope)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, yaml.YAMLError) as exc:
         if isinstance(exc, Refused):
             raise
@@ -488,16 +490,19 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
     _archive(snapshot, order)
     _require(_environment(snapshot.root, source, native) == environment, INPUT_CHANGED)
     _checked_fabro(snapshot, manifest["fabro"], native["denied_provider_url"], expected_image=image_revision)
-    snapshot.recheck()
-    with snapshot.directory(intent.path.parent) as current:
-        _require(_identity(os.fstat(current)) == _identity(os.fstat(authority_fd)), AUTHORITY_CHANGED)
-        _check_intent(snapshot, intent, current, epoch, lock_id)
-    _require(product_start <= int(datetime.now(UTC).timestamp() * 1000) < cutoff, EXPIRED)
-    return evidence
+    def recheck():
+        snapshot.recheck()
+        with snapshot.directory(intent.path.parent) as current:
+            _require(_identity(os.fstat(current)) == _identity(os.fstat(authority_fd)), AUTHORITY_CHANGED)
+            _check_intent(snapshot, intent, current, epoch, lock_id)
+        _require(product_start <= int(datetime.now(UTC).timestamp() * 1000) < cutoff, EXPIRED)
+
+    recheck()
+    return evidence, recheck, max_queued
 
 
-def validate_prepared_launch(root, source, envelope):
-    """Verify one sealed intake package before any queue or Fabro operation."""
+@contextmanager
+def _prepared_launch_authority(root, source, envelope):
     root, source = Path(root), Path(source)
     _require(root.anchor == "/" and root != Path("/") and ".." not in root.parts and not root.is_relative_to(source),
              BAD_MANIFEST)
@@ -505,14 +510,264 @@ def validate_prepared_launch(root, source, envelope):
     manifest = _manifest(snapshot, envelope)
     intent = Intent(root / "authority/operations.json")
     lock_id = tuple(manifest["operations"]["lock_id"])
-    try:
-        with snapshot.directory(intent.path.parent) as authority_fd, ExitStack() as stack:
+    with ExitStack() as stack:
+        try:
+            root_fd = stack.enter_context(snapshot.directory(root))
+            authority_fd = stack.enter_context(snapshot.directory(intent.path.parent))
             try:
                 stack.enter_context(intent.lock(blocking=False, dir_fd=authority_fd, lock_identity=lock_id))
             except OSError as exc:
                 raise Refused(AUTHORITY_CHANGED) from exc
-            return _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd)
-    except (OSError, TypeError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
-        if isinstance(exc, Refused):
-            raise
-        raise Refused(INPUT_CHANGED) from exc
+            evidence, recheck, max_queued = _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd)
+        except (OSError, TypeError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
+            if isinstance(exc, Refused):
+                raise
+            raise Refused(INPUT_CHANGED) from exc
+        yield evidence, root_fd, recheck, max_queued
+
+
+def validate_prepared_launch(root, source, envelope):
+    """Verify one sealed intake package before any queue or Fabro operation."""
+    with _prepared_launch_authority(root, source, envelope) as (evidence, _, _, _):
+        return evidence
+
+
+_QUEUE_NAME = "private-prepared.sqlite3"
+_QUEUE_PENDING = ".private-prepared.sqlite3.pending"
+_QUEUE_ATTR = "user.forge.private_prepared_queue"
+_QUEUE_CUSTODY = "PRIVATE_QUEUE_CUSTODY_CHANGED"
+_QUEUE_UNAVAILABLE = "PRIVATE_QUEUE_UNAVAILABLE"
+
+
+def _private_entry(directory, name):
+    try:
+        return os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def _private_file(info, links=1):
+    _require(info is not None and stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+             and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == links, _QUEUE_CUSTODY)
+
+
+def _queue_xattr(descriptor):
+    try:
+        return os.getxattr(descriptor, _QUEUE_ATTR)
+    except OSError as exc:
+        if exc.errno == errno.ENODATA:
+            return None
+        raise
+
+
+def _open_descriptors():
+    found = {}
+    for value in os.listdir("/proc/self/fd"):
+        fd = int(value)
+        try:
+            found[fd] = _identity(os.fstat(fd))
+        except OSError as exc:
+            if exc.errno != errno.EBADF:
+                raise
+    return found
+
+
+@contextmanager
+def _private_connection(path, expected, *, readonly=False):
+    mode = "ro" if readonly else "rw"
+    previous = _open_descriptors()
+    with closing(sqlite3.connect(f"{path.as_uri()}?mode={mode}", uri=True, timeout=1, isolation_level=None)) as connection:
+        _require(any(identity == expected and previous.get(fd) != identity
+                     for fd, identity in _open_descriptors().items()), _QUEUE_CUSTODY)
+        connection.row_factory = sqlite3.Row
+        yield connection
+
+
+class _ParkedIntake:
+    """One verified writer using the AFO schema under the original operations fence."""
+
+    def __init__(self, root, root_fd, directory, evidence, envelope, max_queued, recheck):
+        self.root, self.root_fd, self.directory = root, root_fd, directory
+        self.evidence, self.envelope, self.max_queued = evidence, envelope, max_queued
+        self.recheck = recheck
+        self.path = root / "conductor" / _QUEUE_NAME
+        self.request_digest = digest(envelope)
+
+    def _anchor(self, fd):
+        return {
+            "schema": "forge-c/private-prepared-queue/1",
+            "scope": PRIVATE_INTAKE_SCOPE,
+            "root": list(_identity(os.fstat(self.root_fd))),
+            "directory": list(_identity(os.fstat(self.directory))),
+            "database": list(_identity(os.fstat(fd))),
+            "lock": list(self.evidence.operations_lock_id),
+        }
+
+    def _current(self):
+        self.recheck()
+        info = _private_entry(self.root_fd, "conductor")
+        _require(info is not None and (info.st_uid, stat.S_IMODE(info.st_mode)) == (os.getuid(), 0o700)
+                 and _identity(info) == _identity(os.fstat(self.directory)), _QUEUE_CUSTODY)
+
+    def _sidecars(self, name, *, allow_journal=False):
+        for suffix in ("-wal", "-shm", "-journal"):
+            info = _private_entry(self.directory, name + suffix)
+            if info is not None:
+                _require(allow_journal and suffix == "-journal", _QUEUE_CUSTODY)
+                _private_file(info)
+
+    def _authentic(self, name, fd, marker, *, links=1):
+        info = os.fstat(fd)
+        _private_file(info, links)
+        named = _private_entry(self.directory, name)
+        expected = _object(marker, LIMIT, _QUEUE_CUSTODY)
+        actual = self._anchor(fd)
+        _require(all(expected.get(key) == value for key, value in actual.items())
+                 and set(expected) == set(actual) | {"order_id", "envelope_sha256"}
+                 and canonical(expected) == marker and _queue_xattr(fd) == marker, _QUEUE_CUSTODY)
+        _require(named is not None and _identity(named) == _identity(info)
+                 and os.pread(fd, 20, 0).startswith(b"SQLite format 3\x00")
+                 and os.pread(fd, 2, 18) == b"\x01\x01", _QUEUE_CUSTODY)
+        return expected
+
+    @staticmethod
+    def _check_queue(connection, marker):
+        schema = connection.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0]
+        record = connection.execute("SELECT value FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()
+        _require(schema == len(MIGRATIONS) and record is not None and record["value"].encode() == marker, _QUEUE_CUSTODY)
+
+    def _write_first_image(self):
+        self._current()
+        self._sidecars(_QUEUE_NAME)
+        self._sidecars(_QUEUE_PENDING)
+        fd = os.open(_QUEUE_PENDING, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600, dir_fd=self.directory)
+        with os.fdopen(fd, "wb") as stream, closing(sqlite3.connect(":memory:", isolation_level=None)) as connection:
+            marker = canonical({**self._anchor(fd), "order_id": self.evidence.order_id,
+                                "envelope_sha256": self.request_digest})
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("BEGIN IMMEDIATE")
+            store = Store(self.path, _prepared_connection=connection)
+            store._migrate(connection)
+            connection.execute("INSERT INTO afo_control VALUES (?,?,?,?)",
+                               (PRIVATE_INTAKE_OWNER, marker.decode(), utc_now(), store.producer))
+            store._submit_in(connection, self.envelope, self.evidence.order_id, self.max_queued, private=True)
+            connection.execute("COMMIT")
+            stream.write(connection.serialize())
+            stream.flush()
+            os.setxattr(fd, _QUEUE_ATTR, marker, os.XATTR_CREATE)
+            os.fsync(fd)
+        os.fsync(self.directory)
+        self._current()
+        os.setxattr(self.root_fd, _QUEUE_ATTR, marker, os.XATTR_CREATE)
+        os.fsync(self.root_fd)
+        return marker
+
+    def _publish(self, marker):
+        name = _QUEUE_PENDING
+        self._sidecars(_QUEUE_NAME)
+        self._sidecars(name)
+        fd = os.open(name, FILE_FLAGS, dir_fd=self.directory)
+        with os.fdopen(fd, "rb"):
+            proof = self._authentic(name, fd, marker)
+            if proof["order_id"] != self.evidence.order_id or proof["envelope_sha256"] != self.request_digest:
+                raise QueueError("CONFLICT", self.evidence.order_id)
+            anchor = Path(f"/proc/self/fd/{self.directory}") / name
+            with _private_connection(anchor, _identity(os.fstat(fd)), readonly=True) as connection:
+                self._check_queue(connection, marker)
+                row = connection.execute("SELECT launch_scope, launch_envelope_sha256, manifest_sha256 "
+                                         "FROM afo_work_orders WHERE order_id=?", (self.evidence.order_id,)).fetchone()
+                _require(row is not None and tuple(row) == (PRIVATE_INTAKE_SCOPE, self.request_digest,
+                                                           self.evidence.manifest_sha256), _QUEUE_CUSTODY)
+            self._current()
+            _require(_queue_xattr(self.root_fd) == marker, _QUEUE_CUSTODY)
+            self._authentic(name, fd, marker)
+            self._sidecars(_QUEUE_NAME)
+            os.fsync(self.root_fd)
+            os.link(name, _QUEUE_NAME, src_dir_fd=self.directory, dst_dir_fd=self.directory, follow_symlinks=False)
+            os.fsync(self.directory)
+            os.unlink(name, dir_fd=self.directory)
+            os.fsync(self.directory)
+        return self.evidence.order_id, True
+
+    def _submit_existing(self, marker, pending):
+        fd = os.open(_QUEUE_NAME, FILE_FLAGS, dir_fd=self.directory)
+        with os.fdopen(fd, "rb"):
+            proof = self._authentic(_QUEUE_NAME, fd, marker, links=2 if pending else 1)
+            if pending is not None:
+                _private_file(pending, 2)
+                _require(_identity(pending) == _identity(os.fstat(fd)), _QUEUE_CUSTODY)
+                if proof["order_id"] != self.evidence.order_id or proof["envelope_sha256"] != self.request_digest:
+                    raise QueueError("CONFLICT", self.evidence.order_id)
+                self._current()
+                os.fsync(self.directory)
+                os.unlink(_QUEUE_PENDING, dir_fd=self.directory)
+                os.fsync(self.directory)
+            self._current()
+            self._sidecars(_QUEUE_NAME, allow_journal=True)
+            anchor = Path(f"/proc/self/fd/{self.directory}") / _QUEUE_NAME
+            with _private_connection(anchor, _identity(os.fstat(fd))) as connection:
+                self._current()
+                self._authentic(_QUEUE_NAME, fd, marker)
+                _require(_queue_xattr(self.root_fd) == marker, _QUEUE_CUSTODY)
+                self._sidecars(_QUEUE_NAME, allow_journal=True)
+                connection.execute("PRAGMA synchronous=EXTRA")
+                connection.execute("PRAGMA foreign_keys=ON")
+                connection.execute("BEGIN IMMEDIATE")
+                self._current()
+                self._check_queue(connection, marker)
+                store = Store(self.path, _prepared_connection=connection)
+                result = store._submit_in(connection, self.envelope, self.evidence.order_id, self.max_queued, private=True)
+                self._current()
+                self._authentic(_QUEUE_NAME, fd, marker)
+                _require(_queue_xattr(self.root_fd) == marker, _QUEUE_CUSTODY)
+                self._sidecars(_QUEUE_NAME, allow_journal=True)
+                connection.execute("COMMIT")
+            os.fsync(self.directory)
+            os.fsync(self.root_fd)
+        return result
+
+    def submit(self):
+        self._current()
+        marker = _queue_xattr(self.root_fd)
+        pending = _private_entry(self.directory, _QUEUE_PENDING)
+        if _private_entry(self.directory, _QUEUE_NAME) is not None:
+            _require(marker is not None, _QUEUE_CUSTODY)
+            return self._submit_existing(marker, pending)
+        self._sidecars(_QUEUE_NAME)
+        if marker is not None:
+            _require(pending is not None, _QUEUE_CUSTODY)
+        else:
+            if pending is not None:
+                _private_file(pending)
+                self._sidecars(_QUEUE_PENDING)
+                os.unlink(_QUEUE_PENDING, dir_fd=self.directory)
+            marker = self._write_first_image()
+        return self._publish(marker)
+
+
+def submit_prepared_launch(root, source, envelope):
+    """Park an authenticated private intake without creating an attempt or launching Fabro."""
+    if os.environ.get("FORGE_DURABLE_AUTONOMY") == "1":
+        raise QueueError(_QUEUE_UNAVAILABLE)
+    with _prepared_launch_authority(root, source, envelope) as (evidence, root_fd, recheck, max_queued):
+        try:
+            try:
+                os.mkdir("conductor", 0o700, dir_fd=root_fd)
+                os.fsync(root_fd)
+            except FileExistsError:
+                pass
+            fd = os.open("conductor", DIRECTORY_FLAGS, dir_fd=root_fd)
+            try:
+                return _ParkedIntake(Path(root), root_fd, fd, evidence, envelope, max_queued, recheck).submit()
+            finally:
+                os.close(fd)
+        except sqlite3.Error as exc:
+            code = getattr(exc, "sqlite_errorcode", 0) & 255
+            if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                raise QueueError("PRIVATE_QUEUE_BUSY") from exc
+            raise QueueError(_QUEUE_UNAVAILABLE) from exc
+        except OSError as exc:
+            if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.ENOENT, errno.EEXIST):
+                raise QueueError(_QUEUE_CUSTODY) from exc
+            raise QueueError(_QUEUE_UNAVAILABLE) from exc

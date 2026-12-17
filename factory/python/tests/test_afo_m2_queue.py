@@ -3,6 +3,7 @@ fenced leases, idempotent outbox, deterministic scheduler, concurrency, idle zer
 import hashlib
 import json
 import multiprocessing as mp
+import sqlite3
 import subprocess
 import time
 from datetime import UTC, datetime
@@ -124,6 +125,28 @@ def test_ordinary_intake_still_accepts_non_json_manifest(repo):
     envelope["manifest_sha256"] = hashlib.sha256(manifest).hexdigest()
     order_id, created = store.submit(envelope, repo=repo, max_queued=10, approve=lambda _: (True, "PILOT"))
     assert created and store.order(order_id)["state"] == "QUEUED"
+
+
+def test_parked_intake_is_excluded_before_ordinary_lease_or_outbox(repo):
+    from forge_factory.afo.queue import order_id_for
+
+    store = Store()
+    normal, _ = store.submit(_env(repo), repo=repo, max_queued=10)
+    envelope = _env(repo, rid="FIXTURE-PARKED", name="parked", prio="HIGH")
+    parked = order_id_for(envelope["tenant_scope"], envelope["request_id"])
+    with store.tx() as c:
+        owner = Store(store.path, _prepared_connection=c)
+        assert owner._submit_in(c, envelope, parked, 10, private=True) == (parked, True)
+    assert store.next_candidate(3600)["order_id"] == normal
+    epoch = store.acquire_lease("scheduler", "test", 60)
+    with pytest.raises(QueueError, match="^PRIVATE_PREPARED_ROUTE_FENCED"):
+        store.admit(parked, epoch=epoch, scope="scheduler", policy_sha256="policy",
+                    authorization_id="fixture", max_concurrent=1)
+    with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"), store.tx() as c:
+        c.execute("UPDATE afo_work_orders SET state='ADMITTED' WHERE order_id=?", (parked,))
+    assert store.order(parked)["state"] == "QUEUED"
+    assert store.attempts(parked) == []
+    assert store.commands() == []
 
 
 def test_transitions_follow_the_contract_fsm_with_cas_and_audit(repo):

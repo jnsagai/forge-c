@@ -31,6 +31,8 @@ from .durable import MIGRATION as DURABLE_MIGRATION
 
 PRIORITY = {"LOW": 0, "NORMAL": 1, "HIGH": 2}
 ACTIVE_STATES = ("ADMITTED", "RUNNING", "WAITING_RECOVERY", "VALIDATING")
+PRIVATE_INTAKE_SCOPE = "SWE3_INTAKE_NO_INFERENCE"
+PRIVATE_INTAKE_OWNER = "private_prepared_store"
 MIGRATIONS = [
     # v1 - AFO-T016
     """
@@ -121,6 +123,40 @@ ATTEMPT_EDGES = {
 MIGRATIONS.append("""CREATE TABLE IF NOT EXISTS afo_local_agent_jobs (
  job_id TEXT PRIMARY KEY, order_id TEXT NOT NULL, attempt_id TEXT NOT NULL, role TEXT NOT NULL,
  state TEXT NOT NULL, record TEXT NOT NULL, UNIQUE(attempt_id, role));""")
+MIGRATIONS.append(f"""
+    ALTER TABLE afo_work_orders ADD COLUMN launch_scope TEXT
+      CHECK(launch_scope IS NULL OR launch_scope='{PRIVATE_INTAKE_SCOPE}');
+    ALTER TABLE afo_work_orders ADD COLUMN launch_envelope_sha256 TEXT
+      CHECK((launch_scope IS NULL AND launch_envelope_sha256 IS NULL) OR
+        (launch_scope IS NOT NULL AND launch_envelope_sha256 IS NOT NULL AND
+         length(launch_envelope_sha256)=64 AND launch_envelope_sha256 NOT GLOB '*[^0-9a-f]*'));
+    CREATE TRIGGER afo_private_order_identity BEFORE UPDATE ON afo_work_orders
+      WHEN NEW.launch_scope IS NOT OLD.launch_scope OR NEW.launch_envelope_sha256 IS NOT OLD.launch_envelope_sha256
+        OR (OLD.launch_scope IS NOT NULL AND (NEW.envelope IS NOT OLD.envelope
+            OR NEW.manifest_sha256 IS NOT OLD.manifest_sha256 OR NEW.input_manifest_ref IS NOT OLD.input_manifest_ref))
+      BEGIN SELECT RAISE(ABORT, 'PRIVATE_INTAKE_IDENTITY_IMMUTABLE'); END;
+    CREATE TRIGGER afo_private_store_owner_update BEFORE UPDATE ON afo_control
+      WHEN OLD.key='{PRIVATE_INTAKE_OWNER}' OR NEW.key='{PRIVATE_INTAKE_OWNER}'
+      BEGIN SELECT RAISE(ABORT, 'PRIVATE_INTAKE_IDENTITY_IMMUTABLE'); END;
+    CREATE TRIGGER afo_private_store_owner_delete BEFORE DELETE ON afo_control
+      WHEN OLD.key='{PRIVATE_INTAKE_OWNER}'
+      BEGIN SELECT RAISE(ABORT, 'PRIVATE_INTAKE_IDENTITY_IMMUTABLE'); END;
+    CREATE TRIGGER afo_private_store_insert BEFORE INSERT ON afo_work_orders
+      WHEN NEW.launch_scope IS NULL AND EXISTS (SELECT 1 FROM afo_control WHERE key='{PRIVATE_INTAKE_OWNER}')
+      BEGIN SELECT RAISE(ABORT, 'PRIVATE_PREPARED_ROUTE_REQUIRED'); END;
+    CREATE TRIGGER afo_private_order_parked_insert BEFORE INSERT ON afo_work_orders
+      WHEN NEW.launch_scope IS NOT NULL AND NEW.state NOT IN ('SUBMITTED','QUEUED','PAUSED','BLOCKED')
+      BEGIN SELECT RAISE(ABORT, 'PRIVATE_PREPARED_ROUTE_FENCED'); END;
+    CREATE TRIGGER afo_private_order_parked_update BEFORE UPDATE OF state ON afo_work_orders
+      WHEN OLD.launch_scope IS NOT NULL AND NEW.state NOT IN ('SUBMITTED','QUEUED','PAUSED','BLOCKED')
+      BEGIN SELECT RAISE(ABORT, 'PRIVATE_PREPARED_ROUTE_FENCED'); END;
+    CREATE TRIGGER afo_private_attempt_parked BEFORE INSERT ON afo_attempts
+      WHEN EXISTS (SELECT 1 FROM afo_work_orders WHERE order_id=NEW.order_id AND launch_scope IS NOT NULL)
+      BEGIN SELECT RAISE(ABORT, 'PRIVATE_PREPARED_ROUTE_FENCED'); END;
+    CREATE TRIGGER afo_private_outbox_parked BEFORE INSERT ON afo_commands_outbox
+      WHEN EXISTS (SELECT 1 FROM afo_work_orders WHERE order_id=NEW.order_id AND launch_scope IS NOT NULL)
+      BEGIN SELECT RAISE(ABORT, 'PRIVATE_PREPARED_ROUTE_FENCED'); END;
+""")
 
 
 class QueueError(ValueError):
@@ -187,7 +223,8 @@ def _validate_intake(env: dict, *, repo: Path, approve, ordinary_submission: boo
 BUSY_TIMEOUT_S = 60
 
 class Store:
-    def __init__(self, path: Path | None = None, producer: str = "afo-conductor", *, must_exist: bool | None = None):
+    def __init__(self, path: Path | None = None, producer: str = "afo-conductor", *, must_exist: bool | None = None,
+                 _prepared_connection: sqlite3.Connection | None = None):
         import os
 
         if must_exist is not None and type(must_exist) is not bool:
@@ -199,6 +236,9 @@ class Store:
         )
         self.path = Path(path or default_path())
         self.producer = producer
+        self._prepared_connection = _prepared_connection
+        if _prepared_connection is not None:
+            return
 
         if os.environ.get("FORGE_DURABLE_AUTONOMY") == "1":
             from .host import preflight
@@ -266,6 +306,8 @@ class Store:
     def connect(self) -> sqlite3.Connection:
         import os
 
+        if self._prepared_connection is not None:
+            raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
         if os.environ.get("FORGE_DURABLE_AUTONOMY") == "1":
             from ..common import data_root
 
@@ -401,9 +443,18 @@ class Store:
         with self.tx() as c:
             return self._submit_in(c, env, oid, max_queued)
 
-    def _submit_in(self, c, env: dict, oid: str, max_queued: int) -> tuple[str, bool]:
-        row = c.execute("SELECT manifest_sha256 FROM afo_work_orders WHERE order_id=?", (oid,)).fetchone()
+    def _submit_in(self, c, env: dict, oid: str, max_queued: int, *, private: bool = False) -> tuple[str, bool]:
+        if private and c is not self._prepared_connection:
+            raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+        route = PRIVATE_INTAKE_SCOPE if private else None
+        envelope_digest = sha256_bytes(canonical_json(env)) if private else None
+        row = c.execute("SELECT manifest_sha256, launch_scope, launch_envelope_sha256 FROM afo_work_orders WHERE order_id=?",
+                        (oid,)).fetchone()
         if row is not None:
+            if row["launch_scope"] != route or (private and (
+                row["launch_envelope_sha256"] != envelope_digest or row["manifest_sha256"] != env["manifest_sha256"]
+            )):
+                raise QueueError("CONFLICT", oid)
             if row["manifest_sha256"] != env["manifest_sha256"]:
                 raise QueueError(
                     "CONFLICT",
@@ -417,7 +468,8 @@ class Store:
         now = time.time()
         c.execute(
             "INSERT INTO afo_work_orders (order_id, tenant_scope, request_id, manifest_sha256, input_manifest_ref,"
-            " envelope, priority, state, created_utc, created_epoch) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            " envelope, priority, state, created_utc, created_epoch, launch_scope, launch_envelope_sha256)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 oid,
                 env["tenant_scope"],
@@ -429,6 +481,8 @@ class Store:
                 "SUBMITTED",
                 utc_now(),
                 now,
+                route,
+                envelope_digest,
             ),
         )
         self._event(c, "submitted", oid, payload={"request_id": env["request_id"]})
@@ -590,7 +644,7 @@ class Store:
     def next_candidate(self, aging_s: float, now: float | None = None) -> dict | None:
         """FIFO with priority aging: effective = base priority + waited/aging_s; ties by submission time."""
         now = now or time.time()
-        cands = [o for o in self.orders(("QUEUED",)) if o["not_before_epoch"] <= now]
+        cands = [o for o in self.orders(("QUEUED",)) if o["launch_scope"] is None and o["not_before_epoch"] <= now]
         if not cands:
             return None
         return max(cands, key=lambda o: (PRIORITY[o["priority"]] + (now - o["created_epoch"]) / aging_s, -o["created_epoch"]))
@@ -613,6 +667,9 @@ class Store:
         ):
             raise QueueError("QUALIFICATION_ADMISSION_REFERENCE_INVALID")
         with self.tx() as c:
+            row = c.execute("SELECT launch_scope FROM afo_work_orders WHERE order_id=?", (oid,)).fetchone()
+            if row is not None and row["launch_scope"] is not None:
+                raise QueueError("PRIVATE_PREPARED_ROUTE_FENCED", oid)
             if not self.fence_ok(c, scope, epoch):
                 raise QueueError("FENCED", f"epoch {epoch} is stale")
             busy = c.execute(

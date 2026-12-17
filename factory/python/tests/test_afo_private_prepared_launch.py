@@ -480,6 +480,85 @@ def test_native_intake_refuses_changed_signed_or_named_inputs(native_package, mo
         prepared.validate_prepared_launch(case.root, REPO_ROOT, case.request)
 
 
+def test_signed_cli_parks_private_intake_and_preserves_ordinary_queue(native_package, tmp_path, capsys):
+    import sqlite3
+    from contextlib import closing
+
+    from forge_factory.afo import cli
+    from forge_factory.afo.durable import digest
+
+    case = native_package
+    envelope = tmp_path / "envelope.json"
+    envelope.write_text(json.dumps(case.request))
+    command = ["submit", str(envelope), "--private-prepared-root", str(case.root)]
+    order_id = case.signed["request"]["order_id"]
+    assert cli.main(command) == 0
+    assert json.loads(capsys.readouterr().out) == {"order_id": order_id, "created": True}
+    assert cli.main(command) == 0
+    assert json.loads(capsys.readouterr().out) == {"order_id": order_id, "created": False}
+    directory = case.root / "conductor"
+    assert not (directory / "conductor.sqlite3").exists()
+    private = directory / "private-prepared.sqlite3"
+    with closing(sqlite3.connect(f"{private.as_uri()}?mode=ro", uri=True)) as reader:
+        assert reader.execute("SELECT state,launch_scope,launch_envelope_sha256 FROM afo_work_orders").fetchall() == [
+            ("QUEUED", "SWE3_INTAKE_NO_INFERENCE", digest(case.request)),
+        ]
+        assert reader.execute("SELECT type FROM afo_lifecycle_events ORDER BY seq").fetchall() == [
+            ("afo.submitted",), ("afo.state_queued",),
+        ]
+        assert reader.execute("SELECT COUNT(*) FROM afo_attempts").fetchone()[0] == 0
+        assert reader.execute("SELECT COUNT(*) FROM afo_commands_outbox").fetchone()[0] == 0
+    case.signed["request"]["priority"] = case.request["priority"] = "HIGH"
+    case.resign()
+    envelope.write_text(json.dumps(case.request))
+    assert cli.main(command) == 2
+    assert json.loads(capsys.readouterr().out)["rejected"] == "CONFLICT"
+
+
+@pytest.mark.parametrize("after_link", [False, True])
+def test_signed_parked_queue_recovers_interrupted_publication(native_package, monkeypatch, after_link):
+    import errno
+    import os
+
+    from forge_factory.afo.queue import QueueError
+
+    case = native_package
+    real_link = os.link
+    order = case.signed["request"]["order_id"]
+    before = case.root / "conductor/private-prepared.sqlite3"
+
+    def interrupt(source, dest, *args, **kwargs):
+        if dest != "private-prepared.sqlite3":
+            return real_link(source, dest, *args, **kwargs)
+        if after_link:
+            real_link(source, dest, *args, **kwargs)
+        raise OSError(errno.EIO, "simulated publication interruption")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(os, "link", interrupt)
+        with pytest.raises(QueueError, match="^PRIVATE_QUEUE_UNAVAILABLE$"):
+            case.verifier.submit_prepared_launch(case.root, REPO_ROOT, case.request)
+    assert before.exists() is after_link
+    assert case.verifier.submit_prepared_launch(case.root, REPO_ROOT, case.request) == (order, not after_link)
+    assert before.stat().st_nlink == 1
+    assert not (before.parent / ".private-prepared.sqlite3.pending").exists()
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-shm", "-journal"])
+def test_private_queue_refuses_orphan_sidecar(native_package, suffix):
+    from forge_factory.afo.durable import Refused
+
+    case = native_package
+    directory = case.root / "conductor"
+    directory.mkdir(mode=0o700)
+    orphan = directory / ("private-prepared.sqlite3" + suffix)
+    orphan.write_bytes(b"fixture")
+    with pytest.raises(Refused, match="^PRIVATE_QUEUE_CUSTODY_CHANGED:"):
+        case.verifier.submit_prepared_launch(case.root, REPO_ROOT, case.request)
+    assert orphan.read_bytes() == b"fixture"
+    assert not (directory / "private-prepared.sqlite3").exists()
+
+
 def test_native_intake_refuses_operations_contention(native_package):
     from forge_factory.afo.durable import Refused
 

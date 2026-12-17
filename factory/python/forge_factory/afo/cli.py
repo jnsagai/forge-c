@@ -1,6 +1,7 @@
 """AFO-T023 (AFO-FR-018/026) - operator CLI for the Conductor queue.
 
   python -m forge_factory.afo.cli submit <envelope.json>     # needs a signed owner authorization (submit_workorder)
+  python -m forge_factory.afo.cli submit <envelope.json> --private-prepared-root <root>
   python -m forge_factory.afo.cli status | list [--state S]
   python -m forge_factory.afo.cli pause|drain|resume --reason "..."
   python -m forge_factory.afo.cli backup <dest.sqlite3>
@@ -21,11 +22,13 @@ import getpass
 import hashlib
 import json
 import os
+import stat
 import sys
 from pathlib import Path
 
 from ..common import REPO_ROOT, state_dir
 from . import authz
+from .durable import Refused, strict_json
 from .policy import load
 from .queue import QueueError, Store
 
@@ -49,6 +52,28 @@ def approve(env: dict, eff=None) -> tuple[bool, str]:
 def operator_ok() -> bool:
     d = state_dir()
     return d.exists() and d.stat().st_uid == os.getuid()
+
+
+def _submit_private_intake(root, envelope_path):
+    from .private_prepared_launch import FILE_FLAGS, LIMIT, submit_prepared_launch
+
+    try:
+        try:
+            fd = os.open(envelope_path, FILE_FLAGS)
+            with os.fdopen(fd, "rb") as stream:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise ValueError("envelope is not a regular file")
+                envelope = strict_json(stream.read(LIMIT + 1), LIMIT)
+                if not isinstance(envelope, dict):
+                    raise ValueError("envelope is not an object")
+        except (OSError, ValueError) as exc:
+            raise QueueError("PRIVATE_PREPARED_ENVELOPE_INVALID") from exc
+        order_id, created = submit_prepared_launch(root, REPO_ROOT, envelope)
+    except (QueueError, Refused) as exc:
+        print(json.dumps({"rejected": exc.code, "detail": exc.detail}))
+        return 2 if exc.code == "CONFLICT" else 1
+    print(json.dumps({"order_id": order_id, "created": created}))
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -86,7 +111,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--revision", default="")
     ap.add_argument("--approval-ref", default="")
     ap.add_argument("--capa")
+    ap.add_argument("--private-prepared-root", type=Path)
     a = ap.parse_args(argv)
+    if a.private_prepared_root is not None:
+        if a.cmd != "submit" or not a.arg:
+            ap.error("--private-prepared-root requires submit and an envelope path")
+        return _submit_private_intake(a.private_prepared_root, a.arg)
     store = Store()
     if a.cmd == "submit":
         eff = load()
