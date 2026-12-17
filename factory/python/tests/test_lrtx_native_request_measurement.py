@@ -89,7 +89,8 @@ def test_gateway_measures_effective_role_body_before_reservation_with_no_generat
     monkeypatch.setenv("FORGE_GATEWAY_ROUTES", json.dumps({MODEL: "http://native"}))
     monkeypatch.setenv("FORGE_GATEWAY_REQUEST_MEASUREMENT", json.dumps({MODEL: M.METHOD}))
     monkeypatch.setenv("FORGE_GATEWAY_REASONING", json.dumps(profile.load(PROFILE)["gateway"]["reasoning"]))
-    monkeypatch.setattr(queue, "Store", lambda: object())
+    store = queue.Store(tmp_path / "measurement-queue.sqlite3")
+    monkeypatch.setattr(queue, "Store", lambda: store)
     monkeypatch.setattr(provider_recovery, "current_instance", lambda: None)
     seen, reservations = [], []
 
@@ -115,7 +116,8 @@ def test_gateway_measures_effective_role_body_before_reservation_with_no_generat
 def test_changed_provider_during_measurement_refuses_before_reservation(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_GATEWAY_ROUTES", json.dumps({MODEL: "http://native"}))
     monkeypatch.setenv("FORGE_GATEWAY_REQUEST_MEASUREMENT", json.dumps({MODEL: M.METHOD}))
-    monkeypatch.setattr(queue, "Store", lambda: object())
+    store = queue.Store(tmp_path / "measurement-queue.sqlite3")
+    monkeypatch.setattr(queue, "Store", lambda: store)
     states = iter([None, {"changed": True}])
     monkeypatch.setattr(provider_recovery, "current_instance", lambda: next(states))
     monkeypatch.setattr(request_admission, "reserve", lambda *a, **kw: pytest.fail("changed provider cannot reserve"))
@@ -203,7 +205,8 @@ def test_other_profiles_keep_their_own_measurement_policy():
 def test_durable_capability_refusal_is_not_reported_as_a_rate_limit(tmp_path, monkeypatch):
     monkeypatch.setenv("FORGE_GATEWAY_ROUTES", json.dumps({MODEL: "http://native"}))
     monkeypatch.setenv("FORGE_GATEWAY_REQUEST_MEASUREMENT", json.dumps({MODEL: M.METHOD}))
-    monkeypatch.setattr(queue, "Store", lambda: object())
+    store = queue.Store(tmp_path / "measurement-queue.sqlite3")
+    monkeypatch.setattr(queue, "Store", lambda: store)
     monkeypatch.setattr(provider_recovery, "current_instance", lambda: None)
 
     def reserve(*_args, **_kwargs):
