@@ -252,7 +252,8 @@ def start_gated(detail, output, authority, *, lifetime_ms):
 def _bind(detail, output, authority, argv, launch):
     until = time.monotonic() + 1.5
     while time.monotonic() < until:
-        with progress._native(detail) as native, native.worker_output(output) as (fd, _), native.lock(blocking=False, single_link=True):
+        # The worker publishes hello by atomic replacement. Observe without taking its commit lock.
+        with progress._native(detail) as native, native.worker_output(output) as (fd, _):
             if cohort._read(fd, HELLO, optional=True) is not None:
                 break
         time.sleep(0.025)

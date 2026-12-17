@@ -253,6 +253,13 @@ def test_visible_launch_claim_with_uncertain_sync_cannot_send_on_retry(managed, 
     assert not list(case.output.iterdir())
 
 
+def test_hello_poll_does_not_compete_for_the_worker_commit_lock(managed):
+    case = managed()
+    with service.progress._native(case.detail) as native, native.lock(blocking=False, single_link=True):
+        outcome = service._bind(case.detail, case.output, case.authority, [], {})
+    assert outcome == {"status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_HELLO_UNAVAILABLE"}
+
+
 def test_dispatch_refuses_revocation_after_claim_before_manager_send(managed, monkeypatch):
     case = managed()
     observe_manager = service._unchanged_manager
