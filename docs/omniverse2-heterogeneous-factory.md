@@ -76,6 +76,32 @@ An independent audit of `4a1f9c4afe96b845b06362cadb33248836017699` passed all 10
 
 At that same source revision, 585 scoped regression tests and all 15 static design checks passed. The native tests exercised real worker interruption, explicit stop and checkpoint reuse. JUnit SHA-256 `c431f8223f59e6d9560e454acc2ea1f9685feca4454dabd0a08a61dec14f0aff`. Three matched five-check replays produced equal standalone and lane receipts in every pair. The lane used three bounded cycles in each trial and produced receipt `67d6b9918882a9510eb15379ce35ec73503ac8e65b825bd7c1c703f26112d81b`. Comparison record SHA-256 `097d28ea36d2c9719caaf71f809917649ed51270eb956ecd9892ee13212a4d62`.
 
+### Same-order attach and detach
+
+Prepare the private replay with `swe3_order.prepare(..., preflight_root=worker_root)`. The absolute native orders directory and the worker root are owner-only siblings under an owner-only private replay parent. Create the worker root's `preflight` directory before preparing the native order. The order seals the exact paths and directory identities. A native stage on this order uses `--private-preflight`. The private fixture prepares this order from archived accepted inputs and executes the actual staged Inspector path with a deterministic transport stub.
+
+```bash
+FORGE_HET_NATIVE_REVIEW_FIXTURE="$ARCHIVED_DETAIL" \
+FORGE_HET_NATIVE_REVIEW_ARCHITECTURE="$COPIED_ACCEPTED_ARCHITECTURE" \
+FORGE_DATA_ROOT="$PINNED_TOOLCHAINS" PYTHONPATH=factory/python python3 -m pytest -q \
+  factory/python/tests/test_heterogeneous_preflight.py \
+  -k 'bound_native_inspector_inputs_across_detach or incomplete_projection or invalid_binding'
+```
+
+The fixture executes disabled, attached and detached states on one sealed order. It reads both progress files during the first item call, compares each arm's ordered item and set packets and verifies the sealed negative verdict plus the unchanged order, workflow files and starting checkpoints. Additional controls interrupt cleanup, attempt stale publication, run the watchdog and stage failure writers, substitute the worker directory, and exercise refusal of invalid order bindings.
+
+At source `e2a6c0cbffd0e3db0a89893458b75a883bd9c8db`, every arm sent 85 item packets and one set packet. The ordered packets and negative verdict receipts were identical across all three arms. Both progress files showed the selected CPU evidence for the attached item and omitted it in the disabled and detached arms. The worker checked 24 operation envelopes over two bounded cycles with zero model calls. All 622 scoped regression tests and 15 static design checks passed.
+
+| Replay evidence | SHA-256 |
+| --- | --- |
+| Sealed replay order | `6a2c23b71637d78c1b803f153a50dc98f7e44cf7cdcc21cbf5c8aae879d75ea1` |
+| Selected worker report | `815f0d2b904d7ec5d1af4746956ce16803b1f32a5006ba672fe53256d865be16` |
+| Ordered Inspector packet sequence | `a423c9e7c00d22885097f296500e0daea980f1da31e0b2cf609b7d6332f42aa0` |
+| Sealed negative verdict | `d172402e358a63aa818a7e28370956b2f83f9c3a768ca1e99427096898609af8` |
+| Scoped regression JUnit | `6d58fb253e710030d97b59a0e4dce08f0098506104072001e4e650acfeaef17d` |
+
+This verifies the isolated native reader. Authenticated AFO launch, managed worker budget and invocation checks, and mixed-load qualification retain their separate evidence requirements.
+
 ## Isolated rehearsal and rollback
 
 Use a private isolated copy of the native order and its bound inputs. Copy `config/factory/heterogeneous-preflight.yaml` into that worker's root and enable only the copy. Start the optional tool without an outer `flock`; it takes the existing worker root lock itself. Use a scoped launcher timeout for any subprocess that outlives the cooperative cycle limit.
@@ -90,7 +116,17 @@ PYTHONPATH=factory/python python3 tools/benchmark_heterogeneous_preflight.py \
   --repeat 3 --output "$ISOLATED_WORKER/comparison.json"
 ```
 
-Set `FORGE_SWE3_CPU_PREFLIGHT_DIR` only in the isolated process when testing attachment lookup. Set the private policy to `enabled: false` to stop new cycles. The worker retains already sealed evidence. Detaching an attachment from the same generated graph is part of the reviewed integration scope. A hard timeout test targets only the isolated worker process tree. Check the live order and services separately through read-only observation.
+For a prepared private order, select the exact completed report digest from the worker record and pass the sealed paths to the reader commands.
+
+```bash
+PYTHONPATH=factory/python python3 tools/swe3_cpu_preflight.py \
+  "$ISOLATED_DETAIL" "$ISOLATED_WORKER/preflight" --reader attach --report "$REPORT_SHA256"
+
+PYTHONPATH=factory/python python3 tools/swe3_cpu_preflight.py \
+  "$ISOLATED_DETAIL" "$ISOLATED_WORKER/preflight" --reader detach
+```
+
+Detach clears the evidence from the current status and historical floor rows on the same order. The sealed report remains available. Set the private worker policy to `enabled: false` to stop new cycles. The isolated hard timeout rehearsal targets the worker's own process tree.
 
 ## Review boundaries
 
