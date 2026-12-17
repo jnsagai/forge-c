@@ -520,7 +520,7 @@ def test_dispatch_intent_allows_a_matching_elapsed_scheduler_lease(parked, monke
 
 
 @pytest.fixture
-def prepared_sender(parked, monkeypatch):
+def sender_clock(parked, monkeypatch):
     from dataclasses import replace
 
     now, window = parked.recheck()
@@ -536,15 +536,190 @@ def prepared_sender(parked, monkeypatch):
 
     monkeypatch.setattr(parked, "recheck", lambda: (clock.now, clock.window))
     monkeypatch.setattr(prepared, "datetime", FenceClock)
+    return clock
+
+
+@pytest.fixture
+def prepared_sender(parked, sender_clock):
     parked.claim()
     parked.reserve_product()
     parked.prepare_dispatch()
-    return parked, clock
+    return parked, sender_clock
 
 
 def _advance_to_lease_expiry(owner, clock):
     lease, = _rows(owner)["afo_leases"]
     clock.now = datetime.fromtimestamp(lease[3], UTC)
+
+
+@pytest.fixture
+def launch_effect_fixture(parked, sender_clock, monkeypatch):
+    from forge_factory.reliability.policy import POLICY_PATH, load
+    from forge_factory.reliability.store import CREStore
+
+    authority = parked.root / "supervisor"
+    authority.mkdir(mode=0o700)
+    journal_path = authority / "incidents.sqlite3"
+    journal = CREStore(journal_path)
+    with journal.conn() as connection:
+        connection.execute("PRAGMA journal_mode=DELETE")
+    journal_path.chmod(0o600)
+    parked.evidence.claim_custody = prepared._ClaimCustody(prepared._identity(authority.stat()), prepared._identity(journal_path.stat()))
+    parked.evidence.detail = parked.root / "detail"
+    parked.evidence.detail.mkdir(mode=0o700)
+    parked.evidence.workspace.mkdir(mode=0o700)
+    run = parked.evidence.workspace / ".forge-run"
+    run.mkdir(mode=0o700)
+    parked.evidence.file_hashes = (("graph", "a" * 64),)
+    parked.claim()
+    parked.reserve_product()
+    parked.prepare_dispatch()
+    _advance_to_lease_expiry(parked, sender_clock)
+
+    @contextmanager
+    def verified(*args, snapshot):
+        for path in (run, parked.evidence.detail):
+            with snapshot.directory(path):
+                pass
+        def recheck():
+            snapshot.recheck()
+            return sender_clock.window
+
+        yield parked.evidence, parked.root_fd, recheck, parked.max_queued
+
+    monkeypatch.setattr(prepared, "_prepared_worker_authority", verified)
+    monkeypatch.setattr(prepared, "_pinned_cre_policy", lambda *args: load(POLICY_PATH))
+    return parked, sender_clock, journal_path
+
+
+def _launch_effect(owner):
+    return prepared._prepared_private_launch_effect(owner.root, prepared.REPO_ROOT, owner.envelope, "fixture", SENDER_ONE)
+
+
+def _journal_counts(path):
+    with closing(sqlite3.connect(path)) as c:
+        return tuple(c.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                     for table in ("cre_side_effects", "cre_events"))
+
+
+def test_committed_private_launch_handoff_can_be_used_only_once(launch_effect_fixture):
+    owner, _, journal = launch_effect_fixture
+    with _launch_effect(owner) as (binding, check):
+        assert binding.preparation.send_fence_sha256 and binding.operations_epoch == owner.evidence.operations_epoch
+        assert _journal_counts(journal) == (1, 1)
+        active = _rows(owner)
+        check()
+        with pytest.raises(Refused, match=prepared._HANDOFF_EXHAUSTED):
+            check()
+    with pytest.raises(Refused, match=prepared.CLAIM_HELD), _launch_effect(owner):
+        pytest.fail("a durable PENDING effect yielded another handoff")
+    assert _rows(owner) == active
+
+
+@pytest.mark.parametrize("damage", ["binding", "slot", "audit", "after-context"])
+def test_private_handoff_rechecks_changed_inputs_and_consumes_failed_attempt(launch_effect_fixture, damage):
+    owner, _, journal = launch_effect_fixture
+    with _launch_effect(owner) as (_, check):
+        if damage == "binding":
+            path = owner.evidence.workspace / ".forge-run/durable-binding.json"
+            original = path.read_bytes()
+            path.rename(path.with_suffix(".old"))
+            path.write_bytes(original)
+            path.chmod(0o400)
+            code = "PRIVATE_PRODUCT_BINDING_CUSTODY_CHANGED"
+        elif damage == "slot":
+            (owner.evidence.detail / "stages/intake.json").symlink_to("missing-receipt")
+            code = prepared._STAGE_SLOT_CHANGED
+        elif damage == "audit":
+            with closing(sqlite3.connect(journal)) as c, c:
+                trigger = c.execute("SELECT sql FROM sqlite_schema WHERE name='cre_events_no_update'").fetchone()[0]
+                c.execute("DROP TRIGGER cre_events_no_update")
+                c.execute("UPDATE cre_events SET record='{}'")
+                c.execute(trigger)
+            code = "PRIVATE_LAUNCH_AUDIT_CONFLICT"
+        if damage != "after-context":
+            with pytest.raises(Refused, match=code):
+                check()
+            with pytest.raises(Refused, match=prepared._HANDOFF_EXHAUSTED):
+                check()
+    with pytest.raises(Refused, match=prepared._HANDOFF_EXHAUSTED):
+        check()
+
+
+@pytest.mark.parametrize("hot", [False, True])
+def test_private_journal_only_cleans_a_cold_rollback_name(launch_effect_fixture, hot):
+    owner, _, journal = launch_effect_fixture
+    sidecar = journal.with_name(journal.name + "-journal")
+    raw = (b"nonzero!" if hot else bytes(8)) + bytes(512)
+    sidecar.write_bytes(raw)
+    sidecar.chmod(0o600)
+    before = journal.read_bytes()
+    if hot:
+        with pytest.raises(Refused, match=prepared.JOURNAL_UNVERIFIED), _launch_effect(owner):
+            pytest.fail("an untrusted sidecar yielded a handoff")
+        assert sidecar.read_bytes() == raw and journal.read_bytes() == before
+    else:
+        with prepared._journal_custody(owner.root_fd, owner.evidence.claim_custody) as checked:
+            checked.clear_cold_rollback()
+        assert not sidecar.exists() and journal.read_bytes() == before
+
+
+@pytest.mark.parametrize("boundary", ["before-commit", "after-commit", "known-expiry"])
+def test_private_cre_launch_durability_boundaries(launch_effect_fixture, monkeypatch, boundary):
+    from forge_factory.reliability.recovery import SideEffectJournal
+
+    owner, clock, journal = launch_effect_fixture
+    write = SideEffectJournal.begin_private_launch_in
+
+    def intercept(connection, binding, check, cre_policy):
+        checked = False
+
+        def verify():
+            nonlocal checked
+            if checked and boundary == "before-commit":
+                clock.now += timedelta(minutes=10)
+            check()
+            checked = True
+
+        result = write(connection, binding, verify, cre_policy)
+        if boundary == "after-commit":
+            raise OSError(errno.EIO, "fixture lost SQLite COMMIT acknowledgment")
+        if boundary == "known-expiry":
+            clock.now += timedelta(minutes=10)
+        return result
+
+    monkeypatch.setattr(SideEffectJournal, "begin_private_launch_in", staticmethod(intercept))
+    code = prepared.CRE_COMMIT_UNKNOWN if boundary == "after-commit" else prepared.EXPIRED
+    exception = queue.QueueError if boundary == "after-commit" else Refused
+    with pytest.raises(exception, match=code), _launch_effect(owner):
+        pytest.fail("abandoned launch boundary yielded a handoff")
+    expected = (0, 0) if boundary == "before-commit" else (1, 1)
+    assert _journal_counts(journal) == expected
+
+
+def test_private_product_binding_recovers_the_durable_two_link_stage(tmp_path, monkeypatch):
+    from forge_factory.afo import product_job
+
+    binding = {"job_id": "fixture", "nonce": "original", "mission_id": "mission", "order_id": "order",
+               "attempt_id": "attempt", "operations_epoch": 1}
+    stage = tmp_path / product_job._BINDING_STAGE
+    final = tmp_path / product_job._PRODUCT_BINDING
+    with _directory(tmp_path) as directory:
+        sync = os.fsync
+
+        def lost_after_link(fd):
+            sync(fd)
+            if fd == directory and stage.exists() and final.exists():
+                raise OSError(errno.EIO, "fixture lost final link response")
+
+        with monkeypatch.context() as scoped:
+            scoped.setattr(os, "fsync", lost_after_link)
+            with pytest.raises(OSError, match="lost final link response"):
+                product_job.install(tmp_path, binding, run_directory_fd=directory)
+        identity = prepared._identity(final.stat())
+        assert identity == prepared._identity(stage.stat()) and final.stat().st_nlink == 2
+        assert product_job.install(tmp_path, binding, run_directory_fd=directory) == identity
+        assert final.read_bytes() == prepared.canonical(binding) and final.stat().st_nlink == 1 and not stage.exists()
 
 
 def test_sender_transfer_preserves_v11_schema_and_existing_only_ordinary_open(tmp_path):

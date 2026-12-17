@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import time
 from pathlib import Path
 
@@ -179,8 +181,97 @@ def _require_unstarted_product(c, job):
         raise Refused("PRODUCT_RESERVATION_HISTORY_UNPROVEN")
 
 
-def install(ws, binding):
-    immutable_json(Path(ws) / ".forge-run/durable-binding.json", binding)
+_PRODUCT_BINDING = "durable-binding.json"
+_BINDING_STAGE = ".durable-binding.pending"
+_BINDING_REFUSED = "PRIVATE_PRODUCT_BINDING_CUSTODY_CHANGED"
+
+
+def _binding_revision(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_uid, info.st_nlink, info.st_size,
+            info.st_ctime_ns, info.st_mtime_ns)
+
+
+def _check_binding_name(directory, name, info):
+    try:
+        named = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except OSError as exc:
+        raise Refused(_BINDING_REFUSED) from exc
+    if _binding_revision(info) != _binding_revision(named):
+        raise Refused(_BINDING_REFUSED)
+
+
+def _read_binding(directory, name, limit):
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise Refused(_BINDING_REFUSED) from exc
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink not in (1, 2)
+                or stat.S_IMODE(info.st_mode) not in (0o400, 0o600) or info.st_size > limit):
+            raise Refused(_BINDING_REFUSED)
+        raw = stream.read(limit + 1)
+        if len(raw) != info.st_size:
+            raise Refused(_BINDING_REFUSED)
+        _check_binding_name(directory, name, info)
+        return info, raw
+
+
+def verify_private_binding(directory, binding):
+    """Return the immutable canonical binding's named inode under the held run directory."""
+    raw = canonical(binding)
+    found = _read_binding(directory, _PRODUCT_BINDING, len(raw))
+    if (found is None or found[1] != raw or found[0].st_nlink != 1 or stat.S_IMODE(found[0].st_mode) != 0o400
+            or _read_binding(directory, _BINDING_STAGE, len(raw)) is not None):
+        raise Refused(_BINDING_REFUSED)
+    return found[0].st_dev, found[0].st_ino
+
+
+def _install_private_binding(directory, binding):
+    raw = canonical(binding)
+    final = _read_binding(directory, _PRODUCT_BINDING, len(raw))
+    stage = _read_binding(directory, _BINDING_STAGE, len(raw))
+    if final is None:
+        if stage is not None and stat.S_IMODE(stage[0].st_mode) == 0o600 and stage[0].st_nlink == 1:
+            _check_binding_name(directory, _BINDING_STAGE, stage[0])
+            os.unlink(_BINDING_STAGE, dir_fd=directory)
+            stage = None
+        if stage is None:
+            fd = os.open(_BINDING_STAGE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(fd)
+                os.fchmod(fd, 0o400)
+                os.fsync(fd)
+            stage = _read_binding(directory, _BINDING_STAGE, len(raw))
+        if stage is None or stage[1] != raw or stage[0].st_nlink != 1 or stat.S_IMODE(stage[0].st_mode) != 0o400:
+            raise Refused(_BINDING_REFUSED)
+        _check_binding_name(directory, _BINDING_STAGE, stage[0])
+        os.link(_BINDING_STAGE, _PRODUCT_BINDING, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        os.fsync(directory)
+        stage = _read_binding(directory, _BINDING_STAGE, len(raw))
+        final = _read_binding(directory, _PRODUCT_BINDING, len(raw))
+        if stage is None or final is None:
+            raise Refused(_BINDING_REFUSED)
+    if stage is not None:
+        if (final[1] != raw or stage[1] != raw or _binding_revision(final[0]) != _binding_revision(stage[0])
+                or final[0].st_nlink != 2 or stat.S_IMODE(final[0].st_mode) != 0o400):
+            raise Refused(_BINDING_REFUSED)
+        _check_binding_name(directory, _PRODUCT_BINDING, final[0])
+        _check_binding_name(directory, _BINDING_STAGE, stage[0])
+        os.unlink(_BINDING_STAGE, dir_fd=directory)
+    os.fsync(directory)
+    return verify_private_binding(directory, binding)
+
+
+def install(ws, binding, *, run_directory_fd=None):
+    if run_directory_fd is None:
+        immutable_json(Path(ws) / ".forge-run" / _PRODUCT_BINDING, binding)
+        return None
+    return _install_private_binding(run_directory_fd, binding)
 
 
 def resolve(store, job_id):

@@ -296,6 +296,21 @@ _PRIVATE_LABEL = re.compile(r"[A-Za-z0-9._-]{1,128}")
 
 
 @dataclass(frozen=True)
+class PrivateLaunchPreparation:
+    send_fence_sha256: str
+    product_binding_id: tuple[int, int]
+    product_binding_sha256: str
+
+    def __post_init__(self):
+        for value in (self.send_fence_sha256, self.product_binding_sha256):
+            if not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value):
+                raise RecoveryError("PRIVATE_LAUNCH_BINDING_INVALID")
+        identity = self.product_binding_id
+        if not isinstance(identity, tuple) or len(identity) != 2 or any(type(n) is not int or n < 0 for n in identity):
+            raise RecoveryError("PRIVATE_LAUNCH_BINDING_INVALID")
+
+
+@dataclass(frozen=True)
 class PrivateLaunchBinding:
     order_id: str
     manifest_sha256: str
@@ -305,6 +320,7 @@ class PrivateLaunchBinding:
     receipt_directory_id: tuple[int, int]
     expected: ExpectedRun
     instance: PrivateFabroInstance
+    preparation: PrivateLaunchPreparation | None = None
 
     def __post_init__(self):
         from ..fabro.private_observation import ExpectedRun, PrivateFabroInstance
@@ -328,10 +344,18 @@ class PrivateLaunchBinding:
                 raise RecoveryError("PRIVATE_LAUNCH_BINDING_INVALID")
         if type(self.operations_epoch) is not int or self.operations_epoch < 1:
             raise RecoveryError("PRIVATE_LAUNCH_BINDING_INVALID")
+        if self.preparation is not None and not isinstance(self.preparation, PrivateLaunchPreparation):
+            raise RecoveryError("PRIVATE_LAUNCH_BINDING_INVALID")
 
     @property
     def key(self) -> str:
         return f"{_PRIVATE_LAUNCH_PREFIX}{self.expected.attempt_id}:{self.expected.nonce}"
+
+    def sha256(self) -> str:
+        record = asdict(self)
+        if self.preparation is None:
+            del record["preparation"]
+        return sha256_bytes(canonical_json(record))
 
 
 def _check_private_observation(binding: PrivateLaunchBinding, observed: ObservedRun) -> None:
@@ -423,6 +447,27 @@ class SideEffectJournal:
         """Return True only for the first committed intent of the bound attempt."""
         return self._write_private_launch(c, binding, check, "pending")
 
+    @classmethod
+    def begin_private_launch_in(cls, c, binding: PrivateLaunchBinding, check: Callable[[], None], cre_policy: Policy) -> bool:
+        """Use a caller-verified existing connection, without constructing a Store."""
+        return cls._write_private_launch_in(c, binding, check, "pending", cre_policy)
+
+    @classmethod
+    def verify_private_pending(cls, c, binding: PrivateLaunchBinding, cre_policy: Policy) -> None:
+        binding_sha = binding.sha256()
+        if cls._private_history(c, binding, binding_sha) != [{"kind": "pending", "binding_sha256": binding_sha}]:
+            raise RecoveryError("PRIVATE_LAUNCH_PENDING_REQUIRED")
+        event_id = E.event_id("cre.side_effect", f"{binding.key}|pending")
+        row = c.execute("SELECT type,ts_utc,record FROM cre_events WHERE event_id=?", (event_id,)).fetchone()
+        if row is None or row[0] != "cre.side_effect" or not isinstance(row[1], str):
+            raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
+        try:
+            expected = cls._private_event(binding, binding_sha, cre_policy, "pending", timestamp=row[1])
+        except ValueError as exc:
+            raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT") from exc
+        if canonical_json(expected).decode() != row[2]:
+            raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
+
     def note_private_launch(self, c, binding: PrivateLaunchBinding, check: Callable[[], None],
                             status: str, run_id: str | None = None) -> bool:
         from ..fabro.private_observation import RUN_ID
@@ -467,6 +512,7 @@ class SideEffectJournal:
                     if not isinstance(seen_id, str) or not RUN_ID.fullmatch(seen_id):
                         raise ValueError("Invalid run ID")
                 if (set(receipt) != keys or receipt["binding_sha256"] != binding_sha or op_class != "workorder_launch"
+                        or canonical_json(receipt).decode() != raw
                         or replay != "NON_REPLAYABLE" or status != _PRIVATE_LAUNCH_STATES.get(kind)):
                     raise ValueError("Incompatible receipt")
             except (TypeError, ValueError, KeyError) as exc:
@@ -482,23 +528,32 @@ class SideEffectJournal:
         return history
 
     def _write_private_launch(self, c, binding, check, kind, run_id=None, observed=None) -> bool:
+        return self._write_private_launch_in(c, binding, check, kind, self.p, run_id, observed)
+
+    @staticmethod
+    def _private_event(binding, binding_sha, cre_policy, kind, *, timestamp=None):
+        return E.build("cre.side_effect", f"{binding.key}|{kind}", {
+            "op_class": "workorder_launch", "replay_class": "NON_REPLAYABLE", "state": _PRIVATE_LAUNCH_STATES[kind],
+            "receipt_kind": kind,
+        }, policy_sha256=cre_policy.sha256, correlation_id=binding.key, evidence_sha256=binding_sha, ts_utc=timestamp)
+
+    @classmethod
+    def _write_private_launch_in(cls, c, binding, check, kind, cre_policy, run_id=None, observed=None) -> bool:
         if c.in_transaction or c.isolation_level is not None or c.execute("PRAGMA synchronous").fetchone()[0] < 2:
             raise RecoveryError("PRIVATE_LAUNCH_CONNECTION_UNSAFE")
-        binding_sha = sha256_bytes(canonical_json(asdict(binding)))
+        binding_sha = binding.sha256()
         receipt = {"kind": kind, "binding_sha256": binding_sha}
         if run_id is not None:
             receipt["run_id"] = run_id
         status = _PRIVATE_LAUNCH_STATES[kind]
-        event = E.build("cre.side_effect", f"{binding.key}|{kind}", {
-            "op_class": "workorder_launch", "replay_class": "NON_REPLAYABLE", "state": status, "receipt_kind": kind,
-        }, policy_sha256=self.p.sha256, correlation_id=binding.key, evidence_sha256=binding_sha)
+        event = cls._private_event(binding, binding_sha, cre_policy, kind)
         c.execute("BEGIN IMMEDIATE")
         try:
             if check() is False:
                 raise RecoveryError("PRIVATE_LAUNCH_OWNER_REFUSED")
             if observed is not None:
                 _check_private_observation(binding, observed)
-            history = self._private_history(c, binding, binding_sha)
+            history = cls._private_history(c, binding, binding_sha)
             if kind == "pending":
                 changed = not history
             elif not history:
@@ -515,7 +570,7 @@ class SideEffectJournal:
                 c.execute("INSERT INTO cre_side_effects(idem_key,op_class,replay_class,status,at,receipt) VALUES (?,?,?,?,?,?)",
                           (binding.key, "workorder_launch", "NON_REPLAYABLE", status, utc_now(),
                            canonical_json(receipt).decode()))
-                if not self.s._insert_event(c, event):
+                if not CREStore._insert_event(c, event):
                     raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
             if check() is False:
                 raise RecoveryError("PRIVATE_LAUNCH_OWNER_REFUSED")

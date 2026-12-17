@@ -615,13 +615,15 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
             "afo_attempts": 0, "afo_outbox": 0}
 
 
-def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None, send_fence=False):
+def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
+                           send_fence=False, cre_boundary=None):
     _, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
     journal_hash = sha256_file(journal)
+    journal_identity = journal.stat()
     request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
-                                       claim_journal=journal, cutoff_seconds=600 if send_fence else 180)
+                                       claim_journal=journal, cutoff_seconds=600 if send_fence or cre_boundary else 180)
     envelope = root / "operator-request.json"
     envelope.write_bytes(canonical(request))
     order_id, created = submit_prepared_launch(root, REPO_ROOT, request)
@@ -714,6 +716,7 @@ conductor.main()
     booking_evidence = {}
     dispatch_evidence = {}
     fence_evidence = {}
+    cre_evidence = {}
     last_snapshot = committed
     last_action = None
     if book_product:
@@ -896,6 +899,9 @@ conductor.main()
     if send_fence:
         fence_evidence, last_snapshot = rehearse_send_fence(executable, root, envelope, last_snapshot, snapshot)
         assert not Path(job["binding"]).exists() and not (detail / "stages/intake.json").exists()
+    if cre_boundary:
+        cre_evidence, last_snapshot = rehearse_cre_boundary(executable, root, envelope, journal, Path(job["binding"]),
+                                                           detail, last_snapshot, snapshot, cre_boundary)
     intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
     stopped = invoke(["-m", "forge_factory.afo.conductor"], 1, action=last_action)
     assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
@@ -913,7 +919,9 @@ conductor.main()
     ]
     assert {name: sha256_file(source) for name, source in manifests.items()} == prepared_files == native["files"]
     assert {entry.name: sha256_file(entry) for entry in worker.iterdir() if entry.is_file()} == worker_files
-    assert sha256_file(journal) == journal_hash
+    named_journal = journal.stat()
+    assert (named_journal.st_dev, named_journal.st_ino) == (journal_identity.st_dev, journal_identity.st_ino)
+    assert (sha256_file(journal) == journal_hash) == (cre_boundary is None)
     for fabro in (primary, peer):
         inventory = fabro[4].run_inventory()
         assert inventory.fresh() and not inventory.rows
@@ -923,8 +931,8 @@ conductor.main()
             "exact_replay": True, "malformed_worker_grant": bad_grant["rejected"], "stopped_replay": stopped["rejected"],
             "attempt_state": "DISPATCH_PENDING", "command_state": "IN_FLIGHT",
             "prepared_files_unchanged": len(prepared_files), "worker_records_unchanged": len(worker_files),
-            "cre_journal_unchanged": True, "original_runs": 0, "peer_runs": 0,
-            **booking_evidence, **dispatch_evidence, **fence_evidence}
+            "cre_journal_unchanged": not cre_boundary, "cre_journal_identity_unchanged": True, "original_runs": 0, "peer_runs": 0,
+            **booking_evidence, **dispatch_evidence, **fence_evidence, **cre_evidence}
 
 
 def rehearse_send_fence(executable, root, envelope, before, snapshot):
@@ -1021,6 +1029,162 @@ print(json.dumps(receipt))
             "successor_order_version": successor["order_version"], "successor_fence_sha256": digest(successor)}, complete
 
 
+def rehearse_cre_boundary(executable, root, envelope, journal, binding_path, detail, before, snapshot, mode):
+    child = """
+import json
+import os
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from forge_factory.afo import private_prepared_launch as prepared
+from forge_factory.afo.durable import Refused
+from forge_factory.afo.queue import QueueError
+from forge_factory.reliability.recovery import SideEffectJournal
+
+root, envelope, grant, owner, sample, boundary, binding_path = sys.argv[1:]
+checked_at = datetime.fromtimestamp(float(sample), UTC)
+binding_path = Path(binding_path)
+stage_path = binding_path.with_name('.durable-binding.pending')
+
+class FixtureClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return checked_at.astimezone(tz or UTC)
+
+prepared.datetime = FixtureClock
+fence = prepared._ParkedIntake.acquire_send_fence
+acquired_queue = None
+
+def note_post_transfer(owner, *args, **kwargs):
+    global acquired_queue
+    result = fence(owner, *args, **kwargs)
+    acquired_queue = prepared.sha256_bytes(owner.path.read_bytes())
+    return result
+
+def assert_transferred_queue_unchanged():
+    path = Path(root) / 'conductor/private-prepared.sqlite3'
+    assert acquired_queue and prepared.sha256_bytes(path.read_bytes()) == acquired_queue
+
+prepared._ParkedIntake.acquire_send_fence = note_post_transfer
+if boundary == 'link':
+    sync = os.fsync
+    run_identity = prepared._identity(binding_path.parent.stat())
+
+    def exit_after_link(fd):
+        sync(fd)
+        if prepared._identity(os.fstat(fd)) == run_identity and binding_path.exists() and stage_path.exists():
+            os._exit(87)
+
+    os.fsync = exit_after_link
+elif boundary in ('before-commit', 'after-commit'):
+    start = SideEffectJournal.begin_private_launch_in
+
+    def exit_at_boundary(connection, binding, check, cre_policy):
+        seen = False
+
+        def verify():
+            nonlocal seen
+            check()
+            if seen and boundary == 'before-commit':
+                os._exit(88)
+            seen = True
+
+        result = start(connection, binding, verify, cre_policy)
+        if boundary == 'after-commit':
+            assert_transferred_queue_unchanged()
+            os._exit(89)
+        return result
+
+    SideEffectJournal.begin_private_launch_in = staticmethod(exit_at_boundary)
+arguments = Path(root), prepared.REPO_ROOT, prepared.read_prepared_envelope(Path(envelope)), grant, owner
+try:
+    with prepared._prepared_private_launch_effect(*arguments) as (binding, handoff):
+        assert_transferred_queue_unchanged()
+        handoff()
+        try:
+            handoff()
+        except Refused as exc:
+            assert exc.code == prepared._HANDOFF_EXHAUSTED
+        else:
+            raise RuntimeError('handoff callback repeated')
+        evidence = {'binding_sha256': binding.sha256(), 'binding_id': binding.preparation.product_binding_id}
+except (Refused, QueueError) as exc:
+    print(json.dumps({'rejected': exc.code}))
+    raise SystemExit(1)
+print(json.dumps(evidence))
+"""
+
+    def invoke(holder, sample, expected, boundary="normal"):
+        runner = "private-sender-" + holder * 32
+        result = subprocess.run(executable + ["-c", child, str(root), str(envelope), FIXTURE_WORKER_GRANT,
+                                              runner, str(sample), boundary, str(binding_path)], cwd=REPO_ROOT,
+                                capture_output=True, text=True, timeout=30, check=False)
+        assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
+        return json.loads(result.stdout) if result.stdout else None
+
+    def cre_rows():
+        with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as connection:
+            return (connection.execute("SELECT idem_key,status,receipt FROM cre_side_effects").fetchall(),
+                    connection.execute("SELECT event_id,record FROM cre_events").fetchall())
+
+    def lease_expiry(projected):
+        row, = projected["afo_leases"]
+        return row[3]
+
+    unchanging = ("afo_attempts", "afo_missions", "afo_mission_orders", "afo_product_jobs", "afo_mission_executions",
+                  "afo_execution_liveness", "afo_resource_ownership", "afo_request_ledger")
+    assert cre_rows() == ([], []) and not binding_path.exists()
+    elapsed = lease_expiry(before)
+    staged = binding_path.with_name(".durable-binding.pending")
+    initial_journal_hash = sha256_file(journal)
+    if mode == "process-loss":
+        assert invoke("1", elapsed, 89, "after-commit") is None
+        committed = snapshot("after-cre-commit-response-loss")
+        post_commit_exit = 89
+        before_commit_exit = None
+        link_exit = None
+        cold_main_unchanged = None
+        handoff = None
+    else:
+        assert invoke("1", elapsed, 87, "link") is None
+        first = snapshot("after-product-binding-link")
+        same = binding_path.stat()
+        assert same.st_nlink == 2 and same.st_ino == staged.stat().st_ino
+        assert cre_rows() == ([], []) and sha256_file(journal) == initial_journal_hash
+        elapsed = lease_expiry(first)
+        assert invoke("2", elapsed, 88, "before-commit") is None
+        second = snapshot("after-cre-transaction-interruption")
+        assert binding_path.stat().st_ino == same.st_ino and not staged.exists()
+        assert cre_rows() == ([], [])
+        cold = journal.with_name(journal.name + "-journal")
+        with cold.open("rb") as file:
+            assert file.read(12) == bytes(12)
+        cold_main_unchanged = sha256_file(journal) == initial_journal_hash
+        assert cold_main_unchanged
+        elapsed = lease_expiry(second)
+        handoff = invoke("3", elapsed, 0)
+        assert handoff["binding_id"] == [same.st_dev, same.st_ino] and not cold.exists()
+        committed = snapshot("after-cre-first-handoff")
+        before_commit_exit = 88
+        link_exit = 87
+        post_commit_exit = None
+    effects, audit = cre_rows()
+    assert len(effects) == len(audit) == 1 and effects[0][1] == "PENDING"
+    pending = json.loads(effects[0][2])
+    assert pending["kind"] == "pending" and json.loads(audit[0][1])["evidence_sha256"] == pending["binding_sha256"]
+    if handoff is not None:
+        assert handoff["binding_sha256"] == pending["binding_sha256"]
+    assert invoke("4", elapsed, 1) == {"rejected": "PRIVATE_PREPARED_CLAIM_HELD"}
+    assert snapshot("after-cre-duplicate-refusal") == committed
+    assert cre_rows() == (effects, audit)
+    assert all(before[name] == committed[name] for name in unchanging)
+    assert not (detail / "stages/intake.json").exists()
+    return {"cre_binding_sha256": pending["binding_sha256"], "cre_pending_count": len(effects), "cre_audit_count": len(audit),
+            "cre_binding_link_exit": link_exit, "cre_before_commit_exit": before_commit_exit,
+            "cre_after_commit_exit": post_commit_exit, "cre_cold_main_unchanged": cold_main_unchanged,
+            "cre_handoff_checked_once": handoff is not None}, committed
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("binary", "archive", "architecture", "plantuml", "evidence"):
@@ -1035,6 +1199,8 @@ def main():
     exercise.add_argument("--dispatch-intent-proof", action="store_true")
     exercise.add_argument("--dispatch-intent-ack-proof", action="store_true")
     exercise.add_argument("--send-fence-proof", action="store_true")
+    exercise.add_argument("--cre-launch-boundary-proof", action="store_true")
+    exercise.add_argument("--cre-launch-commit-loss-proof", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -1080,15 +1246,21 @@ def main():
             elif args.claim_journal_proof:
                 result = rehearse_claim_journal(root, primary, peer, captured, data)
             elif any((args.claim_proof, args.reservation_proof, args.dispatch_intent_proof, args.dispatch_intent_ack_proof,
-                      args.send_fence_proof)):
+                      args.send_fence_proof, args.cre_launch_boundary_proof, args.cre_launch_commit_loss_proof)):
+                cre_mode = None
+                if args.cre_launch_boundary_proof:
+                    cre_mode = "first-handoff"
+                elif args.cre_launch_commit_loss_proof:
+                    cre_mode = "process-loss"
                 intent_mode = None
                 if args.dispatch_intent_proof:
                     intent_mode = "lost-response"
-                elif args.dispatch_intent_ack_proof or args.send_fence_proof:
+                elif args.dispatch_intent_ack_proof or args.send_fence_proof or cre_mode:
                     intent_mode = "acknowledged"
                 result = rehearse_private_claim(root, primary, peer, captured, data,
                                                 book_product=args.reservation_proof or intent_mode is not None,
-                                                dispatch_intent=intent_mode, send_fence=args.send_fence_proof)
+                                                dispatch_intent=intent_mode, send_fence=args.send_fence_proof,
+                                                cre_boundary=cre_mode)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port

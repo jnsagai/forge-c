@@ -170,6 +170,31 @@ def private_launch(env):
     return store, R.SideEffectJournal(store, pol()), binding, observe
 
 
+def test_bound_launch_keeps_legacy_digest_and_names_preparation(private_launch):
+    from dataclasses import replace
+
+    _, _, binding, _ = private_launch
+    instance = replace(binding.instance, boot_id="fixture-boot", uid=1000, network_namespace="net:[1]")
+    legacy = replace(binding, instance=instance, journal_id=(3, 5))
+    prepared = replace(legacy, preparation=R.PrivateLaunchPreparation("c" * 64, (4, 6), "d" * 64))
+    assert legacy.sha256() == "700717d4ef9b05c867dd668d8b87d7a5b466fb19914e08518d5240f99733fd99"
+    assert prepared.sha256() == "fdce574ff7ab4c41c68d189f087aa1a6774ecb60048554ba6f888c4c0d9f15ea"
+
+
+def test_private_pending_verifier_requires_exact_canonical_audit(private_launch):
+    from dataclasses import replace
+
+    store, journal, binding, _ = private_launch
+    binding = replace(binding, preparation=R.PrivateLaunchPreparation("c" * 64, (4, 6), "d" * 64))
+    with store.conn() as c:
+        assert journal.begin_private_launch_in(c, binding, lambda: None, pol())
+        journal.verify_private_pending(c, binding, pol())
+        c.execute("DROP TRIGGER cre_events_no_update")
+        c.execute("UPDATE cre_events SET ts_utc='2025-01-01T00:00:00Z'")
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.verify_private_pending(c, binding, pol())
+
+
 def test_private_launch_two_writers_commit_only_one_pending(private_launch):
     from concurrent.futures import ThreadPoolExecutor
     from dataclasses import replace

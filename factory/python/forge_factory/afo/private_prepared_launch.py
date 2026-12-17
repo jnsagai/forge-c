@@ -45,6 +45,9 @@ INPUT_CHANGED = "PRIVATE_PREPARED_INPUT_CHANGED"
 INSTANCE_CHANGED = "PRIVATE_PREPARED_INSTANCE_CHANGED"
 EXPIRED = "PRIVATE_PREPARED_EXPIRED"
 JOURNAL_UNVERIFIED = "PRIVATE_PREPARED_JOURNAL_UNVERIFIED"
+CRE_COMMIT_UNKNOWN = "PRIVATE_PREPARED_CRE_COMMIT_UNKNOWN"
+_STAGE_SLOT_CHANGED = "PRIVATE_PREPARED_INTAKE_SLOT_CHANGED"
+_HANDOFF_EXHAUSTED = "PRIVATE_PREPARED_LAUNCH_HANDOFF_EXHAUSTED"
 CLAIM_HELD = "PRIVATE_PREPARED_CLAIM_HELD"
 RESERVATION_HELD = "PRIVATE_PREPARED_RESERVATION_HELD"
 DISPATCH_INTENT_HELD = "PRIVATE_PREPARED_DISPATCH_INTENT_HELD"
@@ -580,11 +583,12 @@ def _verify_locked(snapshot, source, envelope, manifest, intent, authority_fd):
 
 
 @contextmanager
-def _prepared_launch_authority(root, source, envelope):
+def _prepared_launch_authority(root, source, envelope, *, snapshot=None):
     root, source = Path(root), Path(source)
     _require(root.anchor == "/" and root != Path("/") and ".." not in root.parts and not root.is_relative_to(source),
              BAD_MANIFEST)
-    snapshot = _Snapshot(root)
+    snapshot = _Snapshot(root) if snapshot is None else snapshot
+    _require(snapshot.root == root, INPUT_CHANGED)
     manifest = _manifest(snapshot, envelope)
     intent = Intent(root / "authority/operations.json")
     lock_id = tuple(manifest["operations"]["lock_id"])
@@ -611,12 +615,12 @@ def validate_prepared_launch(root, source, envelope):
 
 
 @contextmanager
-def _prepared_worker_authority(root, source, envelope, worker_grant):
+def _prepared_worker_authority(root, source, envelope, worker_grant, *, snapshot=None):
     """Join the signed prepared order to its current enrolled preflight worker."""
     from ..fabro.private_observation import _revalidate
     from ..lrtx.swe3_preflight_cohort import CohortAuthority, inspect_enrolled
 
-    with _prepared_launch_authority(root, source, envelope) as (evidence, root_fd, recheck, max_queued):
+    with _prepared_launch_authority(root, source, envelope, snapshot=snapshot) as (evidence, root_fd, recheck, max_queued):
         authority = Path(root) / "authority"
         policy_path = authority / "afo.yaml"
         try:
@@ -691,73 +695,125 @@ def _private_connection(path, expected, *, readonly=False):
         yield connection
 
 
-def _cre_effect_schema(connection):
+def _cre_effect_schema(connection, *, include_audit=False):
+    tables = ("cre_side_effects", "cre_events" if include_audit else "cre_side_effects")
     return [tuple(row) for row in connection.execute(
-        "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE tbl_name='cre_side_effects' ORDER BY type,name"
+        "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE tbl_name IN (?,?) ORDER BY type,name", tables,
     )]
 
 
 @cache
-def _cre_reference_schema():
+def _cre_reference_schema(include_audit=False):
     from ..reliability.store import MIGRATIONS as CRE_MIGRATIONS
 
     with closing(sqlite3.connect(":memory:")) as connection:
         for _, _, sql in CRE_MIGRATIONS:
             connection.executescript(sql)
-        return tuple(version for version, _, _ in CRE_MIGRATIONS), _cre_effect_schema(connection)
+        return tuple(version for version, _, _ in CRE_MIGRATIONS), _cre_effect_schema(connection, include_audit=include_audit)
+
+
+@dataclass(frozen=True)
+class _PrivateJournal:
+    root_fd: int
+    directory: int
+    fd: int
+    custody: _ClaimCustody
+
+    @property
+    def path(self):
+        return Path(f"/proc/self/fd/{self.directory}/incidents.sqlite3")
+
+    def check_names(self, *, allow_rollback=False):
+        folder = _private_entry(self.root_fd, "supervisor")
+        _require(folder is not None and stat.S_ISDIR(folder.st_mode) and folder.st_uid == os.getuid()
+                 and stat.S_IMODE(folder.st_mode) == 0o700
+                 and _identity(folder) == _identity(os.fstat(self.directory)) == self.custody.journal_directory_id,
+                 JOURNAL_UNVERIFIED)
+        info = _private_entry(self.directory, "incidents.sqlite3")
+        _private_file(info, code=JOURNAL_UNVERIFIED)
+        _private_file(os.fstat(self.fd), code=JOURNAL_UNVERIFIED)
+        header = os.pread(self.fd, 20, 0)
+        _require(_identity(info) == _identity(os.fstat(self.fd)) == self.custody.journal_id
+                 and header.startswith(b"SQLite format 3\x00") and header[18:20] == b"\x01\x01"
+                 and all(_private_entry(self.directory, "incidents.sqlite3" + suffix) is None for suffix in ("-wal", "-shm")),
+                 JOURNAL_UNVERIFIED)
+        rollback = _private_entry(self.directory, "incidents.sqlite3-journal")
+        if rollback is not None:
+            _require(allow_rollback, JOURNAL_UNVERIFIED)
+            _private_file(rollback, code=JOURNAL_UNVERIFIED)
+        return rollback
+
+    def check_schema(self, connection, *, include_audit=False):
+        versions, schema = _cre_reference_schema(include_audit)
+        found = tuple(row[0] for row in connection.execute(
+            "SELECT version FROM cre_schema_version ORDER BY version LIMIT ?", (len(versions) + 1,),
+        ))
+        _require(found == versions and _cre_effect_schema(connection, include_audit=include_audit) == schema, JOURNAL_UNVERIFIED)
+
+    def has_history(self, connection, attempt_id):
+        from ..reliability.recovery import _PRIVATE_LAUNCH_PREFIX
+
+        history = connection.execute("SELECT 1 FROM cre_side_effects WHERE idem_key GLOB ? LIMIT 1",
+                                     (f"{_PRIVATE_LAUNCH_PREFIX}{attempt_id}:*",)).fetchone()
+        return history is not None
+
+    def clear_cold_rollback(self):
+        found = self.check_names(allow_rollback=True)
+        if found is None:
+            return
+        name = "incidents.sqlite3-journal"
+        with os.fdopen(os.open(name, FILE_FLAGS, dir_fd=self.directory), "rb") as rollback:
+            def check_cold():
+                current = self.check_names(allow_rollback=True)
+                retained = os.fstat(rollback.fileno())
+                prefix = os.pread(rollback.fileno(), 28, 0)
+                _require(current is not None and _revision(current) == _revision(retained) == _revision(found)
+                         and len(prefix) == 28 and prefix[:12] == bytes(12), JOURNAL_UNVERIFIED)
+
+            check_cold()
+            with _private_connection(self.path, self.custody.journal_id, readonly=True) as connection:
+                connection.execute("BEGIN")
+                self.check_schema(connection, include_audit=True)
+                check_cold()
+            check_cold()
+            os.unlink(name, dir_fd=self.directory)
+            os.fsync(self.directory)
+        self.check_names()
 
 
 @contextmanager
-def _claim_journal(root_fd, custody, attempt_id):
-    """Check current journal history on the inode authorized by the signed product manifest."""
-    from ..reliability.recovery import _PRIVATE_LAUNCH_PREFIX
-
-    name = "incidents.sqlite3"
+def _journal_custody(root_fd, custody):
     _require(custody is not None, JOURNAL_UNVERIFIED)
     with ExitStack() as stack:
         try:
             directory = os.open("supervisor", DIRECTORY_FLAGS, dir_fd=root_fd)
             stack.callback(os.close, directory)
-            fd = os.open(name, FILE_FLAGS, dir_fd=directory)
+            fd = os.open("incidents.sqlite3", FILE_FLAGS, dir_fd=directory)
             stack.callback(os.close, fd)
+        except OSError as exc:
+            raise Refused(JOURNAL_UNVERIFIED) from exc
+        yield _PrivateJournal(root_fd, directory, fd, custody)
 
-            def verify_names():
-                folder = _private_entry(root_fd, "supervisor")
-                _require(folder is not None and stat.S_ISDIR(folder.st_mode) and folder.st_uid == os.getuid()
-                         and stat.S_IMODE(folder.st_mode) == 0o700
-                         and _identity(folder) == _identity(os.fstat(directory)) == custody.journal_directory_id,
-                         JOURNAL_UNVERIFIED)
-                info = _private_entry(directory, name)
-                _private_file(info, code=JOURNAL_UNVERIFIED)
-                _private_file(os.fstat(fd), code=JOURNAL_UNVERIFIED)
-                header = os.pread(fd, 20, 0)
-                _require(_identity(info) == _identity(os.fstat(fd)) == custody.journal_id
-                         and header.startswith(b"SQLite format 3\x00") and header[18:20] == b"\x01\x01"
-                         and all(_private_entry(directory, name + suffix) is None
-                                 for suffix in ("-wal", "-shm", "-journal")), JOURNAL_UNVERIFIED)
 
-            verify_names()
-            target = Path(f"/proc/self/fd/{directory}") / name
-            connection = stack.enter_context(_private_connection(target, custody.journal_id, readonly=True))
-            versions, schema = _cre_reference_schema()
+@contextmanager
+def _claim_journal(root_fd, custody, attempt_id):
+    """Check current journal history on the inode authorized by the signed product manifest."""
+    with _journal_custody(root_fd, custody) as journal, ExitStack() as stack:
+        try:
+            journal.check_names()
+            connection = stack.enter_context(_private_connection(journal.path, custody.journal_id, readonly=True))
         except (OSError, sqlite3.Error, Refused) as exc:
             raise Refused(JOURNAL_UNVERIFIED) from exc
 
         def verify():
             try:
-                verify_names()
-                found = tuple(row[0] for row in connection.execute(
-                    "SELECT version FROM cre_schema_version ORDER BY version LIMIT ?", (len(versions) + 1,)
-                ))
-                _require(found == versions and _cre_effect_schema(connection) == schema, JOURNAL_UNVERIFIED)
-                history = connection.execute(
-                    "SELECT 1 FROM cre_side_effects WHERE idem_key GLOB ? LIMIT 1",
-                    (f"{_PRIVATE_LAUNCH_PREFIX}{attempt_id}:*",),
-                ).fetchone()
-                verify_names()
+                journal.check_names()
+                journal.check_schema(connection)
+                history = journal.has_history(connection, attempt_id)
+                journal.check_names()
             except (OSError, sqlite3.Error) as exc:
                 raise Refused(JOURNAL_UNVERIFIED) from exc
-            _require(history is None, CLAIM_HELD)
+            _require(not history, CLAIM_HELD)
 
         verify()
         yield verify
@@ -769,14 +825,19 @@ def _prepared_claim_authority(root, source, envelope, worker_grant):
     with _prepared_worker_authority(root, source, envelope, worker_grant) as (evidence, root_fd, verify_worker, max_queued):
         with _claim_journal(root_fd, evidence.claim_custody, f"{evidence.order_id}-a1") as verify_journal:
             def verify():
-                start, end = verify_worker()
-                verify_journal()
-                checked_at = datetime.now(UTC)
-                _require(start <= checked_at < end, EXPIRED)
-                return checked_at, (start, end)
+                return _checked_launch_window(verify_worker, verify_journal)
 
             verify()
             yield evidence, root_fd, verify, max_queued
+
+
+def _checked_launch_window(verify_worker, verify_journal=None):
+    start, end = verify_worker()
+    if verify_journal is not None:
+        verify_journal()
+    checked_at = datetime.now(UTC)
+    _require(start <= checked_at < end, EXPIRED)
+    return checked_at, (start, end)
 
 
 def _queue_schema(connection):
@@ -1599,6 +1660,169 @@ def _acquire_private_dispatch_fence(root, source, envelope, worker_grant, owner_
         return owner.acquire_send_fence(owner_id, entering_commit=entering_commit)
 
     return _prepared_queue_action(root, source, envelope, worker_grant, acquire)
+
+
+def _pinned_cre_policy(source, revision):
+    from ..reliability import events, policy as cre_policy
+
+    path = cre_policy.POLICY_PATH
+    try:
+        raw = subprocess.check_output(["git", "show", f"{revision}:{path.relative_to(source)}"], cwd=source, timeout=5)
+        short = subprocess.check_output(["git", "rev-parse", "--short=12", revision], cwd=source, timeout=5, text=True).strip()
+        effective = cre_policy.load(path)
+        _require(canonical(effective.data) == canonical(yaml.safe_load(raw))
+                 and bool(short) and events.factory_version() == f"forge-c@{short}", INPUT_CHANGED)
+    except (OSError, ValueError, yaml.YAMLError, subprocess.SubprocessError) as exc:
+        raise Refused(INPUT_CHANGED) from exc
+    return effective
+
+
+def _read_live_send_fence(owner, fd, marker, receipt):
+    claim = _PreparedClaim(owner.evidence, owner.envelope, _identity(os.fstat(fd)))
+    fence = _PrivateSendFence(claim, owner.evidence, owner.envelope["model_profile"])
+
+    def named_queue():
+        owner._check_existing(fd, marker, 1)
+        owner._sidecars(_QUEUE_NAME)
+        _require(_private_entry(owner.directory, _QUEUE_PENDING) is None, _QUEUE_CUSTODY)
+
+    named_queue()
+    anchor = Path(f"/proc/self/fd/{owner.directory}") / _QUEUE_NAME
+    with _private_connection(anchor, _identity(os.fstat(fd)), readonly=True) as connection:
+        connection.execute("BEGIN")
+        owner._check_queue(connection, marker, expected_version=PRIVATE_SEND_FENCE_VERSION)
+        projection = fence.read(connection, PRIVATE_SEND_FENCE_VERSION)
+        _require(projection.receipt == receipt, SEND_FENCE_HELD)
+    named_queue()
+    projection.check_interval(*owner.recheck())
+    return projection
+
+
+def _verify_pending_launch(journal, binding, cre_policy):
+    from ..reliability.recovery import SideEffectJournal
+
+    journal.check_names()
+    with _private_connection(journal.path, journal.custody.journal_id, readonly=True) as reader:
+        reader.execute("BEGIN")
+        journal.check_schema(reader, include_audit=True)
+        SideEffectJournal.verify_private_pending(reader, binding, cre_policy)
+        journal.check_names()
+    journal.check_names()
+
+
+def _commit_pending_launch(journal, binding, cre_policy, check_live):
+    from ..reliability.recovery import RecoveryError, SideEffectJournal
+
+    checked_writer = entering_commit = False
+    try:
+        check_live()
+        journal.check_names()
+        with _private_connection(journal.path, journal.custody.journal_id) as writer:
+            journal.check_names()
+            writer.execute("PRAGMA synchronous=EXTRA")
+            writer.execute("PRAGMA cache_spill=OFF")
+            journal.check_schema(writer, include_audit=True)
+
+            def verify_writer():
+                nonlocal checked_writer, entering_commit
+                journal.check_names(allow_rollback=checked_writer and writer.in_transaction)
+                journal.check_schema(writer, include_audit=True)
+                if not checked_writer:
+                    _require(not journal.has_history(writer, binding.expected.attempt_id), CLAIM_HELD)
+                check_live()
+                journal.check_names(allow_rollback=checked_writer and writer.in_transaction)
+                entering_commit = checked_writer
+                checked_writer = True
+
+            _require(SideEffectJournal.begin_private_launch_in(writer, binding, verify_writer, cre_policy), CLAIM_HELD)
+        journal.check_names()
+        os.fsync(journal.directory)
+        _verify_pending_launch(journal, binding, cre_policy)
+    except (OSError, sqlite3.Error, RecoveryError, Refused) as exc:
+        if entering_commit:
+            raise QueueError(CRE_COMMIT_UNKNOWN) from exc
+        if isinstance(exc, Refused):
+            raise
+        if isinstance(exc, RecoveryError):
+            raise Refused(str(exc)) from exc
+        raise Refused(JOURNAL_UNVERIFIED) from exc
+
+
+@contextmanager
+def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_id):
+    """Keep the original operations fence through the durable, non-replayable send boundary."""
+    from ..fabro.private_observation import ExpectedRun
+    from ..reliability.recovery import PrivateLaunchBinding, PrivateLaunchPreparation, RecoveryError
+    from . import product_job
+
+    _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1", _QUEUE_UNAVAILABLE)
+    root, source = Path(root), Path(source)
+    snapshot = _Snapshot(root)
+    with ExitStack() as stack:
+        with _queue_failures():
+            authority = stack.enter_context(_prepared_worker_authority(root, source, envelope, worker_grant, snapshot=snapshot))
+            evidence, root_fd, verify_worker, max_queued = authority
+            journal = stack.enter_context(_journal_custody(root_fd, evidence.claim_custody))
+            try:
+                journal.clear_cold_rollback()
+            except (OSError, sqlite3.Error, Refused) as exc:
+                raise Refused(JOURNAL_UNVERIFIED) from exc
+            queue_directory = os.open("conductor", DIRECTORY_FLAGS, dir_fd=root_fd)
+            stack.callback(os.close, queue_directory)
+            with _claim_journal(root_fd, evidence.claim_custody, f"{evidence.order_id}-a1") as no_history:
+                acquisition = _ParkedIntake(root, root_fd, queue_directory, evidence, envelope, max_queued,
+                                           lambda: _checked_launch_window(verify_worker, no_history))
+                receipt, _ = acquisition.acquire_send_fence(owner_id)
+            owner = _ParkedIntake(root, root_fd, queue_directory, evidence, envelope, max_queued,
+                                  lambda: _checked_launch_window(verify_worker))
+            fd, marker = stack.enter_context(owner._enrolled_queue())
+            projection = _read_live_send_fence(owner, fd, marker, receipt)
+            job = projection.reservation.job
+            product = {key: job[key] for key in ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")}
+            cre_policy = _pinned_cre_policy(source, evidence.source_revision)
+            run = stack.enter_context(snapshot.directory(evidence.workspace / ".forge-run"))
+            detail = stack.enter_context(snapshot.directory(evidence.detail))
+            try:
+                os.mkdir("stages", mode=0o700, dir_fd=detail)
+            except FileExistsError:
+                pass
+            stages = stack.enter_context(snapshot.directory(evidence.detail / "stages", code=_STAGE_SLOT_CHANGED))
+            _require(_private_entry(stages, "intake.json") is None, _STAGE_SLOT_CHANGED)
+            os.fsync(stages)
+            os.fsync(detail)
+            binding_id = product_job.install(evidence.workspace, product, run_directory_fd=run)
+            expected = ExpectedRun(evidence.work_order, job["attempt_id"], job["job_id"], job["nonce"],
+                                   str(evidence.workspace), dict(evidence.file_hashes)["graph"])
+            binding = PrivateLaunchBinding(evidence.order_id, evidence.manifest_sha256, evidence.operations_epoch,
+                                           _identity(os.fstat(fd)), journal.custody.journal_id, _identity(os.fstat(stages)),
+                                           expected, evidence.instance,
+                                           PrivateLaunchPreparation(digest(receipt), binding_id, digest(product)))
+
+            def verify_live():
+                _read_live_send_fence(owner, fd, marker, receipt)
+                _require(product_job.verify_private_binding(run, product) == binding_id, product_job._BINDING_REFUSED)
+                _require(_private_entry(stages, "intake.json") is None, _STAGE_SLOT_CHANGED)
+
+            _commit_pending_launch(journal, binding, cre_policy, verify_live)
+            verify_live()
+        active, used, pid = True, False, os.getpid()
+
+        def verify_before_spawn():
+            nonlocal used
+            _require(active and not used and os.getpid() == pid, _HANDOFF_EXHAUSTED)
+            used = True
+            try:
+                _verify_pending_launch(journal, binding, cre_policy)
+            except RecoveryError as exc:
+                raise Refused(str(exc)) from exc
+            except (OSError, sqlite3.Error) as exc:
+                raise Refused(JOURNAL_UNVERIFIED) from exc
+            verify_live()
+
+        try:
+            yield binding, verify_before_spawn
+        finally:
+            active = False
 
 
 def _prepared_queue_action(root, source, envelope, worker_grant, action):
