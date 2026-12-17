@@ -190,6 +190,42 @@ def test_visible_launch_claim_with_uncertain_sync_cannot_send_on_retry(managed, 
     assert not list(case.output.iterdir())
 
 
+@pytest.mark.parametrize("final_publication", [False, True])
+def test_managed_stop_requires_original_worker_lock_at_each_commit(managed, monkeypatch, final_publication):
+    case = managed()
+    bound = service.start_gated(case.detail, case.output, case.authority, lifetime_ms=10000)
+    original_lock = case.root / "worker.lock"
+    moved = case.root.parent / "original-worker.lock"
+    observe_terminal = service._terminal
+
+    def replace_lock():
+        original_lock.rename(moved)
+        original_lock.touch(mode=0o600)
+
+    def replace_after_terminal(*args):
+        terminal = observe_terminal(*args)
+        if terminal is not None:
+            replace_lock()
+        return terminal
+
+    if final_publication:
+        monkeypatch.setattr(service, "_terminal", replace_after_terminal)
+    else:
+        replace_lock()
+    try:
+        with pytest.raises(Refused, match="PREFLIGHT_SERVICE_STOP_SCOPE_UNPROVEN"):
+            service.stop_gated(case.detail, case.output)
+        assert not (case.root / service.STOPPED).exists()
+        assert (case.root / service.STOP).exists() == final_publication
+        if not final_publication:
+            assert provider_process.identity(bound["invocation"]["process"]["pid"])["state"] != "Z"
+    finally:
+        if moved.exists():
+            moved.replace(original_lock)
+    monkeypatch.setattr(service, "_terminal", observe_terminal)
+    assert service.stop_gated(case.detail, case.output)["status"] == "STOPPED"
+
+
 @pytest.mark.parametrize("mode,reason", [
     ("v1", "SIGNED_RESOURCES_REQUIRED"), ("cpu", "CPU_RESERVATION"), ("storage", "CONTROL_BUDGET"),
     ("policy", "MANIFEST_SCOPE_CHANGED"), ("epoch", "OPERATIONS_FENCED"), ("resources", "GRANT_SCOPE"),

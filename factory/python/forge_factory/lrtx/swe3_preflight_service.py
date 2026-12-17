@@ -106,6 +106,10 @@ def _scope_state(records, native):
     return launch
 
 
+def _worker_custody(fd, launch):
+    return (progress._directory_identity(fd) == launch["worker_root_id"] and _lock_file(fd) == launch["worker_lock"])
+
+
 def _future(launch):
     if (provider_process.boot_id() != launch["manager"]["boot_id"]
             or int(time.time_ns() // 1_000_000) >= launch["intent"]["deadline_epoch_ms"]
@@ -246,7 +250,8 @@ def _bind(detail, output, authority, argv, launch):
     with cohort._authorized(detail, output, authority, enrolling=False) as session, session.locked():
         _future(launch)
         records = cohort._inventory(session.fd, service=True)
-        if _scope_state(records, session.native) != launch or STOP in records or _lock_file(session.fd) != launch["worker_lock"]:
+        if (_scope_state(records, session.native) != launch or STOP in records
+                or not _worker_custody(session.fd, launch) or list(session.lock_identity) != launch["operations_lock"]):
             raise Refused("PREFLIGHT_SERVICE_BINDING_CHANGED")
         hello = _record(records, HELLO)
         if hello is None or hello["launch_sha256"] != launch["sha256"] or hello["process"] != process:
@@ -268,13 +273,12 @@ def wait_entry(detail, output, nonce):
         with native.lock(blocking=False, single_link=True):
             records = cohort._inventory(fd, service=True)
             launch = _scope_state(records, native)
-            if (nonce != launch["intent"]["nonce"] or STOP in records or os.listdir(out)
-                    or progress._directory_identity(fd) != launch["worker_root_id"]):
+            if nonce != launch["intent"]["nonce"] or STOP in records or os.listdir(out) or not _worker_custody(fd, launch):
                 raise Refused("PREFLIGHT_SERVICE_WAIT_FENCED")
         argv = _argv(detail, output, nonce)
         proof = _observe(launch, argv)
         if (proof["pid"] != os.getpid() or proof["invocation"] != os.environ.get("INVOCATION_ID")
-                or launch["argv_sha256"] != worker.identity(argv) or _lock_file(fd) != launch["worker_lock"]):
+                or launch["argv_sha256"] != worker.identity(argv)):
             raise Refused("PREFLIGHT_SERVICE_WAIT_IDENTITY_MISMATCH")
         with worker.lease(output.parent / "worker.lock", dir_fd=fd) as owned:
             if not owned:
@@ -282,7 +286,7 @@ def wait_entry(detail, output, nonce):
             with native.lock(blocking=False, single_link=True):
                 records = cohort._inventory(fd, service=True)
                 _future(launch)
-                if _scope_state(records, native) != launch or STOP in records or _lock_file(fd) != launch["worker_lock"]:
+                if _scope_state(records, native) != launch or STOP in records or not _worker_custody(fd, launch):
                     raise Refused("PREFLIGHT_SERVICE_WAIT_FENCED")
                 _publish(fd, records, HELLO, {"launch_sha256": launch["sha256"], "process": proof}, launch["storage_limit"])
             while True:
@@ -371,6 +375,29 @@ def _observe_for_stop(launch, argv, proof):
     return True
 
 
+@contextmanager
+def _owner_fence(detail, output, launch):
+    authority = progress._common_parent(detail, output) / "authority"
+    with progress._directory(authority) as authority_fd:
+        progress._directory_identity(authority_fd)
+        intent = Intent(authority / "operations.json")
+        with intent.lock(blocking=False, dir_fd=authority_fd, lock_identity=tuple(launch["operations_lock"])):
+            yield
+
+
+def _stop_inputs(fd, native, launch):
+    records = cohort._inventory(fd, service=True)
+    if _scope_state(records, native) != launch or not _worker_custody(fd, launch):
+        raise Refused("PREFLIGHT_SERVICE_STOP_SCOPE_UNPROVEN")
+    bound = _record(records, BOUND)
+    hello = _record(records, HELLO)
+    if (not bound or not hello or bound["launch_sha256"] != launch["sha256"]
+            or bound["worker_sha256"] != hello["sha256"] or hello["launch_sha256"] != launch["sha256"]
+            or hello["process"] != bound["process"]):
+        raise Refused("PREFLIGHT_SERVICE_STOP_SCOPE_UNPROVEN")
+    return records, bound
+
+
 def stop_gated(detail, output):
     if not output.parent.name.startswith(worker.MANAGED_ROOT_PREFIX):
         raise Refused("PREFLIGHT_SERVICE_STOP_SCOPE_INVALID")
@@ -378,34 +405,23 @@ def stop_gated(detail, output):
         with native.lock(blocking=False, single_link=True):
             records = cohort._inventory(fd, service=True)
             launch = _scope_state(records, native)
-        authority = progress._common_parent(detail, output) / "authority"
-        with progress._directory(authority) as authority_fd:
-            progress._directory_identity(authority_fd)
-            intent = Intent(authority / "operations.json")
-            with intent.lock(blocking=False, dir_fd=authority_fd, lock_identity=tuple(launch["operations_lock"])):
-                with native.lock(blocking=False, single_link=True):
-                    records = cohort._inventory(fd, service=True)
-                    bound = _record(records, BOUND)
-                    hello = _record(records, HELLO)
-                    if (_scope_state(records, native) != launch or not bound or not hello or launch["worker_root_id"] != progress._directory_identity(fd)
-                            or bound["launch_sha256"] != launch["sha256"] or bound["worker_sha256"] != hello["sha256"]
-                            or hello["launch_sha256"] != launch["sha256"]
-                            or hello["process"] != bound["process"]):
-                        raise Refused("PREFLIGHT_SERVICE_STOP_SCOPE_UNPROVEN")
-                    proof = bound["process"]
-                    done = _record(records, STOPPED)
-                    if done is not None:
-                        request = _record(records, STOP)
-                        if (not request or request["invocation_sha256"] != bound["sha256"] or done["stop_sha256"] != request["sha256"]
-                                or any(done[key] != proof[key] for key in ("invocation", "cgroup", "cgroup_id"))):
-                            raise Refused("PREFLIGHT_SERVICE_STOP_RECEIPT_CHANGED")
-                        cohort._sync(fd)
-                        return {"status": "STOPPED", "receipt": done}
-                    request = _publish(fd, records, STOP, {"invocation_sha256": bound["sha256"]}, launch["storage_limit"])
-                argv = _argv(detail, output, launch["intent"]["nonce"])
-                if worker.identity(argv) != launch["argv_sha256"]:
-                    raise Refused("PREFLIGHT_SERVICE_STOP_ARGV_CHANGED")
-                _signal(launch, argv, proof)
+        with _owner_fence(detail, output, launch):
+            with native.lock(blocking=False, single_link=True):
+                records, bound = _stop_inputs(fd, native, launch)
+                proof = bound["process"]
+                done = _record(records, STOPPED)
+                if done is not None:
+                    request = _record(records, STOP)
+                    if (not request or request["invocation_sha256"] != bound["sha256"] or done["stop_sha256"] != request["sha256"]
+                            or any(done[key] != proof[key] for key in ("invocation", "cgroup", "cgroup_id"))):
+                        raise Refused("PREFLIGHT_SERVICE_STOP_RECEIPT_CHANGED")
+                    cohort._sync(fd)
+                    return {"status": "STOPPED", "receipt": done}
+                request = _publish(fd, records, STOP, {"invocation_sha256": bound["sha256"]}, launch["storage_limit"])
+            argv = _argv(detail, output, launch["intent"]["nonce"])
+            if worker.identity(argv) != launch["argv_sha256"]:
+                raise Refused("PREFLIGHT_SERVICE_STOP_ARGV_CHANGED")
+            _signal(launch, argv, proof)
     until = time.monotonic() + 2.0
     outcome = _terminal(launch, argv, proof)
     while outcome is None and time.monotonic() < until:
@@ -413,9 +429,10 @@ def stop_gated(detail, output):
         outcome = _terminal(launch, argv, proof)
     if outcome is None:
         return {"status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_TERMINAL_UNPROVEN"}
-    with progress._native(detail) as native, native.worker_output(output) as (fd, _), native.lock(blocking=False, single_link=True):
-        records = cohort._inventory(fd, service=True)
-        if _scope_state(records, native) != launch or _record(records, STOP) != request:
+    with (progress._native(detail) as native, native.worker_output(output) as (fd, _),
+          _owner_fence(detail, output, launch), native.lock(blocking=False, single_link=True)):
+        records, verified = _stop_inputs(fd, native, launch)
+        if verified != bound or _record(records, STOP) != request:
             raise Refused("PREFLIGHT_SERVICE_STOP_REQUEST_CHANGED")
         finished = _publish(fd, records, STOPPED, {"stop_sha256": request["sha256"], **outcome}, launch["storage_limit"])
         return {"status": "STOPPED", "receipt": finished}
