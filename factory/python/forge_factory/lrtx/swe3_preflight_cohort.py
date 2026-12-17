@@ -490,7 +490,7 @@ def enroll_cohort(detail, output, authority):
 
 
 @contextmanager
-def inspect_enrolled(detail, output, authority, *, operations_lock_id, expected_manifest_sha256):
+def inspect_enrolled(detail, output, authority, *, operations_lock_id, expected_manifest_sha256, capture_authority=None):
     """Read an enrolled cohort while the authenticated caller owns its original operations lock."""
     if operations_lock_id is None:
         raise Refused("PREFLIGHT_COHORT_OPERATIONS_FENCED")
@@ -505,6 +505,15 @@ def inspect_enrolled(detail, output, authority, *, operations_lock_id, expected_
             if not {MARKER, STATE} <= records.keys():
                 raise Refused("PREFLIGHT_COHORT_NOT_ENROLLED")
             _existing(records, marker, initial, session.manifest, session.settings, now=now, issued=issued)
+            if capture_authority is not None:
+                ref = authority.grant_id
+                names = {"policy": session.policy_name, "signers": "allowed-signers", "grant": f"{ref}.json",
+                         "signature": f"{ref}.sig", "revocations": "revoked.txt", "manifest": "manifest.json",
+                         "worker_policy": "worker.yaml"}
+                files = {slot: session.snapshot[name][1] if session.snapshot[name] is not None else None
+                         for slot, name in names.items()}
+                capture_authority(session.window, files, sha256_bytes(records[MARKER]),
+                                  tuple(progress._directory_identity(session.output_fd)))
 
         seconds, milliseconds = divmod(session.manifest["expires_epoch_ms"], 1000)
         manifest_end = datetime.fromtimestamp(seconds, UTC) + timedelta(milliseconds=milliseconds)

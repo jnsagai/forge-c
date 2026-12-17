@@ -140,12 +140,21 @@ def test_read_enrolled_cohort_under_its_original_operations_fence(create_case, n
     expected = identity(case.manifest)
     assert cohort.enroll_cohort(*args) == {"status": "ENROLLED", "cohort": expected}
     before = _snapshot(case)
+    captured = []
     with progress._directory(case.authority.directory) as fd:
         lock_id, _ = cohort._read(fd, "operations.lock")
         with case.intent.lock(blocking=False, dir_fd=fd, lock_identity=lock_id):
-            with cohort.inspect_enrolled(*args, operations_lock_id=lock_id, expected_manifest_sha256=expected) as (found, recheck):
+            with cohort.inspect_enrolled(*args, operations_lock_id=lock_id, expected_manifest_sha256=expected,
+                                         capture_authority=lambda *fields: captured.append(fields)) as (found, recheck):
                 assert found == expected
                 grant = json.loads((case.authority.directory / "AUTH-HET-FIXTURE.json").read_bytes())
+                window, files, marker_sha, output_id = captured[0]
+                assert window == (datetime.fromisoformat(grant["issued_utc"]), datetime.fromisoformat(grant["expires_utc"]))
+                assert files["grant"] == (case.authority.directory / "AUTH-HET-FIXTURE.json").read_bytes()
+                assert files["signature"] == (case.authority.directory / "AUTH-HET-FIXTURE.sig").read_bytes()
+                assert marker_sha == cohort.sha256_bytes(before[cohort.MARKER])
+                info = case.output.stat()
+                assert output_id == (info.st_dev, info.st_ino)
                 seconds, milliseconds = divmod(case.manifest["expires_epoch_ms"], 1000)
                 assert recheck() == (datetime.fromisoformat(grant["issued_utc"]),
                                      datetime.fromtimestamp(seconds, UTC) + timedelta(milliseconds=milliseconds))
