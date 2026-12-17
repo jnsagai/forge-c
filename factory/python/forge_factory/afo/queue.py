@@ -17,7 +17,9 @@ mirrored.
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import os
 import json
 import re
 import sqlite3
@@ -33,6 +35,8 @@ PRIORITY = {"LOW": 0, "NORMAL": 1, "HIGH": 2}
 ACTIVE_STATES = ("ADMITTED", "RUNNING", "WAITING_RECOVERY", "VALIDATING")
 PRIVATE_INTAKE_SCOPE = "SWE3_INTAKE_NO_INFERENCE"
 PRIVATE_INTAKE_OWNER = "private_prepared_store"
+PRIVATE_QUEUE_FILENAME = "private-prepared.sqlite3"
+PRIVATE_QUEUE_XATTR = "user.forge.private_prepared_queue"
 PRIVATE_CLAIM_KIND = "PRIVATE_PREPARED_CLAIM"
 PRIVATE_SCHEDULER_SCOPE = "private-prepared-scheduler"
 MIGRATIONS = [
@@ -200,13 +204,13 @@ def _prepared_claim_migration() -> str:
     owner = f"EXISTS (SELECT 1 FROM afo_control WHERE key='{PRIVATE_INTAKE_OWNER}')"
     private_insert = f"""{owner} AND EXISTS (SELECT 1 FROM afo_work_orders)
         OR EXISTS (SELECT 1 FROM afo_work_orders o WHERE o.launch_scope IS NOT NULL AND
-                   (o.order_id=NEW.order_id OR (o.tenant_scope=NEW.tenant_scope AND o.request_id=NEW.request_id)))"""
+                   (o.rowid=NEW.rowid OR o.order_id=NEW.order_id OR (o.tenant_scope=NEW.tenant_scope AND o.request_id=NEW.request_id)))"""
     schema += guard("afo_private_order_unique", "afo_work_orders", "INSERT", private_insert)
     schema += guard("afo_private_order_delete", "afo_work_orders", "DELETE", "OLD.launch_scope IS NOT NULL")
 
-    order_identity = unchanged("order_id", "tenant_scope", "request_id", "manifest_sha256", "input_manifest_ref",
+    order_identity = unchanged("rowid", "order_id", "tenant_scope", "request_id", "manifest_sha256", "input_manifest_ref",
                                "envelope", "launch_scope", "launch_envelope_sha256", "created_utc", "created_epoch")
-    order_other = unchanged("priority", "not_before_epoch", "defer_count", "terminal_reason")
+    order_other = unchanged("priority", "not_before_epoch", "defer_count", "terminal_reason", "waiting_since_epoch")
     order_claim = has_claim("""p.order_id=OLD.order_id AND NEW.version=p.order_version
         AND NEW.fencing_epoch=p.scheduler_epoch AND NEW.authorization_id=p.grant_id AND NEW.policy_sha256=p.policy_sha
         AND OLD.version+1=p.order_version""")
@@ -217,7 +221,7 @@ def _prepared_claim_migration() -> str:
               OR (OLD.state='QUEUED' AND NEW.state='ADMITTED' AND NEW.admitted_utc IS NOT NULL
                   AND {order_other} AND {order_claim}))))
         OR (OLD.launch_scope IS NULL AND EXISTS (SELECT 1 FROM afo_work_orders o WHERE o.launch_scope IS NOT NULL
-            AND (o.order_id=NEW.order_id OR (o.tenant_scope=NEW.tenant_scope AND o.request_id=NEW.request_id))))
+            AND (o.rowid=NEW.rowid OR o.order_id=NEW.order_id OR (o.tenant_scope=NEW.tenant_scope AND o.request_id=NEW.request_id))))
     """
     schema += guard("afo_private_order_parked_update", "afo_work_orders", "UPDATE", order_update)
 
@@ -229,6 +233,9 @@ def _prepared_claim_migration() -> str:
         JOIN afo_leases lease ON lease.scope='{PRIVATE_SCHEDULER_SCOPE}'
         WHERE o.order_id={new_order} AND NEW.job_id='order:'||o.order_id
           AND o.launch_scope='{PRIVATE_INTAKE_SCOPE}' AND o.state='QUEUED'
+          AND EXISTS (SELECT 1 FROM afo_control owner WHERE owner.key='{PRIVATE_INTAKE_OWNER}'
+                      AND json_extract(owner.value,'$.order_id')=o.order_id
+                      AND json_extract(owner.value,'$.envelope_sha256')=o.launch_envelope_sha256)
           AND json_extract(NEW.record,'$.schema')='forge-c/private-prepared-claim/1'
           AND json_extract(NEW.record,'$.launch_scope')=o.launch_scope
           AND json_extract(NEW.record,'$.manifest_sha256')=o.manifest_sha256
@@ -244,12 +251,14 @@ def _prepared_claim_migration() -> str:
           AND json_extract(NEW.record,'$.scheduler_expires_epoch')=lease.expires_epoch
           AND o.not_before_epoch<=lease.heartbeat_epoch)
     """
-    evidence_insert = f"""NEW.kind='{PRIVATE_CLAIM_KIND}' AND
+    evidence_row = (f"EXISTS (SELECT 1 FROM afo_execution_evidence e "
+                    f"WHERE e.rowid=NEW.rowid AND e.kind='{PRIVATE_CLAIM_KIND}')")
+    evidence_insert = f"""{evidence_row} OR (NEW.kind='{PRIVATE_CLAIM_KIND}' AND
         (EXISTS (SELECT 1 FROM afo_execution_evidence e WHERE e.kind=NEW.kind AND e.job_id=NEW.job_id)
-          OR NOT {exact_evidence})"""
+          OR NOT {exact_evidence}))"""
     schema += guard("afo_private_claim_insert", "afo_execution_evidence", "INSERT", evidence_insert)
     schema += guard("afo_private_claim_update", "afo_execution_evidence", "UPDATE",
-                    f"OLD.kind='{PRIVATE_CLAIM_KIND}' OR NEW.kind='{PRIVATE_CLAIM_KIND}'")
+                    f"OLD.kind='{PRIVATE_CLAIM_KIND}' OR NEW.kind='{PRIVATE_CLAIM_KIND}' OR {evidence_row}")
     schema += guard("afo_private_claim_delete", "afo_execution_evidence", "DELETE", f"OLD.kind='{PRIVATE_CLAIM_KIND}'")
 
     for table, field in (("afo_missions", "mission_id"), ("afo_mission_orders", "order_id")):
@@ -257,8 +266,10 @@ def _prepared_claim_migration() -> str:
             second = "lineage" if field == "mission_id" else "mission_id"
             return has_claim(f"p.{field}={row}.{field} OR p.mission_id={row}.{second}")
 
-        for action, condition in (("INSERT", frozen("NEW")), ("DELETE", frozen("OLD")),
-                                  ("UPDATE", f"{frozen('OLD')} OR {frozen('NEW')}")):
+        destination = (f"{frozen('NEW')} OR EXISTS (SELECT 1 FROM {table} existing "
+                       f"WHERE existing.rowid=NEW.rowid AND {frozen('existing')})")
+        for action, condition in (("INSERT", destination), ("DELETE", frozen("OLD")),
+                                  ("UPDATE", f"{frozen('OLD')} OR {destination}")):
             schema += guard(f"{table}_private_{action.lower()}", table, action, condition)
 
     attempt_identity = """p.order_id=NEW.order_id AND p.attempt_id=NEW.attempt_id
@@ -272,11 +283,12 @@ def _prepared_claim_migration() -> str:
         AND NEW.state='PREPARED'
         AND EXISTS (SELECT 1 FROM afo_work_orders WHERE order_id=NEW.order_id AND state='ADMITTED')
         AND NOT EXISTS (SELECT 1 FROM afo_attempts WHERE order_id=NEW.order_id OR attempt_id=NEW.attempt_id)""")
-    attempt_target = has_claim("p.attempt_id=NEW.attempt_id OR (p.order_id=NEW.order_id AND NEW.seq=1)")
+    attempt_target = has_claim("""p.attempt_id=NEW.attempt_id OR (p.order_id=NEW.order_id AND NEW.seq=1)
+        OR EXISTS (SELECT 1 FROM afo_attempts a WHERE a.rowid=NEW.rowid AND a.attempt_id=p.attempt_id)""")
     schema += guard("afo_private_attempt_parked", "afo_attempts", "INSERT",
                     f"({marked('NEW')} OR {attempt_target}) AND NOT {attempt_insert}")
     attempt_update = has_claim(f"""{attempt_identity} AND OLD.state='PREPARED' AND NEW.state='DISPATCH_PENDING'
-        AND {unchanged('attempt_id', 'order_id', 'seq', 'created_utc', 'finished_utc')}
+        AND {unchanged('rowid', 'attempt_id', 'order_id', 'seq', 'created_utc', 'finished_utc')}
         AND json_extract(NEW.record,'$.workspace_ref')='workorder:'||p.work_order
         AND json_extract(NEW.record,'$.evidence_refs')=json_array('nonce:'||p.nonce,'dispatched_epoch:'||p.dispatch_epoch)
         AND json_remove(NEW.record,'$.state','$.workspace_ref','$.evidence_refs')
@@ -297,11 +309,12 @@ def _prepared_claim_migration() -> str:
         AND EXISTS (SELECT 1 FROM afo_attempts WHERE attempt_id=p.attempt_id AND state='PREPARED')
         AND NOT EXISTS (SELECT 1 FROM afo_commands_outbox WHERE order_id=NEW.order_id OR command_id=NEW.command_id
                         OR (kind=NEW.kind AND idempotency_key=NEW.idempotency_key))""")
-    command_target = has_claim("""p.command_id=NEW.command_id
-        OR (NEW.kind='FABRO_LAUNCH' AND NEW.idempotency_key='launch:'||p.attempt_id)""")
+    command_target = has_claim("""p.command_id=NEW.command_id OR p.attempt_id=NEW.attempt_id
+        OR (NEW.kind='FABRO_LAUNCH' AND NEW.idempotency_key='launch:'||p.attempt_id)
+        OR EXISTS (SELECT 1 FROM afo_commands_outbox a WHERE a.rowid=NEW.rowid AND a.command_id=p.command_id)""")
     schema += guard("afo_private_outbox_parked", "afo_commands_outbox", "INSERT",
                     f"({marked('NEW')} OR {command_target}) AND NOT {command_insert}")
-    command_columns = ("command_id", "kind", "idempotency_key", "order_id", "attempt_id", "fencing_epoch",
+    command_columns = ("rowid", "command_id", "kind", "idempotency_key", "order_id", "attempt_id", "fencing_epoch",
                        "payload", "created_utc", "ack_ref", "retry_not_before_epoch")
     command_update = has_claim(f"""{command_identity} AND {unchanged(*command_columns)}
         AND OLD.state='PENDING' AND OLD.attempts=0 AND NEW.state='IN_FLIGHT' AND NEW.attempts=1
@@ -378,6 +391,18 @@ def _validate_intake(env: dict, *, repo: Path, approve, ordinary_submission: boo
 # same disk; with 10 s every other writer was one slow fsync away from "database is locked".
 BUSY_TIMEOUT_S = 60
 
+def _reject_private_queue(path):
+    if path.name in (PRIVATE_QUEUE_FILENAME, f".{PRIVATE_QUEUE_FILENAME}.pending"):
+        raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+    try:
+        os.getxattr(path, PRIVATE_QUEUE_XATTR)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.ENODATA, errno.ENOTSUP):
+            raise QueueError("AUTHORITATIVE_DATABASE_UNAVAILABLE") from exc
+    else:
+        raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+
+
 class Store:
     def __init__(self, path: Path | None = None, producer: str = "afo-conductor", *, must_exist: bool | None = None,
                  _prepared_connection: sqlite3.Connection | None = None):
@@ -395,6 +420,7 @@ class Store:
         self._prepared_connection = _prepared_connection
         if _prepared_connection is not None:
             return
+        _reject_private_queue(self.path)
 
         if os.environ.get("FORGE_DURABLE_AUTONOMY") == "1":
             from .host import preflight
@@ -468,6 +494,7 @@ class Store:
 
         if self._prepared_connection is not None:
             raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+        _reject_private_queue(self.path)
         if os.environ.get("FORGE_DURABLE_AUTONOMY") == "1":
             from ..common import data_root
 
@@ -481,6 +508,7 @@ class Store:
             c = sqlite3.connect(self.path.absolute().as_uri() + "?mode=rw", uri=True, timeout=BUSY_TIMEOUT_S,
                                 isolation_level=None) if existing else sqlite3.connect(
                                     self.path, timeout=BUSY_TIMEOUT_S, isolation_level=None)
+            _reject_private_queue(self.path)
             if existing:
                 self._check_existing()
         except (OSError, sqlite3.Error) as exc:
@@ -1055,6 +1083,7 @@ class Store:
 
     # -- backup / restore (T025) ---------------------------------------------------------------------------------
     def backup(self, dest: Path) -> dict:
+        _reject_private_queue(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         src = self.connect()
         try:
@@ -1069,6 +1098,8 @@ class Store:
 
     @staticmethod
     def restore(backup: Path, target: Path) -> dict:
+        _reject_private_queue(backup)
+        _reject_private_queue(target)
         c = sqlite3.connect(backup)
         ok = c.execute("PRAGMA integrity_check").fetchone()[0]
         c.close()
@@ -1097,6 +1128,7 @@ class ReadSnapshot(Store):
         import math
 
         self.path = Path(path)
+        _reject_private_queue(self.path)
         if self.path.is_symlink() or not self.path.is_file():
             raise QueueError("OBSERVATION_DATABASE_UNAVAILABLE")
         if (
@@ -1112,6 +1144,7 @@ class ReadSnapshot(Store):
     def __enter__(self):
         if self.reader is not None:
             raise QueueError("OBSERVATION_SNAPSHOT_ALREADY_OPEN")
+        _reject_private_queue(self.path)
         self.deadline = time.monotonic() + self.timeout_s
         # CAPA-214 (TIM LL L43L): a fixed 2 s busy wait failed while the guardian held a write; bounded by the deadline
         c = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=max(2, min(60, self.timeout_s)),

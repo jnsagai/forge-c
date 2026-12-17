@@ -64,6 +64,22 @@ def _rows(owner):
         }
 
 
+def test_ordinary_queue_cannot_convert_or_migrate_the_private_file(parked):
+    before = parked.path.read_bytes()
+    for open_queue in (queue.Store, lambda path: queue.Store(path, must_exist=True), queue.ReadSnapshot):
+        with pytest.raises(queue.QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+            open_queue(parked.path)
+    alias = parked.path.with_name("ordinary.sqlite3")
+    alias.hardlink_to(parked.path)
+    try:
+        with pytest.raises(queue.QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+            queue.Store(alias)
+    finally:
+        alias.unlink()
+    assert parked.path.read_bytes() == before
+    assert _rows(parked)["afo_schema_version"][-1][0] == 10
+
+
 def test_private_claim_is_one_transaction_and_replay_ignores_lease_takeover(parked):
     before = _rows(parked)
     result = parked.claim()
@@ -122,6 +138,129 @@ def test_private_claim_fsync_failure_reports_unknown_and_replays(parked, monkeyp
     assert _rows(parked) == before
 
 
+@pytest.mark.parametrize("cutoff", ["signed_authority", "lease"])
+def test_expiry_after_final_projection_rolls_back_everything(parked, monkeypatch, cutoff):
+    before = _rows(parked)
+    now, window = parked.recheck()
+    lease = prepared._PreparedClaim.lease
+    expired = False
+
+    def final_lease(self, connection, receipt):
+        nonlocal expired
+        row = lease(self, connection, receipt)
+        expired = True
+        return row
+
+    def check_time():
+        if expired and cutoff == "signed_authority":
+            raise Refused(prepared.EXPIRED)
+        return (now + timedelta(seconds=121) if expired else now), window
+
+    monkeypatch.setattr(parked, "recheck", check_time)
+    monkeypatch.setattr(prepared._PreparedClaim, "lease", final_lease)
+    with pytest.raises(Refused, match=prepared.EXPIRED if cutoff == "signed_authority" else prepared.CLAIM_HELD):
+        parked.claim()
+    assert _rows(parked) == before
+
+
+def test_commit_started_under_authority_returns_success_after_expiry(parked, monkeypatch):
+    open_connection = prepared._private_connection
+    now, window = parked.recheck()
+    passed_cutoff = False
+
+    @contextmanager
+    def slow_commit(*args, **kwargs):
+        with open_connection(*args, **kwargs) as connection:
+            class Connection:
+                def execute(self, sql, parameters=()):
+                    nonlocal passed_cutoff
+                    if sql == "COMMIT":
+                        passed_cutoff = True
+                    return connection.execute(sql, parameters)
+
+            yield Connection()
+
+    def verify():
+        if passed_cutoff:
+            raise Refused(prepared.EXPIRED)
+        return now, window
+
+    monkeypatch.setattr(prepared, "_private_connection", slow_commit)
+    monkeypatch.setattr(parked, "recheck", verify)
+    original = parked.claim()
+    assert original["status"] == "CLAIMED" and not original["replayed"] and passed_cutoff
+    rows = _rows(parked)
+    with pytest.raises(Refused, match=prepared.EXPIRED):
+        parked.claim()
+    assert _rows(parked) == rows
+
+
+def test_private_claim_replay_checks_cutoff_after_the_queue_closes(parked, monkeypatch):
+    receipt = parked.claim()
+    now, window = parked.recheck()
+    original_sync = os.fsync
+    after_close = False
+
+    def directory_sync(fd):
+        nonlocal after_close
+        if fd == parked.directory:
+            after_close = True
+        return original_sync(fd)
+
+    class ReplayClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return window[1] if after_close else now
+
+    before = _rows(parked)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(os, "fsync", directory_sync)
+        scoped.setattr(prepared, "datetime", ReplayClock)
+        with pytest.raises(Refused, match=prepared.EXPIRED):
+            parked.claim()
+    assert _rows(parked) == before
+    assert parked.claim() == {**receipt, "replayed": True}
+
+
+def test_private_claim_reports_unknown_on_authority_cleanup_after_commit(parked, monkeypatch):
+    fail_teardown = True
+
+    @contextmanager
+    def authoritative_fixture(*args):
+        yield parked.evidence, parked.root_fd, parked.recheck, parked.max_queued
+        if fail_teardown:
+            raise OSError(errno.EIO, "fixture authority cleanup failure")
+
+    monkeypatch.setattr(prepared, "_prepared_claim_authority", authoritative_fixture)
+    with pytest.raises(queue.QueueError, match=prepared.COMMIT_UNKNOWN):
+        prepared.claim_prepared_launch(parked.root, None, parked.envelope, "fixture")
+    before = _rows(parked)
+    fail_teardown = False
+    result = prepared.claim_prepared_launch(parked.root, None, parked.envelope, "fixture")
+    assert result["status"] == "CLAIMED" and result["replayed"]
+    assert _rows(parked) == before
+
+
+@pytest.mark.parametrize(("trigger", "mutation"), [
+    ("afo_private_order_delete", "DELETE FROM afo_work_orders"),
+    ("afo_private_claim_update", "UPDATE afo_execution_evidence SET record=CAST(record AS BLOB)"),
+    ("afo_missions_private_update", "UPDATE afo_missions SET record=CAST(record AS BLOB)"),
+    ("afo_private_attempt_update", "UPDATE afo_attempts SET record=CAST(record AS BLOB)"),
+    ("afo_private_outbox_update", "UPDATE afo_commands_outbox SET payload=CAST(payload AS BLOB)"),
+])
+def test_private_claim_returns_typed_hold_for_invalid_v11_projection(parked, trigger, mutation):
+    parked.claim()
+    with closing(sqlite3.connect(parked.path)) as c, c:
+        sql = c.execute("SELECT sql FROM sqlite_schema WHERE name=?", (trigger,)).fetchone()[0]
+        c.execute(f"DROP TRIGGER {trigger}")
+        c.execute(mutation)
+        c.execute(sql)
+    before = _rows(parked)
+    with pytest.raises(Refused, match=prepared.CLAIM_HELD):
+        parked.claim()
+    assert _rows(parked) == before
+
+
 def test_private_claim_does_not_recreate_missing_v11_projection(parked):
     with closing(sqlite3.connect(parked.path)) as c:
         c.execute("BEGIN IMMEDIATE")
@@ -151,6 +290,14 @@ def test_private_claim_preserves_paused_and_draining_queues(parked, setting):
     "DELETE FROM afo_work_orders",
     "DELETE FROM afo_missions WHERE mission_id LIKE 'private-native-%'",
     "UPDATE afo_execution_evidence SET sha256='different'",
+    "INSERT OR REPLACE INTO afo_execution_evidence (rowid,job_id,kind,record,sha256)"
+    " SELECT rowid,'other','OTHER','{}','x' FROM afo_execution_evidence",
+    "INSERT OR REPLACE INTO afo_missions (rowid,mission_id,lineage,record)"
+    " SELECT rowid,'replacement','replacement','{}' FROM afo_missions WHERE mission_id LIKE 'private-native-%'",
+    "UPDATE OR REPLACE afo_missions SET rowid=(SELECT rowid FROM afo_missions WHERE mission_id LIKE 'private-native-%')"
+    " WHERE mission_id='other-mission'",
+    "INSERT OR REPLACE INTO afo_mission_orders (rowid,order_id,mission_id)"
+    " SELECT rowid,'other-order','other-mission' FROM afo_mission_orders",
     "INSERT OR REPLACE INTO afo_execution_evidence SELECT * FROM afo_execution_evidence",
     "INSERT OR REPLACE INTO afo_attempts SELECT * FROM afo_attempts",
     "INSERT OR REPLACE INTO afo_commands_outbox SELECT * FROM afo_commands_outbox",

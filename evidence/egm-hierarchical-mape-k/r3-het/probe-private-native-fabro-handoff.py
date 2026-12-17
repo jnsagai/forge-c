@@ -647,13 +647,26 @@ def rehearse_private_claim(root, primary, peer, instance, data):
         if rollback.exists():
             shutil.copyfile(rollback, backup.with_name(backup.name + "-journal"))
         with closing(sqlite3.connect(backup)) as offline:
-            return {table: offline.execute(f"SELECT * FROM {table}").fetchall() for table in (
+            rows = {table: offline.execute(f"SELECT * FROM {table}").fetchall() for table in (
                 "afo_schema_version", "afo_work_orders", "afo_attempts", "afo_commands_outbox",
                 "afo_execution_evidence", "afo_missions", "afo_mission_orders", "afo_leases", "afo_lifecycle_events",
             )}
+            rows["sqlite_schema"] = offline.execute(
+                "SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name"
+            ).fetchall()
+            return rows
 
     before = snapshot("before")
     assert before["afo_schema_version"][-1][0] == 10
+    worker_grant = root / "authority" / f"{FIXTURE_WORKER_GRANT}.json"
+    original_grant = worker_grant.read_bytes()
+    try:
+        worker_grant.write_bytes(b"[]")
+        bad_grant = invoke(["-m", "forge_factory.afo.conductor"], 1)
+        assert bad_grant == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
+    finally:
+        worker_grant.write_bytes(original_grant)
+    assert snapshot("after-bad-grant") == before
     assert invoke(["-c", """
 import os
 from forge_factory.afo import conductor, queue
@@ -695,7 +708,16 @@ conductor.main()
     assert invoke(["-m", "forge_factory.afo.conductor"]) == expected
     assert submit_prepared_launch(root, REPO_ROOT, request) == (order_id, False)
     assert snapshot("after-replay") == committed
-    assert len(committed["afo_attempts"]) == len(committed["afo_commands_outbox"]) == 1
+    intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
+    stopped = invoke(["-m", "forge_factory.afo.conductor"], 1)
+    assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
+    assert snapshot("after-stop") == committed
+    attempt, = committed["afo_attempts"]
+    command, = committed["afo_commands_outbox"]
+    assert attempt[0:4] == (expected["attempt_id"], order_id, 1, "DISPATCH_PENDING")
+    assert command[0:5] == (expected["command_id"], "FABRO_LAUNCH", f"launch:{expected['attempt_id']}", order_id,
+                             expected["attempt_id"])
+    assert command[7] == "IN_FLIGHT" and json.loads(command[6])["private_claim"] == receipt
     assert len(committed["afo_missions"]) == len(committed["afo_mission_orders"]) == 1
     assert [row[3] for row in committed["afo_lifecycle_events"]] == [
         "afo.submitted", "afo.state_queued", "afo.state_admitted", "afo.attempt_prepared",
@@ -710,7 +732,8 @@ conductor.main()
     return {"schema": "forge-c/private-native-atomic-claim-proof/1", "source_revision": native["factory_revision"],
             "order_id": order_id, "input_receipt": native["input_receipt"], "claim_sha256": evidence[3],
             "pre_commit_exit": 79, "post_commit_exit": 80, "rollback_version": 10, "committed_version": 11,
-            "exact_replay": True, "attempt_state": "DISPATCH_PENDING", "command_state": "IN_FLIGHT",
+            "exact_replay": True, "malformed_worker_grant": bad_grant["rejected"], "stopped_replay": stopped["rejected"],
+            "attempt_state": "DISPATCH_PENDING", "command_state": "IN_FLIGHT",
             "prepared_files_unchanged": len(prepared_files), "worker_records_unchanged": len(worker_files),
             "cre_journal_unchanged": True, "original_runs": 0, "peer_runs": 0}
 
