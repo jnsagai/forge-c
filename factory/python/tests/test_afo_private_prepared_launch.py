@@ -131,7 +131,7 @@ def native_package(tmp_path, monkeypatch):
     worker = root / ("forge-het-managed-" + "5" * 32)
     authority = root / "authority"
     product = authority / "product"
-    key = tmp_path / "fixture-owner-key"
+    signing_key = tmp_path / "fixture-owner-key"
     denied_socket = socket.socket()
     denied_socket.bind(("127.0.0.1", 0))
     fabro_socket = socket.socket()
@@ -222,8 +222,8 @@ def native_package(tmp_path, monkeypatch):
                   "worker": {"root_name": worker.name, "cohort_manifest_sha256": heterogeneous_preflight.identity(worker_manifest)}}
         raw_policy = yaml.safe_load(policy.POLICY_PATH.read_bytes())
         raw_policy.update(mode="PILOT", authorization_ref=ref)
-        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
-        (product / "allowed-signers").write_bytes(b"fixture " + key.with_suffix(".pub").read_bytes())
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(signing_key)], check=True)
+        (product / "allowed-signers").write_bytes(b"fixture " + signing_key.with_suffix(".pub").read_bytes())
         grant = {"schema_version": "1.0", "authorization_id": ref, "approver": "fixture", "mode": "PILOT",
                  "approval_evidence_ref": "fixture:private-prepared-intake", "issued_utc": (now - timedelta(seconds=5)).isoformat(),
                  "expires_utc": expiry.isoformat(), "allowed_actions": ["submit_workorder", "launch_workorder"],
@@ -239,7 +239,7 @@ def native_package(tmp_path, monkeypatch):
             grant["policy_sha256"] = sha256_bytes(canonical(raw_policy))
             (product / "afo.yaml").write_text(yaml.safe_dump(raw_policy))
             grant_path.write_bytes(canonical(grant))
-            authz.sign(grant_path, key)
+            authz.sign(grant_path, signing_key)
 
         resign()
         yield SimpleNamespace(root=root, worker=worker, authority=authority, product=product, intent=intent, lock=lock,
@@ -251,8 +251,8 @@ def native_package(tmp_path, monkeypatch):
         os.umask(umask)
         denied_socket.close()
         fabro_socket.close()
-        key.unlink(missing_ok=True)
-        key.with_suffix(".pub").unlink(missing_ok=True)
+        signing_key.unlink(missing_ok=True)
+        signing_key.with_suffix(".pub").unlink(missing_ok=True)
         if root.exists():
             shutil.rmtree(root)
 
@@ -511,6 +511,7 @@ def test_native_intake_rechecks_authoritative_state_after_slow_checks(native_pac
 @pytest.mark.parametrize("change", ["tracked", "untracked"])
 def test_checkout_refuses_present_changes_at_the_exact_commit(tmp_path, monkeypatch, change):
     import subprocess
+    import sys
 
     from forge_factory import workorder
     from forge_factory.afo import private_prepared_launch as prepared
@@ -527,6 +528,9 @@ def test_checkout_refuses_present_changes_at_the_exact_commit(tmp_path, monkeypa
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
     monkeypatch.setattr(prepared, "REPO_ROOT", repo)
     monkeypatch.setattr(workorder, "REPO_ROOT", repo)
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    monkeypatch.setattr(sys, "pycache_prefix", str(tmp_path / "bytecode"))
+    monkeypatch.setenv("GIT_OPTIONAL_LOCKS", "0")
     monkeypatch.setenv("PYTHONPATH", str(repo / "factory/python"))
     (tracked if change == "tracked" else repo / "untracked").write_text("checkout changed at the same commit\n")
     with pytest.raises(Refused, match="PRIVATE_PREPARED_INPUT_CHANGED"):
