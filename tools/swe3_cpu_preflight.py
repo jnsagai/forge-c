@@ -94,7 +94,7 @@ def _save_attempt(path, record):
         immutable_json(Path(f"/proc/self/fd/{directory}") / path.name, record)
 
 
-def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
+def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None, store=None):
     order = load_order(detail)
     entries = list(checkpoints(detail, order))
     if boundary:
@@ -105,18 +105,25 @@ def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
     bundle = phase.open_sources(Path(order["architecture"]), Path(order["source"]))
     if bundle["handoff"]["receipt_sha256"] != order["input_receipt"]:
         raise ValueError("SWE.3 preflight admission evidence changed")
-    jar = design.plantuml_jar() if any(kind == "diagram" for kind, *_ in entries) else None
+    has_diagram = any(kind == "diagram" for kind, *_ in entries)
+    if store is not None:
+        mkdir, read, write = store.mkdir, store.read, store.write
+        jar_digest = store.jar_digest if has_diagram else None
+    else:
+        mkdir, read, write = _result_directory, _result_record, _save_result
+        jar = design.plantuml_jar() if has_diagram else None
+        jar_digest = sha256_file(jar) if jar else None
     runtime = runtime_fingerprints(Path(__file__))
-    runtime["plantuml"] = sha256_file(jar) if jar else None
+    runtime["plantuml"] = jar_digest
     identity = tasks.identity({"order": order["order_sha256"], "runtime": runtime, "entries": entries})
     location = output / order["order_sha256"]
-    if boundary:
+    if boundary and store is None:
         worker_directory(location)
         worker_directory(location / "checks")
     for path in (output, location, location / "checks"):
-        _result_directory(path)
+        mkdir(path)
     report_path = location / f"{identity}.json"
-    if (report := _result_record(report_path)) is not None:
+    if (report := read(report_path)) is not None:
         if report.get("input") != identity or report.get("order") != order["order_sha256"]:
             raise SnapshotChanged("PREFLIGHT_REPORT_SCOPE_MISMATCH")
         if boundary:
@@ -127,6 +134,8 @@ def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
             expected = [(kind, name, tasks.identity(receipt)) for kind, _, name, receipt in entries]
             if report.get("runtime") != runtime or actual != expected:
                 raise SnapshotChanged("PREFLIGHT_REPORT_SCOPE_MISMATCH")
+        if store is not None:
+            store.check_snapshot(entries, order)
         return report if not boundary else {**report, "cached_checks": len(entries), "pending_checks": 0}
 
     def binding(entry):
@@ -155,7 +164,9 @@ def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
                     issues.append(f"{position}:{issue}")
         else:
             try:
-                svg_digest = sha256_bytes(design.render_diagram(design.diagram_source(answer)))
+                text = design.diagram_source(answer)
+                svg = design.render_diagram(text) if store is None else store.render(text)
+                svg_digest = sha256_bytes(svg)
             except (OSError, RuntimeError, ValueError) as exc:
                 issues.append(str(exc))
         row = {"kind": kind, "name": name, "input": receipt_hash, "items": item_count,
@@ -163,7 +174,7 @@ def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
         sealed_row = {**row, "sha256": tasks.identity(row)}
         if boundary:
             boundary()
-        _save_result(cache, sealed_row)
+        write(cache, sealed_row)
         return sealed_row
 
     work = []
@@ -171,7 +182,7 @@ def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
     for position, entry in enumerate(entries):
         kind, _, name, _ = entry
         receipt_hash, cache = binding(entry)
-        if (record := _result_record(cache)) is not None:
+        if (record := read(cache)) is not None:
             if (record.get("kind"), record.get("name"), record.get("input")) != (kind, name, receipt_hash):
                 raise SnapshotChanged("PREFLIGHT_CACHE_SCOPE_MISMATCH")
             cached[position] = record
@@ -198,7 +209,10 @@ def _preflight(detail, output, jobs, *, checks_per_cycle=None, boundary=None):
             "runtime": runtime, "model_calls": 0, "rows": results,
             "result": "FINDINGS" if any(row["issues"] for row in results) else "PASS"}
     report = {**body, "sha256": tasks.identity(body)}
-    _save_result(report_path, report)
+    if store is not None:
+        store.write(report_path, report, entries=entries, order=order)
+    else:
+        write(report_path, report)
     return report if not boundary else {**report, "cached_checks": len(cached), "pending_checks": 0}
 
 

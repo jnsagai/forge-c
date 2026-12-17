@@ -24,6 +24,8 @@ HELLO = "managed-worker.json"
 BOUND = "managed-invocation.json"
 STOP = "managed-stop-request.json"
 STOPPED = "managed-stopped.json"
+RESULT = cohort.RESULT
+SETTLEMENT = cohort.SETTLEMENT
 RECORD_FIELDS = {
     LAUNCH: {"intent", "manager", "argv_sha256", "operations_lock", "worker_lock", "worker_root_id",
              "settings", "claim_mono_us", "activation_cutoff_mono_us", "claim_boot_ns", "claim_epoch_ns",
@@ -32,6 +34,9 @@ RECORD_FIELDS = {
     BOUND: {"launch_sha256", "worker_sha256", "process"},
     STOP: {"invocation_sha256"},
     STOPPED: {"stop_sha256", "invocation", "result", "exit_us", "cgroup", "cgroup_id"},
+    RESULT: {"launch_sha256", "invocation_sha256", "order", "status", "checked", "cached", "pending",
+             "input_sha256", "evidence_sha256", "attempt_sha256", "reason"},
+    SETTLEMENT: {"intent", "launch_sha256", "invocation_sha256", "terminal", "managed_result_sha256", "bytes_retained", "status"},
 }
 ACTIVATION_US = 2_000_000
 STARTUP_US = 1_000_000
@@ -58,18 +63,19 @@ def _template(argv):
 
 def _record_bytes(name, body):
     guarded_hello = name == HELLO and "timers" in body
-    fields = RECORD_FIELDS[name] | ({"timers"} if guarded_hello else set())
+    exit_status = name == STOPPED and "exit_code" in body
+    fields = RECORD_FIELDS[name] | ({"timers"} if guarded_hello else set()) | ({"exit_code", "exit_status"} if exit_status else set())
     if set(body) != fields:
         raise Refused("PREFLIGHT_SERVICE_RECORD_INVALID", name)
-    version = 2 if guarded_hello else 1
+    version = 2 if guarded_hello or exit_status else 1
     raw = cohort._encode({"schema": f"forge-c/swe3-preflight-{name.removeprefix('managed-').removesuffix('.json')}/{version}", **body})
     if len(raw) > cohort.SERVICE_RECORD_LIMIT:
         raise Refused("PREFLIGHT_SERVICE_RECORD_LIMIT")
     return raw
 
 
-def _record(records, name):
-    raw = records.get(name)
+def _record(records, name, intent=None):
+    raw = records.get(cohort.control_name(intent, name) if intent else name)
     if raw is None:
         return None
     body = strict_json(raw, cohort.SERVICE_RECORD_LIMIT)
@@ -78,16 +84,17 @@ def _record(records, name):
     return body
 
 
-def _publish(fd, records, name, body, limit):
+def _publish(fd, records, name, body, limit, intent=None):
     raw = _record_bytes(name, body)
-    if name in records:
-        if records[name] != raw:
+    target = cohort.control_name(intent, name) if intent else name
+    if target in records:
+        if records[target] != raw:
             raise Refused("PREFLIGHT_SERVICE_RECORD_CHANGED", name)
         cohort._sync(fd)
     else:
         if sum(map(len, records.values())) + len(raw) > limit:
             raise Refused("PREFLIGHT_SERVICE_STORAGE_EXHAUSTED")
-        cohort._write(fd, f".{name}.stage", name, raw)
+        cohort._write(fd, f".{target}.stage", target, raw)
     return strict_json(raw, cohort.SERVICE_RECORD_LIMIT)
 
 
@@ -98,15 +105,24 @@ def _lock_file(fd):
     return list(identity)
 
 
-def _scope_state(records, native):
+def _state_for_order(records, native):
     state = strict_json(records[cohort.STATE], cohort.MAX_RECORD)
     clean = {key: value for key, value in state.items() if key != "sha256"}
     if records[cohort.STATE] != cohort._encode(clean) or clean["order"] != native.order["order_sha256"]:
         raise Refused("PREFLIGHT_SERVICE_STATE_INVALID")
     marker = cohort._encode({"schema": cohort.MARKER_SCHEMA, "cohort": clean["cohort"], "order": clean["order"]})
-    if records[cohort.MARKER] != marker or not isinstance(clean["open_attempt"], dict):
+    if clean["schema"] == cohort.EXECUTION_STATE_SCHEMA:
+        cohort.historical_scope(records, clean["cohort"])
+    elif records[cohort.MARKER] != marker:
         raise Refused("PREFLIGHT_SERVICE_RESERVATION_MISSING")
-    launch = _record(records, LAUNCH)
+    return clean
+
+
+def _scope_state(records, native):
+    clean = _state_for_order(records, native)
+    if not isinstance(clean["open_attempt"], dict):
+        raise Refused("PREFLIGHT_SERVICE_RESERVATION_MISSING")
+    launch = _record(records, LAUNCH, clean["open_attempt"])
     if launch is None or launch["intent"] != clean["open_attempt"] or launch["intent"]["order"] != clean["order"]:
         raise Refused("PREFLIGHT_SERVICE_LAUNCH_MISSING")
     return launch
@@ -164,7 +180,7 @@ def _dispatch_body(session, reservation, observed, resources, argv):
         raise Refused("PREFLIGHT_SERVICE_CLOCK_CHANGED")
     remaining = reservation["deadline_epoch_ms"] * 1_000_000 - clock_wall
     boot_end = clock_boot + remaining
-    absolute = reservation["schema"] == cohort.ABSOLUTE_INTENT_SCHEMA
+    absolute = reservation["schema"] in cohort.ABSOLUTE_INTENT_SCHEMAS
     if absolute:
         remaining, boot_end = _absolute_budget(reservation, observed, clock_wall, clock_boot)
     runtime = min(reservation["runtime_ms"] * 1000, remaining // 1000 - reservation["stop_grace_ms"] * 1000
@@ -178,6 +194,10 @@ def _dispatch_body(session, reservation, observed, resources, argv):
             raise Refused("PREFLIGHT_SERVICE_ACTIVATION_BUDGET")
         # Runtime already reserves the activation margin and full stop grace.
         settings["guard_deadlines_ns"] = {"realtime": clock_wall + guard_lifetime, "boottime": clock_boot + guard_lifetime}
+    if reservation["schema"] == cohort.EXECUTION_INTENT_SCHEMA:
+        from .swe3_preflight_execution import scope
+
+        settings["execute_scope"] = scope(session)
     return {"intent": reservation, "manager": observed, "argv_sha256": worker.identity(argv),
             "operations_lock": list(session.lock_identity), "worker_lock": _lock_file(session.fd),
             "worker_root_id": progress._directory_identity(session.fd),
@@ -190,7 +210,7 @@ def _dispatch_body(session, reservation, observed, resources, argv):
 def _unchanged_manager(launch):
     if manager.manager_identity() != launch["manager"]:
         raise Refused("PREFLIGHT_SERVICE_MANAGER_CHANGED")
-    if launch["intent"]["schema"] == cohort.ABSOLUTE_INTENT_SCHEMA:
+    if launch["intent"]["schema"] in cohort.ABSOLUTE_INTENT_SCHEMAS:
         if deadline.namespace(launch["manager"]["pid"]) != launch["intent"]["reserved_time_namespace"]:
             raise Refused("PREFLIGHT_DEADLINE_NAMESPACE_CHANGED")
 
@@ -248,18 +268,18 @@ def start_gated(detail, output, authority, *, lifetime_ms):
     with cohort._authorized(detail, output, authority, enrolling=False) as session, session.locked():
         if session.manifest["schema"] not in cohort.SERVICE_MANIFEST_SCHEMAS:
             raise Refused("PREFLIGHT_SERVICE_SIGNED_RESOURCES_REQUIRED")
-        if session.manifest["schema"] == cohort.ABSOLUTE_MANIFEST_SCHEMA:
+        if session.manifest["schema"] in cohort.ABSOLUTE_MANIFEST_SCHEMAS:
             deadline._libc()
     reservation = cohort.reserve_attempt(detail, output, authority, lifetime_ms=lifetime_ms)["intent"]
     argv = _argv(detail, output, reservation["nonce"])
     with cohort._authorized(detail, output, authority, enrolling=False) as session:
         with session.locked() as (now, issued):
             records = cohort._inventory(session.fd, service=True)
-            marker, initial = cohort._initial(session.manifest, session.digest)
+            marker, initial = cohort._current_initial(session, issued)
             current = cohort._existing(records, marker, initial, session.manifest, session.settings, now=now, issued=issued)
-            if current != reservation or STOP in records:
+            if current != reservation or cohort.control_name(reservation, STOP) in records:
                 raise Refused("PREFLIGHT_SERVICE_RESERVATION_FENCED")
-            launch = _record(records, LAUNCH)
+            launch = _record(records, LAUNCH, reservation)
             if launch is None:
                 if sum(map(len, records.values())) + 6 * cohort.SERVICE_RECORD_LIMIT > session.manifest["limits"]["bytes"]:
                     raise Refused("PREFLIGHT_SERVICE_CONTROL_BUDGET")
@@ -271,7 +291,7 @@ def start_gated(detail, output, authority, *, lifetime_ms):
             with session.locked():
                 records = cohort._inventory(session.fd, service=True)
                 launch = _publish(session.fd, records, LAUNCH, _dispatch_body(session, reservation, observed, resources, argv),
-                                  session.manifest["limits"]["bytes"])
+                                  session.manifest["limits"]["bytes"], reservation)
             _future(launch)
             _unchanged_manager(launch)
             with session.locked():
@@ -292,23 +312,33 @@ def _bind(detail, output, authority, argv, launch):
     while time.monotonic() < until:
         # The worker publishes hello by atomic replacement. Observe without taking its commit lock.
         with progress._native(detail) as native, native.worker_output(output) as (fd, _):
-            if cohort._read(fd, HELLO, optional=True) is not None:
+            target = cohort.control_name(launch["intent"], HELLO) if launch else HELLO
+            if cohort._read(fd, target, optional=True) is not None:
                 break
         time.sleep(0.025)
     else:
         return {"status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_HELLO_UNAVAILABLE"}
+    reservation = launch["intent"]
+    if reservation["schema"] == cohort.EXECUTION_INTENT_SCHEMA:
+        with progress._native(detail) as native, native.worker_output(output) as (fd, _), native.lock(blocking=False, single_link=True):
+            records = cohort._inventory(fd, service=True)
+            if _record(records, BOUND, reservation):
+                _, bound = _stop_inputs(fd, native, launch)
+                cohort._sync(fd)
+                return {"status": "BOUND", "invocation": bound}
     process = _observe(launch, argv)
     with cohort._authorized(detail, output, authority, enrolling=False) as session, session.locked() as (now, issued):
         _future(launch)
         if session.manifest["schema"] not in cohort.SERVICE_MANIFEST_SCHEMAS or session.digest != launch["intent"]["cohort"]:
             raise Refused("PREFLIGHT_SERVICE_BINDING_CHANGED")
         records = cohort._inventory(session.fd, service=True)
-        marker, initial = cohort._initial(session.manifest, session.digest)
+        marker, initial = cohort._current_initial(session, issued)
         reservation = cohort._existing(records, marker, initial, session.manifest, session.settings, now=now, issued=issued)
-        if (reservation != launch["intent"] or _scope_state(records, session.native) != launch or STOP in records
+        if (reservation != launch["intent"] or _scope_state(records, session.native) != launch
+                or cohort.control_name(launch["intent"], STOP) in records
                 or not _worker_custody(session.fd, launch) or list(session.lock_identity) != launch["operations_lock"]):
             raise Refused("PREFLIGHT_SERVICE_BINDING_CHANGED")
-        hello = _record(records, HELLO)
+        hello = _record(records, HELLO, reservation)
         if hello is None or hello["launch_sha256"] != launch["sha256"] or hello["process"] != process:
             raise Refused("PREFLIGHT_SERVICE_WORKER_HELLO_CHANGED")
         cutoffs = _guard_cutoffs(launch)
@@ -323,8 +353,13 @@ def _bind(detail, output, authority, argv, launch):
                 raise Refused("PREFLIGHT_SERVICE_WORKER_LEASE_UNPROVEN")
         finally:
             os.close(lock)
+        if reservation["schema"] == cohort.EXECUTION_INTENT_SCHEMA:
+            from .swe3_preflight_execution import scope
+
+            if scope(session) != launch["settings"]["execute_scope"]:
+                raise Refused("PREFLIGHT_SERVICE_EXECUTION_SCOPE_CHANGED")
         bound = _publish(session.fd, records, BOUND, {"launch_sha256": launch["sha256"], "worker_sha256": hello["sha256"], "process": process},
-                         launch["storage_limit"])
+                         launch["storage_limit"], reservation)
         if cutoffs:
             deadline.require_future(cutoffs)
         return {"status": "BOUND", "invocation": bound}
@@ -332,7 +367,7 @@ def _bind(detail, output, authority, argv, launch):
 
 def _guard_cutoffs(launch):
     cutoffs = launch["settings"].get("guard_deadlines_ns")
-    if launch["intent"]["schema"] == cohort.ABSOLUTE_INTENT_SCHEMA:
+    if launch["intent"]["schema"] in cohort.ABSOLUTE_INTENT_SCHEMAS:
         if (not isinstance(cutoffs, dict) or cutoffs.keys() != deadline.CLOCKS.keys()
                 or any(not cohort._positive(value) for value in cutoffs.values())):
             raise Refused("PREFLIGHT_DEADLINE_GUARD_INVALID")
@@ -364,7 +399,10 @@ def wait_entry(detail, output, nonce):
         with native.lock(blocking=False, single_link=True):
             records = cohort._inventory(fd, service=True)
             launch = _scope_state(records, native)
-            if nonce != launch["intent"]["nonce"] or STOP in records or os.listdir(out) or not _worker_custody(fd, launch):
+            intent = launch["intent"]
+            execute = intent["schema"] == cohort.EXECUTION_INTENT_SCHEMA
+            if (nonce != intent["nonce"] or cohort.control_name(intent, STOP) in records
+                    or (not execute and os.listdir(out)) or not _worker_custody(fd, launch)):
                 raise Refused("PREFLIGHT_SERVICE_WAIT_FENCED")
         argv = _argv(detail, output, nonce)
         proof = _observe(launch, argv)
@@ -384,12 +422,16 @@ def wait_entry(detail, output, nonce):
                 with native.lock(blocking=False, single_link=True):
                     records = cohort._inventory(fd, service=True)
                     _future(launch)
-                    if _scope_state(records, native) != launch or STOP in records or not _worker_custody(fd, launch):
+                    if _scope_state(records, native) != launch or cohort.control_name(intent, STOP) in records or not _worker_custody(fd, launch):
                         raise Refused("PREFLIGHT_SERVICE_WAIT_FENCED")
                     hello = {"launch_sha256": launch["sha256"], "process": proof}
                     if readback:
                         hello["timers"] = readback()
-                    _publish(fd, records, HELLO, hello, launch["storage_limit"])
+                    _publish(fd, records, HELLO, hello, launch["storage_limit"], intent)
+                if execute:
+                    from .swe3_preflight_execution import run
+
+                    return run(native, output, fd, out, launch, proof)
                 while True:
                     try:
                         _future(launch)
@@ -431,8 +473,11 @@ def _terminal(launch, argv, proof):
         return None
     if not _drained(proof):
         return None
-    return {"invocation": proof["invocation"], "result": unit["Result"], "exit_us": unit["ExecMainExitTimestampMonotonic"],
-            "cgroup": proof["cgroup"], "cgroup_id": proof["cgroup_id"]}
+    terminal = {"invocation": proof["invocation"], "result": unit["Result"], "exit_us": unit["ExecMainExitTimestampMonotonic"],
+                "cgroup": proof["cgroup"], "cgroup_id": proof["cgroup_id"]}
+    if launch["intent"]["schema"] == cohort.EXECUTION_INTENT_SCHEMA:
+        terminal.update(exit_code=unit["ExecMainCode"], exit_status=unit["ExecMainStatus"])
+    return terminal
 
 
 def _signal(launch, argv, proof):
@@ -483,15 +528,15 @@ def _owner_fence(detail, output, launch):
         progress._directory_identity(authority_fd)
         intent = Intent(authority / "operations.json")
         with intent.lock(blocking=False, dir_fd=authority_fd, lock_identity=tuple(launch["operations_lock"])):
-            yield
+            yield authority_fd, intent
 
 
 def _stop_inputs(fd, native, launch):
     records = cohort._inventory(fd, service=True)
     if _scope_state(records, native) != launch or not _worker_custody(fd, launch):
         raise Refused("PREFLIGHT_SERVICE_STOP_SCOPE_UNPROVEN")
-    bound = _record(records, BOUND)
-    hello = _record(records, HELLO)
+    bound = _record(records, BOUND, launch["intent"])
+    hello = _record(records, HELLO, launch["intent"])
     if (not bound or not hello or bound["launch_sha256"] != launch["sha256"]
             or bound["worker_sha256"] != hello["sha256"] or hello["launch_sha256"] != launch["sha256"]
             or hello["process"] != bound["process"]):
@@ -506,19 +551,20 @@ def stop_gated(detail, output):
         with native.lock(blocking=False, single_link=True):
             records = cohort._inventory(fd, service=True)
             launch = _scope_state(records, native)
+            intent = launch["intent"]
         with _owner_fence(detail, output, launch):
             with native.lock(blocking=False, single_link=True):
                 records, bound = _stop_inputs(fd, native, launch)
                 proof = bound["process"]
-                done = _record(records, STOPPED)
+                done = _record(records, STOPPED, intent)
                 if done is not None:
-                    request = _record(records, STOP)
+                    request = _record(records, STOP, intent)
                     if (not request or request["invocation_sha256"] != bound["sha256"] or done["stop_sha256"] != request["sha256"]
                             or any(done[key] != proof[key] for key in ("invocation", "cgroup", "cgroup_id"))):
                         raise Refused("PREFLIGHT_SERVICE_STOP_RECEIPT_CHANGED")
                     cohort._sync(fd)
                     return {"status": "STOPPED", "receipt": done}
-                request = _publish(fd, records, STOP, {"invocation_sha256": bound["sha256"]}, launch["storage_limit"])
+                request = _publish(fd, records, STOP, {"invocation_sha256": bound["sha256"]}, launch["storage_limit"], intent)
             argv = _argv(detail, output, launch["intent"]["nonce"])
             if worker.identity(argv) != launch["argv_sha256"]:
                 raise Refused("PREFLIGHT_SERVICE_STOP_ARGV_CHANGED")
@@ -533,7 +579,14 @@ def stop_gated(detail, output):
     with (progress._native(detail) as native, native.worker_output(output) as (fd, _),
           _owner_fence(detail, output, launch), native.lock(blocking=False, single_link=True)):
         records, verified = _stop_inputs(fd, native, launch)
-        if verified != bound or _record(records, STOP) != request:
+        if verified != bound or _record(records, STOP, intent) != request:
             raise Refused("PREFLIGHT_SERVICE_STOP_REQUEST_CHANGED")
-        finished = _publish(fd, records, STOPPED, {"stop_sha256": request["sha256"], **outcome}, launch["storage_limit"])
+        finished = _publish(fd, records, STOPPED, {"stop_sha256": request["sha256"], **outcome}, launch["storage_limit"], intent)
         return {"status": "STOPPED", "receipt": finished}
+
+
+def settle_gated(detail, output):
+    """Reconcile a managed execution without making its evidence selectable."""
+    from .swe3_preflight_execution import settle
+
+    return settle(detail, output)

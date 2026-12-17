@@ -22,11 +22,16 @@ from . import heterogeneous_preflight as worker, provider_process, swe3_prefligh
 MANIFEST_SCHEMA = "forge-c/swe3-preflight-cohort-manifest/1"
 MANAGED_MANIFEST_SCHEMA = "forge-c/swe3-preflight-cohort-manifest/2"
 ABSOLUTE_MANIFEST_SCHEMA = "forge-c/swe3-preflight-cohort-manifest/3"
-SERVICE_MANIFEST_SCHEMAS = {MANAGED_MANIFEST_SCHEMA, ABSOLUTE_MANIFEST_SCHEMA}
+EXECUTION_MANIFEST_SCHEMA = "forge-c/swe3-preflight-cohort-manifest/4"
+SERVICE_MANIFEST_SCHEMAS = {MANAGED_MANIFEST_SCHEMA, ABSOLUTE_MANIFEST_SCHEMA, EXECUTION_MANIFEST_SCHEMA}
+ABSOLUTE_MANIFEST_SCHEMAS = {ABSOLUTE_MANIFEST_SCHEMA, EXECUTION_MANIFEST_SCHEMA}
 MARKER_SCHEMA = "forge-c/swe3-preflight-cohort-marker/1"
 STATE_SCHEMA = "forge-c/swe3-preflight-cohort/1"
 INTENT_SCHEMA = "forge-c/swe3-preflight-launch-intent/1"
 ABSOLUTE_INTENT_SCHEMA = "forge-c/swe3-preflight-launch-intent/2"
+EXECUTION_INTENT_SCHEMA = "forge-c/swe3-preflight-launch-intent/3"
+ABSOLUTE_INTENT_SCHEMAS = {ABSOLUTE_INTENT_SCHEMA, EXECUTION_INTENT_SCHEMA}
+EXECUTION_STATE_SCHEMA = "forge-c/swe3-preflight-cohort/2"
 CLOCK_FIELDS = ("reserved_boot_id", "reserved_boottime_ns", "reserved_time_namespace")
 BOOTSTRAP = ".managed-cohort-bootstrap.json"
 MARKER = "managed-cohort.json"
@@ -35,6 +40,10 @@ MARKER_STAGE = ".managed-cohort-marker.stage"
 STATE_STAGE = ".managed-cohort-state.stage"
 SERVICE_RECORDS = {"managed-launch.json", "managed-worker.json", "managed-invocation.json",
                    "managed-stop-request.json", "managed-stopped.json"}
+RESULT = "managed-result.json"
+SETTLEMENT = "managed-settlement.json"
+EXECUTION_RECORDS = SERVICE_RECORDS | {RESULT, SETTLEMENT}
+MAX_ATTEMPTS = 64
 SERVICE_STAGES = {f".{name}.stage" for name in SERVICE_RECORDS}
 SERVICE_RECORD_LIMIT = 16384
 LIMITS = {"attempts", "elapsed_ms", "checks", "bytes"}
@@ -106,6 +115,14 @@ def _authorization(fd, authority, root, order, output, detail):
                 or cpus != sorted(set(cpus)) or not _positive(resources["memory_max_mib"])):
             raise Refused("PREFLIGHT_COHORT_RESOURCES_INVALID")
         fields = MANIFEST_FIELDS | {"resources"}
+        if manifest["schema"] == EXECUTION_MANIFEST_SCHEMA:
+            toolchain = manifest.get("toolchain")
+            if (not isinstance(toolchain, dict) or toolchain.keys() != {"java", "java_sha256", "jar", "jar_sha256"}
+                    or any(not isinstance(toolchain[k], str) or not re.fullmatch(r"[a-f0-9]{64}", toolchain[k]) for k in ("java_sha256", "jar_sha256"))
+                    or any(not isinstance(toolchain[k], str) or not Path(toolchain[k]).is_absolute()
+                           or ".." in Path(toolchain[k]).parts for k in ("java", "jar"))):
+                raise Refused("PREFLIGHT_COHORT_TOOLCHAIN_INVALID")
+            fields |= {"toolchain"}
     else:
         fields = MANIFEST_FIELDS
     if manifest.keys() != fields:
@@ -114,6 +131,8 @@ def _authorization(fd, authority, root, order, output, detail):
     if (not isinstance(limits, dict) or limits.keys() != LIMITS or not all(_positive(value) for value in limits.values())
             or not all(_positive(manifest[key]) for key in ("operations_epoch", "expires_epoch_ms", "stop_grace_ms"))):
         raise Refused("PREFLIGHT_COHORT_LIMITS_INVALID")
+    if manifest["schema"] == EXECUTION_MANIFEST_SCHEMA and limits["attempts"] > MAX_ATTEMPTS:
+        raise Refused("PREFLIGHT_COHORT_ATTEMPT_LIMIT")
     effective = authority.effective
     expected = {"detail": str(detail), "output": str(output), "order_sha256": order["order_sha256"],
                 "work_order": order["work_order"], "input_receipt": order["input_receipt"],
@@ -166,6 +185,8 @@ class _AuthoritySession:
     snapshot: dict
     settings: worker.Policy
     window: tuple[datetime, datetime]
+    intent_grant: str
+    policy_name: str
 
     @contextmanager
     def locked(self):
@@ -182,7 +203,7 @@ class _AuthoritySession:
             issued_ms = (delta.days * 86400 + delta.seconds) * 1000 + (delta.microseconds + 999) // 1000
             if not self.window[0] <= now < self.window[1] or not issued_ms <= now_ms < self.manifest["expires_epoch_ms"]:
                 raise Refused("PREFLIGHT_COHORT_EXPIRED")
-            if os.listdir(self.output_fd):
+            if self.manifest["schema"] != EXECUTION_MANIFEST_SCHEMA and os.listdir(self.output_fd):
                 raise Refused("PREFLIGHT_COHORT_WORKER_OUTPUT_NOT_EMPTY")
             yield now_ms, issued_ms
 
@@ -206,7 +227,7 @@ def _authorized(detail, output, authority, *, enrolling):
                     if not owned:
                         raise Refused("PREFLIGHT_COHORT_WORKER_BUSY")
                     yield _AuthoritySession(native, fd, out, authority_fd, intent, lock_identity,
-                                            manifest, digest, snapshot, settings, window)
+                                            manifest, digest, snapshot, settings, window, authority.grant_id, authority.policy_path.name)
     except Refused:
         raise
     except (OSError, KeyError, TypeError, ValueError, RuntimeError, TimeoutExpired) as exc:
@@ -220,6 +241,14 @@ def _inventory(fd, *, service=False):
         expected |= SERVICE_RECORDS | SERVICE_STAGES
         stages |= SERVICE_STAGES
     names = set(os.listdir(fd))
+    if service:
+        for name in names - expected:
+            found = re.fullmatch(r"(\.)?attempt-([1-9][0-9]?)-(managed-[a-z-]+\.json)(\.stage)?", name)
+            if (found and int(found[2]) <= MAX_ATTEMPTS and found[3] in EXECUTION_RECORDS
+                    and bool(found[1]) == bool(found[4])):
+                expected.add(name)
+                if found[1]:
+                    stages.add(name)
     if not {"worker.lock", "preflight"} <= names or names - expected:
         raise Refused("PREFLIGHT_COHORT_FOREIGN_FILES")
     _, lock = _read(fd, "worker.lock")
@@ -251,20 +280,51 @@ def _write(fd, stage, target, raw):
     _sync(fd)
 
 
-def _initial(manifest, digest):
-    marker = _encode({"schema": MARKER_SCHEMA, "cohort": digest, "order": manifest["order_sha256"]})
+def _initial(manifest, digest, *, historical=None):
+    marker = {"schema": MARKER_SCHEMA, "cohort": digest, "order": manifest["order_sha256"]}
     state = {"schema": STATE_SCHEMA, "cohort": digest, "order": manifest["order_sha256"], "generation": 0,
              "attempts_reserved": 0, "elapsed_reserved_ms": 0, "checks_reserved": 0, "bytes_retained": 0, "open_attempt": None}
-    return marker, state
+    if manifest["schema"] == EXECUTION_MANIFEST_SCHEMA:
+        state.update(schema=EXECUTION_STATE_SCHEMA, settled=[])
+        marker["historical"] = historical
+    return _encode(marker), state
 
 
-def _launch(manifest, digest, lifetime, checks, now, clock=None):
-    intent = {"schema": INTENT_SCHEMA, "cohort": digest, "order": manifest["order_sha256"], "ordinal": 1,
-            "generation": 1, "operations_epoch": manifest["operations_epoch"], "deadline_epoch_ms": now + lifetime,
+def _current_initial(session, issued):
+    historical = None
+    if session.manifest["schema"] == EXECUTION_MANIFEST_SCHEMA:
+        historical = {"manifest": session.manifest, "policy": session.snapshot["worker.yaml"][1].decode(),
+                      "issued_ms": issued, "operations_lock": list(session.lock_identity),
+                      "worker_root_id": progress._directory_identity(session.fd)}
+    return _initial(session.manifest, session.digest, historical=historical)
+
+
+def historical_scope(records, cohort_id):
+    raw = records[MARKER]
+    marker = strict_json(raw, MAX_RECORD)
+    if not isinstance(marker, dict) or not isinstance(marker.get("historical"), dict):
+        raise Refused("PREFLIGHT_COHORT_HISTORY_INVALID")
+    history = marker["historical"]
+    if history.keys() != {"manifest", "policy", "issued_ms", "operations_lock", "worker_root_id"}:
+        raise Refused("PREFLIGHT_COHORT_HISTORY_INVALID")
+    manifest, yaml_policy, issued = history["manifest"], history["policy"], history["issued_ms"]
+    if (worker.identity(manifest) != cohort_id or manifest["schema"] != EXECUTION_MANIFEST_SCHEMA
+            or sha256_bytes(yaml_policy.encode()) != manifest["worker_policy_sha256"] or not _positive(issued)):
+        raise Refused("PREFLIGHT_COHORT_HISTORY_INVALID")
+    expected, initial = _initial(manifest, cohort_id, historical=history)
+    if expected != raw:
+        raise Refused("PREFLIGHT_COHORT_HISTORY_INVALID")
+    return manifest, worker.Policy.model_validate(yaml.safe_load(yaml_policy)), issued, initial
+
+
+def _launch(manifest, digest, lifetime, checks, now, clock=None, *, ordinal=1):
+    intent = {"schema": INTENT_SCHEMA, "cohort": digest, "order": manifest["order_sha256"], "ordinal": ordinal,
+            "generation": ordinal, "operations_epoch": manifest["operations_epoch"], "deadline_epoch_ms": now + lifetime,
             "runtime_ms": lifetime - manifest["stop_grace_ms"], "stop_grace_ms": manifest["stop_grace_ms"],
-            "checks": checks, "nonce": worker.identity([digest, 1]), "unit": f"forge-swe3-preflight-{digest}-1.service"}
-    if manifest["schema"] == ABSOLUTE_MANIFEST_SCHEMA:
-        intent.update(clock, schema=ABSOLUTE_INTENT_SCHEMA)
+            "checks": checks, "nonce": worker.identity([digest, ordinal]), "unit": f"forge-swe3-preflight-{digest}-{ordinal}.service"}
+    if manifest["schema"] in ABSOLUTE_MANIFEST_SCHEMAS:
+        schema = EXECUTION_INTENT_SCHEMA if manifest["schema"] == EXECUTION_MANIFEST_SCHEMA else ABSOLUTE_INTENT_SCHEMA
+        intent.update(clock, schema=schema)
     return intent
 
 
@@ -289,7 +349,75 @@ def _reserved(initial, intent):
             "checks_reserved": intent["checks"], "open_attempt": intent}
 
 
+def control_name(intent, name):
+    if intent["schema"] == EXECUTION_INTENT_SCHEMA:
+        return f"attempt-{intent['ordinal']}-{name}"
+    return name
+
+
+def execution_room(records, output_fd, intent, order, incoming=0, *, committing=None):
+    from .swe3_preflight_execution import evidence_bytes
+
+    missing = sum(control_name(intent, name) not in records and name != committing for name in EXECUTION_RECORDS)
+    reserved = missing * SERVICE_RECORD_LIMIT + (0 if committing == STATE else MAX_RECORD)
+    return sum(map(len, records.values())) + evidence_bytes(output_fd, order) + incoming + reserved
+
+
+def _execution_state(records, marker, initial, manifest, settings, *, now, issued):
+    if records.get(MARKER) != marker or STATE not in records:
+        raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
+    state = strict_json(records[STATE], MAX_RECORD)
+    if not isinstance(state, dict) or state.keys() != initial.keys() | {"sha256"}:
+        raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
+    settled, pending = state["settled"], state["open_attempt"]
+    if not isinstance(settled, list) or len(settled) > MAX_ATTEMPTS:
+        raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
+    expected = initial.copy()
+    permitted = {MARKER, STATE}
+    previous_start = issued
+    retained = 0
+    for ordinal in range(1, len(settled) + (2 if pending is not None else 1)):
+        completed = ordinal <= len(settled)
+        row = settled[ordinal - 1] if completed else {"intent": pending}
+        if not isinstance(row, dict) or row.keys() != ({"intent", "settlement_sha256"} if completed else {"intent"}):
+            raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
+        intent = row["intent"]
+        if not isinstance(intent, dict) or not all(_positive(intent.get(key)) for key in ("runtime_ms", "stop_grace_ms", "deadline_epoch_ms", "checks")):
+            raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
+        elapsed = intent["runtime_ms"] + intent["stop_grace_ms"]
+        start = intent["deadline_epoch_ms"] - elapsed
+        limits = manifest["limits"]
+        checks = min(settings.checks_per_cycle, limits["checks"] - expected["checks_reserved"])
+        if (ordinal > limits["attempts"] or ordinal > MAX_ATTEMPTS or intent["checks"] != checks
+                or not previous_start <= start <= now or intent["deadline_epoch_ms"] > manifest["expires_epoch_ms"]
+                or elapsed > min(settings.deadline_seconds * 1000, limits["elapsed_ms"] - expected["elapsed_reserved_ms"])
+                or intent != _launch(manifest, initial["cohort"], elapsed, checks, start, _restore_clock(intent), ordinal=ordinal)):
+            raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
+        permitted |= {control_name(intent, name) for name in EXECUTION_RECORDS}
+        if completed:
+            raw = records.get(control_name(intent, SETTLEMENT))
+            receipt = strict_json(raw, MAX_RECORD) if raw is not None else None
+            if (not isinstance(receipt, dict) or receipt.get("sha256") != row["settlement_sha256"]
+                    or raw != _encode({k: v for k, v in receipt.items() if k != "sha256"})
+                    or receipt.get("intent") != intent["nonce"]):
+                raise Refused("PREFLIGHT_COHORT_SETTLEMENT_INVALID")
+            retained = receipt.get("bytes_retained")
+            if type(retained) is not int or not 0 <= retained <= limits["bytes"]:
+                raise Refused("PREFLIGHT_COHORT_SETTLEMENT_INVALID")
+        expected["generation"] = ordinal
+        expected["attempts_reserved"] = ordinal
+        expected["elapsed_reserved_ms"] += elapsed
+        expected["checks_reserved"] += checks
+        previous_start = start
+    expected.update(settled=settled, open_attempt=pending, bytes_retained=retained)
+    if records.keys() - permitted or records[STATE] != _encode(expected):
+        raise Refused("PREFLIGHT_COHORT_STATE_INVALID")
+    return expected
+
+
 def _existing(records, marker, initial, manifest, settings, *, now, issued):
+    if manifest["schema"] == EXECUTION_MANIFEST_SCHEMA:
+        return _execution_state(records, marker, initial, manifest, settings, now=now, issued=issued)["open_attempt"]
     controls = records.keys() - {MARKER, STATE}
     if (not {MARKER, STATE} <= records.keys() or records[MARKER] != marker
             or controls and (manifest["schema"] not in SERVICE_MANIFEST_SCHEMAS or controls - SERVICE_RECORDS)):
@@ -312,7 +440,7 @@ def _existing(records, marker, initial, manifest, settings, *, now, issued):
     elapsed = intent["runtime_ms"] + intent["stop_grace_ms"]
     deadline = intent["deadline_epoch_ms"]
     start = deadline - elapsed
-    clock = _restore_clock(intent) if manifest["schema"] == ABSOLUTE_MANIFEST_SCHEMA else None
+    clock = _restore_clock(intent) if manifest["schema"] in ABSOLUTE_MANIFEST_SCHEMAS else None
     expected = _launch(manifest, initial["cohort"], elapsed, intent["checks"], start, clock)
     if (intent["checks"] != min(settings.checks_per_cycle, manifest["limits"]["checks"])
             or elapsed > min(settings.deadline_seconds * 1000, manifest["limits"]["elapsed_ms"])
@@ -325,13 +453,15 @@ def _existing(records, marker, initial, manifest, settings, *, now, issued):
 def enroll_cohort(detail, output, authority):
     with _authorized(detail, output, authority, enrolling=True) as session, session.locked() as (now, issued):
         fd, manifest, digest, settings = session.fd, session.manifest, session.digest, session.settings
-        marker, initial = _initial(manifest, digest)
+        marker, initial = _current_initial(session, issued)
         zero = _encode(initial)
         records = _inventory(fd, service=manifest["schema"] in SERVICE_MANIFEST_SCHEMAS)
         if MARKER in records:
             _existing(records, marker, initial, manifest, settings, now=now, issued=issued)
             _sync(fd)
             return {"status": "EXISTING", "cohort": digest}
+        if os.listdir(session.output_fd):
+            raise Refused("PREFLIGHT_COHORT_WORKER_OUTPUT_NOT_EMPTY")
         if (records and records.get(BOOTSTRAP) != marker) or records.get(STATE, zero) != zero:
             raise Refused("PREFLIGHT_COHORT_BOOTSTRAP_INVALID")
         if len(marker) + len(zero) > manifest["limits"]["bytes"]:
@@ -348,9 +478,14 @@ def enroll_cohort(detail, output, authority):
 def reserve_attempt(detail, output, authority, *, lifetime_ms):
     with _authorized(detail, output, authority, enrolling=False) as session, session.locked() as (now, issued):
         fd, manifest, digest, settings = session.fd, session.manifest, session.digest, session.settings
-        marker, initial = _initial(manifest, digest)
+        marker, initial = _current_initial(session, issued)
         records = _inventory(fd, service=manifest["schema"] in SERVICE_MANIFEST_SCHEMAS)
-        prior = _existing(records, marker, initial, manifest, settings, now=now, issued=issued)
+        state = initial
+        if manifest["schema"] == EXECUTION_MANIFEST_SCHEMA:
+            state = _execution_state(records, marker, initial, manifest, settings, now=now, issued=issued)
+            prior = state["open_attempt"]
+        else:
+            prior = _existing(records, marker, initial, manifest, settings, now=now, issued=issued)
         if prior is not None:
             if now >= prior["deadline_epoch_ms"]:
                 raise Refused("PREFLIGHT_COHORT_OPEN_INTENT_EXPIRED")
@@ -358,17 +493,31 @@ def reserve_attempt(detail, output, authority, *, lifetime_ms):
             return {"status": "EXISTING", "intent": prior}
         limits = manifest["limits"]
         clock = None
-        if manifest["schema"] == ABSOLUTE_MANIFEST_SCHEMA:
+        if manifest["schema"] in ABSOLUTE_MANIFEST_SCHEMAS:
             sampled, clock = _reservation_clock()
             if not now <= sampled <= now + deadline.DRIFT_NS // 1_000_000:
                 raise Refused("PREFLIGHT_COHORT_CLOCK_CHANGED")
             now = sampled
         if (not _positive(lifetime_ms) or not manifest["stop_grace_ms"] < lifetime_ms
-                <= min(settings.deadline_seconds * 1000, limits["elapsed_ms"], manifest["expires_epoch_ms"] - now)):
+                <= min(settings.deadline_seconds * 1000, limits["elapsed_ms"] - state["elapsed_reserved_ms"], manifest["expires_epoch_ms"] - now)):
             raise Refused("PREFLIGHT_COHORT_LIFETIME_EXHAUSTED")
-        intent = _launch(manifest, digest, lifetime_ms, min(settings.checks_per_cycle, limits["checks"]), now, clock)
-        raw = _encode(_reserved(initial, intent))
-        if len(marker) + len(records[STATE]) + len(raw) > limits["bytes"]:
+        ordinal = state["attempts_reserved"] + 1
+        checks = min(settings.checks_per_cycle, limits["checks"] - state["checks_reserved"])
+        if ordinal > limits["attempts"] or checks <= 0:
+            raise Refused("PREFLIGHT_COHORT_ATTEMPT_OR_CHECK_LIMIT")
+        intent = _launch(manifest, digest, lifetime_ms, checks, now, clock, ordinal=ordinal)
+        if manifest["schema"] == EXECUTION_MANIFEST_SCHEMA:
+            state.update(generation=ordinal, attempts_reserved=ordinal, open_attempt=intent,
+                         elapsed_reserved_ms=state["elapsed_reserved_ms"] + lifetime_ms,
+                         checks_reserved=state["checks_reserved"] + checks)
+        else:
+            state = _reserved(initial, intent)
+        raw = _encode(state)
+        if intent["schema"] == EXECUTION_INTENT_SCHEMA:
+            used = execution_room(records, session.output_fd, intent, initial["order"], len(raw))
+        else:
+            used = sum(map(len, records.values())) + len(raw)
+        if used > limits["bytes"]:
             raise Refused("PREFLIGHT_COHORT_STORAGE_EXHAUSTED")
         _write(fd, STATE_STAGE, STATE, raw)
         return {"status": "RESERVED", "intent": intent}
