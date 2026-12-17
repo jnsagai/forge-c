@@ -1833,7 +1833,8 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
         def verify_before_spawn():
             nonlocal used
             _require(os.getpid() == pid and threading.current_thread() is owning_thread, _HANDOFF_EXHAUSTED)
-            with handoff_lock:
+            _require(handoff_lock.acquire(blocking=False), _HANDOFF_EXHAUSTED)
+            try:
                 _require(active and not used, _HANDOFF_EXHAUSTED)
                 used = True
                 try:
@@ -1844,13 +1845,19 @@ def _prepared_private_launch_effect(root, source, envelope, worker_grant, owner_
                     raise Refused(JOURNAL_UNVERIFIED) from exc
                 with _queue_failures():
                     verify_live()
+                _require(active, _HANDOFF_EXHAUSTED)
+            finally:
+                handoff_lock.release()
 
         try:
             yield binding, verify_before_spawn
         finally:
             if os.getpid() == pid:
-                with handoff_lock:
+                if threading.current_thread() is owning_thread:
                     active = False
+                else:
+                    with handoff_lock:
+                        active = False
 
 
 def _prepared_queue_action(root, source, envelope, worker_grant, action):

@@ -621,6 +621,20 @@ def test_committed_private_launch_handoff_can_be_used_only_once(launch_effect_fi
     assert _rows(owner) == active
 
 
+def test_private_launch_handoff_refuses_same_thread_reentry(launch_effect_fixture, monkeypatch):
+    owner, _, journal = launch_effect_fixture
+    original = prepared._verify_pending_launch
+    with _launch_effect(owner) as (_, verify):
+        def reenter(*args):
+            with pytest.raises(Refused, match=prepared._HANDOFF_EXHAUSTED):
+                verify()
+            original(*args)
+
+        monkeypatch.setattr(prepared, "_verify_pending_launch", reenter)
+        verify()
+    assert _journal_counts(journal) == (1, 1)
+
+
 @pytest.mark.parametrize("damage", ["binding", "slot", "audit", "after-context"])
 def test_private_handoff_rechecks_changed_inputs_and_consumes_failed_attempt(launch_effect_fixture, damage):
     owner, _, journal = launch_effect_fixture
