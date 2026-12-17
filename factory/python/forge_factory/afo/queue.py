@@ -38,6 +38,9 @@ PRIVATE_INTAKE_OWNER = "private_prepared_store"
 PRIVATE_QUEUE_FILENAME = "private-prepared.sqlite3"
 PRIVATE_QUEUE_XATTR = "user.forge.private_prepared_queue"
 PRIVATE_CLAIM_KIND = "PRIVATE_PREPARED_CLAIM"
+PRIVATE_DISPATCH_INTENT_KIND = "PRIVATE_PREPARED_DISPATCH_INTENT"
+PRIVATE_SEND_FENCE_PREFIX = "PRIVATE_PREPARED_SEND_FENCE:"
+PRIVATE_SEND_FENCE_VERSION = 12
 PRIVATE_SCHEDULER_SCOPE = "private-prepared-scheduler"
 MIGRATIONS = [
     # v1 - AFO-T016
@@ -170,7 +173,7 @@ MIGRATIONS.append(f"""
 """)
 
 
-def _prepared_claim_migration() -> str:
+def _prepared_claim_migration(*, extend_fence=False) -> str:
     """Freeze the first private claim while leaving ordinary lifecycle routes alone."""
     def marked(row):
         return f"EXISTS (SELECT 1 FROM afo_work_orders o WHERE o.order_id={row}.order_id AND o.launch_scope IS NOT NULL)"
@@ -217,12 +220,22 @@ def _prepared_claim_migration() -> str:
     order_claim = has_claim("""p.order_id=OLD.order_id AND NEW.version=p.order_version
         AND NEW.fencing_epoch=p.scheduler_epoch AND NEW.authorization_id=p.grant_id AND NEW.policy_sha256=p.policy_sha
         AND OLD.version+1=p.order_version""")
+    order_transfer = ""
+    if extend_fence:
+        order_transfer = f"""
+              OR (OLD.state='ADMITTED' AND NEW.state='ADMITTED' AND {order_other}
+                  AND {unchanged('admitted_utc', 'policy_sha256', 'authorization_id')}
+                  AND EXISTS (SELECT 1 FROM afo_private_current_transfer f
+                    JOIN afo_commands_outbox command ON command.command_id=f.command_id
+                    WHERE f.order_id=OLD.order_id AND f.previous_order_version=OLD.version
+                      AND f.order_version=NEW.version AND f.previous_scheduler_epoch=OLD.fencing_epoch
+                      AND f.scheduler_epoch=NEW.fencing_epoch AND command.fencing_epoch=OLD.fencing_epoch))"""
     order_update = f"""
         (OLD.launch_scope IS NOT NULL AND NOT ({order_identity}
             AND ((NEW.state IN ('SUBMITTED','QUEUED','PAUSED','BLOCKED')
                 AND NOT {has_claim('p.order_id=OLD.order_id')})
               OR (OLD.state='QUEUED' AND NEW.state='ADMITTED' AND NEW.admitted_utc IS NOT NULL
-                  AND {order_other} AND {order_claim}))))
+                  AND {order_other} AND {order_claim}){order_transfer})))
         OR (OLD.launch_scope IS NULL AND EXISTS (SELECT 1 FROM afo_work_orders o WHERE o.launch_scope IS NOT NULL
             AND (o.rowid=NEW.rowid OR o.order_id=NEW.order_id OR (o.tenant_scope=NEW.tenant_scope AND o.request_id=NEW.request_id))))
     """
@@ -322,6 +335,20 @@ def _prepared_claim_migration() -> str:
     command_update = has_claim(f"""{command_identity} AND {unchanged(*command_columns)}
         AND OLD.state='PENDING' AND OLD.attempts=0 AND NEW.state='IN_FLIGHT' AND NEW.attempts=1
         AND EXISTS (SELECT 1 FROM afo_attempts WHERE attempt_id=p.attempt_id AND state='PREPARED')""")
+    if extend_fence:
+        stable_command = unchanged(*(field for field in command_columns if field != 'fencing_epoch'), 'state', 'attempts')
+        command_transfer = f"""{stable_command} AND OLD.state='IN_FLIGHT' AND OLD.attempts=1
+            AND EXISTS (SELECT 1 FROM afo_private_current_transfer f
+                JOIN afo_work_orders o ON o.order_id=f.order_id
+                WHERE f.command_id=OLD.command_id AND f.attempt_id=OLD.attempt_id AND f.order_id=OLD.order_id
+                AND f.previous_scheduler_epoch=OLD.fencing_epoch AND f.scheduler_epoch=NEW.fencing_epoch
+                AND o.version=f.order_version AND o.fencing_epoch=f.scheduler_epoch)"""
+        return (_send_fence_guards(guard) + "DROP TRIGGER afo_private_order_parked_update;\n"
+                + guard("afo_private_order_parked_update", "afo_work_orders", "UPDATE", order_update)
+                + "DROP TRIGGER afo_private_outbox_update;\n"
+                + guard("afo_private_outbox_update", "afo_commands_outbox", "UPDATE",
+                        f"({marked('OLD')} OR {marked('NEW')} OR {command_target})"
+                        f" AND NOT ({command_update} OR ({command_transfer}))"))
     schema += guard("afo_private_outbox_update", "afo_commands_outbox", "UPDATE",
                     f"({marked('OLD')} OR {marked('NEW')} OR {command_target}) AND NOT {command_update}")
     schema += guard("afo_private_outbox_delete", "afo_commands_outbox", "DELETE", marked("OLD"))
@@ -329,6 +356,78 @@ def _prepared_claim_migration() -> str:
 
 
 MIGRATIONS.append(_prepared_claim_migration())
+
+
+def _send_fence_guards(guard):
+    texts = ("schema", "order_id", "attempt_id", "command_id", "job_id", "nonce", "scheduler_owner")
+    hashes = ("claim_sha256", "intent_sha256", "attempt_sha256", "previous_fence_sha256")
+    integers = ("operations_epoch", "lease_epoch", "previous_scheduler_epoch", "scheduler_epoch",
+                "previous_order_version", "order_version")
+    times = ("scheduler_heartbeat_epoch", "scheduler_expires_epoch")
+    fields = (*texts, *hashes, *integers, *times)
+    projections = ", ".join(f"json_extract(record,'$.{field}') AS {field}" for field in fields)
+    fence = f"kind GLOB '{PRIVATE_SEND_FENCE_PREFIX}*'"
+    schema = f"""
+    CREATE VIEW afo_private_send_fences AS SELECT rowid,e.job_id AS evidence_key,kind,sha256,{projections}
+        FROM afo_execution_evidence e WHERE {fence};
+    CREATE VIEW afo_private_current_transfer AS
+        SELECT f.* FROM afo_private_send_fences f JOIN afo_leases lease ON lease.scope='{PRIVATE_SCHEDULER_SCOPE}'
+          AND f.scheduler_owner=lease.owner_id AND f.scheduler_epoch=lease.epoch
+          AND f.scheduler_heartbeat_epoch=lease.heartbeat_epoch AND f.scheduler_expires_epoch=lease.expires_epoch;
+    """
+    shapes = " AND ".join(f"json_type(NEW.record,'$.{field}') IS 'text'" for field in (*texts, *hashes))
+    shapes += " AND " + " AND ".join(f"json_type(NEW.record,'$.{field}') IS 'integer'" for field in integers)
+    shapes += " AND " + " AND ".join(f"COALESCE(json_type(NEW.record,'$.{field}') IN ('real','integer'),0)" for field in times)
+    for field in hashes:
+        value = f"json_extract(NEW.record,'$.{field}')"
+        shapes += f" AND length({value})=64 AND {value} NOT GLOB '*[^0-9a-f]*'"
+    columns = ", ".join(f"'{field}'" for field in fields)
+    matches_predecessor = f"""
+      EXISTS (SELECT 1 FROM afo_private_claims p
+        JOIN afo_work_orders o ON o.order_id=p.order_id
+        JOIN afo_commands_outbox command ON command.command_id=p.command_id
+        JOIN afo_attempts a ON a.attempt_id=p.attempt_id
+        JOIN afo_execution_evidence intent ON intent.job_id=json_extract(NEW.record,'$.job_id')
+          AND intent.kind='{PRIVATE_DISPATCH_INTENT_KIND}'
+        JOIN afo_leases lease ON lease.scope='{PRIVATE_SCHEDULER_SCOPE}'
+        LEFT JOIN afo_private_send_fences prior ON prior.evidence_key=NEW.job_id AND prior.scheduler_epoch=o.fencing_epoch
+        WHERE NEW.job_id='order:'||o.order_id AND json_extract(NEW.record,'$.order_id')=o.order_id
+        AND json_extract(NEW.record,'$.attempt_id')=a.attempt_id AND json_extract(NEW.record,'$.command_id')=command.command_id
+        AND json_extract(NEW.record,'$.nonce')=p.nonce AND json_extract(NEW.record,'$.operations_epoch')=p.operations_epoch
+        AND json_extract(NEW.record,'$.claim_sha256')=p.sha256 AND json_extract(NEW.record,'$.intent_sha256')=intent.sha256
+        AND json_extract(intent.record,'$.claim_sha256')=p.sha256 AND json_extract(intent.record,'$.nonce')=p.nonce
+        AND json_extract(NEW.record,'$.lease_epoch')=json_extract(intent.record,'$.lease_epoch')
+        AND o.launch_scope='{PRIVATE_INTAKE_SCOPE}' AND o.state='ADMITTED' AND a.state='DISPATCH_PENDING'
+        AND command.state='IN_FLIGHT' AND command.attempts=1 AND command.fencing_epoch=o.fencing_epoch
+        AND NEW.kind='{PRIVATE_SEND_FENCE_PREFIX}'||lease.epoch AND lease.epoch=o.fencing_epoch+1
+        AND json_extract(NEW.record,'$.previous_scheduler_epoch')=o.fencing_epoch
+        AND json_extract(NEW.record,'$.previous_order_version')=o.version AND json_extract(NEW.record,'$.order_version')=o.version+1
+        AND json_extract(NEW.record,'$.scheduler_epoch')=lease.epoch AND json_extract(NEW.record,'$.scheduler_owner')=lease.owner_id
+        AND json_extract(NEW.record,'$.scheduler_heartbeat_epoch')=lease.heartbeat_epoch
+        AND json_extract(NEW.record,'$.scheduler_expires_epoch')=lease.expires_epoch AND lease.expires_epoch=lease.heartbeat_epoch+120
+        AND json_extract(NEW.record,'$.previous_fence_sha256')=COALESCE(prior.sha256,p.sha256)
+        AND ((prior.sha256 IS NULL AND o.fencing_epoch=p.scheduler_epoch AND o.version=p.order_version
+             AND lease.heartbeat_epoch>=json_extract(p.record,'$.scheduler_expires_epoch'))
+          OR (prior.sha256 IS NOT NULL AND prior.order_version=o.version AND lease.heartbeat_epoch>=prior.scheduler_expires_epoch)))
+    """
+    protected = f"({fence} OR kind='{PRIVATE_DISPATCH_INTENT_KIND}')"
+    target = f"""EXISTS (SELECT 1 FROM afo_execution_evidence WHERE {protected}
+        AND (rowid=NEW.rowid OR (job_id=NEW.job_id AND kind=NEW.kind)))"""
+    insert = f"""CASE WHEN typeof(NEW.record)='text' AND json_valid(NEW.record) THEN (
+        json_type(NEW.record)='object' AND {shapes}
+        AND (SELECT COUNT(*) FROM json_each(NEW.record))={len(fields)}
+        AND NOT EXISTS (SELECT 1 FROM json_each(NEW.record) WHERE key NOT IN ({columns}))
+        AND json_extract(NEW.record,'$.schema')='forge-c/private-prepared-send-fence/1'
+        AND length(NEW.sha256)=64 AND NEW.sha256 NOT GLOB '*[^0-9a-f]*'
+        AND {matches_predecessor}) ELSE 0 END"""
+    schema += guard("afo_private_send_fence_insert", "afo_execution_evidence", "INSERT",
+                    f"{target} OR NEW.kind='{PRIVATE_DISPATCH_INTENT_KIND}' OR (NEW.{fence} AND NOT ({insert}))")
+    schema += guard("afo_private_send_fence_update", "afo_execution_evidence", "UPDATE",
+                    f"{target} OR OLD.{fence} OR NEW.{fence} OR OLD.kind='{PRIVATE_DISPATCH_INTENT_KIND}'"
+                    f" OR NEW.kind='{PRIVATE_DISPATCH_INTENT_KIND}'")
+    schema += guard("afo_private_send_fence_delete", "afo_execution_evidence", "DELETE",
+                    f"OLD.{fence} OR OLD.kind='{PRIVATE_DISPATCH_INTENT_KIND}'")
+    return schema
 
 
 class QueueError(ValueError):
@@ -460,13 +559,16 @@ class Store:
 
     @staticmethod
     def _migrate(c, *, through: int | None = None) -> None:
-        if through is not None and (type(through) is not int or not 1 <= through <= len(MIGRATIONS)):
+        migrations = MIGRATIONS
+        if type(through) is int and through == PRIVATE_SEND_FENCE_VERSION:
+            migrations = [*MIGRATIONS, _prepared_claim_migration(extend_fence=True)]
+        if through is not None and (type(through) is not int or not 1 <= through <= len(migrations)):
             raise QueueError("AFO_SCHEMA_TARGET_INVALID")
         c.execute("CREATE TABLE IF NOT EXISTS afo_schema_version (version INTEGER NOT NULL, applied_utc TEXT NOT NULL)")
         have = c.execute("SELECT COALESCE(MAX(version), 0) FROM afo_schema_version").fetchone()[0]
         if through is not None and have > through:
             raise QueueError("AFO_SCHEMA_DOWNGRADE_FORBIDDEN")
-        for v, sql in enumerate(MIGRATIONS[:through], 1):
+        for v, sql in enumerate(migrations[:through], 1):
             if v > have:
                 # one statement per line end ';' (trigger bodies keep their inner '; ' on one line)
                 for stmt in (s for s in re.split(r";[ \t]*\n", sql) if s.strip()):  # inside the IMMEDIATE tx

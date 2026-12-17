@@ -147,10 +147,10 @@ def enroll_fixture_worker(root, detail, worker, cohort, now, end):
 
 
 def signed_intake(root, detail, worker, intent, epoch, native, instance, plantuml, *,
-                  enroll_worker=False, claim_journal=None):
+                  enroll_worker=False, claim_journal=None, cutoff_seconds=180):
     now = datetime.now(UTC)
-    end = now + timedelta(minutes=5)
-    cutoff = now + timedelta(minutes=3)
+    end = now + timedelta(seconds=cutoff_seconds + 120)
+    cutoff = now + timedelta(seconds=cutoff_seconds)
     cutoff_ms = int(cutoff.timestamp() * 1000)
     end_ms = int(end.timestamp() * 1000)
     policy_dir = root / "authority/product"
@@ -615,13 +615,13 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
             "afo_attempts": 0, "afo_outbox": 0}
 
 
-def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None):
+def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None, send_fence=False):
     _, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
     journal_hash = sha256_file(journal)
     request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
-                                       claim_journal=journal)
+                                       claim_journal=journal, cutoff_seconds=600 if send_fence else 180)
     envelope = root / "operator-request.json"
     envelope.write_bytes(canonical(request))
     order_id, created = submit_prepared_launch(root, REPO_ROOT, request)
@@ -713,6 +713,7 @@ conductor.main()
     assert snapshot("after-replay") == committed
     booking_evidence = {}
     dispatch_evidence = {}
+    fence_evidence = {}
     last_snapshot = committed
     last_action = None
     if book_product:
@@ -892,6 +893,9 @@ conductor.main()
                              "intent_first_response_acknowledged": first_dispatch_response is not None, "intent_replayed": True,
                              "intent_sha256": record[3], "intent_revision": 2,
                              "intent_execution_state": execution["execution_liveness"], "intent_late_refusals": late_refusals}
+    if send_fence:
+        fence_evidence, last_snapshot = rehearse_send_fence(executable, root, envelope, last_snapshot, snapshot)
+        assert not Path(job["binding"]).exists() and not (detail / "stages/intake.json").exists()
     intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
     stopped = invoke(["-m", "forge_factory.afo.conductor"], 1, action=last_action)
     assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
@@ -919,7 +923,102 @@ conductor.main()
             "exact_replay": True, "malformed_worker_grant": bad_grant["rejected"], "stopped_replay": stopped["rejected"],
             "attempt_state": "DISPATCH_PENDING", "command_state": "IN_FLIGHT",
             "prepared_files_unchanged": len(prepared_files), "worker_records_unchanged": len(worker_files),
-            "cre_journal_unchanged": True, "original_runs": 0, "peer_runs": 0, **booking_evidence, **dispatch_evidence}
+            "cre_journal_unchanged": True, "original_runs": 0, "peer_runs": 0,
+            **booking_evidence, **dispatch_evidence, **fence_evidence}
+
+
+def rehearse_send_fence(executable, root, envelope, before, snapshot):
+    child = """
+import json
+import os
+import sys
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from forge_factory.afo import private_prepared_launch as prepared
+from forge_factory.afo.durable import Refused
+from forge_factory.afo.queue import QueueError
+
+root, envelope, grant, owner, sample, stage = sys.argv[1:]
+checked_at = datetime.fromtimestamp(float(sample), UTC)
+
+class FixtureClock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return checked_at.astimezone(tz or UTC)
+
+prepared.datetime = FixtureClock
+if stage == 'before':
+    transfer = prepared._PrivateSendFence.transfer
+
+    def interrupt(*args, **kwargs):
+        transfer(*args, **kwargs)
+        os._exit(85)
+
+    prepared._PrivateSendFence.transfer = interrupt
+elif stage == 'after':
+    transaction = prepared._ParkedIntake._existing_transaction
+
+    @contextmanager
+    def lose_response(*args, **kwargs):
+        with transaction(*args, **kwargs) as result:
+            yield result
+        os._exit(86)
+
+    prepared._ParkedIntake._existing_transaction = lose_response
+arguments = (Path(root), prepared.REPO_ROOT, prepared.read_prepared_envelope(Path(envelope)), grant, owner)
+try:
+    receipt, replayed = prepared._acquire_private_dispatch_fence(*arguments)
+    assert not replayed
+    assert prepared._acquire_private_dispatch_fence(*arguments) == (receipt, True)
+except (Refused, QueueError) as exc:
+    print(json.dumps({'rejected': exc.code}))
+    raise SystemExit(1)
+print(json.dumps(receipt))
+"""
+
+    def invoke(owner, sample, expected, stage="normal"):
+        result = subprocess.run(executable + ["-c", child, str(root), str(envelope), FIXTURE_WORKER_GRANT,
+                                              owner, str(sample), stage], cwd=REPO_ROOT, capture_output=True,
+                                text=True, timeout=30, check=False)
+        assert result.returncode == expected, (result.returncode, result.stdout, result.stderr)
+        return json.loads(result.stdout) if result.stdout else None
+
+    original, = before["afo_leases"]
+    first_holder, next_holder = ("private-sender-" + char * 32 for char in ("1", "2"))
+    busy = {"rejected": "PRIVATE_PREPARED_SCHEDULER_BUSY"}
+    expires = original[3]
+    assert invoke(first_holder, expires - 1, 1) == busy
+    assert snapshot("after-active-original-fence") == before
+    assert invoke(first_holder, expires, 85, "before") is None
+    assert snapshot("after-interrupted-transfer") == before
+    assert invoke(first_holder, expires, 86, "after") is None
+    committed = snapshot("transfer-committed")
+    assert {name for name in before if before[name] != committed[name]} == {
+        "afo_schema_version", "afo_execution_evidence", "afo_leases", "afo_work_orders", "afo_commands_outbox", "sqlite_schema",
+    }
+    row, = [row for row in committed["afo_execution_evidence"] if row[1].startswith("PRIVATE_PREPARED_SEND_FENCE:")]
+    first = json.loads(row[2])
+    assert first["scheduler_owner"] == first_holder and first["scheduler_epoch"] == original[2] + 1
+    assert first["previous_scheduler_epoch"] == original[2] and digest(first) == row[3]
+    assert invoke(next_holder, expires, 1) == busy
+    assert snapshot("after-active-first-fence") == committed
+    successor = invoke(next_holder, first["scheduler_expires_epoch"], 0)
+    complete = snapshot("successor-transfer")
+    assert {name for name in committed if committed[name] != complete[name]} == {
+        "afo_execution_evidence", "afo_leases", "afo_work_orders", "afo_commands_outbox",
+    }
+    assert (successor["previous_fence_sha256"], successor["scheduler_epoch"], successor["order_version"]) == (
+        digest(first), first["scheduler_epoch"] + 1, first["order_version"] + 1,
+    )
+    for field in ("order_id", "attempt_id", "command_id", "job_id", "nonce", "lease_epoch", "operations_epoch",
+                  "claim_sha256", "intent_sha256", "attempt_sha256"):
+        assert successor[field] == first[field]
+    assert invoke(first_holder, successor["scheduler_heartbeat_epoch"], 1) == busy
+    assert snapshot("after-stale-sender") == complete
+    return {"transfer_pre_commit_exit": 85, "transfer_post_commit_exit": 86, "transfer_replayed": True,
+            "original_scheduler_epoch": original[2], "successor_scheduler_epoch": successor["scheduler_epoch"],
+            "successor_order_version": successor["order_version"], "successor_fence_sha256": digest(successor)}, complete
 
 
 def main():
@@ -935,6 +1034,7 @@ def main():
     exercise.add_argument("--reservation-proof", action="store_true")
     exercise.add_argument("--dispatch-intent-proof", action="store_true")
     exercise.add_argument("--dispatch-intent-ack-proof", action="store_true")
+    exercise.add_argument("--send-fence-proof", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     binary = args.binary.resolve(strict=True)
@@ -979,15 +1079,16 @@ def main():
                 result = rehearse_worker_proof(root, primary, peer, captured, data)
             elif args.claim_journal_proof:
                 result = rehearse_claim_journal(root, primary, peer, captured, data)
-            elif any((args.claim_proof, args.reservation_proof, args.dispatch_intent_proof, args.dispatch_intent_ack_proof)):
+            elif any((args.claim_proof, args.reservation_proof, args.dispatch_intent_proof, args.dispatch_intent_ack_proof,
+                      args.send_fence_proof)):
                 intent_mode = None
                 if args.dispatch_intent_proof:
                     intent_mode = "lost-response"
-                elif args.dispatch_intent_ack_proof:
+                elif args.dispatch_intent_ack_proof or args.send_fence_proof:
                     intent_mode = "acknowledged"
                 result = rehearse_private_claim(root, primary, peer, captured, data,
                                                 book_product=args.reservation_proof or intent_mode is not None,
-                                                dispatch_intent=intent_mode)
+                                                dispatch_intent=intent_mode, send_fence=args.send_fence_proof)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
         result["denied_provider_port"] = port

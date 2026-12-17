@@ -1,6 +1,7 @@
 """Private queue transaction controls. Signed runtime coverage uses the disposable Fabro probe."""
 
 import errno
+import hashlib
 import json
 import os
 import sqlite3
@@ -14,6 +15,9 @@ from forge_factory.afo import conductor, private_prepared_launch as prepared, qu
 from forge_factory.afo.durable import Refused
 from forge_factory.afo.execution_lifecycle import Executions
 from forge_factory.fabro.private_observation import PrivateFabroInstance
+
+SENDER_ONE = "private-sender-" + "1" * 32
+SENDER_TWO = "private-sender-" + "2" * 32
 
 
 @pytest.fixture
@@ -513,6 +517,242 @@ def test_dispatch_intent_allows_a_matching_elapsed_scheduler_lease(parked, monke
     result = parked.prepare_dispatch()
     assert not result["replayed"]
     assert parked.prepare_dispatch() == {**result, "replayed": True}
+
+
+@pytest.fixture
+def prepared_sender(parked, monkeypatch):
+    from dataclasses import replace
+
+    now, window = parked.recheck()
+    end = now + timedelta(minutes=8)
+    parked.evidence.deadline_epoch_ms = int(end.timestamp() * 1000)
+    parked.evidence.product = replace(parked.evidence.product, wall_seconds=400)
+    clock = SimpleNamespace(now=now, window=(window[0], end))
+
+    class FenceClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.now
+
+    monkeypatch.setattr(parked, "recheck", lambda: (clock.now, clock.window))
+    monkeypatch.setattr(prepared, "datetime", FenceClock)
+    parked.claim()
+    parked.reserve_product()
+    parked.prepare_dispatch()
+    return parked, clock
+
+
+def _advance_to_lease_expiry(owner, clock):
+    lease, = _rows(owner)["afo_leases"]
+    clock.now = datetime.fromtimestamp(lease[3], UTC)
+
+
+def test_sender_transfer_preserves_v11_schema_and_existing_only_ordinary_open(tmp_path):
+    ordinary = queue.Store(tmp_path / "ordinary-afo.sqlite3")
+    assert queue.Store(ordinary.path, must_exist=True).schema_version() == 11
+    with closing(sqlite3.connect(ordinary.path)) as c:
+        rows = c.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name").fetchall()
+    result = hashlib.sha256(json.dumps(rows, ensure_ascii=True, separators=(",", ":")).encode()).hexdigest()
+    assert result == "0d9aaa270a49edf47591d7434358c72827beaa3838a51a63b29791b0e2b3980f"
+
+
+def test_sender_transfer_advances_only_bound_lease_and_outbox_and_replays(prepared_sender):
+    owner, clock = prepared_sender
+    original = _rows(owner)
+    with pytest.raises(Refused, match=prepared.SCHEDULER_BUSY):
+        owner.acquire_send_fence(SENDER_ONE)
+    assert _rows(owner) == original
+    _advance_to_lease_expiry(owner, clock)
+    first, replayed = owner.acquire_send_fence(SENDER_ONE)
+    assert not replayed and first["scheduler_epoch"] == 2 and first["previous_scheduler_epoch"] == 1
+    assert first["order_version"] == first["previous_order_version"] + 1 and first["lease_epoch"] == 1
+    assert first["scheduler_heartbeat_epoch"] == clock.now.timestamp()
+    after = _rows(owner)
+    assert {name for name in after if original[name] != after[name]} == {
+        "afo_schema_version", "afo_work_orders", "afo_commands_outbox", "afo_leases", "afo_execution_evidence",
+    }
+    assert after["afo_schema_version"][-1][0] == 12
+    assert owner.acquire_send_fence(SENDER_ONE) == (first, True)
+    with pytest.raises(Refused, match=prepared.SCHEDULER_BUSY):
+        owner.acquire_send_fence(SENDER_TWO)
+    for action in (owner.claim, owner.reserve_product, owner.prepare_dispatch):
+        with pytest.raises(Refused, match=prepared.CLAIM_HELD):
+            action()
+    assert owner.submit() == (first["order_id"], False)
+    assert _rows(owner) == after
+    _advance_to_lease_expiry(owner, clock)
+    successor, replayed = owner.acquire_send_fence(SENDER_TWO)
+    assert not replayed and successor["scheduler_epoch"] == 3
+    assert successor["previous_fence_sha256"] == prepared.digest(first)
+    assert (successor["job_id"], successor["nonce"], successor["lease_epoch"]) == (first["job_id"], first["nonce"], 1)
+    final = _rows(owner)
+    with pytest.raises(Refused, match=prepared.SCHEDULER_BUSY):
+        owner.acquire_send_fence(SENDER_ONE)
+    assert owner.acquire_send_fence(SENDER_TWO) == (successor, True)
+    assert _rows(owner) == final
+
+
+def test_sender_with_elapsed_lease_can_reacquire_with_new_epoch(prepared_sender):
+    owner, clock = prepared_sender
+    _advance_to_lease_expiry(owner, clock)
+    first, _ = owner.acquire_send_fence(SENDER_ONE)
+    _advance_to_lease_expiry(owner, clock)
+    later, replayed = owner.acquire_send_fence(SENDER_ONE)
+    assert not replayed and later["scheduler_epoch"] == first["scheduler_epoch"] + 1
+
+
+def test_sender_hold_when_clock_rewinds_behind_intent(prepared_sender):
+    owner, clock = prepared_sender
+    clock.now -= timedelta(seconds=1)
+    before = _rows(owner)
+    with pytest.raises(Refused, match=prepared.SEND_FENCE_HELD):
+        owner.acquire_send_fence(SENDER_ONE)
+    assert _rows(owner) == before
+
+
+@pytest.mark.parametrize("mutation", [
+    "UPDATE afo_leases SET heartbeat_epoch=heartbeat_epoch+1",
+    "UPDATE afo_leases SET owner_id='unproven-holder'",
+    "UPDATE afo_leases SET epoch=epoch+1",
+])
+def test_sender_holds_when_persisted_predecessor_lease_changes(prepared_sender, mutation):
+    owner, clock = prepared_sender
+    _advance_to_lease_expiry(owner, clock)
+    with closing(sqlite3.connect(owner.path)) as c, c:
+        c.execute(mutation)
+    before = _rows(owner)
+    with pytest.raises(Refused, match=prepared.SEND_FENCE_HELD):
+        owner.acquire_send_fence(SENDER_ONE)
+    assert _rows(owner) == before
+
+
+def test_sender_refuses_v12_migration_without_a_transfer(prepared_sender):
+    owner, clock = prepared_sender
+    _advance_to_lease_expiry(owner, clock)
+    with closing(sqlite3.connect(owner.path)) as c, c:
+        c.execute("BEGIN IMMEDIATE")
+        queue.Store._migrate(c, through=12)
+    before = _rows(owner)
+    with pytest.raises(Refused, match=prepared.SEND_FENCE_HELD):
+        owner.acquire_send_fence(SENDER_ONE)
+    assert _rows(owner) == before
+
+
+@pytest.mark.parametrize("damage", ["noncanonical", "wrong-type", "wrong-intent", "wrong-attempt", "wrong-predecessor"])
+def test_sender_checks_the_transfer_record_beyond_its_stored_digest(prepared_sender, damage):
+    owner, clock = prepared_sender
+    _advance_to_lease_expiry(owner, clock)
+    receipt, _ = owner.acquire_send_fence(SENDER_ONE)
+    if damage == "noncanonical":
+        damaged = json.dumps(receipt, sort_keys=True)
+    else:
+        field, value = {
+            "wrong-type": ("lease_epoch", True), "wrong-intent": ("intent_sha256", "0" * 64),
+            "wrong-attempt": ("attempt_sha256", "0" * 64), "wrong-predecessor": ("previous_fence_sha256", "0" * 64),
+        }[damage]
+        damaged = prepared.canonical({**receipt, field: value}).decode()
+    with closing(sqlite3.connect(owner.path)) as c, c:
+        name = "afo_private_send_fence_update"
+        sql = c.execute("SELECT sql FROM sqlite_schema WHERE name=?", (name,)).fetchone()[0]
+        c.execute(f"DROP TRIGGER {name}")
+        c.execute("UPDATE afo_execution_evidence SET record=?,sha256=? WHERE kind GLOB 'PRIVATE_PREPARED_SEND_FENCE:*'",
+                  (damaged, hashlib.sha256(damaged.encode()).hexdigest()))
+        c.execute(sql)
+    before = _rows(owner)
+    with pytest.raises(Refused, match=prepared.SEND_FENCE_HELD):
+        owner.acquire_send_fence(SENDER_ONE)
+    assert _rows(owner) == before
+
+
+def test_sender_replay_checks_lease_at_queue_descriptor_close(prepared_sender, monkeypatch):
+    owner, clock = prepared_sender
+    _advance_to_lease_expiry(owner, clock)
+    fence, _ = owner.acquire_send_fence(SENDER_ONE)
+    before = _rows(owner)
+    enroll = owner._enrolled_queue
+
+    @contextmanager
+    def close_at_expiry():
+        with enroll() as opened:
+            yield opened
+        clock.now = datetime.fromtimestamp(fence["scheduler_expires_epoch"], UTC)
+
+    monkeypatch.setattr(owner, "_enrolled_queue", close_at_expiry)
+    with pytest.raises(Refused, match=prepared.EXPIRED):
+        owner.acquire_send_fence(SENDER_ONE)
+    assert _rows(owner) == before
+
+
+@pytest.mark.parametrize("statement", [
+    "DELETE FROM afo_execution_evidence WHERE kind GLOB 'PRIVATE_PREPARED_SEND_FENCE:*'",
+    "UPDATE afo_execution_evidence SET sha256='other' WHERE kind GLOB 'PRIVATE_PREPARED_SEND_FENCE:*'",
+    "INSERT OR REPLACE INTO afo_execution_evidence SELECT job_id,kind,'{}',sha256 FROM afo_execution_evidence"
+    " WHERE kind GLOB 'PRIVATE_PREPARED_SEND_FENCE:*'",
+    "INSERT OR REPLACE INTO afo_execution_evidence(rowid,job_id,kind,record,sha256)"
+    " SELECT rowid,'unrelated','different','{}',sha256 FROM afo_execution_evidence WHERE kind GLOB 'PRIVATE_PREPARED_SEND_FENCE:*'",
+    "UPDATE OR REPLACE afo_execution_evidence SET rowid=(SELECT rowid FROM afo_execution_evidence"
+    " WHERE kind GLOB 'PRIVATE_PREPARED_SEND_FENCE:*') WHERE job_id='unrelated'",
+    "INSERT OR REPLACE INTO afo_execution_evidence SELECT job_id,kind,'{}',sha256 FROM afo_execution_evidence"
+    " WHERE kind='PRIVATE_PREPARED_DISPATCH_INTENT'",
+    "UPDATE afo_work_orders SET version=version+1,fencing_epoch=fencing_epoch+1",
+    "UPDATE afo_commands_outbox SET fencing_epoch=fencing_epoch+1",
+])
+def test_sender_sql_guards_protect_the_new_fence_and_intent(prepared_sender, statement):
+    owner, clock = prepared_sender
+    _advance_to_lease_expiry(owner, clock)
+    owner.acquire_send_fence(SENDER_ONE)
+    with closing(sqlite3.connect(owner.path)) as c, c:
+        c.execute("PRAGMA recursive_triggers=OFF")
+        c.execute("INSERT INTO afo_execution_evidence VALUES ('unrelated','ordinary','{}','fixture')")
+        with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_ROUTE_FENCED"):
+            c.execute(statement)
+
+
+@pytest.mark.parametrize("error", ["clock", "wall", "partial", "before-commit", "after-commit"])
+def test_sender_transfer_commit_outcomes(prepared_sender, monkeypatch, error):
+    owner, clock = prepared_sender
+    _advance_to_lease_expiry(owner, clock)
+    transfer = prepared._PrivateSendFence.transfer
+    acquire_lease = queue.Store._acquire_lease_in
+    sync = os.fsync
+    before = _rows(owner)
+
+    def interrupt(*args, **kwargs):
+        result = transfer(*args, **kwargs)
+        if error == "clock":
+            clock.now = clock.window[1]
+        elif error == "wall":
+            clock.now += timedelta(seconds=300)
+        elif error == "before-commit":
+            raise Refused(prepared.SEND_FENCE_HELD)
+        return result
+
+    def interrupt_lease(*args, **kwargs):
+        epoch = acquire_lease(*args, **kwargs)
+        if error == "partial":
+            raise Refused(prepared.SEND_FENCE_HELD)
+        return epoch
+
+    def sync_failure(fd):
+        if error == "after-commit" and fd == owner.directory:
+            raise OSError(errno.EIO, "fixture lost post-commit filesystem acknowledgment")
+        return sync(fd)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(prepared._PrivateSendFence, "transfer", interrupt)
+        scoped.setattr(queue.Store, "_acquire_lease_in", staticmethod(interrupt_lease))
+        scoped.setattr(os, "fsync", sync_failure)
+        if error == "after-commit":
+            with pytest.raises(queue.QueueError, match=prepared.COMMIT_UNKNOWN):
+                owner.acquire_send_fence(SENDER_ONE)
+        else:
+            expected = prepared.EXPIRED if error in ("clock", "wall") else prepared.SEND_FENCE_HELD
+            with pytest.raises(Refused, match=expected):
+                owner.acquire_send_fence(SENDER_ONE)
+    if error == "after-commit":
+        assert owner.acquire_send_fence(SENDER_ONE)[1] is True
+    else:
+        assert _rows(owner) == before
 
 
 def test_private_product_booking_uses_the_same_claim_and_replays_read_only(parked):

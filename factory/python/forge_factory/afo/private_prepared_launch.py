@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import hashlib
+import math
 import os
 import re
 import secrets
@@ -31,8 +32,10 @@ from . import authz, contracts, policy
 from .durable import Refused, canonical, digest, strict_json
 from .mission_ledger import MissionLedger, validate_limits
 from .operations import Intent
-from .queue import (PRIVATE_CLAIM_KIND, PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE,
-                    PRIVATE_QUEUE_FILENAME, PRIVATE_QUEUE_XATTR, PRIVATE_SCHEDULER_SCOPE, QueueError, Store, order_id_for)
+from .queue import (PRIVATE_CLAIM_KIND, PRIVATE_DISPATCH_INTENT_KIND as _DISPATCH_INTENT_KIND,
+                    PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, PRIVATE_QUEUE_FILENAME, PRIVATE_QUEUE_XATTR,
+                    PRIVATE_SCHEDULER_SCOPE, PRIVATE_SEND_FENCE_PREFIX, PRIVATE_SEND_FENCE_VERSION,
+                    QueueError, Store, order_id_for)
 
 SCHEMA = REPO_ROOT / "specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/private-prepared-launch.schema.json"
 LIMIT = 64 * 1024
@@ -45,7 +48,10 @@ JOURNAL_UNVERIFIED = "PRIVATE_PREPARED_JOURNAL_UNVERIFIED"
 CLAIM_HELD = "PRIVATE_PREPARED_CLAIM_HELD"
 RESERVATION_HELD = "PRIVATE_PREPARED_RESERVATION_HELD"
 DISPATCH_INTENT_HELD = "PRIVATE_PREPARED_DISPATCH_INTENT_HELD"
-_DISPATCH_INTENT_KIND = "PRIVATE_PREPARED_DISPATCH_INTENT"
+SEND_FENCE_HELD = "PRIVATE_PREPARED_SEND_FENCE_HELD"
+SCHEDULER_BUSY = "PRIVATE_PREPARED_SCHEDULER_BUSY"
+_SCHEDULER_TTL = 120
+_SENDER_OWNER = re.compile(r"private-sender-[0-9a-f]{32}")
 COMMIT_UNKNOWN = "PRIVATE_PREPARED_COMMIT_UNKNOWN"
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 FILE_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -836,11 +842,11 @@ class _ParkedIntake:
     @staticmethod
     def _check_queue(connection, marker, *, expected_version=None):
         versions = [row[0] for row in connection.execute(
-            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (_CLAIM_QUEUE_VERSION + 1,)
+            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (PRIVATE_SEND_FENCE_VERSION + 1,)
         )]
         version = len(versions)
         record = connection.execute("SELECT value FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()
-        _require(version in (_PARKED_QUEUE_VERSION, _CLAIM_QUEUE_VERSION)
+        _require(version in (_PARKED_QUEUE_VERSION, _CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION)
                  and (expected_version is None or expected_version == version)
                  and versions == list(range(1, version + 1))
                  and _queue_schema(connection) == _prepared_queue_schema(version)
@@ -982,6 +988,7 @@ class _ParkedIntake:
                     entering_commit()
 
             with self._existing_transaction(fd, marker, before_commit=verify_before_commit) as (store, connection, version):
+                _require(version in (_PARKED_QUEUE_VERSION, _CLAIM_QUEUE_VERSION), CLAIM_HELD)
                 replayed = version == _CLAIM_QUEUE_VERSION
                 authority_window = None
                 if replayed:
@@ -1062,6 +1069,36 @@ class _ParkedIntake:
         return {"status": "DISPATCH_INTENT_RECORDED", "order_id": claimed["order_id"],
                 "attempt_id": claimed["attempt_id"], "nonce": intent["nonce"], "job_id": intent["job_id"],
                 "lease_epoch": intent["lease_epoch"], "revision": intent["intent_revision"], "replayed": replayed}
+
+    def acquire_send_fence(self, owner_id, *, entering_commit=None):
+        _require(isinstance(owner_id, str) and _SENDER_OWNER.fullmatch(owner_id) is not None, SEND_FENCE_HELD)
+        with self._enrolled_queue() as (fd, marker):
+            claim = _PreparedClaim(self.evidence, self.envelope, _identity(os.fstat(fd)))
+            fence = _PrivateSendFence(claim, self.evidence, self.envelope["model_profile"])
+
+            def verify_before_commit(connection):
+                nonlocal authority_window
+                final = fence.read(connection, PRIVATE_SEND_FENCE_VERSION)
+                _require(final.receipt == acquired, SEND_FENCE_HELD)
+                checked_at, authority_window = self.recheck()
+                final.check_interval(checked_at, authority_window)
+                if entering_commit is not None:
+                    entering_commit()
+
+            with self._existing_transaction(fd, marker, before_commit=verify_before_commit) as (store, connection, version):
+                projection = fence.read(connection, version)
+                predecessor = projection.receipt
+                checked_at, authority_window = self.recheck()
+                projection.check_interval(checked_at, authority_window, require_live=False)
+                replayed = checked_at.timestamp() < predecessor["scheduler_expires_epoch"]
+                if replayed:
+                    _require(version == PRIVATE_SEND_FENCE_VERSION and predecessor["scheduler_owner"] == owner_id, SCHEDULER_BUSY)
+                    acquired = predecessor
+                else:
+                    acquired = fence.transfer(store, connection, marker, version, projection, owner_id, checked_at)
+        if replayed:
+            projection.check_interval(datetime.now(UTC), authority_window)
+        return acquired, replayed
 
     def submit(self):
         self._current()
@@ -1146,11 +1183,12 @@ class _PreparedClaim:
     def _refs(self, record):
         return [f"nonce:{record['nonce']}", f"dispatched_epoch:{record['dispatch_epoch']}"]
 
-    def lease(self, connection, receipt):
+    @staticmethod
+    def lease(connection, receipt, *, code=CLAIM_HELD):
         row = connection.execute("SELECT * FROM afo_leases WHERE scope=?", (PRIVATE_SCHEDULER_SCOPE,)).fetchone()
         _require(row is not None and (row["owner_id"], row["epoch"], row["heartbeat_epoch"], row["expires_epoch"])
                  == (receipt["scheduler_owner"], receipt["scheduler_epoch"], receipt["scheduler_heartbeat_epoch"],
-                     receipt["scheduler_expires_epoch"]), CLAIM_HELD)
+                     receipt["scheduler_expires_epoch"]), code)
         return row
 
     def create(self, store, connection, marker, now):
@@ -1167,8 +1205,8 @@ class _PreparedClaim:
         ).fetchone()[0], CLAIM_HELD)
         owner = f"private-conductor-{os.getpid()}"
         heartbeat = now.timestamp()
-        epoch = store._acquire_lease_in(connection, PRIVATE_SCHEDULER_SCOPE, owner, 120, heartbeat)
-        _require(epoch is not None, "PRIVATE_PREPARED_SCHEDULER_BUSY")
+        epoch = store._acquire_lease_in(connection, PRIVATE_SCHEDULER_SCOPE, owner, _SCHEDULER_TTL, heartbeat)
+        _require(epoch is not None, SCHEDULER_BUSY)
         Store._migrate(connection, through=_CLAIM_QUEUE_VERSION)
         _ParkedIntake._check_queue(connection, marker, expected_version=_CLAIM_QUEUE_VERSION)
         validate_limits(self.mission_limits)
@@ -1177,7 +1215,7 @@ class _PreparedClaim:
         record = {
             **self.binding, "admitted_order_version": order["version"] + 1, "nonce": secrets.token_hex(16),
             "scheduler_owner": owner, "scheduler_epoch": epoch, "scheduler_heartbeat_epoch": heartbeat,
-            "scheduler_expires_epoch": heartbeat + 120, "mission_sha256": digest(mission),
+            "scheduler_expires_epoch": heartbeat + _SCHEDULER_TTL, "mission_sha256": digest(mission),
             "dispatch_epoch": round(heartbeat),
         }
         _require(_claim_validator().is_valid(record), CLAIM_HELD)
@@ -1203,7 +1241,7 @@ class _PreparedClaim:
         _require(len(rows) == 1, CLAIM_HELD)
         return rows[0]
 
-    def replay(self, connection):
+    def read_claim(self, connection):
         order = self._order(connection, code=CLAIM_HELD)
         evidence = self._one(connection, "SELECT * FROM afo_execution_evidence WHERE kind=?", (PRIVATE_CLAIM_KIND,))
         record = _stored_object(evidence["record"], CLAIM_HELD)
@@ -1211,9 +1249,8 @@ class _PreparedClaim:
                  and all(record[key] == value for key, value in self.binding.items())
                  and evidence["record"] == canonical(record).decode() and evidence["sha256"] == digest(record)
                  and record["dispatch_epoch"] == round(record["scheduler_heartbeat_epoch"])
-                 and record["scheduler_expires_epoch"] == record["scheduler_heartbeat_epoch"] + 120
-                 and order["state"] == "ADMITTED" and order["version"] == record["admitted_order_version"]
-                 and order["fencing_epoch"] == record["scheduler_epoch"]
+                 and record["scheduler_expires_epoch"] == record["scheduler_heartbeat_epoch"] + _SCHEDULER_TTL
+                 and order["state"] == "ADMITTED"
                  and order["authorization_id"] == record["product_grant"]
                  and order["policy_sha256"] == record["product_policy_sha256"]
                  and order["admitted_utc"] is not None, CLAIM_HELD)
@@ -1227,10 +1264,16 @@ class _PreparedClaim:
         link = self._one(connection, "SELECT * FROM afo_mission_orders WHERE order_id=? OR mission_id=?",
                          (self.oid, self.mid))
         _require((link["order_id"], link["mission_id"]) == (self.oid, self.mid), CLAIM_HELD)
-        self._check_execution_projection(connection, record, evidence["sha256"])
+        return order, record
+
+    def replay(self, connection):
+        order, record = self.read_claim(connection)
+        _require((order["version"], order["fencing_epoch"])
+                 == (record["admitted_order_version"], record["scheduler_epoch"]), CLAIM_HELD)
+        self._check_execution_projection(connection, record, record["scheduler_epoch"])
         return record
 
-    def _check_execution_projection(self, connection, record, record_sha):
+    def _check_execution_projection(self, connection, record, scheduler_epoch):
         attempt = self._one(connection, "SELECT * FROM afo_attempts")
         att = _stored_object(attempt["record"], CLAIM_HELD)
         _require((attempt["attempt_id"], attempt["order_id"], attempt["seq"], attempt["state"], attempt["finished_utc"])
@@ -1247,7 +1290,8 @@ class _PreparedClaim:
                   command["attempt_id"], command["state"], command["attempts"], command["fencing_epoch"],
                   command["ack_ref"], command["retry_not_before_epoch"], command["payload"])
                  == (self.cid, "FABRO_LAUNCH", self.idempotency_key, self.oid, self.aid, "IN_FLIGHT", 1,
-                     record["scheduler_epoch"], None, None, canonical(self._payload(record, record_sha)).decode()), CLAIM_HELD)
+                     scheduler_epoch, None, None, canonical(self._payload(record, digest(record))).decode()), CLAIM_HELD)
+        return digest(att)
 
 
 class _PrivateReservation:
@@ -1284,7 +1328,7 @@ class _PrivateReservation:
         reserved, _, _ = self._projection(connection)
         return reserved["lease_epoch"] if reserved is not None else None
 
-    def _projection(self, connection, *, allow_intent=False):
+    def _projection(self, connection, *, allow_intent=False, fence_keys=()):
         from .execution_lifecycle import Executions
 
         job = self.job
@@ -1296,10 +1340,13 @@ class _PrivateReservation:
         _require(holder in (None, job["job_id"]), "INFERENCE_EXECUTION_BUSY")
         _require(not connection.execute(
             "SELECT EXISTS (SELECT 1 FROM afo_request_ledger)"
-            " OR EXISTS (SELECT 1 FROM afo_resource_ownership WHERE resource='generation' AND holder IS NOT NULL)"
-            " OR EXISTS (SELECT 1 FROM afo_execution_evidence WHERE kind NOT IN (?,?))",
-            (PRIVATE_CLAIM_KIND, _DISPATCH_INTENT_KIND if allow_intent else PRIVATE_CLAIM_KIND),
+            " OR EXISTS (SELECT 1 FROM afo_resource_ownership WHERE resource='generation' AND holder IS NOT NULL)",
         ).fetchone()[0], RESERVATION_HELD)
+        extra_evidence = connection.execute(
+            "SELECT job_id,kind FROM afo_execution_evidence WHERE kind NOT IN (?,?) LIMIT ?",
+            (PRIVATE_CLAIM_KIND, _DISPATCH_INTENT_KIND if allow_intent else PRIVATE_CLAIM_KIND, len(fence_keys) + 1),
+        ).fetchall()
+        _require({tuple(row) for row in extra_evidence} == set(fence_keys), RESERVATION_HELD)
         intent = None
         if allow_intent:
             rows = connection.execute("SELECT * FROM afo_execution_evidence WHERE kind=? LIMIT 2",
@@ -1392,6 +1439,106 @@ class _PrivateReservation:
         return execution["lease_epoch"]
 
 
+@dataclass(frozen=True)
+class _SendProjection:
+    receipt: dict
+    binding: dict
+    intent: dict
+    reservation: _PrivateReservation
+
+    def check_interval(self, now, signed_window, *, require_live=True):
+        start, end = signed_window
+        _require(start <= now < end, EXPIRED)
+        self.reservation.check_deadline(now)
+        _require(now >= datetime.fromisoformat(self.intent["recorded_at"])
+                 and now.timestamp() >= self.receipt["scheduler_heartbeat_epoch"], SEND_FENCE_HELD)
+        if require_live:
+            _require(now.timestamp() < self.receipt["scheduler_expires_epoch"], EXPIRED)
+
+
+class _PrivateSendFence:
+    def __init__(self, claim, evidence, profile):
+        self.claim, self.evidence, self.profile = claim, evidence, profile
+
+    @staticmethod
+    def _order_version(record):
+        return record["order_version"] if "order_version" in record else record["admitted_order_version"]
+
+    @classmethod
+    def _receipt(cls, binding, previous, owner_id, heartbeat):
+        return {"schema": "forge-c/private-prepared-send-fence/1", **binding,
+                "previous_fence_sha256": digest(previous), "previous_scheduler_epoch": previous["scheduler_epoch"],
+                "scheduler_owner": owner_id, "scheduler_epoch": previous["scheduler_epoch"] + 1,
+                "scheduler_heartbeat_epoch": heartbeat, "scheduler_expires_epoch": heartbeat + _SCHEDULER_TTL,
+                "previous_order_version": cls._order_version(previous), "order_version": cls._order_version(previous) + 1}
+
+    def read(self, connection, version):
+        _require(version in (_CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION), SEND_FENCE_HELD)
+        order, claimed = self.claim.read_claim(connection)
+        reservation = _PrivateReservation(self.evidence, self.profile, order, claimed)
+        deadline = reservation.job["deadline_epoch"]
+        max_transfers = max(0, math.ceil((deadline - claimed["scheduler_expires_epoch"]) / _SCHEDULER_TTL))
+        rows = connection.execute(
+            "SELECT job_id,kind,record,sha256 FROM afo_execution_evidence WHERE kind GLOB ? ORDER BY length(kind),kind LIMIT ?",
+            (PRIVATE_SEND_FENCE_PREFIX + "*", max_transfers + 1),
+        ).fetchall()
+        _require(len(rows) <= max_transfers and bool(rows) == (version == PRIVATE_SEND_FENCE_VERSION), SEND_FENCE_HELD)
+        epoch = claimed["scheduler_epoch"] + len(rows)
+        _require((order["fencing_epoch"], order["version"]) == (epoch, claimed["admitted_order_version"] + len(rows)),
+                 SEND_FENCE_HELD)
+        attempt_sha = self.claim._check_execution_projection(connection, claimed, epoch)
+        binding = {key: claimed[key] for key in ("order_id", "attempt_id", "command_id", "nonce", "operations_epoch")}
+        binding.update(job_id=reservation.job["job_id"], claim_sha256=digest(claimed), attempt_sha256=attempt_sha)
+        predecessor, checked = claimed, []
+        for row in rows:
+            predecessor = self._check_receipt(row, binding, predecessor, deadline)
+            checked.append(predecessor)
+        self.claim.lease(connection, predecessor, code=SEND_FENCE_HELD)
+        keys = tuple((row["job_id"], row["kind"]) for row in rows)
+        _, _, intent = reservation._projection(connection, allow_intent=True, fence_keys=keys)
+        _require(intent is not None, SEND_FENCE_HELD)
+        binding.update(intent_sha256=digest(intent), lease_epoch=intent["lease_epoch"])
+        intent_epoch = datetime.fromisoformat(intent["recorded_at"]).timestamp()
+        _require(all(record["intent_sha256"] == binding["intent_sha256"] and record["lease_epoch"] == binding["lease_epoch"]
+                     and record["scheduler_heartbeat_epoch"] >= intent_epoch for record in checked), SEND_FENCE_HELD)
+        return _SendProjection(predecessor, binding, intent, reservation)
+
+    def _check_receipt(self, row, binding, previous, deadline):
+        candidate = _stored_object(row["record"], SEND_FENCE_HELD)
+        owner, heartbeat = candidate.get("scheduler_owner"), candidate.get("scheduler_heartbeat_epoch")
+        intent_sha, lease_epoch = candidate.get("intent_sha256"), candidate.get("lease_epoch")
+        _require(isinstance(owner, str) and _SENDER_OWNER.fullmatch(owner) is not None
+                 and type(heartbeat) is float and previous["scheduler_expires_epoch"] <= heartbeat < deadline
+                 and isinstance(intent_sha, str) and re.fullmatch(r"[0-9a-f]{64}", intent_sha) is not None
+                 and type(lease_epoch) is int and lease_epoch > 0, SEND_FENCE_HELD)
+        expected = self._receipt({**binding, "intent_sha256": intent_sha, "lease_epoch": lease_epoch}, previous, owner, heartbeat)
+        kind = PRIVATE_SEND_FENCE_PREFIX + str(expected["scheduler_epoch"])
+        _require((row["job_id"], row["kind"], row["record"], row["sha256"])
+                 == (self.claim.key, kind, canonical(expected).decode(), digest(expected)), SEND_FENCE_HELD)
+        return expected
+
+    def transfer(self, store, connection, marker, version, projection, owner_id, now):
+        previous = projection.receipt
+        record = self._receipt(projection.binding, previous, owner_id, now.timestamp())
+        # read() verified the complete predecessor lease in this same IMMEDIATE transaction.
+        _require(now.timestamp() >= previous["scheduler_expires_epoch"], SCHEDULER_BUSY)
+        if version == _CLAIM_QUEUE_VERSION:
+            Store._migrate(connection, through=PRIVATE_SEND_FENCE_VERSION)
+            _ParkedIntake._check_queue(connection, marker, expected_version=PRIVATE_SEND_FENCE_VERSION)
+        epoch = store._acquire_lease_in(connection, PRIVATE_SCHEDULER_SCOPE, owner_id, _SCHEDULER_TTL, now.timestamp())
+        _require(epoch == record["scheduler_epoch"], SEND_FENCE_HELD)
+        connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                           (self.claim.key, PRIVATE_SEND_FENCE_PREFIX + str(epoch), canonical(record).decode(), digest(record)))
+        _require(connection.execute(
+            "UPDATE afo_work_orders SET version=?,fencing_epoch=? WHERE order_id=? AND version=? AND fencing_epoch=?",
+            (record["order_version"], epoch, record["order_id"], record["previous_order_version"], record["previous_scheduler_epoch"]),
+        ).rowcount == 1, SEND_FENCE_HELD)
+        _require(connection.execute("UPDATE afo_commands_outbox SET fencing_epoch=? WHERE command_id=? AND fencing_epoch=?",
+                                    (epoch, record["command_id"], record["previous_scheduler_epoch"])).rowcount == 1,
+                 SEND_FENCE_HELD)
+        return record
+
+
 @contextmanager
 def _queue_failures():
     try:
@@ -1438,6 +1585,13 @@ def reserve_prepared_product(root, source, envelope, worker_grant):
 def prepare_private_dispatch(root, source, envelope, worker_grant):
     """Record or replay the execution intent under the authenticated private queue owner."""
     return _prepared_queue_action(root, source, envelope, worker_grant, _ParkedIntake.prepare_dispatch)
+
+
+def _acquire_private_dispatch_fence(root, source, envelope, worker_grant, owner_id):
+    def acquire(owner, *, entering_commit):
+        return owner.acquire_send_fence(owner_id, entering_commit=entering_commit)
+
+    return _prepared_queue_action(root, source, envelope, worker_grant, acquire)
 
 
 def _prepared_queue_action(root, source, envelope, worker_grant, action):
