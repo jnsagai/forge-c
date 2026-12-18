@@ -208,3 +208,69 @@ Accepted residuals:
 - arm, oracle or timing accounting;
 - model-bearing CPU generation;
 - EXP-001 efficacy.
+
+## C2a.4 read-only job task-note outcomes
+
+**Scope.** `observe_job_notes` is a read-only function. It joins the request rows of a closed C2a.2 job projection to the order-local experimental task notes of that job's prepared order, by request id. The frozen [C2a.4 contract revision 3](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/native-experiment-accounting.md) records the design.
+
+Each request gets one outcome:
+- `NOTED`: the note matches all seven identity fields;
+- `ABSENT`: there is no note;
+- `None`: the request was refused before sending.
+
+These cases are refusals:
+- a conflicting note, a duplicate note, or a this-job note for an unregistered request is INVALID;
+- an ordinary note is INVALID in an experimental order;
+- an open projection, a `.publish-` staging leftover, or a change during the observation is INCOMPLETE;
+- enumeration past its entry, byte or time bounds is BOUND.
+
+Notes of other jobs are listed with their request ids, so that the arm slice can verify them. The contract withdraws the C2a.3b receipt-attribution rule. An inventory of every writer under `D/tasks` and `D/unverified-tasks` showed that receipts legitimately exist without a matching VALID note. Arm acceptance comes only from the verified native handoff and the oracle.
+
+**Production fit.** The contract's directory and file rules were measured read-only on TIM order `WO-F014-SWE3-TIMM-20261211-24` (2026-12-18 20:35Z):
+- `D`, `D/tasks` and all 4102 task directories are mode 2700;
+- all 5651 files are mode 0600 with one link;
+- the only names are `<key>.json` and `<key>.visit-<n>.json`.
+
+**Review history.** The [Stage 9 report](c2a4-stage9/implementation_readiness_report.md) records every finding and its resolution.
+- **Revision 1 (`d3c51bf6`).** Both reviewers held it:
+  - readiness found 1 Blocker, 4 Majors and 5 Nits;
+  - codebase found 1 Blocker, 6 Majors and 10 Nits.
+
+  The shared Blocker: notes of other jobs were dropped before the join.
+- **Revision 2 (`9f85ef3d`).** The bounded re-audit held it with 1 Blocker and 3 Majors:
+  - the hard-link classification depended on listing order;
+  - the injection test was nondeterministic;
+  - the helper could not build notes for unregistered request ids;
+  - no test distinguished the refused-before-sending rows.
+- **Revision 3 (`388c37c4`).** It resolves all of these and proceeds under the bounded rule.
+
+**Implementation.**
+- Commit `323769ba` adds `observe_job_notes` and its 31 tests in `native_experiment_accounting.py` and `test_native_experiment_accounting.py`.
+- The tests cover:
+  - every outcome, including registered pre-refusal, `REQUEST_REFUSAL` and capture-refusal rows;
+  - ignored non-note files and other-job listing;
+  - 23 INVALID cases;
+  - BOUND at entries, bytes and deadline, with acceptance at the exact bounds;
+  - 4 INCOMPLETE cases;
+  - input errors.
+- Commit `cc08d067` resolves the source review.
+
+**Independent review.** A fresh Goldfish source review held `323769ba` with 2 Majors:
+- the §6 re-listing had no deadline check per directory;
+- the INVALID cases started from an ABSENT baseline instead of a NOTED one.
+
+Both are fixed in `cc08d067`, which the same reviewer [accepted](c2a4-stage9/source_review_report.md) with no new defect.
+
+**Qualification.** The run used CPU cores 20–23, an empty `CUDA_VISIBLE_DEVICES`, and no model calls. The exact run on `cc08d06768538c485a7f0c99c1f70044ee016cb8`:
+- the 8-file command passed 796/796 tests in 1370.0 s, with zero failures, errors or skips;
+- the signed grouped experiment case took 981.5 s;
+- JUnit `remote-c2a4--cc08d067-20261218T205635Z.xml`, SHA-256 `23460d16887215d4ef50921e4448bae41e40c000062aee83743e2acae0bff124`;
+- `validate_design` passed 15/15, and SDD-1 passed 14 requirements.
+
+**Not established.** This qualifies only deterministic, model-free, per-job note outcomes within the scoped contract. It does not establish:
+- the arm aggregation, including verification of other-job notes and the typed-refusal cross-check;
+- historical signed authority;
+- oracle or timing accounting;
+- the native handoff;
+- model-bearing CPU generation;
+- EXP-001 efficacy.
