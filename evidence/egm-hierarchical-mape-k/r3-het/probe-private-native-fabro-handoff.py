@@ -3251,6 +3251,15 @@ if fault.startswith("stage-project"):
         prepared._stage_adoption_record = remember_projection
         prepared._read_live_send_fence = change_checkout_after_read
         prepared._checkout = changed_checkout
+    elif fault in ("stage-project-invalid-type", "stage-project-invalid-scope"):
+        original_record = prepared._stage_adoption_record
+        def malformed(evidence, projection, binding, confirmed):
+            if fault == "stage-project-invalid-type":
+                adoption = {**projection.adoption, "operations_epoch": True}
+                return original_record(evidence, replace(projection, adoption=adoption), binding, confirmed)
+            projection.reservation.job["execution_scope"] = "UNBOUND_FIXTURE_SCOPE"
+            return original_record(evidence, projection, binding, confirmed)
+        prepared._stage_adoption_record = malformed
     root = Path(arguments[arguments.index("--private-prepared-root") + 1])
     envelope = Path(arguments[arguments.index("--private-envelope") + 1])
     grant = arguments[arguments.index("--private-worker-grant") + 1]
@@ -3437,6 +3446,8 @@ def rehearse_stage_adoption_projection(root, journal, adoption, adoption_sha, ad
     assert invoke(lease_deadline + 1, 0, "stage-project") == expected_reply
     assert invoke(lease_deadline + 1, 0, "stage-project") == expected_reply
     assert invoke(lease_deadline + 1, 1, "stage-project-source-after") == {"rejected": "PRIVATE_PREPARED_INPUT_CHANGED"}
+    for fault in ("stage-project-invalid-type", "stage-project-invalid-scope"):
+        assert invoke(lease_deadline + 1, 1, fault) == {"rejected": "PRIVATE_ADOPTION_PROJECTION_UNVERIFIED"}
     assert fingerprint() == before and snapshot("after-stage-adoption-projection") == adopted
     assert invoke(lease_deadline + 1, 1, "stage-project-forbid-http", grant="WRONG") == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
     for db, reason in ((queue_path, "PRIVATE_QUEUE_CUSTODY_CHANGED"), (journal, "PRIVATE_PREPARED_JOURNAL_UNVERIFIED")):
@@ -3448,6 +3459,26 @@ def rehearse_stage_adoption_projection(root, journal, adoption, adoption_sha, ad
             assert cold.read_bytes() == bytes(1024) and fingerprint() == before
         finally:
             cold.unlink()
+    journal_bytes = journal.read_bytes()
+    try:
+        with closing(sqlite3.connect(journal)) as connection, connection:
+            connection.execute("BEGIN IMMEDIATE")
+            trigger, = connection.execute("SELECT sql FROM sqlite_schema WHERE name='cre_side_effects_no_update'").fetchone()
+            connection.execute("DROP TRIGGER cre_side_effects_no_update")
+            changed, = connection.execute("SELECT receipt FROM cre_side_effects WHERE json_extract(receipt,'$.kind')='confirmed'").fetchone()
+            changed = json.loads(changed)
+            changed["run_id"] = "different-confirmed-run"
+            assert connection.execute("UPDATE cre_side_effects SET receipt=? WHERE json_extract(receipt,'$.kind')='confirmed'",
+                                      (canonical(changed).decode(),)).rowcount == 1
+            connection.execute(trigger)
+        disturbed = fingerprint()
+        refused = invoke(lease_deadline + 1, 1, "stage-project-forbid-http")
+        assert refused.get("rejected") in ("PRIVATE_LAUNCH_AUDIT_CONFLICT", "PRIVATE_LAUNCH_HISTORY_CONFLICT",
+                                           "PRIVATE_ADOPTION_PROJECTION_UNVERIFIED")
+        assert "stage_adoption_sha256" not in refused and fingerprint() == disturbed
+    finally:
+        journal.write_bytes(journal_bytes)
+    assert fingerprint() == before
     raw_manifest = manifest_path.read_bytes()
     changed_manifest = json.loads(raw_manifest)
     changed_manifest["native"]["factory_revision"] = "0" * 40
@@ -3480,6 +3511,7 @@ def rehearse_stage_adoption_projection(root, journal, adoption, adoption_sha, ad
             "stage_adoption_projection_predecessor_refused": True, "stage_adoption_projection_sidecar_refused": True,
             "stage_adoption_projection_grant_source_epoch_refused": True, "stage_adoption_projection_exact_cutoff_refused": True,
             "stage_adoption_projection_cross_cutoff_refused": True, "stage_adoption_projection_late_checkout_refused": True,
+            "stage_adoption_projection_invalid_type_scope_refused": True, "stage_adoption_projection_changed_confirmation_refused": True,
             "stage_adoption_projection_read_only": True}
 
 
