@@ -1298,7 +1298,7 @@ A fresh, independent Goldfish source review follows.
 
 ## C2a.5b — Read-only historical authority observation (implementation-ready slice)
 
-### C2a.5b frozen implementation contract (revision 2)
+### C2a.5b frozen implementation contract (revision 3)
 
 **Problem.** C2a.5a seals the exact signed authority that `bind_native` verified for an experimental job. It does not yet check that authority later. Without that check, three things stay unproven:
 - the C2a.2 projection joins its order by the Line grant id, but nothing binds `order["policy_sha256"]` to a verified Line policy;
@@ -1312,7 +1312,11 @@ The plan requires all three before an arm can be qualified. It also requires a c
 - G4, through `product_role_trial.bind` inside `line_product_context.request_job`;
 - G3, through `line_recovery.valid_job` → `grouped_context` → `bind_order` → `bind_inputs` → `line_orders.verify_grant(now=time.time())` and `permit`.
 
-So a legitimate send always falls inside every grant's window. A sealed history that shows a send outside one is INVALID, not unqualified.
+These run inside `authorized()`, with `job` replaced by `request_job(job, role, model, eff)` (`request_admission.py:224-234`). So G1 is checked with the sending role's model. G4 is checked only for the sending role's own trial (`line_product_context.py:247-251` → `product_role_trial.bind`), at `request_admission.py:234`.
+
+So a legitimate send falls inside the windows of G1, G2, G3 and **its own role's** G4. Step 6 verifies exactly that set at each role's send instants, so a sealed history outside it is INVALID, not unqualified.
+
+**Accepted conservative gap.** `sent_at` is stamped after `authorize()` returns (`mission_ledger.py:373`). A send authorized less than one `authorize()` duration before a boundary can therefore be recorded just after the boundary, and is then INVALID. The arm is rerun; it is never counted.
 
 **Trust assumption.** This is the same as C2a.2's. The qualification root is protected by the owner uid, and the writers to it cooperate. The observer detects:
 - accidental change;
@@ -1335,21 +1339,23 @@ The function writes nothing. It makes no database write, file write, network cal
 - the manifest, through `native_experiment_manifest.load`;
 - the role-trial documents, through `product_role_trial.resolve`;
 - the control, through `fault_observer.bound_json`;
-- the campaign git repository, through exactly four `git` calls (step 7);
-- `ssh-keygen -Y verify`, exactly 7 times per `verify_staged` call (G1 ×2, G2, G4 ×2, G3 in `verify_grant` and in `permit`);
+- the campaign git repository, through exactly four `git` calls (step 7). `cat-file --filters` runs the repository's configured filter drivers; Forge-C campaign repositories configure none, so no network call is made. A repository that configures a filter driver is outside this contract;
+- `ssh-keygen -Y verify`: 7 times for the `t0` call (G1 ×2, G2, G4 ×2, G3 in `verify_grant` and in `permit`), and 6 times for each single-role call (one G4);
 - the two current revocation lists (step 8).
 
 **Files.**
 
 | Mark | File | Change |
 | --- | --- | --- |
-| Modify | `forge_factory/afo/native_experiment_authority.py` | Add `_inputs` and `observe_job_authority`. `_collect` calls `_inputs` in place of its `inputs = {...}` literal, at the same position |
+| Modify | `forge_factory/afo/native_experiment_authority.py` | Add `_inputs` and `observe_job_authority`. `_collect` calls `_inputs` in place of its `inputs = {...}` literal, at the same position. `verify_staged(directory, inputs, *, roles=native_experiment_manifest.ROLES)` gains the `roles` keyword; G4 is checked only for `roles`, and the default leaves C2a.5a behaviour unchanged |
+| Modify | `specs/.../native-experiment-accounting.md`, `specs/.../tasks.md` | This contract; HM-T06 evidence row |
+| Create | `evidence/egm-hierarchical-mape-k/r3-native/c2a5b-stage9/` | Readiness and source review reports |
 | Create | `tests/test_native_experiment_job_authority.py` | The tests below |
 | Modify | `tests/test_native_experiment_accounting.py` | Test-only refactor: `build_job` and the `_request(..., sent_at=None)` keyword (see Fixture) |
 
 **`_inputs` (extracted; behaviour unchanged).**
-- Signature: `_inputs(*, request, job, eff_sha256, eff_mode, control, document, arm, trial_ids) -> dict`.
-- It returns exactly the dict that `_collect` builds today: the 18 keys listed in C2a.5a, including `role_trial_ids` from `trial_ids`, and never `captured_utc`.
+- Signature: `_inputs(*, request, job, order, eff_sha256, eff_mode, control, document, arm, trial_ids) -> dict`.
+- It returns exactly the 17-key dict that `_collect` builds today, including `role_trial_ids` from `trial_ids` and `order_policy_sha256`/`order_authorization_id` from `order`. It never includes `captured_utc`, the 18th `verify_staged` input.
 - `_collect` still computes `trial_ids` where it does now, before the read plan. Only the final literal becomes a call, so the refusal order does not change.
 - The C2a.5a tests must pass unmodified.
 
@@ -1410,26 +1416,26 @@ The function writes nothing. It makes no database write, file write, network cal
    - `principals keytype key [comment]`, where `keytype` starts with `ssh-`, `ecdsa-` or `sk-`;
    - the same with an options field that fully matches `namespaces="[^"]*"`.
 
-   Any other option is INCOMPLETE. `ssh-keygen -Y verify` checks `valid-after`, `valid-before` and `cert-authority` against the wall clock, not against the instant being verified (`authz.py:60-61` passes no `-Overify-time`), so such a history cannot be verified offline.
+   A line is checked with `fullmatch` against `(\S+)\s+(?:namespaces="[^"]*"\s+)?((?:ssh-|ecdsa-|sk-)\S+)\s+\S+(?:\s.*)?`. A line that does not match is INCOMPLETE if it contains `valid-after`, `valid-before` or `cert-authority`, and INVALID otherwise. `ssh-keygen -Y verify` checks `valid-after`, `valid-before` and `cert-authority` against the wall clock, not against the instant being verified (`authz.py:60-61` passes no `-Overify-time`), so such a history cannot be verified offline.
 6. **Historical verification at three instants.**
-   - `inputs = _inputs(request=local_agent.request_for(order), job=job, eff_sha256=receipt["afo_policy_sha256"], eff_mode=receipt["afo_mode"], control=control, document=document, arm=arm, trial_ids=trial_ids)`.
+   - `inputs = _inputs(request=local_agent.request_for(order), job=job, order=order, eff_sha256=receipt["afo_policy_sha256"], eff_mode=receipt["afo_mode"], control=control, document=document, arm=arm, trial_ids=trial_ids)`.
    - Let `t0 = parse(captured["utc"])`. If `sends` is non-empty, require `t0 <= first`, else INVALID: the seal precedes the submit intent, and every send follows it.
-   - For each instant `t` in `[t0, first, last]` (only `[t0]` when there are no sends):
-     1. call `_remaining(reader)`;
-     2. require `_time(document["valid_from_utc"]) <= t.timestamp() < arm["mission"]["limits"]["deadline"]`. This is the same interval rule used at use by `native_experiment_manifest.py:372-373` and `line_recovery_control.py:164`;
-     3. call `verify_staged(D, {**inputs, "captured_utc": s})`, where `s` is the original string of `t`.
+   - **Role of a send.** For each send, the projection row of its request id gives `row["role"]`, which must be `"swe3-" + R` with `R` in `ROLES` (else INVALID), and `row["model"]`, which must equal `document["roles"][R]["model"]` (else INVALID). For each role `R` with at least one send, `first_R` and `last_R` are that role's earliest and latest sends, with ties broken as above.
+   - The verification calls, in order. Before each call, run `_remaining(reader)` and require `native_experiment_manifest._time(document["valid_from_utc"]) <= t.timestamp() < arm["mission"]["limits"]["deadline"]`, the interval rule used at use (`native_experiment_manifest.py:372-373`, `line_recovery_control.py:164`):
+     1. `verify_staged(D, {**inputs, "captured_utc": s0})` at `t0`, with all roles: the seal instant;
+     2. for each `R` in `ROLES` order with sends, at `t = first_R` and then `t = last_R` (both calls even when equal): `verify_staged(D, {**inputs, "captured_utc": s, "job_request": {**inputs["request"], "model": document["roles"][R]["model"]}}, roles=(R,))`. This is the set each send re-verified at use: G1 under the sending role's model, G2, G3 and that role's G4.
 
-     Any refusal is INVALID.
+     `s` is the original string of the instant. Any refusal is INVALID. With sends by both roles, `ssh-keygen` runs 7 + 4 × 6 = 31 times.
 
-   **Why three instants suffice.** Every rule here is either independent of time or a half-open interval in `t`:
+   **Why these instants suffice.** Every rule here is either independent of time or a half-open interval in `t`:
    - `issued_utc <= t < expires_utc` in `authz.verify` (`authz.py:86`), which `line_orders.verify_grant` and `permit` also use;
    - `valid_from <= t < deadline`.
 
-   The signer options are excluded by step 5. The sealed bytes are fixed, so all rules hold together on an intersection of intervals, which is itself an interval. If they hold at `t0`, `first` and `last`, they hold at every send between them.
+   The signer options are excluded by step 5. The sealed bytes are fixed, so all rules hold together on an intersection of intervals, which is itself an interval. If a role's rule set holds at `first_R` and `last_R`, it holds at every send of that role between them.
 7. **Campaign commit.** Let `c` be such that `envelope["approved_by"] == "campaign-commit:" + c`, with `c` exactly 40 lowercase hex characters (else INVALID). Let `p = Path(job["line_origin"]["campaign_path"])`.
 
    Each call is `subprocess.run([...], capture_output=True, timeout=min(30, _remaining(reader)))` with byte output, never `text=True`. The four calls run in this order:
-   1. `git -C <p.parent> rev-parse --show-toplevel`. A `FileNotFoundError` (no directory or no git) or a non-zero exit is INCOMPLETE. `top` is the stripped output.
+   1. `git -C <p.parent> rev-parse --show-toplevel`. A non-zero exit (for example, a missing directory) or a `FileNotFoundError` (no git executable) is INCOMPLETE. `top` is the stripped output.
 
       `rel = p.resolve().relative_to(Path(top).resolve()).as_posix()`, else INVALID. `rel` must equal `envelope["input_manifest_ref"]`, else INVALID.
    2. `git -C <top> cat-file -e <c>^{commit}`. A non-zero exit is INCOMPLETE: the commit is not available in this checkout.
@@ -1445,6 +1451,8 @@ The function writes nothing. It makes no database write, file write, network cal
 9. **Re-observation.**
    - `snapshot.recheck()`: the listings and file identities are unchanged, so `verify_staged` read the checked bytes.
    - `database_identity(root) == database_id`, else INVALID.
+
+   A sealed file or listing that changes during the observation is INVALID, unlike C2a.2's INCOMPLETE for a changing visit inventory. The sealed files are immutable and 0400, so a change is a defect, not a benign race.
    - `_remaining(reader)`.
 
 **Result** (outcome `VERIFIED` only).
@@ -1470,7 +1478,7 @@ The function writes nothing. It makes no database write, file write, network cal
 
    Note: `Refused` subclasses `ValueError`, which is why this clause comes before step 5's.
 4. `FileNotFoundError`: INCOMPLETE. This applies only outside steps 3 and 7, which classify their own missing paths as stated above.
-5. `OSError`, `ValueError`, `KeyError`, `TypeError`, `AttributeError`, `RecursionError`, `OverflowError`, `yaml.YAMLError` and `jsonschema.exceptions.ValidationError`: INVALID.
+5. `OSError`, `ValueError`, `KeyError`, `TypeError`, `AttributeError`, `RecursionError`, `OverflowError`, `yaml.YAMLError`, `jsonschema.exceptions.ValidationError` and `jsonschema.exceptions.SchemaError`: INVALID.
 
 **Fixture.**
 
@@ -1494,26 +1502,35 @@ The function writes nothing. It makes no database write, file write, network cal
    - writes the AFO policy: repository `afo-policy.yaml` with `mode=PILOT` and `authorization_ref=arm["line_control_authorization_id"]`, through `FORGE_AFO_POLICY`. It sets `arm["policy_sha256"]` to its `sha256_bytes(canonical_json(...))`;
    - writes the Line policy: repository `line-policy.yaml` with `mode=PILOT` and `authorization_ref=arm["line_policy_authorization_id"]`;
    - for each role, writes an immutable role-trial document `{"schema": "forge-c/product-role-trial/1", "authorization_ref": "AUTH-JOB-ROLE-<role>", "role": role}` under `state/afo/product-role-trials`, and sets `arm["role_trials"][role]` to its ref;
-   - sets `arm["mission"]["limits"]["deadline"] = T0 + 15 min`;
-   - writes an immutable control document `{"fixture": "job-authority"}` at `root/control.json`. Its ref is `{"path", "sha256"}` of the bytes;
-   - creates a private git repository `tmp_path/campaign` and commits `campaign.yaml`. It records commit `C1` and the file's SHA-256, then adds a second commit `C2` that changes only `other.yaml`;
+   - sets `arm["mission"]["limits"]["deadline"] = T0 + 15 min` and `doc["expires_utc"] = (T0 + 30 min).isoformat()`, so that `valid_from < deadline <= expires_utc` holds (`native_experiment_manifest.py:122`);
+   - writes an immutable control document `{"authorization_ref": arm["line_control_authorization_id"], "fixture": "job-authority"}` at `root/control.json`. Its ref is `{"path", "sha256"}` of the bytes;
+   - creates a private git repository `tmp_path/campaign` (commits use `git -c user.name=fixture -c user.email=fixture`) and commits `campaign.yaml`. It records commit `C1` and the file's SHA-256, then adds a second commit `C2` that changes only `other.yaml`;
    - returns:
      - `origin`: all four keys, with the Line base and signers;
      - `control_ref`;
      - `job`: `{"model": author model}`;
      - `envelope`: `{"manifest_sha256": <sha>, "input_manifest_ref": "campaign.yaml", "approved_by": "campaign-commit:" + C1, "driver_class": "generic"}`;
      - `order_policy_sha256`: the Line policy SHA.
-3. After `build_job`, the fixture signs, with `expires_utc = T0 + 45 min` and `issued_utc = T0 - 5 s` unless noted:
+3. After `build_job`, the fixture signs with its own `sign` helper. The C2a.5a helper hard-codes its order, driver class and model, so it is not reused. Every grant has:
+   - `approver` `"fixture"`;
+   - `signature_ref` `<id>.sig`;
+   - `allowed_actions` `submit_workorder`, `launch_workorder` and `recover_workorder`;
+   - G2's scope;
+   - `mode` `PILOT`;
+   - `policy_sha256` equal to the AFO policy SHA (the Line SHA for G3);
+   - `issued_utc = T0 - 5 s` and `expires_utc = T0 + 45 min`, unless noted.
+
+   The grants:
    - G1, with runbook `line-recovery-014:` + `digest(control)`;
    - G2, with `"sha256:" + digest(f.doc)` and scope `{order_ids: [wo], driver_classes: ["generic"], models: {"cpu", author, inspector}}`;
    - G4 for each role, with `qualification-product-014:` + the trial SHA;
    - G3, in the Line base, with `expires_utc = T0 + 12 min`.
 
    It then seals with `A.seal(root, job=f.job, order=<order row as dict>, control=control, eff=policy.load(), document=f.doc, case=f.case, name="baseline", line_paths=<the three Line paths>, captured={"utc": T0.isoformat(), "boot_id": "fixture"})`.
-4. Requests: `_request(f, 1, sent_at=<T0 + 1 min, utc_now format>)`, then `_request(f, 2, role="inspector", sent_at=<T0 + 5 min>)`. A test that changes a send time recreates these ledger rows; the projection is always recomputed inside the observer.
+4. The fixture `fx` makes no requests. The helper `add_sends(f, author=<T0 + 1 min>, inspector=<T0 + 5 min>)` calls `_request(f, 1, sent_at=…)` and `_request(f, 2, role="inspector", sent_at=…)` with `utc_now`-format strings. Tests that need sends call it. The projection is always recomputed inside the observer.
 
 **Tests.** `observe(f)` calls `observe_job_authority` with a fresh `ReadSnapshot` and `database_identity`.
-1. **VERIFIED.**
+1. **VERIFIED** (with `add_sends`).
    - The exact result: every field.
    - `sends` equals `{"count": 2, "first": <T0+1 string>, "last": <T0+5 string>}`.
    - `grants` ids are G1, G2, G3 and `AUTH-JOB-ROLE-*`.
@@ -1532,11 +1549,12 @@ The function writes nothing. It makes no database write, file write, network cal
    - (h) `D/authority.json` unlinked: INVALID.
 5. **Binding.**
    - (a) The order row's `policy_sha256` set to another valid hex value: INVALID (C2a.2 accepts any hex, so step 5 decides).
-   - (b) Another immutable control file, with the job record's `line_role_authority_ref` pointing to it: INVALID (`control_sha256`).
+   - (b) Seal with a different immutable control object (G1 re-signed for its digest; job record unchanged): INVALID (`control_sha256`, step 5).
    - (c) The job record's `model` set to the inspector model: INVALID (`job_model`).
    - (d) The order row's `input_manifest_ref` column set to `"other.yaml"`, with the envelope unchanged: INVALID (step 2).
 6. **Windows.**
-   - (a) The second send at exactly `T0 + 12 min` (G3 `expires_utc`, excluded): INVALID. At `T0 + 12 min - 1 s`: VERIFIED.
+   - (a) The inspector send at exactly `T0 + 12 min` (G3 `expires_utc`, excluded): INVALID. At `T0 + 12 min - 1 s`: VERIFIED.
+   - (d) Per-role G4: inspector G4 re-signed with `expires_utc = T0 + 3 min` before the seal, with the author send at `T0 + 4 min` and the inspector send at `T0 + 2 min`: VERIFIED. The author's sends are not checked against the inspector's G4. With the inspector send moved to `T0 + 4 min`: INVALID.
    - (b) The first send at `T0 - 1 s`, inside every grant's issue window: INVALID, by the `t0 <= first` rule alone.
    - (c) A sealed copy changed consistently: seal with a live AFO `revoked.txt` of `AUTH-UNRELATED`. Then append G2's id to `D/afo/revoked.txt` (`chmod 0600`, append, `chmod 0400`) and rewrite `authority.json` with the recomputed `files` entry, canonical and at mode 0400. The result is INVALID, from step 6 (`AUTH:manifest:AUTH_REVOKED` inside `verify_staged`). This shows a revocation present at use is detected. Under the trust assumption, it does not claim that tampering is impossible.
 7. **Signer options.** Rewrite `D/afo/allowed-signers` as `fixture valid-after="20260101" <pubkey>`, with the receipt rewritten as in 6(c): INCOMPLETE.
@@ -1544,12 +1562,13 @@ The function writes nothing. It makes no database write, file write, network cal
    - (a) `approved_by` set to `C2` in the envelope (row updated): the blob still matches, so only the `log` check fires. INVALID.
    - (b) An unknown 40-hex commit: INCOMPLETE.
    - (c) `manifest_sha256` set to another value in both the envelope and the row column: INVALID.
-   - (d) `campaign_path` pointing to a non-existent directory: INCOMPLETE.
+   - (d) `tmp_path/campaign` renamed away after the seal, with the job and the outbox unchanged: INCOMPLETE (step 7.1).
 9. **Publication.** After the seal, the live Line `revoked.txt` names G3. The result is VERIFIED with `publication == "REVOKED"` and `revoked == [arm["line_policy_authorization_id"]]`.
 10. **Read-only.**
     - A module-level `sys.addaudithook` is installed once and active only while a module flag is set around the call.
     - During the call it records no `open` event with a write, append, create or `+` mode or with `O_WRONLY`/`O_RDWR`/`O_CREAT` flags, and no `os.mkdir`, `os.rename`, `os.remove`, `os.rmdir`, `os.chmod` or `os.link` event.
-    - Its `subprocess.Popen` events are exactly 4 with executable `git` and exactly 21 with `ssh-keygen`.
+    - Its `subprocess.Popen` events, matched by the basename of `args[0]`, are exactly 4 `git` and exactly 31 `ssh-keygen` (with `add_sends`).
+    - The test imports every module first and sets `sys.dont_write_bytecode = True`, so no `.pyc` write can appear.
 11. **Roots.** `FORGE_STATE_DIR` pointing elsewhere: INVALID.
 
 **Procedure.** Use the C2a.3a qualification procedure with trial prefix `c2a5b-`:
@@ -1584,3 +1603,14 @@ A fresh, independent Goldfish source review follows.
 | Helper misdescribed; no file list (both) | `_inputs` extracted from `_collect` at the same position; file table |
 | Nits: step numbering, `sent` source, timeouts vs reader deadline, binary git output and filters, later-commit test, extra checks (`revocation_absent`, order columns, `valid_from`/deadline), crash leftovers, `sends` format | All stated |
 | Is every send inside every grant window? (readiness) | Yes: each send re-verifies G1, G4 and G3 at use; cited above |
+
+#### Revision 2 bounded re-audit findings and their resolution
+
+| Finding | Resolution |
+| --- | --- |
+| Fixture deadline beyond manifest `expires_utc` (both) | `doc["expires_utc"] = T0 + 30 min` |
+| Fixture control lacks `authorization_ref`, so `seal` refuses `[ID:control]` (both) | Control carries `arm["line_control_authorization_id"]` |
+| `_inputs` lacks `order`; key count wrong (both) | `order` added; 17 keys, `captured_utc` excluded |
+| Each send re-checks only its own role's G4, and G1 under that role's model (codebase Major) | Per-role verification at `first_R`/`last_R` with `roles=(R,)` and that role's `job_request`; `verify_staged` gains `roles`; test 6(d) |
+| Test 8(d) refused by C2a.2 first (readiness Major) | Repository renamed away; job and outbox unchanged |
+| Nits: test 5(b) not discriminating; fixture grant details; `args[0]` and bytecode; signer-line grammar; which `_time`; `git -C` wording; concurrent-change code; `--filters` network; file table; `SchemaError`; `sent_at` stamp gap | All stated |
