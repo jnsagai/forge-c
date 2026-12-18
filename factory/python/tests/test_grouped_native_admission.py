@@ -249,6 +249,20 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
         exercise_model_free_runtime(cfg, spec, source, authority, signers, job, binding, payload["labels"],
                                     store, cmd, workspace, monkeypatch)
     assert (workspace / ".forge-run/durable-binding.json").exists() is experiment
+    if not experiment:
+        from forge_factory.afo import native_experiment_adapter
+
+        ordinary_binding = {key: job[key] for key in ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")}
+        product_job.install(workspace, ordinary_binding)
+        run_dir = workspace / ".forge-run"
+        try:
+            # An ordinary bound CPU product is not subject to the additional
+            # experimental descriptor ancestry or visit allocation.
+            run_dir.chmod(0o755)
+            assert native_experiment_adapter.prepare_sender(workspace, "fixture-task", {}, "fixture-request") is None
+        finally:
+            run_dir.chmod(0o700)
+            (run_dir / "durable-binding.json").unlink()
 
     # Revocation of the fixture key's actual policy grant must refuse subsequent authorization.
     (authority / "revoked.txt").write_text(afo_ref + "\n")

@@ -30,11 +30,14 @@ def prepare_evidence(job):
 
 
 def _experimental_job(store, job_id):
-    from . import line_recovery_control as control, product_job
+    from . import line_recovery_control as control, line_recovery_product, product_job
 
     if not isinstance(job_id, str) or not job_id.startswith("afo-product-"):
         return None
-    job = product_job.resolve(store, job_id)
+    # Ordinary product jobs retain their existing gateway and workspace path.
+    # Establish experimental selection from the original registered control
+    # before applying the extra private visit/receipt custody requirements.
+    job = line_recovery_product.registered(store, job_id)
     ref = job.get("native_experiment_ref")
     if job.get("line_role_authority_ref"):
         signed = control.read(job["line_role_authority_ref"])
@@ -44,26 +47,38 @@ def _experimental_job(store, job_id):
     if ref is None:
         return None
     _require(job["profile"] == "cpu" and job.get("grouped_source_ref") and job.get("native_fabro_instance_ref"))
+    _require(product_job.resolve(store, job_id) == job)
     return job
 
 
 def _workspace_job(ws):
     from .queue import Store
 
-    root = data_root()
-    parent = Path(ws) / ".forge-run"
+    from .fault_observer import read_bytes
     from .private_prepared_launch import _Snapshot
 
-    snapshot = _Snapshot(root)
-    raw = snapshot.read(parent / "durable-binding.json", limit=16384, mode=0o400, code=CODE)
-    binding = strict_json(raw, 16384)
-    snapshot.recheck()
-    _require(type(binding) is dict and type(binding.get("job_id")) is str)
-    store = Store(state_dir() / "supervisor/line-queue.sqlite3", must_exist=True)
-    job = _experimental_job(store, binding["job_id"])
-    if job is not None:
-        _require(job["workspace"] == str(ws) and job["nonce"] == binding.get("nonce"))
-    return store, job, binding
+    root = data_root()
+    path = Path(ws) / ".forge-run/durable-binding.json"
+    try:
+        # The existing durable workspace binding identifies the registered job.
+        # Only an authenticated experimental job requires the stronger snapshot.
+        raw = read_bytes(path, 16384)
+        binding = strict_json(raw, 16384)
+        _require(type(binding) is dict and type(binding.get("job_id")) is str)
+        if not binding["job_id"].startswith("afo-product-"):
+            return None, None, binding
+        store = Store(state_dir() / "supervisor/line-queue.sqlite3", must_exist=True)
+        job = _experimental_job(store, binding["job_id"])
+        if job is not None:
+            snapshot = _Snapshot(root)
+            verified = snapshot.read(path, limit=16384, mode=0o400, code=CODE)
+            _require(verified == raw and job["workspace"] == str(ws) and job["nonce"] == binding.get("nonce"))
+            snapshot.recheck()
+        return store, job, binding
+    except Refused:
+        raise
+    except (OSError, ValueError, TypeError, KeyError):
+        raise Refused(CODE) from None
 
 
 def _static_scope(store, job, role, model, observer):
