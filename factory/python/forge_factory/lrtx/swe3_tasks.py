@@ -399,6 +399,10 @@ class TaskRunner:
             if native_visit is not None:
                 call_options["native_visit"] = native_visit
             ans = structured.call(p, url=url, stream=False, **call_options)
+            if native_visit is not None:
+                for field in ("refusal_code", "transport_failure"):
+                    if field in ans:
+                        note[field] = ans[field]
             scoped_timeout = scoped and ans.get("timed_out") is True
             truncated = ans.get("finish_reason") == "length"
             scoped_truncation = scoped and truncated

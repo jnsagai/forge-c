@@ -430,6 +430,32 @@ else:
                            (scope["task_key"] + ".visit-1.json")).read_text())
         assert note["request_id"] == scope["request_id"] and note["attempt"] == 1
     assert len(observed) == 2 and observed[0]["request_id"] != observed[1]["request_id"]
+    early = []
+    def refused_before_gateway(req, timeout):
+        import urllib.error
+        from forge_factory.afo import native_request_provenance as provenance
+
+        wire = json.loads(req.data)
+        scope = visit.lookup(evidence, wire["forge_execution"]["request_id"])
+        assert (evidence / visit._pin_name(scope["request_id"], provenance.SENDER)).is_file()
+        assert not (evidence / visit._pin_name(scope["request_id"], provenance.GATEWAY)).exists()
+        early.append(scope)
+        raise urllib.error.HTTPError(req.full_url, 429, "fixture", {},
+                                     io.BytesIO(canonical({"error": {"type": "cost_cap"}})))
+    urllib.request.urlopen = refused_before_gateway
+    try:
+        runner.perform("author", "native-fixture-early-refusal", "Return the fixture value.",
+                       [], swe3_tasks.obj(answer={"type": "string"}), lambda answer: [], reserve=128)
+    except ValueError as exc:
+        assert "CALL_REFUSED:cost_cap" in str(exc)
+    else:
+        raise AssertionError("Early provider refusal was accepted")
+    assert len(early) == 1
+    scope = early[0]
+    note = json.loads((detail / "tasks/native-fixture-early-refusal" /
+                       (scope["task_key"] + ".visit-1.json")).read_text())
+    assert note["request_id"] == scope["request_id"] and note["refusal_code"] == "cost_cap"
+    refused(lambda: visit.join(evidence, scope), {visit.INCOMPLETE})
 print(json.dumps({"mode": mode, "model_calls": 0}))
 """
 

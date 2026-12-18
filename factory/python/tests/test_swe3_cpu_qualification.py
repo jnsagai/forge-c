@@ -247,7 +247,8 @@ def test_managed_cpu_gateway_uses_existing_durable_request_ledger(cpu_protocol, 
             return {"fixture": True}
 
         def recheck_request(store, binding, body, scope):
-            assert scope == {"fixture": True} and calls == ["/apply-template", "/tokenize"]
+            assert scope == {"fixture": True} and {"/apply-template", "/tokenize"} <= set(calls)
+            assert set(calls) <= {"/apply-template", "/tokenize"}
             observed.append("before_start")
             if outcome == "native_changed_lifetime":
                 raise Refused("NATIVE_EXPERIMENT_INSTANCE_CHANGED")

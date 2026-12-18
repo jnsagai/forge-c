@@ -549,6 +549,11 @@ def call(
     def outcome(result):
         if request_id is not None:
             result["request_id"] = request_id
+            errors = result.get("errors") or []
+            if len(errors) == 1 and errors[0].startswith("CALL_REFUSED:"):
+                code = errors[0].partition(":")[2]
+                if re.fullmatch(r"[A-Za-z][A-Za-z0-9_:-]{0,95}", code):
+                    result["refusal_code"] = code
         return result
 
     ws = RECOVERY_WORKSPACE.get()
@@ -641,6 +646,8 @@ def call(
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
         if isinstance(reason, TimeoutError):
             res["timed_out"] = True
+        if request_id is not None:
+            res["transport_failure"] = "TIMEOUT" if isinstance(reason, TimeoutError) else type(reason).__name__
         outcome(res)
         _capture(p, body, res, "".join(content) or None)
         return res
