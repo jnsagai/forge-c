@@ -349,7 +349,7 @@ A double without the `native_origin` attribute behaves like `native_origin=None`
 **Procedure.** Commit the implementation first: the script needs a clean committed worktree. Then run on Omniverse2:
 
 ```bash
-base=/mnt/data/forge-c-egm-qualification-20261218
+base="${FORGE_QUALIFICATION_BASE:?isolated qualification workspace}"
 repo="$base/native-accounting"
 py="$base/scratch/toolchains/qualification-venv312/bin/python"
 trial="c2a3a-$(git -C "$repo" rev-parse --short HEAD)-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -357,7 +357,7 @@ cd "$repo"
 export PYTHONPATH="$repo/factory/python" FORGE_REPO_ROOT="$repo" FORGE_DATA_ROOT="$base/scratch" \
   FORGE_STATE_DIR="$base/scratch/state" PYTHONDONTWRITEBYTECODE=1 CUDA_VISIBLE_DEVICES="" GIT_OPTIONAL_LOCKS=0 \
   FORGE_HET_NATIVE_REVIEW_ARCHITECTURE="$base/scratch/grouped-fixture.c7J7Ds/inputs/WO-F014-SWE2-TIMM-20261211-19/architecture" \
-  FORGE_PRIVATE_FABRO_BINARY=/mnt/data/forge-c/fabro-0.362.0/fabro-x86_64-unknown-linux-musl/fabro
+  FORGE_PRIVATE_FABRO_BINARY="${FORGE_PRIVATE_FABRO_BINARY:?pinned private Fabro binary}"
 test -z "$(git status --porcelain)"
 nice -n 15 taskset -c 20-23 "$py" -B -m pytest -q \
   factory/python/tests/test_grouped_native_admission.py factory/python/tests/test_swe3_task_recovery.py \
