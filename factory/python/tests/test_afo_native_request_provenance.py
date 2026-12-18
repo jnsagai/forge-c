@@ -174,9 +174,9 @@ def test_every_scope_mutation_is_incompatible_with_original_pins(root, scope):
             changed[key] = value + "-other"
         else:
             changed[key] = "f" * len(value)
-        with pytest.raises(Refused) as refused:
-            provenance.join(root, changed, **pins)
-        assert refused.value.code in (provenance.RECEIPT_INVALID, provenance.PEER_MISSING)
+        name_changed = key in ("order_id", "attempt_id", "native_instance_sha256", "native_run_id", "request_id")
+        code = provenance.PEER_MISSING if name_changed else provenance.RECEIPT_INVALID
+        _assert_refused(code, lambda: provenance.join(root, changed, **pins))
     assert {path.name: path.read_bytes() for path in root.iterdir()} == original
 
 
@@ -212,8 +212,10 @@ def test_body_format_bound_and_private_error_redaction(root, scope):
     base = _wire(scope)
     invalid = [b"", "", None, bytearray(base), b" " * (provenance.MAX_BYTES + 1), b"[]", b"null", b"{",
                b"{\xff}", b'{"a":NaN}', b'{"a":Infinity}', b'{"a":[1e999]}',
-               b'{"\\ud800":1}', b'{"a":"\\udc00"}', b"[" * 1500 + b"]" * 1500,
-               b'{"private-fixture-content":1,"private-fixture-content":2}']
+               b'{"\\ud800":1}', b'{"a":"\\udc00"}', b'{"nested":[{"a":"\\ud800"}]}',
+               b"[" * 1500 + b"]" * 1500,
+               b'{"private-fixture-content":1,"private-fixture-content":2}',
+               b'{"nested":[{"private-fixture-content":1,"private-fixture-content":2}]}']
     for raw in invalid:
         _assert_refused(provenance.BODY_INVALID, lambda: provenance.capture(root, scope, provenance.SENDER, raw, nonce=NONCE))
     assert not list(root.iterdir())
@@ -311,9 +313,10 @@ def test_publication_interruption_and_recovery(root, scope, monkeypatch, boundar
         assert (path.stat().st_ino, path.read_bytes()) == original
 
 
-def test_concurrent_trusted_publishers_and_joining_reader(root, scope):
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_concurrent_trusted_publishers_and_joining_reader(root, scope, conflicting):
     barrier = Barrier(2)
-    candidate = json.dumps(_body(scope), indent=2).encode()
+    candidate = json.dumps(_body(scope), indent=2).encode() if conflicting else _wire(scope)
 
     def compete(raw):
         barrier.wait(timeout=5)
@@ -324,8 +327,11 @@ def test_concurrent_trusted_publishers_and_joining_reader(root, scope):
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         outcomes = list(pool.map(compete, (_wire(scope), candidate)))
-    assert outcomes.count(provenance.RECEIPT_CONFLICT) == 1
     sender = _path(root, scope, provenance.SENDER)
+    if conflicting:
+        assert sorted(outcomes) == sorted([provenance.RECEIPT_CONFLICT, _sha(sender.read_bytes())])
+    else:
+        assert outcomes == [_sha(sender.read_bytes())] * 2
     raw = _wire(scope) if json.loads(sender.read_bytes())["body_sha256"] == _sha(_wire(scope)) else candidate
     original = sender.stat().st_ino, sender.read_bytes()
     pins = _pair(root, scope, raw, raw)
