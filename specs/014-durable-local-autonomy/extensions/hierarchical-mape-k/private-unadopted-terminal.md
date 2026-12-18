@@ -4,6 +4,8 @@ This technical increment implements the late-native-effect case of [B2.3](het-pr
 
 The v12 reader relies on the existing independently enrolled, owner-protected CRE inode and its canonical content. It verifies the captured grant signatures, signed prepared manifest, original worker marker and queue commitments. This follows the private deployment's existing threat model. The adopted route also has its existing independent adoption receipt binding the original witness digest.
 
+[Independent Stage 9 reader plan review](../../../../evidence/egm-hierarchical-mape-k/r3-het/private-dispatch-stage9/private-unadopted-reader-review.md)
+
 The acceptance target is one already existing native v12 run that has reached completed success or a known non-cancelled failure. A verified receipt from a successful native run contributes no intake or product acceptance credit to the ended disposition. A genuine PENDING record without a discoverable run, a cancelled run without the later durable cancellation record, or partial success keeps the order and original reservation held. Existing v13–v16 dispositions retain their mechanisms. The bounded cancellation transport and its request ledger will be qualified as the subsequent increment.
 
 ## Detailed Implementation Plan
