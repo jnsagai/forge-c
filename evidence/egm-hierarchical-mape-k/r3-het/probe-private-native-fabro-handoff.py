@@ -1285,7 +1285,7 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
                            native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None,
                            settle_terminal=None, settle_ack=None, historical_terminal=False, time_scoped_signer=False,
                            ended_writer=None, witnessed_before_send=False, file_authority="stop", unadopted_reader=None,
-                           unadopted_settlement=None, unadopted_faults=None, unadopted_receipt=None):
+                           unadopted_settlement=None, unadopted_faults=None, unadopted_receipt=None, cancel_dialect=False):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     claim_store = initialize_claim_journal_store(root)
@@ -1580,7 +1580,7 @@ conductor.main()
     with ExitStack() as native_gate:
         captured_bindings = []
         unadopted_case = unadopted_reader or unadopted_settlement
-        late_terminal = ended_writer in {"stop", "expired"} or unadopted_case == "live"
+        late_terminal = ended_writer in {"stop", "expired"} or unadopted_case == "live" or cancel_dialect
         if late_terminal:
             handle = native_gate.enter_context((detail / "acceptance.lock").open("rb"))
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1607,6 +1607,9 @@ conductor.main()
             native_evidence.update(reader_result)
             if unadopted_settlement:
                 last_action = "--settle-private-native"
+        if cancel_dialect:
+            native_evidence.update(rehearse_private_cancel_dialect(root, detail, journal, envelope, intent, instance,
+                                                                  primary, peer, native_evidence, last_snapshot, snapshot))
         if native_adopt:
             adoption_evidence, last_snapshot = rehearse_native_adoption(
                 executable, root, envelope, journal, last_snapshot, snapshot, native_evidence,
@@ -1692,7 +1695,7 @@ conductor.main()
     named_journal = journal.stat()
     assert (named_journal.st_dev, named_journal.st_ino) == (journal_identity.st_dev, journal_identity.st_ino)
     assert (sha256_file(journal) == journal_hash) == (cre_boundary is None and native_send is None)
-    for fabro, count in ((primary, native_evidence.get("original_runs", 0)), (peer, 0)):
+    for fabro, count in ((primary, native_evidence.get("original_runs", 0)), (peer, int(cancel_dialect))):
         inventory = fabro[4].run_inventory()
         assert inventory.fresh() and len(inventory.rows) == count
     if offline_reader is not None:
@@ -3958,6 +3961,66 @@ raise SystemExit(status)
     return reply, diagnostics
 
 
+def rehearse_private_cancel_dialect(root, detail, journal, envelope, intent, instance, primary, peer, native, before, snapshot):
+    """Characterize the installed cancellation API on disposable native processes only."""
+    import httpx
+
+    probe = load_probe("fabro-identity")
+    job = json.loads(before["afo_product_jobs"][0][1])
+    expected = ExpectedRun(FIXTURE_ORDER, job["attempt_id"], job["job_id"], job["nonce"],
+                           str(detail.parent / "workspace"), native["native_graph_sha256"])
+    chosen = observe_run(instance, expected, token=primary[2], returned_id=native["native_run"])
+    assert chosen.native_state == "running"
+    assert not (detail / "stages/intake.json").exists()
+    intent.set("STOPPED", actor="fixture", reason="characterize cancellation of the disposable model-free native run")
+    protected = _historical_fingerprint(root, detail, journal, envelope)
+    with httpx.Client(base_url=peer[1], timeout=3, trust_env=False, headers={"Authorization": f"Bearer {peer[2]}"}) as api:
+        _, peer_run = probe.marker(api, root / "cancel-dialect-peer")
+        assert peer_run != chosen.run_id
+        started = api.post(f"/api/v1/runs/{peer_run}/start")
+        assert not started.is_error, started.status_code
+
+    def lifecycle(run):
+        current = run["lifecycle"]
+        status = current["status"]
+        return {"kind": status["kind"], "reason": status.get("reason"), "status_fields": sorted(status),
+                "lifecycle_fields": sorted(current), "cancellation_fields": {
+                    key: value for key, value in current.items() if "cancel" in key.lower()
+                    and (value is None or type(value) in (bool, int) or isinstance(value, str) and len(value) <= 128)
+                }}
+
+    original_state = lifecycle(primary[4].get_run(chosen.run_id))
+    peer_before = lifecycle(peer[4].get_run(peer_run))
+    started_at = time.monotonic()
+    response_code = primary[4].cancel(chosen.run_id)
+    observations = []
+
+    def ended():
+        row = primary[4].get_run(chosen.run_id)
+        state = lifecycle(row)
+        if not observations or observations[-1]["state"] != state:
+            observations.append({"elapsed_s": round(time.monotonic() - started_at, 3), "state": state})
+        return row if state["kind"] in {"succeeded", "failed", "cancelled", "denied"} else None
+
+    ended_row = probe.wait_for(ended, primary[0])
+    exact_terminal = observe_run(instance, expected, token=primary[2], returned_id=chosen.run_id, terminal_evidence=True)
+    def peer_terminal():
+        row = peer[4].get_run(peer_run)
+        return row if row["lifecycle"]["status"]["kind"] in {"succeeded", "failed", "cancelled", "denied"} else None
+
+    peer_finished = probe.wait_for(peer_terminal, peer[0])
+    assert peer_finished["lifecycle"]["status"]["kind"] == "succeeded"
+    assert response_code == 202 and exact_terminal.native_state == "failed" and exact_terminal.terminal.reason == "cancelled", (
+        response_code, observations,
+    )
+    assert not any(ended_row["usage"]["tokens"].values()) and not any(peer_finished["usage"]["tokens"].values())
+    assert _historical_fingerprint(root, detail, journal, envelope) == protected and snapshot("after-cancel-dialect") == before
+    return {"cancel_dialect_discovery_only": True, "cancel_http_status": response_code, "cancel_original_state": original_state,
+            "cancel_observations": observations, "cancel_native_terminal": exact_terminal.terminal.reason,
+            "cancel_peer_before": peer_before, "cancel_peer_terminal": lifecycle(peer_finished), "cancel_original_queue_unchanged": True,
+            "cancel_zero_token_usage": True, "peer_runs": 1}
+
+
 def rehearse_unadopted_writer(executable, root, envelope, detail, journal, at, before, snapshot, native, case, reader_result,
                               binding, *, faults=None, receipt_control=None):
     receipt_path = detail / "stages/intake.json"
@@ -4410,6 +4473,7 @@ def main():
                                                                  "confirmation", "expired", "revoked-product", "revoked-worker"))
     exercise.add_argument("--unadopted-settlement-proof", choices=("pending-empty", "live", "success", "failure", "hint",
                                                                    "confirmation", "expired", "revoked-product", "revoked-worker"))
+    exercise.add_argument("--private-native-cancel-dialect", action="store_true")
     writer_controls = parser.add_mutually_exclusive_group()
     writer_controls.add_argument("--unadopted-settlement-faults", choices=("lost-ack", "ack-io", "ack-exception"))
     writer_controls.add_argument("--unadopted-settlement-receipt", choices=("missing", "mismatched", "no-intake-event"))
@@ -4509,7 +4573,7 @@ def main():
                       args.native_send_cli_timeout_proof, args.native_send_cli_nonzero_proof,
                       args.native_send_cli_spawn_proof, args.native_confirm_proof, args.native_adopt_proof,
                       args.native_terminal_evidence_proof, args.native_terminal_failure_proof, args.native_terminal_settlement_proof,
-                      args.unadopted_terminal_proof, args.unadopted_settlement_proof)):
+                      args.unadopted_terminal_proof, args.unadopted_settlement_proof, args.private_native_cancel_dialect)):
                 unadopted_case = args.unadopted_terminal_proof or args.unadopted_settlement_proof
                 terminal_proof = args.native_terminal_evidence_proof or args.native_terminal_failure_proof or args.native_terminal_settlement_proof
                 settle_terminal = args.terminal_settlement_outcome if args.native_terminal_settlement_proof else None
@@ -4521,6 +4585,8 @@ def main():
                 send_mode = None
                 if args.native_send_proof:
                     send_mode = "positive"
+                elif args.private_native_cancel_dialect:
+                    send_mode = "lost"
                 elif unadopted_case:
                     send_mode = "postcommit" if unadopted_case == "pending-empty" else "lost"
                 elif args.native_send_loss_proof or args.native_confirm_proof or args.native_adopt_proof or terminal_proof:
@@ -4561,7 +4627,8 @@ def main():
                                                 unadopted_reader=args.unadopted_terminal_proof,
                                                 unadopted_settlement=args.unadopted_settlement_proof,
                                                 unadopted_faults=args.unadopted_settlement_faults,
-                                                unadopted_receipt=args.unadopted_settlement_receipt)
+                                                unadopted_receipt=args.unadopted_settlement_receipt,
+                                                cancel_dialect=args.private_native_cancel_dialect)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
             if args.pre_send_closure_proof:
