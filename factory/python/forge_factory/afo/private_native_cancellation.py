@@ -13,7 +13,7 @@ from pathlib import Path
 from ..common import sha256_bytes
 from ..fabro.client import FabroClient, FabroUnavailable
 from ..fabro.private_observation import RUN_ID, _revalidate, observe_run
-from ..reliability.recovery import RecoveryError, _check_private_observation
+from ..reliability.recovery import _check_private_observation
 from . import private_cancel_schema as schema, private_prepared_launch as prepared
 from .dependency_wait import probe_delay
 from .durable import Refused, canonical, digest
@@ -353,6 +353,10 @@ def _persist(scope, history, revision, verify_provider, *, token=None, candidate
                 now = scope.check(history)
                 decision = _decision(history, observed, now)
                 if decision is not None:
+                    custody.verify(revision)
+                    verify()
+                    if observed is not None:
+                        _check_private_observation(scope.binding, observed)
                     raise _NoReservation(decision)
                 kind, record = _new_intent(scope, history, now, observed)
             else:
@@ -409,12 +413,15 @@ def request_ended_private_cancel(root, source, envelope, worker_grant):
 
             def recheck():
                 custody.verify(revision)
-                scope.check(history)
+                now = scope.check(history)
                 verify_provider()
+                return now
 
             recheck()
             observed = _observe(scope, history, token, recheck)
-            decision = _decision(history, observed, scope.check(history))
+            decision = _decision(history, observed, recheck())
+            if observed is not None:
+                _check_private_observation(scope.binding, observed)
             if decision is not None:
                 return decision
             try:
@@ -431,6 +438,8 @@ def request_ended_private_cancel(root, source, envelope, worker_grant):
                 recheck()
                 observed = _observe(scope, history, token, recheck, returned_id=history.last["run_id"])
                 if observed is not None and observed.native_state in ("succeeded", "failed"):
+                    recheck()
+                    _check_private_observation(scope.binding, observed)
                     return _status("TERMINAL_OBSERVED", "NATIVE_TERMINAL_HELD", history, observed.run_id)
                 _require(observed is not None and observed.native_state in schema.ACTIVE_STATES)
                 recheck()
@@ -450,6 +459,8 @@ def request_ended_private_cancel(root, source, envelope, worker_grant):
     except Exception as exc:
         if spent or getattr(exc, "code", None) == prepared.COMMIT_UNKNOWN:
             return _status("SETTLEMENT_REQUIRED", "COMMIT_UNKNOWN", history)
-        if isinstance(exc, (RecoveryError, sqlite3.Error, OSError, TypeError, KeyError)):
+        if isinstance(exc, (Refused, QueueError)):
+            raise
+        if isinstance(exc, (ValueError, sqlite3.Error, OSError, TypeError, KeyError, OverflowError, RecursionError)):
             raise Refused(HELD) from None
         raise

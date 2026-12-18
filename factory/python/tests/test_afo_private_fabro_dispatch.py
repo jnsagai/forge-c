@@ -2214,6 +2214,29 @@ def test_cancel_schema_preserves_original_projection_and_spent_ordinals(launch_e
         assert journal.read_bytes() == journal_before
 
 
+@pytest.mark.parametrize("status,reason,code", [("TERMINAL_OBSERVED", "NATIVE_TERMINAL_HELD", 0),
+                                                ("CANCEL_ACKNOWLEDGED", "HTTP_202", 0), ("CANCEL_WAIT", "BACKOFF", 0),
+                                                ("CANCEL_ATTENTION", "ATTEMPT_CAP", 2), ("SETTLEMENT_REQUIRED", "COMMIT_UNKNOWN", 2),
+                                                (None, "PRIVATE_PREPARED_NATIVE_CANCEL_HELD", 1)])
+def test_private_cancel_cli_typed_exit_status(tmp_path, monkeypatch, capsys, status, reason, code):
+    from forge_factory.afo import private_native_cancellation as cancel
+
+    monkeypatch.setattr(prepared, "read_prepared_envelope", lambda _: {"fixture": True})
+
+    def request(root, source, envelope, worker):
+        assert root == tmp_path and envelope == {"fixture": True} and worker == "fixture"
+        if status is None:
+            raise Refused(reason)
+        return {"status": status, "reason": reason, "ordinal": 1, "run_id": "fixture-run"}
+
+    monkeypatch.setattr(cancel, "request_ended_private_cancel", request)
+    arguments = ["--private-prepared-root", str(tmp_path), "--private-envelope", str(tmp_path / "envelope.json"),
+                 "--private-worker-grant", "fixture", "--max-cycles", "1", "--cancel-ended-private-native"]
+    assert conductor.main(arguments) == code
+    reply = json.loads(capsys.readouterr().out)
+    assert reply == ({"rejected": reason} if status is None else {"status": status, "reason": reason, "ordinal": 1, "run_id": "fixture-run"})
+
+
 @pytest.mark.parametrize("result, interruption", [
     ("healthy", None), ("unproven", None), ("failed", None), ("healthy", "revision-4"), ("healthy", "lease-release"),
 ])

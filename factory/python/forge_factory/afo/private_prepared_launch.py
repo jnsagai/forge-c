@@ -1308,8 +1308,8 @@ class _ParkedIntake(_PrivateQueueCustody):
                 if capture_commit is not None:
                     capture_commit()
             os.fsync(self.directory)
-        except (sqlite3.Error, OSError) as exc:
-            if committing:
+        except Exception as exc:
+            if committing and (cancel or isinstance(exc, (sqlite3.Error, OSError))):
                 raise QueueError(COMMIT_UNKNOWN) from exc
             raise
 
