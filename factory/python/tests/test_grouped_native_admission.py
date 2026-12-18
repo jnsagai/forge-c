@@ -255,8 +255,11 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
                                                        if key != "native_experiment_ref"}, control, store=store)
         assert not line_recovery.valid_job({"native_experiment_ref": native_ref}, store)
         assert not line_recovery.valid_job({**job, "native_experiment_ref": {"path": "foreign", "sha256": "0"*64}}, store)
+        expected_authority = {"root": root, "line": line_pol.sha256, "afo": policy_sha, "grants": {
+            "control": afo_ref, "manifest": arm["manifest_authorization_id"], "line_policy": line_ref,
+            **{"role_trial:" + role: "AUTH-GROUPED-ROLE-" + role for role in native.ROLES}}}
         exercise_model_free_runtime(cfg, spec, source, authority, signers, job, binding, payload["labels"],
-                                    store, cmd, workspace, monkeypatch)
+                                    store, cmd, workspace, monkeypatch, expected_authority=expected_authority)
     assert (workspace / ".forge-run/durable-binding.json").exists() is experiment
     if not experiment:
         from forge_factory.afo import native_experiment_adapter
@@ -285,7 +288,7 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
 
 
 def exercise_model_free_runtime(cfg, spec, source, authority, signers, job, binding, labels,
-                                store, cmd, workspace, monkeypatch):
+                                store, cmd, workspace, monkeypatch, *, expected_authority):
     """Real signed product lifecycle with only external transport/provider effects substituted."""
     # The separately measured Fabro transport is outside this deterministic
     # fixture. No HTTP call can reach a real model or service.
@@ -839,12 +842,12 @@ print(json.dumps({"mode": mode, "model_calls": 0}))
             if mode == "bind":
                 # C2a.5a: bind_native sealed the exact signed authority before the submit intent.
                 from forge_factory.afo import native_experiment_authority
-                sealed = json.loads((native_experiment_authority.authority_directory(root, job)
-                                     / "authority.json").read_bytes())
-                assert {key: value["authorization_id"] for key, value in sealed["grants"].items()} == {
-                    "control": afo_ref, "manifest": arm["manifest_authorization_id"], "line_policy": line_ref,
-                    **{"role_trial:" + role: "AUTH-GROUPED-ROLE-" + role for role in native.ROLES}}
-                assert (sealed["line_policy_sha256"], sealed["afo_policy_sha256"]) == (line_pol.sha256, policy_sha)
+                sealed = json.loads((native_experiment_authority.authority_directory(
+                    expected_authority["root"], job) / "authority.json").read_bytes())
+                assert ({key: value["authorization_id"] for key, value in sealed["grants"].items()}
+                        == expected_authority["grants"])
+                assert (sealed["line_policy_sha256"], sealed["afo_policy_sha256"]) == (
+                    expected_authority["line"], expected_authority["afo"])
             if mode == "rework":
                 # C2a.3a: two positive candidates, 22 prepare-stage and 4 capture-stage single mutations.
                 # C2a.3b: three order-local experimental note steps (first, fresh attempt, collision).

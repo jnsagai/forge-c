@@ -91,7 +91,6 @@ def _collect(*, job, order, control, eff, document, case, name, line_paths):
     arm = case["arms"][name]
     request = local_agent.request_for(order)
     job_request = {**request, "model": job["model"]}
-    _check(eff.sha256 == arm["policy_sha256"] and eff.mode in ("PILOT", "ACTIVE"), "POLICY:afo")
     files: dict[str, dict[str, bytes]] = {"afo": {}, "line": {}}
     absent = []
 
@@ -244,6 +243,8 @@ def seal(root: Path, *, job: dict, order: dict, control: dict, eff, document: di
             if {k: v for k, v in stored.items() if k != "captured"} != candidate:
                 raise Refused(CHANGED)
             return stored
+        arm = case["arms"][name]
+        _check(eff.sha256 == arm["policy_sha256"] and eff.mode in ("PILOT", "ACTIVE"), "POLICY:afo")
         receipt = {**candidate, "captured": captured}
         manifests = root / "state/afo/qualification-manifests"
         parent = private_subdirectory(root, manifests, final.parent.name)
@@ -273,7 +274,7 @@ def seal(root: Path, *, job: dict, order: dict, control: dict, eff, document: di
             raise Refused(CHANGED) from None
         if exc.code == UNSEALED:
             raise
-        raise Refused(UNSEALED, f"ERROR:Refused:{exc.code}") from None
+        raise Refused(UNSEALED, "ERROR:Refused") from None
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError,
             yaml.YAMLError) as exc:
         raise Refused(UNSEALED, f"ERROR:{type(exc).__name__}") from None
@@ -291,7 +292,8 @@ def seal_job(store, job: dict, order: dict, control: dict, eff) -> dict:
         document = native_experiment_manifest.load(job["native_experiment_ref"], root)
         matches = [(case, name) for case in document["cases"] for name, arm in case["arms"].items()
                    if order_id_for("line-local", arm["work_order"]) == job["order_id"]]
-        _check(len(matches) == 1, "ARM")
+        if len(matches) != 1:
+            raise ValueError("no single arm for the order")
         paths = line_recovery._origin_paths(store, job["line_origin"])
         line_paths = {"policy_path": paths.get("policy_path") or Path(os.environ.get("FORGE_LINE_POLICY")
                                                                        or line_orders.POLICY_PATH),
@@ -301,8 +303,9 @@ def seal_job(store, job: dict, order: dict, control: dict, eff) -> dict:
     except Refused as exc:
         if exc.code == UNSEALED:
             raise
-        raise Refused(UNSEALED, f"ERROR:Refused:{exc.code}") from None
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise Refused(UNSEALED, "ERROR:Refused") from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError,
+            yaml.YAMLError) as exc:
         raise Refused(UNSEALED, f"ERROR:{type(exc).__name__}") from None
     case, name = matches[0]
     return seal(root, job=job, order=order, control=control, eff=eff, document=document, case=case, name=name,

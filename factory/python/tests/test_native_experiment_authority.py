@@ -152,13 +152,29 @@ def test_seal_publishes_receipt_and_private_copies(fx):
     assert receipt["grants"]["control"] == {"authorization_id": G1, "domain": "afo", "record": f"afo/{G1}.json",
                                             "signature": f"afo/{G1}.sig"}
     assert receipt["grants"]["line_policy"]["domain"] == "line"
-    assert set(receipt["grants"]) == {"control", "manifest", "line_policy", "role_trial:author", "role_trial:inspector"}
+    sha = fx.job["native_experiment_ref"]["sha256"]
+    assert (receipt["job_id"], receipt["order_id"], receipt["manifest_sha256"], receipt["repeat"],
+            receipt["work_order"], receipt["afo_mode"], receipt["line_authorization_id"]) == (
+        fx.job["job_id"], fx.job["order_id"], sha, 1, WO, "PILOT", G3)
+    assert (receipt["control_sha256"], receipt["document_sha256"]) == (digest(fx.control), digest(fx.document))
+    expected = {"control": (G1, "afo"), "manifest": (G2, "afo"), "line_policy": (G3, "line"),
+                **{"role_trial:" + role: ("AUTH-ROLE-" + role, "afo") for role in native.ROLES}}
+    assert receipt["grants"] == {key: {"authorization_id": aid, "domain": domain, "record": f"{domain}/{aid}.json",
+                                       "signature": f"{domain}/{aid}.sig"} for key, (aid, domain) in expected.items()}
+    assert set(receipt["files"]) == {"afo/policy.yaml", "afo/allowed-signers", "line/policy.yaml",
+                                     "line/allowed-signers",
+                                     *(value["record"] for value in receipt["grants"].values()),
+                                     *(value["signature"] for value in receipt["grants"].values())}
+    assert receipt["files"]["afo/policy.yaml"] == sha256_bytes(fx.afo_policy.read_bytes())
+    assert receipt["captured"] == {"utc": fx.now.isoformat(), "boot_id": "fixture"}
     directory = final(fx)
     assert json.loads((directory / "authority.json").read_bytes()) == receipt
     for rel, sha in receipt["files"].items():
         info = (directory / rel).stat()
         assert sha256_bytes((directory / rel).read_bytes()) == sha
         assert info.st_mode & 0o777 == 0o400 and info.st_nlink == 1
+    info = (directory / "authority.json").stat()
+    assert info.st_mode & 0o777 == 0o400 and info.st_nlink == 1
     for d in (directory, directory / "afo", directory / "line", directory.parent):
         assert d.stat().st_mode & 0o777 == 0o700
     assert not [p for p in directory.parent.iterdir() if p.name.startswith(".stage-")]
@@ -174,9 +190,13 @@ def test_seal_copies_present_revocation_list(fx):
 def test_replay_returns_first_receipt_and_detects_changes(fx):
     first = seal(fx)
     directory = final(fx)
-    before = {p: p.stat().st_mtime_ns for p in directory.rglob("*")}
+    def state():
+        return ({p: p.stat().st_mtime_ns for p in directory.rglob("*")}, sorted(directory.parent.iterdir()),
+                directory.parent.stat().st_mtime_ns, directory.stat().st_mtime_ns)
+
+    before = state()
     again = seal(fx, captured={"utc": (fx.now + timedelta(minutes=1)).isoformat(), "boot_id": "other"})
-    assert again == first and {p: p.stat().st_mtime_ns for p in directory.rglob("*")} == before
+    assert again == first and state() == before
     fx.sign(G2, fx.afo_sha, "sha256:" + digest(fx.document), expiry=fx.now + timedelta(minutes=45),
             services=("line_stack_restart", "fixture_extra"))  # the authority itself stays intact
     with pytest.raises(Refused) as exc:
@@ -236,6 +256,14 @@ def test_refusal_record_for_another_id(fx):
 
 
 def test_refusal_afo_policy_sha(fx):
+    # The live AFO policy changes after policy.load(): same authorization_ref, another SHA than eff.sha256.
+    raw = yaml.safe_load(fx.afo_policy.read_bytes())
+    raw["fixture_note"] = "changed after use"
+    fx.afo_policy.write_text(yaml.safe_dump(raw))
+    unsealed(fx, "POLICY:afo")
+
+
+def test_refusal_arm_policy_sha(fx):
     fx.arm["policy_sha256"] = "0" * 64
     unsealed(fx, "POLICY:afo")
 
@@ -315,11 +343,13 @@ def test_seal_job_selects_arm_and_refuses_unmatched(fx, monkeypatch):
     store = Store(state_dir() / "supervisor/line-queue.sqlite3")
     monkeypatch.setattr(native, "load", lambda ref, root: fx.document)
     receipt = A.seal_job(store, fx.job, fx.order, fx.control, fx.eff)
-    assert receipt["arm"] == "baseline" and receipt["captured"]["boot_id"]
+    from forge_factory.lrtx.provider_process import boot_id
+
+    assert receipt["arm"] == "baseline" and receipt["captured"]["boot_id"] == boot_id()
     other = {**fx.job, "job_id": "afo-product-" + "b" * 24, "order_id": order_id_for("line-local", "WO-OTHER-1")}
     with pytest.raises(Refused) as exc:
         A.seal_job(store, other, fx.order, fx.control, fx.eff)
-    assert exc.value.code == A.UNSEALED
+    assert (exc.value.code, exc.value.detail) == (A.UNSEALED, "ERROR:ValueError")
 
 
 def test_bind_native_seals_before_submit_intent():
