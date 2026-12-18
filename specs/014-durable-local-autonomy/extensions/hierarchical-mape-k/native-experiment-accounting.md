@@ -940,142 +940,197 @@ A fresh, independent Goldfish source review follows.
 
 ## C2a.5a — Sealed historical authority at native binding (implementation-ready slice)
 
-### C2a.5a frozen implementation contract (revision 1)
+### C2a.5a frozen implementation contract (revision 2)
 
-**Problem.** A read-only discovery of the native experiment route (2026-12-18, at `c1220953`) found that no authority evidence survives admission:
-- **Mutable inputs.** `select_control`, `_grant`, `signed_control_grant`, `product_role_trial.authorized` and `line_recovery.bind_inputs` verify each signed grant against live config at the current time. That config is the grant JSON and signature, the allowed-signers file, `revoked.txt`, and the AFO and Line policy files, and all of it is mutable. Grants can be re-signed under the same id, and `revoked.txt` has no timestamps.
-- **No receipt.** None of these functions writes a receipt. The product job, mission and order rows record only ids, or the AFO policy SHA.
+Both Stage 9 reviewers held revision 1 (`8d146d47`). The resolution table at the end of this section lists every finding. This revision is complete and supersedes revision 1.
 
-A read-only historical observer therefore has nothing original to verify, and every real arm would stay INCOMPLETE. C2a.5a seals the exact signed authority bytes once, at use. C2a.5b will verify them offline.
+**Problem.** A read-only discovery of the native experiment route (2026-12-18, at `c1220953`) found that the signed authority verified at use is never retained.
+- **What is verified at use.** On this route, `bind_native` and the functions it calls verify the signed grants at the current time against live config:
+  - `policy.load` → `authz.find` (`policy.py:118`);
+  - `local_agent.authorized` and `authorized_job` → `authority.decide` → `authz.find` (`authority.py:73`);
+  - `line_recovery_control.signed_control_grant`;
+  - `native_experiment_manifest.select_control` → `_grant`;
+  - `product_role_trial.authorized`;
+  - `line_recovery.bind_inputs` → `line_orders.verify_grant` and `Grant.permit`.
+- **What is mutable.** That config is all mutable: the grant JSON and signature files, the allowed-signers files, `revoked.txt`, and the AFO and Line policy files. Grants can be re-signed under the same id, and `revoked.txt` has no timestamps.
+- **What is recorded.** None of these functions writes a receipt.
+  - The product job records the AFO policy SHA and grant-carrying references.
+  - The mission records the control authorization id.
+  - The order row records the Line policy SHA and the Line grant id.
 
-**Second defect.** The same discovery found a defect in the C2a.2 join:
-- `line_orders._admit` writes the **Line** policy SHA and the Line grant id into `afo_work_orders` (`line_orders.py:1631-1633`).
-- C2a.2 requires `order.policy_sha256 == arm.policy_sha256`, which is the **AFO** policy SHA (`native_experiment_accounting.py:171-172`; `select_control` at `native_experiment_manifest.py:379`).
-- The fixtures hide this: they admit with the AFO SHA directly (`test_grouped_native_admission.py:190`, `test_native_experiment_accounting.py:121-124`).
+A read-only historical observer therefore has nothing original to verify, and every real arm would stay INCOMPLETE. C2a.5a seals the exact signed bytes once, at use. C2a.5b will verify them offline.
 
-A real arm admitted by the Line controller would be refused as INVALID.
+**Second defect.** `line_orders._admit` writes the **Line** policy SHA and the Line grant id into `afo_work_orders` (`line_orders.py:1631-1633`). C2a.2 requires `order.policy_sha256 == arm.policy_sha256`, which is the **AFO** policy SHA (`native_experiment_accounting.py:171-172`; `select_control` at `native_experiment_manifest.py:379`). Both fixtures hide this, because they admit with the AFO SHA (`test_grouped_native_admission.py:190`, `test_native_experiment_accounting.py:121-124`). A real arm admitted by the Line controller would be refused as INVALID.
 
 **File boundary.** Modify exactly these files:
 - `factory/python/forge_factory/afo/native_experiment_authority.py` (new)
-- `factory/python/forge_factory/afo/line_recovery_product.py` (one call site in `bind_native`)
+- `factory/python/forge_factory/afo/line_recovery_product.py` (one new branch in `bind_native`)
 - `factory/python/forge_factory/afo/native_experiment_accounting.py` (the C2a.2 order check)
 - `factory/python/tests/test_native_experiment_authority.py` (new)
 - `factory/python/tests/test_native_experiment_accounting.py` (one regression test)
+- `factory/python/tests/test_grouped_native_admission.py` (admit with the Line SHA; assert the receipt)
 - this document
 - `specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/tasks.md` (status only)
-- new evidence files under `evidence/egm-hierarchical-mape-k/r3-native/c2a5a-stage9/`
+- new evidence under `evidence/egm-hierarchical-mape-k/r3-native/c2a5a-stage9/`
 
 #### 1. Authority set sealed for one experimental job
 
-**Request.** Let `request = local_agent.request_for(order)`, the request `bind_native` already passes to `configuration`. Every grant below is verified with `action="recover_workorder"` and this `request`.
+**Requests.** Let `request = local_agent.request_for(order)`. This is the request `bind_native` passes to `configuration`, and it equals the one built by `bind_inputs`, `_grant` and `product_role_trial.authorized`. Let `job_request = {**request, "model": job["model"]}`, which is the request `local_agent.authorized(order, eff, job["model"])` and `authorized_job` apply to G1 (`local_agent.py:73-81`). Every check uses `action="recover_workorder"`.
 
 **Policies:**
 
-| Name | Source | Required |
+| Name | Source | Checks |
 | --- | --- | --- |
-| AFO policy | the file `policy.load` reads: `$FORGE_AFO_POLICY` or `policy.POLICY_PATH` | `sha256_bytes(canonical_json(yaml.safe_load(bytes))) == eff.sha256 == arm["policy_sha256"]`; `eff.mode in ("PILOT", "ACTIVE")`; its `authorization_ref` equals G1's id |
-| Line policy | `line_origin["policy_path"]`, else `$FORGE_LINE_POLICY`, else `line_orders.POLICY_PATH` (the resolution of `line_orders.load_policy`) | `line_orders.load_policy(path)` has no issues, `mode == "PILOT"`, `line == "local"`; its `sha256 == order["policy_sha256"]`; its `authorization_ref` equals G3's id |
+| AFO policy | the file `policy.load` reads: `$FORGE_AFO_POLICY` or `policy.POLICY_PATH` | `sha256_bytes(canonical_json(load_yaml(path))) == eff.sha256 == arm["policy_sha256"]`; `eff.mode in ("PILOT", "ACTIVE")`; its `authorization_ref` is G1's id |
+| Line policy | `line_paths["policy_path"]` | `line_orders.load_policy(path)` has no issues; `get("mode") == "PILOT"`; `get("line") == "local"`; its `authorization_ref` is G3's id; its `sha256 == order["policy_sha256"]` |
 
-**Grants.** Each grant is a JSON record `<id>.json` plus its signature file `<signature_ref>`.
+**Grants.** The expected id is checked against the record's own `authorization_id`, as `authz.find` does.
 
-| Grant | Domain and base | Id | Policy / mode | Extra equalities |
+| Grant | Domain | Expected id | Verified with | Extra equalities |
 | --- | --- | --- | --- | --- |
-| G1 control | AFO: `authz.AUTH_DIR` | `control["authorization_ref"] == arm["line_control_authorization_id"]` | `eff.sha256` / `eff.mode` | `signed_runbook_ref == "line-recovery-014:" + digest(control)`; `arm["mission"]["limits"]["deadline"] <= expires` |
-| G2 manifest | AFO | `arm["manifest_authorization_id"]` | `eff.sha256` / `eff.mode` | `signed_runbook_ref == "sha256:" + digest(document)`; `approver == G1.approver`; the scope and action equalities of `native_experiment_manifest._grant` |
-| G3 Line policy | Line: `line_origin["auth_base"]`, else `authz.AUTH_DIR` | `arm["line_policy_authorization_id"] == order["authorization_id"]` | Line policy SHA / `"PILOT"` | — |
-| G4 role trial, one per role in `ROLES` | AFO | `resolve(arm["role_trials"][role])["authorization_ref"]` | `eff.sha256` / `eff.mode` | `signed_runbook_ref == "qualification-product-014:" + arm["role_trials"][role]["sha256"]` |
+| G1 control | AFO | `control["authorization_ref"] == arm["line_control_authorization_id"]` | `authz.find(eff.mode, eff.sha256, ref=id, action, request=request)` and again with `request=job_request` | `signed_runbook_ref == "line-recovery-014:" + digest(control)`; `arm["mission"]["limits"]["deadline"] <= expires` |
+| G2 manifest | AFO | `arm["manifest_authorization_id"]` | `authz.find(eff.mode, eff.sha256, ref=id, action, request=request)` | the `_grant` equalities of `native_experiment_manifest.py:320-326`: approver equals G1's; `signed_runbook_ref == "sha256:" + digest(document)`; actions ⊇ the three; the exact scope sets; deadline <= expires |
+| G3 Line policy | Line | `arm["line_policy_authorization_id"] == order["authorization_id"]` | `line_orders.verify_grant(load_policy(<staged>), now=…, base=…, allowed_signers=…)` must allow with that `authorization_id`, then `.permit("recover_workorder", request)` must allow | — |
+| G4 role trial, one per role in `native_experiment_manifest.ROLES` | AFO | `product_role_trial.resolve(arm["role_trials"][role])["authorization_ref"]` | `authz.find(eff.mode, eff.sha256, ref=id, action, request=request)` | `signed_runbook_ref == "qualification-product-014:" + arm["role_trials"][role]["sha256"]` |
 
-**Signers and revocation.**
-- AFO domain: allowed signers are `authz.ALLOWED_SIGNERS`, and revocation is `authz.AUTH_DIR / "revoked.txt"`.
-- Line domain: allowed signers are `line_origin["allowed_signers"]`, else `authz.ALLOWED_SIGNERS`. Revocation is `<Line base>/revoked.txt`.
-- A missing `revoked.txt` is recorded as absent and means an empty list, exactly as `authz.revoked_ids` treats it.
+**Bases, signers and revocation:**
+- **AFO domain:** base `authz.AUTH_DIR`, allowed signers `authz.ALLOWED_SIGNERS`, revocation `authz.AUTH_DIR / "revoked.txt"`.
+- **Line domain:** base `line_paths["auth_base"]`, allowed signers `line_paths["allowed_signers"]`, revocation `<Line base>/revoked.txt`.
+- **`line_paths` defaults.** `line_paths` is `line_recovery._origin_paths(store, job["line_origin"])`, with the defaults of `bind_inputs`:
+  - `policy_path`: `$FORGE_LINE_POLICY`, else `line_orders.POLICY_PATH`;
+  - `auth_base`: `authz.AUTH_DIR`;
+  - `allowed_signers`: `authz.ALLOWED_SIGNERS`.
 
-An owner-development grant (`owner-development-*`), or a development-mode AFO policy, is outside this route and is refused.
+**Not sealed here.** These inputs are digest-bound elsewhere or checked by C2a.5b:
+- the Line campaign approval, a git commit pinned in the order spec;
+- the control document, pinned by `line_role_authority_ref`;
+- the role-trial documents, which are content-addressed.
+
+**Refused route.** An owner-development grant (`owner-development-*`), or a development-mode AFO policy, is outside this route and is refused.
+
+**Intended new fences.** These apply to experimental jobs only. Each makes `bind_native` refuse where today it would proceed. A refused arm records no submit intent and is rerun, never counted:
+1. The current Line policy differs from the policy the order was admitted under (`order["policy_sha256"]`).
+2. A grant id or `signature_ref` is not a flat name matching `NAME`.
+3. An authority file is larger than `MAX_BYTES`.
 
 #### 2. Module `afo/native_experiment_authority.py`
 
 ```python
 SCHEMA = "forge-c/native-experiment-authority/1"
-NAME = re.compile(r"[A-Za-z0-9_.-]{1,128}")
+NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")     # also not "." or "..", and not in RESERVED
 RESERVED = ("policy.yaml", "allowed-signers", "revoked.txt")
+MAX_BYTES = native_experiment_manifest.MAX_BYTES  # 4 MiB, the at-use grant read limit
 CHANGED = "NATIVE_EXPERIMENT_AUTHORITY_CHANGED"
 UNSEALED = "NATIVE_EXPERIMENT_AUTHORITY_UNSEALED"
 
 
 def authority_directory(root: Path, job: dict) -> Path:
-    # root/state/afo/qualification-manifests/<manifest sha>-authority/<job_id>
-    # A sibling of the visit evidence directory: visit.observe refuses unknown names in its own directory.
+    """root/state/afo/qualification-manifests/<manifest sha>-authority/<job_id>: a sibling of the visit evidence
+    directory, because visit.observe refuses unknown names in its own directory."""
 
 
-def seal(root: Path, *, job: dict, order: dict, control: dict, eff, document: dict, arm: dict,
+def seal(root: Path, *, job: dict, order: dict, control: dict, eff, document: dict, case: dict, name: str,
          line_paths: dict, captured: dict) -> dict:
-    """Copy the signed authority bytes verified at use, re-verify them from the copies, publish the receipt."""
+    """Read the live authority bytes, verify private staged copies, publish them and the receipt."""
+
+
+def verify_staged(directory: Path, inputs: dict) -> None:
+    """Re-verify every rule of §1 from the files under directory/afo and directory/line only."""
 
 
 def seal_job(store, job: dict, order: dict, control: dict, eff) -> dict:
-    """bind_native entry: resolve the manifest arm and the Line paths, then call seal with the current clock."""
+    """bind_native entry: resolve the manifest arm, Line paths and clock, then call seal."""
 ```
 
+`arm = case["arms"][name]` throughout.
+
 **`seal_job`:**
-- Loads the manifest with `native_experiment_manifest.load(job["native_experiment_ref"], data_root())`.
-- Selects the single arm with `order_id_for("line-local", arm["work_order"]) == job["order_id"]`; zero or several matches is `UNSEALED`.
-- Resolves `line_paths` from `job["line_origin"]` through `line_recovery._origin_paths(store, job["line_origin"])`, with the defaults of §1.
-- Sets `captured = {"utc": datetime.now(UTC).isoformat(), "boot_id": <stripped /proc/sys/kernel/random/boot_id>}`.
+- Sets `root = data_root()`.
+- Loads the document with `native_experiment_manifest.load(job["native_experiment_ref"], root)`.
+- Selects the single `(case, name)` whose arm satisfies `order_id_for("line-local", arm["work_order"]) == job["order_id"]`; zero or several matches is `UNSEALED`.
+- Resolves `line_paths` as in §1.
+- Sets `captured = {"utc": datetime.now(UTC).isoformat(), "boot_id": provider_process.boot_id()}`, using `lrtx.provider_process.boot_id`.
+- Calls `seal`.
 
-**`seal`:**
-1. **Read.** Read every policy, grant record, signature, allowed-signers and revocation file of §1 once, with `fault_observer.read_bytes(path, MAX_BYTES)`; `MAX_BYTES` is 1 MiB. Parse grants with `strict_json`.
-   - Every grant id and `signature_ref` must match `NAME`.
-   - Neither may be in `RESERVED`.
-   - Within a domain, every file name must be distinct.
-   - A missing record, signature, policy or allowed-signers file is `UNSEALED`. A missing `revoked.txt` is allowed.
-2. **Stage.** Create `authority_directory(root, job)` and its `afo` and `line` subdirectories with `native_experiment_runtime.private_subdirectory`, mode 0700.
-   - Publish each byte string with `durable.immutable_bytes(<dir>/<domain>/<name>, raw, 0o400)`.
-   - Name `policy.yaml`, `allowed-signers`, `revoked.txt` (only when present), `<id>.json`, and `<signature_ref>`.
-   - An `IMMUTABLE_ARTIFACT_CHANGED` refusal becomes `CHANGED`.
-3. **Verify the copies.** Verify all of §1 again, this time from the staged copies only:
-   - each grant through `authz.verify(grant, policy_sha256=…, mode=…, action="recover_workorder", request=request, now=<captured utc>, base=<dir>/<domain>, allowed_signers=<dir>/<domain>/allowed-signers, revoked=<ids parsed from the staged revoked.txt, or an empty set>)`;
-   - the extra equalities in the table;
-   - the policy SHAs, recomputed from the staged policy bytes.
+**`seal`.** Every refusal carries a fixed detail string, named below in brackets, so that tests can assert which rule fired.
 
-   Any failure is `UNSEALED`. The live checks remain authoritative at use; this proves that the sealed bytes alone carried the same authority at the captured instant.
-4. **Receipt.**
-   ```python
-   {"schema": SCHEMA, "job_id": job["job_id"], "order_id": job["order_id"],
-    "manifest_sha256": job["native_experiment_ref"]["sha256"],
-    "case_id": case_id, "repeat": repeat, "arm": arm_name, "work_order": arm["work_order"],
-    "afo_policy_sha256": eff.sha256, "afo_mode": eff.mode, "line_policy_sha256": order["policy_sha256"],
-    "control_sha256": digest(control), "request": request,
-    "grants": {"control": G1 id, "manifest": G2 id, "line_policy": G3 id, "role_trial:<role>": G4 id, ...},
-    "files": {"afo/<name>": sha256, ..., "line/<name>": sha256, ...},
-    "revocation_absent": sorted(["afo"|"line" where revoked.txt was absent]),
-    "captured": captured}
-   ```
-   Publish it with `durable.immutable_json(<dir>/authority.json, receipt)` and return it.
-5. **Idempotent re-binding.** If `authority.json` already exists, read it and do the following:
-   - build the candidate receipt as in steps 1–4, without writing;
-   - require it to equal the stored receipt except for `captured`;
-   - require every staged file to have the recorded SHA-256;
-   - return the stored receipt.
+1. **Read the live bytes once.** Read each policy, grant record, signature and allowed-signers file of §1 by following symlinks, exactly as the at-use readers do:
+   - `os.open(path, os.O_RDONLY)`; `fstat` must show a regular file of at most `MAX_BYTES`; then read it.
+   - A missing file is `[MISSING:<domain>/<name>]`, and any other bad file is `[UNREADABLE:<domain>/<name>]`.
+   - `revoked.txt` is absent exactly when `not Path(path).is_file()`, the rule of `authz.revoked_ids`.
 
-   Any difference is `CHANGED`. The first capture remains the receipt.
+   **Grants and names:**
+   - Grants are parsed with `strict_json(raw, MAX_BYTES)`.
+   - A grant id or `signature_ref` that does not match `NAME`, or is `"."` or `".."`, is `[NAME_INVALID]`.
+   - A name in `RESERVED` is `[NAME_RESERVED]`.
+   - Two equal file names in one domain are `[NAME_COLLISION]`.
+
+   Build the candidate receipt (§2, step 4) from these bytes.
+2. **Re-binding.** If `<authority_directory>/authority.json` exists:
+   - Compare the candidate with the stored receipt, both without `captured`. Any difference is `CHANGED`.
+   - Otherwise, return the stored receipt.
+
+   This happens before any verification or write. A changed live policy or a re-signed grant is therefore always `CHANGED`.
+3. **Stage and verify.**
+   - Create a fresh private staging directory `<manifest sha>-authority/.stage-<job_id>-<16 random hex>/`, mode 0700, with `afo/` and `line/` subdirectories.
+   - Write each byte string there with mode 0400, under these names: `policy.yaml`, `allowed-signers`, `revoked.txt` (only when present), `<id>.json`, and `<signature_ref>`.
+   - Call `verify_staged(staging, inputs)`. A failure removes the staging directory and is `UNSEALED` with `[AUTH:<grant>:<code>]` or `[POLICY:<afo|line>]`.
+
+   A refused seal therefore leaves no published file.
+4. **Publish.** Create `authority_directory(root, job)` and its `afo` and `line` subdirectories with `native_experiment_runtime.private_subdirectory`.
+   - Publish each staged byte string with `durable.immutable_bytes(<final>/<domain>/<name>, raw, 0o400)`. An `IMMUTABLE_ARTIFACT_CHANGED` refusal becomes `CHANGED`.
+   - Last, publish the receipt with `durable.immutable_json(<final>/authority.json, receipt)`, then remove the staging directory:
+     ```python
+     {"schema": SCHEMA, "job_id": job["job_id"], "order_id": job["order_id"],
+      "manifest_sha256": job["native_experiment_ref"]["sha256"], "case_id": case["case_id"],
+      "repeat": case["repeat"], "arm": name, "work_order": arm["work_order"],
+      "afo_policy_sha256": eff.sha256, "afo_mode": eff.mode, "line_policy_sha256": order["policy_sha256"],
+      "line_authorization_id": order["authorization_id"], "control_sha256": digest(control),
+      "document_sha256": digest(document), "request": request, "job_model": job["model"],
+      "grants": {"control": G1, "manifest": G2, "line_policy": G3, "role_trial:<role>": G4, ...},
+      "files": {"afo/<name>": sha256, ..., "line/<name>": sha256, ...},
+      "revocation_absent": sorted(<"afo"/"line" where revoked.txt was absent>),
+      "captured": captured}
+     ```
+   - **Crash recovery.** A crash before the receipt leaves final files without a receipt. The next call repeats steps 1, 3 and 4. Identical live bytes replay; changed live bytes give `CHANGED`. That job stays fenced, and its arm is rerun.
+5. **`verify_staged(directory, inputs)`.** `inputs` holds only these values; nothing is read from `state_dir()` or live config:
+   - `request` and `job_request`;
+   - `eff.sha256` and `eff.mode`;
+   - `digest(control)` and `digest(document)`;
+   - the arm's `line_control_authorization_id`, `manifest_authorization_id`, `line_policy_authorization_id`, mission deadline, and role-trial SHAs;
+   - the G4 ids from `resolve`;
+   - the work order and driver class, and the expected models;
+   - `order["policy_sha256"]` and `order["authorization_id"]`;
+   - `captured["utc"]`.
+
+   It applies every rule of §1, with these sources:
+   - **AFO grants:** `authz.find(..., base=directory/"afo", allowed_signers=directory/"afo/allowed-signers", now=<captured utc>)`, with the revocation list read by `authz` itself from `base/"revoked.txt"`.
+   - **Grant records:** read from the staged `<id>.json` for the extra equalities.
+   - **Line grant:** `line_orders.verify_grant(line_orders.load_policy(directory/"line/policy.yaml"), now=<captured utc>.timestamp(), base=directory/"line", allowed_signers=directory/"line/allowed-signers")` and `.permit`.
+   - **AFO policy SHA:** recomputed with `common.load_yaml` on the staged `policy.yaml`.
 
 **Error mapping:**
 - `Refused(CHANGED)` passes through unchanged.
-- Every other `Refused`, and every `OSError`, `ValueError`, `KeyError`, `TypeError` or `subprocess.SubprocessError`, becomes `Refused(UNSEALED)`.
+- Every other failure becomes `Refused(UNSEALED, detail)`. That covers every other `Refused`, and every `OSError`, `ValueError`, `KeyError`, `TypeError`, `subprocess.SubprocessError` or `yaml.YAMLError`. A failure without a named detail uses `[ERROR:<exception class>]`.
 
-**Side effects.** `seal` writes only under `authority_directory`. It makes no database write, no network call and no model call. `ssh-keygen -Y verify` reads the staged files.
+**Side effects.** Writes happen only under `<manifest sha>-authority/`. There are no database, network or model calls. `ssh-keygen -Y verify` reads the staged files.
 
 #### 3. Call site in `line_recovery_product.bind_native`
 
-For a job with `native_experiment_ref`:
-- call `seal_job(store, job, order, control, eff)`;
-- place the call after the gateway health checks and immediately before `Executions(store)._save_evidence(jid, "PRODUCT_NATIVE_SUBMIT_INTENT", …)`.
+Add a new branch after the `durable_native_header` check and immediately before `Executions(store)._save_evidence(jid, "PRODUCT_NATIVE_SUBMIT_INTENT", …)`:
 
-A refusal propagates, so no submit intent is recorded and no native submission happens. Ordinary product jobs are unchanged.
+```python
+    if job.get("native_experiment_ref") is not None:
+        from .native_experiment_authority import seal_job
 
-#### 4. C2a.2 order-policy join correction (`native_experiment_accounting.py:171-172`)
+        seal_job(store, job, order, control, eff)
+```
 
-The order-row check becomes:
+A refusal propagates through the existing `before_native` hook. That hook records `PRODUCT_NATIVE_ADMISSION_REFUSAL` with the seal code (`line_recovery_product.py:786-788`), so no submit intent is recorded and no native submission happens. Ordinary product jobs are unchanged.
+
+#### 4. C2a.2 order-policy join correction
+
+At `native_experiment_accounting.py:171-172`, the order-row check becomes:
 
 ```python
 _require(order["launch_scope"] is None and (order["request_id"], order["tenant_scope"]) == (work_order, "line-local")
@@ -1084,62 +1139,100 @@ _require(order["launch_scope"] is None and (order["request_id"], order["tenant_s
 ```
 
 - The job's own `policy_sha256 == arm["policy_sha256"]` check at line 147 is unchanged, because that one is the AFO policy.
-- The equality of `order["policy_sha256"]` with the signed Line policy moves to C2a.5b, which reads it from `authority.json` and G3.
-- Every other C2a.2 rule and output field is unchanged.
+- C2a.5b will check that `order["policy_sha256"]` equals the sealed Line policy, through `authority.json`.
+- Every other C2a.2 rule and output is unchanged.
 
 #### 5. Verification
 
-**`tests/test_native_experiment_authority.py`.** The fixture writes the following without a queue or network:
-- an ephemeral ed25519 key and allowed-signers file;
-- an AFO policy and a Line policy;
-- a control;
-- a manifest document with one arm and two role trials;
-- G1–G4 signed with `authz.sign`.
+**`tests/test_native_experiment_authority.py` fixture:**
+- Set `FORGE_DATA_ROOT` and `FORGE_STATE_DIR` to a private `tmp_path` root.
+- Create an ephemeral ed25519 key with `ssh-keygen`. Write an AFO base and a separate Line base, each with its own allowed-signers file for that key.
+- Monkeypatch `authz.AUTH_DIR`, `ALLOWED_SIGNERS` and `REVOKED`; set `FORGE_AFO_POLICY`.
+- Write the AFO and Line policies.
+- Write a control and a manifest document with one case and one arm. Write the two role-trial documents with `immutable_json` under `state/afo/product-role-trials/`.
+- Sign G1–G4 with `authz.sign`. G1 and G2 scope `models` must include `"cpu"` and the job model. The pattern is that of `test_grouped_native_admission.py:63-161`.
+- The order is a dict shaped like a `Store.order` row:
+  ```python
+  {"request_id": wo, "policy_sha256": <Line SHA>, "authorization_id": G3,
+   "envelope": json.dumps({"request_id": wo, "driver_class": dc, "model_profile": "cpu"})}
+  ```
+- The job is `{"job_id", "order_id", "native_experiment_ref", "model": <author model>, "line_origin": {...}}`.
+- `eff = policy.load()`.
+- `captured` uses a fixed UTC inside the grant window.
 
-The pattern is that of `test_grouped_native_admission.py:63-161`. `authz.AUTH_DIR`, `ALLOWED_SIGNERS` and `REVOKED`, and `FORGE_AFO_POLICY`, are monkeypatched. `line_paths` names a separate Line base, with its own signers file and the same key. The order is a dict carrying `request_id`, `driver_class`, `model_profile`, `policy_sha256` (the Line SHA) and `authorization_id` (G3).
-
+**Tests:**
 1. **Success.**
-   - The receipt has exactly the §2 fields, with the expected ids, policy SHAs and file digests.
-   - Every staged file is mode 0400 with one link, and every directory is mode 0700.
-   - The live `revoked.txt` absent gives `revocation_absent == ["afo", "line"]`.
-   - With a present revocation list that does not name these grants, the list is copied and its digest recorded.
+   - The receipt has exactly the §2 fields and values.
+   - Every final file is mode 0400 with one link, and every final directory is mode 0700.
+   - No `.stage-*` directory remains.
+   - With no live `revoked.txt`, `revocation_absent == ["afo", "line"]`.
+   - With a live `revoked.txt` that names another id, the list is published and its digest recorded.
 2. **Replay.**
-   - A second `seal` with a later `captured` returns the first receipt byte-identically.
-   - After re-signing G2 with different `allowed_actions` under the same id, `seal` raises `CHANGED`.
-   - After changing the live Line policy, `seal` raises `CHANGED`.
-3. **Refusals (`UNSEALED`),** each starting from a fresh fixture:
-   - a missing G4 signature;
-   - G2 signed by a key that is not in the allowed signers;
-   - G1 revoked in the live `revoked.txt`;
-   - G3 expired at `captured`;
-   - an AFO policy whose SHA differs from `eff.sha256`;
-   - an order whose `policy_sha256` is not the Line policy SHA;
-   - an order whose `authorization_id` is not G3;
-   - G1 `signed_runbook_ref` for another control;
-   - a `signature_ref` equal to `policy.yaml`;
-   - a grant id containing `/`.
+   - A second `seal` with another `captured` returns the first receipt byte-identically and writes nothing; directory listings and `mtime`s are unchanged.
+   - Then re-sign G2 under the same id with an extra `service_actions` entry, which leaves its authority intact. `seal` raises `CHANGED`.
+   - On a fresh fixture after the first seal, change the live Line policy's `limits` comment value and re-sign G3. `seal` raises `CHANGED`.
+3. **Refusals.** Each case starts from a fresh fixture and asserts `UNSEALED` with the named detail. It also asserts that neither `authority.json`, nor any final file, nor a `.stage-*` directory exists afterwards.
+   - G4 signature missing gives `[MISSING:afo/<sig>]`.
+   - G2 signed by a key absent from the allowed signers gives `[AUTH:manifest:AUTH_SIGNATURE_INVALID]`.
+   - G1 named in the live `revoked.txt` gives `[AUTH:control:AUTH_REVOKED]`.
+   - `captured` after G3's expiry gives `[AUTH:line_policy:AUTH_NOT_CURRENT]`.
+   - G1 scope `models` without the job model gives `[AUTH:control:AUTH_OUT_OF_SCOPE]`. With the `job_request` check removed, this passes.
+   - `<G2>.json` holding a valid record signed for another id gives `[AUTH:manifest:AUTH_ID_MISMATCH]`.
+   - An AFO policy whose SHA is not `eff.sha256` gives `[POLICY:afo]`.
+   - An order whose `policy_sha256` is not the Line SHA gives `[POLICY:line]`.
+   - An order whose `authorization_id` is not G3 gives `[AUTH:line_policy:LINE_ID_MISMATCH]`.
+   - G1 `signed_runbook_ref` for another control gives `[AUTH:control:RUNBOOK]`.
+   - G4 `signature_ref` `"revoked.txt"`, with a live `revoked.txt` present so the read succeeds, gives `[NAME_RESERVED]`.
+   - G4 `signature_ref` `"x/y.sig"`, with the file present at that relative path, gives `[NAME_INVALID]`.
+   - G2 and G4 sharing one `signature_ref` gives `[NAME_COLLISION]`.
+   - **Seal fails, then succeeds.** A G3 expiry refusal is followed by re-signing G3 under the same id with a later expiry. The second seal succeeds, because the first left nothing.
+4. **Copies alone suffice.**
+   - After a successful seal, delete the live AFO and Line bases. `verify_staged(<final directory>, inputs)` passes, with `inputs` built as in step 5.
+   - Then make one final signature file writable and flip one byte. `verify_staged` raises `UNSEALED` with `[AUTH:<grant>:AUTH_SIGNATURE_INVALID]`.
+5. **`seal_job`.** The store is `queue.Store(state_dir() / "supervisor/line-queue.sqlite3")`, so that `_origin_paths` accepts it, and `native_experiment_manifest.load` is monkeypatched to the fixture document.
+   - It selects the arm by order id and passes `captured` with the real `boot_id`.
+   - A document whose arms match no order is `UNSEALED`.
+6. **Call order (AST)** of `line_recovery_product.bind_native`:
+   - exactly one `Call` whose function is the name `seal_job`;
+   - inside an `If` whose test is `job.get("native_experiment_ref") is not None`;
+   - positioned after the `If` that tests `health.get("durable_native_header")`;
+   - before the only `_save_evidence` call with the argument `"PRODUCT_NATIVE_SUBMIT_INTENT"`;
+   - not inside any `Try`.
 
-   Each case also asserts that no `authority.json` exists afterwards.
-4. **Copies alone suffice.** After a successful seal, delete the live authority directory and re-run step 3 of `seal` through its internal helper on the staged copies. It passes. Then replace one staged signature byte (chmod in the test) and it raises `UNSEALED`.
-5. **`seal_job` and the call site.**
-   - **Arm selection.** With `native_experiment_manifest.load` monkeypatched to return the fixture document, `seal_job` selects the arm by order id. A document whose arms match no order is `UNSEALED`.
-   - **Call order.** No existing test drives `bind_native` end to end (it needs a live gateway, Fabro instance and queue), so the call order is pinned by an AST test of `line_recovery_product.bind_native`:
-     - exactly one call to `seal_job`, inside the `if job.get("native_experiment_ref") is not None` branch that follows the `durable_native_header` check;
-     - that call precedes the only `_save_evidence(..., "PRODUCT_NATIVE_SUBMIT_INTENT", ...)` call;
-     - no `try` wraps it.
+**`tests/test_grouped_native_admission.py`:**
+- Admit with `policy_sha256=line_pol.sha256` at line 190.
+- After the `experiment=True` bind-mode subprocess succeeds, assert that `authority_directory(root, job)/authority.json` exists and that its `grants`, `line_policy_sha256` and `afo_policy_sha256` equal the fixture's.
+- This is the end-to-end behavioural proof that `bind_native` seals before submission.
 
 **`tests/test_native_experiment_accounting.py`:**
-- an order row admitted with a Line policy SHA different from `arm["policy_sha256"]`, and `authorization_id == arm["line_policy_authorization_id"]`, now observes successfully;
-- the same row with another `authorization_id` is INVALID.
+- An order admitted with a Line SHA different from `arm["policy_sha256"]`, and with `authorization_id == arm["line_policy_authorization_id"]`, observes successfully.
+- The same order with another `authorization_id` is INVALID.
 
 **Procedure.** Use the C2a.3a qualification procedure with trial prefix `c2a5a-`:
-- the same 8 test files, plus `tests/test_native_experiment_authority.py` and `tests/test_native_experiment_manifest.py`;
+- the same 8 files, plus `test_native_experiment_authority.py` and `test_native_experiment_manifest.py`;
 - zero grouped skips;
 - `validate_design` and SDD-1.
 
 A fresh, independent Goldfish source review follows.
 
 **Not in this slice.** C2a.5b, the read-only historical observer, covers:
-- verifying `authority.json` against the C2a.2 projection: the request times fall within every grant's window, and the order's policy equals G3;
+- verifying `authority.json` and its copies against the C2a.2 projection;
+- every request `sent_at` inside every grant's window;
+- `order["policy_sha256"]` equal to the sealed Line policy;
 - the campaign commit;
 - the current revocation for final publication.
+
+#### Revision 1 Stage 9 findings and their resolution
+
+| Finding | Resolution |
+| --- | --- |
+| The grouped admission test drives `bind_native` and admits with the AFO SHA, so qualification would fail; the "no test drives `bind_native`" claim was false (Blocker, both) | The test enters the boundary, admits with the Line SHA, and asserts the receipt end to end. The false claim is removed and the AST test kept as an addition |
+| G1 is also checked at use with `job["model"]` (codebase Major) | `job_request`: G1 verified with both requests; `job_model` recorded; a discriminating test |
+| `authz.verify` skips the record-id check (both) | `authz.find` and `verify_grant`/`permit` on the staged base; an id-mismatch test |
+| The fixture order cannot produce a request (both) | The order carries an `envelope` JSON string |
+| Replay codes contradicted the algorithm (both) | Comparison before any verification or write; exact replay mutations |
+| Files from a refused seal fence the job forever (both) | Private staging, then verification, then publication; refusal tests assert no files; a fail-then-succeed test |
+| New refusals with no counterpart at use (codebase Major) | Reads follow symlinks with `is_file` absence for revocation; `NAME` admits `:`; the remaining fences are listed as intended |
+| Two refusal tests were not discriminating; helper unnamed (readiness Major) | Fixed detail strings, file present so only the named rule fires, `verify_staged` named with explicit inputs |
+| Inaccurate problem statement (codebase Major) | Corrected: the full at-use verifier list and what each row records |
+| Nits: G2 deadline, `NAME` with `:` and dot names, `yaml.YAMLError`, `MAX_BYTES`, `seal` arguments for case and name, `seal_job` root and paths, fixture store and roots, AST branch and import, campaign, control and trial documents not sealed, `load_yaml`, `boot_id` reuse, pre-native refusal evidence | All stated in this revision |
