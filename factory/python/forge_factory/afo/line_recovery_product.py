@@ -421,6 +421,9 @@ def bind_native(store, jid):
         from .native_experiment_runtime import bind_submission
 
         candidate["native_fabro_instance_ref"] = bind_submission(job, execution)
+        from .native_experiment_adapter import prepare_evidence
+
+        prepare_evidence(job)
     # Every actual role/model needs measured objective proof, or its separately
     # signed finite experiment. No semantic complexity is invented for a phase.
     from .line_product_context import resolve

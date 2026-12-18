@@ -173,7 +173,8 @@ def cpu_protocol(request, monkeypatch, tmp_path):
     return request.getfixturevalue("protocol")
 
 
-@pytest.mark.parametrize("outcome", ["complete", "unknown", "missing_usage", "wrong_model", "oversized", "changed_worker", "absent_provider", "foreign_profile", "unsigned_job", "foreign_runtime"])
+@pytest.mark.parametrize("outcome", ["complete", "unknown", "missing_usage", "wrong_model", "oversized", "changed_worker", "absent_provider", "foreign_profile", "unsigned_job", "foreign_runtime",
+                                     "native_observation", "native_missing_peer", "native_changed_lifetime"])
 def test_managed_cpu_gateway_uses_existing_durable_request_ledger(cpu_protocol, monkeypatch, tmp_path, outcome):
     from forge_factory.afo import local_agent as L
 
@@ -229,8 +230,34 @@ def test_managed_cpu_gateway_uses_existing_durable_request_ledger(cpu_protocol, 
     changed = False
     generated = []
     calls = []
+    observed = []
+    native_outcomes = ("native_observation", "native_missing_peer", "native_changed_lifetime")
+    if outcome in native_outcomes:
+        from forge_factory.afo import native_experiment_adapter
+        from forge_factory.afo.durable import Refused
+
+        def observe_request(store, binding, body, raw):
+            original = json.loads(raw)
+            assert original["forge_execution"] == binding and original["thinking_budget_tokens"] == 256
+            assert "forge_execution" not in body and body["thinking_budget_tokens"] == 16 and not calls
+            assert raw.startswith(b'{ ')
+            observed.append("receiver")
+            if outcome == "native_missing_peer":
+                raise Refused("NATIVE_EXPERIMENT_VISIT_INCOMPLETE")
+            return {"fixture": True}
+
+        def recheck_request(store, binding, body, scope):
+            assert scope == {"fixture": True} and calls == ["/apply-template", "/tokenize"]
+            observed.append("before_start")
+            if outcome == "native_changed_lifetime":
+                raise Refused("NATIVE_EXPERIMENT_INSTANCE_CHANGED")
+
+        monkeypatch.setattr(native_experiment_adapter, "receive", observe_request)
+        monkeypatch.setattr(native_experiment_adapter, "recheck_receiver", recheck_request)
 
     def verify(model):
+        if outcome in native_outcomes:
+            assert observed == ["receiver"] or observed == ["receiver", "before_start"]
         if workers.retirement_required or changed:
             workers.finished(False)
             raise W.WorkerUnavailable("COMPUTE_WORKER_CUSTODY_UNVERIFIED")
@@ -271,8 +298,12 @@ def test_managed_cpu_gateway_uses_existing_durable_request_ledger(cpu_protocol, 
             assert (await client.post("/v1/chat/completions", json=body)).status_code == 429
             assert not calls
             body["forge_execution"] = {"job_id": job["job_id"], "nonce": job["nonce"], "request_id": "cpu-one"}
-            response = await client.post("/v1/chat/completions", json=body)
-            expected = 200 if outcome in ("complete", "missing_usage") else 502 if outcome == "unknown" else 400 if outcome == "oversized" else 429
+            if outcome in native_outcomes:
+                raw = b'{ ' + json.dumps(body).encode()[1:]
+                response = await client.post("/v1/chat/completions", content=raw, headers={"Content-Type": "application/json"})
+            else:
+                response = await client.post("/v1/chat/completions", json=body)
+            expected = 200 if outcome in ("complete", "missing_usage", "native_observation") else 502 if outcome == "unknown" else 400 if outcome == "oversized" else 429
             assert response.status_code == expected, response.text
             if outcome in ("foreign_profile", "unsigned_job", "absent_provider", "foreign_runtime"):
                 assert not calls
@@ -284,7 +315,7 @@ def test_managed_cpu_gateway_uses_existing_durable_request_ledger(cpu_protocol, 
     assert execution.get(job["job_id"])["resource_lease"] == "HELD"
     with p.store.tx() as c:
         receipts = [json.loads(row[0]) for row in c.execute("SELECT record FROM afo_request_ledger")]
-    if outcome in ("complete", "missing_usage", "unknown"):
+    if outcome in ("complete", "missing_usage", "unknown", "native_observation"):
         assert len(generated) == len(receipts) == 1
         assert generated[0]["thinking_budget_tokens"] == 16
         assert receipts[0]["body_sha256"] == digest(generated[0])
@@ -294,8 +325,15 @@ def test_managed_cpu_gateway_uses_existing_durable_request_ledger(cpu_protocol, 
         assert receipts[0]["state"] == ("UNKNOWN" if outcome == "unknown" else "QUIESCENT")
         if outcome == "missing_usage":
             assert receipts[0]["reported_tokens"] is None
+    elif outcome == "native_changed_lifetime":
+        assert not generated and len(receipts) == 1 and receipts[0]["state"] == "QUIESCENT"
+        assert observed == ["receiver", "before_start"]
     else:
         assert not generated and not receipts
+    if outcome == "native_missing_peer":
+        assert observed == ["receiver"] and not calls
+    elif outcome == "native_observation":
+        assert observed == ["receiver", "before_start"]
 
 
 def test_cpu_stack_refuses_unbound_actions_and_production_root(tmp_path, monkeypatch):

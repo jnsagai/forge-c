@@ -471,6 +471,7 @@ def create_app(
                 raise ValueError
         except ValueError:
             return JSONResponse({"error": {"message": "invalid JSON body"}}, status_code=400)
+        raw_body = await request.body() if managed_compute is not None else None
         binding = body.pop("forge_execution", None)
         native_id = request.headers.get("x-session-id")
         if binding is None and native_id and os.environ.get("FORGE_DURABLE_NATIVE_HEADER") == "1":
@@ -499,7 +500,7 @@ def create_app(
         except ValueError:
             return JSONResponse({"error": {"type": "invalid_role_reasoning_policy"}}, status_code=400)
         if binding is not None:
-            return await durable_request(request, binding, body, headers)
+            return await durable_request(request, binding, body, headers, raw_body)
         # Legacy calls retain their existing behavior, but cannot bypass a held durable native execution.
         from .afo.queue import Store, default_path
 
@@ -635,7 +636,7 @@ def create_app(
                 break
         return JSONResponse(data, status_code=r.status_code)
 
-    async def durable_request(request, binding, body, headers):
+    async def durable_request(request, binding, body, headers, raw_body=None):
         # A timed-out native stage can leave its provider request draining.
         # Serialize through the existing bounded queue before trying to reserve
         # the next request; otherwise the authoritative busy ledger makes its
@@ -648,18 +649,19 @@ def create_app(
                     code = "admission_" + ticket.refused
                     meter.refusal(body.get("model"), code)
                     return JSONResponse({"error": {"type": code}}, status_code=429)
-            return await durable_admitted(request, binding, body, headers)
+            return await durable_admitted(request, binding, body, headers, raw_body)
         finally:
             if ticket is not None and not ticket.refused:
                 adm.leave(ticket)
 
-    async def durable_admitted(request, binding, body, headers):
+    async def durable_admitted(request, binding, body, headers, raw_body=None):
         from .afo import request_admission as durable
         from .afo.durable import Refused
         from .afo.queue import Store
 
         store = Store()
         worker = None
+        experiment_scope = None
         model = body.get("model")
 
         def require_same_worker():
@@ -671,6 +673,10 @@ def create_app(
             if managed_compute is not None:
                 durable.require_binding_access(store, binding, cpu_profile_sha256=managed_compute.profile["_sha256"],
                                                cpu_runtime_ref=managed_compute.runtime_ref)
+                import asyncio
+                from .afo import native_experiment_adapter
+
+                experiment_scope = await asyncio.to_thread(native_experiment_adapter.receive, store, binding, body, raw_body)
                 worker = await managed_compute.require_current(model)
             else:
                 durable.require_binding_access(store, binding)
@@ -705,6 +711,11 @@ def create_app(
         usage, completed, started = None, False, False
         try:
             require_same_worker()
+            if experiment_scope is not None:
+                import asyncio
+                from .afo import native_experiment_adapter
+
+                await asyncio.to_thread(native_experiment_adapter.recheck_receiver, store, binding, body, experiment_scope)
             durable.start(store, rec, body)
             started = True
             require_same_worker()

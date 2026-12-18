@@ -111,10 +111,13 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
                         "reasoning": "none", "schema_mode": "json_schema", "adapter_revision": source_spec["revision"],
                         "context_tokens": min(document["roles"][role]["context_tokens"], 32768),
                         "sampling": {"temperature": 0}, "task_class": "PRODUCT_ROLE_EXPERIMENT"}
+            reasoning = selected.get("gateway", {}).get("reasoning", {}).get(alias, {})
+            effort = reasoning.get("role_efforts", {}).get(identity["role"], reasoning.get("effort", "none"))
+            structured_identity = {**identity, "reasoning": effort, "sampling": {"temperature": None}}
             trial = {"schema": "forge-c/product-role-trial/1", "qualification_only": True,
                      "order_ids": [order_id_for("line-local", wo)], "source_revision": source_spec["revision"],
                      "profile": "cpu", "model": alias, "deadline_epoch": arm["mission"]["limits"]["deadline"],
-                     "roles": {identity["role"]: [identity]}, "authorization_ref": trial_authority}
+                     "roles": {identity["role"]: [identity, structured_identity]}, "authorization_ref": trial_authority}
             trial_sha = digest(trial)
             rel = f"afo/product-role-trials/{trial_sha}.json"
             trial_path = private_dir(root, "state/afo/product-role-trials") / (trial_sha + ".json")
@@ -379,6 +382,54 @@ else:
         # Statically simulated completion. No request is handed to a provider.
         request_admission.reconcile(store, wire_binding["request_id"],
             {"prompt_tokens": 8, "completion_tokens": 2, "prompt_cache_hit_tokens": 0}, completed=True)
+
+    # Real TaskRunner, structured request bytes, registry, both authenticated
+    # adapter roles and original ledger. Only the external HTTP/provider and
+    # native serving observation are substituted in this deterministic fixture.
+    from hashlib import sha256
+    from forge_factory.afo import native_experiment_adapter as adapter, native_experiment_visit as visit
+    from forge_factory.lrtx import swe3_tasks, swe3_order
+    from forge_factory.llm_gateway import sanitize_request
+    native_runtime.observe_identity = lambda *a, **k: {
+        "native_run_id": native_id, "native_instance_sha256": "e" * 64}
+    root = state_dir().parent
+    evidence = adapter.evidence_directory(root, job)
+    observed = []
+    selected_profile = load_profile("cpu")
+
+    def exchange(req, timeout):
+        raw = req.data
+        original = json.loads(raw)
+        wire_binding = original.pop("forge_execution")
+        body = sanitize_request(original, role=wire_binding["role"],
+                                policy=selected_profile["gateway"]["reasoning"])
+        scope = adapter.receive(store, wire_binding, body, raw)
+        assert visit.join(evidence, scope)["body_sha256"] == sha256(raw).hexdigest()
+        assert adapter.recheck_receiver(store, wire_binding, body, scope)["body_sha256"] == sha256(raw).hexdigest()
+        measurement = {"sha256": digest(body), "input_tokens": 8, "provider_instance_sha256": digest(None)}
+        reserved = request_admission.reserve(store, wire_binding, body, eff=eff, measurement=measurement)
+        assert request_admission.start(store, reserved, body)["state"] == "SENT"
+        request_admission.reconcile(store, wire_binding["request_id"],
+            {"prompt_tokens": 8, "completion_tokens": 2, "prompt_cache_hit_tokens": 0}, completed=True)
+        observed.append(scope)
+        return io.BytesIO(canonical({"choices": [{"message": {"content": '{"answer":"fixture"}'},
+            "finish_reason": "stop"}], "usage": {"prompt_tokens": 8, "completion_tokens": 2}}))
+
+    urllib.request.urlopen = exchange
+    work = Path(job["workspace"])
+    detail = work.parent / "detailed-design"
+    runner = swe3_tasks.TaskRunner(work, detail, "cpu", swe3_order.load_order(detail)["criteria_sha256"])
+    for role in ("author", "inspector"):
+        record = runner.perform(role, "native-fixture-" + role, "Return the fixture value.",
+                                [], swe3_tasks.obj(answer={"type": "string"}), lambda answer: [],
+                                reserve=128)
+        assert record["answer"] == {"answer": "fixture"}
+        scope = observed[-1]
+        assert scope["role"] == "swe3-" + role and scope["visit"] == 1
+        note = json.loads((detail / "tasks" / ("native-fixture-" + role) /
+                           (scope["task_key"] + ".visit-1.json")).read_text())
+        assert note["request_id"] == scope["request_id"] and note["attempt"] == 1
+    assert len(observed) == 2 and observed[0]["request_id"] != observed[1]["request_id"]
 print(json.dumps({"mode": mode, "model_calls": 0}))
 """
 

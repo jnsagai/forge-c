@@ -365,6 +365,22 @@ class TaskRunner:
             if budget > self.context:
                 raise ValueError(f"SWE3_REPARTITION_REQUIRED:{task}:{budget}")
             note = {"task": task, "role": agent, "model": model, "attempt": first_visit + n, "at": utc_now(), "key": key}
+            native_visit = None
+            if self.profile.get("id") == "cpu" and (self.ws / ".forge-run/durable-binding.json").is_file():
+                import uuid
+
+                from ..afo import native_experiment_adapter
+                from ..afo.durable import Refused
+
+                request_id = "structured-request-" + uuid.uuid4().hex
+                try:
+                    native_visit = native_experiment_adapter.prepare_sender(self.ws, key, p, request_id)
+                except Refused as exc:
+                    save(self.run / "activity.json", {**note, "attempt": None, "request_id": request_id,
+                                                       "state": "REFUSED_BEFORE_REGISTRATION", "code": exc.code})
+                    raise
+                if native_visit is not None:
+                    note.update(attempt=native_visit["scope"]["visit"], request_id=request_id)
             save(self.run / "activity.json", {**note, "state": "IN_FLIGHT"})
             # The configured factory gateway enforces local GPU residency and single-request admission.
             url = self.gateway
@@ -380,6 +396,8 @@ class TaskRunner:
             if scoped and (timeout is None or timeout > SCOPED_AUTHOR_REPAIR_TIMEOUT):
                 timeout = SCOPED_AUTHOR_REPAIR_TIMEOUT
             call_options = {"timeout": timeout} if timeout is not None else {}
+            if native_visit is not None:
+                call_options["native_visit"] = native_visit
             ans = structured.call(p, url=url, stream=False, **call_options)
             scoped_timeout = scoped and ans.get("timed_out") is True
             truncated = ans.get("finish_reason") == "length"
@@ -388,7 +406,7 @@ class TaskRunner:
                 note.update(result="WAITING_FOR_GATEWAY", packet=p["input_hash"], wall_ms=ans.get("wall_ms"))
                 if role == "author" and best_proposal:
                     remember_retry(note)
-                save(path.parent / f"{key}.visit-{first_visit + n}.json", note)
+                save(path.parent / f"{key}.visit-{note['attempt']}.json", note)
                 save(self.run / "activity.json", {**note, "state": "WAITING_FOR_GATEWAY"})
                 time.sleep(10)
                 raise ContinueStage(identity(note))
@@ -463,7 +481,7 @@ class TaskRunner:
             )
             if checkpoint_retry:
                 remember_retry(note)
-            save(path.parent / f"{key}.visit-{first_visit + n}.json", note)
+            save(path.parent / f"{key}.visit-{note['attempt']}.json", note)
             if not last_issues:
                 record = {**body, "receipt_sha256": identity(body)}
                 save(path, record)

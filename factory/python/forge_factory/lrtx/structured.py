@@ -540,17 +540,24 @@ def request_body(p: dict, temperature: float | None = None, schema_mode: str = "
 
 def call(
     p: dict, *, temperature: float | None = None, schema_mode: str = "json_schema", timeout: float = 21600,
-    url: str | None = None, stream: bool = True,
+    url: str | None = None, stream: bool = True, native_visit: dict | None = None,
 ) -> dict:
     """One structured call. Returns {doc, errors, usage, wall_ms, raw_chars, format_note}; never raises on model
     output problems (they are findings for the localized repair loop)."""
+    request_id = native_visit["scope"]["request_id"] if native_visit is not None else None
+
+    def outcome(result):
+        if request_id is not None:
+            result["request_id"] = request_id
+        return result
+
     ws = RECOVERY_WORKSPACE.get()
     if ws is not None:
         from ..development_execution import reserve_call
 
         if not reserve_call(ws, p):
-            return {"doc": None, "errors": ["CALL_REFUSED:DEVELOPMENT_PHASE_REPAIR_EXHAUSTED"], "usage": None,
-                    "wall_ms": 0, "finish_reason": None, "raw_chars": 0, "format_note": "phase allowance retained"}
+            return outcome({"doc": None, "errors": ["CALL_REFUSED:DEVELOPMENT_PHASE_REPAIR_EXHAUSTED"], "usage": None,
+                            "wall_ms": 0, "finish_reason": None, "raw_chars": 0, "format_note": "phase allowance retained"})
     body = request_body(p, temperature, schema_mode)
     if not stream:
         body["stream"] = False
@@ -563,7 +570,7 @@ def call(
         body["forge_execution"] = {
             "job_id": binding["job_id"],
             "nonce": binding["nonce"],
-            "request_id": "structured-request-" + uuid.uuid4().hex,
+            "request_id": request_id or "structured-request-" + uuid.uuid4().hex,
             "role": p["role"],
         }
     t0 = time.monotonic()
@@ -573,6 +580,21 @@ def call(
         headers={"Content-Type": "application/json"},
     )
     content, usage, finish = [], None, None
+    if native_visit is not None:
+        from ..afo import native_experiment_adapter
+        from ..afo.durable import Refused
+
+        try:
+            if ws is None or "forge_execution" not in body:
+                raise Refused("NATIVE_EXPERIMENT_REQUEST_SCOPE_CHANGED")
+            native_experiment_adapter.capture_sender(ws, p, native_visit, req.data,
+                                                     nonce=body["forge_execution"]["nonce"])
+        except Refused as exc:
+            result = outcome({"doc": None, "errors": ["CALL_REFUSED:" + exc.code], "usage": None,
+                              "wall_ms": round((time.monotonic() - t0) * 1000, 1),
+                              "raw_chars": 0, "finish_reason": None})
+            _capture(p, body, result, None)
+            return result
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:  # noqa: S310 - loopback gateway of the profile
             if stream:
@@ -604,6 +626,7 @@ def call(
             code = f"HTTP_{exc.code}"
         res = {"doc": None, "errors": ["CALL_REFUSED:" + code], "usage": None,
                "wall_ms": round((time.monotonic() - t0) * 1000, 1), "raw_chars": 0, "finish_reason": None}
+        outcome(res)
         _capture(p, body, res, None)
         return res
     except (urllib.error.URLError, OSError, ValueError) as exc:
@@ -618,6 +641,7 @@ def call(
         reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
         if isinstance(reason, TimeoutError):
             res["timed_out"] = True
+        outcome(res)
         _capture(p, body, res, "".join(content) or None)
         return res
     text = "".join(content)
@@ -638,6 +662,7 @@ def call(
         "finish_reason": finish,
         "format_note": note,
     }
+    outcome(res)
     _capture(p, body, res, text)
     return res
 
