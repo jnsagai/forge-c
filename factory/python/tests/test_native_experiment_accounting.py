@@ -1,0 +1,367 @@
+"""Original SQLite request accounting fixtures, without model or owner authority."""
+from copy import deepcopy
+import hashlib
+import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from forge_factory.afo import line_orders, line_recovery_coordination
+from forge_factory.afo import native_experiment_accounting as accounting
+from forge_factory.afo import native_experiment_visit as visit, native_request_provenance as provenance
+from forge_factory.afo.durable import Refused, canonical, digest, immutable_json, validate
+from forge_factory.afo.execution_lifecycle import Executions
+from forge_factory.afo.product_job import _job_id
+from forge_factory.afo.queue import ReadSnapshot, Store, order_id_for
+from forge_factory.common import utc_now
+from forge_factory.fabro.private_observation import PRIVATE_TERMINAL_DIALECT
+from forge_factory.lrtx.request_measurement import METHOD
+from test_native_experiment_manifest import fixture_document, private_dir, write_manifest
+
+RUN = "01NATIVEFIXTURE"
+NONCE = "e" * 32
+BOOT = "12345678-1234-1234-1234-123456789abc"
+
+
+@pytest.fixture
+def job_fixture(tmp_path):
+    root = private_dir(tmp_path, "work")
+    doc = fixture_document(root)
+    case = doc["cases"][0]
+    arm = case["arms"]["baseline"]
+    wo = arm["work_order"]
+    order_id = order_id_for("line-local", wo)
+    attempt = order_id + "-a1"
+    jid = _job_id(attempt)
+    mission = arm["mission"]
+    source_dir = private_dir(root, "state/workorders/" + wo)
+    quality = {"allow_pass_with_findings": True}
+    source = {"work_order": wo, "factory_revision": arm["revision"], "input_receipt": case["input_receipt"],
+              "quality": quality, "order_sha256": digest("order"), "files": {"graph": digest("graph")},
+              "driver_class": "generic"}
+    source_path = source_dir / "grouped-source.json"
+    arm["grouped_source_ref"] = {"path": str(source_path), "sha256": immutable_json(source_path, source)}
+    doc["acceptance_policy_sha256"] = digest(quality)
+    ref = write_manifest(root, doc)
+    workspace = private_dir(root, "state/workorders/" + wo + "/workspace")
+    binding = private_dir(workspace, ".forge-run") / "durable-binding.json"
+    origin = {"campaign_path": str(root / "campaign.json")}
+    control_ref = {"path": str(root / "control.json"), "sha256": digest("control")}
+    spec = {"schema": line_orders.ORDER_SCHEMA, "wo": wo, "profile": "cpu", "revision": arm["revision"],
+            "phase": "SWE.3", "durable_control": control_ref}
+    spec["digest"] = line_orders._digest(spec)
+    spec_path = private_dir(root, "state/supervisor/line-orders") / (wo + ".json")
+    spec_raw = json.dumps(spec, indent=2).encode()
+    spec_path.write_bytes(spec_raw)
+    spec_path.chmod(0o600)
+    spec_ref = {"path": str(spec_path), "sha256": hashlib.sha256(spec_raw).hexdigest()}
+    job = {"job_id": jid, "nonce": NONCE, "mission_id": mission["mission_id"], "order_id": order_id,
+           "attempt_id": attempt, "operations_epoch": 1, "profile": "cpu", "work_class": "PRODUCT",
+           "line_origin": origin, "factory_revision": {"commit": arm["revision"], "dirty": False},
+           "line_role_authority_ref": control_ref, "grouped_source_ref": arm["grouped_source_ref"],
+           "native_experiment_ref": ref, "policy_sha256": arm["policy_sha256"], "profile_sha256": doc["profile_sha256"],
+           "product_role_trials": {doc["roles"][role]["model"]: arm["role_trials"][role] for role in doc["roles"]},
+           "workspace": str(workspace), "binding": str(binding), "reserved_tokens": 40000}
+    immutable_json(binding, {key: job[key] for key in ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")})
+    fabro = {"base_url": "http://127.0.0.1:38080", "version": PRIVATE_TERMINAL_DIALECT, "pid": 42,
+             "boot_id": BOOT, "start_ticks": "1", "uid": os.getuid(), "network_namespace": "net:[123]",
+             "executable": str(root / "fabro-bin"), "executable_sha256": digest("fabro-exe"),
+             "executable_id": [1, 2], "storage": str(root / "fabro/storage"), "storage_id": [1, 3],
+             "sqlite_id": [1, 4], "listener_inode": "99"}
+    fabro_sha = digest(fabro)
+    fabro_path = private_dir(root, "run/fabro-instances") / (fabro_sha + ".json")
+    job["native_fabro_instance_ref"] = {"path": str(fabro_path), "sha256": immutable_json(fabro_path, fabro)}
+    parent = {"uid": os.getuid(), "start_ticks": "2", "boot_id": BOOT, "pid_namespace": "pid:[2]", "namespace_pid": 2}
+    init = {**parent, "pid_namespace": "pid:[3]", "namespace_pid": 1}
+    provider = {"schema": "forge-c/managed-provider-instance/2", "init": init, "parent": parent,
+                "init_pid": 43, "parent_pid": 44, "profile": "cpu", "profile_sha256": doc["profile_sha256"],
+                "root": str(root), "observer_user_namespace": "user:[2]", "cpu_runtime_ref": arm["cpu_runtime_ref"],
+                "outer_holder": {"pid": 45, "identity": parent, "net_namespace": fabro["network_namespace"],
+                                 "owner_view": {"user_namespace": "user:[3]", "observer_user_namespace": "user:[2]",
+                                                "observer_uid": os.getuid(), "uid_map": [[os.getuid(), os.getuid(), 1]]}}}
+    provider_sha = digest(provider)
+    immutable_json(private_dir(root, "run/provider-instances") / (provider_sha + ".json"), provider)
+    subject = hashlib.sha256(json.dumps({"url": fabro["base_url"], "netns": fabro["network_namespace"],
+                                         "boot": BOOT}, sort_keys=True).encode()).hexdigest()
+    instance_sha = digest({"fabro_instance": fabro_sha, "serving_instance": provider_sha, "observation_identity": subject})
+    workers = {}
+    for role, pin in doc["roles"].items():
+        value = {"schema": "forge-c/managed-cpu-worker/1", "backend": "cpu", "role": role, "alias": pin["model"],
+                 "instance_sha256": provider_sha, "runtime_sha256": arm["cpu_runtime_ref"]["sha256"],
+                 "model": {"sha256": pin["weight_sha256"]}}
+        sha = digest(value)
+        immutable_json(private_dir(root, "run/provider-workers") / (sha + ".json"), value)
+        workers[role] = sha
+    directory = private_dir(root, "state/afo/qualification-manifests/" + ref["sha256"] + "-evidence/" + jid)
+    at = utc_now()
+    store = Store(private_dir(root, "state/supervisor") / "line-queue.sqlite3")
+    envelope = {"schema_version": "1.0", "request_id": wo, "tenant_scope": "line-local",
+                "manifest_sha256": digest("fixture-manifest"), "input_manifest_ref": "fixture",
+                "approved_by": "fixture", "authorization_ref": arm["line_policy_authorization_id"],
+                "driver_class": "generic", "target": "fixture", "safety_scope": "fixture",
+                "model_profile": "cpu", "submitted_utc": at, "payload_digest": spec["digest"]}
+    attempt_record = {"schema_version": "1.0", "order_id": order_id, "attempt_id": attempt, "attempt_seq": 1,
+                      "state": "RUNNING", "workspace_ref": "workorder:" + wo, "factory_revision": arm["revision"],
+                      "created_utc": at, "fabro_run_id": RUN, "evidence_refs": ["nonce:" + NONCE]}
+    key = "launch:" + attempt
+    command = Store._command_id("FABRO_LAUNCH", key)
+    payload = {"attempt_id": attempt, "operations_epoch": 1,
+               "line_worker": {"schema": line_recovery_coordination.REQUEST_SCHEMA, "mode": "PRODUCT",
+                               "order_id": order_id, "attempt_id": attempt, "spec_ref": spec_ref,
+                               "control_ref": control_ref, "line_origin": origin}}
+    execution = Executions._reserved_record(jid, mission["mission_id"], NONCE, 1)
+    proof = {"kind": "AUTHORITATIVE_NATIVE_TERMINAL", "native_run_ids": [RUN], "observations": {RUN: "SUCCEEDED"},
+             "evidence_ref": "native-terminals:" + digest({RUN: "SUCCEEDED"})}
+    execution.update(admission_state="NATIVE_ACCEPTED", identity_state="CONFIRMED", native_run_ids=[RUN],
+                     execution_liveness="QUIESCENT", resource_lease="RELEASED", quiescence_evidence_ref=proof["evidence_ref"])
+    validate("execution-lifecycle", execution)
+    with store.tx() as c:
+        c.execute("INSERT INTO afo_work_orders(order_id,tenant_scope,request_id,manifest_sha256,input_manifest_ref,envelope,"
+                  "priority,state,created_utc,created_epoch,policy_sha256,authorization_id,fencing_epoch) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                  (order_id, "line-local", wo, envelope["manifest_sha256"], "fixture", json.dumps(envelope), "NORMAL", "RUNNING",
+                   at, 1, arm["policy_sha256"], arm["line_policy_authorization_id"], 1))
+        c.execute("INSERT INTO afo_attempts(attempt_id,order_id,seq,state,record,created_utc) VALUES (?,?,?,?,?,?)",
+                  (attempt, order_id, 1, "RUNNING", json.dumps(attempt_record), at))
+        c.execute("INSERT INTO afo_commands_outbox(command_id,kind,idempotency_key,order_id,attempt_id,fencing_epoch,"
+                  "payload,state,created_utc,ack_ref) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                  (command, "FABRO_LAUNCH", key, order_id, attempt, 1, canonical(payload).decode(), "ACKED", at, "fabro_run:" + RUN))
+        c.execute("INSERT INTO afo_missions VALUES (?,?,?)", (mission["mission_id"], mission["lineage"],
+                  canonical({**mission, "authorization_ref": arm["line_control_authorization_id"], "created_at": at}).decode()))
+        c.execute("INSERT INTO afo_mission_orders VALUES (?,?)", (order_id, mission["mission_id"]))
+        wrapper = {"identity": jid, "kind": "PRODUCT", "reserved_tokens": job["reserved_tokens"], "reported_tokens": None,
+                   "charge": job["reserved_tokens"], "imported": False, "evidence_refs": [], "created_at": at}
+        c.execute("INSERT INTO afo_mission_executions VALUES (?,?,?,?)", (jid, mission["mission_id"], "PRODUCT", canonical(wrapper).decode()))
+        c.execute("INSERT INTO afo_product_jobs VALUES (?,?)", (jid, canonical(job).decode()))
+        c.execute("INSERT INTO afo_execution_liveness VALUES (?,?,?,?)",
+                  (execution["execution_id"], jid, mission["mission_id"], canonical(execution).decode()))
+        for kind in ("NATIVE_TERMINAL", "QUIESCENCE"):
+            c.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)", (jid, kind, canonical(proof).decode(), digest(proof)))
+    return SimpleNamespace(root=root, store=store, job=job, doc=doc, case=case, arm=arm, source=source, directory=directory,
+                           provider=provider, provider_sha=provider_sha, instance_sha=instance_sha, workers=workers,
+                           attempt_record=attempt_record, command=command, payload=payload, execution=execution)
+
+
+def _observe(f):
+    identity = accounting.database_identity(f.root)
+    with ReadSnapshot(f.store.path, max_rows=200000, max_bytes=256 * 1024 * 1024) as reader:
+        return accounting.observe_job_requests(reader, f.root, f.job["job_id"], database_id=identity)
+
+
+def _replace_record(f, table, column, key, value, *, canonical_bytes=True):
+    # Test fixture only; no runtime table name is supplied externally.
+    raw = canonical(value).decode() if canonical_bytes else json.dumps(value, indent=2)
+    with f.store.tx() as c:
+        c.execute(f"UPDATE {table} SET record=? WHERE {column}=?", (raw, key))
+
+
+def _event(f, kind, value):
+    with f.store.tx() as c:
+        c.execute("INSERT OR REPLACE INTO afo_execution_evidence VALUES (?,?,?,?)",
+                  (f.job["job_id"], kind, canonical(value).decode(), digest(value)))
+
+
+def _request(f, index, *, role="author", kind="measured", pair=True):
+    request = "structured-request-" + format(index, "032x")
+    pin = f.doc["roles"][role]
+    scope = {"manifest_sha256": f.job["native_experiment_ref"]["sha256"], "case_id": f.case["case_id"], "arm": "baseline",
+             "order_id": f.job["order_id"], "native_order_id": f.arm["work_order"], "order_sha256": f.source["order_sha256"],
+             "attempt_id": f.job["attempt_id"], "job_id": f.job["job_id"], "native_run_id": RUN,
+             "native_instance_sha256": f.instance_sha, "source_revision": f.arm["revision"],
+             "source_tree_sha256": f.arm["tree_sha256"], "export_sha256": f.arm["export_sha256"],
+             "graph_sha256": f.source["files"]["graph"], "role": "swe3-" + role, "skill_sha256": pin["skill_sha256"],
+             "model_id": pin["model"], "model_sha256": pin["weight_sha256"], "task_key": digest("task" + str(index)),
+             "packet_sha256": digest("packet" + str(index)), "request_id": request}
+    if kind == "pre":
+        _event(f, accounting.PRE_REFUSAL + request,
+               {"request_id": request, "task_key": scope["task_key"], "packet_sha256": scope["packet_sha256"],
+                "role": scope["role"], "model": scope["model_id"], "code": "FIXTURE_REFUSAL",
+                "state": "REFUSED_BEFORE_REGISTRATION", "provider_called": False})
+        return request, None, None
+    scope = visit.register(f.directory, scope)
+    body = {"model": scope["model_id"], "messages": [{"role": "user", "content": "fixture"}],
+            "forge_execution": {**{key: scope[key] for key in ("job_id", "request_id", "role")}, "nonce": NONCE}}
+    raw = json.dumps(body).encode()
+    visit.capture(f.directory, scope, provenance.SENDER, raw, nonce=NONCE)
+    if pair:
+        visit.capture(f.directory, scope, provenance.GATEWAY, raw, nonce=NONCE)
+    if kind == "unmeasured":
+        return request, None, None
+    m = {"sha256": digest({"sanitized": request}), "serialized_bytes": 100, "input_tokens": 153,
+         "method": METHOD, "native_measured": True, "counts": {"serialized_request": 10, "chat_template": 20,
+                                                               "non_message_controls": 5}, "framing_reserve_tokens": 128,
+         "chat_template_sha256": digest("fixture-template"), "wall_ms": 1.0, "provider_instance_sha256": f.provider_sha,
+         "cpu_worker_receipt_sha256": f.workers[role]}
+    evidence = {"request_id": request, "body_sha256": m["sha256"], "measurement": m, "model": scope["model_id"],
+                "role": scope["role"], "output_cap": 128, "policy_sha256": f.job["policy_sha256"]}
+    if kind == "refused":
+        evidence.update(code="CAPABILITY_LIMIT", detail="fixture", upstream_called=False)
+        _event(f, accounting.REFUSAL + request + ":" + m["sha256"], evidence)
+        return request, None, evidence
+    evidence.update(schema_mode="json_schema", reasoning_effort="none")
+    _event(f, accounting.METADATA + request, evidence)
+    ledger = {"request_id": request, "accounting": "settled-usage/1", "mission_id": f.job["mission_id"],
+              "job_id": f.job["job_id"], "body_sha256": m["sha256"], "input_tokens_reserved": m["input_tokens"],
+              "output_cap": 128, "reserved_tokens": 281, "reported_tokens": None, "charge": 281, "state": "QUIESCENT",
+              "created_at": utc_now(), "quiescence_ref": f.execution["quiescence_evidence_ref"],
+              "provider_instance": f.provider, "provider_instance_sha256": f.provider_sha}
+    if kind != "reserved":
+        ledger["sent_at"] = utc_now()
+    if kind == "measured":
+        ledger.update(input_tokens=12, output_tokens=4, cached_tokens=3, reported_tokens=16, charge=16)
+    with f.store.tx() as c:
+        c.execute("INSERT INTO afo_request_ledger VALUES (?,?,?,?,?)",
+                  (request, f.job["mission_id"], f.job["job_id"], ledger["state"], canonical(ledger).decode()))
+    return request, ledger, evidence
+
+
+def test_observe_original_requests_and_unknown_usage(job_fixture):
+    f = job_fixture
+    a, _, _ = _request(f, 1)
+    b, _, _ = _request(f, 2, role="inspector", kind="unknown")
+    c, _, _ = _request(f, 3, role="inspector", kind="refused")
+    d, _, _ = _request(f, 4, kind="reserved")
+    e, _, _ = _request(f, 5, kind="pre")
+    g, _, _ = _request(f, 6, kind="unmeasured", pair=False)
+    before = f.store.path.read_bytes()
+    report = _observe(f)
+    assert f.store.path.read_bytes() == before
+    assert report["closure"] == "CLOSED" and report["accounting_complete"] is False
+    rows = {r["request_id"]: r for r in report["requests"]}
+    assert list(rows) == [a, b, c, d, e, g]
+    assert (rows[a]["effect"], rows[a]["input_tokens"], rows[a]["output_tokens"], rows[a]["cached_tokens"]) == (
+        "SENT_MEASURED", 12, 4, 3)
+    assert rows[a]["raw_body_sha256"] != rows[a]["sanitized_body_sha256"]
+    assert rows[a]["reasons"] == [] and rows[a]["reported_tokens"] == 16
+    assert rows[b]["effect"] == "SENT_UNKNOWN" and rows[b]["reasons"] == ["PROVIDER_USAGE_UNKNOWN"]
+    assert rows[b]["reported_tokens"] is None and rows[b]["charged_tokens"] == 281
+    for request in (c, d, e, g):
+        assert rows[request]["effect"] == "NOT_SENT" and rows[request]["reported_tokens"] == 0
+        assert rows[request]["reasons"] == []
+    assert rows[c]["refusal_code"] == "CAPABILITY_LIMIT" and rows[e]["visit"] is None
+    assert rows[d]["reserved_tokens"] == rows[d]["charged_tokens"] == 281
+
+
+def test_observe_empty_and_measured_complete(job_fixture):
+    f = job_fixture
+    assert _observe(f)["accounting_complete"] is True
+    _request(f, 1)
+    _request(f, 2, role="inspector")
+    assert _observe(f)["accounting_complete"] is True
+
+
+def test_delayed_ack_preserves_known_usage_without_zero(job_fixture):
+    f = job_fixture
+    _request(f, 1)
+    _request(f, 2, kind="reserved")
+    record = {**f.attempt_record, "state": "DISPATCH_PENDING", "factory_revision": "pending", "fabro_run_id": None}
+    with f.store.tx() as c:
+        c.execute("UPDATE afo_attempts SET state=?, record=? WHERE attempt_id=?", ("DISPATCH_PENDING", json.dumps(record), f.job["attempt_id"]))
+        c.execute("UPDATE afo_commands_outbox SET state='IN_FLIGHT',ack_ref=NULL WHERE command_id=?", (f.command,))
+    projected = _observe(f)
+    assert projected["closure"] == "UNPROVEN" and not projected["accounting_complete"]
+    first, second = projected["requests"]
+    assert first["effect"] == "SENT_MEASURED" and first["reported_tokens"] == 16
+    assert second["effect"] == "EFFECT_UNPROVEN" and second["reported_tokens"] is None
+    assert second["reasons"] == ["NATIVE_CLOSURE_UNPROVEN", "PROVIDER_EFFECT_UNPROVEN"]
+
+
+def test_foreign_global_ledger_identity_is_invalid(job_fixture):
+    f = job_fixture
+    request, ledger, _ = _request(f, 1)
+    with f.store.tx() as c:
+        c.execute("UPDATE afo_request_ledger SET job_id=?, record=? WHERE request_id=?",
+                  ("foreign-job", canonical({**ledger, "job_id": "foreign-job"}).decode(), request))
+        c.execute("DELETE FROM afo_execution_evidence WHERE kind=?", (accounting.METADATA + request,))
+    with pytest.raises(Refused, match=accounting.INVALID):
+        _observe(f)
+
+
+def test_missing_metadata_for_never_sent_reservation_is_incomplete(job_fixture):
+    f = job_fixture
+    request, _, _ = _request(f, 1, kind="reserved")
+    with f.store.tx() as c:
+        c.execute("DELETE FROM afo_execution_evidence WHERE kind=?", (accounting.METADATA + request,))
+    report = _observe(f)
+    assert report["requests"][0]["effect"] == "NOT_SENT"
+    assert report["requests"][0]["reasons"] == ["MISSING_REQUEST_METADATA"]
+    assert not report["accounting_complete"]
+
+
+@pytest.mark.parametrize("change", ["method", "counts", "input_tokens", "native_measured", "cpu_worker_receipt_sha256",
+                                     "provider_instance_sha256", "wall_ms"])
+def test_changed_native_measurement_refused(job_fixture, change):
+    f = job_fixture
+    request, _, metadata = _request(f, 1)
+    metadata["measurement"][change] = {"method": "estimate", "counts": {"serialized_request": 5}, "input_tokens": 154,
+                                       "native_measured": False, "cpu_worker_receipt_sha256": "0"*64,
+                                       "provider_instance_sha256": "0"*64, "wall_ms": True}[change]
+    _event(f, accounting.METADATA + request, metadata)
+    with pytest.raises(Refused, match=accounting.INVALID):
+        _observe(f)
+
+
+@pytest.mark.parametrize("kind", ["measured", "refused"])
+def test_measured_evidence_requires_original_pair(job_fixture, kind):
+    _request(job_fixture, 1, kind=kind, pair=False)
+    with pytest.raises(Refused, match=accounting.INVALID):
+        _observe(job_fixture)
+
+
+def test_noncanonical_ledger_refused(job_fixture):
+    f = job_fixture
+    request, ledger, _ = _request(f, 1)
+    _replace_record(f, "afo_request_ledger", "request_id", request, ledger, canonical_bytes=False)
+    with pytest.raises(Refused, match=accounting.INVALID):
+        _observe(f)
+
+
+def test_later_ambiguous_native_run_retains_measured_usage(job_fixture):
+    f = job_fixture
+    _request(f, 1)
+    record = {**f.execution, "identity_state": "AMBIGUOUS", "native_run_ids": [RUN, "01OTHERFIXTURE"]}
+    _replace_record(f, "afo_execution_liveness", "job_id", f.job["job_id"], record)
+    report = _observe(f)
+    assert report["native_run_id"] is None and report["closure"] == "UNPROVEN"
+    assert report["requests"][0]["reported_tokens"] == 16 and not report["accounting_complete"]
+
+
+def test_wrong_original_line_worker_control(job_fixture):
+    f = job_fixture
+    payload = deepcopy(f.payload)
+    payload["line_worker"]["control_ref"]["sha256"] = digest("foreign")
+    with f.store.tx() as c:
+        c.execute("UPDATE afo_commands_outbox SET payload=? WHERE command_id=?", (canonical(payload).decode(), f.command))
+    with pytest.raises(Refused, match=accounting.INVALID):
+        _observe(f)
+
+
+def test_original_db_identity_and_expired_shared_deadline(job_fixture):
+    f = job_fixture
+    ident = accounting.database_identity(f.root)
+    with ReadSnapshot(f.store.path, max_rows=200000, max_bytes=256 * 1024 * 1024) as reader:
+        with pytest.raises(Refused, match=accounting.INVALID):
+            accounting.observe_job_requests(reader, f.root, f.job["job_id"], database_id=(ident[0], ident[1]+1))
+        reader.deadline = 0
+        with pytest.raises(Refused, match=accounting.BOUND):
+            accounting.observe_job_requests(reader, f.root, f.job["job_id"], database_id=ident)
+
+
+def test_final_inventory_is_reobserved(job_fixture, monkeypatch):
+    f = job_fixture
+    _request(f, 1)
+    original = visit.observe
+    calls = []
+
+    def mutated(*args, **kwargs):
+        result = original(*args, **kwargs)
+        calls.append(True)
+        if len(calls) == 1:
+            _request(f, 2, kind="unmeasured", pair=False)
+        return result
+
+    monkeypatch.setattr(visit, "observe", mutated)
+    with pytest.raises(Refused, match=accounting.INCOMPLETE):
+        _observe(f)
+    assert len(calls) == 2
