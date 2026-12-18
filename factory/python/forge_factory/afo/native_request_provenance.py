@@ -197,27 +197,32 @@ def capture(root: Path, scope: dict, observer: str, raw: bytes, *, nonce: str) -
     if not _one_of(observer, OBSERVERS):
         raise Refused(SCOPE_INVALID)
     _body(raw, scope, nonce)
+    with _directory(root) as (directory, verify):
+        return _capture_locked(directory, verify, scope, observer, raw)
+
+
+def _capture_locked(directory, verify, scope, observer, raw):
+    # The caller validates the scope and exact wire body before taking custody.
     value = {"schema": SCHEMA, "observer": observer, "scope": scope,
              "body_sha256": hashlib.sha256(raw).hexdigest(), "body_bytes": len(raw)}
     name = _name(scope, observer)
     expected = canonical(value)
-    with _directory(root) as (directory, verify):
-        path = directory / name
+    path = directory / name
+    existing = _read_leaf(path)
+    verify()
+    if existing is None:
+        try:
+            immutable_json(path, value)
+        except (OSError, ValueError):
+            raise Refused(CUSTODY_INVALID) from None
         existing = _read_leaf(path)
-        verify()
         if existing is None:
-            try:
-                immutable_json(path, value)
-            except (OSError, ValueError):
-                raise Refused(CUSTODY_INVALID) from None
-            existing = _read_leaf(path)
-            if existing is None:
-                raise Refused(CUSTODY_INVALID)
-        _receipt(existing, name)
-        if existing != expected:
-            raise Refused(RECEIPT_CONFLICT)
-        verify()
-        return hashlib.sha256(existing).hexdigest()
+            raise Refused(CUSTODY_INVALID)
+    _receipt(existing, name)
+    if existing != expected:
+        raise Refused(RECEIPT_CONFLICT)
+    verify()
+    return hashlib.sha256(existing).hexdigest()
 
 
 def join(root: Path, scope: dict, *, sender_sha256: str, gateway_sha256: str) -> dict:
@@ -225,22 +230,29 @@ def join(root: Path, scope: dict, *, sender_sha256: str, gateway_sha256: str) ->
     scope = _validate_scope(scope)
     if not all(_matches(HASH, value) for value in (sender_sha256, gateway_sha256)):
         raise Refused(SCOPE_INVALID)
-    receipts = []
     with _directory(root) as (directory, verify):
-        for observer, expected in ((SENDER, sender_sha256), (GATEWAY, gateway_sha256)):
-            name = _name(scope, observer)
-            raw = _read_leaf(directory / name)
-            if raw is None:
-                raise Refused(PEER_MISSING)
-            if hashlib.sha256(raw).hexdigest() != expected:
-                raise Refused(RECEIPT_INVALID)
-            receipt = _receipt(raw, name)
-            if receipt["scope"] != scope or receipt["observer"] != observer:
-                raise Refused(RECEIPT_INVALID)
-            receipts.append(receipt)
-            verify()
-        sender, gateway = receipts
-        if (sender["body_sha256"], sender["body_bytes"]) != (gateway["body_sha256"], gateway["body_bytes"]):
-            raise Refused(RECEIPT_CONFLICT)
-        return {"sender_receipt_sha256": sender_sha256, "gateway_receipt_sha256": gateway_sha256,
-                "body_sha256": sender["body_sha256"]}
+        return _join_locked(directory, verify, scope, sender_sha256=sender_sha256, gateway_sha256=gateway_sha256)
+
+
+def _join_locked(directory, verify, scope, *, sender_sha256, gateway_sha256):
+    scope = _validate_scope(scope)
+    if not all(_matches(HASH, value) for value in (sender_sha256, gateway_sha256)):
+        raise Refused(SCOPE_INVALID)
+    receipts = []
+    for observer, expected in ((SENDER, sender_sha256), (GATEWAY, gateway_sha256)):
+        name = _name(scope, observer)
+        raw = _read_leaf(directory / name)
+        if raw is None:
+            raise Refused(PEER_MISSING)
+        if hashlib.sha256(raw).hexdigest() != expected:
+            raise Refused(RECEIPT_INVALID)
+        receipt = _receipt(raw, name)
+        if receipt["scope"] != scope or receipt["observer"] != observer:
+            raise Refused(RECEIPT_INVALID)
+        receipts.append(receipt)
+        verify()
+    sender, gateway = receipts
+    if (sender["body_sha256"], sender["body_bytes"]) != (gateway["body_sha256"], gateway["body_bytes"]):
+        raise Refused(RECEIPT_CONFLICT)
+    return {"sender_receipt_sha256": sender_sha256, "gateway_receipt_sha256": gateway_sha256,
+            "body_sha256": sender["body_sha256"]}

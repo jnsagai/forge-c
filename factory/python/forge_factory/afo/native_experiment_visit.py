@@ -1,0 +1,271 @@
+"""Protected native experiment visits and original application-observer pins.
+
+These records account for attempts. They confer no native launch, provider,
+mission, role or acceptance authority.
+"""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import tempfile
+
+from . import native_request_provenance as provenance
+from .durable import Refused, canonical, digest, immutable_json, strict_json
+
+VISIT = "forge-c/native-experiment-visit/1"
+INDEX = "forge-c/native-experiment-visit-index/1"
+CURSOR = "forge-c/native-experiment-cursor/1"
+PIN = "forge-c/native-experiment-receipt-pin/1"
+INVALID = "NATIVE_EXPERIMENT_VISIT_INVALID"
+CONFLICT = "NATIVE_EXPERIMENT_VISIT_CONFLICT"
+INCOMPLETE = "NATIVE_EXPERIMENT_VISIT_INCOMPLETE"
+MAX_VISIT = 2147483647
+
+
+def _require(condition, code=INVALID):
+    if not condition:
+        raise Refused(code)
+
+
+def _scope(scope):
+    return provenance._validate_scope(scope)
+
+
+def _root_matches(root, scope):
+    _require(isinstance(root, Path) and root.is_absolute() and root.name == scope["job_id"]
+             and root.parent.name == scope["manifest_sha256"] + "-evidence"
+             and root.parent.parent.name == "qualification-manifests"
+             and root.parent.parent.parent.name == "afo"
+             and root.parent.parent.parent.parent.name == "state", INVALID)
+
+
+def _slot_name(task_key, ordinal):
+    return f"visit-{task_key}-{ordinal}.json"
+
+
+def _index_name(request_id):
+    return f"request-{request_id}.json"
+
+
+def _cursor_name(task_key):
+    return f"cursor-{task_key}.json"
+
+
+def _pin_name(request_id, observer):
+    return f"request-{request_id}-{observer}.pin.json"
+
+
+def _record(directory, name):
+    raw = provenance._read_leaf(directory / name)
+    if raw is None:
+        return None
+    try:
+        value = strict_json(raw, provenance.RECEIPT_LIMIT)
+        _require(type(value) is dict and canonical(value) == raw)
+        return value
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        raise Refused(INVALID) from None
+
+
+def _slot(directory, root, task_key, ordinal):
+    value = _record(directory, _slot_name(task_key, ordinal))
+    if value is None:
+        return None
+    _require(value.keys() == {"schema", "scope"} and value["schema"] == VISIT)
+    scope = _scope(value["scope"])
+    _root_matches(root, scope)
+    _require(scope["task_key"] == task_key and scope["visit"] == ordinal, CONFLICT)
+    return value
+
+
+def _index_for(slot):
+    scope = slot["scope"]
+    return {"schema": INDEX, "task_key": scope["task_key"], "visit": scope["visit"],
+            "registration_sha256": digest(slot)}
+
+
+def _publish_index(directory, verify, slot):
+    expected = _index_for(slot)
+    name = _index_name(slot["scope"]["request_id"])
+    previous = _record(directory, name)
+    if previous is None:
+        verify()
+        immutable_json(directory / name, expected)
+        previous = _record(directory, name)
+    _require(previous == expected, CONFLICT)
+    return expected
+
+
+def _checked_index(directory, request_id):
+    value = _record(directory, _index_name(request_id))
+    if value is not None:
+        _require(value.keys() == {"schema", "task_key", "visit", "registration_sha256"}
+                 and value["schema"] == INDEX
+                 and provenance._matches(provenance.HASH, value["task_key"])
+                 and provenance._matches(provenance.HASH, value["registration_sha256"])
+                 and type(value["visit"]) is int and 1 <= value["visit"] <= MAX_VISIT)
+    return value
+
+
+def _write_cursor(directory, verify, value):
+    path = directory / _cursor_name(value["task_key"])
+    verify()
+    fd, temporary = tempfile.mkstemp(prefix=".visit-cursor-", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(canonical(value))
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o400)
+            os.fsync(stream.fileno())
+        verify()
+        os.replace(temporary, path)
+        descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+        verify()
+        _require(_record(directory, path.name) == value, CONFLICT)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _cursor(directory, root, task_key, verify, *, initialize=False):
+    value = _record(directory, _cursor_name(task_key))
+    if value is None:
+        _require(initialize and _slot(directory, root, task_key, 1) is None, INCOMPLETE)
+        value = {"schema": CURSOR, "job_id": root.name, "task_key": task_key,
+                 "last_visit": 0, "last_registration_sha256": None}
+        _write_cursor(directory, verify, value)
+    _require(value.keys() == {"schema", "job_id", "task_key", "last_visit", "last_registration_sha256"}
+             and value["schema"] == CURSOR and value["job_id"] == root.name and value["task_key"] == task_key
+             and type(value["last_visit"]) is int and 0 <= value["last_visit"] <= MAX_VISIT)
+    ordinal, pin = value["last_visit"], value["last_registration_sha256"]
+    if ordinal == 0:
+        _require(pin is None, CONFLICT)
+    else:
+        latest = _slot(directory, root, task_key, ordinal)
+        _require(latest is not None and digest(latest) == pin
+                 and _checked_index(directory, latest["scope"]["request_id"]) == _index_for(latest), CONFLICT)
+    return value
+
+
+def _static_scope(scope):
+    return {key: value for key, value in scope.items() if key not in {"visit", "request_id", "packet_sha256"}}
+
+
+def _same_task(directory, root, cursor, scope):
+    if cursor["last_visit"]:
+        prior = _slot(directory, root, cursor["task_key"], cursor["last_visit"])
+        _require(prior is not None and _static_scope(prior["scope"]) == _static_scope(scope), CONFLICT)
+
+
+def _advance(directory, root, verify, cursor, slot):
+    _require(slot["scope"]["visit"] == cursor["last_visit"] + 1, CONFLICT)
+    _same_task(directory, root, cursor, slot["scope"])
+    _publish_index(directory, verify, slot)
+    value = {**cursor, "last_visit": slot["scope"]["visit"], "last_registration_sha256": digest(slot)}
+    _write_cursor(directory, verify, value)
+    return value
+
+
+def _recover(directory, root, verify, cursor):
+    next_visit = cursor["last_visit"] + 1
+    if next_visit > MAX_VISIT:
+        return cursor
+    slot = _slot(directory, root, cursor["task_key"], next_visit)
+    if next_visit < MAX_VISIT:
+        _require(_slot(directory, root, cursor["task_key"], next_visit + 1) is None, CONFLICT)
+    return _advance(directory, root, verify, cursor, slot) if slot is not None else cursor
+
+
+def _lookup(directory, root, verify, request_id):
+    index = _checked_index(directory, request_id)
+    _require(index is not None, INCOMPLETE)
+    slot = _slot(directory, root, index["task_key"], index["visit"])
+    _require(slot is not None and slot["scope"]["request_id"] == request_id
+             and _index_for(slot) == index, CONFLICT)
+    cursor = _cursor(directory, root, index["task_key"], verify)
+    _require(cursor["last_visit"] >= index["visit"], INCOMPLETE)
+    return slot
+
+
+def register(root: Path, fields: dict) -> dict:
+    """Allocate exactly one protected ordinal for the trusted pre-send request."""
+    _require(type(fields) is dict and "visit" not in fields)
+    proposed = _scope({**fields, "visit": 1})
+    _root_matches(root, proposed)
+    task_key, request_id = proposed["task_key"], proposed["request_id"]
+    with provenance._directory(root) as (directory, verify):
+        index = _checked_index(directory, request_id)
+        _require(index is None or index["task_key"] == task_key, CONFLICT)
+        cursor = _recover(directory, root, verify, _cursor(directory, root, task_key, verify, initialize=True))
+        if _checked_index(directory, request_id) is not None:
+            stored = _lookup(directory, root, verify, request_id)
+            scope = stored["scope"]
+            _require(scope == {**proposed, "visit": scope["visit"]}, CONFLICT)
+            return scope
+        ordinal = cursor["last_visit"] + 1
+        _require(ordinal <= MAX_VISIT, CONFLICT)
+        scope = _scope({**proposed, "visit": ordinal})
+        _same_task(directory, root, cursor, scope)
+        slot = {"schema": VISIT, "scope": scope}
+        verify()
+        immutable_json(directory / _slot_name(task_key, ordinal), slot)
+        _require(_slot(directory, root, task_key, ordinal) == slot, CONFLICT)
+        _advance(directory, root, verify, cursor, slot)
+        return scope
+
+
+def lookup(root: Path, request_id: str) -> dict:
+    """Read the exact immutable registration of a fully committed visit."""
+    _require(provenance._matches(provenance.ID_PATTERNS["request_id"], request_id))
+    with provenance._directory(root) as (directory, verify):
+        return _lookup(directory, root, verify, request_id)["scope"]
+
+
+def _pin(directory, scope, observer, slot):
+    name = _pin_name(scope["request_id"], observer)
+    value = _record(directory, name)
+    if value is not None:
+        _require(value.keys() == {"schema", "registration_sha256", "observer", "receipt_sha256"}
+                 and value["schema"] == PIN and value["registration_sha256"] == digest(slot)
+                 and value["observer"] == observer and provenance._matches(provenance.HASH, value["receipt_sha256"]), CONFLICT)
+    return value
+
+
+def capture(root: Path, scope: dict, observer: str, raw: bytes, *, nonce: str) -> str:
+    """Capture and retain the original proof under one protected directory lock."""
+    scope = _scope(scope)
+    _root_matches(root, scope)
+    _require(provenance._one_of(observer, provenance.OBSERVERS))
+    provenance._body(raw, scope, nonce)
+    with provenance._directory(root) as (directory, verify):
+        slot = _lookup(directory, root, verify, scope["request_id"])
+        _require(slot["scope"] == scope, CONFLICT)
+        pin = _pin(directory, scope, observer, slot)
+        leaf = provenance._read_leaf(directory / provenance._name(scope, observer))
+        # A previous capture with no original pin is incomplete. Never recreate
+        # a pin from an existing receipt's bytes or retry that provider effect.
+        _require((pin is None) == (leaf is None), INCOMPLETE)
+        observed = provenance._capture_locked(directory, verify, scope, observer, raw)
+        if pin is None:
+            pin = {"schema": PIN, "registration_sha256": digest(slot), "observer": observer,
+                   "receipt_sha256": observed}
+            verify()
+            immutable_json(directory / _pin_name(scope["request_id"], observer), pin)
+        _require(_pin(directory, scope, observer, slot) == pin and pin["receipt_sha256"] == observed, CONFLICT)
+        return pin["receipt_sha256"]
+
+
+def join(root: Path, scope: dict) -> dict:
+    """Join both original digest pins to the existing application-byte receipts."""
+    scope = _scope(scope)
+    _root_matches(root, scope)
+    with provenance._directory(root) as (directory, verify):
+        slot = _lookup(directory, root, verify, scope["request_id"])
+        _require(slot["scope"] == scope, CONFLICT)
+        pins = [_pin(directory, scope, role, slot) for role in (provenance.SENDER, provenance.GATEWAY)]
+        _require(all(pin is not None for pin in pins), INCOMPLETE)
+        return provenance._join_locked(directory, verify, scope, sender_sha256=pins[0]["receipt_sha256"],
+                                       gateway_sha256=pins[1]["receipt_sha256"])
