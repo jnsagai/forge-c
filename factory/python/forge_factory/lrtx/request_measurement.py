@@ -41,7 +41,7 @@ def policy(prof: dict) -> dict:
     if not isinstance(configured, dict) or any(m not in allowed or value != METHOD for m, value in configured.items()):
         raise ValueError("PROFILE_REQUEST_MEASUREMENT_INVALID")
     if prof.get("id") == "cpu":
-        from .compute_profile import ComputeSettings
+        from .compute_profile import ComputeSettings, REFERENCE_MODELS
         from .profile import role_models
 
         try:
@@ -49,9 +49,7 @@ def policy(prof: dict) -> dict:
             roles = role_models(prof)
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError("PROFILE_REQUEST_MEASUREMENT_INVALID_CPU_ROUTES") from exc
-        if (set(roles) != set(settings.workers)
-                or any(type(model) is not str for model in roles.values())
-                or len(set(roles.values())) != len(roles)
+        if (roles != REFERENCE_MODELS
                 or any(worker.backend != "cpu" for worker in settings.workers.values())
                 or set(configured) != set(roles.values())):
             raise ValueError("PROFILE_REQUEST_MEASUREMENT_INVALID_CPU_ROUTES")

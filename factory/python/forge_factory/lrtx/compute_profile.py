@@ -11,6 +11,10 @@ Port = Annotated[int, Field(strict=True, ge=1024, le=65535)]
 Positive = Annotated[int, Field(strict=True, gt=0)]
 Pin = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Role = Literal["author", "inspector"]
+REFERENCE_MODELS = {
+    "author": "hf.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF:Q8_0",
+    "inspector": "qwen3.8:27b-q8_0",
+}
 REFERENCE_GGUF = {
     "author": "de46c4baf4b4dd85ea438bb0f757f21c38841a353506579979bba114311658c3",
     "inspector": "2bb22714289826d7b9e0ba376c3ce47d08bce39abe598745857c44d88c09bdbf",
@@ -122,9 +126,7 @@ def resolve(base: dict, data: dict) -> dict:
         from .request_measurement import METHOD
 
         models = structured["role_models"]
-        if (set(models) != set(settings.workers)
-                or any(type(model) is not str for model in models.values())
-                or len(set(models.values())) != len(models)
+        if (models != REFERENCE_MODELS
                 or any(model not in base["models"]["allowed"] for model in models.values())):
             raise ValueError("Invalid managed compute role models")
         # The CPU envelope is the actual context. The inherited GPU extras
@@ -135,6 +137,7 @@ def resolve(base: dict, data: dict) -> dict:
             for model in models.values()
         }
         gateway["request_measurement"] = {model: METHOD for model in models.values()}
+        runtime["managed_inspector_reasoning_effort"] = gateway["reasoning"][models["inspector"]]["effort"]
     return {**base, **data, "runtime": runtime, "structured": structured, "gateway": gateway,
             "admission": {"max_inflight": 1, "max_queue": 8, "max_wait_s": settings.queue_deadline_s},
             "deployment": deployment}
