@@ -167,8 +167,11 @@ def _write_effective_stop(source, custody, revision, projection):
         custody.snapshot.verify_private_intent(custody.authority_fd, original, sync=True)
     else:
         updated = {**record, "effective_stop": True, "stop_settlement": projection}
+        updated_raw = canonical(updated)
+        if len(updated_raw) > original[2]:
+            raise Refused(PROJECTION_UNVERIFIED)
         custody.intent._write_private_projection(updated, dir_fd=custody.authority_fd, verify_preimage=verify_preimage)
-        custody.snapshot.rebind_private_intent(custody.authority_fd, original, canonical(updated))
+        custody.snapshot.rebind_private_intent(custody.authority_fd, original, updated_raw)
     verify_control()
 
 

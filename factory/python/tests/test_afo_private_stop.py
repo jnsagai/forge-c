@@ -532,7 +532,7 @@ def test_effective_stop_changes_only_derived_fields_and_replays_durably(private_
         assert (intent.path.stat().st_ino, intent.path.read_bytes()) == sealed
 
 
-@pytest.mark.parametrize("boundary", ["before-replace", "after-replace", "directory-fsync"])
+@pytest.mark.parametrize("boundary", ["file-fsync", "before-replace", "after-replace", "directory-fsync"])
 def test_effective_stop_publication_uncertainty_recovers_without_second_write(private_intent, monkeypatch, boundary):
     intent, retained, _ = private_intent
     original = intent.path.read_bytes()
@@ -552,6 +552,8 @@ def test_effective_stop_publication_uncertainty_recovers_without_second_write(pr
         def sync_fault(fd):
             if boundary == "directory-fsync" and fd == custody.authority_fd:
                 raise OSError("fixture uncertain directory fsync")
+            if boundary == "file-fsync" and "/.intent-" in os.readlink(f"/proc/self/fd/{fd}"):
+                raise OSError("fixture file fsync failed")
             return real_fsync(fd)
 
         with monkeypatch.context() as patch:
@@ -560,7 +562,7 @@ def test_effective_stop_publication_uncertainty_recovers_without_second_write(pr
             with pytest.raises(OSError):
                 stop._write_effective_stop(REPO_ROOT, custody, (1, 2), projection)
         assert not list(intent.path.parent.glob(".intent-*"))
-    committed = boundary != "before-replace"
+    committed = boundary in ("after-replace", "directory-fsync")
     assert intent.read()["effective_stop"] == committed
     assert (intent.path.read_bytes() != original) == committed
     sealed = (intent.path.stat().st_ino, intent.path.read_bytes())
@@ -571,10 +573,18 @@ def test_effective_stop_publication_uncertainty_recovers_without_second_write(pr
                     raise OSError("fixture fsync still unavailable")
                 return real_fsync(fd)
 
-            with monkeypatch.context() as patch:
-                patch.setattr(os, "fsync", again_fails)
-                with pytest.raises(OSError):
-                    stop._write_effective_stop(REPO_ROOT, custody, (1, 2), projection)
+            for failure in ("directory", "file"):
+                def replay_fails(fd):
+                    if failure == "directory":
+                        return again_fails(fd)
+                    if os.readlink(f"/proc/self/fd/{fd}") == str(intent.path):
+                        raise OSError("fixture equal file fsync still unavailable")
+                    return real_fsync(fd)
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(os, "fsync", replay_fails)
+                    with pytest.raises(OSError):
+                        stop._write_effective_stop(REPO_ROOT, custody, (1, 2), projection)
             assert (intent.path.stat().st_ino, intent.path.read_bytes()) == sealed
         stop._write_effective_stop(REPO_ROOT, custody, (1, 2), projection)
         assert intent.read()["effective_stop"] is True and intent.read()["stop_settlement"] == projection
@@ -599,6 +609,59 @@ def test_intent_preimage_change_refuses_before_atomic_replace(private_intent, mo
             stop._write_effective_stop(REPO_ROOT, custody, (1, 2), projection)
         assert intent.path.read_bytes() == original + b" "
         assert not list(intent.path.parent.glob(".intent-*"))
+
+
+def test_authority_directory_replacement_cannot_receive_private_projection(private_intent, monkeypatch):
+    intent, retained, _ = private_intent
+    authority = intent.path.parent
+    displaced = authority.with_name("displaced-authority")
+    original = intent.path.stat().st_ino, intent.path.read_bytes()
+    real_sync = os.fsync
+    with retained() as custody:
+        projection = _native_projection(custody)
+
+        def disturb_directory(fd):
+            real_sync(fd)
+            if "/.intent-" in os.readlink(f"/proc/self/fd/{fd}"):
+                authority.rename(displaced)
+                authority.mkdir(mode=0o700)
+
+        monkeypatch.setattr(os, "fsync", disturb_directory)
+        try:
+            with pytest.raises(Refused):
+                stop._write_effective_stop(REPO_ROOT, custody, (1, 2), projection)
+            preserved = displaced / intent.path.name
+            assert (preserved.stat().st_ino, preserved.read_bytes()) == original
+            assert not list(authority.iterdir()) and not list(displaced.glob(".intent-*"))
+        finally:
+            if displaced.exists():
+                authority.rmdir()
+                displaced.rename(authority)
+
+
+def test_oversized_derived_intent_is_refused_before_replacement(private_intent):
+    intent, retained, _ = private_intent
+    record = {**intent.read(), "fixture_padding": ""}
+    record["fixture_padding"] = "x" * (65536 - len(canonical(record)) - 10)
+    intent._write(record)
+    original = intent.path.stat().st_ino, intent.path.read_bytes()
+    assert intent.read()["mode"] == "STOPPED" and len(original[1]) < 65536
+    with retained() as custody:
+        with pytest.raises(Refused, match=stop.PROJECTION_UNVERIFIED):
+            stop._write_effective_stop(REPO_ROOT, custody, (1, 2), _native_projection(custody))
+    assert (intent.path.stat().st_ino, intent.path.read_bytes()) == original
+    assert intent.read()["mode"] == "STOPPED" and intent.read()["effective_stop"] is False
+
+
+def test_private_projection_uses_exact_mode_despite_restrictive_umask(private_intent):
+    intent, retained, _ = private_intent
+    with retained() as custody:
+        original_umask = os.umask(0o777)
+        try:
+            stop._write_effective_stop(REPO_ROOT, custody, (1, 2), _native_projection(custody))
+        finally:
+            os.umask(original_umask)
+    assert intent.path.stat().st_mode & 0o777 == 0o600 and intent.read()["effective_stop"] is True
 
 
 def test_effective_stop_publication_matches_fresh_successor_schema_and_control(monkeypatch):
