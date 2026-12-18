@@ -1,7 +1,6 @@
 """Model-free signed Line integration using an ephemeral fixture owner and real queue."""
 from datetime import datetime, timedelta, timezone
-import json
-from pathlib import Path
+import secrets
 import subprocess
 import time
 
@@ -133,7 +132,7 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
     assert manifest["grouped_source_ref"] == source_control["grouped_source_ref"]
     manifest["operations_epoch"] = intent["epoch"]
     attempt = store.attempts(oid)[0]
-    job = product_job.prepare(store, store.order(oid), attempt, "fixture-native-nonce", manifest, eff, work_order=wo)
+    job = product_job.prepare(store, store.order(oid), attempt, secrets.token_hex(16), manifest, eff, work_order=wo)
     assert job["order_id"] == oid and job["workspace"] == str(workspace)
     assert job["grouped_source_ref"] == control["grouped_source_ref"]
     assert line_recovery_product.registered(store, job["job_id"]) == job
