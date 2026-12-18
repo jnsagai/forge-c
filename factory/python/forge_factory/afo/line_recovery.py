@@ -213,14 +213,27 @@ def grouped_context(store, job, control, *, cfg=None, runtime=False, native_envi
     _require(spec.get("durable_control") == job.get("line_role_authority_ref") and job["model"] == spec["run_model"],
              "SOURCE_GROUPED_PRODUCT_AUTHORITY_CHANGED")
     require_job_binding(job, control, store=store)
-    source = verify(cfg or LineConfig.from_env(), spec, control, runtime=runtime, native_environment=native_environment)
+    cfg = cfg or LineConfig.from_env()
+    experiment = {}
+    if job.get("native_experiment_ref") is not None:
+        from . import native_experiment_manifest as native
+        from .policy import load
+
+        document = native.load(job["native_experiment_ref"], cfg.stack_root)
+        selection, source = native.select_source(document, spec, control, load(), cfg.stack_root,
+                                                 cfg=cfg, runtime=runtime, native_environment=native_environment)
+        experiment = {"native_experiment_ref": job["native_experiment_ref"], "native_experiment_arm": selection}
+    else:
+        source = verify(cfg, spec, control, runtime=runtime, native_environment=native_environment)
     _require(job["workspace"] == job["source_workspace"] == source["workspace"], "SOURCE_GROUPED_WORKSPACE_CHANGED")
     record = _context_record(data, job["order_id"], job["attempt_id"], source["workspace"], source["factory_revision"], source["profile_sha256"])
-    return {**record, "grouped_source_ref": job["grouped_source_ref"]}, source
+    return {**record, "grouped_source_ref": job["grouped_source_ref"], **experiment}, source
 
 
 def valid_job(job, store=None, *, runtime=False):
     """Reverify a line-origin job before every dispatch/poll, including after process restart."""
+    if job.get("native_experiment_ref") and not job.get("grouped_source_ref"):
+        return False
     if "line_origin" not in job:
         return not job.get("grouped_source_ref")
     from ..common import canonical_json, sha256_bytes
@@ -236,7 +249,7 @@ def valid_job(job, store=None, *, runtime=False):
             original = registered(reader, job["job_id"])
             fields = ("job_id", "nonce", "order_id", "attempt_id", "mission_id", "operations_epoch", "line_role_authority_ref",
                       "line_origin", "source_workspace", "workspace", "profile", "profile_sha256", "policy_sha256",
-                      "factory_revision", "line_context_sha256", "line_product_context", "grouped_source_ref")
+                      "factory_revision", "line_context_sha256", "line_product_context", "grouped_source_ref", "native_experiment_ref")
             _require(all(original.get(key) == job.get(key) for key in fields), "SOURCE_GROUPED_REQUEST_JOB_CHANGED")
             row = reader.order(original["order_id"])
             control = configuration(original["line_role_authority_ref"], load(), request=request_for(row))

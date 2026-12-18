@@ -1,4 +1,5 @@
 """Model-free signed Line integration using an ephemeral fixture owner and real queue."""
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import secrets
 import subprocess
@@ -10,6 +11,7 @@ import yaml
 from forge_factory.afo import (
     authz, line_campaign, line_orders, line_recovery, line_recovery_control,
     line_recovery_coordination, line_recovery_product, line_recovery_worker, operations, policy, product_job,
+    native_experiment_manifest as native,
 )
 from forge_factory.afo.durable import Refused, digest, immutable_json
 from forge_factory.afo.execution_lifecycle import Executions
@@ -18,11 +20,36 @@ from forge_factory.afo.queue import Store, order_id_for
 from forge_factory.common import REPO_ROOT, canonical_json, sha256_bytes
 from test_grouped_native_source import prepared  # noqa: F401
 from test_swe3_cpu_qualification import runtime
+from test_native_experiment_manifest import consensus, fixture_document, prepare_candidate, private_dir, write_manifest
+from forge_factory.afo.private_prepared_launch import _Snapshot
+from forge_factory.lrtx.swe3_handoff import accepted_architecture
 
 
-def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared, tmp_path, monkeypatch):
+@pytest.mark.parametrize("experiment", [False, True])
+def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared, tmp_path, monkeypatch, request, experiment):
     cfg, source_spec, workspace, source_control = prepared
     wo = source_spec["wo"]
+    root = cfg.stack_root
+    document = fixture_document(root) if experiment else None
+    if experiment:
+        case = document["cases"][0]
+        arm = case["arms"]["baseline"]
+        arm.update(work_order=wo, grouped_source_ref=source_control["grouped_source_ref"])
+        case["upstream_order"] = source_spec["resume_from"]
+        snapshot = _Snapshot(root)
+        handoff = accepted_architecture(root / "inputs" / source_spec["resume_from"] / "architecture", read_bytes=snapshot.read_archive)
+        snapshot.recheck()
+        case.update(input_receipt=handoff["receipt_sha256"], swe1_source_sha256=digest(handoff["source"]))
+        oracle = private_dir(root, "state/lrtx/qualification-audits") / "fixture-oracle.json"
+        case["oracle_ref"] = {"path": str(oracle), "sha256": immutable_json(oracle, {"fixture": "independent case"})}
+        document["paired_inputs_sha256"] = native.paired_inputs(document)
+        document["consensus_ref"], document["proposal_sha256"], document["evidence_sha256"], _ = consensus(root, tmp_path)
+        from forge_factory.afo.grouped_native_source import verify
+        document["acceptance_policy_sha256"] = digest(verify(cfg, source_spec, source_control)["quality"])
+        for role in native.ROLES:
+            skill = REPO_ROOT / ".fabro/skills" / ("swe3-" + role) / "SKILL.md"
+            document["roles"][role]["skill_sha256"] = sha256_bytes(skill.read_bytes())
+        prepare_candidate(cfg, source_spec, source_control, document, monkeypatch, request)
     authority = tmp_path / "fixture-authority"
     authority.mkdir(mode=0o700)
     key = authority / "fixture-key"
@@ -48,27 +75,40 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
                  "expires_utc": expiry.isoformat(), "policy_sha256": policy_sha, "mode": "PILOT",
                  "allowed_actions": ["submit_workorder", "launch_workorder", "recover_workorder"],
                  "scope": {"order_ids": [wo], "driver_classes": [source_spec["driver_class"]],
-                           "models": ["cpu", source_spec["run_model"]], "service_actions": ["line_stack_restart"]},
+                           "models": ["cpu", *([document["roles"][role]["model"] for role in native.ROLES]
+                                                if experiment else [source_spec["run_model"]])],
+                           "service_actions": ["line_stack_restart"]},
                  "signature_ref": ref + ".sig", "signed_runbook_ref": signed_ref}
         path = authority / (ref + ".json")
         path.write_bytes(canonical_json(value))
         authz.sign(path, key)
         return path
 
-    afo_ref = "AUTH-GROUPED-CPU-FIXTURE"
+    afo_ref = arm["line_control_authorization_id"] if experiment else "AUTH-GROUPED-CPU-FIXTURE"
+    line_ref = arm["line_policy_authorization_id"] if experiment else "AUTH-GROUPED-LINE-FIXTURE"
     raw = yaml.safe_load(policy.POLICY_PATH.read_bytes())
     raw.update(mode="PILOT", authorization_ref=afo_ref)
     afo_policy = authority / "afo.yaml"
     afo_policy.write_text(yaml.safe_dump(raw))
     monkeypatch.setenv("FORGE_AFO_POLICY", str(afo_policy))
     policy_sha = sha256_bytes(canonical_json(raw))
-    compute = authority / "runtime.json"
-    runtime_ref = {"path": str(compute), "sha256": immutable_json(compute, runtime(authority).model_dump(mode="json"))}
+    compute = (private_dir(root, "run") / "compute-runtime.json") if experiment else authority / "runtime.json"
+    runtime_ref = {"path": str(compute), "sha256": immutable_json(compute, runtime(compute.parent).model_dump(mode="json"))}
+    if experiment:
+        arm["policy_sha256"] = policy_sha
+        for row in document["cases"]:
+            for item in row["arms"].values():
+                item["cpu_runtime_ref"] = runtime_ref
+        native_ref = write_manifest(root, document)
+        signed_grant(arm["manifest_authorization_id"], policy_sha, "sha256:" + digest(document))
     control = {**source_control, "schema": line_recovery_control.SCHEMA, "policy_sha256": policy_sha,
                "authorization_ref": afo_ref, "cpu_runtime_ref": runtime_ref, "role_capabilities": {},
                "product_role_trial": None, "mission": {"mission_id": "mission-grouped-fixture", "lineage": "fixture-grouped",
                "limits": {"max_attempts": 2, "max_jobs": 2, "max_requests": 5, "max_tokens": 400000,
                           "max_tools": 10, "max_corrections": 1, "deadline": time.time() + 500}}}
+    if experiment:
+        control.update(native_experiment_ref=native_ref, mission=arm["mission"],
+                       product_role_trials={document["roles"][role]["model"]: arm["role_trials"][role] for role in native.ROLES})
     control_path = authority / "control.json"
     control_ref = {"path": str(control_path), "sha256": immutable_json(control_path, control)}
     afo_grant = signed_grant(afo_ref, policy_sha, "line-recovery-014:" + digest(control))
@@ -77,7 +117,6 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
     assert line_recovery_control.configuration(control_ref, eff, request={
         "order_id": wo, "driver_class": source_spec["driver_class"], "model": "cpu"}) == control
 
-    line_ref = "AUTH-GROUPED-LINE-FIXTURE"
     line_raw = yaml.safe_load((REPO_ROOT / "config/factory/line-policy.yaml").read_bytes())
     line_raw.update(mode="PILOT", authorization_ref=line_ref)
     line_policy_path = authority / "line.yaml"
@@ -128,11 +167,23 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
 
     with pytest.raises(line_recovery.BindingRefused, match="MODEL_PROFILE"):
         line_recovery.context(store, oid, aid, workspace, origin)
+    if experiment:
+        with pytest.raises(Refused, match="LINE_NATIVE_EXPERIMENT_ORDER_CHANGED"):
+            line_recovery_product.manifest(store, cmd, worker, {**spec, "authorization_id": "AUTH-FOREIGN-LINE"}, eff, cfg=cfg)
+        with pytest.raises(Refused, match=native.ARM):
+            line_recovery_control.configuration(control_ref, eff, request={
+                "order_id": "WO-FOREIGN", "driver_class": source_spec["driver_class"], "model": "cpu"})
     manifest = line_recovery_product.manifest(store, cmd, worker, spec, eff, cfg=cfg)
     assert manifest["grouped_source_ref"] == source_control["grouped_source_ref"]
     manifest["operations_epoch"] = intent["epoch"]
     attempt = store.attempts(oid)[0]
-    job = product_job.prepare(store, store.order(oid), attempt, secrets.token_hex(16), manifest, eff, work_order=wo)
+    nonce = secrets.token_hex(16)
+    if experiment:
+        assert manifest["native_experiment_ref"] == native_ref
+        bad_manifest = {key: value for key, value in manifest.items() if key != "native_experiment_ref"}
+        with pytest.raises(Refused, match="LINE_NATIVE_EXPERIMENT_CONTROL_CHANGED"):
+            product_job.prepare(store, store.order(oid), attempt, nonce, bad_manifest, eff, work_order=wo)
+    job = product_job.prepare(store, store.order(oid), attempt, nonce, manifest, eff, work_order=wo)
     assert job["order_id"] == oid and job["workspace"] == str(workspace)
     assert job["grouped_source_ref"] == control["grouped_source_ref"]
     assert line_recovery_product.registered(store, job["job_id"]) == job
@@ -140,6 +191,36 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
     assert Executions(store).get(job["job_id"])["native_run_ids"] == []
     bound, source = line_recovery.grouped_context(store, job, control, cfg=cfg)
     assert bound["work_order"] == wo and source["workspace"] == str(workspace)
+    if experiment:
+        assert bound["native_experiment_ref"] == job["native_experiment_ref"] == native_ref
+        assert bound["native_experiment_arm"] == {"case_id": case["case_id"], "repeat": case["repeat"],
+                                                  "arm": "baseline", "manifest_sha256": native_ref["sha256"]}
+        assert product_job.prepare(store, store.order(oid), attempt, nonce, manifest, eff, work_order=wo) == job
+        assert MissionLedger(store).snapshot(control["mission"]["mission_id"])["attempts"] == 1
+        binding = {key: job[key] for key in ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")}
+        payload = {"schema": line_recovery_product.SCHEMA, "command_id": cmd["command_id"],
+                   "job_id": job["job_id"], "nonce": nonce, "binding": binding,
+                   "labels": {"afo_agent": job["job_id"], "afo_nonce": nonce, "afo_attempt": aid},
+                   "source_revision": source_spec["revision"], "recovery_plan": None,
+                   "grouped_source_ref": job["grouped_source_ref"], "native_experiment_ref": native_ref,
+                   "order": line_recovery_product._order_for_spec(spec)}
+        path = private_dir(root, "state/supervisor/line-product-launches") / "payload-fixture.json"
+        path_hash = immutable_json(path, payload)
+        decoded = line_recovery_product.payload(path, path_hash)
+        assert line_recovery_product._job_for_payload(store, decoded)[0] == job
+        altered = deepcopy(decoded)
+        altered.pop("native_experiment_ref")
+        with pytest.raises(Refused, match="LINE_PRODUCT_REGISTERED_BINDING_CHANGED"):
+            line_recovery_product._job_for_payload(store, altered)
+        altered = deepcopy(decoded)
+        altered["nonce"] = secrets.token_hex(16)
+        with pytest.raises(Refused, match="LINE_PRODUCT_REGISTERED_BINDING_CHANGED"):
+            line_recovery_product._job_for_payload(store, altered)
+        with pytest.raises(Refused, match="LINE_NATIVE_EXPERIMENT_CONTROL_CHANGED"):
+            line_recovery_control.require_job_binding({key: value for key, value in job.items()
+                                                       if key != "native_experiment_ref"}, control, store=store)
+        assert not line_recovery.valid_job({"native_experiment_ref": native_ref}, store)
+        assert not line_recovery.valid_job({**job, "native_experiment_ref": {"path": "foreign", "sha256": "0"*64}}, store)
     assert not (workspace / ".forge-run/durable-binding.json").exists()
 
     # Revocation of the fixture key's actual policy grant must refuse subsequent authorization.

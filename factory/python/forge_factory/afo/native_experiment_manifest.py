@@ -137,10 +137,15 @@ def validate_manifest(document):
         raise Refused(INVALID) from None
 
 
-def load(ref, root):
-    root = Path(root)
+def validate_ref(ref):
     _reference(ref)
     _require(ref == {"path": f"{DIRECTORY}/{ref['sha256']}.json", "sha256": ref["sha256"]})
+    return ref
+
+
+def load(ref, root):
+    root = Path(root)
+    validate_ref(ref)
     path = root / "state" / ref["path"]
     return validate_manifest(_record(root, {**ref, "path": str(path)}, path, INVALID))
 
@@ -353,17 +358,14 @@ def _arm_inputs(root, case, arm, document, source):
     snapshot.recheck()
 
 
-def select(document, spec, control, eff, root):
-    """Intersect the selected arm with the actual protected source and signed authority."""
-    from ..lrtx.profile import load as load_profile, role_models
-    from .line_launcher import LaunchError, LineConfig, resolve_rev
-    from . import grouped_native_source as grouped
-
-    root = Path(root)
+def select_control(document, control, eff, root, request):
+    """Validate the signed selection using the existing authenticated queue request."""
     try:
         _require(load(control["native_experiment_ref"], root) == document, ARM)
+        _require(isinstance(request, dict) and request.get("model") == "cpu"
+                 and type(request.get("order_id")) is str and type(request.get("driver_class")) is str, AUTHORITY)
         matches = [(case, name, case["arms"][name]) for case in document["cases"] for name in ARMS
-                   if case["arms"][name]["work_order"] == spec["wo"]]
+                   if case["arms"][name]["work_order"] == request["order_id"]]
         _require(len(matches) == 1, ARM)
         case, name, arm = matches[0]
         now = datetime.now(timezone.utc)
@@ -371,14 +373,40 @@ def select(document, spec, control, eff, root):
                  <= _time(document["expires_utc"]) and eff.mode in ("PILOT", "ACTIVE"), AUTHORITY)
         roles = document["roles"]
         expected_trials = {roles[role]["model"]: arm["role_trials"][role] for role in ROLES}
-        _require(control["profile"] == spec["profile"] == "cpu" and control["profile_sha256"] == document["profile_sha256"]
-                 and control["source_revision"] == arm["revision"] == resolve_rev(REPO_ROOT, spec["revision"])
+        _require(control["profile"] == "cpu" and control["profile_sha256"] == document["profile_sha256"]
+                 and control["source_revision"] == arm["revision"]
                  and control["authorization_ref"] == eff.get("authorization_ref") == arm["line_control_authorization_id"]
                  and control["policy_sha256"] == eff.sha256 == arm["policy_sha256"]
-                 and spec["authorization_id"] == arm["line_policy_authorization_id"]
                  and control["mission"] == arm["mission"] and control["cpu_runtime_ref"] == arm["cpu_runtime_ref"]
                  and control["grouped_source_ref"] == arm["grouped_source_ref"]
-                 and control.get("product_role_trials") == expected_trials and control.get("product_role_trial") is None
+                 and control.get("product_role_trials") == expected_trials and control.get("product_role_trial") is None, ARM)
+        verify_consensus(document["consensus_ref"], document["proposal_sha256"], document["evidence_sha256"], root)
+        _grant(arm, {"wo": request["order_id"], "driver_class": request["driver_class"]}, document, control, eff, now)
+        return case, name, arm
+    except Refused:
+        raise
+    except (ValueError, TypeError, KeyError, OSError, AttributeError):
+        raise Refused(ARM) from None
+
+
+def select(document, spec, control, eff, root):
+    """Intersect the selected arm with the actual protected source and signed authority."""
+    selected, _ = select_source(document, spec, control, eff, root)
+    return selected
+
+
+def select_source(document, spec, control, eff, root, *, cfg=None, runtime=False, native_environment=False):
+    from ..lrtx.profile import load as load_profile, role_models
+    from .line_launcher import LaunchError, LineConfig, resolve_rev
+    from . import grouped_native_source as grouped
+
+    root = Path(root)
+    try:
+        case, name, arm = select_control(document, control, eff, root,
+                                         {"order_id": spec["wo"], "driver_class": spec["driver_class"], "model": spec["profile"]})
+        roles = document["roles"]
+        _require(arm["revision"] == resolve_rev(REPO_ROOT, spec["revision"])
+                 and spec["authorization_id"] == arm["line_policy_authorization_id"]
                  and spec.get("phase") == spec.get("stop_after") == "SWE.3" and spec.get("purpose") == "ASPICE_ONLY"
                  and spec["resume_from"] == case["upstream_order"] and spec["run_model"] == roles["author"]["model"], ARM)
         selected = load_profile("cpu")
@@ -389,11 +417,10 @@ def select(document, spec, control, eff, root):
             _require(identity["digest"].removeprefix("sha256:") == roles[role]["model_digest"]
                      and identity["quantization"] == roles[role]["precision"]
                      and selected["runtime"]["context_limit_tokens"] == roles[role]["context_tokens"], ARM)
-        _grant(arm, spec, document, control, eff, now)
-        cfg = LineConfig.from_env(log=False)
+        cfg = cfg or LineConfig.from_env(log=False)
         _require(cfg.stack_root == root, SOURCE)
         try:
-            source = grouped.verify(cfg, spec, control)
+            source = grouped.verify(cfg, spec, control, runtime=runtime, native_environment=native_environment)
         except Refused as exc:
             raise Refused(SOURCE, exc.code) from None
         _require(source == _source_record(root, arm), SOURCE)
@@ -404,8 +431,7 @@ def select(document, spec, control, eff, root):
                  and digest(source["quality"]) == document["acceptance_policy_sha256"], ARM)
         _arm_inputs(root, case, arm, document, source)
         _source_proof(root, arm, document)
-        verify_consensus(document["consensus_ref"], document["proposal_sha256"], document["evidence_sha256"], root)
-        return {"case_id": case["case_id"], "repeat": case["repeat"], "arm": name, "manifest_sha256": digest(document)}
+        return {"case_id": case["case_id"], "repeat": case["repeat"], "arm": name, "manifest_sha256": digest(document)}, source
     except Refused:
         raise
     except LaunchError as exc:

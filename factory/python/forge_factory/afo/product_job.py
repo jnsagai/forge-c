@@ -81,6 +81,9 @@ def prepare(store, order, attempt, nonce, manifest, eff, *, work_order=None):
     from ..workorder import factory_revision
 
     job["factory_revision"] = factory_revision()
+    if "native_experiment_ref" in manifest and (not manifest.get("line_role_authority_ref")
+            or not manifest.get("grouped_source_ref") or not manifest.get("line_origin")):
+        raise Refused("LINE_NATIVE_EXPERIMENT_GROUPED_CPU_REQUIRED")
     if manifest.get("line_role_authority_ref") is not None:
         import os
 
@@ -95,6 +98,10 @@ def prepare(store, order, attempt, nonce, manifest, eff, *, work_order=None):
             raise Refused("LINE_PRODUCT_CONTROL_BINDING_CHANGED")
         if manifest.get("grouped_source_ref") != control.get("grouped_source_ref"):
             raise Refused("LINE_GROUPED_SOURCE_CONTROL_CHANGED")
+        if manifest.get("native_experiment_ref") != control.get("native_experiment_ref"):
+            raise Refused("LINE_NATIVE_EXPERIMENT_CONTROL_CHANGED")
+        if control.get("native_experiment_ref") is not None:
+            job["native_experiment_ref"] = control["native_experiment_ref"]
         if control.get("grouped_source_ref") is not None:
             job["grouped_source_ref"] = control["grouped_source_ref"]
         elif control["profile"] == "cpu" and any(path.exists() or path.is_symlink() for path in (
@@ -137,7 +144,8 @@ def prepare(store, order, attempt, nonce, manifest, eff, *, work_order=None):
             raise Refused("PRODUCT_JOB_REBOUND")
         if manifest.get("line_role_authority_ref") is not None and any(prior.get(key) != job.get(key)
                 for key in ("line_role_authority_ref", "line_origin", "factory_revision", "model", "profile",
-                            "role_capabilities", "product_role_trials", "qualified_local_alternatives", "grouped_source_ref")):
+                            "role_capabilities", "product_role_trials", "qualified_local_alternatives", "grouped_source_ref",
+                            "native_experiment_ref")):
             raise Refused("LINE_PRODUCT_JOB_REBOUND")
         if eff.mode == "OWNER_SUPERVISED_DEVELOPMENT" and any(
                 prior.get(key) != job.get(key)

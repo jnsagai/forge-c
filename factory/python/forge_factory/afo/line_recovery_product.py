@@ -128,7 +128,7 @@ def manifest(store, cmd, worker, spec, eff, *, cfg=None):
     from .local_agent import request_for
 
     row = store.order(cmd["order_id"])
-    bound_order(store, worker)
+    bound = bound_order(store, worker)
     control = C.configuration(worker["control_ref"], eff, request=request_for(row))
     if spec["profile"] != control["profile"]:
         raise Refused("LINE_PRODUCT_PROFILE_CHANGED")
@@ -136,7 +136,19 @@ def manifest(store, cmd, worker, spec, eff, *, cfg=None):
         from .grouped_native_source import verify
         from .line_launcher import LineConfig
 
-        verify(cfg or LineConfig.from_env(), spec, control)
+        cfg = cfg or LineConfig.from_env()
+        if control.get("native_experiment_ref") is not None:
+            from . import native_experiment_manifest as native
+
+            if bound["spec"] != spec:
+                raise Refused("LINE_NATIVE_EXPERIMENT_ORDER_CHANGED")
+            document = native.load(control["native_experiment_ref"], cfg.stack_root)
+            selected, _ = native.select_source(document, spec, control, eff, cfg.stack_root, cfg=cfg)
+            case = next(case for case in document["cases"] if case["case_id"] == selected["case_id"]
+                        and case["repeat"] == selected["repeat"])
+            native.verify_source_proof(case["arms"][selected["arm"]], document, cfg.repo, cfg.stack_root)
+        else:
+            verify(cfg, spec, control)
     elif _prepared_grouped_present(spec):
         raise Refused("LINE_GROUPED_SOURCE_REFERENCE_REQUIRED")
     link_mission(store, row, control, spec)
@@ -170,7 +182,7 @@ def manifest(store, cmd, worker, spec, eff, *, cfg=None):
         "line_role_authority_ref": worker["control_ref"],
         "line_origin": worker["line_origin"],
         "recovery_plan": plan,
-        **({"grouped_source_ref": control["grouped_source_ref"]} if control.get("grouped_source_ref") is not None else {}),
+        **{key: control[key] for key in ("grouped_source_ref", "native_experiment_ref") if key in control},
     }
 
 
@@ -211,7 +223,7 @@ def launcher(store, cmd, spec, *, cfg=None, launch=None):
             "labels": labels,
             "source_revision": job["factory_revision"]["commit"],
             "recovery_plan": man.get("recovery_plan"),
-            **({"grouped_source_ref": job["grouped_source_ref"]} if job.get("grouped_source_ref") is not None else {}),
+            **{key: job[key] for key in ("grouped_source_ref", "native_experiment_ref") if key in job},
             "order": _order_for_spec(spec),
         }
         immutable_json(path, value)
@@ -488,7 +500,7 @@ def payload(path, sha256):
     except OSError:
         raise Refused("LINE_PRODUCT_LAUNCH_PAYLOAD_UNAVAILABLE") from None
     required = {"schema", "command_id", "order", "job_id", "nonce", "binding", "labels", "recovery_plan", "source_revision"}
-    if (not isinstance(value, dict) or not required <= set(value) or set(value) - required - {"grouped_source_ref"}
+    if (not isinstance(value, dict) or not required <= set(value) or set(value) - required - {"grouped_source_ref", "native_experiment_ref"}
             or value.get("schema") != SCHEMA):
         raise Refused("LINE_PRODUCT_LAUNCH_PAYLOAD_INVALID")
     if "grouped_source_ref" in value:
@@ -497,6 +509,12 @@ def payload(path, sha256):
                 or not isinstance(grouped["path"], str) or not Path(grouped["path"]).is_absolute()
                 or not isinstance(grouped["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", grouped["sha256"])):
             raise Refused("LINE_PRODUCT_LAUNCH_PAYLOAD_INVALID")
+    if "native_experiment_ref" in value:
+        from .native_experiment_manifest import validate_ref
+
+        if "grouped_source_ref" not in value:
+            raise Refused("LINE_NATIVE_EXPERIMENT_GROUPED_CPU_REQUIRED")
+        validate_ref(value["native_experiment_ref"])
     if (
         not isinstance(value["binding"], dict)
         or value["binding"].get("job_id") != value["job_id"]
@@ -546,6 +564,7 @@ def _job_for_payload(store, value):
     if (
         job["nonce"] != value["nonce"]
         or job.get("grouped_source_ref") != value.get("grouped_source_ref")
+        or job.get("native_experiment_ref") != value.get("native_experiment_ref")
         or job["factory_revision"]["commit"] != value["source_revision"]
         or value["binding"]
         != {
@@ -563,7 +582,9 @@ def _job_for_payload(store, value):
         or worker["control_ref"] != job["line_role_authority_ref"]
     ):
         raise Refused("LINE_PRODUCT_COMMAND_BINDING_CHANGED")
-    bound_order(store, worker)
+    bound = bound_order(store, worker)
+    if job.get("native_experiment_ref") is not None and bound["spec"] != spec:
+        raise Refused("LINE_NATIVE_EXPERIMENT_ORDER_CHANGED")
     return job, row, spec
 
 
@@ -593,7 +614,13 @@ def claim_for_launch(cfg, order):
         if job.get("grouped_source_ref") is not None:
             from .grouped_native_source import verify
 
-            source = verify(cfg, spec, control)
+            if job.get("native_experiment_ref") is not None:
+                from . import native_experiment_manifest as native
+
+                document = native.load(job["native_experiment_ref"], cfg.stack_root)
+                _, source = native.select_source(document, spec, control, eff, cfg.stack_root, cfg=cfg)
+            else:
+                source = verify(cfg, spec, control)
             _require_grouped_order(value, spec, source["factory_revision"])
             if (job["workspace"] != source["workspace"] or order.example != spec["example"]
                     or order.rev != source["factory_revision"] or order.timeout_scale not in (None, 1)
@@ -718,9 +745,18 @@ def native_parameters(path, sha256, expected, *, native_cli=None):
         try:
             if value["recovery_plan"] is not None:
                 raise Refused("LINE_PRODUCT_NATIVE_ARGUMENTS_CHANGED")
-            control = C.configuration(job["line_role_authority_ref"], load(), request=request_for(row))
+            eff = load()
+            control = C.configuration(job["line_role_authority_ref"], eff, request=request_for(row))
             C.require_job_binding(job, control, store=store)
-            source = verify(LineConfig.from_env(), spec, control, runtime=True, native_environment=True)
+            cfg = LineConfig.from_env()
+            if job.get("native_experiment_ref") is not None:
+                from . import native_experiment_manifest as native
+
+                document = native.load(job["native_experiment_ref"], cfg.stack_root)
+                _, source = native.select_source(document, spec, control, eff, cfg.stack_root, cfg=cfg,
+                                                 runtime=True, native_environment=True)
+            else:
+                source = verify(cfg, spec, control, runtime=True, native_environment=True)
             _require_grouped_order(value, spec, source["factory_revision"])
             _grouped_cli(source, spec, native_cli)
             expected = expected() if callable(expected) else expected

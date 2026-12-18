@@ -41,7 +41,7 @@ def read(ref):
     value = bound_json(ref)
     required = {"schema", "source_revision", "policy_sha256", "authorization_ref", "profile", "profile_sha256",
                 "operations_intent", "mission", "role_capabilities", "product_role_trial"}
-    optional = {"product_role_trials", "qualified_local_alternatives", "native_transport_ref", "cpu_runtime_ref", "grouped_source_ref"}
+    optional = {"product_role_trials", "qualified_local_alternatives", "native_transport_ref", "cpu_runtime_ref", "grouped_source_ref", "native_experiment_ref"}
     if (not isinstance(value, dict) or not required <= set(value) or set(value) - required - optional
             or value.get("schema") != SCHEMA):
         raise Refused("LINE_RECOVERY_CONTROL_INVALID")
@@ -65,6 +65,12 @@ def read(ref):
                 or not isinstance(grouped["path"], str) or not Path(grouped["path"]).is_absolute()
                 or not isinstance(grouped["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", grouped["sha256"])):
             raise Refused("LINE_GROUPED_SOURCE_REFERENCE_INVALID")
+    if "native_experiment_ref" in value:
+        from .native_experiment_manifest import validate_ref
+
+        if value["profile"] != "cpu" or value.get("grouped_source_ref") is None:
+            raise Refused("LINE_NATIVE_EXPERIMENT_GROUPED_CPU_REQUIRED")
+        validate_ref(value["native_experiment_ref"])
     if not isinstance(value["operations_intent"], str) or not Path(value["operations_intent"]).is_absolute():
         raise Refused("LINE_RECOVERY_OPERATIONS_INTENT_REQUIRED")
     mission = value["mission"]
@@ -115,7 +121,15 @@ def _configuration(ref, eff, *, request, actual):
     if eff.mode == development.MODE:
         development.control_authorized(ref, value, eff, request)
         return value
-    signed_control_grant(value, eff, request)
+    if value.get("native_experiment_ref") is not None:
+        from ..common import data_root
+        from . import native_experiment_manifest as native
+
+        root = data_root()
+        document = native.load(value["native_experiment_ref"], root)
+        native.select_control(document, value, eff, root, request)
+    else:
+        signed_control_grant(value, eff, request)
     return value
 
 
@@ -177,6 +191,8 @@ def require_job_binding(job, control, *, store=None):
         raise Refused("LINE_ROLE_OPERATIONS_CONTEXT_MISMATCH")
     if job.get("grouped_source_ref") != control.get("grouped_source_ref"):
         raise Refused("LINE_GROUPED_SOURCE_CONTROL_CHANGED")
+    if job.get("native_experiment_ref") != control.get("native_experiment_ref"):
+        raise Refused("LINE_NATIVE_EXPERIMENT_CONTROL_CHANGED")
     if (job.get("mission_id") != control["mission"]["mission_id"] or job.get("profile") != control["profile"]
             or job.get("profile_sha256") != control["profile_sha256"]
             or job.get("factory_revision", {}).get("commit") != control["source_revision"]

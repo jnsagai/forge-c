@@ -82,6 +82,8 @@ def authorized_job(order, eff, job, *, runtime=False):
         return False
     if job.get("grouped_source_ref") and not job.get("line_role_authority_ref"):
         return False
+    if job.get("native_experiment_ref") and (not job.get("grouped_source_ref") or not job.get("line_origin")):
+        return False
     if job.get("line_role_authority_ref"):
         from .line_recovery_control import configuration, require_job_binding
 
