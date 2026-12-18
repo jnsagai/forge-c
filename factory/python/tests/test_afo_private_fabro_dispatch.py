@@ -1910,6 +1910,99 @@ def test_unadopted_terminal_keeps_native_outcome_separate_from_intake_receipt():
             _terminal_receipt(SimpleNamespace(native_state=state, terminal=partial), None, order, expected)
 
 
+@pytest.mark.parametrize("interrupt", (False, True))
+def test_unadopted_settlement_projects_exact_rows_and_releases_once(launch_effect_fixture, monkeypatch, interrupt):
+    from forge_factory.afo import private_unadopted_schema as schema, private_unadopted_terminal as terminal
+    from forge_factory.afo.durable import digest
+    from forge_factory.afo.mission_ledger import MissionLedger
+
+    owner, clock, journal = launch_effect_fixture
+    with _launch_effect(owner) as (binding, handoff):
+        handoff()
+    before = _rows(owner)
+    cre_bytes = journal.read_bytes()
+    release = MissionLedger._release_private_owner_in
+
+    def interrupted(*args, **kwargs):
+        release(*args, **kwargs)
+        if interrupt:
+            raise RuntimeError("rehearsed interruption after owner release")
+
+    monkeypatch.setattr(MissionLedger, "_release_private_owner_in", interrupted)
+    with owner._enrolled_queue() as (fd, marker):
+        projection = prepared._read_live_send_fence(owner, fd, marker, require_live=False)
+        job = projection.reservation.job
+        stamp = clock.now.isoformat(timespec="microseconds")
+        with pytest.raises(queue.QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+            with closing(sqlite3.connect(owner.path)) as direct:
+                queue.Store._migrate(direct, through=schema.VERSION)
+
+        receipt = None
+        original_rows = None
+        captured = []
+
+        def verify(connection):
+            stored, sha = terminal._read_unadopted_settlement(connection, job["job_id"])
+            assert stored == receipt and sha == digest(receipt)
+            restored = terminal._restore_unadopted_rows(connection, stored, sha)
+            assert (restored.order, restored.attempt, restored.command, restored.execution, restored.inference) == original_rows
+
+        def execute():
+            nonlocal receipt, original_rows
+            with owner._existing_transaction(fd, marker, adopting=True, settling=True, authorize_unadopted_migration=lambda: None,
+                                             before_commit=verify, authorize_commit=lambda: None,
+                                             sealed_queue_revision=prepared._revision(os.fstat(fd)),
+                                             capture_commit=lambda: captured.append(True)) as (store, connection, version):
+                assert version == 12
+                original_rows = tuple(dict(prepared._PreparedClaim._one(connection, f"SELECT * FROM {table}")) for table in (
+                    "afo_work_orders", "afo_attempts", "afo_commands_outbox", "afo_execution_liveness", "afo_resource_ownership"))
+                order, attempt, command, execution, inference = original_rows
+                proof = dict.fromkeys(schema.PROOF_FIELDS)
+                proof.update(status=schema.PROOF_STATUS, native_state="failed", native_reason="workflow_error", run_id="native-exact",
+                             instance_sha256="1" * 64, manifest_sha256=order["manifest_sha256"],
+                             send_fence_sha256=digest(projection.receipt), binding_sha256=binding.sha256(),
+                             launch_authority_sha256="2" * 64, cre_history_sha256="3" * 64, job_id=job["job_id"],
+                             attempt_id=job["attempt_id"], nonce=job["nonce"], lease_epoch=projection.binding["lease_epoch"],
+                             receipt_directory_id=list(binding.receipt_directory_id))
+                receipt = {"schema": schema.SCHEMA, "terminal_proof": proof, "job_id": job["job_id"], "order_id": job["order_id"],
+                           "attempt_id": job["attempt_id"], "command_id": command["command_id"], "mission_id": job["mission_id"],
+                           "nonce": job["nonce"], "operations_epoch": job["operations_epoch"], "scheduler_epoch": command["fencing_epoch"],
+                           "lease_epoch": projection.binding["lease_epoch"], "order_version": order["version"], "execution_revision": 2,
+                           "inference": {**inference, "record": json.loads(inference["record"])},
+                           "provider": {"namespace": owner.evidence.instance.network_namespace, "address": "127.0.0.1", "port": 34567,
+                                        "ipv6_state": "RESERVED", "active_sockets": 0, "request_rows": 0, "generation_holder": None},
+                           "attempt_sha256": digest(attempt), "order_sha256": digest(order), "command_sha256": digest(command),
+                           "execution_sha256": digest(execution), "inference_sha256": digest(inference),
+                           "prior_events_sha256": digest([dict(row) for row in prepared._lifecycle_events(connection)]),
+                           "disposition": "BLOCKED", "reason": queue.PRIVATE_ENDED_OUTCOME, "settled_at": stamp,
+                           "ended_cause": {"kind": "STOP", "observed_at": stamp,
+                                           "control": {"mode": "STOPPED", "epoch": job["operations_epoch"] + 1,
+                                                       "control_id": "control-" + "4" * 64, "intent_request_sha256": "5" * 64,
+                                                       "intent_path_sha256": "6" * 64}},
+                           "predecessor_version": 12, "envelope_sha256": digest(owner.envelope), "journal_id": list(binding.journal_id),
+                           "claim_sha256": projection.binding["claim_sha256"], "intent_sha256": digest(projection.intent)}
+                store._migrate_private_unadopted_in(connection)
+                terminal._commit_unadopted_projection(store, connection, receipt)
+
+        if interrupt:
+            with pytest.raises(RuntimeError, match="after owner release"):
+                execute()
+            assert _rows(owner) == before and not captured
+        else:
+            execute()
+            after = _rows(owner)
+            assert captured == [True] and after["afo_schema_version"][-1][0] == schema.VERSION
+            with closing(sqlite3.connect(owner.path)) as connection:
+                connection.row_factory = sqlite3.Row
+                verify(connection)
+                verify(connection)
+                assert connection.execute("SELECT holder,epoch FROM afo_resource_ownership").fetchone()[:] == (None, receipt["lease_epoch"] + 1)
+                with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
+                    connection.execute("UPDATE afo_resource_ownership SET epoch=epoch+1")
+                assert _rows(owner) == after
+    assert journal.read_bytes() == cre_bytes
+
+
 @pytest.mark.parametrize("native_state", ("running", "succeeded"))
 def test_scoped_adoption_of_an_exact_observation_retains_execution_lease(launch_effect_fixture, native_state):
     with _adopted_fixture(launch_effect_fixture, native_state) as (owner, _, _, _, _, _, _):

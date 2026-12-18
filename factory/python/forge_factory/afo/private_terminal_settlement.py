@@ -21,7 +21,7 @@ from .execution_lifecycle import Executions
 from .queue import (PRIVATE_ADOPTION_KIND, PRIVATE_ADOPTION_VERSION, PRIVATE_ENDED_OUTCOME,
                     PRIVATE_ENDED_SETTLEMENT_FIELDS, PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_ENDED_SETTLEMENT_VERSION,
                     PRIVATE_INTAKE_OUTCOME, PRIVATE_SETTLEMENT_FIELDS, PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_SCHEMA,
-                    PRIVATE_SETTLEMENT_VERSION, QueueError)
+                    PRIVATE_SETTLEMENT_VERSION, PRIVATE_SEND_FENCE_VERSION, PRIVATE_UNADOPTED_SETTLEMENT_VERSION, QueueError)
 
 if TYPE_CHECKING:
     from ..reliability.recovery import PrivateLaunchBinding
@@ -63,14 +63,22 @@ def _check_terminal_proof(proof, *, ended=False):
     if not isinstance(proof, dict) or proof.keys() != {field.name for field in fields(_PrivateTerminalProof)}:
         raise Refused(SETTLEMENT_HELD)
     if ended:
-        state, reason = proof["native_state"], proof["native_reason"]
-        if (proof["status"] != "VERIFIED_ENDED_TERMINAL"
-                or not ((state == "succeeded" and reason == "completed")
-                        or (state == "failed" and isinstance(reason, str) and reason in _FAILURE_REASONS - {"cancelled"}))):
-            raise Refused(SETTLEMENT_HELD)
+        _check_ended_terminal_status(proof, "VERIFIED_ENDED_TERMINAL")
     else:
         _outcome(proof)
     always_hashed = ("instance_sha256", "manifest_sha256", "adoption_sha256", "confirmation_sha256", "send_fence_sha256")
+    _check_terminal_fields(proof, always_hashed, ended=ended)
+
+
+def _check_ended_terminal_status(proof, status):
+    state, reason = proof["native_state"], proof["native_reason"]
+    if (proof["status"] != status
+            or not ((state == "succeeded" and reason == "completed")
+                    or (state == "failed" and isinstance(reason, str) and reason in _FAILURE_REASONS - {"cancelled"}))):
+        raise Refused(SETTLEMENT_HELD)
+
+
+def _check_terminal_fields(proof, always_hashed, *, ended):
     if not all(_hash(proof[key]) for key in always_hashed):
         raise Refused(SETTLEMENT_HELD)
     receipt_identity = proof["receipt_id"]
@@ -371,7 +379,7 @@ def _can_close(c, order_id, attempt):
 
 
 @contextmanager
-def _read_image(owner, fd, marker, *, allow_ended=False, allow_cold=False):
+def _read_image(owner, fd, marker, *, allow_ended=False, allow_cold=False, allow_unadopted=False):
     from .private_prepared_launch import _QUEUE_CUSTODY, _QUEUE_NAME, _QUEUE_PENDING, _identity, _private_connection, _private_entry
 
     def verify_names():
@@ -384,8 +392,12 @@ def _read_image(owner, fd, marker, *, allow_ended=False, allow_cold=False):
     anchor = Path(f"/proc/self/fd/{owner.directory}") / _QUEUE_NAME
     with _private_connection(anchor, _identity(os.fstat(fd)), readonly=True) as c:
         c.execute("BEGIN")
-        version = owner._check_queue(c, marker, allow_settled=True, allow_ended=allow_ended)
-        if version not in (PRIVATE_ADOPTION_VERSION, PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION):
+        version = owner._check_queue(c, marker, allow_settled=True, allow_ended=allow_ended,
+                                     allow_unadopted_settled=allow_unadopted)
+        versions = (PRIVATE_ADOPTION_VERSION, PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION)
+        if allow_unadopted:
+            versions += (PRIVATE_SEND_FENCE_VERSION, PRIVATE_UNADOPTED_SETTLEMENT_VERSION)
+        if version not in versions:
             raise Refused(_QUEUE_CUSTODY)
         yield c, version
         verify_names()
@@ -564,15 +576,21 @@ def _historical_readback(source, custody, reader, version, worker_grant):
 
 def replay_ended_private_native(root, source, envelope, worker_grant):
     """Acknowledge an existing settlement under retained historical custody."""
-    from .private_prepared_launch import _retained_historical_custody, _revision
+    from .private_prepared_launch import _retained_historical_custody, _retained_private_journal, _revision
+    from .private_unadopted_terminal import _unadopted_readback
 
     try:
         with _retained_historical_custody(root, source, envelope) as custody:
             revision = _revision(os.fstat(custody.fd))
-            with _read_image(custody.owner, custody.fd, custody.marker, allow_ended=True) as (reader, version):
-                if version not in (PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION):
+            with _read_image(custody.owner, custody.fd, custody.marker, allow_ended=True, allow_unadopted=True) as (reader, version):
+                if version == PRIVATE_UNADOPTED_SETTLEMENT_VERSION:
+                    with _retained_private_journal(custody.journal) as journal:
+                        receipt, sha = _unadopted_readback(source, custody, reader, journal, worker_grant)
+                    result = _settlement_result(receipt, sha, replayed=True)
+                elif version in (PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION):
+                    result = _historical_readback(source, custody, reader, version, worker_grant)
+                else:
                     raise Refused(SETTLEMENT_HELD)
-                result = _historical_readback(source, custody, reader, version, worker_grant)
             custody.verify(revision)
             return result
     except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, OverflowError, RuntimeError,
@@ -633,16 +651,22 @@ def _select_ended_cause(custody, launch, previous=None):
     return cause
 
 
-def _recover_ended_cold(source, custody, worker_grant):
-    from .private_prepared_launch import _QUEUE_NAME, _QUEUE_PENDING, _clear_cold_rollback, _private_entry
+def _recover_ended_cold(source, custody, worker_grant, stack):
+    from .private_prepared_launch import (_QUEUE_NAME, _QUEUE_PENDING, _clear_cold_rollback, _private_entry,
+                                          _retained_private_journal, _revision)
+    from .private_pre_send_closure import _check_named_queue
+    from .private_unadopted_terminal import _authenticated_unadopted_launch, _sample_ended
 
     owner, fd, marker = custody.owner, custody.fd, custody.marker
     name = _QUEUE_NAME + "-journal"
     if _private_entry(owner.directory, name) is None:
         return
     launch = cause = None
+    unadopted = None
+    revision = _revision(os.fstat(fd))
 
     def check_names():
+        nonlocal unadopted
         owner._check_existing(fd, marker, 1, check_authority=False)
         custody.verify_operations_lock()
         custody.verify_journal()
@@ -651,21 +675,36 @@ def _recover_ended_cold(source, custody, worker_grant):
         if launch is not None and cause is not None:
             custody.snapshot.recheck()
             _select_ended_cause(custody, launch, cause)
+        if unadopted is not None:
+            historical, ended, journal = unadopted
+            _check_named_queue(custody, revision, allow_cold=True)
+            owner.recheck()
+            historical.verify_files()
+            current = _sample_ended(custody, historical.predecessor, historical.witness, historical.window, ended)
+            unadopted = (historical, current, journal)
         return _private_entry(owner.directory, name)
 
     def verify_cold_predecessor(check_cold):
-        nonlocal launch, cause
-        with _read_image(owner, fd, marker, allow_cold=True) as (reader, version):
-            if version != PRIVATE_ADOPTION_VERSION:
-                raise Refused(SETTLEMENT_HELD)
-            with _authenticated_historical_launch(source, custody, reader, worker_grant) as predecessor:
-                launch = predecessor
-                cause = _select_ended_cause(custody, predecessor)
-                predecessor.verify_files()
+        nonlocal launch, cause, unadopted
+        with _read_image(owner, fd, marker, allow_cold=True, allow_unadopted=True) as (reader, version):
+            if version == PRIVATE_SEND_FENCE_VERSION:
+                journal = stack.enter_context(_retained_private_journal(custody.journal))
+                historical = stack.enter_context(_authenticated_unadopted_launch(source, custody, reader, journal, worker_grant))
+                ended = _sample_ended(custody, historical.predecessor, historical.witness, historical.window)
+                unadopted = (historical, ended, journal)
                 check_cold()
+            elif version == PRIVATE_ADOPTION_VERSION:
+                with _authenticated_historical_launch(source, custody, reader, worker_grant) as predecessor:
+                    launch = predecessor
+                    cause = _select_ended_cause(custody, predecessor)
+                    predecessor.verify_files()
+                    check_cold()
+            else:
+                raise Refused(SETTLEMENT_HELD)
 
     _clear_cold_rollback(owner.directory, _QUEUE_NAME, fd, check_names, verify_cold_predecessor,
                          SETTLEMENT_HELD, verify_pages=True)
+    return unadopted
 
 
 def _same_projection(first, second):
@@ -751,8 +790,9 @@ def _write_ended_settlement(custody, launch, cause, queue_revision, mark_committ
 
 
 def finalize_ended_private_native(root, source, envelope, worker_grant):
-    """Release the adopted private slot after current launch authority ends."""
-    from .private_prepared_launch import COMMIT_UNKNOWN, _retained_historical_custody, _revision
+    """Release the exact private slot after current launch authority ends."""
+    from .private_prepared_launch import COMMIT_UNKNOWN, _retained_historical_custody, _retained_private_journal, _revision
+    from .private_unadopted_terminal import _prepare_unadopted_writer, _unadopted_readback, _write_unadopted_settlement
 
     committed = False
     committed_revision = None
@@ -764,26 +804,43 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
 
     try:
         with _retained_historical_custody(root, source, envelope) as custody, ExitStack() as stack:
-            _recover_ended_cold(source, custody, worker_grant)
+            cold = _recover_ended_cold(source, custody, worker_grant, stack)
             owner, fd, marker = custody.owner, custody.fd, custody.marker
             revision = _revision(os.fstat(fd))
-            with _read_image(owner, fd, marker, allow_ended=True) as (reader, version):
+            with _read_image(owner, fd, marker, allow_ended=True, allow_unadopted=True) as (reader, version):
                 if version == PRIVATE_ENDED_SETTLEMENT_VERSION:
                     result = _historical_readback(source, custody, reader, version, worker_grant)
                 elif version == PRIVATE_ADOPTION_VERSION:
                     launch = stack.enter_context(_authenticated_historical_launch(source, custody, reader, worker_grant))
                     cause = _select_ended_cause(custody, launch)
+                elif version == PRIVATE_UNADOPTED_SETTLEMENT_VERSION:
+                    with _retained_private_journal(custody.journal) as journal:
+                        receipt, sha = _unadopted_readback(source, custody, reader, journal, worker_grant)
+                    result = _settlement_result(receipt, sha, replayed=True)
+                elif version == PRIVATE_SEND_FENCE_VERSION:
+                    launch, cause, journal = _prepare_unadopted_writer(source, custody, reader, stack, worker_grant, cold)
                 else:
                     raise Refused(SETTLEMENT_HELD)
             custody.verify(revision)
-            if version == PRIVATE_ENDED_SETTLEMENT_VERSION:
+            if version in (PRIVATE_ENDED_SETTLEMENT_VERSION, PRIVATE_UNADOPTED_SETTLEMENT_VERSION):
                 return result
-            receipt, sha = _write_ended_settlement(custody, launch, cause, revision, mark_committed)
+            if version == PRIVATE_SEND_FENCE_VERSION:
+                receipt, sha = _write_unadopted_settlement(source, custody, launch, journal, worker_grant, cause, revision, mark_committed)
+                expected_version = PRIVATE_UNADOPTED_SETTLEMENT_VERSION
+            else:
+                receipt, sha = _write_ended_settlement(custody, launch, cause, revision, mark_committed)
+                expected_version = PRIVATE_ENDED_SETTLEMENT_VERSION
             custody.verify(committed_revision)
-            with _read_image(owner, fd, marker, allow_ended=True) as (reader, settled_version):
-                if settled_version != PRIVATE_ENDED_SETTLEMENT_VERSION:
+            with _read_image(owner, fd, marker, allow_ended=True, allow_unadopted=True) as (reader, settled_version):
+                if settled_version != expected_version:
                     raise Refused(SETTLEMENT_HELD)
-                result = _historical_readback(source, custody, reader, settled_version, worker_grant)
+                if settled_version == PRIVATE_UNADOPTED_SETTLEMENT_VERSION:
+                    checked = _unadopted_readback(source, custody, reader, journal, worker_grant)
+                    if checked != (receipt, sha):
+                        raise Refused(SETTLEMENT_HELD)
+                    result = _settlement_result(*checked, replayed=True)
+                else:
+                    result = _historical_readback(source, custody, reader, settled_version, worker_grant)
             custody.verify(committed_revision)
             if result != _settlement_result(receipt, sha, replayed=True):
                 raise Refused(SETTLEMENT_HELD)

@@ -42,6 +42,7 @@ from .private_pre_send_schema import VERSION as _PRE_SEND_CLOSED_VERSION
 from .queue import (PRIVATE_ADOPTION_FIELDS, PRIVATE_ADOPTION_KIND, PRIVATE_ADOPTION_VERSION, PRIVATE_CLAIM_KIND,
                     PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_ENDED_SETTLEMENT_VERSION,
                     PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_VERSION, PRIVATE_PRE_SEND_PREDECESSORS,
+                    PRIVATE_UNADOPTED_SETTLEMENT_VERSION,
                     PRIVATE_DISPATCH_INTENT_KIND as _DISPATCH_INTENT_KIND,
                     PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, PRIVATE_PREPARED_MANIFEST_V2, PRIVATE_QUEUE_FILENAME, PRIVATE_QUEUE_XATTR,
                     PRIVATE_SCHEDULER_SCOPE, PRIVATE_SEND_FENCE_PREFIX, PRIVATE_SEND_FENCE_VERSION,
@@ -1081,7 +1082,7 @@ def _queue_schema(connection):
 @cache
 def _prepared_queue_schema(version):
     with closing(sqlite3.connect(":memory:")) as connection:
-        if version == _PRE_SEND_CLOSED_VERSION:
+        if version in (_PRE_SEND_CLOSED_VERSION, PRIVATE_UNADOPTED_SETTLEMENT_VERSION):
             connection.execute("BEGIN")
         Store._migrate(connection, through=version)
         return _queue_schema(connection)
@@ -1137,16 +1138,17 @@ class _PrivateQueueCustody:
 
     @staticmethod
     def _check_queue(connection, marker, *, expected_version=None, allow_settled=False, allow_ended=False,
-                     allow_pre_send_closed=False):
+                     allow_pre_send_closed=False, allow_unadopted_settled=False):
         versions = [row[0] for row in connection.execute(
-            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (_PRE_SEND_CLOSED_VERSION + 1,)
+            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (PRIVATE_UNADOPTED_SETTLEMENT_VERSION + 1,)
         )]
         version = len(versions)
         record = connection.execute("SELECT value FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()
         supported = (_PARKED_QUEUE_VERSION, _CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION)
         _require((version in supported or (allow_settled and version == PRIVATE_SETTLEMENT_VERSION)
                   or (allow_ended and version == PRIVATE_ENDED_SETTLEMENT_VERSION)
-                  or (allow_pre_send_closed and version == _PRE_SEND_CLOSED_VERSION))
+                  or (allow_pre_send_closed and version == _PRE_SEND_CLOSED_VERSION)
+                  or (allow_unadopted_settled and version == PRIVATE_UNADOPTED_SETTLEMENT_VERSION))
                  and (expected_version is None or expected_version == version)
                  and versions == list(range(1, version + 1))
                  and _queue_schema(connection) == _prepared_queue_schema(version)
@@ -1235,14 +1237,17 @@ class _ParkedIntake(_PrivateQueueCustody):
 
     @contextmanager
     def _existing_transaction(self, fd, marker, *, links=1, before_commit=None, adopting=False, authorize_commit=None,
-                              settling=False, sealed_queue_revision=None, authorize_migration=None, capture_commit=None):
+                              settling=False, sealed_queue_revision=None, authorize_migration=None, capture_commit=None,
+                              authorize_unadopted_migration=None):
         pre_send = authorize_migration is not None
+        unadopted = authorize_unadopted_migration is not None
+        _require(not (pre_send and unadopted), ADOPTION_HELD)
         _require(not adopting or (before_commit is not None and authorize_commit is not None), ADOPTION_HELD)
         _require(not settling or adopting, ADOPTION_HELD)
         _require(sealed_queue_revision is None or settling, ADOPTION_HELD)
-        _require(not pre_send or (settling and sealed_queue_revision is not None and capture_commit is not None),
+        _require(not (pre_send or unadopted) or (settling and sealed_queue_revision is not None and capture_commit is not None),
                  ADOPTION_HELD)
-        _require(capture_commit is None or pre_send, ADOPTION_HELD)
+        _require(capture_commit is None or pre_send or unadopted, ADOPTION_HELD)
         self._check_existing(fd, marker, links, check_authority=not adopting)
         if settling:
             self._sidecars(_QUEUE_NAME)
@@ -1263,10 +1268,13 @@ class _ParkedIntake(_PrivateQueueCustody):
                 if settling:
                     self._sidecars(_QUEUE_NAME)
                 version = self._check_queue(connection, marker)
-                expected = PRIVATE_PRE_SEND_PREDECESSORS if pre_send else (PRIVATE_ADOPTION_VERSION,)
+                expected = (PRIVATE_PRE_SEND_PREDECESSORS if pre_send else
+                            (PRIVATE_SEND_FENCE_VERSION,) if unadopted else (PRIVATE_ADOPTION_VERSION,))
                 _require(not settling or version in expected, _QUEUE_CUSTODY)
                 migration_scope = (marker, version, authorize_migration) if pre_send else None
-                yield Store(self.path, _prepared_connection=connection, _pre_send_migration_scope=migration_scope), connection, version
+                unadopted_scope = (marker, version, authorize_unadopted_migration) if unadopted else None
+                yield Store(self.path, _prepared_connection=connection, _pre_send_migration_scope=migration_scope,
+                            _unadopted_migration_scope=unadopted_scope), connection, version
                 self._check_existing(fd, marker, links, check_authority=not adopting)
                 if adopting:
                     journal = _private_entry(self.directory, _QUEUE_NAME + "-journal")

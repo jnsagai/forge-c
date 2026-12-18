@@ -215,14 +215,26 @@ class Executions:
                            connection=connection, recorded_at=recorded_at)
 
     def settle_private_in(self, connection, original, settlement, quiescence):
+        from .private_unadopted_schema import SCHEMA as UNADOPTED_SCHEMA
+
         proof = settlement["terminal_proof"]
+        unadopted = settlement["schema"] == UNADOPTED_SCHEMA
+        if unadopted:
+            expected = (2, [], "POSSIBLY_LIVE")
+            if (original["admission_state"] != "DISPATCH_INTENT_RECORDED" or original["identity_state"] != "UNCONFIRMED"
+                    or settlement["execution_revision"] != 2):
+                raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
+            identity = {"native_run_ids": [proof["run_id"]], "identity_state": "CONFIRMED"}
+        else:
+            expected = (3, [proof["run_id"]], "LIVE")
+            identity = {}
         if (original["job_id"] != settlement["job_id"] or original["lease_epoch"] != settlement["lease_epoch"]
-                or original["launch_nonce"] != settlement["nonce"] or original["revision"] != 3
-                or original["native_run_ids"] != [proof["run_id"]] or original["resource_lease"] != "HELD"
-                or original["execution_liveness"] != "LIVE" or original["task_outcome"] != "ACTIVE"):
+                or original["launch_nonce"] != settlement["nonce"]
+                or (original["revision"], original["native_run_ids"], original["execution_liveness"]) != expected
+                or original["resource_lease"] != "HELD" or original["task_outcome"] != "ACTIVE"):
             raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
         stamp = settlement["settled_at"]
-        quiet = self._write({**original, "execution_liveness": "QUIESCENT",
+        quiet = self._write({**original, **identity, "execution_liveness": "QUIESCENT",
                              "quiescence_evidence_ref": quiescence["evidence_ref"]}, original["revision"],
                             connection=connection, recorded_at=stamp)
         MissionLedger(self.store)._release_inference_in(connection, original["job_id"], quiescence,

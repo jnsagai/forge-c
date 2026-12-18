@@ -54,6 +54,33 @@ def test_store_migrates_with_wal_full_sync_and_private_file(repo):
     assert Store().schema_version() == len(MIGRATIONS)                        # re-open is a no-op migration
 
 
+def test_unadopted_schema_reference_allows_only_the_final_schema_version():
+    from forge_factory.afo.private_prepared_launch import _prepared_queue_schema
+    from forge_factory.afo.private_unadopted_schema import VERSION
+
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as connection:
+        with pytest.raises(QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+            Store._migrate(connection, through=VERSION)
+        connection.execute("BEGIN EXCLUSIVE")
+        Store._migrate(connection, through=VERSION)
+        assert connection.execute("SELECT version FROM afo_schema_version ORDER BY version").fetchall() == [(i,) for i in range(1, VERSION + 1)]
+        assert connection.execute("SELECT COUNT(*) FROM afo_private_unadopted_settlement").fetchone()[0] == 0
+        assert connection.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name").fetchall() == _prepared_queue_schema(VERSION)
+        for statement in (
+            "INSERT INTO afo_schema_version VALUES (18,'fixture')",
+            "UPDATE afo_schema_version SET applied_utc='fixture' WHERE version=17",
+            "DELETE FROM afo_schema_version WHERE version=17",
+            "INSERT INTO afo_checkpoints DEFAULT VALUES",
+            "INSERT INTO afo_operator_actions DEFAULT VALUES",
+            "INSERT INTO afo_control DEFAULT VALUES",
+            "INSERT INTO afo_execution_liveness DEFAULT VALUES",
+            "INSERT INTO afo_resource_ownership DEFAULT VALUES",
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
+                connection.execute(statement)
+        connection.execute("ROLLBACK")
+
+
 @pytest.mark.parametrize("version", (10, 11, 12))
 def test_pre_send_schema_reference_fences_lease_and_preserves_rollback(version):
     from forge_factory.afo.private_pre_send_schema import VERSION
