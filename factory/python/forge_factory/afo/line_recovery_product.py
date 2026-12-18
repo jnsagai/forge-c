@@ -485,6 +485,11 @@ def bind_native(store, jid):
         raise Refused("LINE_PRODUCT_GATEWAY_SCOPE_OR_REVISION_CHANGED")
     if health.get("durable_native_header") is not True:
         raise Refused("LINE_NATIVE_TRANSPORT_GATEWAY_NOT_ENABLED")
+    if job.get("native_experiment_ref") is not None:
+        from .native_experiment_authority import seal_job
+
+        # C2a.5a: seal the exact signed authority verified above before any submission intent.
+        seal_job(store, job, order, control, eff)
     Executions(store)._save_evidence(
         jid,
         "PRODUCT_NATIVE_SUBMIT_INTENT",

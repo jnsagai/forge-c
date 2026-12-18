@@ -168,8 +168,9 @@ def _product_context(connection, snapshot, root, job_id, check):
     order = _row(connection, "SELECT * FROM afo_work_orders WHERE order_id=?", (job["order_id"],), check)
     envelope = _decode(order["envelope"], sealed=False)
     contracts.require("work-order", envelope)
-    _require(order["launch_scope"] is None and (order["request_id"], order["tenant_scope"], order["policy_sha256"])
-             == (work_order, "line-local", arm["policy_sha256"])
+    # C2a.5a: the Line controller admits with the Line grant and Line policy SHA; C2a.5b binds that SHA.
+    _require(order["launch_scope"] is None and (order["request_id"], order["tenant_scope"]) == (work_order, "line-local")
+             and order["authorization_id"] == arm["line_policy_authorization_id"] and _hex(order["policy_sha256"])
              and (envelope["request_id"], envelope["tenant_scope"], envelope["model_profile"], envelope["driver_class"])
              == (work_order, "line-local", "cpu", source["driver_class"]))
     attempt = _row(connection, "SELECT * FROM afo_attempts WHERE attempt_id=?", (job["attempt_id"],), check)

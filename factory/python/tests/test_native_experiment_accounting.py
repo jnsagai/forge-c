@@ -923,3 +923,16 @@ def test_job_notes_inputs(job_fixture):
     _refused(accounting.INVALID, lambda: _notes(f, projection, max_entries=True))
     _refused(accounting.INVALID, lambda: accounting.observe_job_notes(Path("relative"), f.arm["work_order"],
                                                                        projection))
+
+
+def test_order_admitted_under_line_policy_joins_by_line_grant(job_fixture):
+    # C2a.5a: the Line controller admits with the Line policy SHA and the Line grant id, not the AFO policy SHA.
+    f = job_fixture
+    with f.store.tx() as c:
+        c.execute("UPDATE afo_work_orders SET policy_sha256=? WHERE order_id=?", ("c" * 64, f.job["order_id"]))
+    assert _observe(f)["job_id"] == f.job["job_id"]
+    with f.store.tx() as c:
+        c.execute("UPDATE afo_work_orders SET authorization_id=? WHERE order_id=?", ("AUTH-OTHER", f.job["order_id"]))
+    with pytest.raises(Refused) as exc:
+        _observe(f)
+    assert exc.value.code == accounting.INVALID

@@ -187,7 +187,7 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
     oid, created = store.submit(envelope, repo=campaign_repo, max_queued=1)
     assert created and oid == order_id_for("line-local", wo)
     epoch = store.acquire_lease("line:local", "fixture", 600)
-    aid = store.admit(oid, epoch=epoch, scope="line:local", policy_sha256=policy_sha,
+    aid = store.admit(oid, epoch=epoch, scope="line:local", policy_sha256=line_pol.sha256,
                       authorization_id=line_ref, max_concurrent=1)
     spec_path = line_orders.supervisor_dir() / "line-orders" / (wo + ".json")
     spec_ref = {"path": str(spec_path), "sha256": immutable_json(spec_path, spec)}
@@ -836,6 +836,15 @@ print(json.dumps({"mode": mode, "model_calls": 0}))
                                     cwd=worktree, env=env, text=True, capture_output=True,
                                     timeout=2400 if mode == "rework" else 160)
             assert result.returncode == 0, result.stderr[-3500:]
+            if mode == "bind":
+                # C2a.5a: bind_native sealed the exact signed authority before the submit intent.
+                from forge_factory.afo import native_experiment_authority
+                sealed = json.loads((native_experiment_authority.authority_directory(root, job)
+                                     / "authority.json").read_bytes())
+                assert {key: value["authorization_id"] for key, value in sealed["grants"].items()} == {
+                    "control": afo_ref, "manifest": arm["manifest_authorization_id"], "line_policy": line_ref,
+                    **{"role_trial:" + role: "AUTH-GROUPED-ROLE-" + role for role in native.ROLES}}
+                assert (sealed["line_policy_sha256"], sealed["afo_policy_sha256"]) == (line_pol.sha256, policy_sha)
             if mode == "rework":
                 # C2a.3a: two positive candidates, 22 prepare-stage and 4 capture-stage single mutations.
                 # C2a.3b: three order-local experimental note steps (first, fresh attempt, collision).
