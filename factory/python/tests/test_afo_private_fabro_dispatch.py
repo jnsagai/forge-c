@@ -2283,12 +2283,56 @@ def _exercise_cancel_terminal_projection(owner, fd, marker, projection, predeces
         store._migrate_private_cancel_terminal_in(connection)
         for forged in ({**receipt, "cancel_intent_count": 3}, {**receipt, "terminal_proof": {**proof, "run_id": "foreign"}},
                        {**receipt, "terminal_proof": {**proof, "native_reason": "partial_success"}},
-                       {**receipt, "terminal_proof": {**proof, "event_sequence": 1}}):
+                       {**receipt, "terminal_proof": {**proof, "event_sequence": 1}},
+                       {**receipt, "terminal_proof": {**proof, "extra": "field"}},
+                       {**receipt, "terminal_proof": {k: v for k, v in proof.items() if k != "receipt_id"}}):
             with pytest.raises(sqlite3.IntegrityError, match=adopted.SETTLEMENT_HELD):
                 connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
                                    (receipt["job_id"], schema.KIND, canonical(forged).decode(), digest(forged)))
+        duplicated = canonical(receipt).decode().replace('"native_state":"failed"', '"native_state":"failed","native_state":"failed"', 1)
+        with pytest.raises(sqlite3.IntegrityError, match=adopted.SETTLEMENT_HELD):
+            connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                               (receipt["job_id"], schema.KIND, duplicated, digest(receipt)))
         with pytest.raises(sqlite3.IntegrityError, match=adopted.SETTLEMENT_HELD):
             connection.execute("UPDATE afo_resource_ownership SET holder=NULL,epoch=epoch+1")
+        prior_rowid = connection.execute("SELECT rowid FROM afo_execution_evidence WHERE kind LIKE 'PRIVATE_PREPARED_NATIVE_CANCEL_INTENT:%' LIMIT 1").fetchone()[0]
+        with pytest.raises(sqlite3.IntegrityError, match=adopted.SETTLEMENT_HELD):
+            connection.execute("INSERT OR REPLACE INTO afo_execution_evidence(rowid,job_id,kind,record,sha256) VALUES (?,?,?,?,?)",
+                               (prior_rowid, receipt["job_id"], schema.KIND, canonical(receipt).decode(), digest(receipt)))
+        connection.execute("SAVEPOINT invalid_history")
+        forged = {**receipt, "cancel_history_sha256": "0" * 64}
+        with pytest.raises(Refused, match=adopted.SETTLEMENT_HELD):
+            if predecessor == 12:
+                unadopted._commit_unadopted_projection(store, connection, forged)
+            else:
+                adopted._commit_projection(store, connection, forged, execution_record)
+        connection.execute("ROLLBACK TO invalid_history")
+        connection.execute("RELEASE invalid_history")
+        connection.execute("SAVEPOINT invalid_attachment")
+        native, quiet = adopted._scoped_evidence(receipt)
+        native = {**native, "terminal_proof_sha256": "0" * 64}
+        quiet = {**quiet, "native_terminal_sha256": digest(native)}
+        for kind, value in ((schema.KIND, receipt), ("NATIVE_TERMINAL", native), ("QUIESCENCE", quiet)):
+            connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                               (receipt["job_id"], kind, canonical(value).decode(), digest(value)))
+        with pytest.raises(Refused, match=adopted.SETTLEMENT_HELD):
+            Executions(store).settle_private_in(connection, json.loads(execution["record"]), receipt, quiet)
+        connection.execute("ROLLBACK TO invalid_attachment")
+        connection.execute("RELEASE invalid_attachment")
+        connection.execute("SAVEPOINT noncanonical_quiet")
+        native, quiet = adopted._scoped_evidence(receipt)
+        for kind, value in ((schema.KIND, receipt), ("NATIVE_TERMINAL", native), ("QUIESCENCE", quiet)):
+            raw = json.dumps(value, indent=2, sort_keys=True) if kind == "QUIESCENCE" else canonical(value).decode()
+            connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                               (receipt["job_id"], kind, raw, digest(value)))
+        with pytest.raises(Refused, match=adopted.SETTLEMENT_HELD):
+            Executions(store).settle_private_in(connection, json.loads(execution["record"]), receipt, quiet)
+        connection.execute("ROLLBACK TO noncanonical_quiet")
+        connection.execute("RELEASE noncanonical_quiet")
+        for statement in ("UPDATE afo_execution_evidence SET record='{}' WHERE kind LIKE 'PRIVATE_PREPARED_NATIVE_CANCEL_INTENT:%'",
+                          "DELETE FROM afo_execution_evidence WHERE kind LIKE 'PRIVATE_PREPARED_NATIVE_CANCEL_RESULT:%'"):
+            with pytest.raises(sqlite3.IntegrityError, match=adopted.SETTLEMENT_HELD):
+                connection.execute(statement)
         if predecessor == 12:
             unadopted._commit_unadopted_projection(store, connection, receipt)
         else:

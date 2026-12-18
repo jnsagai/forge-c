@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
 from ..fabro.private_observation import IntakeCompletion, NativeTerminal, observe_run
-from ..reliability.recovery import _check_private_observation
+from ..reliability.recovery import RecoveryError, _check_private_observation
 from . import private_cancel_schema as cancel_schema, private_cancel_terminal_schema as schema
 from . import private_prepared_launch as prepared, private_terminal_settlement as adopted, private_unadopted_terminal as unadopted
 from .durable import Refused, canonical, digest
@@ -154,8 +155,7 @@ def _readback(source, custody, reader, journal, worker_ref, *, retained=None):
     return receipt, sha, history
 
 
-def replay_cancel_terminal(source, custody, worker_ref):
-    revision = prepared._revision(os.fstat(custody.fd))
+def replay_cancel_terminal(source, custody, worker_ref, revision):
     with prepared._retained_private_journal(custody.journal) as journal:
         with _read_selected_image(custody, revision) as (reader, version):
             _require(version == schema.VERSION)
@@ -177,9 +177,28 @@ def _write(source, custody, worker_ref, journal, scope, history, revision, mark_
         verify_provider()
 
     def authorize():
+        nonlocal observed
         verify_live()
         _require(prepared._revision(os.fstat(custody.fd)) == revision and observed is not None)
-        _check_private_observation(scope.binding, observed)
+        try:
+            _check_private_observation(scope.binding, observed)
+        except RecoveryError as exc:
+            age = time.monotonic() - observed.observed_monotonic
+            boot_age = time.clock_gettime(time.CLOCK_BOOTTIME) - observed.observed_boottime
+            # Reconstruction can outlive a freshness sample. Refresh only elapsed age,
+            # never an identity mismatch, clock regression or changed terminal evidence.
+            if (str(exc) != "PRIVATE_LAUNCH_OBSERVATION_STALE" or min(age, boot_age) < 0 or max(age, boot_age) <= 1
+                    or Path("/proc/sys/kernel/random/boot_id").read_text().strip() != scope.binding.instance.boot_id
+                    or os.readlink("/proc/self/ns/net") != scope.binding.instance.network_namespace):
+                raise
+            fresh = observe_run(scope.binding.instance, scope.binding.expected, token=token, returned_id=history.last["run_id"],
+                                terminal_evidence=True, authorize_read=verify_live)
+            _require(fresh is not None and fresh.run_id == observed.run_id and fresh.native_state == observed.native_state
+                     and fresh.terminal == observed.terminal)
+            observed = fresh
+            verify_live()
+            _require(prepared._revision(os.fstat(custody.fd)) == revision)
+            _check_private_observation(scope.binding, observed)
 
     def capture():
         nonlocal committed_revision
@@ -221,6 +240,7 @@ def _write(source, custody, worker_ref, journal, scope, history, revision, mark_
         sha = digest(receipt)
         authorize()
         store._migrate_private_cancel_terminal_in(connection)
+        authorize()
         if scope.unadopted:
             unadopted._commit_unadopted_projection(store, connection, receipt)
         else:
@@ -233,13 +253,13 @@ def _write(source, custody, worker_ref, journal, scope, history, revision, mark_
     return adopted._settlement_result(receipt, sha, replayed=False)
 
 
-def finalize_cancel_terminal(source, custody, worker_ref, selected, mark_committed, stack):
+def finalize_cancel_terminal(source, custody, worker_ref, selected, revision, mark_committed, stack):
     if selected == schema.VERSION:
-        return replay_cancel_terminal(source, custody, worker_ref)
+        return replay_cancel_terminal(source, custody, worker_ref, revision)
     _require(selected == cancel_schema.VERSION)
-    revision = prepared._revision(os.fstat(custody.fd))
+    _check_named_queue(custody, revision, allow_cold=True)
     journal = stack.enter_context(prepared._retained_private_journal(custody.journal))
-    cold = _recover_cold(stack, source, custody, worker_ref, journal, revision)
+    cold = _recover_cold(stack, source, custody, worker_ref, journal, revision, expected_version=cancel_schema.VERSION)
     with _read_selected_image(custody, revision) as (reader, version):
         _require(version == cancel_schema.VERSION)
         history = _read_history(reader, version)

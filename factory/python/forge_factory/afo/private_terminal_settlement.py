@@ -19,7 +19,7 @@ from ..fabro.private_observation import _FAILURE_REASONS
 from . import private_cancel_terminal_schema as cancel_schema
 from .durable import Refused, canonical, digest
 from .execution_lifecycle import Executions
-from .queue import (PRIVATE_ADOPTION_KIND, PRIVATE_ADOPTION_VERSION, PRIVATE_ENDED_OUTCOME,
+from .queue import (PRIVATE_ADOPTION_KIND, PRIVATE_ADOPTION_VERSION, PRIVATE_CANCEL_ADOPTED_FIELDS, PRIVATE_ENDED_OUTCOME,
                     PRIVATE_ENDED_SETTLEMENT_FIELDS, PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_ENDED_SETTLEMENT_VERSION,
                     PRIVATE_INTAKE_OUTCOME, PRIVATE_SETTLEMENT_FIELDS, PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_SCHEMA,
                     PRIVATE_SETTLEMENT_VERSION, PRIVATE_SEND_FENCE_VERSION, PRIVATE_UNADOPTED_SETTLEMENT_VERSION, QueueError)
@@ -324,10 +324,10 @@ def _commit_projection(store, c, settlement, execution):
     if c is not store._prepared_connection or not c.in_transaction:
         raise Refused(SETTLEMENT_HELD)
     version = c.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0]
-    allowed = {PRIVATE_SETTLEMENT_VERSION: (PRIVATE_SETTLEMENT_SCHEMA, PRIVATE_SETTLEMENT_KIND),
-               PRIVATE_ENDED_SETTLEMENT_VERSION: (PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_SETTLEMENT_KIND),
-               cancel_schema.VERSION: (cancel_schema.ADOPTED_SCHEMA, cancel_schema.KIND)}
-    if version not in allowed or settlement["schema"] != allowed[version][0]:
+    allowed = {PRIVATE_SETTLEMENT_VERSION: (PRIVATE_SETTLEMENT_SCHEMA, PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_FIELDS),
+               PRIVATE_ENDED_SETTLEMENT_VERSION: (PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_SETTLEMENT_KIND, PRIVATE_ENDED_SETTLEMENT_FIELDS),
+               cancel_schema.VERSION: (cancel_schema.ADOPTED_SCHEMA, cancel_schema.KIND, PRIVATE_CANCEL_ADOPTED_FIELDS)}
+    if version not in allowed or settlement["schema"] != allowed[version][0] or settlement.keys() != set(allowed[version][2]):
         raise Refused(SETTLEMENT_HELD)
     settlement_kind = allowed[version][1]
     disposition, reason, attempt_state, exit_status = _settlement_disposition(settlement)
@@ -634,7 +634,7 @@ def replay_ended_private_native(root, source, envelope, worker_grant):
             revision = _revision(os.fstat(custody.fd))
             selected = select_ended_version(custody, revision)
             if selected == cancel_schema.VERSION:
-                return replay_cancel_terminal(source, custody, worker_grant)
+                return replay_cancel_terminal(source, custody, worker_grant, revision)
             if selected == CANCEL_VERSION:
                 raise Refused(SETTLEMENT_HELD)
             with _read_image(custody.owner, custody.fd, custody.marker, allow_ended=True, allow_unadopted=True) as (reader, version):
@@ -865,7 +865,7 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
             revision = _revision(os.fstat(fd))
             selected = select_ended_version(custody, revision)
             if selected in (CANCEL_VERSION, cancel_schema.VERSION):
-                return finalize_cancel_terminal(source, custody, worker_grant, selected, mark_committed, stack)
+                return finalize_cancel_terminal(source, custody, worker_grant, selected, revision, mark_committed, stack)
             cold = _recover_ended_cold(source, custody, worker_grant, stack)
             revision = _revision(os.fstat(fd))
             with _read_image(owner, fd, marker, allow_ended=True, allow_unadopted=True) as (reader, version):

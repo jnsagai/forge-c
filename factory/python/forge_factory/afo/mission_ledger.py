@@ -507,7 +507,7 @@ class MissionLedger:
             )
     def _release_private_owner_in(self, c, ex, proof, original_owner):
         from .product_job import _private_intake_job_in
-        from .queue import (PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_ENDED_SETTLEMENT_VERSION, PRIVATE_SETTLEMENT_KIND,
+        from .queue import (PRIVATE_CANCEL_ADOPTED_FIELDS, PRIVATE_CANCEL_UNADOPTED_FIELDS, PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_ENDED_SETTLEMENT_VERSION, PRIVATE_SETTLEMENT_KIND,
                             PRIVATE_SETTLEMENT_SCHEMA, PRIVATE_SETTLEMENT_VERSION)
         from . import private_unadopted_schema as unadopted
         from . import private_cancel_terminal_schema as cancel_schema
@@ -533,12 +533,17 @@ class MissionLedger:
             schema = record["schema"]
             missing_adoption = schema == cancel_schema.UNADOPTED_SCHEMA
             revision = 3 if missing_adoption else 4
+            fields = PRIVATE_CANCEL_UNADOPTED_FIELDS if missing_adoption else PRIVATE_CANCEL_ADOPTED_FIELDS
+            if record.keys() != set(fields) or type(record["predecessor_version"]) is not int:
+                raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
             from .private_native_cancellation import _read_history
             from .private_cancel_schema import VERSION as CANCEL_VERSION
 
             history = _read_history(c, CANCEL_VERSION)
             if (not history.intents or record.get("predecessor_version") != (12 if missing_adoption else 13)
-                    or any(record.get(key) != value for key, value in cancel_schema.history_evidence(history).items())
+                    or history.last["predecessor_version"] != record["predecessor_version"]
+                    or any(type(record.get(key)) is not type(value) or record.get(key) != value
+                           for key, value in cancel_schema.history_evidence(history).items())
                     or history.last["run_id"] != record["terminal_proof"]["run_id"]
                     or history.last["job_id"] != job_id):
                 raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
@@ -564,6 +569,11 @@ class MissionLedger:
             terminal, quiet = _scoped_evidence(record)
             native = c.execute("SELECT record,sha256 FROM afo_execution_evidence WHERE job_id=? AND kind='NATIVE_TERMINAL'",
                                (job_id,)).fetchone()
+            if cancellation:
+                stored_quiet = c.execute("SELECT record,sha256 FROM afo_execution_evidence WHERE job_id=? AND kind='QUIESCENCE'",
+                                         (job_id,)).fetchone()
+                if stored_quiet is None or tuple(stored_quiet) != (canonical(quiet).decode(), digest(quiet)):
+                    raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
             if ((missing_adoption and (record.get("execution_revision") != 2 or digest(dict(owner)) != record.get("inference_sha256")
                                        or ex.get("admission_state") != "DISPATCH_INTENT_RECORDED"))
                     or (not missing_adoption and (record.get("execution_revision") != 3 or ex.get("admission_state") != "NATIVE_ACCEPTED"))

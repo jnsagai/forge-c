@@ -230,7 +230,7 @@ def _open_scope(stack, source, custody, worker_ref, journal, reader, version, hi
     return scope
 
 
-def _recover_cold(stack, source, custody, worker_ref, journal, revision):
+def _recover_cold(stack, source, custody, worker_ref, journal, revision, *, expected_version=None):
     owner = custody.owner
     name = prepared._QUEUE_NAME + "-journal"
     if prepared._private_entry(owner.directory, name) is None:
@@ -248,6 +248,7 @@ def _recover_cold(stack, source, custody, worker_ref, journal, revision):
     def authenticate(check_cold):
         nonlocal scope, history
         with _read_cancel_image(custody, revision, allow_cold=True) as (reader, version):
+            _require(expected_version is None or version == expected_version)
             history = _read_history(reader, version)
             scope = _open_scope(stack, source, custody, worker_ref, journal, reader, version, history)
             check_cold()
