@@ -692,9 +692,11 @@ def observe_unstopped_pre_send_authority(root, request, journal):
     return {"pre_send_prepared_cutoff_boundary": True, "pre_send_revocation_precedence": True}
 
 
-def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, expected_version, *, has_effect=False):
+def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, expected_version, *,
+                                    has_effect=False, booked=False, dispatched=False):
     from forge_factory.afo import private_prepared_launch as prepared
-    from forge_factory.afo.private_pre_send_closure import _project_closure, _read_predecessor, _sample_ended_authority
+    from forge_factory.afo.private_pre_send_closure import (FENCED, _project_closure, _read_predecessor,
+                                                            _sample_ended_authority)
 
     protected = _historical_fingerprint(root, detail, journal, envelope)
     launch = root / "intake/launch.json"
@@ -711,14 +713,70 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
                 version = custody.owner._check_queue(reader, custody.marker)
                 assert version == expected_version
                 projection = _read_predecessor(custody, reader, cre, version)
-                authority = _sample_ended_authority(custody, projection, FIXTURE_WORKER_GRANT)
-                rechecked = _sample_ended_authority(custody, projection, FIXTURE_WORKER_GRANT, authority)
+                frontier = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=projection.latest_original_us - 1)
+
+                class WitnessedClock(datetime):
+                    @classmethod
+                    def now(cls, tz=None):
+                        return frontier.astimezone(tz)
+
+                with patch.object(prepared, "datetime", WitnessedClock):
+                    try:
+                        _sample_ended_authority(custody, projection, FIXTURE_WORKER_GRANT)
+                    except Refused as exc:
+                        assert exc.code == FENCED, exc.code
+                    else:
+                        raise AssertionError("an observer before the predecessor was accepted")
+                    frontier += timedelta(microseconds=1)
+                    authority = _sample_ended_authority(custody, projection, FIXTURE_WORKER_GRANT)
+                    rechecked = _sample_ended_authority(custody, projection, FIXTURE_WORKER_GRANT, authority)
                 raw, projected_sha = _project_closure(custody, projection, rechecked)
                 prospective = json.loads(raw)
                 assert prospective["ended_cause"]["kind"] == "STOP" and prospective["worker_authority"] is None
                 assert prospective["ended_cause"] == authority.cause == rechecked.cause
                 assert prospective["attempt_scope_id"] == projection.attempt_id
-                assert digest(prospective) == projected_sha
+                assert digest(prospective) == projected_sha and len(prospective) == 19
+                current = reader.execute("SELECT * FROM afo_work_orders").fetchone()
+                assert prospective["order_sha256"] == digest(dict(current))
+                lifecycle = reader.execute("SELECT seq,event_id,occurred_utc,type,order_id,attempt_id,record"
+                                           " FROM afo_lifecycle_events ORDER BY seq")
+                assert prospective["prior_events_sha256"] == digest([dict(row) for row in lifecycle])
+                for label, table in (("attempt", "afo_attempts"), ("command", "afo_commands_outbox")):
+                    row = reader.execute(f"SELECT * FROM {table}").fetchone()
+                    assert (row is None) == (prospective["claim"] is None) == (version == 10)
+                    if row is not None:
+                        assert prospective["claim"][f"{label}_sha256"] == digest(dict(row))
+                assert (prospective["reservation"] is not None) == booked
+                if booked:
+                    reservation = prospective["reservation"]
+                    for label, table in (("execution", "afo_execution_liveness"), ("inference", "afo_resource_ownership")):
+                        assert reservation[f"{label}_sha256"] == digest(dict(reader.execute(f"SELECT * FROM {table}").fetchone()))
+                    intent = reader.execute("SELECT sha256 FROM afo_execution_evidence WHERE kind=?",
+                                            (prepared._DISPATCH_INTENT_KIND,)).fetchone()
+                    assert (intent is not None) == dispatched
+                    assert reservation["intent_sha256"] == (intent[0] if intent else None)
+                    transfer = reader.execute("SELECT sha256 FROM afo_execution_evidence WHERE kind GLOB ?"
+                                              " ORDER BY length(kind) DESC,kind DESC LIMIT 1",
+                                              (prepared.PRIVATE_SEND_FENCE_PREFIX + "*",)).fetchone()
+                    assert (transfer is not None) == (version == 12)
+                    assert reservation["send_fence_sha256"] == (transfer[0] if transfer else None)
+                assert prospective["binding"] is None
+                stages = detail / "stages"
+                if stages.is_dir():
+                    stage_entry = stages / "unexpected.json"
+                    stage_entry.write_bytes(b"{}")
+                    remove_stage_entry = stage_entry.unlink
+                else:
+                    stages.mkdir(mode=0o700)
+                    remove_stage_entry = stages.rmdir
+                try:
+                    projection.verify_files()
+                except Refused:
+                    pass
+                else:
+                    raise AssertionError("a changed receipt directory was accepted")
+                finally:
+                    remove_stage_entry()
         except RecoveryError as exc:
             assert has_effect and str(exc) == "PRIVATE_LAUNCH_HISTORY_CONFLICT", str(exc)
             observed = None
@@ -732,10 +790,13 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
                         "binding": projection.binding["state"] if projection.binding else None,
                         "stop_projection_sha256": projected_sha}
         custody.verify(revision)
+        if not has_effect:
+            projection.verify_files()
     assert _historical_fingerprint(root, detail, journal, envelope) == protected
     return {"prepared_manifest_schema": sealed["schema"], "ended_predecessor_version": expected_version,
             "ended_same_source_custody_verified": True, "ended_cre_attempt_namespace_absent": not has_effect,
-            "ended_predecessor_preserved": True, "ended_predecessor_projection": observed}
+            "ended_predecessor_preserved": True, "ended_predecessor_projection": observed,
+            "ended_stages_change_refused": not has_effect}
 
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
@@ -1108,7 +1169,8 @@ conductor.main()
     assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
     assert snapshot("after-stop") == last_snapshot
     if witnessed_before_send:
-        native_evidence.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 12 if send_fence else 11))
+        native_evidence.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 12 if send_fence else 11,
+                                                            booked=book_product, dispatched=dispatch_intent is not None))
     elif native_send == "postcommit":
         native_evidence.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 12, has_effect=True))
     attempt, = committed["afo_attempts"]
