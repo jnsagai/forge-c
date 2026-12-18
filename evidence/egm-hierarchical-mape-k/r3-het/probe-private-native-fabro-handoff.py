@@ -690,6 +690,9 @@ def observe_unstopped_pre_send_authority(root, request, journal):
         unrelated.write_text("fixture-unrelated-worker\n")
         try:
             expect_active_refusal()
+            frontier = cutoff
+            unrelated_expired = observe()
+            assert unrelated_expired["ended_cause"]["kind"] == "EXPIRED"
         finally:
             unrelated.unlink()
         frontier = cutoff
@@ -709,6 +712,7 @@ def observe_unstopped_pre_send_authority(root, request, journal):
     assert sha256_file(root / "conductor/private-prepared.sqlite3") == before_queue and sha256_file(journal) == before_cre
     return {"pre_send_prepared_cutoff_boundary": True, "pre_send_revocation_precedence": True,
             "pre_send_unrelated_revocation_refused": True,
+            "pre_send_unrelated_revocation_did_not_block_expiry": True,
             "pre_send_historical_worker_mode": "ACTIVE"}
 
 
