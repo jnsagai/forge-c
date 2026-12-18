@@ -16,8 +16,8 @@ from pathlib import Path
 import httpx
 
 from forge_factory.afo.durable import Refused
-from forge_factory.fabro.private_observation import (ExpectedRun, capture_instance, observe_active_script_stage, observe_run,
-                                                    project_current_script_stage)
+from forge_factory.fabro.private_observation import (ExpectedRun, capture_instance, capture_stage_process, observe_active_script_stage,
+                                                    observe_active_stage_process, observe_run, project_current_script_stage)
 from forge_factory.lrtx import provider_process
 
 
@@ -101,6 +101,15 @@ def must_refuse_observation(instance, expected, token, run_id, reason):
         raise AssertionError("An ineligible authenticated observation produced a current stage")
 
 
+def must_refuse_process(instance, expected, token, run_id, process):
+    try:
+        observe_active_stage_process(instance, expected, process, token=token, returned_id=run_id, node="marker", stage="marker@1")
+    except Refused as exc:
+        assert exc.code == "PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN"
+    else:
+        raise AssertionError("An ineligible process produced an authenticated stage observation")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -129,6 +138,7 @@ def main():
         assert all(ready)
         marker_pids = [json.loads((work / "marker-ready.json").read_text())["pid"] for work in workspaces]
         ancestry = [lineage(pid) for pid in marker_pids]
+        process_pins = [capture_stage_process(pid, workspace) for pid, workspace in zip(marker_pids, workspaces, strict=True)]
         graph_sha = hashlib.sha256(probe.GRAPH.encode()).hexdigest()
         reports = []
         scopes = []
@@ -153,6 +163,11 @@ def main():
             assert active_observation.run.native_state == "running" and active_observation.projection == projection
             assert authorized == [True, True]
             must_refuse_observation(captured, expected, server[2], run_ids[1-index], "PRIVATE_FABRO_RUN_MISMATCH")
+            observed_process = observe_active_stage_process(captured, expected, process_pins[index], token=server[2], returned_id=run_id,
+                                                            node="marker", stage="marker@1", authorize_read=authorize)
+            assert observed_process.process == process_pins[index] and observed_process.stage.projection == projection
+            assert observed_process.stage.run.instance == captured and authorized == [True] * 4
+            must_refuse_process(captured, expected, server[2], run_id, process_pins[1-index])
             active = event_metadata(raw_active)
             assert any(row["event"] == "command.started" and row["stage_id"] == "marker@1" for row in active)
             assert not any(row["event"] == "command.completed" and row["stage_id"] == "marker@1" for row in active)
@@ -160,20 +175,25 @@ def main():
             assert servers[index][0].pid in pids and servers[1-index][0].pid not in pids
             reports.append({"version": captured.version, "run_id": run_id, "state": observed.native_state,
                             "events_while_active": active, "active_event_projection": projection, "peer_projection_refused": True,
-                            "authenticated_active_observation": True, "authority_checks": len(authorized),
+                            "authenticated_active_observation": True, "authority_checks": 2,
                             "authenticated_peer_refused": True,
+                            "process_observation": {"ancestry_sha256": observed_process.ancestry_sha256,
+                                                    "command_sha256": process_pins[index].command_sha256, "authority_checks": 2},
+                            "peer_process_refused": True,
                             "original_server_in_marker_ancestry": True,
                             "peer_server_in_marker_ancestry": False})
-        ordinary = subprocess.Popen(["/usr/bin/sleep", "15"], cwd=workspaces[0])
+        ordinary = subprocess.Popen(["/usr/bin/python3", "-c", "import time; time.sleep(15)"], cwd=workspaces[0])
         try:
             ordinary_pids = {row["pid"] for row in lineage(ordinary.pid)}
             assert all(server[0].pid not in ordinary_pids for server in servers)
+            ordinary_pin = capture_stage_process(ordinary.pid, workspaces[0])
+            must_refuse_process(scopes[0][0], scopes[0][1], servers[0][2], run_ids[0], ordinary_pin)
         finally:
             ordinary.terminate()
             ordinary.wait(timeout=5)
         for work in workspaces:
             (work / "marker-release").touch()
-        for entry, api, run_id, report, scope in zip(servers, apis, run_ids, reports, scopes, strict=True):
+        for entry, api, run_id, report, scope, process_pin in zip(servers, apis, run_ids, reports, scopes, process_pins, strict=True):
             def finished():
                 row = entry[4].get_run(run_id)
                 return row if row["lifecycle"]["status"]["kind"] in ("succeeded", "failed") else None
@@ -183,9 +203,11 @@ def main():
             raw_terminal = stage_events(api, run_id)
             must_refuse(raw_terminal, run_id)
             must_refuse_observation(scope[0], scope[1], entry[2], run_id, "PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN")
+            must_refuse_process(scope[0], scope[1], entry[2], run_id, process_pin)
             report["terminal_events"] = event_metadata(raw_terminal)
             report["terminal_projection_refused"] = True
             report["authenticated_terminal_refused"] = True
+            report["exited_stage_process_refused"] = True
             report["tokens"] = terminal["usage"]["tokens"]
         try:
             connection, _ = provider.accept()
@@ -197,7 +219,8 @@ def main():
         result = {"schema": "forge-c/private-fabro-stage-dialect/1", "source_revision": subprocess.check_output(
                     ["git", "rev-parse", "HEAD"], text=True).strip(), "graph_sha256": graph_sha,
                   "scope": "synthetic markers in two disposable local Fabro instances",
-                  "ordinary_process_in_server_ancestry": False, "provider_connections": 0, "runs": reports}
+                  "ordinary_process_in_server_ancestry": False, "ordinary_workspace_process_refused": True,
+                  "provider_connections": 0, "runs": reports}
         with args.evidence.open("x", encoding="utf-8") as output:
             json.dump(result, output, sort_keys=True, indent=2)
             output.write("\n")

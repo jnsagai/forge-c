@@ -102,6 +102,26 @@ class ObservedScriptStage:
     projection: dict
 
 
+@dataclass(frozen=True)
+class StageProcess:
+    pid: int
+    boot_id: str
+    start_ticks: str
+    uid: int
+    pid_namespace: str
+    network_namespace: str
+    executable_id: tuple[int, int]
+    workspace_id: tuple[int, int]
+    command_sha256: str
+
+
+@dataclass(frozen=True)
+class ObservedStageProcess:
+    stage: ObservedScriptStage
+    process: StageProcess
+    ancestry_sha256: str
+
+
 def _file_id(info):
     return info.st_dev, info.st_ino
 
@@ -432,6 +452,125 @@ def _authorize_active_stage_read(authorize_read):
             raise ValueError("Invalid active stage authorization result")
     except Exception:
         raise Refused("PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN") from None
+
+
+def _stage_live_identity(pid):
+    record = provider_process.identity(pid)
+    if (os.getuid() != os.geteuid() or not record or record["state"] in ("Z", "X", "x")
+            or record["uid"] != os.getuid()):
+        raise ValueError("Stage process unavailable")
+    net = os.readlink(f"/proc/{pid}/ns/net")
+    if net != os.readlink("/proc/self/ns/net"):
+        raise ValueError("Stage process network namespace differs")
+    return record["boot_id"], record["start_ticks"], record["uid"], record["pid_namespace"], net
+
+
+def _bounded_proc_read(path, limit):
+    with path.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if not 1 <= len(data) <= limit:
+        raise ValueError("Procfs observation size invalid")
+    return data
+
+
+def _sample_stage_process(pid, workspace, workspace_fd):
+    identity = _stage_live_identity(pid)
+    proc = Path(f"/proc/{pid}")
+    expected_workspace = _file_id(os.fstat(workspace_fd))
+    if os.readlink(proc / "cwd") != str(workspace) or _file_id((proc / "cwd").stat()) != expected_workspace:
+        raise ValueError("Stage process workspace differs")
+    with os.fdopen(os.open(proc / "exe", os.O_RDONLY | os.O_NONBLOCK), "rb") as executable:
+        info = os.fstat(executable.fileno())
+        if not stat.S_ISREG(info.st_mode) or _file_id((proc / "exe").stat()) != _file_id(info):
+            raise ValueError("Stage process executable differs")
+    command = _bounded_proc_read(proc / "cmdline", 65536)
+    if not command.endswith(b"\0") or _stage_live_identity(pid) != identity:
+        raise ValueError("Stage process command or identity differs")
+    return StageProcess(pid, *identity, _file_id(info), expected_workspace, hashlib.sha256(command).hexdigest())
+
+
+def capture_stage_process(pid: int, workspace: Path) -> StageProcess:
+    """Pin a caller-selected live local process without making a stage-ownership decision."""
+    try:
+        if type(pid) is not int or pid <= 1 or not isinstance(workspace, Path) or not workspace.is_absolute():
+            raise ValueError("Stage process scope invalid")
+        with _directory(workspace) as retained:
+            initial = _sample_stage_process(pid, workspace, retained)
+            final = _sample_stage_process(pid, workspace, retained)
+            with _directory(workspace) as named:
+                if initial != final or _file_id(os.fstat(named)) != _file_id(os.fstat(retained)):
+                    raise ValueError("Stage process or named workspace changed")
+        return initial
+    except (OSError, ValueError, TypeError, KeyError, IndexError, OverflowError):
+        raise Refused("PRIVATE_FABRO_STAGE_PROCESS_UNPROVEN") from None
+
+
+def _stage_parent_sample(pid):
+    raw = _bounded_proc_read(Path(f"/proc/{pid}/stat"), 4096)
+    close = raw.rfind(b")")
+    if close <= 0 or int(raw.split(b" ", 1)[0]) != pid:
+        raise ValueError("Invalid process stat identity")
+    fields = raw[close + 2:].split()
+    return int(fields[1]), fields[19].decode("ascii")
+
+
+def _stage_ancestor_record(pid):
+    before = _stage_live_identity(pid)
+    parent, ticks = _stage_parent_sample(pid)
+    after = _stage_live_identity(pid)
+    if before != after or before[1] != ticks or _stage_parent_sample(pid) != (parent, ticks):
+        raise ValueError("Stage process ancestry changed")
+    return (pid, parent, *before)
+
+
+def _stage_ancestry(instance, process):
+    records, seen = [], set()
+    pid = process.pid
+    if pid == instance.pid:
+        raise ValueError("Fabro server is not a stage process")
+    for _ in range(32):
+        if pid <= 1 or pid in seen:
+            raise ValueError("Original Fabro server is not a stage ancestor")
+        seen.add(pid)
+        record = _stage_ancestor_record(pid)
+        records.append(record)
+        if len(records) == 1 and record[0:1] + record[2:] != (process.pid, process.boot_id, process.start_ticks,
+                                                               process.uid, process.pid_namespace, process.network_namespace):
+            raise ValueError("Target ancestry differs from stage process pin")
+        if pid == instance.pid:
+            if (record[2], record[3], record[4], record[6]) != (instance.boot_id, instance.start_ticks, instance.uid,
+                                                               instance.network_namespace):
+                raise ValueError("Original Fabro server identity differs")
+            return records
+        pid = record[1]
+    raise ValueError("Stage process ancestry exceeded its bound")
+
+
+def _valid_stage_process_pin(process):
+    return (type(process) is StageProcess and type(process.pid) is int and process.pid > 1 and type(process.uid) is int
+            and all(type(value) is str for value in (process.boot_id, process.start_ticks, process.pid_namespace,
+                                                     process.network_namespace, process.command_sha256))
+            and re.fullmatch(r"[a-f0-9]{64}", process.command_sha256) is not None
+            and all(type(value) is tuple and len(value) == 2 and all(type(part) is int for part in value)
+                    for value in (process.executable_id, process.workspace_id)))
+
+
+def observe_active_stage_process(instance, expected, process: StageProcess, *, token, returned_id, node, stage, authorize_read=None):
+    """Observe an owner-pinned local process and original native active stage at both read boundaries."""
+    samples = []
+
+    def authorize_and_sample():
+        _authorize_active_stage_read(authorize_read)
+        if not _valid_stage_process_pin(process) or capture_stage_process(process.pid, Path(expected.workspace)) != process:
+            raise ValueError("Stage process pin differs")
+        ancestry = _stage_ancestry(instance, process)
+        if samples and samples[0] != ancestry:
+            raise ValueError("Stage process ancestry changed during observation")
+        samples.append(ancestry)
+
+    observed = observe_active_script_stage(instance, expected, token=token, returned_id=returned_id, node=node, stage=stage,
+                                           authorize_read=authorize_and_sample)
+    return ObservedStageProcess(observed, process, digest(samples[0]))
 
 
 def _observe_run(instance, expected, *, token, returned_id, terminal_evidence=False, authorize_read=None, stage_scope=None):
