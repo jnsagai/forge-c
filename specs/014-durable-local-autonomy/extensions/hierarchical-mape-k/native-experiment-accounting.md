@@ -393,6 +393,131 @@ Design a small versioned outcome receipt in the same protected job evidence dire
 
 Before implementation of this second slice, freeze exact schema, names, bounded APIs, output/compatibility, error classification, publication sequence and tests. Include independent original note equality, no-overwrite/replay, same task key across two distinct registered jobs, native retry checkpoint position, absent/foreign/partial/conflicting outcome, terminal/in-flight and early refusal handling, final bounded read-only inventory and original ledger correlation. No new queue or knowledge store. Only after these corrections can the outer complete original arm projector safely bind all attempts and native task notes.
 
+### C2a.3b frozen implementation contract (revision 1)
+
+This section supersedes the C2a.3b paragraphs above and the C2a.3b paragraph of "C2a.3a source discovery and bounded refinement". It is complete: no earlier C2a.3b text applies.
+
+**Scope.** Experimental native task notes stop reusing the protected per-job visit ordinal as their file number, and stop replacing existing notes. The later task-note projector, which reads notes into arm accounting, is a separate slice (C2a.4) and is out of scope here. So is any reinterpretation of historical notes.
+
+**Terms.**
+
+| Term | Meaning |
+| --- | --- |
+| experimental call | an iteration of `TaskRunner._perform` in which `native_visit` is not `None` |
+| note directory `N` | `path.parent`: `self.run / "tasks" / task` |
+| order-local attempt `a` | the integer in `N / f"{key}.visit-{a}.json"`. It is the existing work-order-local note sequence, read by the native retry checkpoint |
+| protected ordinal `v` | `native_visit["scope"]["visit"]`, allocated per job and task key by `native_experiment_visit.register` |
+
+**File boundary.** Modify exactly:
+- `factory/python/forge_factory/lrtx/swe3_tasks.py`
+- `factory/python/tests/test_swe3_task_recovery.py` (unit tests)
+- `factory/python/tests/test_grouped_native_admission.py` (signed integration, `rework` mode)
+- this document, `tasks.md` (status only) and new evidence files.
+
+No adapter, registry, ledger, inventory or `structured.py` change. Ordinary notes (no `native_visit`) keep using `save` and its atomic replacement, with unchanged numbering.
+
+#### 1. Order-local attempt for experimental notes
+
+Add a module-level function to `swe3_tasks.py`:
+
+```python
+def next_note_attempt(directory, key):
+    """The next work-order-local note attempt for a task key: one more than the highest existing note."""
+    return max((int(file.stem.rsplit("-", 1)[1]) for file in directory.glob(f"{key}.visit-[0-9]*.json")), default=0) + 1
+```
+
+It parses file names exactly as the existing `first_visit` expression does (`swe3_tasks.py` lines 335–336), so both readers agree on the namespace.
+
+In `_perform`, replace:
+
+```python
+note.update(attempt=native_visit["scope"]["visit"], request_id=request_id)
+```
+
+with:
+
+```python
+note.update(attempt=next_note_attempt(path.parent, key), request_id=request_id,
+            native_job_id=native_visit["scope"]["job_id"], native_visit=native_visit["scope"]["visit"],
+            native_scope_sha256=digest(native_visit["scope"]))
+```
+
+Here `digest` is `forge_factory.afo.durable.digest`, imported inside the existing experimental block. The IN_FLIGHT activity, `remember_retry` and the note file name all use this `note["attempt"]`. The retry checkpoint lookup (`first_visit` = highest existing note) therefore finds the experimental note exactly as it finds an ordinary one. Its `remaining` counter and binding fields are unchanged.
+
+The three new fields hold only identifiers and a digest: no model text, prompt, nonce, bearer or secret.
+
+#### 2. No-replacement publication for experimental notes
+
+Add a module-level function to `swe3_tasks.py`:
+
+```python
+def publish_note(path, note):
+    """Publish an experimental note once; an identical replay is a no-op, a different existing note is refused."""
+    raw = canonical_json(note) + b"\n"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=path.parent, prefix=".note-", delete=False) as staged:
+        staged.write(raw)
+        staged.flush()
+        os.fsync(staged.fileno())
+    try:
+        os.link(staged.name, path)
+    except FileExistsError:
+        if path.read_bytes() != raw:
+            raise ValueError("SWE3_NATIVE_NOTE_COLLISION:" + path.name) from None
+    finally:
+        os.unlink(staged.name)
+```
+
+- `NamedTemporaryFile` comes from `tempfile`, and `canonical_json` is the import that already exists.
+- The published bytes are exactly those that `swe2_acceptance.write` would produce: canonical JSON plus a newline.
+- The file is created with mode 0600 and ends with one link.
+
+At the two note save sites in `_perform`, the WAITING_FOR_GATEWAY save (line 426) and the final save (line 501), replace `save(path.parent / f"{key}.visit-{note['attempt']}.json", note)` with:
+
+```python
+(publish_note if native_visit is not None else save)(path.parent / f"{key}.visit-{note['attempt']}.json", note)
+```
+
+**Serialization.** `swe2_acceptance.lock(order)` around `swe3_phase.stage` (line 929) serializes writers of `N`. A collision therefore means another writer violated that lock. It raises `ValueError` out of `perform`, and the existing maintenance path handles it.
+
+**Incomplete outcomes.** The request has already been registered and charged, and its outcome is left unpublished. That is exactly the incomplete outcome the projector must report. The existing note is never changed.
+
+**Pre-registration refusals** keep their existing activity record and execution-evidence row, and write no note.
+
+#### 3. Verification
+
+**Unit tests** (`test_swe3_task_recovery.py`):
+
+- **`next_note_attempt`**
+  - An empty directory returns 1.
+  - Notes `k.visit-1.json` and `k.visit-3.json`, plus `j.visit-9.json` (another key) and `k.json` (a receipt), return 4.
+  - The result equals the `first_visit` expression plus one on the same directory.
+- **`publish_note`**
+  - A new path: the bytes equal `canonical_json(note) + b"\n"`, the mode is 0600, `st_nlink == 1` and no `.note-` file remains.
+  - Publishing the same note again leaves the bytes and inode unchanged and raises nothing.
+  - A different note at the same path raises `ValueError` matching `SWE3_NATIVE_NOTE_COLLISION`, leaves the original bytes unchanged and leaves no `.note-` file.
+- **Ordinary notes are unchanged.** A non-experimental `_perform` iteration still calls `save`. This is covered by the existing ordinary tests in the 8-file command passing unchanged.
+
+**Signed integration** (`test_grouped_native_admission.py`, `rework` mode, after the 26 cases). This uses the origin runner `TaskRunner(O, D, "cpu", criteria)` and task id `"notes-namespaces"`.
+
+1. **First call.** Perform `author` once.
+   - The note `N/<key>.visit-1.json` has `attempt == 1`, `native_visit == 1`, `native_job_id == job["job_id"]`, `request_id == scope["request_id"]` and `native_scope_sha256 == digest(registered scope)`.
+   - Its bytes equal `canonical_json(json.loads(bytes)) + b"\n"`.
+2. **Fresh attempt over existing notes.** Delete the accepted receipt `N/<key>.json`, so the same task key is attempted again. Write two ordinary notes, `visit-2` and `visit-3`, for the same key with `swe3_tasks.save`. Record the bytes of all notes, then perform `author` again.
+   - The new registration has `visit == 2`.
+   - The new note is `visit-4.json` with `attempt == 4` and `native_visit == 2`, mode 0600 and one link.
+   - `visit-1` through `visit-3` are byte-identical to before.
+   - This shows the two ordinal namespaces separating without any overwrite.
+3. **Collision.** Delete the receipt again and patch `swe3_tasks.next_note_attempt` to return 1.
+   - `perform` raises `ValueError` matching `SWE3_NATIVE_NOTE_COLLISION`.
+   - `visit-1.json` is byte-identical to before.
+   - The request is registered with ledger cost, and its outcome stays unpublished.
+   - Restore the patch.
+
+The `rework` summary line becomes `{"mode": "rework", "cases": 26, "notes": 3, "model_calls": 0}`, and `fixture_launch` asserts it.
+
+**Procedure.** Use the C2a.3a qualification procedure with the same 8 test files, zero grouped skips, `validate_design` and SDD-1, on the committed exact revision. A fresh independent Goldfish source review follows.
+
 ### C2a.3a source discovery and bounded refinement
 
 Independent Codebase Details Goldfish at `cc4a8a64` confirmed a normal experimental-rework blocker and the two ordinal namespaces. It also clarified that currently admitted grouped orders fence ordinary retries/previous orders and that immutable original binding installation prevents simply rebinding a second normal job on the same workspace. Cross-job filename overwrite is therefore a conditional defect in numbering semantics, not a demonstrated currently admitted second-job behavior. Keep the two identities separate without weakening existing launch/group/source admission.
