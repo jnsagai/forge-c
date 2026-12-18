@@ -986,7 +986,8 @@ def observe_pre_send_binding_states(root, request, workspace, journal, successor
             "pre_send_binding_inode_replacement_refused": True}
 
 
-def rehearse_file_pre_send_closure(root, primary, peer, data, outcome, *, failures, authority, binding_state, hold=False):
+def rehearse_file_pre_send_closure(root, primary, peer, data, outcome, *, failures, authority, binding_state,
+                                    commit_fault, hold=False):
     workspace, detail, worker, intent, _, _, _ = data
     envelope = root / "operator-request.json"
     journal = root / "supervisor/incidents.sqlite3"
@@ -1065,7 +1066,37 @@ elif stage == "after-commit":
         write(*args, **kwargs)
         os._exit(93)
     closure._write_closed = interrupt
-elif stage == "read-only":
+elif stage == "ack-io":
+    from contextlib import contextmanager
+    transaction = prepared._ParkedIntake._existing_transaction
+    @contextmanager
+    def interrupt(*args, **kwargs):
+        capture = kwargs["capture_commit"]
+        def capture_then_fail():
+            capture()
+            raise OSError("fixture: acknowledgment lost immediately after SQLite commit")
+        kwargs["capture_commit"] = capture_then_fail
+        with transaction(*args, **kwargs) as result:
+            yield result
+    prepared._ParkedIntake._existing_transaction = interrupt
+elif stage == "final-clock-regression":
+    from contextlib import contextmanager
+    transaction = prepared._ParkedIntake._existing_transaction
+    @contextmanager
+    def interrupt(*args, **kwargs):
+        authorize = kwargs["authorize_commit"]
+        def authorize_after_regression():
+            class RegressedClock(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return datetime(2000, 1, 1, tzinfo=UTC).astimezone(tz)
+            prepared.datetime = RegressedClock
+            authorize()
+        kwargs["authorize_commit"] = authorize_after_regression
+        with transaction(*args, **kwargs) as result:
+            yield result
+    prepared._ParkedIntake._existing_transaction = interrupt
+elif stage in ("read-only", "old-reader"):
     connect = prepared._private_connection
     def require_readonly(*args, **kwargs):
         if not kwargs.get("readonly"):
@@ -1073,9 +1104,10 @@ elif stage == "read-only":
         return connect(*args, **kwargs)
     prepared._private_connection = require_readonly
 
+action = "--settle-ended-private-native" if stage == "old-reader" else "--close-ended-private-before-send"
 raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-envelope", envelope,
                                 "--private-worker-grant", grant, "--max-cycles", "1",
-                                "--close-ended-private-before-send"]))
+                                action]))
 """
 
     sample = datetime.fromtimestamp(successor_second + 1, UTC) if successor_second else None
@@ -1117,6 +1149,9 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
         retired_list.write_text(ref + " # fixture revokes enrolled authority\n")
     faults = {}
     if failures:
+        assert invoke("final-clock-regression", 2) == held
+        assert fingerprint() == before
+        faults["final-clock-regression"] = "held without a durable change"
         for stage, code in (("before-migrate", 90), ("after-migrate", 91), ("after-release", 92)):
             if stage == "after-release" and not booked:
                 continue
@@ -1126,7 +1161,12 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
             saved = fingerprint()
             assert all(saved[path] == sha for path, sha in before.items() if path != rollback)
             faults[stage] = saved[rollback]
-        assert invoke("after-commit", 93) is None
+        if commit_fault == "ack-io":
+            assert invoke("ack-io", 2) == {"status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_COMMIT_UNKNOWN"}
+            faults["ack-io"] = "commit acknowledgment unknown"
+        else:
+            assert invoke("after-commit", 93) is None
+            faults["after-completed-write"] = "process exit before acknowledgment"
         acknowledgment = invoke("read-only", 0)
         assert acknowledgment["replayed"]
     else:
@@ -1136,6 +1176,36 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
     assert not rollback.exists()
     after = fingerprint()
     assert all(after[path] == sha for path, sha in before.items() if path != queue)
+    assert invoke("old-reader", 2) == held
+    assert fingerprint() == after
+    rollback.write_bytes(bytes(1024))
+    try:
+        with_sidecar = fingerprint()
+        assert invoke("read-only", 2) == held
+        assert fingerprint() == with_sidecar
+    finally:
+        rollback.unlink()
+    if binding_state is not None:
+        names = [name for name in (staged, final) if name.exists()]
+        preserved = run_directory / ".fixture-preserved-binding"
+        saved = names[0].read_bytes()
+        names[0].rename(preserved)
+        for name in names[1:]:
+            name.unlink()
+        names[0].write_bytes(saved)
+        names[0].chmod(0o400)
+        for name in names[1:]:
+            os.link(names[0], name)
+        try:
+            substituted = fingerprint()
+            assert invoke("read-only", 2) == held
+            assert fingerprint() == substituted
+        finally:
+            for name in names:
+                name.unlink()
+            preserved.rename(names[0])
+            for name in names[1:]:
+                os.link(names[0], name)
     with closing(sqlite3.connect(f"{queue.as_uri()}?mode=ro", uri=True)) as reader:
         assert reader.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0] == 16
         assert reader.execute("SELECT order_id,state FROM afo_work_orders").fetchone() == (acknowledgment["order_id"], "BLOCKED")
@@ -1171,7 +1241,9 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
     assert fingerprint() == snapshot
     return {"v16_file_closure": acknowledgment, "v16_file_crash_faults": faults,
             "v16_file_replay_after_resume_and_offline": True, "v16_file_released_slot": booked,
-            "v16_file_binding_state": binding_state, "v16_file_ended_cause": authority}
+            "v16_file_binding_state": binding_state, "v16_file_ended_cause": authority,
+            "v16_file_old_reader_and_unknown_sidecar_refused": True,
+            "v16_file_binding_substitution_refused": binding_state is not None}
 
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
@@ -3717,6 +3789,7 @@ def main():
     parser.add_argument("--pre-send-closure-authority", choices=("stop", "expire-prepared", "expire-booked",
                                                                "revoke-product", "revoke-worker"), default="stop")
     parser.add_argument("--pre-send-closure-binding", choices=("STAGED", "LINKED", "PUBLISHED"))
+    parser.add_argument("--pre-send-closure-commit-fault", choices=("lost-ack", "ack-io"), default="lost-ack")
     parser.add_argument("--terminal-settlement-outcome", choices=("healthy", "unproven", "failed"), default="healthy")
     parser.add_argument("--terminal-settlement-ack", choices=("crash", "clean", "postcommit-receipt", "postcommit-expiry"))
     parser.add_argument("--historical-terminal-settlement", action="store_true")
@@ -3726,6 +3799,8 @@ def main():
     args = parser.parse_args()
     if args.pre_send_closure_faults and args.pre_send_closure_proof in (None, "pending"):
         parser.error("--pre-send-closure-faults requires an eligible --pre-send-closure-proof case")
+    if args.pre_send_closure_commit_fault == "ack-io" and not args.pre_send_closure_faults:
+        parser.error("--pre-send-closure-commit-fault ack-io requires --pre-send-closure-faults")
     cause_cases = {"expire-prepared": "parked", "expire-booked": "reserved", "revoke-product": "intent", "revoke-worker": "intent"}
     if args.pre_send_closure_authority != "stop" and args.pre_send_closure_proof != cause_cases[args.pre_send_closure_authority]:
         parser.error("--pre-send-closure-authority is available with its matching predecessor case")
@@ -3854,6 +3929,7 @@ def main():
                                                             failures=args.pre_send_closure_faults,
                                                             authority=args.pre_send_closure_authority,
                                                             binding_state=args.pre_send_closure_binding,
+                                                            commit_fault=args.pre_send_closure_commit_fault,
                                                             hold=args.pre_send_closure_proof == "pending"))
         result["denied_provider_port"] = port
         result["allowed_fabro_tcp_ports"] = fabro_ports
