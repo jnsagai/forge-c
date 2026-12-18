@@ -88,3 +88,45 @@ The final combined source is `adbf0c4c05473f5ebd39ffcdda9e995351897628`, with PR
 | v12 durable PENDING | CRE absence is refused and no memory write is attempted. | `38a9deabb54f07ae0fad87991f83509912a2939eafc3182b8b217c6a8ef95e64` |
 
 The isolated container regression passed 517 tests with one archived HAL case skipped. JUnit SHA-256 `4a78f3ed0a6787a107340eca27d0a4c6bb8eabf198e573ffd328491fd5f28d5f`. The 25 queue tests and the archived HAL case all passed separately on the local workstation. JUnit SHA-256 `e9cc70d61b9c907dd4f83c0f1f51686e59139715d3837cdbcf3c3217a707aead`. The static design suite passed 15 checks and the extension traceability test verified all 14 requirement links. The prepared predecessor and guarded memory transaction checks advance HM-T04 and HM-T09c. Both tasks remain open for file-backed recovery, and EXP-001 still requires its separate native CPU venue.
+
+## File-backed v16 closure and read-only acknowledgment
+
+The official Stage 9 Implementation Readiness and Style reviewers held candidate `7211d8967b5d01c4906c686afeabfa95e486443a` on missing file-backed original-epoch causes and binding publication states, incomplete migration and acknowledgment controls, and an untyped malformed worker enrollment. A Codebase Details invocation failed in the review service's automated cybersecurity risk check and produced no review result. The independent Implementation Readiness and Style reports remain the source of the recorded findings. The bounded fresh Implementation Readiness follow-up at `5f9765963f44deaf79f3779945dd3c709327dd3b` confirmed the material corrections in the actual scope. It found one remaining type-exactness nit for JSON device/inode components, corrected by canonical typed comparisons and exercised in the final signed matrix. No additional reviewer success is attributed to the failed invocation.
+
+The actual Conductor entry uses the original retained historical custody and one anchored CRE reader through the exclusive queue transaction and acknowledgment. Its v16 migration authorization is attached to that transaction. The writer validates the original predecessor, the ended cause, and exact terminal rows. The committed acknowledgment reconstructs the original rows and reuses the audited claim, reservation, fence and CRE checks. The final candidate excludes the exact closure and the two bound release-proof rows when checking the original projection. The original cause and captured policies are available for replay after the current authority changes.
+
+The final signed combined source is `4090fc85a7c4052d8c929e04d6dff6bf3ae2f64a`, with PR #59 implementation parent `da4974b9cae911634e91a07ab2df52d0d76e813b` and PR #60 parent `6d3d58a06c99aea281c3c63bdc8e872de20bea57`. The reviewed merged SWE.3 order resolution is `d73385a224420e8f252a414cf52b7cd188f39146`. Each raw result records the exact combined commit. The tests used the [ownership-preserving loopback venue](../private-launch-stage9.md#ownership-preserving-loopback-venue) with the pinned image and archived inputs and `--prior-intake` as in the earlier terminal rehearsal. Append the following flags to the existing signed venue command. Each positive arm closes the actual disposable file-backed queue, checks the exact v16 receipt and final order, verifies one epoch advance for an already booked slot, and confirms read-only acknowledgment after a newer STOP, RESUME, retired policy/worker-marker files and the original Fabro server stopped. Each original Fabro and peer catalog is empty before the server stops. In a separate child, the fixture forbids all network connections during closure and replay.
+
+| File-backed case | Probe arguments after `--pre-send-closure-proof` | Raw result SHA-256 |
+| --- | --- | --- |
+| Parked STOP and process loss | `parked --pre-send-closure-faults` | `c9d420efdd0503ecef7adf2391015c9f47a2990898e692b077b646cf1c458cba` |
+| Claimed STOP | `claimed` | `b141c33cd67651a670ea6cd70752a969f9aa7809d604677f7b2c5472d7a2b51a` |
+| Reserved STOP | `reserved` | `a851523913c07b7a34db20edb8f44b5b35417edd925d4c3f1d0bd32c279cab30` |
+| Intent STOP | `intent` | `6fd96c3c6d9bf0a0307ddd5b6051b9d986f81f03a148339f34844b9de7c60d54` |
+| Unbooked precise cutoff | `parked --pre-send-closure-authority expire-prepared` | `c5537343304a3fa34a7f7c209a950226a89a28b79bcf699f28895318b1403b8c` |
+| Booked precise deadline | `reserved --pre-send-closure-authority expire-booked` | `bed8a593b23b649d75a98102a61512efcee5581ca2568740267e87e40c91d45d` |
+| Original product revocation | `intent --pre-send-closure-authority revoke-product` | `5d95b641221d7344964129ba1f9ae3f07e1e9a9ec17bae76fad6a562dceea146` |
+| Original worker revocation | `intent --pre-send-closure-authority revoke-worker` | `7ea573f7f8a6420da27646fcef17e1d19dcde005304fa81fd0a388d392ce5481` |
+| Staged publisher interruption | `fenced --pre-send-closure-binding STAGED` | `f1e0ce4b53b1ddc6fe83d7261ca16f20cfe6b5284c5a1ba1d75dd89b6d044058` |
+| Linked interruption and uncertain COMMIT | `fenced --pre-send-closure-binding LINKED --pre-send-closure-faults --pre-send-closure-commit-fault ack-io` | `2e4817954906b255961b4a6cca7ced46e9795c217df18c9ed3b22f2fa3b1d816` |
+| Published binding | `fenced --pre-send-closure-binding PUBLISHED` | `ae28aecfd6795dc77161b8c3771a51a3e9c7e137f3e5becd1410ebcac14b4294` |
+| Durable PENDING without native send | `pending` | `008d0019a408f5d966c0f95c90975084ca70f303294da90438b4bb59bab038b2` |
+
+All 11 eligible arms committed one file-backed receipt. Eight booked arms advanced the original inference-owner epoch once. Three unbooked arms retained no resource row. The genuine CRE PENDING control refused before a writable queue open and preserved the original fingerprints. The expiry arms also refused one microsecond before cutoff and held when the original worker marker contained malformed policy or device/inode field types. The three v12 binding arms exercised the actual product publisher and retained both binding names, exact inode, mode, link count, content and receipt-directory identity through closure and replay. Each refused a same-content replacement inode at read-only acknowledgment. All eligible arms verified old-reader refusal and preserved an unsupported rollback sidecar on a committed v16 queue. The original v10–v12 and CRE file contents and identity, except the expected queue commit, remained bound to their original fixture.
+
+The parked fault arm refused a final backward clock, exited before migration and after migration, verified the original cold queue and recovered through the existing guarded rollback path. It exited after the completed write and before acknowledgment. The linked fault arm additionally interrupted after the original owner release and before COMMIT, recovered the exact cold predecessor, and returned `PRIVATE_PREPARED_COMMIT_UNKNOWN` when the captured acknowledgment failed immediately after SQLite committed. Both obtained the original terminal receipt from the read-only reader and did not release another slot.
+
+The 517-regression pass remained valid on the final composed revision, with one archived HAL case skipped in the isolated container (JUnit SHA-256 `6c7fbdfa30b16bbb75bcc145e6d0c95bd7c55b153fa4995e6ac1628b9d1846d9`). All 25 queue cases and the archived HAL case passed on the local workstation (JUnit SHA-256 `40cdb34f216d2023ca2eb49270ef35b45baf6fbf9fc72f2796b6a144e3e9d11e`). The 15 static design checks and all 14 requirement traceability links passed. The previous v15 signed ended STOP route also passed on the new exact composition using `--native-terminal-settlement-proof --ended-native-settlement stop`. It retained one original native run, no peer runs, and read-only ended replay after Fabro stopped (result SHA-256 `746237c3e6cf8d263d87b0536b2b106a05e6523aa15e8875c5643e5d15e08e40`).
+
+Canonical SQLite schema digests for v10–v15 were identical to the earlier composed `adbf0c4c05473f5ebd39ffcdda9e995351897628` baseline:
+
+| Version | SHA-256 |
+| --- | --- |
+| 10 | `fe18e5fd28dffac46f3389c494f2a8a376f2a4876118e3fddde91210dbb5b41d` |
+| 11 | `0d9aaa270a49edf47591d7434358c72827beaa3838a51a63b29791b0e2b3980f` |
+| 12 | `c5fdf180c260c195532d6378ad7c740924fb59289796268d8adfc678219cb9d5` |
+| 13 | `b3733ed12d7377c8ca80e9a068845c8e131f66909543dcd4a0346ff07d004786` |
+| 14 | `3acb9b42104e40e81472ce519a5ef9cf7f578bad2eae4070849cd2755574c088` |
+| 15 | `292df3c7ede2d6d64c233b2d18c728ba7aef481423710e854ddacf2edfbc381d` |
+
+The file-backed writer and the specified signed matrix are implemented and reproduced locally. Individual negative inputs covered by the original CRE and queue unit suites are distinct from a signed file-backed qualification of every refusal case in the plan. HM-T04 and HM-T09c still include late unadopted native terminal recovery, live cancellation and verified attachment. Model qualification and EXP-001 still require their own CPU venue. The live Omniverse2 TIM run stayed outside all of these execution venues.
