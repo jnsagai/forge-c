@@ -55,3 +55,23 @@ The v18 guarded migration, immutable scoped intent/result records and Conductor 
 | Interrupted before intent COMMIT | Actual subprocess exit, raw predecessor unchanged, verified cold rollback recovered, one subsequent ordinal and actual HTTP 202 without repeat | `5755fe5dea18eaabfa0b664fd6d265df94f2ee6a` | `af2c79c0bf522317de7eda056355859bede1fda2654f4f53ef4f98b76d28c9a4` |
 
 All three used the network-isolated model-free venue and independently verified the original job, held inference owner and unchanged business rows through terminal observation. No terminal release is performed by this checkpoint. The raw reports remain on the external evidence volume (`forge-egm-v17-result.I9TK08wg`, `forge-egm-v17-result.dPAmgfFg`, `forge-egm-v17-result.WlLVdLWW`). Subsequent corrections and expanded controls require qualification on their exact composed revisions. Local deterministic tests also passed reference schema, populated v12/v13 migration, immutable projection, ordinal cap, acknowledgment precedence, typed CLI outcomes and malformed timestamp cases; the final combined regression and signed fault matrix are pending.
+
+### Signed fault matrix
+
+All 11 requested arms in the serial matrix passed on combined revision `f3408cf868eec1b199e6c2b0e4c232f5df363070`. Every final observation retained the original inference owner and business rows, and the original and separate peer generated zero tokens. `cap` spent three ordinals with zero scoped POSTs, then the fixture performed a separate one-time cleanup of its disposable native process after verifying the cap. The resulting terminal observation is fixture cleanup evidence and does not count as a factory cancellation effect. Uncertain results and attempts interrupted before POST remain spent. The expanded unadopted case also exercised occupied provider, foreign observation, clock rollback and missing run before acknowledgment, plus queue/provider changes and missing or active observations after 202. The result-precommit case recovered the v18 cold rollback with the intent preserved and no result, then observed the exact terminal run without sending again. The cause-change arm preserved the counter across an original worker revocation followed by STOP.
+
+| Arm | Ordinals spent | Scoped POST count | Raw result SHA-256 | External evidence directory |
+| --- | ---: | ---: | --- | --- |
+| `unadopted` | 1 | 1 | `18e8ca80f43b3bb9219c05bba0d9774f38243493168603d73a8a3882ec9d42af` | `forge-egm-v17-result.FguXKnfk` |
+| `result-precommit` | 1 | 1 | `d95a6d12f62b07ca9d6e0b5f6bd9717ffdf3e4ecfba2cf7a370e133224daafdc` | `forge-egm-v17-result.Eu7lfOin` |
+| `cause-change` | 2 | 1 | `93b00122779ba7bc8caf392cc8e1bc73d9deabe0768ecb319fb8679c1370bacb` | `forge-egm-v17-result.k2iauCDJ` |
+| `before-post` | 2 | 1 | `b964c5a82ba117d83a11a13cfd00d218a05f8fdcb5e799dc3d7530451b4e7108` | `forge-egm-v17-result.w9s0qAdn` |
+| `intent-commit` | 2 | 1 | `bc7965077958ce24f10a33886a31b6574e9d57554981a72a25dfadece21a44b6` | `forge-egm-v17-result.Bt9B58YL` |
+| `result-commit` | 1 | 1 | `4f2dd58877e08b3659c65116c91864d3501dc92d9e56cf7c26220b87173923a1` | `forge-egm-v17-result.wZTs3L0A` |
+| `lost-response` | 1 | 1 | `e0f6d304c9723486f0be60f327310e4a081d270ef20f91eada0faeca4e051d49` | `forge-egm-v17-result.OY2MNtrE` |
+| `cap` | 3 | 0 | `beb5e67145a4d7d0d50f2fee268dbfda9fa1fa5c03a7a2c7593442fb3d766dc9` | `forge-egm-v17-result.E6M8wQES` |
+| `provider-before-post` | 2 | 1 | `afd85449e33326d9321e774d834a68831e73e228ae9ed627cc0a015a3c8d6503` | `forge-egm-v17-result.Eg4FJtuy` |
+| `provider-before-result` | 1 | 1 | `9c376077d7e2ffdb78d68a080507882642677ef9a4899fcf86c6f307c0de3356` | `forge-egm-v17-result.uInrjSSZ` |
+| `token-before-result` | 1 | 1 | `465b317ca75d399ac32521370e28a7393729904c6555accb2c3df03673f8d5b7` | `forge-egm-v17-result.b4VmTaCL` |
+
+The original case matrix index and stdout/stderr logs remain in `forge-egm-cancel-matrix.55rP3e9o` on the external evidence volume. Each arm uses `--private-native-cancel-proof <arm>` through the existing disposable model-free venue on the recorded source. The additional active-authority refusal and result-postcommit process exit controls and full combined regression are running separately.
