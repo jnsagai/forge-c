@@ -366,3 +366,244 @@ def test_final_inventory_is_reobserved(job_fixture, monkeypatch):
     with pytest.raises(Refused, match=accounting.INCOMPLETE):
         _observe(f)
     assert len(calls) == 2
+
+
+def _set_attempt(f, record):
+    with f.store.tx() as c:
+        c.execute("UPDATE afo_attempts SET state=?, record=? WHERE attempt_id=?",
+                  (record["state"], json.dumps(record), f.job["attempt_id"]))
+
+
+def _set_command(f, *, state=None, ack=None, payload=None):
+    with f.store.tx() as c:
+        if state is not None:
+            c.execute("UPDATE afo_commands_outbox SET state=?,ack_ref=? WHERE command_id=?",
+                      (state, ack, f.command))
+        if payload is not None:
+            c.execute("UPDATE afo_commands_outbox SET payload=? WHERE command_id=?",
+                      (canonical(payload).decode(), f.command))
+
+
+def _set_execution(f, record):
+    _replace_record(f, "afo_execution_liveness", "job_id", f.job["job_id"], record)
+
+
+def _clear_proof(f):
+    with f.store.tx() as c:
+        c.execute("DELETE FROM afo_execution_evidence WHERE job_id=? AND kind IN ('NATIVE_TERMINAL','QUIESCENCE')",
+                  (f.job["job_id"],))
+
+
+@pytest.mark.parametrize("change,code", [
+    ("missing-nonce", accounting.INCOMPLETE), ("foreign-nonce", accounting.INVALID),
+    ("competing-nonce", accounting.INVALID), ("duplicate-nonce", accounting.INVALID),
+    ("wrong-ack", accounting.INVALID), ("wrong-epoch", accounting.INVALID),
+    ("duplicate-command", accounting.INVALID)])
+def test_original_dispatch_identity(job_fixture, change, code):
+    f = job_fixture
+    if change.endswith("nonce"):
+        refs = {"missing-nonce": [], "foreign-nonce": ["nonce:" + "f"*32],
+                "competing-nonce": ["nonce:" + "f"*32, "nonce:" + NONCE],
+                "duplicate-nonce": ["nonce:" + NONCE, "nonce:" + NONCE]}[change]
+        _set_attempt(f, {**f.attempt_record, "evidence_refs": refs})
+    elif change == "wrong-ack":
+        _set_command(f, state="ACKED", ack="fabro_run:01OTHERFIXTURE")
+    elif change == "wrong-epoch":
+        _set_command(f, payload={**f.payload, "operations_epoch": 2})
+    else:
+        with f.store.tx() as c:
+            c.execute("INSERT INTO afo_commands_outbox(command_id,kind,idempotency_key,order_id,attempt_id,fencing_epoch,"
+                      "payload,state,created_utc,ack_ref) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                      (Store._command_id("FABRO_LAUNCH", "other-launch"), "FABRO_LAUNCH", "other-launch",
+                       f.job["order_id"], f.job["attempt_id"], 1, canonical(f.payload).decode(),
+                       "ACKED", utc_now(), "fabro_run:" + RUN))
+    with pytest.raises(Refused, match=code):
+        _observe(f)
+
+
+@pytest.mark.parametrize("field,code", [("missing", accounting.INCOMPLETE), ("contradictory", accounting.INVALID)])
+def test_original_request_quiescence(job_fixture, field, code):
+    f = job_fixture
+    request, ledger, _ = _request(f, 1)
+    if field == "missing":
+        ledger.pop("quiescence_ref")
+    else:
+        ledger["quiescence_ref"] = "native-terminals:" + digest("foreign terminal")
+    _replace_record(f, "afo_request_ledger", "request_id", request, ledger)
+    with pytest.raises(Refused, match=code):
+        _observe(f)
+
+
+def test_native_terminal_missing_keeps_usage_but_not_closure(job_fixture):
+    f = job_fixture
+    _request(f, 1)
+    _clear_proof(f)
+    report = _observe(f)
+    assert report["closure"] == "UNPROVEN" and not report["accounting_complete"]
+    row = report["requests"][0]
+    assert row["effect"] == "SENT_MEASURED" and row["reported_tokens"] == 16
+    assert row["reasons"] == ["NATIVE_CLOSURE_UNPROVEN"]
+
+
+def test_active_job_with_no_requests_has_no_complete_account(job_fixture):
+    f = job_fixture
+    _clear_proof(f)
+    record = {**f.execution, "execution_liveness": "LIVE", "resource_lease": "HELD",
+              "quiescence_evidence_ref": None}
+    _set_execution(f, record)
+    report = _observe(f)
+    assert report["closure"] == "UNPROVEN" and report["requests"] == []
+    assert not report["accounting_complete"]
+
+
+def test_active_unknown_request_retains_usage(job_fixture):
+    f = job_fixture
+    request, ledger, _ = _request(f, 1)
+    _clear_proof(f)
+    _set_execution(f, {**f.execution, "execution_liveness": "LIVE", "resource_lease": "HELD",
+                       "quiescence_evidence_ref": None})
+    ledger.update(state="UNKNOWN", quiescence_ref=None, charge=281)
+    with f.store.tx() as c:
+        c.execute("UPDATE afo_request_ledger SET state=?,record=? WHERE request_id=?",
+                  (ledger["state"], canonical(ledger).decode(), request))
+    report = _observe(f)
+    row = report["requests"][0]
+    assert row["effect"] == "SENT_MEASURED" and row["reported_tokens"] == 16 and row["charged_tokens"] == 281
+    assert row["reasons"] == ["NATIVE_CLOSURE_UNPROVEN", "REQUEST_NOT_QUIESCENT"]
+    assert not report["accounting_complete"]
+
+
+def test_not_dispatched_native_job_never_grants_accounting_closure(job_fixture):
+    f = job_fixture
+    _set_attempt(f, {**f.attempt_record, "state": "CANCELLED", "factory_revision": "pending", "fabro_run_id": None})
+    _set_command(f, state="QUARANTINED", ack=None)
+    record = {**f.execution, "admission_state": "RESERVED", "identity_state": "NONE",
+              "native_run_ids": [], "execution_liveness": "NOT_STARTED", "quiescence_evidence_ref": None}
+    _set_execution(f, record)
+    proof = {"kind": "NOT_DISPATCHED", "evidence_ref": "execution-intent:" + record["execution_id"]}
+    for kind in ("NATIVE_TERMINAL", "QUIESCENCE"):
+        _event(f, kind, proof)
+    report = _observe(f)
+    assert report["native_run_id"] is None and report["closure"] == "UNPROVEN"
+    assert report["requests"] == [] and not report["accounting_complete"]
+
+
+def test_missing_original_fabro_ref_is_incomplete(job_fixture):
+    f = job_fixture
+    job = dict(f.job)
+    job.pop("native_fabro_instance_ref")
+    _replace_record(f, "afo_product_jobs", "job_id", f.job["job_id"], job)
+    with pytest.raises(Refused, match=accounting.INCOMPLETE):
+        _observe(f)
+
+
+def test_missing_measurement_does_not_bypass_context_bound(job_fixture):
+    f = job_fixture
+    request, ledger, _ = _request(f, 1, kind="reserved")
+    ledger["input_tokens_reserved"] = f.doc["roles"]["author"]["context_tokens"]
+    ledger["reserved_tokens"] = ledger["input_tokens_reserved"] + ledger["output_cap"]
+    ledger["charge"] = ledger["reserved_tokens"]
+    _replace_record(f, "afo_request_ledger", "request_id", request, ledger)
+    with f.store.tx() as c:
+        c.execute("DELETE FROM afo_execution_evidence WHERE kind=?", (accounting.METADATA + request,))
+    with pytest.raises(Refused, match=accounting.INVALID):
+        _observe(f)
+
+
+@pytest.mark.parametrize("field", ["model", "role", "runtime_sha256"])
+def test_worker_historical_record_mismatch(job_fixture, field):
+    f = job_fixture
+    request, _, metadata = _request(f, 1)
+    previous = metadata["measurement"]["cpu_worker_receipt_sha256"]
+    directory = f.root / "run/provider-workers"
+    worker = json.loads((directory / (previous + ".json")).read_bytes())
+    worker[field] = {"model": {"sha256": digest("foreign weight")}, "role": "inspector",
+                     "runtime_sha256": digest("other runtime")}[field]
+    sha = digest(worker)
+    immutable_json(directory / (sha + ".json"), worker)
+    metadata["measurement"]["cpu_worker_receipt_sha256"] = sha
+    _event(f, accounting.METADATA + request, metadata)
+    with pytest.raises(Refused, match=accounting.INVALID):
+        _observe(f)
+
+
+def test_corrupt_nested_product_job_receives_fixed_refusal(job_fixture):
+    f = job_fixture
+    _replace_record(f, "afo_product_jobs", "job_id", f.job["job_id"], {**f.job, "factory_revision": []})
+    with pytest.raises(Refused, match=accounting.INVALID) as exc:
+        _observe(f)
+    assert exc.value.detail == ""
+
+
+def test_corrupt_execution_receives_fixed_refusal(job_fixture):
+    f = job_fixture
+    _set_execution(f, {**f.execution, "resource_lease": "UNEXPECTED"})
+    with pytest.raises(Refused, match=accounting.INVALID):
+        _observe(f)
+
+
+def test_replace_visit_directory_during_observation(job_fixture, monkeypatch):
+    import shutil
+
+    f = job_fixture
+    _request(f, 1)
+    original = visit.observe
+    calls = []
+
+    def replace(*args, **kwargs):
+        result = original(*args, **kwargs)
+        calls.append(True)
+        if len(calls) == 1:
+            moved = f.directory.with_name(f.directory.name + "-old")
+            f.directory.rename(moved)
+            shutil.copytree(moved, f.directory)
+            f.directory.chmod(0o700)
+        return result
+
+    monkeypatch.setattr(visit, "observe", replace)
+    with pytest.raises(Refused, match=accounting.INVALID):
+        _observe(f)
+
+
+def test_replace_sealed_provider_during_observation(job_fixture, monkeypatch):
+    f = job_fixture
+    _request(f, 1)
+    original = accounting._historical_provider
+
+    def replace(*args, **kwargs):
+        result = original(*args, **kwargs)
+        path = f.root / "run/provider-instances" / (f.provider_sha + ".json")
+        # Same bytes and mode but distinct original inode.
+        old = path.with_suffix(".old")
+        path.rename(old)
+        immutable_json(path, f.provider)
+        return result
+
+    monkeypatch.setattr(accounting, "_historical_provider", replace)
+    with pytest.raises(Refused, match=accounting.INVALID):
+        _observe(f)
+
+
+@pytest.mark.parametrize("failure", ["interrupted", "length"])
+def test_actual_sqlite_observation_bound(job_fixture, failure):
+    import sqlite3
+
+    f = job_fixture
+    _request(f, 1)
+    ident = accounting.database_identity(f.root)
+    with ReadSnapshot(f.store.path, max_rows=200000, max_bytes=256 * 1024 * 1024) as reader:
+        if failure == "interrupted":
+            reader.reader.set_progress_handler(lambda: 1, 1)
+        else:
+            reader.reader.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 128)
+        with pytest.raises(Refused, match=accounting.BOUND):
+            accounting.observe_job_requests(reader, f.root, f.job["job_id"], database_id=ident)
+
+
+def test_unmeasured_registered_request_has_no_historical_provider_pin(job_fixture):
+    f = job_fixture
+    _request(f, 1, kind="unmeasured", pair=False)
+    report = _observe(f)
+    row = report["requests"][0]
+    assert row["effect"] == "NOT_SENT" and row["reported_tokens"] == 0
+    assert row["reasons"] == ["NATIVE_INSTANCE_UNPROVEN"] and not report["accounting_complete"]
