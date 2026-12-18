@@ -1235,7 +1235,8 @@ class _ParkedIntake(_PrivateQueueCustody):
 
     @contextmanager
     def _existing_transaction(self, fd, marker, *, links=1, before_commit=None, adopting=False, authorize_commit=None,
-                              settling=False, sealed_queue_revision=None, pre_send=False, capture_commit=None):
+                              settling=False, sealed_queue_revision=None, authorize_migration=None, capture_commit=None):
+        pre_send = authorize_migration is not None
         _require(not adopting or (before_commit is not None and authorize_commit is not None), ADOPTION_HELD)
         _require(not settling or adopting, ADOPTION_HELD)
         _require(sealed_queue_revision is None or settling, ADOPTION_HELD)
@@ -1264,7 +1265,8 @@ class _ParkedIntake(_PrivateQueueCustody):
                 version = self._check_queue(connection, marker)
                 expected = PRIVATE_PRE_SEND_PREDECESSORS if pre_send else (PRIVATE_ADOPTION_VERSION,)
                 _require(not settling or version in expected, _QUEUE_CUSTODY)
-                yield Store(self.path, _prepared_connection=connection), connection, version
+                migration_scope = (marker, version, authorize_migration) if pre_send else None
+                yield Store(self.path, _prepared_connection=connection, _pre_send_migration_scope=migration_scope), connection, version
                 self._check_existing(fd, marker, links, check_authority=not adopting)
                 if adopting:
                     journal = _private_entry(self.directory, _QUEUE_NAME + "-journal")

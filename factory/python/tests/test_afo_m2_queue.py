@@ -141,6 +141,13 @@ def test_pre_send_schema_reference_only_allows_the_parked_close_projection(repo,
     with closing(sqlite3.connect(tmp_path / "file.sqlite3")) as connection:
         with pytest.raises(QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
             Store._migrate(connection, through=VERSION, _settlement_writer=VERSION)
+        Store._migrate(connection, through=10)
+        connection.execute("INSERT INTO afo_control VALUES (?,?,?,?)", (PRIVATE_INTAKE_OWNER, "test", stamp,
+                                                                          CONDUCTOR_EVENT_PRODUCER))
+        store = Store(tmp_path / "file.sqlite3", _prepared_connection=connection)
+        with pytest.raises(QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+            store._migrate_private_pre_send_in(connection)
+        assert connection.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0] == 10
 
 
 def test_intake_pins_the_manifest_is_idempotent_and_detects_conflicts(repo):

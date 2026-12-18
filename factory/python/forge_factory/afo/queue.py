@@ -892,7 +892,7 @@ def _reject_private_queue(path):
 
 class Store:
     def __init__(self, path: Path | None = None, producer: str = CONDUCTOR_EVENT_PRODUCER, *, must_exist: bool | None = None,
-                 _prepared_connection: sqlite3.Connection | None = None):
+                 _prepared_connection: sqlite3.Connection | None = None, _pre_send_migration_scope=None):
         import os
 
         if must_exist is not None and type(must_exist) is not bool:
@@ -905,6 +905,7 @@ class Store:
         self.path = Path(path or default_path())
         self.producer = producer
         self._prepared_connection = _prepared_connection
+        self._pre_send_migration_scope = _pre_send_migration_scope
         if _prepared_connection is not None:
             return
         _reject_private_queue(self.path)
@@ -987,8 +988,12 @@ class Store:
         target = PRIVATE_ENDED_SETTLEMENT_VERSION if ended else PRIVATE_SETTLEMENT_VERSION
         self._migrate(c, through=target, _settlement_writer=target)
 
-    def _migrate_private_pre_send_in(self, c, *, marker, version, authorize):
-        if (c is not self._prepared_connection or not c.in_transaction or version not in PRIVATE_PRE_SEND_PREDECESSORS
+    def _migrate_private_pre_send_in(self, c):
+        # Only the retained private queue's exclusive transaction attaches this proof callback.
+        if c is not self._prepared_connection or not c.in_transaction or self._pre_send_migration_scope is None:
+            raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+        marker, version, authorize = self._pre_send_migration_scope
+        if (version not in PRIVATE_PRE_SEND_PREDECESSORS
                 or [row[0] for row in c.execute("SELECT version FROM afo_schema_version ORDER BY version LIMIT ?",
                                                 (private_pre_send_schema.VERSION + 1,))]
                 != list(range(1, version + 1))):
@@ -997,6 +1002,7 @@ class Store:
         if owner is None or owner[0] != marker.decode():
             raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
         authorize()
+        self._pre_send_migration_scope = None
         self._migrate(c, through=private_pre_send_schema.VERSION, _pre_send_writer=_PRE_SEND_MIGRATION)
 
     def _check_existing(self):

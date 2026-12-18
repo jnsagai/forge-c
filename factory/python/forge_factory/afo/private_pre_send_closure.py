@@ -170,10 +170,12 @@ def _worker_authority(custody, ref, archived=None):
         marker = canonical(archived["enrollment"]) + b"\n"
         data = archived["policy"]
     enrollment = prepared._object(marker, prepared.LIMIT, FENCED)
+    history = enrollment.get("historical")
+    _require(isinstance(history, dict) and isinstance(history.get("policy"), str)
+             and isinstance(history.get("manifest"), dict))
     manifest, _, issued_ms, _ = cohort.historical_scope({cohort.MARKER: marker}, identity.worker_manifest_sha256)
     deadline, _, _ = prepared._check_worker_manifest(custody.snapshot, custody.manifest, custody.order,
                                                      identity.detail, manifest)
-    history = enrollment["historical"]
     _require(isinstance(ref, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{1,127}", ref) is not None
              and isinstance(data, dict) and not policy.schema_errors(data) and not policy.floor_violations(data)
              and data["mode"] in ("PILOT", "ACTIVE") and data["authorization_ref"] == ref
@@ -736,7 +738,8 @@ def _write_closed(custody, revision, journal, worker_ref, original, authority, c
         recheck_authority()
 
     check_predecessor()
-    with writer._existing_transaction(custody.fd, custody.marker, adopting=True, settling=True, pre_send=True,
+    with writer._existing_transaction(custody.fd, custody.marker, adopting=True, settling=True,
+                                      authorize_migration=check_predecessor,
                                       sealed_queue_revision=revision, before_commit=before_commit,
                                       authorize_commit=recheck_authority, capture_commit=capture_commit) as (store, connection, version):
         check_predecessor()
@@ -744,7 +747,7 @@ def _write_closed(custody, revision, journal, worker_ref, original, authority, c
         _require(predecessor == original)
         recheck_authority()
         raw, receipt_sha = _project_closure(custody, predecessor, authority)
-        store._migrate_private_pre_send_in(connection, marker=custody.marker, version=version, authorize=check_predecessor)
+        store._migrate_private_pre_send_in(connection)
         _commit_projection(store, connection, raw, receipt_sha)
     return receipt_sha
 

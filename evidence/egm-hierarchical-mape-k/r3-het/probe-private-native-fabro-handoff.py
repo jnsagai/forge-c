@@ -1004,16 +1004,27 @@ def rehearse_file_pre_send_closure(root, primary, peer, data, outcome, *, failur
     if binding_state is not None:
         assert booked and not staged.exists() and not final.exists()
         reservation = json.loads(job[0])
-        target = final if binding_state == "PUBLISHED" else staged
         fields = ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")
-        target.write_bytes(canonical({name: reservation[name] for name in fields}))
-        target.chmod(0o400)
-        if binding_state == "LINKED":
-            os.link(staged, final)
+        binding = {name: reservation[name] for name in fields}
+        with _directory(run_directory) as directory:
+            if binding_state == "PUBLISHED":
+                assert product_job.install(workspace, binding, run_directory_fd=directory)
+            else:
+                operation = "link" if binding_state == "STAGED" else "unlink"
+                with patch.object(os, operation, side_effect=InterruptedError("fixture binding publication stopped")) as boundary:
+                    try:
+                        product_job.install(workspace, binding, run_directory_fd=directory)
+                    except InterruptedError:
+                        assert boundary.call_count == 1
+                    else:
+                        raise AssertionError("binding publication did not reach the requested interruption")
+        assert staged.exists() == (binding_state != "PUBLISHED")
+        assert final.exists() == (binding_state != "STAGED")
 
     def fingerprint():
         scope = _historical_fingerprint(root, detail, journal, envelope)
-        for path in (staged, final, detail / "stages"):
+        for path in (staged, final, detail / "stages", root / "authority/revoked.txt", root / "authority/product/revoked.txt",
+                     root / "authority/afo.yaml", root / "authority/product/afo.yaml"):
             if path.exists():
                 info = path.stat()
                 scope[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_ctime_ns,
@@ -1139,6 +1150,17 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
         sample = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=window_us)
         assert invoke("read-only", 2, at=sample - timedelta(microseconds=1)) == held
         assert fingerprint() == before
+        enrollment = worker / swe3_preflight_cohort.MARKER
+        saved = enrollment.read_bytes()
+        malformed = json.loads(saved)
+        malformed["historical"]["policy"] = 1
+        enrollment.write_bytes(canonical(malformed) + b"\n")
+        try:
+            current = fingerprint()
+            assert invoke("read-only", 2) == held
+            assert fingerprint() == current
+        finally:
+            enrollment.write_bytes(saved)
     elif authority.startswith("revoke"):
         assert invoke("read-only", 2) == held
         assert fingerprint() == before
@@ -1147,6 +1169,7 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
         ref = launch["request"]["authorization_ref"] if product else FIXTURE_WORKER_GRANT
         assert not retired_list.exists()
         retired_list.write_text(ref + " # fixture revokes enrolled authority\n")
+        before = fingerprint()
     faults = {}
     if failures:
         assert invoke("final-clock-regression", 2) == held
