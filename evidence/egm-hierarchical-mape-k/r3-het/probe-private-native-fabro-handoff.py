@@ -4189,6 +4189,7 @@ def rehearse_private_cancel_dialect(root, detail, journal, envelope, intent, ins
     total_posts = 0
     raced = durable in ("race-success", "race-failure")
     stage_mode = None
+    stage_created = False
     fixture_cleanup = False
     queue_path = root / "conductor/private-prepared.sqlite3"
     auth_sha = sha256_file(root / "cli-home/.fabro/auth.json")
@@ -4284,6 +4285,9 @@ def rehearse_private_cancel_dialect(root, detail, journal, envelope, intent, ins
                 # the already reserved cancellation ordinal. Only the fixture
                 # output directory permissions are changed.
                 directory = detail / "stages"
+                if not directory.exists():
+                    directory.mkdir(mode=0o700)
+                    stage_created = True
                 stage_mode = directory.stat().st_mode & 0o777
                 directory.chmod(0o500)
             assert release_gate is not None
@@ -4312,6 +4316,8 @@ def rehearse_private_cancel_dialect(root, detail, journal, envelope, intent, ins
     finally:
         if stage_mode is not None:
             (detail / "stages").chmod(stage_mode)
+            if stage_created:
+                (detail / "stages").rmdir()
     exact_terminal = observe_run(instance, expected, token=primary[2], returned_id=chosen.run_id, terminal_evidence=True)
     def peer_terminal():
         row = peer[4].get_run(peer_run)
@@ -4460,7 +4466,7 @@ if fault in ("before-commit", "after-commit", "commit-unknown"):
         with connection(*args, **kwargs) as c:
             yield c if kwargs.get("readonly") else CommitFault(c)
     prepared._private_connection = wrapped_connection
-if fault in ("missing-terminal", "foreign-observation", "missing-observation", "changed-refresh"):
+if fault in ("missing-terminal", "foreign-observation", "missing-observation", "partial-success", "changed-refresh"):
     observe = terminal.observe_run
     observed = []
     def observed_fault(*args, **kwargs):
@@ -4474,6 +4480,8 @@ if fault in ("missing-terminal", "foreign-observation", "missing-observation", "
             return replace(result, terminal=None)
         if fault == "missing-observation":
             return None
+        if fault == "partial-success":
+            return replace(result, native_state="succeeded", terminal=replace(result.terminal, reason="partial_success", intake=None))
         if len(observed) == 1:
             # Initially fresh enough for the native proof, then expire before
             # the guarded refresh and change the immutable terminal evidence.
@@ -4538,7 +4546,7 @@ def rehearse_cancel_terminal(executable, root, envelope, detail, journal, before
     controls = {}
     sidecar = queue_path.with_name(queue_path.name + "-journal")
     if case in ("controls", "adopted-controls"):
-        for fault in ("missing-terminal", "foreign-observation", "missing-observation", "changed-refresh", "selected-revision-change"):
+        for fault in ("missing-terminal", "foreign-observation", "missing-observation", "partial-success", "changed-refresh", "selected-revision-change"):
             refused, trace = _invoke_cancel_terminal(executable, root, envelope, before, expected=2, fault=fault)
             assert refused == held and trace["fault_reached"] and snapshot("cancel-terminal-refused-" + fault) == before, (refused, trace)
             assert _historical_fingerprint(root, detail, journal, envelope) == protected
@@ -4575,6 +4583,7 @@ def rehearse_cancel_terminal(executable, root, envelope, detail, journal, before
     receipt, = [row for row in new if row[1] == "PRIVATE_PREPARED_NATIVE_CANCEL_SETTLEMENT"]
     settled = json.loads(receipt[2])
     assert receipt[3] == reply["settlement_sha256"] == digest(settled) and settled["terminal_proof"]["native_reason"] == native["cancel_native_terminal"]
+    assert settled["predecessor_version"] == (13 if case in ("adopted", "adopted-controls", "commit-unknown") else 12)
     assert len(new) == 3 and {row[1] for row in new} == {"PRIVATE_PREPARED_NATIVE_CANCEL_SETTLEMENT", "NATIVE_TERMINAL", "QUIESCENCE"}
     assert after["afo_resource_ownership"][0][1] is None and after["afo_resource_ownership"][0][2] == before["afo_resource_ownership"][0][2]+1
     assert json.loads(after["afo_execution_liveness"][0][3])["revision"] == (4 if settled["predecessor_version"] == 12 else 5)
@@ -5201,7 +5210,7 @@ def main():
                 elif args.dispatch_intent_ack_proof or args.send_fence_proof or cre_mode or send_mode:
                     intent_mode = "acknowledged"
                 adopt = (args.native_adopt_proof or terminal_proof or args.private_native_cancel_proof == "adopted"
-                         or args.private_native_cancel_terminal_proof in ("adopted", "adopted-controls"))
+                         or args.private_native_cancel_terminal_proof in ("adopted", "adopted-controls", "commit-unknown"))
                 durable_cancel = args.private_native_cancel_proof or {"uncertain": "lost-response", "missing-result": "result-precommit",
                                                                      "controls": "unadopted", "adopted-controls": "adopted",
                                                                      "after-commit": "unadopted", "commit-unknown": "adopted"}.get(
