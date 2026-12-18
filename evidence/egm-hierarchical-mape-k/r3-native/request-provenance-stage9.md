@@ -148,3 +148,63 @@ The final exact Omniverse2 isolated regression on `2678f25888d359bd1e21ef32b5272
 - The CPU was pinned to cores 20–23, `CUDA_VISIBLE_DEVICES` was empty and model calls were 0.
 
 **Not established.** This qualifies deterministic, model-free rework origin authority within the scoped contract. It does not establish C2a.3b task-note outcomes, historical signed authority, arm/oracle/timing accounting, model-bearing CPU generation, or EXP-001 efficacy.
+
+## C2a.3b order-local immutable experimental task notes
+
+**Scope.** Experimental native task notes:
+- take the next order-local note attempt, instead of reusing the protected per-job visit ordinal;
+- are published once and never replace an existing note;
+- carry the registry's own identity of their registration and, when VALID, the seal of the receipt written right after them.
+
+Ordinary notes are unchanged. The frozen [C2a.3b contract revision 3](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/native-experiment-accounting.md) records the design and the accounting rule that C2a.4 must implement: typed note outcomes `NOTED`, `ABSENT` and `CONFLICTING`, and receipt attribution by `receipt_sha256`.
+
+**Review history.** The [Stage 9 report](c2a3b-stage9/implementation_readiness_report.md) records every finding and its resolution.
+- **Revision 1 (`f1162c0b`).** Both Stage 9 reviewers held it:
+  - readiness found 1 Blocker, 2 Majors and 7 Nits;
+  - codebase found 1 Blocker, 5 Majors and 7 Nits.
+
+  Both Blockers were the same: the integration re-attempts were promoted from the draft without a call. Codebase also asked to reuse `durable.immutable_bytes` and the registry's `registration_sha256`.
+- **Revision 2 (`d2d9b55c`).** The bounded re-audit held it with 2 Majors:
+  - a `packet` join is not unique;
+  - a backslash-n bytes literal would break the non-raw script string.
+- **Revision 3 (`15dfd17f`).** It resolves both Majors and proceeds under the bounded rule.
+
+**Implementation.** Commit `d70e8e5c` changes `swe3_tasks.py`:
+- `last_note_attempt`, now shared by `first_visit` and the experimental numbering;
+- `save_note`, which calls `immutable_bytes` with mode 0600 for experimental notes and `save` otherwise;
+- the experimental note identity fields `native_job_id`, `protected_visit` and `native_registration_sha256`;
+- the VALID `receipt_sha256` binding.
+
+**Tests.**
+- **Unit tests** cover:
+  - the parser: other keys, receipts and staging files are ignored;
+  - publication: new, replay, collision, and ordinary replacement.
+- **Batch test.** Protected ordinal 1 is used on every call, which emulates a fresh job per stage invocation. It checks that:
+  - the notes are `visit-1` to `visit-k`;
+  - the `native_retry` budget sequence is unchanged;
+  - the identity fields and registration digest are correct;
+  - no note goes through the replacing `save`, including WAITING_FOR_GATEWAY;
+  - ordinary notes carry none of the new fields.
+- **Signed grouped `rework` mode.** Three steps after the 26 C2a.3a cases, through the real TaskRunner, adapter, registry and mission ledger:
+  1. the first note's fields and receipt binding;
+  2. a fresh attempt over two existing notes publishes `visit-4` with protected ordinal 2, leaving earlier notes byte-identical;
+  3. a forced collision is refused with `IMMUTABLE_ARTIFACT_CHANGED`, leaving `visit-1` unchanged, with the request registered and charged and its outcome unpublished.
+
+**Independent review.** A fresh Goldfish source review of `d70e8e5c` returned [ACCEPT](c2a3b-stage9/source_review_report.md), with 0 Blockers and 0 Majors. Two Nits are resolved in ``6656e3ca``:
+- the absent identity fields are now asserted;
+- the case comment is updated.
+
+Accepted residuals:
+- in step 2, the mode and link checks also hold for `save`;
+- `expect_capture` locates notes by the protected ordinal, which works only because every `neg-*` key is fresh.
+
+**Qualification.** All runs used CPU cores 20–23, an empty `CUDA_VISIBLE_DEVICES`, and no model calls.
+- `d70e8e5c`: the 8-file command passed 765/765 with zero failures, errors or skips (both grouped cases ran) in 681.2 s. JUnit SHA-256 `1c2c571236adfc635134a76202c4f99963a5f7d010c4188607d92a6c7f583f08`.
+- Final exact run on ``6656e3ca19a6419e9ffe24e357a58a1d627336ab``: 765/765 tests passed in 1273.1 s with zero failures, errors or skips; the signed grouped experiment case took 1032.2 s. JUnit `remote-c2a3b-6656e3ca-20261218T195256Z.xml`, SHA-256 `1564b456cbb24f3c6f9ddd2277ebe82792e3dd990d4683ecdcd699f53a57b54c`. `validate_design` passed 15/15 and SDD-1 passed 14 requirements.
+
+**Not established.** This qualifies deterministic, model-free task-note identity and no-replacement publication within the scoped contract. It does not establish:
+- the C2a.4 projector that applies the note-outcome rule;
+- historical signed authority;
+- arm, oracle or timing accounting;
+- model-bearing CPU generation;
+- EXP-001 efficacy.
