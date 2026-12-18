@@ -53,3 +53,34 @@ Each finding below is resolved in "C2a.3a frozen implementation contract (revisi
 - The remaining production-behaviour risk was the CPU entry condition. Revision 2 confines it to the CPU profile and requires byte-identical regressions for ordinary CPU jobs and for GPU.
 
 **Next:** one bounded Stage 9 re-audit of revision 2 (EGM allows at most one re-run), then implementation.
+
+## Bounded Stage 9 re-audit of revision 2 (`993c2bcf`)
+
+Fresh `egm-implementation-readiness` and `egm-codebase-details` Goldfish reviewers both returned **HOLD**:
+- readiness: 1 Blocker, 6 Majors, 6 Nits;
+- codebase: 4 Majors, 6 Nits.
+
+Both confirmed every integration point:
+- line references;
+- copy marker and progress-root formats;
+- the seal and wrapper equations;
+- `runner.ws == job["workspace"]`;
+- binding mode 0400 kept by `copytree`;
+- refusal-row placement;
+- test-double compatibility.
+
+Revision 3 resolves the findings:
+
+| Finding | Resolution in revision 3 |
+| --- | --- |
+| Test harness structure undetermined (Blocker) | New `"rework"` mode of the existing embedded signed script, after `"bind"`/`"restart"`, run from the committed worktree. Exact steps, task ids, fixture values, the mutate/restore rule, a 600 s timeout and a reported case count |
+| Capture cases cannot show "no registration" | Separate prepare-stage and capture-stage tables with distinct expected states: registration present for capture, no pins or ledger row, note `refusal_code`, `ValueError` |
+| Positive scope equality impossible (cached receipts) | Distinct task ids for each n and role; equality only on static fields |
+| "Silent → earlier text applies" re-imports requirements | Revision 3 is complete; an explicit disposition list covers `load_order`, complete binding values, canonical origin, origin bytes and the selected candidate |
+| Parse/read bound (16 KiB default would refuse real wrappers) | `_rework_read` uses `MAX_BYTES` for read and parse; the fixture's independent-review wrapper is larger than 16 KiB |
+| `D/stages` unchecked | Added to checks 2 and 7 |
+| Regression "identical bytes" not executable | Replaced by a `_native_entry` unit truth table plus the ordinary `origin_ws` `None` assertion; `structured.py` is no longer changed |
+| Command incomplete (skips, variables, SDD-1, commit) | Full procedure: environment, clean-commit precondition, junit zero-skip assertion for grouped admission, SDD-1 |
+| Nits | `BINDING` constant; named `_rework_read`/`_rework_dir`; `_revision` reused for files and directories; `os.getuid()` as in existing custody code; P9 missing copied binding; K3 location corrected; P1 description; non-string registration values refused before `Path()` |
+
+The EGM re-audit allowance is used. Revision 3 proceeds to implementation. The fresh Goldfish source review of the exact implementation commit is the next independent gate.
