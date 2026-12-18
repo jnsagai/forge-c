@@ -311,6 +311,40 @@ class _Snapshot:
         _require(optional or raw is not None, INPUT_CHANGED)
         return raw
 
+    def _read_private_intent(self, authority_fd, expected_raw, *, expected_revision=None, sync=False):
+        path = self.root / "authority/operations.json"
+        directory = os.fstat(authority_fd)
+        _require(self.directories[path.parent] == _identity(directory) and stat.S_ISDIR(directory.st_mode)
+                 and stat.S_IMODE(directory.st_mode) == 0o700 and directory.st_uid == os.getuid(), AUTHORITY_CHANGED)
+        _require(path in self.files, AUTHORITY_CHANGED)
+        limit = self.files[path][2]
+        fd = os.open(path.name, FILE_FLAGS, dir_fd=authority_fd)
+        with os.fdopen(fd, "rb") as stream:
+            info = os.fstat(fd)
+            _private_file(info, code=AUTHORITY_CHANGED)
+            revision = _revision(info)
+            _require(info.st_size <= limit and (expected_revision is None or revision == expected_revision), AUTHORITY_CHANGED)
+            raw = stream.read(limit + 1)
+            _require(len(raw) == info.st_size and raw == expected_raw, AUTHORITY_CHANGED)
+            if sync:
+                os.fsync(fd)
+                os.fsync(authority_fd)
+            _require(_revision(os.fstat(fd)) == revision
+                     and _revision(os.stat(path.name, dir_fd=authority_fd, follow_symlinks=False)) == revision, AUTHORITY_CHANGED)
+        return revision
+
+    def verify_private_intent(self, authority_fd, original, *, sync=False):
+        path = self.root / "authority/operations.json"
+        _require(self.files.get(path) == original, AUTHORITY_CHANGED)
+        self._read_private_intent(authority_fd, original[1], expected_revision=original[0], sync=sync)
+
+    def rebind_private_intent(self, authority_fd, original, expected_raw):
+        """Accept only the exact own intent replacement; retain all other entries."""
+        path = self.root / "authority/operations.json"
+        _require(self.files.get(path) == original, AUTHORITY_CHANGED)
+        revision = self._read_private_intent(authority_fd, expected_raw)
+        self.files[path] = (revision, expected_raw, *original[2:])
+
     def archive_files(self, root):
         found, pending = set(), [root]
         while pending:
@@ -2467,6 +2501,8 @@ class _HistoricalCustody:
     order: dict
     control: dict
     journal_revision: tuple
+    intent: Intent
+    authority_fd: int
 
     def verify_operations_lock(self):
         lock = self.owner.root / "authority/operations.lock"
@@ -2550,7 +2586,8 @@ def _retained_historical_custody(root, source, envelope, *, expected_selection=N
 
         owner = _PrivateQueueCustody(root, root_fd, directory, identity, envelope, verify)
         fd, marker = stack.enter_context(owner._enrolled_queue())
-        custody = _HistoricalCustody(owner, fd, marker, snapshot, journal, manifest, order, control, _revision(os.fstat(journal.fd)))
+        custody = _HistoricalCustody(owner, fd, marker, snapshot, journal, manifest, order, control, _revision(os.fstat(journal.fd)),
+                                    intent, authority_fd)
         if expected_selection is not None:
             _require_private_stop_selection(custody, expected_selection)
         yield custody

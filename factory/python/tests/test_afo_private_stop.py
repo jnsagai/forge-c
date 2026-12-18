@@ -7,9 +7,10 @@ from types import MethodType, SimpleNamespace
 
 import pytest
 
-from forge_factory.afo import conductor, watchdog, private_stop as stop
+from forge_factory.afo import conductor, operations, watchdog, private_stop as stop
 from forge_factory.afo import private_prepared_launch as prepared
-from forge_factory.afo.durable import Refused
+from forge_factory.afo.durable import Refused, canonical
+from forge_factory.common import REPO_ROOT
 from forge_factory.afo import private_unadopted_terminal as unadopted
 from forge_factory.reliability.recovery import RecoveryError
 
@@ -147,6 +148,7 @@ def test_terminal_observation_carries_exact_run_and_new_selection(monkeypatch, v
     second = _selection(version, stop.REPLAY if version == 19 else stop.CANCEL)
     selections = []
     actions = []
+    publications = []
 
     def select(*args, expected_control=None):
         selections.append(expected_control)
@@ -160,9 +162,12 @@ def test_terminal_observation_carries_exact_run_and_new_selection(monkeypatch, v
 
     monkeypatch.setattr(stop, "_select", select)
     monkeypatch.setattr(stop, "_call", call)
-    assert _reconcile() == {"status": stop.PENDING, "settled": False, "operation": route, "action_result": _action("NATIVE_SETTLED")}
+    monkeypatch.setattr(stop, "_publish_effective_stop", lambda *args: publications.append(args))
+    assert _reconcile() == {"status": stop.SETTLED, "settled": True, "operation": route, "action_result": _action("NATIVE_SETTLED")}
     assert selections == [None, first.expected.control_sha256]
     assert actions == [(stop.CANCEL, first, None), (route, second, RUN)]
+    expected_version = {12: 17, 13: 15, 18: 19, 19: 19}[version]
+    assert publications == [(ROOT, SOURCE, ENVELOPE, GRANT, first.expected.control_sha256, expected_version, _action("NATIVE_SETTLED"))]
 
 
 @pytest.mark.parametrize("changed", ["resume", "scope-error", "new-sidecar", "absence", "foreign-result"])
@@ -433,3 +438,202 @@ def test_private_cli_uses_same_scope_and_never_ordinary_path(monkeypatch, capsys
     with pytest.raises(SystemExit) as invalid:
         main(["--reconcile-private-stop"])
     assert invalid.value.code == 2
+
+
+@pytest.fixture
+def private_intent(tmp_path):
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    authority = root / "authority"
+    authority.mkdir(mode=0o700)
+    intent = operations.Intent(authority / "operations.json")
+    intent.set("RUNNING", actor="fixture", reason="initialize", initialize=True)
+    intent.set("STOPPED", actor="fixture", reason="explicit private stop")
+    lock_info = intent.path.with_suffix(".lock").stat()
+    identity = SimpleNamespace(operations_lock_id=(lock_info.st_dev, lock_info.st_ino), operations_epoch=1,
+                               order_id="afo-fixture")
+    protected = authority / "protected"
+    protected.write_bytes(b"fixture original evidence")
+    protected.chmod(0o600)
+
+    @contextmanager
+    def retained():
+        snapshot = prepared._Snapshot(root)
+        with snapshot.directory(authority) as authority_fd:
+            with intent.lock(blocking=False, dir_fd=authority_fd, lock_identity=identity.operations_lock_id):
+                snapshot.read(intent.path, code=prepared.AUTHORITY_CHANGED)
+                control = prepared._historical_control(snapshot, intent, identity, authority_fd, REPO_ROOT)
+                snapshot.read(protected)
+
+                def verify(revision):
+                    assert revision == (1, 2)
+                    snapshot.recheck()
+
+                yield SimpleNamespace(intent=intent, authority_fd=authority_fd, snapshot=snapshot, control=control,
+                                      owner=SimpleNamespace(evidence=identity), verify=verify)
+
+    return intent, retained, protected
+
+
+def _native_ack(*, replayed=False, disposition="BLOCKED", run=RUN):
+    return {"status": "NATIVE_SETTLED", "run_id": run, "disposition": disposition,
+            "settlement_sha256": "a" * 64, "replayed": replayed}
+
+
+def _native_projection(custody):
+    return stop._stable_stop_projection(custody, 19, _native_ack(), _native_ack(replayed=True))
+
+
+def test_stable_projection_requires_exact_historical_receipt_and_drops_replay_bit(private_intent):
+    _, retained, _ = private_intent
+    with retained() as custody:
+        expected = {"settled": True, "scope": "PRIVATE_PREPARED_NATIVE", "control_id": custody.control["control_id"],
+                    "operations_epoch": custody.control["epoch"], "order_id": "afo-fixture", "queue_version": 19,
+                    "receipt_kind": "NATIVE_SETTLEMENT", "receipt_sha256": "a" * 64, "disposition": "BLOCKED", "run_id": RUN}
+        assert _native_projection(custody) == expected
+        assert stop._stable_stop_projection(custody, 19, _native_ack(replayed=True), _native_ack(replayed=True)) == expected
+        for change in ({"run_id": "other"}, {"settlement_sha256": "b" * 64}, {"disposition": "QUALIFICATION_RECORDED"},
+                       {"replayed": False}, {"extra": "field"}):
+            with pytest.raises(Refused, match=stop.PROJECTION_UNVERIFIED):
+                stop._stable_stop_projection(custody, 19, _native_ack(), {**_native_ack(replayed=True), **change})
+        original_v14 = _native_ack(disposition="QUALIFICATION_RECORDED")
+        assert stop._stable_stop_projection(custody, 14, original_v14, {**original_v14, "replayed": True})["disposition"] == "QUALIFICATION_RECORDED"
+        closure = {"status": "PRIVATE_ORDER_CLOSED", "order_id": "afo-fixture", "disposition": "BLOCKED",
+                   "closure_sha256": "b" * 64, "replayed": False}
+        projection = stop._stable_stop_projection(custody, 16, closure, {**closure, "replayed": True})
+        assert projection["receipt_kind"] == "PRE_SEND_CLOSURE" and projection["run_id"] is None
+
+
+def test_effective_stop_changes_only_derived_fields_and_replays_durably(private_intent, monkeypatch):
+    intent, retained, protected = private_intent
+    before = intent.read()
+    with retained() as custody:
+        original_entries = dict(custody.snapshot.files)
+        projection = _native_projection(custody)
+        stop._write_effective_stop(REPO_ROOT, custody, (1, 2), projection)
+        assert intent.read() == {**before, "effective_stop": True, "stop_settlement": projection}
+        assert all(custody.snapshot.files[path] == entry for path, entry in original_entries.items() if path != intent.path)
+        assert custody.snapshot.files[intent.path][1] == canonical(intent.read())
+        assert protected.read_bytes() == b"fixture original evidence"
+        sealed = (intent.path.stat().st_ino, intent.path.read_bytes())
+        real_sync = os.fsync
+        synced = []
+
+        def observed_sync(fd):
+            synced.append(os.readlink(f"/proc/self/fd/{fd}"))
+            return real_sync(fd)
+
+        monkeypatch.setattr(os, "fsync", observed_sync)
+        stop._write_effective_stop(REPO_ROOT, custody, (1, 2), projection)
+        assert str(intent.path) in synced and str(intent.path.parent) in synced
+        assert (intent.path.stat().st_ino, intent.path.read_bytes()) == sealed
+        with pytest.raises(Refused, match=stop.PROJECTION_UNVERIFIED):
+            stop._write_effective_stop(REPO_ROOT, custody, (1, 2), {**projection, "receipt_sha256": "b" * 64})
+        assert (intent.path.stat().st_ino, intent.path.read_bytes()) == sealed
+
+
+@pytest.mark.parametrize("boundary", ["before-replace", "after-replace", "directory-fsync"])
+def test_effective_stop_publication_uncertainty_recovers_without_second_write(private_intent, monkeypatch, boundary):
+    intent, retained, _ = private_intent
+    original = intent.path.read_bytes()
+    real_replace, real_fsync = os.replace, os.fsync
+    with retained() as custody:
+        projection = _native_projection(custody)
+
+        def replace_fault(source, destination, *args, **kwargs):
+            if destination != intent.path.name:
+                return real_replace(source, destination, *args, **kwargs)
+            if boundary == "before-replace":
+                raise OSError("fixture before replace")
+            real_replace(source, destination, *args, **kwargs)
+            if boundary == "after-replace":
+                raise OSError("fixture after replace")
+
+        def sync_fault(fd):
+            if boundary == "directory-fsync" and fd == custody.authority_fd:
+                raise OSError("fixture uncertain directory fsync")
+            return real_fsync(fd)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(os, "replace", replace_fault)
+            patch.setattr(os, "fsync", sync_fault)
+            with pytest.raises(OSError):
+                stop._write_effective_stop(REPO_ROOT, custody, (1, 2), projection)
+        assert not list(intent.path.parent.glob(".intent-*"))
+    committed = boundary != "before-replace"
+    assert intent.read()["effective_stop"] == committed
+    assert (intent.path.read_bytes() != original) == committed
+    sealed = (intent.path.stat().st_ino, intent.path.read_bytes())
+    with retained() as custody:
+        if committed:
+            def again_fails(fd):
+                if fd == custody.authority_fd:
+                    raise OSError("fixture fsync still unavailable")
+                return real_fsync(fd)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(os, "fsync", again_fails)
+                with pytest.raises(OSError):
+                    stop._write_effective_stop(REPO_ROOT, custody, (1, 2), projection)
+            assert (intent.path.stat().st_ino, intent.path.read_bytes()) == sealed
+        stop._write_effective_stop(REPO_ROOT, custody, (1, 2), projection)
+        assert intent.read()["effective_stop"] is True and intent.read()["stop_settlement"] == projection
+        if committed:
+            assert (intent.path.stat().st_ino, intent.path.read_bytes()) == sealed
+
+
+def test_intent_preimage_change_refuses_before_atomic_replace(private_intent, monkeypatch):
+    intent, retained, _ = private_intent
+    original = intent.path.read_bytes()
+    real_sync = os.fsync
+    with retained() as custody:
+        projection = _native_projection(custody)
+
+        def disturb_preimage(fd):
+            real_sync(fd)
+            if "/.intent-" in os.readlink(f"/proc/self/fd/{fd}"):
+                intent.path.write_bytes(original + b" ")
+
+        monkeypatch.setattr(os, "fsync", disturb_preimage)
+        with pytest.raises(Refused):
+            stop._write_effective_stop(REPO_ROOT, custody, (1, 2), projection)
+        assert intent.path.read_bytes() == original + b" "
+        assert not list(intent.path.parent.glob(".intent-*"))
+
+
+def test_effective_stop_publication_matches_fresh_successor_schema_and_control(monkeypatch):
+    selected = _selection(19, stop.REPLAY).expected
+    custody = SimpleNamespace(verify=lambda revision: None, control={"epoch": 2, "control_id": "control-fixture"},
+                              owner=SimpleNamespace(evidence=SimpleNamespace(order_id="afo-fixture")))
+    publications = []
+
+    @contextmanager
+    def retained(*args, **kwargs):
+        yield custody
+
+    monkeypatch.setattr(prepared, "_retained_historical_custody", retained)
+    monkeypatch.setattr(prepared, "_private_stop_selection", lambda *args: selected)
+    monkeypatch.setattr(prepared, "_require_private_stop_selection", lambda *args: None)
+    monkeypatch.setattr(stop, "_read_stop_successor", lambda *args: (19, _native_ack(replayed=True)))
+    monkeypatch.setattr(stop, "_write_effective_stop", lambda *args: publications.append(args))
+    for changed_control, changed_version in ((True, False), (False, True)):
+        with pytest.raises(Refused, match=stop.PROJECTION_UNVERIFIED):
+            stop._publish_effective_stop(ROOT, SOURCE, ENVELOPE, GRANT,
+                                        "b" * 64 if changed_control else selected.control_sha256,
+                                        15 if changed_version else 19, _native_ack())
+    assert not publications
+    stop._publish_effective_stop(ROOT, SOURCE, ENVELOPE, GRANT, selected.control_sha256, 19, _native_ack())
+    assert len(publications) == 1 and publications[0][-1]["receipt_sha256"] == "a" * 64
+
+
+def test_publication_uncertainty_never_claims_effective_stop(monkeypatch):
+    selection = _selection(19, stop.REPLAY)
+    monkeypatch.setattr(stop, "_select", lambda *args, **kwargs: selection)
+    monkeypatch.setattr(stop, "_call", lambda *args, **kwargs: _native_ack(replayed=True))
+
+    def unavailable(*args):
+        raise OSError("fixture publication acknowledgment lost")
+
+    monkeypatch.setattr(stop, "_publish_effective_stop", unavailable)
+    assert _reconcile() == {"status": stop.ATTENTION, "settled": False, "operation": "publish_effective_stop",
+                            "action_result": {"rejected": stop.PROJECTION_UNVERIFIED}}

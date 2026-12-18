@@ -622,32 +622,38 @@ def _historical_readback(source, custody, reader, version, worker_grant):
         return _settlement_result(receipt, sha, replayed=True)
 
 
-def replay_ended_private_native(root, source, envelope, worker_grant, *, expected_selection=None):
-    """Acknowledge an existing settlement under retained historical custody."""
-    from .private_prepared_launch import _retained_historical_custody, _retained_private_journal, _revision
+def _replay_ended_in_custody(source, custody, worker_grant, revision):
+    from .private_prepared_launch import _retained_private_journal
     from .private_unadopted_terminal import _unadopted_readback
     from .private_cancel_terminal import replay_cancel_terminal, select_ended_version
     from .private_cancel_schema import VERSION as CANCEL_VERSION
 
+    selected = select_ended_version(custody, revision)
+    if selected == cancel_schema.VERSION:
+        return replay_cancel_terminal(source, custody, worker_grant, revision)
+    if selected == CANCEL_VERSION:
+        raise Refused(SETTLEMENT_HELD)
+    with _read_image(custody.owner, custody.fd, custody.marker, allow_ended=True, allow_unadopted=True) as (reader, version):
+        if version == PRIVATE_UNADOPTED_SETTLEMENT_VERSION:
+            with _retained_private_journal(custody.journal) as journal:
+                receipt, sha = _unadopted_readback(source, custody, reader, journal, worker_grant)
+            result = _settlement_result(receipt, sha, replayed=True)
+        elif version in (PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION):
+            result = _historical_readback(source, custody, reader, version, worker_grant)
+        else:
+            raise Refused(SETTLEMENT_HELD)
+    custody.verify(revision)
+    return result
+
+
+def replay_ended_private_native(root, source, envelope, worker_grant, *, expected_selection=None):
+    """Acknowledge an existing settlement under retained historical custody."""
+    from .private_prepared_launch import _retained_historical_custody, _revision
+
     try:
         with _retained_historical_custody(root, source, envelope, expected_selection=expected_selection) as custody:
             revision = _revision(os.fstat(custody.fd))
-            selected = select_ended_version(custody, revision)
-            if selected == cancel_schema.VERSION:
-                return replay_cancel_terminal(source, custody, worker_grant, revision)
-            if selected == CANCEL_VERSION:
-                raise Refused(SETTLEMENT_HELD)
-            with _read_image(custody.owner, custody.fd, custody.marker, allow_ended=True, allow_unadopted=True) as (reader, version):
-                if version == PRIVATE_UNADOPTED_SETTLEMENT_VERSION:
-                    with _retained_private_journal(custody.journal) as journal:
-                        receipt, sha = _unadopted_readback(source, custody, reader, journal, worker_grant)
-                    result = _settlement_result(receipt, sha, replayed=True)
-                elif version in (PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION):
-                    result = _historical_readback(source, custody, reader, version, worker_grant)
-                else:
-                    raise Refused(SETTLEMENT_HELD)
-            custody.verify(revision)
-            return result
+            return _replay_ended_in_custody(source, custody, worker_grant, revision)
     except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, OverflowError, RuntimeError,
             subprocess.SubprocessError, yaml.YAMLError):
         return {"status": "SETTLEMENT_REQUIRED", "reason": SETTLEMENT_HELD}
