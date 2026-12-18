@@ -1302,14 +1302,28 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
             append_event(connection, audit)
             connection.execute("INSERT INTO cre_side_effects(idem_key,op_class,replay_class,status,at,receipt) VALUES (?,?,?,?,?,?)",
                                ("fixture-unrelated-upload", "artifact_upload", "NON_REPLAYABLE", "PENDING", audit["ts_utc"], None))
+            unrelated_attempt = "afo-" + ("a" * 16 if order_id != "afo-" + "a" * 16 else "b" * 16) + "-a1"
+            unrelated_key = _PRIVATE_LAUNCH_PREFIX + unrelated_attempt + ":" + "b" * 32
+            unrelated_sha = "c" * 64
+            unrelated_event = cre_events.build(
+                "cre.side_effect", unrelated_key + "|pending",
+                {"op_class": "workorder_launch", "replay_class": "NON_REPLAYABLE", "state": "PENDING", "receipt_kind": "pending"},
+                policy_sha256=load_cre_policy().sha256, correlation_id=unrelated_key, evidence_sha256=unrelated_sha,
+            )
+            append_event(connection, unrelated_event)
+            connection.execute("INSERT INTO cre_side_effects(idem_key,op_class,replay_class,status,at,receipt) VALUES (?,?,?,?,?,?)",
+                               (unrelated_key, "workorder_launch", "NON_REPLAYABLE", "PENDING", unrelated_event["ts_utc"],
+                                canonical({"kind": "pending", "binding_sha256": unrelated_sha}).decode()))
             connection.commit()
         before = fingerprint()
         refusals["unrelated-cre-effect-and-audit"] = "retained in original closure journal"
+        refusals["unrelated-private-attempt-effect-and-audit"] = "retained in original closure journal"
     if hold:
         assert invoke("read-only", 2) == held
         assert fingerprint() == before
         return {"v16_file_pending_refused_before_writer": True}
     retired_list = None
+    unrelated_revocation = None
     if authority.startswith("expire"):
         window_us = launch["expires_epoch_ms"] * 1000
         if authority == "expire-booked":
@@ -1319,6 +1333,26 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
             assert deadline_us < window_us
             window_us = deadline_us
         sample = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=window_us)
+        assert invoke("read-only", 2, at=sample - timedelta(microseconds=1)) == held
+        assert fingerprint() == before
+        worker_policy = root / "authority/afo.yaml"
+        policy_bytes = worker_policy.read_bytes()
+        alternate_policy = yaml.safe_load(policy_bytes)
+        alternate_policy["mode"] = "PILOT" if alternate_policy["mode"] == "ACTIVE" else "ACTIVE"
+        assert not policy.schema_errors(alternate_policy) and not policy.floor_violations(alternate_policy)
+        assert digest(alternate_policy) != digest(yaml.safe_load(policy_bytes))
+        worker_policy.write_text(yaml.safe_dump(alternate_policy))
+        try:
+            disturbed = fingerprint()
+            assert invoke("read-only", 2) == held
+            assert fingerprint() == disturbed
+            refusals["altered-worker-policy"] = "read-only refusal; disturbed image preserved"
+        finally:
+            worker_policy.write_bytes(policy_bytes)
+        unrelated_revocation = root / "authority/revoked.txt"
+        assert not unrelated_revocation.exists()
+        unrelated_revocation.write_text("AUTH-UNRELATED-FIXTURE\n")
+        before = fingerprint()
         assert invoke("read-only", 2, at=sample - timedelta(microseconds=1)) == held
         assert fingerprint() == before
         enrollment = worker / swe3_preflight_cohort.MARKER
@@ -1411,6 +1445,10 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
         stored = json.loads(proof[0])
         cause = "STOP" if authority == "stop" else ("EXPIRED" if authority.startswith("expire") else "REVOKED")
         assert stored["ended_cause"]["kind"] == cause
+        if unrelated_revocation is not None:
+            assert cause == "EXPIRED" and "revocations" not in stored["ended_cause"]
+            assert unrelated_revocation.read_text() == "AUTH-UNRELATED-FIXTURE\n"
+            refusals["unrelated-revocation-at-expiry"] = "read-only refusal before cutoff; exact expiry closure at cutoff"
         if retired_list is not None:
             assert stored["ended_cause"]["revocations"] == {authority.removeprefix("revoke-"): sha256_file(retired_list)}
         assert (stored["binding"]["state"] if stored["binding"] else None) == binding_state
@@ -1431,6 +1469,8 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
     intent.set("RUNNING", actor="fixture", reason="resume after proving one durable private closure")
     if retired_list is not None:
         retired_list.unlink()
+    if unrelated_revocation is not None:
+        unrelated_revocation.unlink()
     for path in (root / "authority/product/afo.yaml", root / "authority/afo.yaml", worker / swe3_preflight_cohort.MARKER):
         path.unlink()
     snapshot = fingerprint()
