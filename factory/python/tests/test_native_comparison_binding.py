@@ -161,6 +161,14 @@ def test_malformed_scope_refused(evidence, mutate):
     refuse(evidence, scope=scope)
 
 
+def test_promotion_id_bound_checked_before_ledger_access(evidence, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Invalid promotion ID reached the CRE ledger")
+
+    monkeypatch.setattr(M, "_cre_snapshot", forbidden)
+    refuse(evidence, scope={**evidence[2], "promotion_id": "p" * 107})
+
+
 def test_same_tree_alternate_commit_and_swapped_revisions_refused(evidence):
     repo, _, scope, _, _ = evidence
     git(repo, "commit", "--allow-empty", "-qm", "Alternate commit")
@@ -213,7 +221,7 @@ def test_native_cre_record_validation_independent_of_pin(evidence, case):
 
 
 @pytest.mark.parametrize("case", ["old_pin", "scope", "duplicate_names", "same_evidence", "missing_quality", "missing_speed",
-                                  "numeric_overflow", "wrong_digest", "noncanonical", "duplicate_json", "invalid_utf8",
+                                  "numeric_overflow", "float_overflow", "wrong_digest", "noncanonical", "duplicate_json", "invalid_utf8",
                                   "oversized", "nonfinite", "malformed"])
 def test_native_comparison_guards_independent_of_pin(evidence, case):
     insert(evidence)
@@ -232,6 +240,8 @@ def test_native_comparison_guards_independent_of_pin(evidence, case):
         modified["measures"][0 if case == "missing_quality" else 1]["objective"] = "speed" if case == "missing_quality" else "quality"
     elif case == "numeric_overflow":
         modified["measures"][1].update(baseline=10 ** 400, candidate=2.0)
+    elif case == "float_overflow":
+        modified["measures"][1].update(baseline=1e308, candidate=-1e308)
     modified = seal(modified)
     if case != "old_pin":
         scope["comparison_sha256"] = modified["sha256"]

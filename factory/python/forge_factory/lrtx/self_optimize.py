@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import sqlite3
 import subprocess
@@ -174,6 +175,8 @@ def verify_native_comparison_binding(repo: Path, cre_db: Path, scope: dict, comp
                                **{key: scope[key] for key in ("baseline_order", "candidate_order", *comparison_fields, "paired_items")}}
         if any(getattr(comparison, key) != value for key, value in expected_comparison.items()):
             raise ValueError("Comparison scope differs")
+        if any(isinstance(gain, float) and not math.isfinite(gain) for gain in (measure.gain() for measure in comparison.measures)):
+            raise ValueError("Comparison measure gain is not finite")
         outcome = comparison.outcome()
         return {"status": "TRACE_ONLY", "promotion": promotion, "comparison": outcome, "production_authorized": False}
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, subprocess.SubprocessError, OverflowError, RecursionError):
