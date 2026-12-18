@@ -35,6 +35,13 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
     root = cfg.stack_root
     document = fixture_document(root) if experiment else None
     if experiment:
+        # C2a.3a: the rework mode reserves about 56 model-free requests over 10-20 minutes.
+        window = datetime.now(timezone.utc) + timedelta(minutes=40)
+        document["expires_utc"] = window.isoformat()
+        for fixture_case in document["cases"]:
+            for fixture_arm in fixture_case["arms"].values():
+                fixture_arm["mission"]["limits"].update(max_requests=128,
+                                                        deadline=(window - timedelta(seconds=30)).timestamp())
         case = document["cases"][0]
         arm = case["arms"]["baseline"]
         arm.update(work_order=wo, grouped_source_ref=source_control["grouped_source_ref"])
@@ -69,7 +76,8 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
     monkeypatch.delenv("FORGE_OWNER_DEVELOPMENT_RECORD", raising=False)
     monkeypatch.delenv("FORGE_OWNER_DEVELOPMENT_SHA256", raising=False)
     now = datetime.now(timezone.utc)
-    expiry = now + timedelta(minutes=10)
+    # C2a.3a: the signed rework mode (24 single-mutation cases) needs a longer fixture window.
+    expiry = now + timedelta(minutes=45)
 
     def signed_grant(ref, policy_sha, signed_ref=None):
         value = {"schema_version": "1.0", "authorization_id": ref, "approver": "fixture",
@@ -756,7 +764,7 @@ print(json.dumps({"mode": mode, "model_calls": 0}))
         for mode in ("bind", "restart", "rework"):
             result = subprocess.run([str(cfg.python), "-B", "-c", script, order.durable_file, order.durable_sha256, mode],
                                     cwd=worktree, env=env, text=True, capture_output=True,
-                                    timeout=600 if mode == "rework" else 160)
+                                    timeout=2400 if mode == "rework" else 160)
             assert result.returncode == 0, result.stderr[-3500:]
             if mode == "rework":
                 # C2a.3a: two positive candidates, 20 prepare-stage and 4 capture-stage single mutations.

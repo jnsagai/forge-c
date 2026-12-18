@@ -343,7 +343,7 @@ A double without the `native_origin` attribute behaves like `native_origin=None`
      - Capture-stage mutations are applied by wrapping `adapter.prepare_sender` so that the mutation runs after it returns.
      - Each case asserts the expected results from the tables above, and that no visit registration exists for prepare-stage cases.
      - After every case, positive n = 2 is re-run with a fresh task id and must pass, which proves the restore.
-  6. The script prints `{"mode": "rework", "cases": <count>, "model_calls": 0}`. `fixture_launch` asserts the count and return code 0. The subprocess timeout for this mode is 600 s.
+  6. The script prints `{"mode": "rework", "cases": <count>, "model_calls": 0}`. `fixture_launch` asserts the count and return code 0. The subprocess timeout for this mode is 2400 s. The fixture signs its grants for 45 minutes and its manifest and arm missions for 40 minutes, with `max_requests` 128. The first run (`cccddd44`) showed that the existing 10-minute window and 8-request mission could not cover the roughly 56 reserved requests that the rework mode makes.
 - The existing `experiment=False` branch also asserts `prepare_sender(workspace, "fixture-task", {}, "fixture-request", origin_ws=workspace) is None`.
 
 **Procedure.** Commit the implementation first: the script needs a clean committed worktree. Then run on Omniverse2:
