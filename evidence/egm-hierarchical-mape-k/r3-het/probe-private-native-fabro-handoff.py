@@ -3490,6 +3490,7 @@ def rehearse_unadopted_terminal(executable, root, envelope, detail, journal, int
     child = '''
 import json
 import sys
+import traceback
 from datetime import UTC, datetime
 from pathlib import Path
 from forge_factory.afo import private_prepared_launch as prepared, private_unadopted_terminal as reader
@@ -3523,7 +3524,9 @@ try:
                   "run": proof.run_id, "cause": evidence.ended.cause["kind"], "history_sha256": evidence.history_sha256,
                   "receipt_sha256": evidence.receipt_evidence_sha256}
 except (Refused, RecoveryError) as exc:
-    result = {"status": "HELD", "reason": str(exc)}
+    result = {"status": "HELD", "reason": str(exc), "location": [
+        [Path(frame.filename).name, frame.lineno] for frame in traceback.extract_tb(exc.__traceback__)
+        if "forge_factory" in frame.filename]}
 result.update(read_connections=len(connections), observations=observations)
 print(json.dumps(result))
 '''
