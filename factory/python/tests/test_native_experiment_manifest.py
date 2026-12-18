@@ -211,6 +211,17 @@ def test_consensus_requires_original_two_role_receipts(document, tmp_path):
         native.verify_consensus(record(root, changed, ".consensus.json"), proposal, brief, root)
 
 
+def test_treatment_normalizes_only_literal_wording_not_formatted_expressions():
+    def structure(expression):
+        return native._assignment(b"proposal_instructions = " + expression)[-1]
+
+    baseline = b'f"Specify {mapping[\'base\']!r:>10}" + EARS_FORMAT'
+    assert structure(baseline) == structure(b'f"Describe {mapping[\'base\']!r:>10}" + EARS_FORMAT')
+    assert structure(baseline) != structure(b'f"Specify {mapping[\'other\']!r:>10}" + EARS_FORMAT')
+    assert structure(baseline) != structure(b'f"Specify {mapping[\'base\']!r:>20}" + EARS_FORMAT')
+    assert structure(b'"Describe " + choose("base")') != structure(b'"Describe " + choose("other")')
+
+
 def test_exact_treatment_only_changes_the_approved_assignment(document, tmp_path, monkeypatch):
     from forge_factory.reliability.promotion import tree_sha256
 

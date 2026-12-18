@@ -173,9 +173,18 @@ def _assignment(raw):
     lines = raw.splitlines(keepends=True)
     start = sum(map(len, lines[:node.lineno - 1])) + node.col_offset
     end = sum(map(len, lines[:node.end_lineno - 1])) + node.end_col_offset
-    for part in ast.walk(node):
-        if isinstance(part, ast.Constant) and type(part.value) is str:
-            part.value = ""
+    def normalize_wording(expression):
+        if isinstance(expression, ast.Constant) and type(expression.value) is str:
+            expression.value = ""
+        elif isinstance(expression, ast.JoinedStr):
+            for segment in expression.values:
+                if isinstance(segment, ast.Constant) and type(segment.value) is str:
+                    segment.value = ""
+        elif isinstance(expression, ast.BinOp) and isinstance(expression.op, ast.Add):
+            normalize_wording(expression.left)
+            normalize_wording(expression.right)
+
+    normalize_wording(node.value)
     return raw[:start], raw[start:end], raw[end:], ast.dump(node, include_attributes=False)
 
 
