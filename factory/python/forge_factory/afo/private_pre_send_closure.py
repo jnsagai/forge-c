@@ -18,10 +18,12 @@ from ..common import sha256_bytes
 from ..reliability.recovery import SideEffectJournal
 from . import policy, private_prepared_launch as prepared, product_job
 from .durable import Refused, canonical, digest
-from .private_pre_send_schema import MAX_BYTES as _CLOSURE_LIMIT, SCHEMA as _CLOSURE_SCHEMA
+from .execution_lifecycle import Executions
+from .mission_ledger import MissionLedger
+from .private_pre_send_schema import KIND as _CLOSURE_KIND, MAX_BYTES as _CLOSURE_LIMIT, SCHEMA as _CLOSURE_SCHEMA, VERSION
 from .private_terminal_settlement import _ended_revocations, _expired_at
-from .queue import (CONDUCTOR_EVENT_PRODUCER, PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, PRIVATE_SEND_FENCE_VERSION,
-                    Store, order_id_for)
+from .queue import (CONDUCTOR_EVENT_PRODUCER, PRIVATE_ENDED_OUTCOME, PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE,
+                    PRIVATE_SEND_FENCE_VERSION, Store, order_id_for)
 
 FENCED = "PRIVATE_PREPARED_SETTLEMENT_FENCED"
 _PREDECESSOR_VERSIONS = (prepared._PARKED_QUEUE_VERSION, prepared._CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION)
@@ -211,6 +213,72 @@ def _project_closure(custody, predecessor, authority):
     raw = canonical(record)
     _require(len(raw) <= _CLOSURE_LIMIT)
     return raw, sha256_bytes(raw)
+
+
+def _close_booked_execution(store, connection, closure, reference):
+    reservation = closure["reservation"]
+    job = reservation["job_id"]
+    owner = prepared._PreparedClaim._one(connection, "SELECT * FROM afo_resource_ownership")
+    execution = prepared._PreparedClaim._one(connection, "SELECT * FROM afo_execution_liveness")
+    _require(digest(dict(owner)) == reservation["inference_sha256"]
+             and digest(dict(execution)) == reservation["execution_sha256"])
+    current = prepared._stored_object(execution["record"], FENCED)
+    if reservation["intent_sha256"] is not None:
+        Executions._check_not_dispatched(current)
+    else:
+        _require(current["admission_state"] == "RESERVED" and not current["native_run_ids"]
+                 and current["identity_state"] == "NONE" and current["execution_liveness"] == "NOT_STARTED")
+    proof = {
+        "kind": "LOCAL_LAUNCH_NOT_STARTED", "job_id": job, "launch_nonce": current["launch_nonce"],
+        "lease_epoch": reservation["lease_epoch"], "failure_type": PRIVATE_ENDED_OUTCOME,
+        "evidence_ref": reference, "closure_sha256": digest(closure),
+    }
+    for kind in ("LAUNCH_NOT_STARTED", "QUIESCENCE"):
+        connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                           (job, kind, canonical(proof).decode(), digest(proof)))
+    executions = Executions(store)
+    stamp = closure["recorded_at"]
+    stopped = executions._write({**current, "execution_liveness": "NOT_STARTED", "identity_state": "NONE",
+                                 "quiescence_evidence_ref": None},
+                                current["revision"], connection=connection, recorded_at=stamp)
+    MissionLedger(store)._release_inference_in(connection, job, proof, original_owner=dict(owner), pre_send=closure)
+    executions._write({**stopped, "resource_lease": "RELEASED", "task_outcome": "BLOCKED",
+                       "terminal_reason": PRIVATE_ENDED_OUTCOME, "outcome_evidence_ref": reference},
+                      stopped["revision"], connection=connection, recorded_at=stamp)
+
+
+def _commit_projection(store, connection, raw, receipt_sha):
+    """Apply the exact terminal projection inside an already prepared transaction."""
+    _require(connection is store._prepared_connection and connection.in_transaction
+             and connection.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0] == VERSION
+             and receipt_sha == sha256_bytes(raw))
+    closure = prepared._object(raw, _CLOSURE_LIMIT, FENCED)
+    _require(closure["schema"] == _CLOSURE_SCHEMA and raw == canonical(closure))
+    oid, stamp = closure["order_id"], closure["recorded_at"]
+    original = prepared._PreparedClaim._one(connection, "SELECT * FROM afo_work_orders")
+    _require(digest(dict(original)) == closure["order_sha256"])
+    connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                       ("order:" + oid, _CLOSURE_KIND, raw.decode(), receipt_sha))
+    reference = "private-pre-send-closure:" + receipt_sha
+    if closure["reservation"] is not None:
+        _close_booked_execution(store, connection, closure, reference)
+    claim = closure["claim"]
+    if claim is not None:
+        attempt = prepared._PreparedClaim._one(connection, "SELECT * FROM afo_attempts")
+        command = prepared._PreparedClaim._one(connection, "SELECT * FROM afo_commands_outbox")
+        _require(digest(dict(attempt)) == claim["attempt_sha256"] and digest(dict(command)) == claim["command_sha256"])
+        patched = connection.execute(
+            "UPDATE afo_commands_outbox SET state='QUARANTINED' WHERE command_id=? AND state='IN_FLIGHT'"
+            " AND ack_ref IS NULL AND fencing_epoch=?",
+            (claim["command_id"], claim["scheduler_epoch"]),
+        )
+        _require(patched.rowcount == 1)
+        prior = prepared._stored_object(attempt["record"], FENCED)
+        store._attempt_transition(connection, claim["attempt_id"], "FAILED", event_at=stamp,
+                                  finished_utc=stamp, exit_status=PRIVATE_ENDED_OUTCOME,
+                                  evidence_refs=[*prior["evidence_refs"], reference])
+    _require(store._transition(connection, oid, "BLOCKED", PRIVATE_ENDED_OUTCOME, expect_version=closure["order_version"],
+                               terminal_reason=PRIVATE_ENDED_OUTCOME, event_at=stamp))
 
 
 def _require_empty(connection, *tables):

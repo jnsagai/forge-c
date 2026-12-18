@@ -811,9 +811,11 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
                     raise AssertionError("a changed receipt directory was accepted")
                 finally:
                     remove_stage_entry()
+                memory_projection = rehearse_pre_send_memory_projection(reader, raw, projected_sha, booked=booked)
         except RecoveryError as exc:
             assert has_effect and str(exc) == "PRIVATE_LAUNCH_HISTORY_CONFLICT", str(exc)
             observed = None
+            memory_projection = None
         else:
             assert not has_effect and (projection.claim is None) == (version == 10)
             assert projection.order["order_id"] == custody.owner.evidence.order_id
@@ -830,7 +832,53 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
     return {"prepared_manifest_schema": sealed["schema"], "ended_predecessor_version": expected_version,
             "ended_same_source_custody_verified": True, "ended_cre_attempt_namespace_absent": not has_effect,
             "ended_predecessor_preserved": True, "ended_predecessor_projection": observed,
-            "ended_stages_change_refused": not has_effect}
+            "ended_stages_change_refused": not has_effect, "ended_memory_projection": memory_projection}
+
+
+def rehearse_pre_send_memory_projection(original_reader, raw, sha, *, booked):
+    from forge_factory.afo.private_pre_send_closure import FENCED, _commit_projection
+    from forge_factory.afo.private_pre_send_schema import KIND, VERSION
+
+    receipt = json.loads(raw)
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.deserialize(original_reader.serialize())
+        before = connection.serialize()
+        connection.execute("PRAGMA foreign_keys=ON")
+        connection.execute("BEGIN EXCLUSIVE")
+        Store._migrate(connection, through=VERSION)
+        store = Store(Path("fixture-unused"), _prepared_connection=connection)
+        _commit_projection(store, connection, raw, sha)
+        order = connection.execute("SELECT state,version FROM afo_work_orders").fetchone()
+        assert tuple(order) == ("BLOCKED", receipt["order_version"] + 1)
+        assert tuple(connection.execute("SELECT record,sha256 FROM afo_execution_evidence WHERE kind=?", (KIND,)).fetchone()) == (
+            raw.decode(), sha,
+        )
+        command = connection.execute("SELECT state,attempts,ack_ref FROM afo_commands_outbox").fetchone()
+        attempt = connection.execute("SELECT state FROM afo_attempts").fetchone()
+        if receipt["claim"] is None:
+            assert command is None and attempt is None
+        else:
+            assert tuple(command) == ("QUARANTINED", 1, None) and attempt[0] == "FAILED"
+        owner = connection.execute("SELECT holder,epoch FROM afo_resource_ownership").fetchone()
+        if booked:
+            assert tuple(owner) == (None, receipt["reservation"]["lease_epoch"] + 1)
+            execution = json.loads(connection.execute("SELECT record FROM afo_execution_liveness").fetchone()[0])
+            assert (execution["execution_liveness"], execution["resource_lease"], execution["task_outcome"]) == (
+                "NOT_STARTED", "RELEASED", "BLOCKED",
+            )
+        else:
+            assert owner is None
+        try:
+            _commit_projection(store, connection, raw, sha)
+        except Refused as exc:
+            assert exc.code == FENCED, exc.code
+        else:
+            raise AssertionError("an already applied projection was applied again")
+        assert connection.execute("SELECT COUNT(*) FROM afo_request_ledger").fetchone()[0] == 0
+        connection.execute("ROLLBACK")
+        assert connection.serialize() == before
+    return {"rollback": True, "booked_slot_released_once": booked, "duplicate_rejected": True}
 
 
 def observe_pre_send_binding_states(root, request, workspace, journal):
