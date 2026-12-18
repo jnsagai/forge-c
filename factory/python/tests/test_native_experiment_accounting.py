@@ -607,3 +607,81 @@ def test_unmeasured_registered_request_has_no_historical_provider_pin(job_fixtur
     row = report["requests"][0]
     assert row["effect"] == "NOT_SENT" and row["reported_tokens"] == 0
     assert row["reasons"] == ["NATIVE_INSTANCE_UNPROVEN"] and not report["accounting_complete"]
+
+
+@pytest.mark.parametrize("missing", ["NATIVE_TERMINAL", "QUIESCENCE"])
+def test_one_missing_terminal_proof_preserves_known_observation(job_fixture, missing):
+    f = job_fixture
+    _request(f, 1)
+    with f.store.tx() as c:
+        c.execute("DELETE FROM afo_execution_evidence WHERE job_id=? AND kind=?", (f.job["job_id"], missing))
+    report = _observe(f)
+    assert report["closure"] == "UNPROVEN" and not report["accounting_complete"]
+    assert report["requests"][0]["effect"] == "SENT_MEASURED"
+    assert report["requests"][0]["reported_tokens"] == 16
+    assert report["requests"][0]["reasons"] == ["NATIVE_CLOSURE_UNPROVEN"]
+    assert (report["terminal_sha256"] is None) == (missing == "NATIVE_TERMINAL")
+    assert (report["quiescence_sha256"] is None) == (missing == "QUIESCENCE")
+
+
+def test_surviving_malformed_quiescence_proof_invalid(job_fixture):
+    f = job_fixture
+    _request(f, 1)
+    with f.store.tx() as c:
+        c.execute("DELETE FROM afo_execution_evidence WHERE job_id=? AND kind='NATIVE_TERMINAL'",
+                  (f.job["job_id"],))
+    malformed = {"kind": "AUTHORITATIVE_NATIVE_TERMINAL", "native_run_ids": ["01OTHERFIXTURE"],
+                 "observations": {"01OTHERFIXTURE": "SUCCEEDED"},
+                 "evidence_ref": "native-terminals:" + digest({"01OTHERFIXTURE": "SUCCEEDED"})}
+    _event(f, "QUIESCENCE", malformed)
+    with pytest.raises(Refused, match=accounting.INVALID):
+        _observe(f)
+
+
+@pytest.mark.parametrize("change", [None, "job_id", "launch_nonce", "lease_epoch", "failure_type", "evidence_ref", "missing"])
+def test_original_local_launch_not_started_proof(job_fixture, change):
+    f = job_fixture
+    _set_attempt(f, {**f.attempt_record, "state": "CANCELLED", "factory_revision": "pending", "fabro_run_id": None})
+    _set_command(f, state="QUARANTINED", ack=None)
+    record = {**f.execution, "admission_state": "DISPATCH_INTENT_RECORDED", "identity_state": "NONE",
+              "native_run_ids": [], "execution_liveness": "NOT_STARTED", "quiescence_evidence_ref": None}
+    proof = {"kind": "LOCAL_LAUNCH_NOT_STARTED", "job_id": record["job_id"], "launch_nonce": record["launch_nonce"],
+             "lease_epoch": record["lease_epoch"], "failure_type": "FIXTURE_LOCAL_FAILURE"}
+    if change in ("job_id", "launch_nonce", "lease_epoch", "failure_type"):
+        proof[change] = {"job_id": "foreign-job", "launch_nonce": "a"*32, "lease_epoch": 999,
+                         "failure_type": None}[change]
+    proof["evidence_ref"] = "local-launch-not-started:" + digest([
+        proof["job_id"], proof["launch_nonce"], proof["lease_epoch"], proof["failure_type"]])
+    if change == "evidence_ref":
+        proof["evidence_ref"] = "local-launch-not-started:" + digest("foreign reference")
+    elif change == "missing":
+        proof.pop("job_id")
+    record["quiescence_evidence_ref"] = proof["evidence_ref"]
+    _set_execution(f, record)
+    for kind in ("LAUNCH_NOT_STARTED", "NATIVE_TERMINAL", "QUIESCENCE"):
+        _event(f, kind, proof)
+    if change is not None:
+        with pytest.raises(Refused, match=accounting.INVALID):
+            _observe(f)
+    else:
+        report = _observe(f)
+        assert not report["accounting_complete"] and report["closure"] == "UNPROVEN"
+        assert report["requests"] == [] and report["native_run_id"] is None
+
+
+def test_local_source_proof_must_match_native_terminal_copy(job_fixture):
+    f = job_fixture
+    _set_attempt(f, {**f.attempt_record, "state": "CANCELLED", "factory_revision": "pending", "fabro_run_id": None})
+    _set_command(f, state="QUARANTINED", ack=None)
+    record = {**f.execution, "admission_state": "DISPATCH_INTENT_RECORDED", "identity_state": "NONE",
+              "native_run_ids": [], "execution_liveness": "NOT_STARTED", "quiescence_evidence_ref": None}
+    _set_execution(f, record)
+    def proof(reason):
+        return {"kind": "LOCAL_LAUNCH_NOT_STARTED", "job_id": record["job_id"], "launch_nonce": record["launch_nonce"],
+                "lease_epoch": record["lease_epoch"], "failure_type": reason,
+                "evidence_ref": "local-launch-not-started:" + digest([
+                    record["job_id"], record["launch_nonce"], record["lease_epoch"], reason])}
+    _event(f, "LAUNCH_NOT_STARTED", proof("ORIGINAL"))
+    _event(f, "NATIVE_TERMINAL", proof("DIFFERENT"))
+    with pytest.raises(Refused, match=accounting.INVALID):
+        _observe(f)

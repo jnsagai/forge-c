@@ -261,18 +261,15 @@ def _execution(reader, connection, job, attempt, outbox, check):
         _require(attempt_run is not None and ack == "fabro_run:" + attempt_run)
     terminal = _evidence(connection, job_id, "NATIVE_TERMINAL", check)
     quiet = _evidence(connection, job_id, "QUIESCENCE", check)
-    if terminal is not None and terminal.get("kind") == "AUTHORITATIVE_NATIVE_TERMINAL":
-        native_ids, statuses = terminal["native_run_ids"], terminal["observations"]
-        _require(type(native_ids) is list and bool(native_ids) and len(set(native_ids)) == len(native_ids)
-                 and set(native_ids) <= set(ids) and type(statuses) is dict and statuses.keys() == set(native_ids)
-                 and all(value in TERMINAL_NATIVE for value in statuses.values())
-                 and terminal["evidence_ref"] == "native-terminals:" + digest(statuses))
-    elif terminal is not None:
-        _require(terminal.get("kind") in ("LOCAL_LAUNCH_NOT_STARTED", "NOT_DISPATCHED") and not ids)
-        if terminal["kind"] == "NOT_DISPATCHED":
-            _require(terminal.get("evidence_ref") == "execution-intent:" + execution["execution_id"])
-    if quiet is not None:
-        _require(terminal is not None and terminal == quiet)
+    launch_not_started = _evidence(connection, job_id, "LAUNCH_NOT_STARTED", check)
+    for proof in (terminal, quiet, launch_not_started):
+        if proof is not None:
+            _validate_terminal_proof(proof, execution)
+    if terminal is not None and quiet is not None:
+        _require(terminal == quiet)
+    if launch_not_started is not None:
+        _require(launch_not_started["kind"] == "LOCAL_LAUNCH_NOT_STARTED")
+        _require(all(proof is None or proof == launch_not_started for proof in (terminal, quiet)))
     check()
     observed = Executions(reader).observed_terminal(job_id)
     if observed is not None:
@@ -286,6 +283,33 @@ def _execution(reader, connection, job, attempt, outbox, check):
               and (owner is None or owner["holder"] != job_id))
     return execution, run_id, terminal, quiet, closed
 
+
+
+def _validate_terminal_proof(proof, execution):
+    """Validate whichever original proof survives without requiring another file."""
+    kind = proof.get("kind")
+    ids = execution["native_run_ids"]
+    if kind == "AUTHORITATIVE_NATIVE_TERMINAL":
+        _require(proof.keys() == {"kind", "evidence_ref", "native_run_ids", "observations"})
+        native_ids, statuses = proof["native_run_ids"], proof["observations"]
+        _require(type(native_ids) is list and bool(native_ids) and len(set(native_ids)) == len(native_ids)
+                 and set(native_ids) <= set(ids) and type(statuses) is dict and statuses.keys() == set(native_ids)
+                 and all(value in TERMINAL_NATIVE for value in statuses.values())
+                 and proof["evidence_ref"] == "native-terminals:" + digest(statuses))
+    elif kind == "NOT_DISPATCHED":
+        _require(proof.keys() == {"kind", "evidence_ref"} and not ids
+                 and execution["admission_state"] == "RESERVED"
+                 and proof["evidence_ref"] == "execution-intent:" + execution["execution_id"])
+    elif kind == "LOCAL_LAUNCH_NOT_STARTED":
+        Executions._check_not_dispatched(execution)
+        _require(proof.keys() == {"kind", "job_id", "launch_nonce", "lease_epoch", "failure_type", "evidence_ref"}
+                 and type(proof["failure_type"]) is str and bool(proof["failure_type"])
+                 and type(proof["lease_epoch"]) is int
+                 and all(proof[field] == execution[field] for field in ("job_id", "launch_nonce", "lease_epoch"))
+                 and proof["evidence_ref"] == "local-launch-not-started:" + digest([
+                     execution["job_id"], execution["launch_nonce"], execution["lease_epoch"], proof["failure_type"]]))
+    else:
+        raise Refused(INVALID)
 
 def _ledger(connection, job, check):
     check()
