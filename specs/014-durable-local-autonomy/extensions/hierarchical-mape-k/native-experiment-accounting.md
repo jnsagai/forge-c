@@ -519,7 +519,7 @@ The runtime is unchanged, and this is intended:
 2. **Reused attempt numbers.** An attempt number can be reused after an unpublished request. The order-local sequence counts published notes only. A request that was registered but never noted leaves its number free, and the next call takes it under a different `request_id`. A stale IN_FLIGHT activity is overwritten by the next activity save, as today.
 3. **Pre-registration refusals** keep their existing activity record and execution-evidence row. They write no note.
 
-The accounting rule that C2a.4 must implement is fixed here. It uses the per-request `note outcome` field of the existing arm request projection, plus the typed arm outcome `ELIGIBLE|INCOMPLETE|INVALID`. Let `R` be a registered request of the arm, with registration `(scope, registration_sha256)`, and let `notes(R)` be the notes in the prepared order's task directories that carry `request_id == R`.
+**Amended by C2a.4 contract revision 3:** receipt attribution below is withdrawn, and the per-request note outcomes are those of C2a.4 §5; the arm-effect column still applies to the arm slice. The accounting rule that C2a.4 must implement is fixed here. It uses the per-request `note outcome` field of the existing arm request projection, plus the typed arm outcome `ELIGIBLE|INCOMPLETE|INVALID`. Let `R` be a registered request of the arm, with registration `(scope, registration_sha256)`, and let `notes(R)` be the notes in the prepared order's task directories that carry `request_id == R`.
 
 | Condition | Note outcome | Arm effect |
 | --- | --- | --- |
@@ -655,9 +655,9 @@ For C2a.3b use the simpler existing native note path as immutable original evide
 
 ## C2a.4 — Read-only job task-note outcomes (implementation-ready slice)
 
-### C2a.4 frozen implementation contract (revision 2)
+### C2a.4 frozen implementation contract (revision 3)
 
-Revision 1 (`d3c51bf6`) was held by both Stage 9 reviewers. The resolution table at the end of this section lists every finding and its resolution. This revision is complete and supersedes revision 1.
+Revision 1 (`d3c51bf6`) was held by both Stage 9 reviewers, and revision 2 (`9f85ef3d`) by the bounded re-audit. The resolution tables at the end of this section list every finding and its resolution. Under the bounded Stage 9 rule, revision 3 records those resolutions and proceeds to implementation; the independent source review is the next gate. This revision is complete and supersedes revisions 1 and 2.
 
 **Scope.** C2a.4 adds one read-only function, `observe_job_notes`. It joins the per-request rows of a closed C2a.2 job projection (`observe_job_requests`) to the task notes of that job's prepared order, and gives every request a typed note outcome. The C2a.2 projection, its `accounting_complete` field and its tests are unchanged.
 
@@ -704,13 +704,11 @@ def observe_job_notes(root: Path, work_order: str, projection: dict, *, max_entr
                       max_bytes: int = NOTE_BYTE_LIMIT, timeout_s: float = 120) -> dict:
 ```
 
-The function reads files only. It writes nothing, opens no database, and makes no model or network call. It calls the existing helpers through their modules:
-- `native_experiment_adapter._rework_dir`;
-- `fault_observer.read_bytes`;
-- `durable.strict_json`;
-- `private_prepared_launch._revision`.
-
-Tests monkeypatch those module attributes.
+The function reads files only. It writes nothing, opens no database, and makes no model or network call.
+- It calls `native_experiment_adapter._rework_dir` and `fault_observer.read_bytes` through their module attributes, imported locally with `from . import fault_observer, native_experiment_adapter`. Tests monkeypatch those attributes.
+- `strict_json` keeps its existing by-name import.
+- `_revision` is imported locally from `.private_prepared_launch`.
+- "Owner-owned" means `st_uid == os.getuid()`.
 
 #### 2. Input checks
 
@@ -728,7 +726,13 @@ Set `deadline = time.monotonic() + timeout_s`.
 
 #### 3. Bounded enumeration
 
-Let `D = root / "state/workorders" / work_order / "detailed-design"` and `T = D / "tasks"`. Every directory listing uses `os.scandir`. Each entry yielded, including the task directories in `T`, adds 1 to `entries`. Exceeding `max_entries` raises **BOUND**. Before every listing and every file read, `time.monotonic() > deadline` raises **BOUND**.
+Let `D = root / "state/workorders" / work_order / "detailed-design"` and `T = D / "tasks"`. Every directory listing uses `os.scandir`.
+
+**Counting.** Each entry yielded by a first-pass listing adds 1 to `entries`, including the task directories in `T`. Exceeding `max_entries` raises **BOUND**. The §6 re-listing is not counted, and the output `entries` is the first-pass count.
+
+**Deadline.** Before every listing and every file read, `time.monotonic() > deadline` raises **BOUND**.
+
+**List before read.** Every directory is listed completely before any entry in it is read. The `.publish-` check covers the whole listing of a task directory before any of its notes is read.
 
 1. **No tree.** If `os.path.lexists(T)` is false, no notes exist.
 2. **Tree present.**
@@ -736,7 +740,7 @@ Let `D = root / "state/workorders" / work_order / "detailed-design"` and `T = D 
    - Each entry of `T` must be a task directory that passes `_rework_dir`. Any other entry is INVALID.
    - Record the `_revision` of each checked directory.
 3. **Entries of a task directory `T/<task>`.**
-   - A name beginning with `.publish-` raises **INCOMPLETE**. An immutable publication is in progress or was interrupted, the same rule as C2a.1.
+   - If any name in the complete listing begins with `.publish-`, raise **INCOMPLETE** before reading. An immutable publication is in progress or was interrupted, the same rule as C2a.1. Such a publication also leaves its note with two links, so the INCOMPLETE takes precedence over the static one-link check in §4.
    - A name matching `NOTE_NAME` is read as a note (§4).
    - Every other name is counted and never read: receipts `<key>.json`, `<key>.partition.json` markers, and `tmp*` staging files of the replacing `save`.
 
@@ -807,6 +811,16 @@ The function wraps its body. Errors map in this order:
 
 The C2a.3b reason names, and the INVALID causes named above, describe the cases. As in C2a.2, the function exposes only the fixed `Refused` code.
 
+**Arm effects.** The C2a.3b §4 arm-effect column still applies, to the later arm slice:
+- an `ABSENT` request makes the arm INCOMPLETE (`NOTE_ABSENT`), and its ledger cost is still counted;
+- a CONFLICTING note makes the arm INVALID.
+
+**For the deferred cross-check.** Some notes legitimately carry a `refusal_code` while their row's `refusal_code` is `None`, so the arm slice must not treat these as mismatches:
+- capture-refusal notes;
+- WAITING_FOR_GATEWAY notes, which carry `admission_wait_timeout`.
+
+The reason is that a row takes its `refusal_code` only from pre-registration and `REQUEST_REFUSAL` events.
+
 #### 7. Output
 
 ```python
@@ -837,9 +851,15 @@ Fields that come from a note are `None` when there is no note. No note body, iss
 3. Create the directory with `private_dir(f.root, f"state/workorders/{f.arm['work_order']}/detailed-design/tasks/{task}")`. This makes every level 0700 regardless of umask.
 4. Write `<dir>/{note['key']}.visit-{name_attempt or attempt}.json` with `swe3_tasks.save_note(path, note, True)`, and return the path.
 
-`_notes(f, **kw)` calls `_observe(f)` and then `observe_job_notes(f.root, f.arm["work_order"], projection, **kw)`. The fixture's job must be closed. If the job is not closed, the test closes it with the existing `job_fixture` terminal and quiescence evidence used by `test_observe_empty_and_measured_complete`.
+**Notes for unregistered request ids.** `request` names a registered *donor* request. Its scope supplies the note's fields, and `changes` may override `request_id` and `native_job_id`. A note for an unregistered, pre-refused or other-job request id is written as `_note(f, donor, task=<distinct task>, request_id=X[, native_job_id=J])`. The distinct task gives a distinct path, because the same key and attempt in one directory would collide in `immutable_bytes`.
 
-**Tests.** Each INVALID case first shows that the unchanged baseline is `NOTED`.
+**Registered refusal rows.** `_scope(f, index, role="author")` returns the scope dict that `_request` builds, unregistered. It is a factored copy of that code: `_request` keeps its own text and is not changed.
+- **Registered pre-refusal:** `visit.register(f.directory, scope)` plus `_event(f, accounting.PRE_REFUSAL + request, {"request_id", "task_key", "packet_sha256", "role", "model": scope["model_id"], "code": "FIXTURE_REFUSAL", "state": "REFUSED_BEFORE_REGISTRATION", "provider_called": False})`.
+- **Capture refusal:** `visit.register(f.directory, scope)` alone. There is no capture, event or ledger row.
+
+`_notes(f, projection=None, **kw)` calls `observe_job_notes(f.root, f.arm["work_order"], projection or _observe(f), **kw)`. The fixture projection is closed by default (`job_fixture` inserts both proofs). Test 1 asserts `projection["closure"] == "CLOSED"`.
+
+**Tests.** Each INVALID case first shows that the unchanged baseline observes without error. A baseline row is `NOTED`, or `None` for refused-before-sending rows.
 1. **Outcomes.**
    - These requests are `NOTED`:
      - a measured request with a VALID note;
@@ -847,6 +867,11 @@ Fields that come from a note are `None` when there is no note. No note body, iss
      - a request with a `WAITING_FOR_GATEWAY` note, also without `receipt_sha256`.
    - A registered request without a note is `ABSENT`.
    - A pre-registration refusal gives `None`.
+   - A registered pre-refusal gives `None`.
+   - A `REQUEST_REFUSAL` row (`_request(f, i, kind="refused")`) is `ABSENT`, then `NOTED` once its note is added.
+   - A capture-refusal row is `ABSENT`, then `NOTED` once its note is added.
+
+   Together these three cases distinguish the classification from the three single-condition variants: `visit is None` alone, `refusal_code is not None` alone, and `sender_receipt_sha256 is None` alone.
    - `notes_complete` is false. After the missing note is added, it is true.
    - An empty projection with no tree gives `notes == []` and `notes_complete` true.
 2. **Ignored files.** A receipt `<key>.json`, a partition marker `<key>.partition.json` and a `tmpX` file are counted in `entries` and never read: `fault_observer.read_bytes` is patched to record paths.
@@ -856,6 +881,8 @@ Fields that come from a note are `None` when there is no note. No note body, iss
    - another job's `native_job_id` on this job's request id;
    - a mismatch in each of `protected_visit`, `key`, `native_registration_sha256`, `role`, `model` and `packet` (parametrized; for `key`, the file name follows the changed key);
    - a note for a pre-registration refusal;
+   - a note for a registered pre-refusal;
+   - a second hard link to a note, placed outside `T` (`f.root / "extra-link"`), with no `.publish-` entry;
    - a this-job note for an unregistered request id;
    - a note missing one experimental field (parametrized over the four with `drop`);
    - an ordinary note (all four dropped);
@@ -868,11 +895,11 @@ Fields that come from a note are `None` when there is no note. No note body, iss
 5. **BOUND:**
    - `max_entries` set to the measured `entries` minus one;
    - `max_bytes` set to the notes' total size minus one;
-   - an expired deadline, from a monkeypatched `time.monotonic` that returns the start value and then `start + 121`.
+   - an expired deadline, with a notes tree present. Patch `accounting.time.monotonic` after `_observe(f)`. Its first call returns `start` and every later call returns `start + 121`.
 6. **INCOMPLETE:**
    - a `.publish-X` file in a task directory;
-   - a second hard link to a note, which is a staging leftover;
-   - a new note written into an already-listed task directory from a patched `fault_observer.read_bytes`;
+   - a second hard link to a note named `.publish-X` in the note's own directory, which is a staging leftover;
+   - a file `"0" * 64 + ".json"`, content `{}`, mode 0600, written into the already-listed task directory by a patched `fault_observer.read_bytes` on its first call. It is not a note, so only the §6 re-listing can detect it;
    - a projection whose `closure` is not `CLOSED`.
 7. **Input errors** give INVALID:
    - a `work_order` that does not match the projection's `order_id`;
@@ -900,3 +927,13 @@ A fresh, independent Goldfish source review follows.
 | An `other_job_notes` count alone cannot be verified (codebase Major) | The output lists job ids with their request ids; the job id pattern is required |
 | No typed-refusal cross-check (codebase Major) | Deferred explicitly to the arm slice; the note's `refusal_code` and `transport_failure` are emitted |
 | Nits: error-mapping order, reason visibility, patch targets, `scandir` counting and caps, `bool` inputs, size checked before read, drafts are not in `T`, previous-order fence, draft-promotion condition, root checks, re-observation of absence and directory revisions, missing test cases, ordinary-note `key` | All are stated in this revision |
+
+#### Revision 2 bounded re-audit findings and their resolution
+
+| Finding | Resolution |
+| --- | --- |
+| A second hard link was both INVALID (§4) and INCOMPLETE (test 6), and the result depended on `scandir` order (Blocker) | Each directory is listed completely before any read, and a `.publish-` entry gives INCOMPLETE first. A second link without a `.publish-` entry is INVALID. Both tests give exact paths |
+| The injection test was nondeterministic (Major) | List-before-read, and the injected entry is a non-note receipt-shaped file that only re-observation detects |
+| The helper could not build notes for unregistered ids (Major) | Donor construction through `changes`, with a distinct task |
+| No tests distinguished the refused-before-sending classification (Major) | Registered pre-refusal, `REQUEST_REFUSAL` and capture-refusal rows, plus a note on a registered pre-refusal |
+| Nits: closure assertion, re-listing count, imports and owner wording, deadline test details, arm-slice refusal-code note, C2a.3b §4 amendment marker and arm effects | All stated. C2a.3b §4 carries an amendment marker |
