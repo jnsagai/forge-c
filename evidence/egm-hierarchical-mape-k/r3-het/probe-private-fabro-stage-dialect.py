@@ -70,7 +70,10 @@ def stage_events(api, run_id):
     assert all(event["run_id"] == run_id for event in events)
     return [{"seq": event["seq"], "event": event["event"], "node_id": event.get("node_id"),
              "stage_id": event.get("stage_id"),
-             "property_keys": sorted(event["properties"]) if isinstance(event.get("properties"), dict) else None}
+             "property_keys": sorted(event["properties"]) if isinstance(event.get("properties"), dict) else None,
+             "transition_values": {name: event["properties"][name] for name in ("resume", "attempt", "graph_visit", "max_attempts")
+                                   if isinstance(event.get("properties"), dict) and name in event["properties"]
+                                   and (event["properties"][name] is None or type(event["properties"][name]) in (bool, int))}}
             for event in events]
 
 
