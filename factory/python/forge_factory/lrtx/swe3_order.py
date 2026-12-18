@@ -96,23 +96,45 @@ def selected_units(units, pilot):
 NATIVE_BATCH_STAGES = {"decomposition", "detailed_design", "specification", "independent_review", "rework"}
 
 
-def graph(order_dir, profile_id, through="handoff"):
+GRAPH_REQUIRED_ENV = ("PYTHONPATH", "FORGE_REPO_ROOT", "FORGE_LRTX_PROFILE")
+GRAPH_OPTIONAL_ENV = (
+    "FORGE_STATE_DIR",
+    "FORGE_DATA_ROOT",
+    "FORGE_LRTX_GATEWAY_URL",
+    "FORGE_LRTX_CONTEXT_TOKENS",
+    "FORGE_SWE3_INSPECTOR_OUTPUT_RECOVERY_URL",
+    "PATH",
+)
+
+
+def graph_render_context(profile_id):
+    variables = {"PYTHONPATH": str(REPO_ROOT / "factory/python"), "FORGE_REPO_ROOT": str(REPO_ROOT),
+                 "FORGE_LRTX_PROFILE": profile_id}
+    variables.update({key: os.environ[key] for key in GRAPH_OPTIONAL_ENV if os.environ.get(key)})
+    return {"python": sys.executable, "variables": variables}
+
+
+def graph(order_dir, profile_id, through="handoff", *, render_context=None):
     nodes, edges = {}, ["  start [shape=Mdiamond]", "  exit [shape=Msquare]"]
     prior = "start"
-    env = {"PYTHONPATH": str(REPO_ROOT / "factory/python"), "FORGE_REPO_ROOT": str(REPO_ROOT), "FORGE_LRTX_PROFILE": profile_id}
-    for key in (
-        "FORGE_STATE_DIR",
-        "FORGE_DATA_ROOT",
-        "FORGE_LRTX_GATEWAY_URL",
-        "FORGE_LRTX_CONTEXT_TOKENS",
-        "FORGE_SWE3_INSPECTOR_OUTPUT_RECOVERY_URL",
-        "PATH",
-    ):
-        if os.environ.get(key):
-            env[key] = os.environ[key]
+    context = graph_render_context(profile_id) if render_context is None else render_context
+    if render_context is not None and (not isinstance(context, dict) or set(context) != {"python", "variables"}
+            or not isinstance(context["python"], str) or not Path(context["python"]).is_absolute()
+            or not isinstance(context["variables"], dict)):
+        raise ValueError("SWE3_GRAPH_RENDER_CONTEXT_INVALID")
+    variables = context["variables"]
+    keys = GRAPH_REQUIRED_ENV + GRAPH_OPTIONAL_ENV
+    if render_context is not None and (not set(GRAPH_REQUIRED_ENV) <= set(variables) <= set(keys)
+            or any(not isinstance(value, str) or not value for value in variables.values())
+            or variables["FORGE_LRTX_PROFILE"] != profile_id
+            or not Path(variables["FORGE_REPO_ROOT"]).is_absolute()
+            or variables["PYTHONPATH"] != str(Path(variables["FORGE_REPO_ROOT"]) / "factory/python")):
+        raise ValueError("SWE3_GRAPH_RENDER_CONTEXT_INVALID")
+    # The canonical receipt serialization sorts keys; preserve the renderer's original ordering.
+    env = {key: variables[key] for key in keys if key in variables}
     prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
     for name in STAGES[: STAGES.index(through) + 1]:
-        command = [sys.executable, "-Bm", "forge_factory.lrtx.swe3_phase", str(order_dir), name]
+        command = [context["python"], "-Bm", "forge_factory.lrtx.swe3_phase", str(order_dir), name]
         routing = ""
         if name in NATIVE_BATCH_STAGES:
             command.append("--native-batches")
@@ -135,7 +157,8 @@ def graph(order_dir, profile_id, through="handoff"):
     return "\n".join(["digraph swe3_vendor_design {", *edges, "}"]), nodes
 
 
-def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None, state=None):
+def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None, state=None,
+            graph_context=None, toml_context=None):
     from ..workorder import factory_revision
 
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,120}", wo) or through not in STAGES:
@@ -259,7 +282,7 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
     }
     if staged:
         body["staged_review_version"] = STAGED_REVIEW_VERSION
-    dot, nodes = graph(output, profile_id, through)
+    dot, nodes = graph(output, profile_id, through, **({"render_context": graph_context} if graph_context is not None else {}))
     toml = write_run(
         ws,
         dot,
@@ -267,14 +290,23 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         binding_for(wo, str(ws), nodes),
         model=roles["author"],
         provider=prof["provider"],
+        **({"render_context": toml_context} if toml_context is not None else {}),
     )
     save(output / "order.json", {**body, "order_sha256": identity(body)})
     save(output / "status.json", {"work_order": wo, "phase": "SWE.3", "stage": "intake", "state": "QUEUED", "at": utc_now()})
     return ws, toml
 
 
-def load_order(root):
-    d = read(Path(root) / "order.json")
+def load_order(root, *, raw=None):
+    if raw is None:
+        d = read(Path(root) / "order.json")
+    else:
+        from ..afo.durable import strict_json
+        from ..afo.fault_observer import MAX_BYTES
+
+        d = strict_json(raw, MAX_BYTES)
+        if not isinstance(d, dict) or not {"work_order", "order_sha256"} <= set(d):
+            raise ValueError("SWE3_ADMISSION_CHANGED")
     if (
         identity({k: v for k, v in d.items() if k != "order_sha256"}) != d["order_sha256"]
         or Path(root).parent.name != d["work_order"]

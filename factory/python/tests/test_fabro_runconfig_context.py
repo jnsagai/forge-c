@@ -50,3 +50,25 @@ def test_isolated_mcp_and_hook_resolve_the_same_pinned_tool_root(tmp_path, monke
             capture_output=True, text=True, check=True, timeout=10,
         )
         assert json.loads(observed.stdout) == expected
+
+
+def test_frozen_run_renderer_preserves_exact_hook_and_mcp_environment(tmp_path, monkeypatch):
+    import json
+    import pytest
+    from forge_factory.fabro import runconfig
+
+    monkeypatch.setenv("FORGE_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setenv("FORGE_AFO_QUEUE_SCOPE", "line-local")
+    monkeypatch.setenv("FORGE_OPERATIONS_INTENT", str(tmp_path / "intent.json"))
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    context = json.loads(json.dumps(runconfig.run_render_context(), sort_keys=True))
+    args = ("workflow.fabro", "sealed grouped order", tmp_path / "binding.json",
+            {"fixture": {"module": "fixture.mcp"}})
+    expected = runconfig.render_run_toml(*args, model="fixture-author", binding_id="fixture")
+    monkeypatch.setenv("FORGE_OPERATIONS_INTENT", str(tmp_path / "other-intent.json"))
+    monkeypatch.setenv("PATH", "/other/bin")
+    assert runconfig.render_run_toml(*args, model="fixture-author", binding_id="fixture") != expected
+    assert runconfig.render_run_toml(*args, model="fixture-author", binding_id="fixture", render_context=context) == expected
+    with pytest.raises(ValueError, match="FABRO_RUN_RENDER_CONTEXT_INVALID"):
+        runconfig.render_run_toml(*args, render_context={**context, "variables": {**context["variables"], "FOREIGN_KEY": "value"}})

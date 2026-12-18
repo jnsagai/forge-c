@@ -239,3 +239,72 @@ def test_actual_factory_structured_continuation_keeps_declared_role_and_serve_ma
     context = json.loads(__import__("pathlib").Path(ref["path"]).read_text())
     assert context["nodes"]["swe1_author_more"]["role"] == "swe1-author"
     assert context["nodes"]["swe1_inspector_more"]["model"] == "inspector-model"
+
+
+def test_grouped_graph_frozen_render_inputs_survive_canonical_receipt_and_environment_changes(tmp_path, monkeypatch):
+    from forge_factory.lrtx import swe3_order
+
+    monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path / "private-state"))
+    monkeypatch.setenv("FORGE_DATA_ROOT", str(tmp_path / "private-data"))
+    monkeypatch.setenv("FORGE_LRTX_GATEWAY_URL", "http://127.0.0.1:18080/v1")
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    context = json.loads(json.dumps(swe3_order.graph_render_context("cpu"), sort_keys=True))
+    detail = tmp_path / "order/detailed-design"
+    expected = swe3_order.graph(detail, "cpu")
+    monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path / "other-state"))
+    monkeypatch.setenv("FORGE_LRTX_GATEWAY_URL", "http://127.0.0.1:18099/v1")
+    assert swe3_order.graph(detail, "cpu") != expected
+    assert swe3_order.graph(detail, "cpu", render_context=context) == expected
+    with pytest.raises(ValueError, match="SWE3_GRAPH_RENDER_CONTEXT_INVALID"):
+        swe3_order.graph(detail, "cpu", render_context={**context, "variables": {**context["variables"], "FORGE_LRTX_PROFILE": "gpu"}})
+
+
+def test_grouped_sealed_order_parser_uses_supplied_verified_bytes(tmp_path, monkeypatch):
+    from forge_factory.lrtx import swe3_order
+
+    detail = tmp_path / "WO-BOUND" / "detailed-design"
+    detail.mkdir(parents=True)
+    body = {"work_order": "WO-BOUND", "phase": "SWE.3", "profile": "cpu"}
+    sealed = {**body, "order_sha256": swe3_order.identity(body)}
+    raw = json.dumps(sealed).encode()
+    (detail / "order.json").write_bytes(raw)
+    assert swe3_order.load_order(detail) == sealed
+    (detail / "order.json").write_text("{}")
+    assert swe3_order.load_order(detail, raw=raw) == sealed
+    with pytest.raises(ValueError, match="SWE3_ADMISSION_CHANGED"):
+        swe3_order.load_order(detail, raw=json.dumps({**sealed, "profile": "foreign"}).encode())
+    with pytest.raises(Refused, match="DUPLICATE_JSON_KEY"):
+        swe3_order.load_order(detail, raw=raw[:-1] + b', "profile": "cpu"}')
+
+
+def test_grouped_preparation_passes_both_frozen_renderers(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+    from forge_factory.fabro import runconfig
+    from forge_factory.lrtx import swe3_order, profile
+    from forge_factory.workflow.builder import binding_for
+
+    upstream = os.environ.get("FORGE_HET_NATIVE_REVIEW_ARCHITECTURE")
+    if not upstream:
+        pytest.skip("Set FORGE_HET_NATIVE_REVIEW_ARCHITECTURE to an isolated accepted SWE.2 architecture")
+    monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path))
+    monkeypatch.setenv("FORGE_LRTX_GATEWAY_URL", "http://127.0.0.1:18080/v1")
+    monkeypatch.setenv("FORGE_AFO_QUEUE_SCOPE", "line-local")
+    monkeypatch.setenv("FORGE_OPERATIONS_INTENT", str(tmp_path / "private-intent.json"))
+    prof = profile.load("cpu")
+    graph_context = json.loads(json.dumps(swe3_order.graph_render_context("cpu"), sort_keys=True))
+    toml_context = json.loads(json.dumps(runconfig.run_render_context(), sort_keys=True))
+    monkeypatch.setenv("FORGE_LRTX_GATEWAY_URL", "http://127.0.0.1:18099/v1")
+    monkeypatch.setenv("FORGE_OPERATIONS_INTENT", str(tmp_path / "ambient-intent.json"))
+    wo = "WO-GROUPED-CPU-RENDER-PROOF"
+    ws, config = swe3_order.prepare(wo, Path(upstream), "cpu", graph_context=graph_context, toml_context=toml_context)
+    detail = ws.parent / "detailed-design"
+    expected_graph, nodes = swe3_order.graph(detail, "cpu", render_context=graph_context)
+    assert (ws / ".forge-run/workflow.fabro").read_text() == expected_graph
+    order = swe3_order.load_order(detail)
+    binding = binding_for(wo, str(ws), nodes)
+    expected_toml = runconfig.render_run_toml("workflow.fabro", order["display_title"], ws / ".forge-run/binding.json",
+                                             model=profile.role_models(prof)["author"], provider=prof["provider"],
+                                             binding_id=binding.binding_id, render_context=toml_context)
+    assert config.read_text() == expected_toml
+    assert "ambient-intent.json" not in expected_toml and "18099" not in expected_graph

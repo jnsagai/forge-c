@@ -49,18 +49,31 @@ def toml_str(s: str) -> str:
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+RUN_REQUIRED_ENV = ("PYTHONPATH", "FORGE_DATA_ROOT", "FORGE_STATE_DIR")
+RUN_OPTIONAL_ENV = ("FORGE_OWNER_DEVELOPMENT_RECORD", "FORGE_OWNER_DEVELOPMENT_SHA256", "FORGE_AFO_QUEUE_SCOPE",
+                    "FORGE_OPERATIONS_INTENT")
+
+
+def run_render_context() -> dict:
+    context_env = {"PYTHONPATH": str(REPO_ROOT / "factory" / "python"),
+                   "FORGE_DATA_ROOT": str(data_root()), "FORGE_STATE_DIR": str(state_dir())}
+    # Tool accounting opens the queue by scope, and contained tools recheck the guardian through the Intent.
+    context_env.update({key: os.environ[key] for key in RUN_OPTIONAL_ENV if os.environ.get(key)})
+    return {"python": sys.executable, "variables": context_env, "path": os.environ.get("PATH", "/usr/bin:/bin")}
+
+
 def render_run_toml(graph_file: str, goal: str, binding_path: Path, mcp_servers: dict[str, dict] | None = None,
                     model: str = "qwen3:8b", binding_id: str = "", provider: str = "ollama",
-                    hook_env: dict[str, str] | None = None) -> str:
-    py = sys.executable
-    pp = str(REPO_ROOT / "factory" / "python")
-    context_env = {"PYTHONPATH": pp, "FORGE_DATA_ROOT": str(data_root()), "FORGE_STATE_DIR": str(state_dir())}
-    # Tool accounting opens the queue by scope, and contained tools recheck the guardian through the
-    # Intent. Without either, every tool that runs a program fails before it starts.
-    for key in ("FORGE_OWNER_DEVELOPMENT_RECORD", "FORGE_OWNER_DEVELOPMENT_SHA256", "FORGE_AFO_QUEUE_SCOPE",
-                "FORGE_OPERATIONS_INTENT"):
-        if os.environ.get(key):
-            context_env[key] = os.environ[key]
+                    hook_env: dict[str, str] | None = None, *, render_context: dict | None = None) -> str:
+    context = run_render_context() if render_context is None else render_context
+    if render_context is not None and (not isinstance(context, dict) or set(context) != {"python", "variables", "path"}
+            or not isinstance(context["python"], str) or not Path(context["python"]).is_absolute()
+            or not isinstance(context["path"], str) or not isinstance(context["variables"], dict)):
+        raise ValueError("FABRO_RUN_RENDER_CONTEXT_INVALID")
+    py, context_env = context["python"], context["variables"]
+    if render_context is not None and (not set(RUN_REQUIRED_ENV) <= set(context_env) <= set(RUN_REQUIRED_ENV + RUN_OPTIONAL_ENV)
+            or any(not isinstance(value, str) or not value for value in context_env.values())):
+        raise ValueError("FABRO_RUN_RENDER_CONTEXT_INVALID")
     lines = ["_version = 1", "[workflow]", f"graph = {toml_str(graph_file)}", "[run]", f"goal = {toml_str(goal)}",
              "[run.model]", f"name = {toml_str(model)}", f"provider = {toml_str(provider)}"]
     for name, spec in sorted((mcp_servers or {}).items()):
@@ -71,7 +84,7 @@ def render_run_toml(graph_file: str, goal: str, binding_path: Path, mcp_servers:
                   f'tool_timeout = "{spec.get("tool_timeout", "200s")}"',
                   f"[run.agent.mcps.{key}.env]"]
         env = {**context_env, "FORGE_BINDING_ID": binding_id,
-               "PATH": os.environ.get("PATH", "/usr/bin:/bin"), **spec.get("env", {})}
+               "PATH": context["path"], **spec.get("env", {})}
         for k, v in sorted(env.items()):
             lines.append(f"{k} = {toml_str(str(v))}")
     hook_context = {**context_env, **(hook_env or {})}
@@ -86,14 +99,15 @@ def render_run_toml(graph_file: str, goal: str, binding_path: Path, mcp_servers:
 
 def write_run(ws: Path, graph_text: str, goal: str, binding: Binding,
               mcp_servers: dict[str, dict] | None = None, model: str = "qwen3:8b", provider: str = "ollama",
-              hook_env: dict[str, str] | None = None) -> Path:
+              hook_env: dict[str, str] | None = None, *, render_context: dict | None = None) -> Path:
     run_dir = ws / ".forge-run"
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "workflow.fabro").write_text(graph_text, encoding="utf-8")
     bpath = run_dir / "binding.json"
     binding.dump(bpath)
     (run_dir / "workflow.toml").write_text(render_run_toml("workflow.fabro", goal, bpath, mcp_servers, model=model,
-                                                           binding_id=binding.binding_id, provider=provider, hook_env=hook_env))
+                                                           binding_id=binding.binding_id, provider=provider, hook_env=hook_env,
+                                                           render_context=render_context))
     return run_dir / "workflow.toml"
 
 
