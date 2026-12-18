@@ -25,7 +25,7 @@ HM-T03a has [grouped preparation evidence](../../../../evidence/egm-hierarchical
 
 ## Remaining execution priority
 
-1. Complete deterministic and model-free qualification on disposable local fixtures. HM-T04/HM-T09c still require [durable native cancellation](private-native-cancellation.md), cancelled terminal release, scoped STOP and watchdog integration, the remaining pre-send refusal controls and live attachment. The actual isolated cancellation dialect discovery passed; durable request handling is pending EGM review.
+1. Complete deterministic and model-free qualification on disposable local fixtures. HM-T04/HM-T09c still require [durable native cancellation](private-native-cancellation.md), cancelled terminal release, scoped STOP and watchdog integration, the remaining pre-send refusal controls and live attachment. The actual isolated cancellation dialect discovery and bounded transport passed independent review and qualification. The v18 protected request handling is undergoing the signed fault matrix. The [terminal settlement after recorded cancellation](private-cancel-terminal.md) is a proposed successor design boundary awaiting detailed readiness review.
 2. Implement and qualify HM-T05 provenance and HM-T06 comparison/accounting fixtures where they can be independently exercised without production access. Full native handoff qualification depends on the admitted runtime.
 3. Qualify HM-T03/HM-T03b using an isolated CPU venue with verified model/context memory and production-resource isolation. The pinned Q8_0 models do not fit the local workstation.
 4. Execute HM-T07 EXP-001 using the genuine pinned CPU pair and frozen native cases.
