@@ -656,7 +656,7 @@ def test_original_local_launch_not_started_proof(job_fixture, change):
         proof["evidence_ref"] = "local-launch-not-started:" + digest("foreign reference")
     elif change == "missing":
         proof.pop("job_id")
-    record["quiescence_evidence_ref"] = proof["evidence_ref"]
+    validate("execution-lifecycle", record)
     _set_execution(f, record)
     for kind in ("LAUNCH_NOT_STARTED", "NATIVE_TERMINAL", "QUIESCENCE"):
         _event(f, kind, proof)
@@ -675,6 +675,7 @@ def test_local_source_proof_must_match_native_terminal_copy(job_fixture):
     _set_command(f, state="QUARANTINED", ack=None)
     record = {**f.execution, "admission_state": "DISPATCH_INTENT_RECORDED", "identity_state": "NONE",
               "native_run_ids": [], "execution_liveness": "NOT_STARTED", "quiescence_evidence_ref": None}
+    validate("execution-lifecycle", record)
     _set_execution(f, record)
     def proof(reason):
         return {"kind": "LOCAL_LAUNCH_NOT_STARTED", "job_id": record["job_id"], "launch_nonce": record["launch_nonce"],
