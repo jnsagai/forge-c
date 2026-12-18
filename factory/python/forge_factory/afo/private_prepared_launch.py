@@ -1520,11 +1520,13 @@ class _PreparedClaim:
             "max_corrections": 0, "deadline": checked.deadline_epoch_ms / 1000,
         }
 
-    def _order(self, connection, *, code=_QUEUE_CUSTODY):
-        orders = connection.execute("SELECT * FROM afo_work_orders LIMIT 2").fetchall()
-        _require(len(orders) <= 1, _QUEUE_CUSTODY)
-        _require(bool(orders), code)
-        order = orders[0]
+    def _order(self, connection, *, code=_QUEUE_CUSTODY, original_order=None):
+        order = original_order
+        if order is None:
+            orders = connection.execute("SELECT * FROM afo_work_orders LIMIT 2").fetchall()
+            _require(len(orders) <= 1, _QUEUE_CUSTODY)
+            _require(bool(orders), code)
+            order = orders[0]
         expected = {
             "order_id": self.oid, "tenant_scope": self.envelope["tenant_scope"],
             "request_id": self.envelope["request_id"], "input_manifest_ref": self.envelope["input_manifest_ref"],
@@ -1605,8 +1607,8 @@ class _PreparedClaim:
         _require(len(rows) == 1, CLAIM_HELD)
         return rows[0]
 
-    def read_claim(self, connection, *, adopted=False, settled=False):
-        order = self._order(connection, code=CLAIM_HELD)
+    def read_claim(self, connection, *, adopted=False, settled=False, original_order=None):
+        order = self._order(connection, code=CLAIM_HELD, original_order=original_order)
         if settled:
             order = {**dict(order), "state": "RUNNING", "version": order["version"] - 1, "terminal_reason": None}
         evidence = self._one(connection, "SELECT * FROM afo_execution_evidence WHERE kind=?", (PRIVATE_CLAIM_KIND,))
@@ -1632,14 +1634,16 @@ class _PreparedClaim:
         _require((link["order_id"], link["mission_id"]) == (self.oid, self.mid), CLAIM_HELD)
         return order, record
 
-    def replay(self, connection):
-        order, record = self.read_claim(connection)
+    def replay(self, connection, *, before_send=None):
+        order, record = self.read_claim(connection, original_order=before_send.order if before_send is not None else None)
         _require((order["version"], order["fencing_epoch"])
                  == (record["admitted_order_version"], record["scheduler_epoch"]), CLAIM_HELD)
-        self._check_execution_projection(connection, record, record["scheduler_epoch"])
+        self._check_execution_projection(connection, record, record["scheduler_epoch"], predecessor=before_send,
+                                         original_command=before_send.command if before_send is not None else None)
         return record
 
-    def _check_execution_projection(self, connection, record, scheduler_epoch, *, adoption=None, predecessor=None):
+    def _check_execution_projection(self, connection, record, scheduler_epoch, *, adoption=None, predecessor=None,
+                                    original_command=None):
         attempt = self._one(connection, "SELECT * FROM afo_attempts")
         if predecessor is not None:
             attempt = predecessor.attempt
@@ -1655,7 +1659,7 @@ class _PreparedClaim:
         _require((attempt["attempt_id"], attempt["order_id"], attempt["seq"], attempt["state"], attempt["finished_utc"])
                  == (self.aid, self.oid, 1, expected["state"], None)
                  and not contracts.errors("attempt", att) and att == expected, CLAIM_HELD)
-        command = self._one(connection, "SELECT * FROM afo_commands_outbox")
+        command = original_command if original_command is not None else self._one(connection, "SELECT * FROM afo_commands_outbox")
         command_state, ack = ("IN_FLIGHT", None) if adoption is None else ("ACKED", f"fabro_run:{adoption['run_id']}")
         _require((command["command_id"], command["kind"], command["idempotency_key"], command["order_id"],
                   command["attempt_id"], command["state"], command["attempts"], command["fencing_epoch"],
@@ -1902,27 +1906,30 @@ class _PrivateSendFence:
                 "scheduler_heartbeat_epoch": heartbeat, "scheduler_expires_epoch": heartbeat + _SCHEDULER_TTL,
                 "previous_order_version": cls._order_version(previous), "order_version": cls._order_version(previous) + 1}
 
-    def read(self, connection, version, *, allow_adopted=False, settlement=None):
+    def read(self, connection, version, *, allow_adopted=False, settlement=None, before_send=None, terminal_keys=()):
         try:
-            return self._check_projection(connection, version, allow_adopted=allow_adopted, settlement=settlement)
+            return self._check_projection(connection, version, allow_adopted=allow_adopted, settlement=settlement,
+                                          before_send=before_send, terminal_keys=terminal_keys)
         except Refused as exc:
             if exc.code in (CLAIM_HELD, RESERVATION_HELD, DISPATCH_INTENT_HELD, "INFERENCE_EXECUTION_BUSY"):
                 raise Refused(SEND_FENCE_HELD) from exc
             raise
 
-    def _check_projection(self, connection, version, *, allow_adopted, settlement):
+    def _check_projection(self, connection, version, *, allow_adopted, settlement, before_send, terminal_keys):
         settled = version in (PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION) and settlement is not None
         adopted = (version == PRIVATE_ADOPTION_VERSION and allow_adopted) or settled
+        _require(before_send is None or (not adopted and version == PRIVATE_SEND_FENCE_VERSION), SEND_FENCE_HELD)
         _require(adopted or version in (_CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION), SEND_FENCE_HELD)
         adoption = None
         if adopted:
             adoption = _read_private_adoption(connection)
-        restored = None
+        restored = before_send
         if settled:
             from .private_terminal_settlement import _settled_predecessor
 
             restored = _settled_predecessor(connection, *settlement, adoption)
-        order, claimed = self.claim.read_claim(connection, adopted=adopted, settled=settled)
+        order, claimed = self.claim.read_claim(connection, adopted=adopted, settled=settled,
+                                               original_order=before_send.order if before_send is not None else None)
         reservation = _PrivateReservation(self.evidence, self.profile, order, claimed)
         deadline = reservation.job["deadline_epoch"]
         max_transfers = max(0, math.ceil((deadline - claimed["scheduler_expires_epoch"]) / _SCHEDULER_TTL))
@@ -1937,7 +1944,9 @@ class _PrivateSendFence:
                  SEND_FENCE_HELD)
         order_sha = digest({**dict(order), "state": "ADMITTED", "version": order_version})
         attempt_sha, command_sha = self.claim._check_execution_projection(connection, claimed, epoch, adoption=adoption,
-                                                                          predecessor=restored)
+                                                                          predecessor=restored, original_command=(
+                                                                              before_send.command if before_send is not None else None
+                                                                          ))
         binding = {key: claimed[key] for key in ("order_id", "attempt_id", "command_id", "nonce", "operations_epoch")}
         binding.update(job_id=reservation.job["job_id"], claim_sha256=digest(claimed), attempt_sha256=attempt_sha)
         predecessor, checked = claimed, []
@@ -1945,7 +1954,7 @@ class _PrivateSendFence:
             predecessor = self._check_receipt(row, binding, predecessor, deadline)
             checked.append(predecessor)
         self.claim.lease(connection, predecessor, code=SEND_FENCE_HELD)
-        keys = tuple((row["job_id"], row["kind"]) for row in rows)
+        keys = (*((row["job_id"], row["kind"]) for row in rows), *terminal_keys)
         if adopted:
             keys += ((reservation.job["job_id"], PRIVATE_ADOPTION_KIND),)
         if settled:

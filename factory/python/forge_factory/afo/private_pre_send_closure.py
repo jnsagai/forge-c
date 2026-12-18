@@ -22,7 +22,7 @@ from .execution_lifecycle import Executions
 from .mission_ledger import MissionLedger
 from .private_pre_send_schema import (FIELDS as _CLOSURE_FIELDS, KIND as _CLOSURE_KIND, MAX_BYTES as _CLOSURE_LIMIT,
                                       SCHEMA as _CLOSURE_SCHEMA, VERSION)
-from .private_terminal_settlement import _ended_revocations, _expired_at
+from .private_terminal_settlement import _ended_revocations, _ended_timestamp, _expired_at
 from .queue import (CONDUCTOR_EVENT_PRODUCER, PRIVATE_ENDED_OUTCOME, PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE,
                     PRIVATE_SEND_FENCE_VERSION, Store, order_id_for)
 
@@ -101,10 +101,12 @@ def _epoch_lower_bound(value):
     return -(-numerator * 1_000_000 // denominator)
 
 
-def _matched_order(connection, identity, envelope, version):
-    rows = connection.execute("SELECT * FROM afo_work_orders LIMIT 2").fetchall()
-    _require(len(rows) == 1)
-    stored = dict(rows[0])
+def _matched_order(connection, identity, envelope, version, original_order=None):
+    stored = original_order
+    if stored is None:
+        rows = connection.execute("SELECT * FROM afo_work_orders LIMIT 2").fetchall()
+        _require(len(rows) == 1)
+        stored = dict(rows[0])
     oid = order_id_for(envelope["tenant_scope"], envelope["request_id"])
     _require(identity.order_id == oid and re.fullmatch(r"afo-[0-9a-f]{16}", oid) is not None)
     parked = version == prepared._PARKED_QUEUE_VERSION
@@ -129,12 +131,16 @@ def _matched_order(connection, identity, envelope, version):
     return stored
 
 
-def _product_policy(custody, order):
-    raw = custody.snapshot.read(custody.owner.root / "authority/product/afo.yaml", code=FENCED)
+def _authority_policy(custody, relative):
+    raw = custody.snapshot.read(custody.owner.root / relative, code=FENCED)
     try:
-        data = yaml.safe_load(raw)
+        return yaml.safe_load(raw)
     except yaml.YAMLError as exc:
         raise Refused(FENCED) from exc
+
+
+def _product_policy(custody, order, archived):
+    data = archived["product_policy"] if archived is not None else _authority_policy(custody, "authority/product/afo.yaml")
     grant = custody.owner.envelope["authorization_ref"]
     _require(isinstance(data, dict) and not policy.schema_errors(data) and not policy.floor_violations(data)
              and data["mode"] == "PILOT" and data["authorization_ref"] == grant
@@ -147,21 +153,23 @@ def _product_policy(custody, order):
     return data, prepared._ProductAdmission(grant, effective.sha256, *limits)
 
 
-def _worker_authority(custody, ref):
+def _worker_authority(custody, ref, archived=None):
     from ..lrtx import swe3_preflight_cohort as cohort
 
     identity = custody.owner.evidence
     worker_root = identity.worker_output.parent
-    marker = custody.snapshot.read(worker_root / cohort.MARKER, code=FENCED)
+    if archived is None:
+        marker = custody.snapshot.read(worker_root / cohort.MARKER, code=FENCED)
+        data = _authority_policy(custody, "authority/afo.yaml")
+    else:
+        _require(isinstance(archived, dict) and archived.keys() == {"ref", "enrollment", "policy"}
+                 and archived["ref"] == ref)
+        marker = canonical(archived["enrollment"]) + b"\n"
+        data = archived["policy"]
     enrollment = prepared._object(marker, prepared.LIMIT, FENCED)
     manifest, _, issued_ms, _ = cohort.historical_scope({cohort.MARKER: marker}, identity.worker_manifest_sha256)
     deadline, _, _ = prepared._check_worker_manifest(custody.snapshot, custody.manifest, custody.order,
                                                      identity.detail, manifest)
-    raw = custody.snapshot.read(custody.owner.root / "authority/afo.yaml", code=FENCED)
-    try:
-        data = yaml.safe_load(raw)
-    except yaml.YAMLError as exc:
-        raise Refused(FENCED) from exc
     history = enrollment["historical"]
     _require(isinstance(ref, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{1,127}", ref) is not None
              and isinstance(data, dict) and not policy.schema_errors(data) and not policy.floor_violations(data)
@@ -226,7 +234,16 @@ def _project_closure(custody, predecessor, authority):
     return raw, sha256_bytes(raw)
 
 
-def _close_booked_execution(store, connection, closure, reference):
+def _release_proof(closure, receipt_sha):
+    return {
+        "kind": "LOCAL_LAUNCH_NOT_STARTED", "job_id": closure["reservation"]["job_id"],
+        "launch_nonce": closure["claim"]["nonce"], "lease_epoch": closure["reservation"]["lease_epoch"],
+        "failure_type": PRIVATE_ENDED_OUTCOME, "evidence_ref": "private-pre-send-closure:" + receipt_sha,
+        "closure_sha256": receipt_sha,
+    }
+
+
+def _close_booked_execution(store, connection, closure, receipt_sha):
     reservation = closure["reservation"]
     job = reservation["job_id"]
     owner = prepared._PreparedClaim._one(connection, "SELECT * FROM afo_resource_ownership")
@@ -239,11 +256,7 @@ def _close_booked_execution(store, connection, closure, reference):
     else:
         _require(current["admission_state"] == "RESERVED" and not current["native_run_ids"]
                  and current["identity_state"] == "NONE" and current["execution_liveness"] == "NOT_STARTED")
-    proof = {
-        "kind": "LOCAL_LAUNCH_NOT_STARTED", "job_id": job, "launch_nonce": current["launch_nonce"],
-        "lease_epoch": reservation["lease_epoch"], "failure_type": PRIVATE_ENDED_OUTCOME,
-        "evidence_ref": reference, "closure_sha256": digest(closure),
-    }
+    proof = _release_proof(closure, receipt_sha)
     for kind in ("LAUNCH_NOT_STARTED", "QUIESCENCE"):
         connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
                            (job, kind, canonical(proof).decode(), digest(proof)))
@@ -254,7 +267,7 @@ def _close_booked_execution(store, connection, closure, reference):
                                 current["revision"], connection=connection, recorded_at=stamp)
     MissionLedger(store)._release_inference_in(connection, job, proof, original_owner=dict(owner), pre_send=closure)
     executions._write({**stopped, "resource_lease": "RELEASED", "task_outcome": "BLOCKED",
-                       "terminal_reason": PRIVATE_ENDED_OUTCOME, "outcome_evidence_ref": reference},
+                      "terminal_reason": PRIVATE_ENDED_OUTCOME, "outcome_evidence_ref": proof["evidence_ref"]},
                       stopped["revision"], connection=connection, recorded_at=stamp)
 
 
@@ -272,7 +285,7 @@ def _commit_projection(store, connection, raw, receipt_sha):
                        ("order:" + oid, _CLOSURE_KIND, raw.decode(), receipt_sha))
     reference = "private-pre-send-closure:" + receipt_sha
     if closure["reservation"] is not None:
-        _close_booked_execution(store, connection, closure, reference)
+        _close_booked_execution(store, connection, closure, receipt_sha)
     claim = closure["claim"]
     if claim is not None:
         attempt = prepared._PreparedClaim._one(connection, "SELECT * FROM afo_attempts")
@@ -319,6 +332,22 @@ def _check_terminal_events(connection, closure):
     _require(len(prior) == (6 if claimed else 2) and digest([dict(row) for row in prior]) == closure["prior_events_sha256"]
              and connection.execute("SELECT 1 FROM afo_lifecycle_events WHERE forwarded IS NOT 0 LIMIT 1").fetchone() is None)
     return prior
+
+
+def _closed_evidence(connection, closure, receipt_sha):
+    keys = [("order:" + closure["order_id"], _CLOSURE_KIND)]
+    if closure["reservation"] is not None:
+        proof = _release_proof(closure, receipt_sha)
+        job = proof["job_id"]
+        rows = connection.execute(
+            "SELECT job_id,kind,sha256,CASE WHEN length(CAST(record AS BLOB))<=? THEN record END AS bounded_record"
+            " FROM afo_execution_evidence WHERE kind IN ('LAUNCH_NOT_STARTED','QUIESCENCE') ORDER BY kind LIMIT 3",
+            (_CLOSURE_LIMIT,),
+        ).fetchall()
+        expected = [(job, kind, digest(proof), canonical(proof).decode()) for kind in ("LAUNCH_NOT_STARTED", "QUIESCENCE")]
+        _require([tuple(row) for row in rows] == expected)
+        keys.extend((job, kind) for kind in ("LAUNCH_NOT_STARTED", "QUIESCENCE"))
+    return tuple(keys)
 
 
 def _restore_terminal_rows(connection, closure, receipt_sha):
@@ -389,8 +418,8 @@ def _require_empty(connection, *tables):
         _require(connection.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None)
 
 
-def _original_events(connection, order, claim, attempt_at, command_at, heartbeat_us, reserved_at):
-    rows = prepared._lifecycle_events(connection)
+def _original_events(connection, order, claim, attempt_at, command_at, heartbeat_us, reserved_at, *, before_send=None):
+    rows = prepared._lifecycle_events(connection) if before_send is None else before_send.lifecycle
     expected = [("submitted", None, {"request_id": order["request_id"]}),
                 ("state:QUEUED", None, {"from": "SUBMITTED", "reason": "intake checks passed"})]
     if claim is not None:
@@ -450,9 +479,9 @@ def _retained_files(custody, send):
     return {"state": state, "id": list(prepared._identity(infos[0])), "sha256": sha256_bytes(raw)}, receipt_id, revisions
 
 
-def _original_attempt(connection, claim, record):
-    attempt = claim._one(connection, "SELECT * FROM afo_attempts")
-    command = claim._one(connection, "SELECT * FROM afo_commands_outbox")
+def _original_attempt(connection, claim, record, before_send):
+    attempt = claim._one(connection, "SELECT * FROM afo_attempts") if before_send is None else before_send.attempt
+    command = claim._one(connection, "SELECT * FROM afo_commands_outbox") if before_send is None else before_send.command
     raw = json.loads(attempt["record"])
     field_order = (
         "schema_version", "order_id", "attempt_id", "attempt_seq", "state", "workspace_ref", "factory_revision",
@@ -468,8 +497,8 @@ def _original_attempt(connection, claim, record):
     }, _queue_stamp(attempt["created_utc"]), _queue_stamp(command["created_utc"])
 
 
-def _claimed_predecessor(connection, custody, version, order):
-    product_policy, admission = _product_policy(custody, order)
+def _claimed_predecessor(connection, custody, version, order, before_send, archived, terminal_keys):
+    product_policy, admission = _product_policy(custody, order, archived)
     owner = custody.owner
     identity = prepared._BoundPreparedIdentity(**vars(owner.evidence), product=admission)
     claim = prepared._PreparedClaim(identity, owner.envelope, prepared._identity(os.fstat(custody.fd)))
@@ -477,13 +506,16 @@ def _claimed_predecessor(connection, custody, version, order):
     claim._one(connection, "SELECT * FROM afo_mission_orders")
     send = None
     if version == prepared._CLAIM_QUEUE_VERSION:
-        record = claim.replay(connection)
+        record = claim.replay(connection, before_send=before_send)
         current_lease = record
         reservation = prepared._PrivateReservation(identity, owner.envelope["model_profile"], order, record)
-        reserved, booking, intent = reservation._projection(connection, allow_intent=True)
+        reserved, booking, intent = reservation._projection(connection, allow_intent=True, fence_keys=terminal_keys,
+                                                             predecessor=before_send)
     else:
-        send = prepared._PrivateSendFence(claim, identity, owner.envelope["model_profile"]).read(connection, version)
-        _, record = claim.read_claim(connection)
+        send = prepared._PrivateSendFence(claim, identity, owner.envelope["model_profile"]).read(
+            connection, version, before_send=before_send, terminal_keys=terminal_keys,
+        )
+        _, record = claim.read_claim(connection, original_order=order)
         current_lease = send.receipt
         reservation = send.reservation
         intent = send.intent
@@ -494,19 +526,22 @@ def _claimed_predecessor(connection, custody, version, order):
     _require(lease["scope"] == prepared.PRIVATE_SCHEDULER_SCOPE
              and dict(lease) == dict(claim.lease(connection, current_lease))
              and record["admitted_order_version"] == 3 and record["scheduler_epoch"] == 1)
-    original, attempt_at, command_at = _original_attempt(connection, claim, record)
+    original, attempt_at, command_at = _original_attempt(connection, claim, record, before_send)
     mission_at = _queue_stamp(prepared._stored_object(mission["record"], FENCED).get("created_at"))
     heartbeat_us = _epoch_lower_bound(record["scheduler_heartbeat_epoch"])
     _require(heartbeat_us <= _microseconds(mission_at) + 1 and mission_at <= _queue_stamp(order["admitted_utc"]))
     latest_us = max(_epoch_lower_bound(current_lease["scheduler_heartbeat_epoch"]), _microseconds(command_at))
-    owner_rows = connection.execute("SELECT * FROM afo_resource_ownership LIMIT 2").fetchall()
+    if before_send is None:
+        owner_rows = connection.execute("SELECT * FROM afo_resource_ownership LIMIT 2").fetchall()
+    else:
+        owner_rows = [before_send.inference] if before_send.inference is not None else []
     if reserved is None:
         _require(not owner_rows)
         return product_policy, claim, original, None, send, latest_us, None, (
             attempt_at, command_at, heartbeat_us, None,
         )
     _require(len(owner_rows) == 1 and owner_rows[0]["resource"] == "inference")
-    execution = claim._one(connection, "SELECT * FROM afo_execution_liveness")
+    execution = claim._one(connection, "SELECT * FROM afo_execution_liveness") if before_send is None else before_send.execution
     if intent is not None:
         latest_us = max(latest_us, _microseconds(_utc_stamp(intent["recorded_at"])))
     reserved_at = _utc_stamp(booking["reserved_utc"])
@@ -522,7 +557,7 @@ def _claimed_predecessor(connection, custody, version, order):
     ), (attempt_at, command_at, heartbeat_us, reserved_at)
 
 
-def _read_predecessor(custody, connection, journal, version):
+def _read_predecessor(custody, connection, journal, version, *, before_send=None, archived=None, terminal_keys=()):
     """Prove and retain one enrolled queue predecessor and its separate CRE absence."""
     _require(version in _PREDECESSOR_VERSIONS)
     _require_empty(connection, "afo_request_ledger", "afo_mission_counters", "afo_semantic_proposals",
@@ -531,7 +566,8 @@ def _read_predecessor(custody, connection, journal, version):
                    "afo_operator_actions", "afo_checkpoints", "afo_maintainer_proposals", "afo_dead_letters",
                    "afo_notifications", "afo_local_agent_jobs")
     owner = custody.owner
-    order = _matched_order(connection, owner.evidence, owner.envelope, version)
+    order = _matched_order(connection, owner.evidence, owner.envelope, version,
+                           before_send.order if before_send is not None else None)
     control = connection.execute("SELECT key,value,updated_utc,actor FROM afo_control LIMIT 2").fetchall()
     _require(len(control) == 1 and (control[0]["key"], control[0]["value"], control[0]["actor"])
              == (PRIVATE_INTAKE_OWNER, custody.marker.decode(), CONDUCTOR_EVENT_PRODUCER)
@@ -542,15 +578,17 @@ def _read_predecessor(custody, connection, journal, version):
     claim_times = (None, None, None, None)
     product_policy = claim = original = reservation = send = None
     if version == prepared._PARKED_QUEUE_VERSION:
-        _require_empty(connection, "afo_attempts", "afo_commands_outbox", "afo_execution_evidence",
+        _require_empty(connection, "afo_attempts", "afo_commands_outbox",
                        "afo_missions", "afo_mission_orders", "afo_leases", "afo_resource_ownership",
                        "afo_execution_liveness", "afo_product_jobs", "afo_mission_executions")
+        entries = connection.execute("SELECT job_id,kind FROM afo_execution_evidence LIMIT 2").fetchall()
+        _require(tuple(map(tuple, entries)) == terminal_keys)
     else:
         product_policy, claim, original, reservation, send, latest_us, product_deadline, claim_times = _claimed_predecessor(
-            connection, custody, version, order,
+            connection, custody, version, order, before_send, archived, terminal_keys,
         )
         _require(original["attempt_id"] == aid)
-    events_sha, last_event = _original_events(connection, order, claim, *claim_times)
+    events_sha, last_event = _original_events(connection, order, claim, *claim_times, before_send=before_send)
     file_state = _retained_files(custody, send)
     binding, receipt_id, _ = file_state
 
@@ -561,3 +599,54 @@ def _read_predecessor(custody, connection, journal, version):
     verify_files()
     return _Predecessor(version, order, aid, events_sha, product_policy, original, reservation, binding,
                         receipt_id, max(latest_us, _microseconds(last_event)), product_deadline, verify_files)
+
+
+def _verify_frozen_authority(custody, predecessor, closure, worker_ref):
+    cause = closure["ended_cause"]
+    _require(isinstance(cause, dict))
+    control, kind = cause.get("control"), cause.get("kind")
+    original_epoch = custody.owner.evidence.operations_epoch
+    _require(isinstance(control, dict) and control.keys() == {
+        "mode", "epoch", "control_id", "intent_request_sha256", "intent_path_sha256",
+    } and type(control["epoch"]) is int and control["epoch"] > 0
+        and isinstance(control["control_id"], str) and re.fullmatch(r"control-[a-f0-9]{64}", control["control_id"])
+        and isinstance(control["intent_request_sha256"], str)
+        and re.fullmatch(r"[a-f0-9]{64}", control["intent_request_sha256"])
+        and control["intent_path_sha256"] == custody.control["intent_path_sha256"]
+        and (custody.control["epoch"] > control["epoch"] or custody.control == control))
+    common = {"kind", "observed_at", "control"}
+    observed = _ended_timestamp(cause.get("observed_at"))
+    recorded = _ended_timestamp(closure["recorded_at"])
+    _require(_microseconds(observed) >= predecessor.latest_original_us and recorded >= observed)
+    worker = closure["worker_authority"]
+    if kind == "STOP":
+        _require(cause.keys() == common and control["mode"] == "STOPPED" and control["epoch"] > original_epoch
+                 and worker is None)
+    else:
+        _require((control["mode"], control["epoch"]) == ("RUNNING", original_epoch) and worker is not None
+                 and _worker_authority(custody, worker_ref, worker) == worker)
+        if kind == "REVOKED":
+            lists = cause.get("revocations")
+            _require(cause.keys() == common | {"revocations"} and isinstance(lists, dict) and lists
+                     and lists.keys() <= {"product", "worker"}
+                     and all(isinstance(raw, str) and re.fullmatch(r"[a-f0-9]{64}", raw) for raw in lists.values()))
+        else:
+            window_ms = custody.owner.evidence.deadline_epoch_ms
+            cutoff = prepared._milliseconds_utc(window_ms)
+            deadline = predecessor.product_deadline
+            _require(kind == "EXPIRED" and cause.keys() == common | {"prepared_cutoff_epoch_ms", "product_deadline_epoch"}
+                     and type(cause["prepared_cutoff_epoch_ms"]) is int and cause["prepared_cutoff_epoch_ms"] == window_ms
+                     and type(cause["product_deadline_epoch"]) is type(deadline) and cause["product_deadline_epoch"] == deadline
+                     and (observed >= cutoff or (deadline is not None and _expired_at(observed, cutoff, deadline))))
+    return _AuthoritySample(cause, worker, recorded, 0)
+
+
+def _verify_closed(custody, connection, journal, worker_ref):
+    closure, receipt_sha = _read_closure(connection, custody.owner.evidence.order_id)
+    before_send = _restore_terminal_rows(connection, closure, receipt_sha)
+    terminal_keys = _closed_evidence(connection, closure, receipt_sha)
+    predecessor = _read_predecessor(custody, connection, journal, closure["predecessor_version"],
+                                    before_send=before_send, archived=closure, terminal_keys=terminal_keys)
+    authority = _verify_frozen_authority(custody, predecessor, closure, worker_ref)
+    _require(_project_closure(custody, predecessor, authority) == (canonical(closure), receipt_sha))
+    return predecessor, closure, receipt_sha

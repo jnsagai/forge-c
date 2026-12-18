@@ -654,7 +654,7 @@ def observe_unstopped_pre_send_authority(root, request, journal):
                 projection = _read_predecessor(custody, reader, cre, version)
                 authority = _sample_ended_authority(custody, projection, FIXTURE_WORKER_GRANT)
                 record, audit_sha = _project_closure(custody, projection, authority)
-                assert rehearse_pre_send_memory_projection(reader, record, audit_sha, booked=False)["rollback"]
+                assert rehearse_pre_send_memory_projection(custody, reader, cre, record, audit_sha, booked=False)["rollback"]
                 custody.verify(revision)
                 return json.loads(record)
 
@@ -812,7 +812,7 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
                     raise AssertionError("a changed receipt directory was accepted")
                 finally:
                     remove_stage_entry()
-                memory_projection = rehearse_pre_send_memory_projection(reader, raw, projected_sha, booked=booked)
+                memory_projection = rehearse_pre_send_memory_projection(custody, reader, cre, raw, projected_sha, booked=booked)
         except RecoveryError as exc:
             assert has_effect and str(exc) == "PRIVATE_LAUNCH_HISTORY_CONFLICT", str(exc)
             observed = None
@@ -836,8 +836,8 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
             "ended_stages_change_refused": not has_effect, "ended_memory_projection": memory_projection}
 
 
-def rehearse_pre_send_memory_projection(original_reader, raw, sha, *, booked):
-    from forge_factory.afo.private_pre_send_closure import FENCED, _commit_projection, _read_closure, _restore_terminal_rows
+def rehearse_pre_send_memory_projection(custody, original_reader, cre, raw, sha, *, booked):
+    from forge_factory.afo.private_pre_send_closure import FENCED, _commit_projection, _restore_terminal_rows, _verify_closed
     from forge_factory.afo.mission_ledger import MissionLedger
     from forge_factory.afo.private_pre_send_schema import VERSION
 
@@ -861,7 +861,8 @@ def rehearse_pre_send_memory_projection(original_reader, raw, sha, *, booked):
         _commit_projection(store, connection, raw, sha)
         order = connection.execute("SELECT state,version FROM afo_work_orders").fetchone()
         assert tuple(order) == ("BLOCKED", receipt["order_version"] + 1)
-        assert _read_closure(connection, receipt["order_id"]) == (receipt, sha)
+        _, checked, checked_sha = _verify_closed(custody, connection, cre, FIXTURE_WORKER_GRANT)
+        assert (checked, checked_sha) == (receipt, sha)
         restored = _restore_terminal_rows(connection, receipt, sha)
         for field, table in (("order", "afo_work_orders"), ("attempt", "afo_attempts"), ("command", "afo_commands_outbox"),
                              ("execution", "afo_execution_liveness"), ("inference", "afo_resource_ownership")):
@@ -958,7 +959,7 @@ def observe_pre_send_binding_states(root, request, workspace, journal, successor
                     with patch.object(prepared, "datetime", BindingClock):
                         authority = _sample_ended_authority(custody, projection, FIXTURE_WORKER_GRANT)
                         closure, closure_sha = _project_closure(custody, projection, authority)
-                    assert rehearse_pre_send_memory_projection(reader, closure, closure_sha, booked=True)["rollback"]
+                    assert rehearse_pre_send_memory_projection(custody, reader, cre, closure, closure_sha, booked=True)["rollback"]
                     if state == "PUBLISHED":
                         final.rename(moved)
                         final.write_bytes(raw)
