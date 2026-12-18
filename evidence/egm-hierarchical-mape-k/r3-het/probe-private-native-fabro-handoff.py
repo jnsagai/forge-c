@@ -3774,6 +3774,8 @@ import json
 import os
 import socket
 import sys
+import time
+import traceback
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -3825,27 +3827,30 @@ elif fault == "after-commit":
     prepared._ParkedIntake._existing_transaction = interrupted
 
 events = []
-files = {prepared.__file__, writer.__file__, terminal.__file__, queue.__file__, execution_lifecycle.__file__, mission_ledger.__file__}
-def trace(frame, event, details):
-    if event == "call":
-        if frame.f_code.co_filename not in files:
-            return None
-        frame.f_trace_lines = False
-    elif event == "exception":
-        exc_type, exc, _ = details
-        if exc_type is not StopIteration and len(events) < 70:
-            code = getattr(exc,"code",exc_type.__name__)
-            if str(exc).startswith(("PRIVATE_", "AFO_")) and str(exc).replace("_", "").isalnum():
-                code = str(exc)
-            events.append((Path(frame.f_code.co_filename).name, frame.f_code.co_name, frame.f_lineno, code))
-    return trace
-sys.settrace(trace)
-try:
-    status = conductor.main(options)
-finally:
-    sys.settrace(None)
+observed = None
+observe = writer.observe_run
+def measured(*args, **kwargs):
+    global observed
+    result = observe(*args, **kwargs)
+    if result is not None and kwargs.get("terminal_evidence"):
+        observed = result.observed_monotonic
+    return result
+writer.observe_run = measured
+write = writer._write_unadopted_settlement
+def recorded(*args, **kwargs):
+    try:
+        return write(*args, **kwargs)
+    except Exception as exc:
+        code = getattr(exc, "code", type(exc).__name__)
+        if str(exc).startswith(("PRIVATE_", "AFO_")) and str(exc).replace("_", "").isalnum():
+            code = str(exc)
+        events.extend((Path(frame.filename).name, frame.name, frame.lineno, code)
+                      for frame in traceback.extract_tb(exc.__traceback__) if "forge_factory" in frame.filename)
+        raise
+writer._write_unadopted_settlement = recorded
+status = conductor.main(options)
 print(json.dumps({"fabro_connections": destinations.count("fabro"), "provider_connections": destinations.count("other"),
-                  "refusals": events[-14:]}), file=sys.stderr)
+                  "refusals": events[-14:], "terminal_age_seconds": time.monotonic() - observed if observed is not None else None}), file=sys.stderr)
 raise SystemExit(status)
 '''
     args = ["--private-prepared-root", str(root), "--private-envelope", str(envelope), "--private-worker-grant", FIXTURE_WORKER_GRANT,
