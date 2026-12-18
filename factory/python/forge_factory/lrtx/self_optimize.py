@@ -10,6 +10,7 @@ import argparse
 import json
 import re
 import sqlite3
+import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -17,13 +18,18 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from ..afo.durable import strict_json
 from ..common import REPO_ROOT, canonical_json, sha256_bytes
+from ..reliability import promotion as cre_promotion
 from .continuous_improvement import REPORT_RULE, Store, identifier
+from .improvement_comparison import Comparison
 from .improvement_pre_run import Change, ReviewRequest, check
 
 SCHEMA = "forge-c/mapek-evidence-crosswalk/1"
 CONTRACTS = REPO_ROOT / "specs/004-continuous-reliability-engineering/contracts"
 REVISION = re.compile(r"[a-f0-9]{40}|[a-f0-9]{64}")
+NATIVE_BINDING_MAX_BYTES = 65536
+NATIVE_BINDING_DIGEST = re.compile(r"[a-f0-9]{64}")
 
 
 def _id(value: Any) -> str:
@@ -50,7 +56,7 @@ def _reference(name: str, sha: str) -> dict:
 
 
 def _cre_snapshot(
-    path: Path, capa_ids: list[str], promotion_id: str | None,
+    path: Path, capa_ids: list[str], promotion_id: str | None, *, strict_promotion: bool = False,
 ) -> tuple[list[dict], dict | None, list[dict]]:
     """Read the native ledger without CREStore construction (which migrates/writes)."""
     if len(set(capa_ids)) != len(capa_ids):
@@ -85,13 +91,27 @@ def _cre_snapshot(
             references.append(_reference(f"CRE-CAPA:{capa_id}", digest))
         if promotion_id is not None:
             _id(promotion_id)
-            row = db.execute(
-                "SELECT record,candidate,baseline,decision FROM cre_promotion_decisions WHERE decision_id=?",
-                (promotion_id,),
-            ).fetchone()
+            if strict_promotion:
+                row = db.execute(
+                    "SELECT CASE WHEN typeof(record)='text' AND length(CAST(record AS BLOB)) <= ? "
+                    "THEN record END AS record,candidate,baseline,decision FROM cre_promotion_decisions WHERE decision_id=?",
+                    (NATIVE_BINDING_MAX_BYTES, promotion_id),
+                ).fetchone()
+            else:
+                row = db.execute(
+                    "SELECT record,candidate,baseline,decision FROM cre_promotion_decisions WHERE decision_id=?",
+                    (promotion_id,),
+                ).fetchone()
             if row is None:
                 raise ValueError("CRE promotion decision unavailable")
-            record = json.loads(row["record"])
+            if strict_promotion:
+                if type(row["record"]) is not str:
+                    raise ValueError("CRE promotion record unavailable or oversized")
+                record = strict_json(row["record"], NATIVE_BINDING_MAX_BYTES)
+                if canonical_json(record).decode("utf-8") != row["record"]:
+                    raise ValueError("CRE promotion record is not canonical")
+            else:
+                record = json.loads(row["record"])
             _validate_contract("promotion-decision.schema.json", record)
             if (record["decision_id"], record["decision"]) != (promotion_id, row["decision"]):
                 raise ValueError("CRE ledger decision differs from its record")
@@ -107,6 +127,57 @@ def _cre_snapshot(
             }
             references.append(_reference(f"CRE-PROMOTION:{promotion_id}", digest))
     return capas, promotion, references
+
+
+def verify_native_comparison_binding(repo: Path, cre_db: Path, scope: dict, comparison_raw: bytes) -> dict:
+    """Associate independently pinned evidence without making an admission or quality decision."""
+    revisions = ("baseline_revision", "candidate_revision")
+    identifiers = ("promotion_id", "baseline_order", "candidate_order")
+    comparison_fields = ("experiment", "candidate_runtime", "acceptance_policy", "paired_inputs",
+                         "baseline_evidence", "candidate_evidence")
+    digest_fields = ("baseline_tree_sha256", "candidate_tree_sha256", "promotion_record_sha256",
+                     "cre_policy_sha256", "comparison_sha256", *comparison_fields)
+    fields = {*revisions, *identifiers, *digest_fields, "paired_items"}
+    try:
+        if type(scope) is not dict or set(scope) != fields:
+            raise ValueError("Invalid comparison binding scope")
+        scope = dict(scope)
+        if (any(type(scope[key]) is not str or not REVISION.fullmatch(scope[key]) for key in revisions)
+                or any(type(scope[key]) is not str or identifier(scope[key]) is None for key in identifiers)
+                or any(type(scope[key]) is not str or not NATIVE_BINDING_DIGEST.fullmatch(scope[key]) for key in digest_fields)
+                or len(scope["promotion_id"]) > 106
+                or type(scope["paired_items"]) is not int or scope["paired_items"] <= 0
+                or scope["baseline_revision"] == scope["candidate_revision"]
+                or scope["baseline_tree_sha256"] == scope["candidate_tree_sha256"]
+                or scope["baseline_order"] == scope["candidate_order"]):
+            raise ValueError("Invalid comparison binding scope")
+        for arm in ("baseline", "candidate"):
+            revision = scope[f"{arm}_revision"]
+            if (cre_promotion._rev(revision, repo) != revision
+                    or cre_promotion.tree_sha256(revision, repo) != scope[f"{arm}_tree_sha256"]):
+                raise ValueError("Git revision and tree binding differs")
+        _, promotion, _ = _cre_snapshot(cre_db, [], scope["promotion_id"], strict_promotion=True)
+        expected_promotion = {
+            "id": scope["promotion_id"], "record_sha256": scope["promotion_record_sha256"],
+            "policy_sha256": scope["cre_policy_sha256"],
+            **{key: scope[key] for key in (*revisions, "baseline_tree_sha256", "candidate_tree_sha256")},
+        }
+        if any(promotion[key] != value for key, value in expected_promotion.items()):
+            raise ValueError("CRE promotion binding differs")
+        if type(comparison_raw) is not bytes or not 1 <= len(comparison_raw) <= NATIVE_BINDING_MAX_BYTES:
+            raise ValueError("Comparison record size invalid")
+        value = strict_json(comparison_raw.decode("utf-8"), NATIVE_BINDING_MAX_BYTES)
+        comparison = Comparison.model_validate(value, strict=True)
+        if canonical_json(comparison.model_dump(by_alias=True)) != comparison_raw:
+            raise ValueError("Comparison record is not canonical")
+        expected_comparison = {"sha256": scope["comparison_sha256"], "scope": "matched-live-runs",
+                               **{key: scope[key] for key in ("baseline_order", "candidate_order", *comparison_fields, "paired_items")}}
+        if any(getattr(comparison, key) != value for key, value in expected_comparison.items()):
+            raise ValueError("Comparison scope differs")
+        outcome = comparison.outcome()
+        return {"status": "TRACE_ONLY", "promotion": promotion, "comparison": outcome, "production_authorized": False}
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error, subprocess.SubprocessError, OverflowError, RecursionError):
+        raise ValueError("NATIVE_COMPARISON_BINDING_INVALID") from None
 
 
 def trace(
