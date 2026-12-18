@@ -101,8 +101,6 @@ def controller_configuration(ref, eff, *, target_revision, request):
 
 
 def _configuration(ref, eff, *, request, actual):
-    from . import authz
-
     value = read(ref)
     if (actual.get("dirty") is not False or actual.get("commit") != value["source_revision"]
             or not re.fullmatch(r"[0-9a-f]{40}", str(value["source_revision"]))):
@@ -117,11 +115,32 @@ def _configuration(ref, eff, *, request, actual):
     if eff.mode == development.MODE:
         development.control_authorized(ref, value, eff, request)
         return value
-    decision = authz.find(eff.mode, eff.sha256 or "", ref=value["authorization_ref"],
-                          action="recover_workorder", request=request or {})
+    signed_control_grant(value, eff, request)
+    return value
+
+
+def signed_control_grant(value, eff, request):
+    """Verify the exact original finite grant and return the authenticated record."""
+    from . import authz
+    from .fault_observer import read_json
+
+    ref = value["authorization_ref"]
+    if not ref:
+        raise Refused("AUTH_NOT_REFERENCED")
+    if not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", ref):
+        raise Refused("AUTH_ID_MISMATCH")
+    try:
+        grant = read_json(authz.AUTH_DIR / (ref + ".json"))
+    except FileNotFoundError:
+        raise Refused("AUTH_RECORD_MISSING") from None
+    except (OSError, ValueError, TypeError):
+        raise Refused("AUTH_NOT_JSON") from None
+    if not isinstance(grant, dict) or grant.get("authorization_id") != ref:
+        raise Refused("AUTH_ID_MISMATCH")
+    decision = authz.verify(grant, policy_sha256=eff.sha256 or "", mode=eff.mode,
+                            action="recover_workorder", request=request or {})
     if not decision.allow:
         raise Refused(decision.code)
-    grant = json.loads((authz.AUTH_DIR / (value["authorization_ref"] + ".json")).read_text())
     if grant.get("signed_runbook_ref") != "line-recovery-014:" + digest(value):
         raise Refused("LINE_RECOVERY_CONTROL_NOT_OWNER_SIGNED")
     try:
@@ -130,7 +149,7 @@ def _configuration(ref, eff, *, request, actual):
         raise Refused("LINE_RECOVERY_CONTROL_EXPIRY_INVALID") from None
     if not time.time() < value["mission"]["limits"]["deadline"] <= expiry:
         raise Refused("LINE_RECOVERY_MISSION_OUTSIDE_AUTHORITY")
-    return value
+    return grant
 
 
 def role_inputs(ref, eff):

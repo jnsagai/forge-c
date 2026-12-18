@@ -70,6 +70,7 @@ def _decoded(raw, expected_sha, code):
 def _record(root, ref, expected, code):
     try:
         _reference(ref)
+        _require(root.is_absolute() and root.resolve(strict=True) == root, code)
         _require(ref["path"] == str(expected), code)
         snapshot = _Snapshot(root)
         raw = snapshot.read(expected, limit=MAX_BYTES, mode=0o400, code=code)
@@ -194,6 +195,8 @@ def verify_treatment(repo, document):
     try:
         pair = document["cases"][0]["arms"]
         baseline, candidate = [pair[name]["revision"] for name in ARMS]
+        _require(all(type(revision) is str and re.fullmatch(r"[0-9a-f]{40}", revision)
+                     for revision in (baseline, candidate)), SOURCE)
         path = document["treatment"]["path"]
         _require(path == "factory/python/forge_factory/lrtx/swe3_design.py", SOURCE)
         _require(_git(repo, "diff", "--name-only", "-z", baseline, candidate).split(b"\0") == [
@@ -266,19 +269,27 @@ def verify_source_proof(arm, document, repo, root):
             source = _source_record(root, item)
             spec = {"wo": item["work_order"], "revision": item["revision"], "phase": "SWE.3",
                     "stop_after": "SWE.3", "profile": "cpu", "purpose": "ASPICE_ONLY",
-                    "resume_from": case["upstream_order"], "example": source["example"]}
-            _, worktree, _ = grouped._worktree(cfg, spec, runtime=False)
-            _require(str(worktree) == source["source_worktree"], SOURCE)
-            worktrees.append(worktree)
+                    "resume_from": case["upstream_order"], "example": source["example"],
+                    "driver_class": source["driver_class"], "run_model": document["roles"]["author"]["model"],
+                    "quality": source["quality"], "quality_via": "FLAG"}
+            control = {"grouped_source_ref": item["grouped_source_ref"], "profile": "cpu",
+                       "source_revision": item["revision"], "profile_sha256": document["profile_sha256"],
+                       "operations_intent": source["toml_render"]["variables"]["FORGE_OPERATIONS_INTENT"]}
+            checked = grouped.verify(cfg, spec, control)
+            _require(checked == source and checked["input_receipt"] == case["input_receipt"]
+                     and digest(checked["quality"]) == document["acceptance_policy_sha256"], SOURCE)
+            _source_proof(root, item, document)
+            worktrees.append(Path(checked["source_worktree"]))
         _require(not runtime_module_specializations(*worktrees, [document["treatment"]["path"]]), SOURCE)
         return expected
     except (ValueError, KeyError, StopIteration, TypeError, OSError, subprocess.SubprocessError, RuntimeError):
         raise Refused(SOURCE) from None
 
 
-def _grant(arm, spec, document, eff, now):
+def _grant(arm, spec, document, control, eff, now):
     from . import authz
     from .fault_observer import read_bytes
+    from .line_recovery_control import signed_control_grant
 
     try:
         aid = arm["manifest_authorization_id"]
@@ -286,19 +297,25 @@ def _grant(arm, spec, document, eff, now):
         roles = document["roles"]
         expected_models = {"cpu", *(roles[role]["model"] for role in ROLES)}
         actions = {"submit_workorder", "launch_workorder", "recover_workorder"}
+        request = {"order_id": spec["wo"], "driver_class": spec["driver_class"], "model": "cpu"}
+        original = signed_control_grant(control, eff, request)
         scope = grant["scope"]
-        _require(grant["authorization_id"] == aid
+        _require(grant["authorization_id"] == aid and grant["approver"] == original["approver"]
                  and grant["signed_runbook_ref"] == "sha256:" + digest(document)
                  and actions <= set(grant["allowed_actions"])
                  and set(scope["order_ids"]) == {spec["wo"]}
                  and set(scope["driver_classes"]) == {spec["driver_class"]}
                  and set(scope["models"]) == expected_models
                  and arm["mission"]["limits"]["deadline"] <= _time(grant["expires_utc"]), AUTHORITY)
-        request = {"order_id": spec["wo"], "driver_class": spec["driver_class"], "model": "cpu"}
         decision = authz.verify(grant, policy_sha256=eff.sha256, mode=eff.mode, base=authz.AUTH_DIR,
                                 action="recover_workorder", request=request, now=now)
-        _require(decision.allow, AUTHORITY)
+        if not decision.allow:
+            raise Refused(AUTHORITY, decision.code)
         return grant
+    except Refused as exc:
+        if exc.code == AUTHORITY:
+            raise
+        raise Refused(AUTHORITY, exc.code) from None
     except (ValueError, TypeError, KeyError, OSError, AttributeError):
         raise Refused(AUTHORITY) from None
 
@@ -327,7 +344,8 @@ def _arm_inputs(root, case, arm, document, source):
 def select(document, spec, control, eff, root):
     """Intersect the selected arm with the actual protected source and signed authority."""
     from ..lrtx.profile import load as load_profile, role_models
-    from .line_launcher import resolve_rev
+    from .line_launcher import LineConfig, resolve_rev
+    from . import grouped_native_source as grouped
 
     root = Path(root)
     try:
@@ -359,7 +377,14 @@ def select(document, spec, control, eff, root):
             _require(identity["digest"].removeprefix("sha256:") == roles[role]["model_digest"]
                      and identity["quantization"] == roles[role]["precision"]
                      and selected["runtime"]["context_limit_tokens"] == roles[role]["context_tokens"], ARM)
-        source = _source_record(root, arm)
+        _grant(arm, spec, document, control, eff, now)
+        cfg = LineConfig.from_env(log=False)
+        _require(cfg.stack_root == root, SOURCE)
+        try:
+            source = grouped.verify(cfg, spec, control)
+        except Refused as exc:
+            raise Refused(SOURCE, exc.code) from None
+        _require(source == _source_record(root, arm), SOURCE)
         _require(source["profile"] == "cpu" and source["profile_sha256"] == document["profile_sha256"]
                  and source["example"] == spec["example"] and source["driver_class"] == spec["driver_class"]
                  and source["predecessor"] == case["upstream_order"]
@@ -368,7 +393,6 @@ def select(document, spec, control, eff, root):
         _arm_inputs(root, case, arm, document, source)
         _source_proof(root, arm, document)
         verify_consensus(document["consensus_ref"], document["proposal_sha256"], document["evidence_sha256"], root)
-        _grant(arm, spec, document, eff, now)
         return {"case_id": case["case_id"], "repeat": case["repeat"], "arm": name, "manifest_sha256": digest(document)}
     except Refused:
         raise

@@ -212,6 +212,7 @@ def validate_qualification_consensus(value, proposal_id, evidence_id):
         raise ValueError("Invalid qualification consensus identity")
     brief, proposal, reviews, approval = (value[key] for key in ("brief", "proposal", "reviews", "approval"))
     if (any(type(record) is not dict for record in (brief, proposal, reviews, approval))
+            or any(len(canonical_json(record)) > CONSENSUS_ROW_LIMIT for record in (brief, proposal, approval))
             or digest(brief) != evidence_id or digest(proposal) != proposal_id
             or proposal.get("evidence") != evidence_id
             or brief.get("review_scope") != "ISOLATED_QUALIFICATION"
@@ -219,7 +220,7 @@ def validate_qualification_consensus(value, proposal_id, evidence_id):
         raise ValueError("Changed qualification proposal or evidence")
     pins = {}
     for role, review in reviews.items():
-        if (type(review) is not dict or set(review) != {"proposal", "evidence", "role", "decision", "reason",
+        if (type(review) is not dict or len(canonical_json(review)) > CONSENSUS_ROW_LIMIT or set(review) != {"proposal", "evidence", "role", "decision", "reason",
                 "reviewer_state", "reviewer_heartbeat", "at", "sha256"} or review["proposal"] != proposal_id
                 or review["evidence"] != evidence_id or review["role"] != role or review["decision"] != "AGREE"
                 or review["sha256"] != digest({key: item for key, item in review.items() if key != "sha256"})):

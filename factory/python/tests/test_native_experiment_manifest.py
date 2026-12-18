@@ -198,6 +198,17 @@ def test_consensus_requires_original_two_role_receipts(document, tmp_path):
     changed["approval"]["reviews"]["supervisor"] = "0" * 64
     with pytest.raises(Refused, match=native.CONSENSUS):
         native.verify_consensus(record(root, changed, ".consensus.json"), proposal, brief, root)
+    changed = deepcopy(value)
+    del changed["reviews"]["supervisor"]
+    with pytest.raises(Refused, match=native.CONSENSUS):
+        native.verify_consensus(record(root, changed, ".consensus.json"), proposal, brief, root)
+    changed = deepcopy(value)
+    review = changed["reviews"]["maintainer"]
+    review["reason"] = "a" * (cia.CONSENSUS_ROW_LIMIT + 1)
+    review["sha256"] = digest({key: item for key, item in review.items() if key != "sha256"})
+    changed["approval"]["reviews"]["maintainer"] = review["sha256"]
+    with pytest.raises(Refused, match=native.CONSENSUS):
+        native.verify_consensus(record(root, changed, ".consensus.json"), proposal, brief, root)
 
 
 def test_exact_treatment_only_changes_the_approved_assignment(document, tmp_path, monkeypatch):
@@ -273,7 +284,9 @@ def test_exact_treatment_only_changes_the_approved_assignment(document, tmp_path
                      "profile_sha256": doc["profile_sha256"],
                      "role_skill_sha256": {role: doc["roles"][role]["skill_sha256"] for role in native.ROLES}}
             arm["source_proof_ref"] = record(root, proof, ".source.json")
-        assert native.verify_source_proof(pair["baseline"], doc, repo, root)["revision"] == base
+        # A self-consistent four-field receipt is not a prepared order.
+        with pytest.raises(Refused, match=native.SOURCE):
+            native.verify_source_proof(pair["baseline"], doc, repo, root)
         foreign = deepcopy(pair["baseline"])
         foreign["source_proof_ref"] = pair["candidate"]["source_proof_ref"]
         with pytest.raises(Refused, match=native.SOURCE):
@@ -289,7 +302,76 @@ def test_exact_treatment_only_changes_the_approved_assignment(document, tmp_path
         native.verify_treatment(repo, doc)
 
 
-def test_selected_manifest_intersects_real_fixture_grants_and_prepared_source(prepared, tmp_path, monkeypatch):
+def prepare_candidate(cfg, spec, control, document, monkeypatch, request):
+    from forge_factory.afo import grouped_native_source as grouped, line_launcher as LL, line_recovery_worker
+    from forge_factory.reliability.promotion import tree_sha256
+
+    pair = document["cases"][0]["arms"]
+    candidate = pair["candidate"]
+    new_spec = {**spec, "wo": candidate["work_order"]}
+    order = LL.Order(new_spec["wo"], spec["revision"], spec["example"], "cpu", spec["run_model"],
+                     stop_after="SWE.3", resume_from=spec["resume_from"])
+    worktree, _ = LL.ensure_worktree(cfg, order, spec["revision"])
+    request.addfinalizer(lambda: LL._git(cfg.repo, "worktree", "remove", "--force", str(worktree), check=True))
+    for name, value in line_recovery_worker.config_environment(cfg).items():
+        monkeypatch.setenv(name, value)
+
+    path = document["treatment"]["path"]
+    source = worktree / path
+    old = source.read_bytes()
+    changed = old.replace(b"Specify {op} for the downstream unit-test author.",
+                          b"Specify {op} for the unit-test author.", 1)
+    assert changed != old
+    source.write_bytes(changed)
+    subprocess.run(["git", "add", path], cwd=worktree, check=True)
+    subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid",
+                    "commit", "-qm", "isolated wording treatment"], cwd=worktree, check=True)
+    revision = LL.resolve_rev(worktree, "HEAD")
+    new_spec["revision"] = revision
+    for case in document["cases"]:
+        for name, commit in (("baseline", spec["revision"]), ("candidate", revision)):
+            arm = case["arms"][name]
+            arm.update(revision=commit, tree_sha256=tree_sha256(commit, cfg.repo),
+                       export_sha256=native._export_sha(cfg.repo, commit))
+    document["treatment"]["baseline_assignment_sha256"] = native.sha256_bytes(native._assignment(old)[1])
+    document["treatment"]["candidate_assignment_sha256"] = native.sha256_bytes(native._assignment(changed)[1])
+    document["treatment"]["patch_sha256"] = native.sha256_bytes(native._git(
+        cfg.repo, "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff",
+        "--no-color", "--no-prefix", spec["revision"], revision, "--", path))
+
+    baseline = grouped.verify(cfg, spec, control)
+    graph = baseline["graph_render"]
+    toml = baseline["toml_render"]
+    env = {**os.environ, **graph["variables"], **toml["variables"],
+           "FORGE_REPO_ROOT": str(worktree), "PYTHONPATH": str(worktree / "factory/python"),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    script = """
+import json, sys
+from pathlib import Path
+from forge_factory.fabro.runconfig import run_render_context
+from forge_factory.lrtx.swe3_order import prepare, graph_render_context
+contexts = {'graph': graph_render_context('cpu'), 'toml': run_render_context()}
+prepare(sys.argv[1], Path(sys.argv[2]), 'cpu', graph_context=contexts['graph'], toml_context=contexts['toml'])
+print(json.dumps(contexts))
+"""
+    archive = cfg.stack_root / "inputs" / spec["resume_from"] / "architecture"
+    result = subprocess.run([str(cfg.python), "-B", "-c", script, new_spec["wo"], str(archive)],
+                            cwd=worktree, env=env, text=True, capture_output=True, check=True, timeout=90)
+    contexts = json.loads(result.stdout)
+    candidate["grouped_source_ref"] = grouped.freeze(cfg, new_spec, contexts["graph"], contexts["toml"],
+                                                     control["operations_intent"])
+    for name, arm in pair.items():
+        proof = {"schema": native.SOURCE_SCHEMA, **{key: arm[key] for key in ("revision", "tree_sha256",
+                 "export_sha256", "grouped_source_ref")}, "patch_sha256": document["treatment"]["patch_sha256"],
+                 "assignment_sha256": document["treatment"][name + "_assignment_sha256"],
+                 "profile_sha256": document["profile_sha256"],
+                 "role_skill_sha256": {role: document["roles"][role]["skill_sha256"] for role in native.ROLES}}
+        arm["source_proof_ref"] = record(cfg.stack_root, proof, ".source.json")
+    assert native.verify_source_proof(pair["baseline"], document, cfg.repo, cfg.stack_root)["revision"] == spec["revision"]
+    return new_spec
+
+
+def test_selected_manifest_intersects_real_fixture_grants_and_prepared_source(prepared, tmp_path, monkeypatch, request):
     cfg, spec, workspace, source_control = prepared
     root = cfg.stack_root
     doc = fixture_document(root)
@@ -319,15 +401,7 @@ def test_selected_manifest_intersects_real_fixture_grants_and_prepared_source(pr
     for row in doc["cases"]:
         for item in row["arms"].values():
             item["cpu_runtime_ref"] = runtime_ref
-    # The protected selector validates the sealed source proof reference.
-    # Actual Git export/treatment verification is exercised by the separate
-    # real-commit test. These are explicitly fixture proof pins.
-    proof = {"schema": native.SOURCE_SCHEMA, **{key: arm[key] for key in ("revision", "tree_sha256",
-             "export_sha256", "grouped_source_ref")}, "patch_sha256": doc["treatment"]["patch_sha256"],
-             "assignment_sha256": doc["treatment"]["baseline_assignment_sha256"],
-             "profile_sha256": doc["profile_sha256"],
-             "role_skill_sha256": {role: doc["roles"][role]["skill_sha256"] for role in native.ROLES}}
-    arm["source_proof_ref"] = record(root, proof, ".source.json")
+    candidate_spec = prepare_candidate(cfg, spec, source_control, doc, monkeypatch, request)
 
     authority = tmp_path / "manifest-grants"
     authority.mkdir()
@@ -350,22 +424,22 @@ def test_selected_manifest_intersects_real_fixture_grants_and_prepared_source(pr
     control = {**source_control, "native_experiment_ref": ref, "authorization_ref": arm["line_control_authorization_id"],
                "policy_sha256": arm["policy_sha256"], "cpu_runtime_ref": runtime_ref, "mission": arm["mission"],
                "product_role_trials": {doc["roles"][role]["model"]: arm["role_trials"][role] for role in native.ROLES},
-               "product_role_trial": None}
+               "product_role_trial": None, "role_capabilities": {"fixture": "original"}}
     spec = {**spec, "authorization_id": arm["line_policy_authorization_id"]}
     aliases = [doc["roles"][role]["model"] for role in native.ROLES]
     now = datetime.now(timezone.utc)
 
-    def signed(aid, runbook, models):
-        grant = {"schema_version": "1.0", "authorization_id": aid, "approver": "fixture",
+    def signed(aid, runbook, models, *, signer=key, approver="fixture", expiry=None):
+        grant = {"schema_version": "1.0", "authorization_id": aid, "approver": approver,
                  "approval_evidence_ref": "fixture:experiment-authority",
                  "issued_utc": (now - timedelta(seconds=5)).isoformat(),
-                 "expires_utc": doc["expires_utc"], "policy_sha256": arm["policy_sha256"], "mode": "PILOT",
+                 "expires_utc": expiry or doc["expires_utc"], "policy_sha256": arm["policy_sha256"], "mode": "PILOT",
                  "allowed_actions": ["submit_workorder", "launch_workorder", "recover_workorder"],
                  "scope": {"order_ids": [spec["wo"]], "driver_classes": [spec["driver_class"]], "models": models},
                  "signature_ref": aid + ".sig", "signed_runbook_ref": runbook}
         grant_path = authority / (aid + ".json")
         grant_path.write_bytes(canonical(grant))
-        authz.sign(grant_path, key)
+        authz.sign(grant_path, signer)
 
     models = ["cpu", *aliases]
     signed(arm["line_control_authorization_id"], "line-recovery-014:" + digest(control), models)
@@ -374,6 +448,44 @@ def test_selected_manifest_intersects_real_fixture_grants_and_prepared_source(pr
     assert eff.mode == "PILOT", eff.issues
     assert native.select(doc, spec, control, eff, root) == {
         "case_id": case["case_id"], "repeat": case["repeat"], "arm": "baseline", "manifest_sha256": ref["sha256"]}
+    original = control["authorization_ref"]
+    with pytest.raises(Refused, match="LINE_RECOVERY_CONTROL_NOT_OWNER_SIGNED"):
+        native.select(doc, spec, {**control, "role_capabilities": {}}, eff, root)
+    signed(original, "line-recovery-014:" + digest(control), models,
+           expiry=(now - timedelta(seconds=1)).isoformat())
+    with pytest.raises(Refused, match="AUTH_NOT_CURRENT"):
+        native.select(doc, spec, control, eff, root)
+    signed(original, "line-recovery-014:" + digest(control), models)
+    signature = authority / (original + ".sig")
+    raw_signature = signature.read_bytes()
+    signature.unlink()
+    with pytest.raises(Refused, match="AUTH_SIGNATURE_INVALID"):
+        native.select(doc, spec, control, eff, root)
+    signature.write_bytes(raw_signature)
+    alternate = authority / "second-fixture-key"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(alternate)], check=True)
+    with signers.open("ab") as stream:
+        stream.write(b"other-fixture " + alternate.with_suffix(".pub").read_bytes())
+    signed(arm["manifest_authorization_id"], "sha256:" + digest(doc), models, signer=alternate, approver="other-fixture")
+    with pytest.raises(Refused, match=native.AUTHORITY):
+        native.select(doc, spec, control, eff, root)
+    signed(arm["manifest_authorization_id"], "sha256:" + digest(doc), models)
+    graph = workspace / ".forge-run/workflow.fabro"
+    saved = graph.read_bytes()
+    try:
+        graph.write_bytes(saved + b"\n")
+        with pytest.raises(Refused, match=native.SOURCE):
+            native.select(doc, spec, control, eff, root)
+    finally:
+        graph.write_bytes(saved)
+    candidate_graph = root / "state/workorders" / candidate_spec["wo"] / "workspace/.forge-run/workflow.fabro"
+    saved = candidate_graph.read_bytes()
+    try:
+        candidate_graph.write_bytes(saved + b"\n")
+        with pytest.raises(Refused, match=native.SOURCE):
+            native.verify_source_proof(arm, doc, cfg.repo, root)
+    finally:
+        candidate_graph.write_bytes(saved)
     with pytest.raises(Refused, match=native.ARM):
         native.select(doc, {**spec, "authorization_id": "AUTH-FOREIGN-LINE"}, control, eff, root)
     with pytest.raises(Refused, match=native.ARM):
