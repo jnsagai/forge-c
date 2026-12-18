@@ -683,6 +683,7 @@ def test_local_source_proof_must_match_native_terminal_copy(job_fixture):
                 "evidence_ref": "local-launch-not-started:" + digest([
                     record["job_id"], record["launch_nonce"], record["lease_epoch"], reason])}
     _event(f, "LAUNCH_NOT_STARTED", proof("ORIGINAL"))
-    _event(f, "NATIVE_TERMINAL", proof("DIFFERENT"))
+    for kind in ("NATIVE_TERMINAL", "QUIESCENCE"):
+        _event(f, kind, proof("DIFFERENT"))
     with pytest.raises(Refused, match=accounting.INVALID):
         _observe(f)
