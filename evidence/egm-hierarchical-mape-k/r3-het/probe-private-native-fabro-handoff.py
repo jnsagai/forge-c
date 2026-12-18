@@ -1469,7 +1469,10 @@ def rehearse_private_stop_cycle(root, detail, journal, envelope, intent, primary
     if case == "pending-empty":
         for actor in ("conductor", "watchdog"):
             reply, trace = invoke(actor, 2)
-            assert reply["status"] == "PRIVATE_STOP_ATTENTION" and not reply["settled"] and not trace["posts"]
+            assert reply == {"status": "PRIVATE_STOP_ATTENTION", "settled": False, "operation": "request_ended_private_cancel",
+                             "action_result": {"status": "CANCEL_ATTENTION", "reason": "OBSERVATION_UNAVAILABLE",
+                                               "ordinal": None, "run_id": None}}
+            assert trace["fabro_connections"] > 0 and not trace["posts"]
         assert _private_stop_snapshot(root) == before and not intent.read()["effective_stop"]
         assert _historical_fingerprint(root, detail, journal, envelope) == protected
         settled = False
@@ -1536,15 +1539,19 @@ def rehearse_private_stop_cycle(root, detail, journal, envelope, intent, primary
         current = intent.read()
         projection = current["stop_settlement"]
         assert current == {**original, "effective_stop": True, "stop_settlement": projection}
-        assert projection["scope"] == "PRIVATE_PREPARED_NATIVE" and projection["queue_version"] == version
+        assert projection.keys() == {"settled", "scope", "control_id", "operations_epoch", "order_id", "queue_version",
+                                     "receipt_kind", "receipt_sha256", "disposition", "run_id"}
+        assert projection["settled"] is True and projection["scope"] == "PRIVATE_PREPARED_NATIVE" and projection["queue_version"] == version
+        assert projection["receipt_kind"] == ("PRE_SEND_CLOSURE" if version == 16 else "NATIVE_SETTLEMENT")
         assert projection["operations_epoch"] == original["epoch"] and projection["control_id"] == original["control_context"]["control_id"]
         assert projection["disposition"] == "BLOCKED" and projection["order_id"] == after["afo_work_orders"][0][0]
         action = reply["action_result"]
         assert projection["receipt_sha256"] == action.get("settlement_sha256", action.get("closure_sha256"))
-        assert projection["run_id"] == action.get("run_id")
+        assert projection["run_id"] == action.get("run_id") == native.get("native_run")
         if before["afo_resource_ownership"]:
-            assert after["afo_resource_ownership"][0][1] is None
-            assert after["afo_resource_ownership"][0][2] == before["afo_resource_ownership"][0][2] + 1
+            owner, = before["afo_resource_ownership"]
+            assert owner[0] == "inference"
+            assert after["afo_resource_ownership"] == [("inference", None, owner[2] + 1, *owner[3:])]
         else:
             assert not after["afo_resource_ownership"]
         assert all(after[name] == before[name] for name in ("afo_product_jobs", "afo_missions", "afo_mission_orders",
