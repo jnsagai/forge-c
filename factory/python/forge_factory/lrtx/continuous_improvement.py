@@ -147,12 +147,43 @@ def request_json(url: str, *, timeout: int = 12) -> dict:
         return decode_json(response.read(MAX_FEED + 1))
 
 
+def reviewer_heartbeats(config: dict, role: str) -> dict[str, str]:
+    """The validated heartbeat path of each line this reviewer genuinely observes."""
+    reviewer, sources = config["reviewers"][role], config.get("sources")
+    if type(sources) is not dict or type(reviewer) is not dict:
+        raise ValueError("Invalid reviewer configuration")
+    if set(reviewer) == {"heartbeats"}:
+        if type(reviewer["heartbeats"]) is not dict or not reviewer["heartbeats"]:
+            raise ValueError("Invalid reviewer heartbeats")
+        mapping = dict(reviewer["heartbeats"])
+    elif set(reviewer) == {"heartbeat", "lines"}:
+        lines = reviewer["lines"]
+        if type(lines) is not list or len(lines) != 1 or type(lines[0]) is not str:
+            raise ValueError("A legacy reviewer heartbeat observes exactly one line")
+        mapping = {lines[0]: reviewer["heartbeat"]}
+    else:
+        raise ValueError("Invalid reviewer heartbeat")
+    for line, path in mapping.items():
+        if identifier(line) != line or line not in sources or type(path) is not str or not path:
+            raise ValueError("Invalid reviewer heartbeat line or path")
+    return mapping
+
+
+def validate_reviewers(config: dict) -> None:
+    """Every heartbeat file backs exactly one role on exactly one line."""
+    paths = [str(Path(path).expanduser().resolve(strict=False))
+             for role in REVIEWERS for path in reviewer_heartbeats(config, role).values()]
+    if len(set(paths)) != len(paths):
+        raise ValueError("Reviewer heartbeat paths must be distinct across roles and lines")
+
+
 def read_config(path: Path) -> dict:
     config = read_json(path)
     if (config.get("schema") != "forge-c/continuous-improvement/1" or config.get("mcp_tools") != list(TOOLS)
             or type(config.get("poll_seconds")) is not int or not 5 <= config["poll_seconds"] <= 120
             or set(config.get("reviewers", {})) != set(REVIEWERS)):
         raise ValueError("Invalid continuous improvement configuration or MCP allowlist")
+    validate_reviewers(config)
     return config
 
 
@@ -459,24 +490,36 @@ class Store:
             return db.execute("SELECT id FROM proposals WHERE identity=?", (brief["identity"],)).fetchone()["id"]
 
     def review(self, role: str, config: dict, now: float) -> int:
+        """Review every unreviewed proposal of each line whose own reviewer heartbeat is usable.
+
+        Returns the number of those proposals still deferred after the pass (no receipt from this role)."""
         if role not in REVIEWERS:
             raise ValueError("Unrecognized reviewer")
-        reviewer = config["reviewers"][role]
-        heartbeat = read_json(Path(reviewer["heartbeat"]).expanduser())
-        if not fresh(heartbeat.get("updated_at"), now) or not identifier(heartbeat.get("status")):
+        heartbeats = {}
+        for line, path in reviewer_heartbeats(config, role).items():
+            try:
+                heartbeat = read_json(Path(path).expanduser())
+            except (OSError, ValueError):
+                continue
+            if fresh(heartbeat.get("updated_at"), now) and identifier(heartbeat.get("status")):
+                heartbeats[line] = heartbeat
+        if not heartbeats:
             raise ObservationUnavailable("REVIEWER_HEARTBEAT_STALE")
+        deferred = 0
         with self.connect(write=True) as db:
             pending = db.execute("""SELECT id, body FROM proposals p WHERE NOT EXISTS
-                (SELECT 1 FROM reviews r WHERE r.proposal=p.id AND r.role=?) ORDER BY rowid LIMIT 20""", (role,)).fetchall()
+                (SELECT 1 FROM reviews r WHERE r.proposal=p.id AND r.role=?) ORDER BY rowid""", (role,)).fetchall()
             for row in pending:
                 proposal = json.loads(row["body"])
                 if digest(proposal) != row["id"]:
                     raise ValueError("Sealed proposal changed")
-                if proposal["line"] not in reviewer["lines"]:
+                heartbeat = heartbeats.get(proposal["line"])
+                if heartbeat is None:
                     continue
                 evidence = self.brief(proposal["evidence"])
                 decision, reason = review_proposal(role, proposal, evidence, heartbeat)
                 if decision is None:
+                    deferred += 1
                     continue
                 receipt = {"proposal": row["id"], "evidence": proposal["evidence"], "role": role, "decision": decision,
                            "reason": reason, "reviewer_state": str(heartbeat["status"]),
@@ -485,7 +528,7 @@ class Store:
                 db.execute("INSERT OR IGNORE INTO reviews VALUES (?,?,?,?)",
                            (row["id"], role, decision, canonical_json(receipt).decode()))
                 self._resolve(db, row["id"])
-        return len(pending)
+        return deferred
 
     @staticmethod
     def _resolve(db: sqlite3.Connection, proposal: str) -> None:
