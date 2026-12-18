@@ -3706,7 +3706,7 @@ print(json.dumps(result))
         assert binding is not None
         for label in ("missing-witness", "alternate-nonce", "incompatible-audit"):
             bad_path = root / f"fixture-{label}.sqlite3"
-            if label != "missing-witness":
+            if label == "incompatible-audit":
                 bad_path.write_bytes(original_cre)
             fault_store = CREStore(bad_path)
             with fault_store.conn() as connection:
