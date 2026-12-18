@@ -36,7 +36,7 @@ _UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 @dataclass(frozen=True)
-class _Predecessor:
+class _QueuePredecessor:
     version: int
     order: dict
     attempt_id: str
@@ -44,10 +44,15 @@ class _Predecessor:
     product_policy: dict | None
     claim: dict | None
     reservation: dict | None
-    binding: dict | None
-    receipt_directory_id: tuple | None
     latest_original_us: int
     product_deadline: float | None
+    send: prepared._SendProjection | None = field(compare=False, repr=False)
+
+
+@dataclass(frozen=True)
+class _Predecessor(_QueuePredecessor):
+    binding: dict | None
+    receipt_directory_id: tuple | None
     verify_files: Callable[[], None] = field(compare=False, repr=False)
 
 
@@ -562,8 +567,8 @@ def _claimed_predecessor(connection, custody, version, order, before_send, archi
     ), (attempt_at, command_at, heartbeat_us, reserved_at)
 
 
-def _read_predecessor(custody, connection, journal, version, *, before_send=None, archived=None, terminal_keys=()):
-    """Prove and retain one enrolled queue predecessor and its separate CRE absence."""
+def _read_queue_predecessor(custody, connection, version, *, before_send=None, archived=None, terminal_keys=()):
+    """Verify the original queue, without deciding whether a native effect exists."""
     _require(type(version) is int and version in PRIVATE_PRE_SEND_PREDECESSORS)
     _require_empty(connection, "afo_request_ledger", "afo_mission_counters", "afo_semantic_proposals",
                    "afo_completion_receipts", "afo_durable_effects", "afo_independent_decisions",
@@ -594,16 +599,23 @@ def _read_predecessor(custody, connection, journal, version, *, before_send=None
         )
         _require(original["attempt_id"] == aid)
     events_sha, last_event = _original_events(connection, order, claim, *claim_times, before_send=before_send)
-    file_state = _retained_files(custody, send)
+    return _QueuePredecessor(version, order, aid, events_sha, product_policy, original, reservation,
+                             max(latest_us, _microseconds(last_event)), product_deadline, send)
+
+
+def _read_predecessor(custody, connection, journal, version, *, before_send=None, archived=None, terminal_keys=()):
+    """Prove and retain one enrolled queue predecessor and its separate CRE absence."""
+    original = _read_queue_predecessor(custody, connection, version, before_send=before_send,
+                                       archived=archived, terminal_keys=terminal_keys)
+    file_state = _retained_files(custody, original.send)
     binding, receipt_id, _ = file_state
 
     def verify_files():
-        _require(_retained_files(custody, send) == file_state)
+        _require(_retained_files(custody, original.send) == file_state)
 
-    SideEffectJournal.verify_private_pre_send_absent(journal, aid, original["nonce"] if original else None)
+    SideEffectJournal.verify_private_pre_send_absent(journal, original.attempt_id, original.claim["nonce"] if original.claim else None)
     verify_files()
-    return _Predecessor(version, order, aid, events_sha, product_policy, original, reservation, binding,
-                        receipt_id, max(latest_us, _microseconds(last_event)), product_deadline, verify_files)
+    return _Predecessor(**vars(original), binding=binding, receipt_directory_id=receipt_id, verify_files=verify_files)
 
 
 def _verify_frozen_authority(custody, predecessor, closure, worker_ref):

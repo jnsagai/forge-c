@@ -618,6 +618,24 @@ class SideEffectJournal:
     @classmethod
     def verify_private_pre_send_absent(cls, c, attempt_id, nonce=None):
         """Prove absence for a prepared first attempt in the caller's retained CRE snapshot."""
+        cls._scan_prepared_history(c, attempt_id, nonce, retained=False)
+
+    @classmethod
+    def verify_private_retained_history(cls, c, binding, cre_policy):
+        """Verify bounded evidence for an existing witnessed prepared native run."""
+        if (binding.preparation is None or binding.preparation.authority_sha256 is None
+                or not isinstance(binding.expected.nonce, str)):
+            raise RecoveryError("PRIVATE_LAUNCH_BINDING_INVALID")
+        receipts, audit_ids = cls._scan_prepared_history(c, binding.expected.attempt_id,
+                                                        binding.expected.nonce, retained=True)
+        history = cls.private_confirmation_history(c, binding, cre_policy)
+        expected = {E.event_id("cre.side_effect", f"{binding.key}|{row['kind']}") for row in history}
+        if receipts != history or audit_ids != expected:
+            raise RecoveryError("PRIVATE_LAUNCH_HISTORY_CONFLICT")
+        return history
+
+    @classmethod
+    def _scan_prepared_history(cls, c, attempt_id, nonce, *, retained):
         if (not c.in_transaction or not isinstance(attempt_id, str) or not _PREPARED_FIRST_ATTEMPT.fullmatch(attempt_id)
                 or (nonce is not None and (not isinstance(nonce, str) or not re.fullmatch(r"[a-f0-9]{32}", nonce)))):
             raise RecoveryError("PRIVATE_LAUNCH_BINDING_INVALID")
@@ -628,6 +646,7 @@ class SideEffectJournal:
         known_ids = set() if nonce is None else {
             E.event_id("cre.side_effect", f"{key}|{kind}") for kind in _PRIVATE_LAUNCH_STATES
         }
+        receipts, audit_ids = [], set()
         effects = c.execute(
             "SELECT CASE WHEN length(CAST(idem_key AS BLOB)) <= ?1 THEN idem_key END,"
             " CASE WHEN length(CAST(op_class AS BLOB)) <= ?1 THEN op_class END,"
@@ -642,11 +661,17 @@ class SideEffectJournal:
             if index == _PRE_SEND_INVENTORY_LIMIT:
                 raise RecoveryError("PRIVATE_LAUNCH_INVENTORY_LIMIT")
             row_key, operation, replay, status, raw, receipt_too_large = row
+            matched = retained and nonce is not None and row_key == key
             if (receipt_too_large or not all(isinstance(value, str) and value for value in (row_key, operation, replay, status))
-                    or row_key.startswith(prefix)):
+                    or (row_key.startswith(prefix) and not matched)):
                 raise RecoveryError("PRIVATE_LAUNCH_HISTORY_CONFLICT")
             if row_key.startswith(_PRIVATE_LAUNCH_PREFIX):
                 cls._check_unrelated_private_effect(row_key, operation, replay, status, raw)
+            if matched:
+                # The producer permits at most three original receipts.
+                if len(receipts) == 3:
+                    raise RecoveryError("PRIVATE_LAUNCH_HISTORY_CONFLICT")
+                receipts.append(cls._decode_private_receipt(raw))
         audits = c.execute(
             "SELECT CASE WHEN length(CAST(event_id AS BLOB)) <= ?1 THEN event_id END,"
             " CASE WHEN length(CAST(type AS BLOB)) <= ?1 THEN type END,"
@@ -658,7 +683,11 @@ class SideEffectJournal:
         for index, row in enumerate(audits):
             if index == _PRE_SEND_INVENTORY_LIMIT:
                 raise RecoveryError("PRIVATE_LAUNCH_INVENTORY_LIMIT")
-            cls._check_pre_send_audit(row, prefix, known_ids)
+            if cls._check_pre_send_audit(row, prefix, known_ids, retained_key=key if retained else None):
+                if row[0] in audit_ids:
+                    raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
+                audit_ids.add(row[0])
+        return receipts, audit_ids
 
     @staticmethod
     def _private_key_shape(key):
@@ -690,11 +719,12 @@ class SideEffectJournal:
             raise RecoveryError("PRIVATE_LAUNCH_HISTORY_CONFLICT") from exc
 
     @classmethod
-    def _check_pre_send_audit(cls, row, prefix, known_ids):
+    def _check_pre_send_audit(cls, row, prefix, known_ids, *, retained_key=None):
         from ..afo.durable import strict_json
 
         event_id, event_type, stamp, raw = row
-        if event_id in known_ids:
+        matched = retained_key is not None and event_id in known_ids
+        if event_id in known_ids and not matched:
             raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT")
         try:
             event = strict_json(raw, _PRE_SEND_AUDIT_BYTES)
@@ -703,12 +733,14 @@ class SideEffectJournal:
                     or E.schema_errors(event)):
                 raise ValueError("Incompatible CRE audit row")
             correlation = event["correlation_id"]
-            if correlation.startswith(prefix):
+            if (correlation.startswith(prefix) and not matched) or (matched and correlation != retained_key):
                 raise ValueError("Audit row belongs to the original attempt")
             payload = event["payload"]
             private = event_type == "cre.side_effect" and (
                 correlation.startswith(_PRIVATE_LAUNCH_PREFIX) or "receipt_kind" in payload
             )
+            if matched and not private:
+                raise ValueError("Incompatible original launch audit")
             if private:
                 kind = payload["receipt_kind"]
                 fields = {"op_class", "replay_class", "state", "receipt_kind"}
@@ -729,6 +761,7 @@ class SideEffectJournal:
                     raise ValueError("Incompatible private launch audit")
         except (TypeError, ValueError, KeyError, RecursionError) as exc:
             raise RecoveryError("PRIVATE_LAUNCH_AUDIT_CONFLICT") from exc
+        return matched
 
     @staticmethod
     def _decode_private_receipt(raw):

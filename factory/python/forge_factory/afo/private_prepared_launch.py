@@ -2526,13 +2526,15 @@ def _verified_historical_grants(identity, snapshot, envelope, manifest, order, w
     worker_output_id = snapshot.directories[identity.worker_output]
     _require(marker_sha == witness["worker_marker_sha256"] and list(worker_output_id) == witness["worker_output_id"],
              LAUNCH_AUTHORITY_UNVERIFIED)
-    retained_manifest, _, issued_ms, _ = cohort.historical_scope({cohort.MARKER: marker_raw}, identity.worker_manifest_sha256)
     marker = _object(marker_raw, LIMIT, LAUNCH_AUTHORITY_UNVERIFIED)
-    marker_history = marker["historical"]
+    marker_history = marker.get("historical")
+    _require(isinstance(marker_history, dict) and isinstance(marker_history.get("policy"), str)
+             and isinstance(marker_history.get("manifest"), dict), LAUNCH_AUTHORITY_UNVERIFIED)
+    retained_manifest, _, issued_ms, _ = cohort.historical_scope({cohort.MARKER: marker_raw}, identity.worker_manifest_sha256)
     _require(canonical(retained_manifest) == canonical(worker_manifest)
              and marker_history["policy"].encode() == worker_files["worker_policy"]
-             and marker_history["operations_lock"] == list(identity.operations_lock_id)
-             and marker_history["worker_root_id"] == list(snapshot.directories[identity.worker_output.parent]),
+             and canonical(marker_history["operations_lock"]) == canonical(list(identity.operations_lock_id))
+             and canonical(marker_history["worker_root_id"]) == canonical(list(snapshot.directories[identity.worker_output.parent])),
              LAUNCH_AUTHORITY_UNVERIFIED)
     worker_window, captured_worker = _historical_worker_grant(identity, worker_files, worker_grant, observed_at)
     worker_start, worker_end = worker_window

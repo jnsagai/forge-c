@@ -1280,7 +1280,7 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
                            send_fence=False, cre_boundary=None, native_send=None, native_confirm=False,
                            native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None,
                            settle_terminal=None, settle_ack=None, historical_terminal=False, time_scoped_signer=False,
-                           ended_writer=None, witnessed_before_send=False, file_authority="stop"):
+                           ended_writer=None, witnessed_before_send=False, file_authority="stop", unadopted_reader=None):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -1571,7 +1571,7 @@ conductor.main()
         cre_evidence, last_snapshot = rehearse_cre_boundary(executable, root, envelope, journal, Path(job["binding"]),
                                                            detail, last_snapshot, snapshot, cre_boundary)
     with ExitStack() as native_gate:
-        late_terminal = ended_writer in {"stop", "expired"}
+        late_terminal = ended_writer in {"stop", "expired"} or unadopted_reader == "live"
         if late_terminal:
             handle = native_gate.enter_context((detail / "acceptance.lock").open("rb"))
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1581,11 +1581,17 @@ conductor.main()
             native_evidence, last_snapshot = rehearse_native_send(
                 executable, root, envelope, journal, workspace, detail, instance, primary, peer, native, provider,
                 last_snapshot, snapshot, native_send, fail_intake=fail_intake, defer_terminal=late_terminal,
+                note_hint=unadopted_reader == "hint",
             )
         if native_confirm:
             native_evidence.update(rehearse_native_confirmation(
                 executable, root, envelope, journal, workspace, detail, last_snapshot, snapshot, native_evidence,
                 test_adoption=native_adopt,
+            ))
+        if unadopted_reader:
+            native_evidence.update(rehearse_unadopted_terminal(
+                executable, root, envelope, detail, journal, intent, last_snapshot, snapshot,
+                native_evidence, unadopted_reader,
             ))
         if native_adopt:
             adoption_evidence, last_snapshot = rehearse_native_adoption(
@@ -1954,7 +1960,7 @@ print(json.dumps(evidence))
 
 
 def rehearse_native_send(executable, root, envelope, journal, workspace, detail, instance, primary, peer,
-                         native, provider, before, snapshot, mode, *, fail_intake=False, defer_terminal=False):
+                         native, provider, before, snapshot, mode, *, fail_intake=False, defer_terminal=False, note_hint=False):
     child = """
 import os
 import sqlite3
@@ -2257,6 +2263,11 @@ raise SystemExit(conductor.main(arguments))
         assert native_terminal.terminal.intake is None and not stage_path.exists()
         return {**result, "native_terminal_reason": native_terminal.terminal.reason}, committed
     assert native_terminal.native_state == "succeeded" and native_terminal.terminal.reason == "completed"
+    if note_hint:
+        with closing(sqlite3.connect(journal, isolation_level=None)) as connection:
+            connection.row_factory = sqlite3.Row
+            fixture_journal = SideEffectJournal(CREStore(journal), load_cre_policy())
+            assert fixture_journal.note_private_launch(connection, recovered, lambda: None, "DONE", observed.run_id)
     events = list(primary[4].iter_events(observed.run_id))
     completed, = [event for event in events if event["event"] == "stage.completed" and event.get("node_id") == "intake"]
     run_completed, = [event for event in events if event["event"] == "run.completed"]
@@ -3475,6 +3486,102 @@ def _historical_fingerprint(root, detail, journal, envelope):
     return {path: sha256_file(path) if path.exists() else None for path in protected}
 
 
+def rehearse_unadopted_terminal(executable, root, envelope, detail, journal, intent, before, snapshot, native, case):
+    child = '''
+import json
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+from forge_factory.afo import private_prepared_launch as prepared, private_unadopted_terminal as reader
+from forge_factory.afo.durable import Refused
+from forge_factory.reliability.recovery import RecoveryError
+from forge_factory.common import REPO_ROOT
+
+root, envelope, worker, sample = sys.argv[1:]
+checked = datetime.fromisoformat(sample)
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return checked.astimezone(tz or UTC)
+prepared.datetime = Clock
+connections, observations = [], []
+connect = prepared._private_connection
+observe = reader.observe_run
+def read_connection(*args, **kwargs):
+    assert kwargs.get("readonly") is True
+    connections.append(True)
+    return connect(*args, **kwargs)
+def read_native(*args, **kwargs):
+    observations.append(kwargs.get("terminal_evidence", False))
+    return observe(*args, **kwargs)
+prepared._private_connection = read_connection
+reader.observe_run = read_native
+try:
+    with reader._retained_unadopted_terminal(Path(root), REPO_ROOT, Path(envelope), worker) as evidence:
+        proof = evidence.observed
+        result = {"status": "TERMINAL_OBSERVED", "state": proof.native_state, "reason": proof.terminal.reason,
+                  "run": proof.run_id, "cause": evidence.ended.cause["kind"], "history_sha256": evidence.history_sha256,
+                  "receipt_sha256": evidence.receipt_evidence_sha256}
+except (Refused, RecoveryError) as exc:
+    result = {"status": "HELD", "reason": str(exc)}
+result.update(read_connections=len(connections), observations=observations)
+print(json.dumps(result))
+'''
+    with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as connection:
+        pending = json.loads(connection.execute("SELECT receipt FROM cre_side_effects WHERE status='PENDING'").fetchone()[0])
+    witness = pending["launch_authority"]
+    at = datetime.fromisoformat(witness["verified_at"])
+
+    def invoke(checked):
+        original = _historical_fingerprint(root, detail, journal, envelope)
+        result = subprocess.run(executable + ["-c", child, str(root), str(envelope), FIXTURE_WORKER_GRANT,
+                                               checked.isoformat()], cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)
+        assert result.returncode == 0, (result.returncode, result.stderr[-2500:])
+        reply = json.loads(result.stdout)
+        assert _historical_fingerprint(root, detail, journal, envelope) == original
+        assert snapshot("after-unadopted-terminal-read") == before
+        assert reply["read_connections"] > 0
+        return reply
+
+    active = invoke(at)
+    assert active["status"] == "HELD" and active["observations"] == [], active
+    if case == "expired":
+        booking = json.loads(before["afo_product_jobs"][0][1])
+        epoch = datetime(1970, 1, 1, tzinfo=UTC)
+        expiry_us = math.ceil(Fraction(booking["deadline_epoch"]) * 1_000_000)
+        cutoff = min(epoch + timedelta(microseconds=expiry_us),
+                     *(datetime.fromisoformat(witness[role]["expires_at"]) for role in ("product", "worker")),
+                     epoch + timedelta(milliseconds=json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"]),
+                     epoch + timedelta(milliseconds=json.loads((root / "authority/manifest.json").read_bytes())["expires_epoch_ms"]))
+        at = cutoff
+        assert invoke(at - timedelta(microseconds=1))["observations"] == []
+        cause = "EXPIRED"
+    elif case.startswith("revoked-"):
+        role = case.removeprefix("revoked-")
+        revocations = root / ("authority/product/revoked.txt" if role == "product" else "authority/revoked.txt")
+        revocations.write_text("UNRELATED-REVOKED-FIXTURE\n")
+        unrelated = invoke(at)
+        assert unrelated["status"] == "HELD" and unrelated["observations"] == [], unrelated
+        revocations.write_text(witness[role]["ref"] + " # fixture authority ended\n")
+        cause = "REVOKED"
+    else:
+        intent.set("STOPPED", actor="fixture", reason="verify historical unadopted native reader")
+        cause = "STOP"
+
+    reply = invoke(at)
+    expected_reads = [True] if case in {"hint", "confirmation"} else [False, True]
+    if case in {"pending-empty", "live"}:
+        assert reply["status"] == "HELD", reply
+        assert reply["observations"] == ([False] if case == "pending-empty" else expected_reads), reply
+    else:
+        assert reply["status"] == "TERMINAL_OBSERVED" and reply["run"] == native["native_run"], reply
+        assert reply["state"] == native["native_state"] and reply["cause"] == cause, reply
+        assert reply["observations"] == expected_reads, reply
+        assert reply["receipt_sha256"] == native.get("native_stage_receipt"), reply
+    return {"unadopted_terminal_case": case, "unadopted_terminal_reader": reply,
+            "unadopted_active_refusal": active, "unadopted_predecessor_unchanged": True}
+
+
 def _invoke_historical_settlement(executable, root, envelope, *, expected=0, checked_at=0, fault="none", finalize=False):
     child = """
 import json
@@ -3815,6 +3922,8 @@ def main():
     exercise.add_argument("--native-terminal-failure-proof", action="store_true")
     exercise.add_argument("--native-terminal-settlement-proof", action="store_true")
     exercise.add_argument("--pre-send-closure-proof", choices=("parked", "claimed", "reserved", "intent", "fenced", "pending"))
+    exercise.add_argument("--unadopted-terminal-proof", choices=("pending-empty", "live", "success", "failure", "hint",
+                                                                 "confirmation", "expired", "revoked-product", "revoked-worker"))
     parser.add_argument("--pre-send-closure-faults", action="store_true")
     parser.add_argument("--pre-send-closure-authority", choices=("stop", "expire-prepared", "expire-booked",
                                                                "revoke-product", "revoke-worker"), default="stop")
@@ -3908,7 +4017,8 @@ def main():
                       args.native_send_proof, args.native_send_loss_proof, args.native_send_postcommit_proof, args.native_send_clock_rollback_proof,
                       args.native_send_cli_timeout_proof, args.native_send_cli_nonzero_proof,
                       args.native_send_cli_spawn_proof, args.native_confirm_proof, args.native_adopt_proof,
-                      args.native_terminal_evidence_proof, args.native_terminal_failure_proof, args.native_terminal_settlement_proof)):
+                      args.native_terminal_evidence_proof, args.native_terminal_failure_proof, args.native_terminal_settlement_proof,
+                      args.unadopted_terminal_proof)):
                 terminal_proof = args.native_terminal_evidence_proof or args.native_terminal_failure_proof or args.native_terminal_settlement_proof
                 settle_terminal = args.terminal_settlement_outcome if args.native_terminal_settlement_proof else None
                 cre_mode = None
@@ -3919,6 +4029,8 @@ def main():
                 send_mode = None
                 if args.native_send_proof:
                     send_mode = "positive"
+                elif args.unadopted_terminal_proof:
+                    send_mode = "postcommit" if args.unadopted_terminal_proof == "pending-empty" else "lost"
                 elif args.native_send_loss_proof or args.native_confirm_proof or args.native_adopt_proof or terminal_proof:
                     send_mode = "lost"
                 elif args.native_send_postcommit_proof:
@@ -3941,9 +4053,11 @@ def main():
                                                 book_product=args.reservation_proof or intent_mode is not None,
                                                 dispatch_intent=intent_mode, send_fence=args.send_fence_proof,
                                                 cre_boundary=cre_mode, native_send=send_mode,
-                                                native_confirm=args.native_confirm_proof or adopt, native_adopt=adopt,
+                                                native_confirm=args.native_confirm_proof or adopt or args.unadopted_terminal_proof == "confirmation",
+                                                native_adopt=adopt,
                                                 native_terminal=terminal_proof,
-                                                fail_intake=args.native_terminal_failure_proof or settle_terminal == "failed",
+                                                fail_intake=args.native_terminal_failure_proof or settle_terminal == "failed"
+                                                or args.unadopted_terminal_proof == "failure",
                                                 prior_intake=prior_intake,
                                                 provider=provider, settle_terminal=settle_terminal,
                                                 settle_ack=args.terminal_settlement_ack or ("crash" if settle_terminal == "healthy" else "clean"),
@@ -3951,7 +4065,8 @@ def main():
                                                 time_scoped_signer=args.historical_time_scoped_signer,
                                                 ended_writer=args.ended_native_settlement,
                                                 witnessed_before_send=args.witnessed_before_send,
-                                                file_authority=args.pre_send_closure_authority)
+                                                file_authority=args.pre_send_closure_authority,
+                                                unadopted_reader=args.unadopted_terminal_proof)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
             if args.pre_send_closure_proof:
