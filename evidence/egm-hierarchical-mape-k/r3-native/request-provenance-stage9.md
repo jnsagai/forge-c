@@ -274,3 +274,63 @@ Both are fixed in `cc08d067`, which the same reviewer [accepted](c2a4-stage9/sou
 - the native handoff;
 - model-bearing CPU generation;
 - EXP-001 efficacy.
+
+## C2a.5a sealed historical authority at native binding
+
+**Scope.** For an experimental job, `bind_native` now calls `native_experiment_authority.seal_job`. The call happens after every at-use check and before the only `PRODUCT_NATIVE_SUBMIT_INTENT` save. The frozen [C2a.5a contract revision 3](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/native-experiment-accounting.md) records the design.
+
+`seal_job` proceeds in four steps:
+1. It reads the live AFO and Line policies, the grants G1–G4 with their signatures, both allowed-signers files and any `revoked.txt`, once each.
+2. It writes these bytes to a private staging directory.
+3. It re-verifies every rule using only the staged copies, at the captured instant. The rules cover control, manifest, each role trial and the Line grant, each with its runbook, scope, deadline and permit checks.
+4. It publishes the copies at mode 0400 under `<manifest sha>-authority/<job id>/`. The immutable `authority.json` receipt is written last.
+
+Two outcomes are refusals:
+- A replay with changed authority is refused as `NATIVE_EXPERIMENT_AUTHORITY_CHANGED`.
+- Any failed rule is refused as `NATIVE_EXPERIMENT_AUTHORITY_UNSEALED`, with an exact detail code. The staging directory is removed and nothing is published.
+
+The function makes no database, network or model call.
+
+**Defect corrected.** The Line controller admits an order with the *Line* policy SHA and the Line grant id. C2a.2 compared the order's `policy_sha256` with the arm's *AFO* policy SHA. The fixtures hid this because they admitted with the AFO SHA. C2a.2 now joins the order by the Line grant id. The grouped fixture now admits with the Line SHA. The binding of the Line policy SHA moves to the C2a.5b observer, which checks it against the sealed receipt.
+
+**Review history.** The [Stage 9 report](c2a5a-stage9/implementation_readiness_report.md) records every finding and its resolution.
+- **Revision 1 (`8d146d47`).** Both reviewers held it. The Blocker: the grouped test drives `bind_native` with an order admitted under the AFO SHA.
+- **Revision 2 (`50b31dc1`).** The bounded re-audit held it with 3 Majors:
+  - the receipt's `grants` type;
+  - the detail codes, their order and the G3 file name;
+  - an expiry test for G3 alone.
+- **Revision 3 (`e9cb786d`).** It resolves these and proceeds under the bounded rule.
+
+**Implementation.**
+- Commit `2bd60aa2` contains:
+  - the new `native_experiment_authority.py`;
+  - the `bind_native` branch;
+  - the C2a.2 order join;
+  - 20 authority tests;
+  - the grouped end-to-end receipt assertion;
+  - an accounting regression test (Line SHA differs from the arm's but the Line grant matches: observed; another grant: INVALID).
+- Commit `691d0b0a` resolves the source review.
+
+**Independent review.** A fresh Goldfish source review held `2bd60aa2` with 1 Blocker and 2 Majors, all in the tests:
+- the grouped receipt assertion used names out of scope;
+- the `POLICY:afo` test did not reach the staged-copy SHA check;
+- the success test did not assert every receipt value.
+
+All of these and six Nits are resolved in `691d0b0a`, which the same reviewer [accepted](c2a5a-stage9/source_review_report.md) with no new defect.
+
+**Qualification.** The run used CPU cores 20–23, an empty `CUDA_VISIBLE_DEVICES`, and no model calls. The exact run on `691d0b0af3b17e9ba28131fc0934558f648cba6d`:
+- the 10-file command passed 835/835 tests in 1969.3 s, with zero failures, errors or skips. It covers the 8 C2a files plus `test_native_experiment_authority.py` and `test_native_experiment_manifest.py`;
+- the signed grouped experiment case, which seals at bind and asserts the receipt, took 1493.9 s with zero grouped skips;
+- JUnit `remote-c2a5a--691d0b0a-20261218T221650Z.xml`, SHA-256 `285a1145371d641a33bc5c3e1a2c25bacf8dfef579072c77b705f546a957c065`;
+- `validate_design` passed 15/15, and SDD-1 passed 14 requirements.
+
+**Not established.** This qualifies only the deterministic, model-free seal at binding. It does not establish:
+- the C2a.5b read-only historical observer;
+- `sent_at` within the grant windows;
+- verification of the campaign commit and of current revocation;
+- arm aggregation;
+- timing;
+- the oracle;
+- the native handoff;
+- model-bearing CPU generation;
+- EXP-001 efficacy.
