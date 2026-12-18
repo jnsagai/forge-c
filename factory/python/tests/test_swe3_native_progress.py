@@ -150,6 +150,9 @@ def test_native_author_yields_at_the_batch_deadline_and_retains_its_retry_budget
     )
     assert visits[1]["result"] == "WAITING_FOR_GATEWAY"
     assert not any(len(path.stem) == 64 for path in (runner.run / "tasks" / "contract").glob("*.json"))
+    # C2a.3b: ordinary notes carry none of the experimental identity fields.
+    assert not any(field in visit for visit in visits
+                   for field in ("native_job_id", "protected_visit", "native_registration_sha256", "receipt_sha256"))
     if progress:
         assert calls[3]["previous"] == calls[4]["previous"] == {"variant": "improved"}
         assert calls[3]["keep_fixed"] == calls[4]["keep_fixed"] == {"findings": ["FIELD_A:correct A"]}
@@ -480,3 +483,5 @@ def test_experimental_native_author_numbers_notes_order_locally_and_keeps_its_re
         assert visit["native_registration_sha256"] == digest({"schema": native_experiment_visit.VISIT, "scope": scope})
     assert visits[1]["result"] == "WAITING_FOR_GATEWAY"
     assert not any(".visit-" in path for path in saved)
+    # Only a VALID experimental note binds a receipt; REVISE and WAITING notes never do.
+    assert all(visit["result"] != "VALID" and "receipt_sha256" not in visit for visit in visits)

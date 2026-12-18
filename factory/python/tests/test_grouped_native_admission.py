@@ -838,6 +838,7 @@ print(json.dumps({"mode": mode, "model_calls": 0}))
             assert result.returncode == 0, result.stderr[-3500:]
             if mode == "rework":
                 # C2a.3a: two positive candidates, 22 prepare-stage and 4 capture-stage single mutations.
+                # C2a.3b: three order-local experimental note steps (first, fresh attempt, collision).
                 assert json.loads(result.stdout.strip().splitlines()[-1]) == {"mode": "rework", "cases": 26,
                                                                             "notes": 3, "model_calls": 0}
         return {"outcome": "LAUNCHED", "fabro_run_id": "01NATIVEFIXTURE"}
