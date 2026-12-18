@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 
-from ..afo.durable import Refused, digest, strict_json
+from ..afo.durable import Refused, canonical, digest, strict_json
 from ..lrtx import provider_process
 from .client import FabroClient, FabroUnavailable
 
@@ -29,6 +29,9 @@ GRAPH_BYTES = 512 * 1024
 EVENT_PAGE_BYTES = 128 * 1024
 EVENT_PAGE_SIZE = 100
 EVENT_PAGES = 4
+SCRIPT_NODE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,119}")
+SCRIPT_STARTUP = ("run.created", "run.submitted", "run.start_requested", "run.runnable", "run.starting",
+                  "run.started", "run.running")
 PRIVATE_TERMINAL_DIALECT = "0.362.0-nightly.0"
 PRIVATE_INTAKE_COMMITMENT = "forge_swe3_intake_receipt_sha256"
 _FAILURE_REASONS = frozenset({"workflow_error", "publish_failed", "cancelled", "approval_denied", "terminated",
@@ -282,6 +285,79 @@ def _read_terminal_events(observer, run_id, start, boot):
             cursor += 1
         expected_empty = not has_more
     raise Refused("PRIVATE_FABRO_EVENT_STREAM_UNPROVEN")
+
+
+def project_current_script_stage(events: list, *, run_id: str, node: str, stage: str) -> dict:
+    """Project a current serial script command from a trusted native event prefix."""
+    try:
+        if (type(run_id) is not str or not RUN_ID.fullmatch(run_id)
+                or type(node) is not str or not SCRIPT_NODE.fullmatch(node)
+                or type(stage) is not str or stage != f"{node}@1"
+                or type(events) is not list or not 1 <= len(events) <= EVENT_PAGE_SIZE * EVENT_PAGES):
+            raise ValueError("Invalid stage projection scope")
+        started = command = None
+        command_completed = False
+        startup_index, total_bytes = 0, 0
+        seen_nodes = set()
+        for sequence, row in enumerate(events, start=1):
+            if (type(row) is not dict or type(row.get("seq")) is not int or row["seq"] != sequence
+                    or type(row.get("run_id")) is not str or row["run_id"] != run_id
+                    or type(row.get("event")) is not str or not row["event"]
+                    or any(row.get(key) is not None and type(row[key]) is not str for key in ("node_id", "stage_id"))):
+                raise ValueError("Invalid event row")
+            encoded = canonical(row)
+            total_bytes += len(encoded)
+            if (len(encoded) > EVENT_PAGE_BYTES or total_bytes > EVENT_PAGE_BYTES * EVENT_PAGES
+                    or strict_json(encoded.decode("utf-8"), EVENT_PAGE_BYTES) != row):
+                raise ValueError("Invalid bounded event encoding")
+            kind = row["event"]
+            properties = row.get("properties")
+            if sequence == 1 and kind != SCRIPT_STARTUP[0]:
+                raise ValueError("Invalid run start")
+            if kind.startswith("run."):
+                if startup_index >= len(SCRIPT_STARTUP) or kind != SCRIPT_STARTUP[startup_index]:
+                    raise ValueError("Unexpected run lifecycle")
+                if kind == "run.start_requested" and (type(properties) is not dict or properties.get("resume") is not False):
+                    raise ValueError("Resumed run")
+                startup_index += 1
+                continue
+            if not kind.startswith(("stage.", "command.")):
+                continue
+            current_node, current_stage = row.get("node_id"), row.get("stage_id")
+            if (startup_index != len(SCRIPT_STARTUP) or type(current_node) is not str or not SCRIPT_NODE.fullmatch(current_node)
+                    or current_stage != f"{current_node}@1" or type(properties) is not dict):
+                raise ValueError("Invalid stage lifecycle")
+            if kind == "stage.started":
+                if (started is not None or current_node in seen_nodes
+                        or any(type(properties.get(key)) is not int or properties[key] != 1 for key in ("attempt", "graph_visit"))
+                        or type(properties.get("max_attempts")) is not int or properties["max_attempts"] <= 0):
+                    raise ValueError("Repeated or simultaneous stage")
+                seen_nodes.add(current_node)
+                started = row
+                continue
+            if started is None or (current_node, current_stage) != (started["node_id"], started["stage_id"]):
+                raise ValueError("Stage lifecycle does not match the open stage")
+            if kind == "command.started" and command is None:
+                command = row
+            elif kind == "command.completed" and command is not None and not command_completed:
+                command_completed = True
+            elif kind == "stage.completed":
+                if (command is not None and not command_completed or type(properties.get("attempt")) is not int
+                        or properties["attempt"] != 1 or type(properties.get("max_attempts")) is not int
+                        or properties["max_attempts"] != started["properties"]["max_attempts"]):
+                    raise ValueError("Invalid stage completion")
+                started = command = None
+                command_completed = False
+            else:
+                raise ValueError("Unexpected script lifecycle")
+        if (started is None or command is None or command_completed
+                or (started["node_id"], started["stage_id"]) != (node, stage)):
+            raise ValueError("Expected script command is not active")
+        return {"run_id": run_id, "node_id": node, "stage_id": stage, "stage_sequence": started["seq"],
+                "stage_event_sha256": digest(started), "command_sequence": command["seq"],
+                "command_event_sha256": digest(command), "last_sequence": len(events)}
+    except (ValueError, TypeError, KeyError, RecursionError, OverflowError):
+        raise Refused("PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN") from None
 
 
 def _completed_run_event(events, stages, reason):

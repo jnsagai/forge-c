@@ -15,7 +15,8 @@ from pathlib import Path
 
 import httpx
 
-from forge_factory.fabro.private_observation import ExpectedRun, capture_instance, observe_run
+from forge_factory.afo.durable import Refused
+from forge_factory.fabro.private_observation import ExpectedRun, capture_instance, observe_run, project_current_script_stage
 from forge_factory.lrtx import provider_process
 
 
@@ -68,6 +69,10 @@ def stage_events(api, run_id):
     assert result["meta"]["has_more"] is False and len(events) < 100
     assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
     assert all(event["run_id"] == run_id for event in events)
+    return events
+
+
+def event_metadata(events):
     return [{"seq": event["seq"], "event": event["event"], "node_id": event.get("node_id"),
              "stage_id": event.get("stage_id"),
              "property_keys": sorted(event["properties"]) if isinstance(event.get("properties"), dict) else None,
@@ -75,6 +80,15 @@ def stage_events(api, run_id):
                                    if isinstance(event.get("properties"), dict) and name in event["properties"]
                                    and (event["properties"][name] is None or type(event["properties"][name]) in (bool, int))}}
             for event in events]
+
+
+def must_refuse(events, run_id):
+    try:
+        project_current_script_stage(events, run_id=run_id, node="marker", stage="marker@1")
+    except Refused as exc:
+        assert exc.code == "PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN"
+    else:
+        raise AssertionError("An ineligible native event stream produced a current stage")
 
 
 def main():
@@ -113,13 +127,17 @@ def main():
                                    probe.LABELS["afo_nonce"], str(work), graph_sha)
             observed = observe_run(captured, expected, token=server[2], returned_id=run_id)
             assert observed is not None and observed.native_state == "running"
-            active = stage_events(api, run_id)
+            raw_active = stage_events(api, run_id)
+            projection = project_current_script_stage(raw_active, run_id=run_id, node="marker", stage="marker@1")
+            must_refuse(raw_active, run_ids[1-index])
+            active = event_metadata(raw_active)
             assert any(row["event"] == "command.started" and row["stage_id"] == "marker@1" for row in active)
             assert not any(row["event"] == "command.completed" and row["stage_id"] == "marker@1" for row in active)
             pids = {row["pid"] for row in ancestry[index]}
             assert servers[index][0].pid in pids and servers[1-index][0].pid not in pids
             reports.append({"version": captured.version, "run_id": run_id, "state": observed.native_state,
-                            "events_while_active": active, "original_server_in_marker_ancestry": True,
+                            "events_while_active": active, "active_event_projection": projection, "peer_projection_refused": True,
+                            "original_server_in_marker_ancestry": True,
                             "peer_server_in_marker_ancestry": False})
         ordinary = subprocess.Popen(["/usr/bin/sleep", "15"], cwd=workspaces[0])
         try:
@@ -137,7 +155,10 @@ def main():
 
             terminal = probe.wait_for(finished, entry[0])
             assert terminal["lifecycle"]["status"]["kind"] == "succeeded" and not any(terminal["usage"]["tokens"].values())
-            report["terminal_events"] = stage_events(api, run_id)
+            raw_terminal = stage_events(api, run_id)
+            must_refuse(raw_terminal, run_id)
+            report["terminal_events"] = event_metadata(raw_terminal)
+            report["terminal_projection_refused"] = True
             report["tokens"] = terminal["usage"]["tokens"]
         try:
             connection, _ = provider.accept()
