@@ -25,11 +25,14 @@ from forge_factory.lrtx import profile
 _PREPARE = """
 import json, sys
 from pathlib import Path
+from forge_factory.afo.private_prepared_launch import _Snapshot
+from forge_factory.common import data_root
 from forge_factory.fabro.runconfig import run_render_context
 from forge_factory.lrtx.swe3_order import graph_render_context, prepare
 graph = graph_render_context("cpu")
 toml = run_render_context()
-prepare(sys.argv[1], Path(sys.argv[2]), "cpu", graph_context=graph, toml_context=toml)
+snapshot = _Snapshot(data_root(), retain_archive=True)
+prepare(sys.argv[1], Path(sys.argv[2]), "cpu", graph_context=graph, toml_context=toml, source_snapshot=snapshot)
 print(json.dumps({"graph": graph, "toml": toml}))
 """
 _RENDER_ENV = """
@@ -80,11 +83,27 @@ def prepare_order(cfg, spec, intent_path):
         # The launcher uses this same lock for this private line's resource.
         with LL.gpu_lock(cfg.gpu_lock):
             LL._require_cpu_line_scope(cfg, "cpu", wo, dry_run=True)
-            LL.live_runs(cfg, LL.ShellHost(cfg), whole_server=True)
+            live = LL.live_runs(cfg, LL.ShellHost(cfg), whole_server=True)
+            if any(not entry["answered"] for entry in live["orphan_fabro"]):
+                raise Refused("CPU_QUALIFICATION_PREPARATION_LIVENESS_UNKNOWN")
             if order_dir.exists() or order_dir.is_symlink():
                 raise Refused("CPU_QUALIFICATION_PREPARATION_ORDER_EXISTS")
             snapshot.recheck()
+            # A private directory created below an SGID data volume can inherit
+            # that bit even with umask 077. Normalize only our new directory.
+            if not cfg.runs_root.exists():
+                cfg.runs_root.mkdir(mode=0o700, exist_ok=False)
+                cfg.runs_root.chmod(0o700)
+            with _Snapshot(cfg.runs_root).directory(cfg.runs_root):
+                pass
             worktree, _ = LL.ensure_worktree(cfg, order, revision)
+            with _Snapshot(worktree).directory(worktree):
+                pass
+            # The protected verifier checks more than Git's ordinary clean
+            # status. Verify its exact revision and index flags before executing.
+            _, verified_worktree, _ = grouped._worktree(cfg, spec, runtime=False)
+            if verified_worktree != worktree:
+                raise Refused("CPU_QUALIFICATION_PREPARATION_REVISION_CHANGED")
             env = LL.run_env(cfg, worktree, "cpu")
             for name in ("FORGE_OWNER_DEVELOPMENT_RECORD", "FORGE_OWNER_DEVELOPMENT_SHA256"):
                 env.pop(name, None)
@@ -93,8 +112,10 @@ def prepare_order(cfg, spec, intent_path):
             result = subprocess.run(
                 [str(cfg.python), "-B", "-c", _RENDER_ENV, _PREPARE, wo, str(arch)],
                 cwd=worktree, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                text=True, timeout=180, check=True,
+                text=True, timeout=180,
             )
+            if result.returncode:
+                raise Refused("CPU_QUALIFICATION_PREPARATION_FAILED", f"exit {result.returncode}")
             contexts = strict_json(result.stdout, MAX_BYTES)
             return grouped.freeze(cfg, spec, contexts["graph"], contexts["toml"], intent)
     finally:

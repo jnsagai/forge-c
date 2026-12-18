@@ -256,6 +256,7 @@ def test_grouped_launch_requires_canonical_order_and_origin(monkeypatch):
 def test_private_preparation_entry_uses_actual_stack_render_environment(prepared, tmp_path, monkeypatch):
     """The actual operator tool prepares one source receipt without admission or serving."""
     from dataclasses import replace
+    import importlib.util
     import socket
     import sysconfig
 
@@ -280,7 +281,10 @@ def test_private_preparation_entry_uses_actual_stack_render_environment(prepared
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
-    cfg = replace(cfg, python=python, fabro_host_port=port)
+    inherited_group = tmp_path / "inherited-group"
+    inherited_group.mkdir(mode=0o700)
+    inherited_group.chmod(0o2700)
+    cfg = replace(cfg, python=python, fabro_host_port=port, runs_root=inherited_group / "runs")
     intent = Path(control["operations_intent"])
     operations.Intent(intent).set("STOPPED", actor="fixture", reason="source preparation only", initialize=True)
     env = {**os.environ, **line_recovery_worker.config_environment(cfg),
@@ -290,13 +294,32 @@ def test_private_preparation_entry_uses_actual_stack_render_environment(prepared
     args = [sys.executable, "-B", str(REPO_ROOT / "tools/swe3_cpu_qualification.py"),
             "--spec", str(spec_path), "--intent", str(intent)]
     wt = cfg.runs_root / wo
+    changed_wo = "WO-GROUPED-PREPARATION-CHANGED-SOURCE"
+    changed_wt = cfg.runs_root / changed_wo
+    redirected_wo = "WO-GROUPED-PREPARATION-REDIRECTED-INPUT"
+    redirected_wt = cfg.runs_root / redirected_wo
     try:
+        # A private unreachable orphan cannot prove absence. Exercise the
+        # preparation guard without invoking an actual server or cleanup.
+        module_spec = importlib.util.spec_from_file_location(
+            "cpu_preparation_fixture", REPO_ROOT / "tools/swe3_cpu_qualification.py")
+        module = importlib.util.module_from_spec(module_spec)
+        module_spec.loader.exec_module(module)
+        with monkeypatch.context() as patch:
+            patch.setattr(LL, "live_runs", lambda *args, **kwargs: {"orphan_fabro": [{"answered": False}]})
+            with pytest.raises(Refused, match="CPU_QUALIFICATION_PREPARATION_LIVENESS_UNKNOWN"):
+                module.prepare_order(cfg, spec, intent)
+        assert not wt.exists()
+        assert not (cfg.stack_root / "state/workorders" / wo).exists()
         result = subprocess.run(args, cwd=REPO_ROOT, env=env, text=True, capture_output=True, timeout=220)
         assert result.returncode == 0, result.stderr[-4000:]
         receipt = json.loads(result.stdout)
         assert receipt["status"] == "PREPARED_SOURCE_ONLY"
         source = grouped.verify(cfg, spec, {**control, "grouped_source_ref": receipt["grouped_source_ref"]})
         assert source["graph_render"]["python"] == str(python)
+        assert cfg.runs_root.stat().st_mode & 0o7777 == 0o700
+        assert wt.stat().st_mode & 0o7777 == 0o700
+        assert inherited_group.stat().st_mode & 0o7777 == 0o2700
         assert source["graph_render"]["variables"]["PATH"] == source["toml_render"]["path"]
         assert source["graph_render"]["variables"]["FORGE_LRTX_CONTEXT_TOKENS"] == str(
             profile.load("cpu")["runtime"]["context_limit_tokens"])
@@ -306,6 +329,41 @@ def test_private_preparation_entry_uses_actual_stack_render_environment(prepared
         repeated = subprocess.run(args, cwd=REPO_ROOT, env=env, text=True, capture_output=True, timeout=30)
         assert repeated.returncode != 0 and "CPU_QUALIFICATION_PREPARATION_ORDER_EXISTS" in repeated.stderr
         assert grouped.verify(cfg, spec, {**control, "grouped_source_ref": receipt["grouped_source_ref"]}) == source
+
+        changed_spec = {**spec, "wo": changed_wo}
+        changed_order = LL.Order(changed_wo, spec["revision"], spec["example"], "cpu", spec["run_model"],
+                                 stop_after="SWE.3", resume_from=spec["resume_from"])
+        previous_umask = os.umask(0o077)
+        try:
+            LL.ensure_worktree(cfg, changed_order, spec["revision"])
+        finally:
+            os.umask(previous_umask)
+        LL._git(changed_wt, "update-index", "--assume-unchanged", "README.md", check=True)
+        changed_path = tmp_path / "changed.json"
+        changed_path.write_bytes(canonical(changed_spec))
+        changed_args = [*args]
+        changed_args[changed_args.index(str(spec_path))] = str(changed_path)
+        refused = subprocess.run(changed_args, cwd=REPO_ROOT, env=env, text=True, capture_output=True, timeout=30)
+        assert refused.returncode != 0 and grouped.CODE in refused.stderr
+        assert not (cfg.stack_root / "state/workorders" / changed_wo).exists()
+
+        native_order = json.loads((Path(source["workspace"]).parent / "detailed-design/order.json").read_bytes())
+        predecessor = Path(native_order["source"])
+        original = predecessor.with_name("workspace-retained")
+        redirected_path = tmp_path / "redirected.json"
+        redirected_path.write_bytes(canonical({**spec, "wo": redirected_wo}))
+        redirected_args = [*args]
+        redirected_args[redirected_args.index(str(spec_path))] = str(redirected_path)
+        predecessor.rename(original)
+        predecessor.symlink_to(original, target_is_directory=True)
+        try:
+            refused = subprocess.run(redirected_args, cwd=REPO_ROOT, env=env, text=True, capture_output=True, timeout=60)
+            assert refused.returncode != 0 and "CPU_QUALIFICATION_PREPARATION_FAILED" in refused.stderr
+            assert not (cfg.stack_root / "state/workorders" / redirected_wo).exists()
+        finally:
+            predecessor.unlink()
+            original.rename(predecessor)
     finally:
-        if wt.is_dir():
-            LL._git(REPO_ROOT, "worktree", "remove", "--force", str(wt), check=True)
+        for directory in (wt, changed_wt, redirected_wt):
+            if directory.is_dir():
+                LL._git(REPO_ROOT, "worktree", "remove", "--force", str(directory), check=True)

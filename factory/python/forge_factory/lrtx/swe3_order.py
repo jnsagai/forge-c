@@ -158,7 +158,7 @@ def graph(order_dir, profile_id, through="handoff", *, render_context=None):
 
 
 def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None, state=None,
-            graph_context=None, toml_context=None):
+            graph_context=None, toml_context=None, source_snapshot=None):
     from ..workorder import factory_revision
 
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,120}", wo) or through not in STAGES:
@@ -166,10 +166,31 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
     if not pilot and through != "handoff":
         raise ValueError("SWE3_PRODUCT_ORDER_REQUIRES_ALL_STAGES")
     parent = state or (state_dir() / "workorders")
-    root, arch = parent / wo, Path(arch).resolve()
-    upstream = accepted_architecture(arch)
-    swe1 = arch.parent.parent / upstream["source"]["order"] / "workspace"
-    bundle = open_sources(arch, swe1)
+    root, arch = parent / wo, Path(arch)
+    read_bytes = source_snapshot.read_archive if source_snapshot is not None else None
+    if source_snapshot is not None:
+        from ..common import data_root
+
+        if (profile_id != "cpu" or pilot or previous or through != "handoff"
+                or source_snapshot.root != data_root() or arch.parent.parent != data_root() / "inputs"
+                or arch.name != "architecture" or arch.resolve(strict=True) != arch):
+            raise ValueError("SWE3_PRIVATE_PREPARATION_SOURCE_INVALID")
+        with source_snapshot.directory(arch):
+            pass
+    else:
+        arch = arch.resolve()
+    upstream = accepted_architecture(arch, read_bytes=read_bytes) if source_snapshot is not None else accepted_architecture(arch)
+    source_order = upstream["source"]["order"]
+    if source_snapshot is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,120}", source_order):
+        raise ValueError("SWE3_PRIVATE_PREPARATION_SOURCE_INVALID")
+    swe1 = arch.parent.parent / source_order / "workspace"
+    original_store = swe1.parent / "delivered"
+    if source_snapshot is not None:
+        with source_snapshot.directory(swe1), source_snapshot.directory(original_store):
+            pass
+        bundle = open_sources(arch, swe1, read_bytes=read_bytes, archive_files=source_snapshot.archive_files)
+    else:
+        bundle = open_sources(arch, swe1)
     prof = profile.load(profile_id)
     roles = profile.role_models(prof)
     if not prof.get("local_only") or not roles.get("author") or not roles.get("inspector") or len(set(roles.values())) != 2:
@@ -185,9 +206,6 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         if po["input_receipt"] != upstream["receipt_sha256"] or po["profile_sha256"] != prof["_sha256"]:
             raise ValueError("SWE3_PREVIOUS_ORDER_DIFFERENT_INPUT")
     revision = {**factory_revision(require_observed=True), "basis": "recorded_at_prepare"}
-    root.mkdir(parents=True, exist_ok=False)
-    ws, output = root / "workspace", root / "detailed-design"
-    output.mkdir()
     original = bundle["manifest"]
     local_profile = {"id": profile_id, "version": prof["version"], "config": prof["_path"],
                      "config_sha256": prof["_sha256"]}
@@ -206,17 +224,28 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
     }
     # Reuse the exact sealed inputs. Each product workspace owns its own copy of the delivered implementation.
     from .swe2_aligned import input_file
-
-    inputs = {path: input_file(swe1, path).read_bytes() for path in bundle["files"] if path != ".forge-run/manifest.json"}
     from .swe3_sources import manual_sections
-
-    inputs.update(manual_sections(inputs))
-    create_workspace(ws, inputs)
     from ..brownfield import DELIVERY_DIR
-    from ..common import sha256_file
+    from ..common import sha256_bytes
 
-    original_store = swe1.parent / "delivered"
-    sealed = read(original_store / "scope.json")
+    def input_bytes(path):
+        if source_snapshot is None:
+            return input_file(swe1, path).read_bytes()
+        raw = read_bytes(swe1 / path, optional=True)
+        return raw if raw is not None else read_bytes(original_store / "files" / path)
+
+    inputs = {path: input_bytes(path) for path in bundle["files"] if path != ".forge-run/manifest.json"}
+    if source_snapshot is not None and any(sha256_bytes(raw) != bundle["files"][path] for path, raw in inputs.items()):
+        raise ValueError("SWE3_PRIVATE_PREPARATION_SOURCE_CHANGED")
+    inputs.update(manual_sections(inputs))
+
+    def delivery_bytes(name):
+        path = original_store / name
+        return path.read_bytes() if source_snapshot is None else read_bytes(path)
+
+    scope_raw = delivery_bytes("scope.json")
+    intake_raw = delivery_bytes("intake.json")
+    sealed = json.loads(scope_raw)
     scope_by_name = {r["name"]: r for r in sealed["functions"]}
     if (
         len(scope_by_name) != len(sealed["functions"])
@@ -228,9 +257,15 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
     scope = {
         **sealed,
         "functions": [row for row in sealed["functions"] if row["name"] in active],
-        "source_scope_sha256": sha256_file(original_store / "scope.json"),
+        "source_scope_sha256": sha256_bytes(scope_raw),
         "qualified_subset": bool(pilot),
     }
+    if source_snapshot is not None:
+        source_snapshot.recheck()
+    root.mkdir(parents=True, exist_ok=False)
+    ws, output = root / "workspace", root / "detailed-design"
+    output.mkdir()
+    create_workspace(ws, inputs)
     local_store = root / "delivered"
     for row in bundle["delivery"]["files"]:
         target = local_store / "files" / row["path"]
@@ -241,7 +276,7 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         **bundle["delivery"],
         "work_order": wo,
         "upstream_order": upstream["source"]["order"],
-        "source_intake_sha256": sha256_file(original_store / "intake.json"),
+        "source_intake_sha256": sha256_bytes(intake_raw),
     }
     for directory in (local_store, ws / DELIVERY_DIR):
         save(directory / "scope.json", scope)
@@ -292,6 +327,8 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         provider=prof["provider"],
         **({"render_context": toml_context} if toml_context is not None else {}),
     )
+    if source_snapshot is not None:
+        source_snapshot.recheck()
     save(output / "order.json", {**body, "order_sha256": identity(body)})
     save(output / "status.json", {"work_order": wo, "phase": "SWE.3", "stage": "intake", "state": "QUEUED", "at": utc_now()})
     return ws, toml
