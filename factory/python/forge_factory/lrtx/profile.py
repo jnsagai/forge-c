@@ -18,6 +18,7 @@ from urllib.parse import urlparse
 from ..common import REPO_ROOT, canonical_json, sha256_bytes
 
 PROFILE_DIR = REPO_ROOT / "config/factory/profiles"
+MANAGED_REFERENCE_PROFILE = "local-rtx-v2-omniverse2-ornith-q38-mtp3"
 LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 # a public address used only to prove the run's network namespace cannot reach it (no data is sent)
 EXTERNAL_PROBE = ("1.1.1.1", 443)
@@ -45,7 +46,7 @@ def load(profile_id: str, directory: Path | None = None) -> dict:
         # from a separately pinned reference. The base participates in its identity.
         if profile_id != "cpu":
             raise ProfileRefused(["PROFILE_MANAGED_COMPUTE_UNQUALIFIED"])
-        reference = (directory or PROFILE_DIR) / "local-rtx-v2-omniverse2-ornith-q38-mtp3.yaml"
+        reference = (directory or PROFILE_DIR) / f"{MANAGED_REFERENCE_PROFILE}.yaml"
         from .compute_profile import resolve
 
         try:
@@ -131,6 +132,23 @@ def role_models(prof: dict) -> dict:
 
 def _overlap(a: Path, b: Path) -> bool:
     return a == b or a.is_relative_to(b) or b.is_relative_to(a)
+
+
+def private_write_file(root: Path, path: Path) -> bool:
+    """A writable private file must have no redirected components or linked existing leaf."""
+    import stat
+
+    try:
+        root, path = Path(root).absolute(), Path(path).absolute()
+        relative = path.relative_to(root)
+        if not relative.parts or path.resolve() != root.resolve() / relative:
+            return False
+        if path.exists():
+            info = path.stat()
+            return stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+        return True
+    except (OSError, RuntimeError, ValueError):
+        return False
 
 
 def isolation_issues(prof: dict, env: dict[str, str] | None = None) -> list[str]:

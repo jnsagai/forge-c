@@ -310,7 +310,12 @@ class ComputeWorkers:
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", self.settings.workers[role].port))
         started = time.monotonic()
-        with (self.root / "logs" / f"compute-{role}.log").open("ab", buffering=0) as log:
+        from .profile import private_write_file
+
+        log_path = self.root / "logs" / f"compute-{role}.log"
+        if not private_write_file(self.root, log_path):
+            raise WorkerUnavailable("COMPUTE_LOG_PATH_INVALID")
+        with log_path.open("ab", buffering=0) as log:
             proc = await asyncio.create_subprocess_exec(*command, env=env, stdin=asyncio.subprocess.DEVNULL,
                                                        stdout=log, stderr=log, start_new_session=True)
         self.processes[role] = proc
@@ -384,8 +389,13 @@ class ComputeWorkers:
         self.instance = self._require_instance()
         if self.root.stat().st_uid != os.getuid() or self.root.stat().st_mode & 0o077:
             raise WorkerUnavailable("COMPUTE_ROOT_MUST_BE_PRIVATE")
+        from .profile import private_write_file
+
+        lock_path = self.root / "inference.lock"
+        if not private_write_file(self.root, lock_path):
+            raise WorkerUnavailable("COMPUTE_LOCK_PATH_INVALID")
         (self.root / "logs").mkdir(mode=0o700, exist_ok=True)
-        with (self.root / "inference.lock").open("a") as lock:
+        with lock_path.open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             try:
                 for alias in self.models.values():

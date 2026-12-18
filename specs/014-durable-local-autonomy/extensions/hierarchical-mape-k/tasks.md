@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | HM-T01 | Record the exact EGM design digest and explicit owner architectural decision. Verify the SHA-256 against the frozen review copy. | Architecture approval |
 | HM-T02 | Verify every requirement and contract reference in this extension and run the existing static design checks. Record actual results in PR #59. | HM-T01 |
-| HM-T03 | Select and verify the private two-role CPU runtime and existing authoritative admission bindings. Capture context, placement, identity and rejection evidence. | R2-B01/B03 review and authorized venue |
+| HM-T03 | Select and verify the private two-role CPU runtime and existing authoritative admission bindings. Capture context, placement, identity and rejection evidence. The [private CPU runtime and launch controls](../../../../evidence/egm-hierarchical-mape-k/r3-native/targeted-review.md#private-cpu-worker-and-durable-request-integration) record model-free qualification progress. Actual pinned model placement and protected native execution remain open. | R2-B01/B03 review and authorized venue |
 | HM-T03a | Verify the [grouped preparation record](native-grouped-role-context.md) with the native producer, publication failure controls, and existing token-budget and assurance consumers. Retain the current grouped-admission hold. | Accepted upstream inputs and scoped preparation review |
 | HM-T03b | Bind the grouped Author and Inspector to the admitted job through the existing role context. Verify both registered capabilities and the effective native CPU runtime. | HM-T03a, HM-T04 private launch interface, and authorized compute venue |
 | HM-T04 | Verify private worker-to-Fabro-to-order closure with loss, ambiguity, restart, expiry and cancellation controls. | HM-T03 and reviewed C02 |

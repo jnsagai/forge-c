@@ -178,6 +178,14 @@ def launcher(store, cmd, spec, *, cfg=None, launch=None):
         if name != spec["wo"]:
             raise LaunchNotStarted(job, Refused("LINE_PRODUCT_WORK_ORDER_CHANGED"))
         root = state_dir() / "supervisor/line-product-launches"
+        path = root / (job["job_id"] + ".json")
+        quality_path = root / (job["job_id"] + ".quality.json")
+        if spec["profile"] == "cpu":
+            try:
+                LL._require_cpu_line_scope(cfg, spec["profile"], spec["wo"], durable=True,
+                                           payload_paths=(path, quality_path))
+            except LL.LaunchError as exc:
+                raise LaunchNotStarted(job, Refused(exc.code)) from exc
         root.mkdir(parents=True, exist_ok=True)
         value = {
             "schema": SCHEMA,
@@ -198,11 +206,10 @@ def launcher(store, cmd, spec, *, cfg=None, launch=None):
                 **({"retry_of": spec["retry_of"]} if spec.get("retry_of") else {}),  # CAPA-209
             },
         }
-        path = root / (job["job_id"] + ".json")
         immutable_json(path, value)
         quality = None
         if value["order"]["quality"] is not None:
-            quality = str(root / (job["job_id"] + ".quality.json"))
+            quality = str(quality_path)
             immutable_json(Path(quality), value["order"]["quality"])
         order = LL.Order(
             rev=job["factory_revision"]["commit"],
@@ -223,6 +230,7 @@ def launcher(store, cmd, spec, *, cfg=None, launch=None):
         refusal = ex._evidence(job["job_id"], "PRODUCT_NATIVE_ADMISSION_REFUSAL")
         early = {
             "GPU_LOCK_HELD",
+            "CPU_LINE_SCOPE_INVALID",
             "RUN_LIVE",
             "STACK_LOCK_HELD",
             "GUARD_FAIL",

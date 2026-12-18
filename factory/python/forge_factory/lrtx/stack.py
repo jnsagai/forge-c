@@ -419,6 +419,10 @@ def _in_ns(holder: int, argv: list[str], env: dict, log: Path, cwd: Path, *, ser
         if target_user != (current_user if not enter else outer_user):
             inner.append("-U")
         enter += inner + ["-m", "-p", "--preserve-credentials"]
+    if env.get("FORGE_LRTX_PROFILE") == "cpu" and not lp.private_write_file(Path(env["FORGE_LRTX_ROOT"]), log):
+        from ..afo.durable import Refused
+
+        raise Refused("CPU_STACK_LOG_PATH_INVALID")
     with log.open("ab") as fh:
         _guard_effect()
         return subprocess.Popen(
@@ -1418,6 +1422,10 @@ def expose_api(s: dict, host_port: int | None = None) -> dict:
     while not sock.exists() and time.monotonic() < deadline:
         time.sleep(0.2)
     _guard_effect()
+    if s["profile"].get("id") == "cpu" and not lp.private_write_file(s["root"], log):
+        from ..afo.durable import Refused
+
+        raise Refused("CPU_STACK_LOG_PATH_INVALID")
     with log.open("ab") as fh:
         _guard_effect()
         po = subprocess.Popen(

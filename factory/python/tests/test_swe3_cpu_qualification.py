@@ -462,3 +462,39 @@ def test_cpu_worker_argv_uses_resolved_pinned_inputs(tmp_path, monkeypatch):
     assert argv[argv.index("--chat-template-file") + 1] == str(template)
     assert evidence["model"]["source_path"] == str(runtime_value.weights["author"].path)
     assert evidence["auxiliary"][0]["source_path"] == str(link)
+
+
+def test_cpu_actual_log_open_refuses_redirected_file(tmp_path, monkeypatch):
+    from forge_factory.lrtx import stack
+
+    root = tmp_path / "private"
+    root.mkdir()
+    foreign = tmp_path / "production.log"
+    foreign.write_bytes(b"unchanged")
+    log = root / "gateway.log"
+    log.symlink_to(foreign)
+    started = []
+    monkeypatch.setattr(stack, "_nsenter", lambda _: [])
+    monkeypatch.setattr(stack.subprocess, "Popen", lambda *args, **kwargs: started.append(args))
+    env = {"FORGE_LRTX_PROFILE": "cpu", "FORGE_LRTX_ROOT": str(root)}
+    with pytest.raises(Refused, match="CPU_STACK_LOG_PATH_INVALID"):
+        stack._in_ns(1, ["fixture"], env, log, root)
+    assert not started and foreign.read_bytes() == b"unchanged"
+
+
+def test_cpu_actual_worker_lock_refuses_redirected_file(tmp_path, monkeypatch):
+    root = tmp_path / "private"
+    root.mkdir(mode=0o700)
+    foreign = tmp_path / "production.lock"
+    foreign.write_bytes(b"unchanged")
+    (root / "inference.lock").symlink_to(foreign)
+    workers = W.ComputeWorkers(profile.load("cpu"), runtime(tmp_path), root, runtime_sha256="b" * 64)
+    monkeypatch.setattr(workers, "_require_instance", lambda: {"fixture": True})
+
+    async def attempt():
+        async with workers.running():
+            pytest.fail("CPU worker accepted a redirected lock")
+
+    with pytest.raises(W.WorkerUnavailable, match="COMPUTE_LOCK_PATH_INVALID"):
+        asyncio.run(attempt())
+    assert foreign.read_bytes() == b"unchanged" and not (root / "logs").exists()
