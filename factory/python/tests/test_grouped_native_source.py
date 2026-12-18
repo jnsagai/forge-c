@@ -251,3 +251,61 @@ def test_grouped_launch_requires_canonical_order_and_origin(monkeypatch):
     assert not line_recovery.valid_job(job)
     monkeypatch.setattr(local_agent, "authorized", lambda *args: True)
     assert not local_agent.authorized_job({}, None, job)
+
+
+def test_private_preparation_entry_uses_actual_stack_render_environment(prepared, tmp_path, monkeypatch):
+    """The actual operator tool prepares one source receipt without admission or serving."""
+    from dataclasses import replace
+    import socket
+    import sysconfig
+
+    from forge_factory.afo import line_recovery_worker, operations
+
+    cfg, spec, workspace, control = prepared
+    wo = "WO-GROUPED-PREPARATION-ENTRY"
+    spec = {**spec, "wo": wo}
+    # Reuse the installed test environment read-only, with a private interpreter
+    # pathname matching the executable selected by the real stack environment.
+    venv = cfg.stack_root / "venv"
+    (venv / "bin").mkdir(parents=True)
+    python = venv / "bin/python"
+    python.symlink_to(sys.executable)
+    config = Path(sys.prefix) / "pyvenv.cfg"
+    assert config.is_file()
+    shutil.copyfile(config, venv / "pyvenv.cfg")
+    purelib = Path(sysconfig.get_paths()["purelib"])
+    target = venv / purelib.relative_to(sys.prefix)
+    target.parent.mkdir(parents=True)
+    target.symlink_to(purelib, target_is_directory=True)
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    cfg = replace(cfg, python=python, fabro_host_port=port)
+    intent = Path(control["operations_intent"])
+    operations.Intent(intent).set("STOPPED", actor="fixture", reason="source preparation only", initialize=True)
+    env = {**os.environ, **line_recovery_worker.config_environment(cfg),
+           "FORGE_OPERATIONS_INTENT": str(intent), "PYTHONDONTWRITEBYTECODE": "1"}
+    spec_path = tmp_path / "proposal.json"
+    spec_path.write_bytes(canonical(spec))
+    args = [sys.executable, "-B", str(REPO_ROOT / "tools/swe3_cpu_qualification.py"),
+            "--spec", str(spec_path), "--intent", str(intent)]
+    wt = cfg.runs_root / wo
+    try:
+        result = subprocess.run(args, cwd=REPO_ROOT, env=env, text=True, capture_output=True, timeout=220)
+        assert result.returncode == 0, result.stderr[-4000:]
+        receipt = json.loads(result.stdout)
+        assert receipt["status"] == "PREPARED_SOURCE_ONLY"
+        source = grouped.verify(cfg, spec, {**control, "grouped_source_ref": receipt["grouped_source_ref"]})
+        assert source["graph_render"]["python"] == str(python)
+        assert source["graph_render"]["variables"]["PATH"] == source["toml_render"]["path"]
+        assert source["graph_render"]["variables"]["FORGE_LRTX_CONTEXT_TOKENS"] == str(
+            profile.load("cpu")["runtime"]["context_limit_tokens"])
+        assert not (cfg.stack_root / "state/supervisor/line-queue.sqlite3").exists()
+        assert not (Path(source["workspace"]) / ".forge-run/durable-binding.json").exists()
+        assert not (cfg.stack_root / "run/services.json").exists()
+        repeated = subprocess.run(args, cwd=REPO_ROOT, env=env, text=True, capture_output=True, timeout=30)
+        assert repeated.returncode != 0 and "CPU_QUALIFICATION_PREPARATION_ORDER_EXISTS" in repeated.stderr
+        assert grouped.verify(cfg, spec, {**control, "grouped_source_ref": receipt["grouped_source_ref"]}) == source
+    finally:
+        if wt.is_dir():
+            LL._git(REPO_ROOT, "worktree", "remove", "--force", str(wt), check=True)
