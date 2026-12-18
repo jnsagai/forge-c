@@ -1,5 +1,6 @@
 """Admission and Fabro stage graph for the design-first vendor-recovery SWE.3 route."""
 
+import json
 import os
 import re
 import shlex
