@@ -56,7 +56,7 @@ A line is **unusable**, and is skipped for this pass, when:
 - the heartbeat is stale;
 - the status is invalid.
 
-If no configured line is usable, the pass raises `ObservationUnavailable("REVIEWER_HEARTBEAT_STALE")`. For the legacy form, the service's `reason` therefore changes from the raw exception (`FileNotFoundError`, `PermissionError`, `JSONDecodeError`, `RESPONSE_TOO_LARGE` or `INVALID_OBJECT`) to `REVIEWER_HEARTBEAT_STALE`. D1's evaluation order and D5's `pending` meaning also change. Every receipt cites the heartbeat state read at the start of the pass, through `reviewer_state` and `reviewer_heartbeat`.
+If no configured line is usable, the pass raises `ObservationUnavailable("REVIEWER_HEARTBEAT_STALE")`. The reviewer service reports `type(exc).__name__` as its `reason`. For the legacy form, an unusable heartbeat therefore now reports `ObservationUnavailable`, where it used to report the raw `FileNotFoundError`, `PermissionError` or `JSONDecodeError`. (Erratum after source review: an earlier wording named the exception message instead of the reported type.) D1's evaluation order and D5's `pending` meaning also change. Every receipt cites the heartbeat state read at the start of the pass, through `reviewer_state` and `reviewer_heartbeat`.
 
 **D5. Return value.** `Store.review` returns an `int`: the number of proposals on usable lines that still have no receipt from this role after the pass, i.e. the deferred ones. Proposals on unusable lines and on uncovered lines are not counted. The reviewer service already reports this value as `pending`.
 

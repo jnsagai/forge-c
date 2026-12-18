@@ -391,12 +391,15 @@ def test_v4_an_unreadable_line_heartbeat_skips_only_that_line(tmp_path):
                                  "omniverse2": str(tmp_path / "missing.json")})
     malformed = tmp_path / "malformed.json"
     malformed.write_text("{not json")
+    blind = proposed(store, "omniverse2", "WO-001")
     twin = proposed(store, "twin", "WO-001")
     assert store.review("supervisor", cfg, time.time()) == 0
-    assert reviews_of(store, twin) == {"supervisor": "AGREE"}
+    assert reviews_of(store, twin) == {"supervisor": "AGREE"} and reviews_of(store, blind) == {}
+    again = proposed(store, "twin", "WO-002")
     per_line(cfg, "supervisor", {"twin": cfg["reviewers"]["supervisor"]["heartbeats"]["twin"],
                                  "omniverse2": str(malformed)})
-    assert store.review("supervisor", cfg, time.time()) == 0
+    assert store.review("supervisor", cfg, time.time()) == 1
+    assert reviews_of(store, again) == {} and reviews_of(store, blind) == {}
 
 
 def test_v5_no_usable_heartbeat_stops_the_pass(tmp_path):
@@ -411,32 +414,44 @@ def test_v5_no_usable_heartbeat_stops_the_pass(tmp_path):
         store.review("supervisor", cfg, time.time())
 
 
-@pytest.mark.parametrize("change", [
-    {"sources": None}, {"sources": ["twin"]},
-    {"supervisor": "twin.json"},
-    {"supervisor": {"heartbeats": {}}}, {"supervisor": {"heartbeats": ["twin"]}},
-    {"supervisor": {"heartbeats": {"twin": "a.json"}, "heartbeat": "a.json"}},
-    {"supervisor": {"heartbeats": {"twin": "a.json"}, "lines": ["twin"]}},
-    {"supervisor": {"heartbeats": {"bad line": "a.json"}}}, {"supervisor": {"heartbeats": {"unknown": "a.json"}}},
-    {"supervisor": {"heartbeats": {"twin": ""}}}, {"supervisor": {"heartbeats": {"twin": 7}}},
-    {"supervisor": {"heartbeats": {"twin": "a.json", "omniverse2": "a.json"}}},
-    {"supervisor": {"heartbeat": "a.json", "lines": "twin"}}, {"supervisor": {"heartbeat": "a.json", "lines": []}},
-    {"supervisor": {"heartbeat": "a.json", "lines": ["twin", "omniverse2"]}},
-    {"supervisor": {"lines": ["twin"]}},
-    {"supervisor": {"heartbeat": "/fixture/maintainer.json", "lines": ["twin"]}},
-    {"supervisor": {"heartbeat": "/fixture/maintainer.json", "lines": ["omniverse2"]}},
-    {"supervisor": {"heartbeat": "/fixture/other/../maintainer.json", "lines": ["omniverse2"]}},
+CONFIGURATION = "^Invalid reviewer configuration$"
+HEARTBEATS = "^Invalid reviewer heartbeats$"
+FORM = "^Invalid reviewer heartbeat$"
+LINE_OR_PATH = "^Invalid reviewer heartbeat line or path$"
+ONE_LINE = "^A legacy reviewer heartbeat observes exactly one line$"
+DISTINCT = "^Reviewer heartbeat paths must be distinct across roles and lines$"
+
+
+@pytest.mark.parametrize(("change", "match"), [
+    ({"sources": None}, CONFIGURATION), ({"sources": ["twin"]}, CONFIGURATION),
+    ({"supervisor": "twin.json"}, CONFIGURATION),
+    ({"supervisor": {"heartbeats": {}}}, HEARTBEATS), ({"supervisor": {"heartbeats": ["twin"]}}, HEARTBEATS),
+    ({"supervisor": {"heartbeats": {"twin": "a.json"}, "heartbeat": "a.json"}}, FORM),
+    ({"supervisor": {"heartbeats": {"twin": "a.json"}, "lines": ["twin"]}}, FORM),
+    ({"supervisor": {"heartbeats": {"bad line": "a.json"}}, "sources": {"bad line": "x"}}, LINE_OR_PATH),
+    ({"supervisor": {"heartbeats": {"unknown": "a.json"}}}, LINE_OR_PATH),
+    ({"supervisor": {"heartbeats": {"twin": ""}}}, LINE_OR_PATH), ({"supervisor": {"heartbeats": {"twin": 7}}}, LINE_OR_PATH),
+    ({"supervisor": {"heartbeats": {"twin": "a.json", "omniverse2": "a.json"}}}, DISTINCT),
+    ({"supervisor": {"heartbeat": "a.json", "lines": "twin"}}, ONE_LINE),
+    ({"supervisor": {"heartbeat": "a.json", "lines": []}}, ONE_LINE),
+    ({"supervisor": {"heartbeat": "a.json", "lines": ["twin", "omniverse2"]}}, ONE_LINE),
+    ({"supervisor": {"lines": ["twin"]}}, FORM),
+    ({"supervisor": {"heartbeat": "/fixture/maintainer.json", "lines": ["twin"]}}, DISTINCT),
+    ({"supervisor": {"heartbeat": "/fixture/maintainer.json", "lines": ["omniverse2"]}}, DISTINCT),
+    ({"supervisor": {"heartbeat": "/fixture/other/../maintainer.json", "lines": ["omniverse2"]}}, DISTINCT),
 ])
-def test_v6_reviewer_heartbeat_configuration_is_validated(tmp_path, change):
+def test_v6_reviewer_heartbeat_configuration_is_validated(tmp_path, change, match):
+    """Each case reaches its own rule: the expected message is matched exactly."""
     config = json.loads((REPO_ROOT / "config/factory/continuous-improvement.json").read_text())
     config["reviewers"]["maintainer"] = {"heartbeat": "/fixture/maintainer.json", "lines": ["twin"]}
     if "sources" in change:
-        config["sources"] = change["sources"]
-    else:
+        config["sources"] = change["sources"] if type(change["sources"]) is not dict else {
+            **config["sources"], **change["sources"]}
+    if "supervisor" in change:
         config["reviewers"]["supervisor"] = change["supervisor"]
     path = tmp_path / "config.json"
     path.write_text(json.dumps(config))
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=match):
         improvement.read_config(path)
 
 
