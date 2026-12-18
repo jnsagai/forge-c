@@ -40,7 +40,22 @@ def policy(prof: dict) -> dict:
     allowed = (prof.get("models") or {}).get("allowed", {})
     if not isinstance(configured, dict) or any(m not in allowed or value != METHOD for m, value in configured.items()):
         raise ValueError("PROFILE_REQUEST_MEASUREMENT_INVALID")
-    if configured and not (prof.get("runtime") or {}).get("llama_server"):
+    if prof.get("id") == "cpu":
+        from .compute_profile import ComputeSettings
+        from .profile import role_models
+
+        try:
+            settings = ComputeSettings.model_validate(prof["managed_compute"])
+            roles = role_models(prof)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("PROFILE_REQUEST_MEASUREMENT_INVALID_CPU_ROUTES") from exc
+        if (set(roles) != set(settings.workers)
+                or any(type(model) is not str for model in roles.values())
+                or len(set(roles.values())) != len(roles)
+                or any(worker.backend != "cpu" for worker in settings.workers.values())
+                or set(configured) != set(roles.values())):
+            raise ValueError("PROFILE_REQUEST_MEASUREMENT_INVALID_CPU_ROUTES")
+    elif configured and not (prof.get("runtime") or {}).get("llama_server"):
         raise ValueError("PROFILE_REQUEST_MEASUREMENT_REQUIRES_NATIVE_ROUTE")
     return dict(configured)
 
