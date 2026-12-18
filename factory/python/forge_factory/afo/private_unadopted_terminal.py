@@ -135,7 +135,7 @@ def _terminal_receipt(observed, raw_receipt, order, expected_intake):
 @contextmanager
 def _retained_unadopted_terminal(root, source, envelope, worker_ref):
     """Keep the original v12 queue, CRE history, and native read evidence bound until consumed."""
-    with ExitStack() as stack:
+    with prepared._queue_failures(), ExitStack() as stack:
         custody = stack.enter_context(prepared._retained_historical_custody(root, source, envelope))
         journal = stack.enter_context(prepared._retained_private_journal(custody.journal))
         revision = prepared._revision(os.fstat(custody.fd))

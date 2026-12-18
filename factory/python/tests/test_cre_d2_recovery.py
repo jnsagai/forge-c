@@ -371,23 +371,32 @@ def test_pre_send_reader_holds_oversized_sql_fields_even_when_unrelated(private_
             journal.verify_private_pre_send_absent(c, attempt)
 
 
-def test_retained_history_preflights_bounded_audits_before_incumbent_reader(private_launch, monkeypatch):
+@pytest.mark.parametrize("conflict", ("oversized_audit", "alternate_nonce", "unrelated_audit"))
+def test_retained_history_preflights_conflicts_before_incumbent_reader(private_launch, monkeypatch, conflict):
     from dataclasses import replace
 
     store, journal, binding, _ = private_launch
-    binding = replace(binding, expected=replace(binding.expected, attempt_id="afo-" + "1" * 16 + "-a1", nonce="2" * 32),
-                      preparation=R.PrivateLaunchPreparation("c" * 64, (4, 6), "d" * 64, "e" * 64))
+    expected = replace(binding.expected, attempt_id="afo-" + "1" * 16 + "-a1", nonce="2" * 32)
+    original = replace(binding, expected=expected,
+                       preparation=R.PrivateLaunchPreparation("c" * 64, (4, 6), "d" * 64, "e" * 64))
 
     def unexpected(*args):
-        pytest.fail("Oversized retained history reached the incumbent reader")
+        pytest.fail("Conflicting retained history reached the incumbent reader")
 
     monkeypatch.setattr(R.SideEffectJournal, "private_confirmation_history", unexpected)
     with store.conn() as c:
-        c.execute("INSERT INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
-                  ("other", "cre.side_effect", "2026-01-01T00:00:00Z", " " * (R._PRE_SEND_AUDIT_BYTES + 1)))
+        alternate = replace(binding, expected=replace(expected, nonce="3" * 32))
+        if conflict == "oversized_audit":
+            c.execute("INSERT INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
+                      ("other", "cre.side_effect", "2026-01-01T00:00:00Z", " " * (R._PRE_SEND_AUDIT_BYTES + 1)))
+        elif conflict == "alternate_nonce":
+            assert journal.begin_private_launch_in(c, alternate, lambda: None, pol())
+        else:
+            assert CREStore._insert_event(c, journal._private_event(alternate, alternate.sha256(), pol(), "pending"))
         c.execute("BEGIN")
-        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
-            journal.verify_private_retained_history(c, binding, pol())
+        error = "PRIVATE_LAUNCH_HISTORY_CONFLICT" if conflict == "alternate_nonce" else "PRIVATE_LAUNCH_AUDIT_CONFLICT"
+        with pytest.raises(R.RecoveryError, match=error):
+            journal.verify_private_retained_history(c, original, pol())
 
 
 def test_scoped_confirmation_refuses_stale_observation_and_corrupt_confirmed_audit(private_launch):

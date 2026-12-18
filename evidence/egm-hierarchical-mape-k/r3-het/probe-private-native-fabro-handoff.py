@@ -553,13 +553,17 @@ def rehearse_worker_proof(root, primary, peer, instance, data):
 
 
 def initialize_claim_journal(root):
+    return initialize_claim_journal_store(root).path
+
+
+def initialize_claim_journal_store(root):
     journal = root / "supervisor/incidents.sqlite3"
     journal.parent.mkdir(mode=0o700, exist_ok=True)
     store = CREStore(journal)
     with store.conn() as connection:
         assert connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
     journal.chmod(0o600)
-    return journal
+    return store
 
 
 def rehearse_claim_journal(root, primary, peer, instance, data):
@@ -1283,7 +1287,8 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
                            ended_writer=None, witnessed_before_send=False, file_authority="stop", unadopted_reader=None):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
-    journal = initialize_claim_journal(root)
+    claim_store = initialize_claim_journal_store(root)
+    journal = claim_store.path
     journal_hash = sha256_file(journal)
     journal_identity = journal.stat()
     cutoff_seconds = 300 if ended_writer == "expired" else 600 if send_fence or cre_boundary or native_send else 180
@@ -1581,7 +1586,7 @@ conductor.main()
             native_evidence, last_snapshot = rehearse_native_send(
                 executable, root, envelope, journal, workspace, detail, instance, primary, peer, native, provider,
                 last_snapshot, snapshot, native_send, fail_intake=fail_intake, defer_terminal=late_terminal,
-                note_hint=unadopted_reader == "hint",
+                hint_journal=SideEffectJournal(claim_store, load_cre_policy()) if unadopted_reader == "hint" else None,
             )
         if native_confirm:
             native_evidence.update(rehearse_native_confirmation(
@@ -1960,7 +1965,7 @@ print(json.dumps(evidence))
 
 
 def rehearse_native_send(executable, root, envelope, journal, workspace, detail, instance, primary, peer,
-                         native, provider, before, snapshot, mode, *, fail_intake=False, defer_terminal=False, note_hint=False):
+                         native, provider, before, snapshot, mode, *, fail_intake=False, defer_terminal=False, hint_journal=None):
     child = """
 import os
 import sqlite3
@@ -2257,17 +2262,15 @@ raise SystemExit(conductor.main(arguments))
     native_terminal = observe_run(instance, exact, token=primary[2], returned_id=observed.run_id, terminal_evidence=True)
     assert len(primary[4].run_inventory().rows) == 1 and snapshot("after-native-intake-event-read") == committed
     result = {**report, "original_runs": 1, "native_run": observed.run_id, "native_state": observed.native_state,
-              "token_usage": token_usage}
+              "token_usage": token_usage, "denied_provider_url": native["denied_provider_url"]}
     if fail_intake:
         assert native_terminal.native_state == "failed" and native_terminal.terminal.reason == "workflow_error"
         assert native_terminal.terminal.intake is None and not stage_path.exists()
         return {**result, "native_terminal_reason": native_terminal.terminal.reason}, committed
     assert native_terminal.native_state == "succeeded" and native_terminal.terminal.reason == "completed"
-    if note_hint:
-        with closing(sqlite3.connect(journal, isolation_level=None)) as connection:
-            connection.row_factory = sqlite3.Row
-            fixture_journal = SideEffectJournal(CREStore(journal), load_cre_policy())
-            assert fixture_journal.note_private_launch(connection, recovered, lambda: None, "DONE", observed.run_id)
+    if hint_journal is not None:
+        with hint_journal.s.conn() as connection:
+            assert hint_journal.note_private_launch(connection, recovered, lambda: None, "DONE", observed.run_id)
     events = list(primary[4].iter_events(observed.run_id))
     completed, = [event for event in events if event["event"] == "stage.completed" and event.get("node_id") == "intake"]
     run_completed, = [event for event in events if event["event"] == "run.completed"]
@@ -3489,45 +3492,82 @@ def _historical_fingerprint(root, detail, journal, envelope):
 def rehearse_unadopted_terminal(executable, root, envelope, detail, journal, intent, before, snapshot, native, case):
     child = '''
 import json
+import os
+import socket
+import sqlite3
 import sys
 import traceback
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from urllib.parse import urlsplit
 from forge_factory.afo import private_prepared_launch as prepared, private_unadopted_terminal as reader
 from forge_factory.afo.durable import Refused
+from forge_factory.afo.queue import QueueError
 from forge_factory.reliability.recovery import RecoveryError
 from forge_factory.common import REPO_ROOT
+from forge_factory.fabro.private_observation import NativeTerminal
 
-root, envelope, worker, sample = sys.argv[1:]
+root, envelope, worker, sample, fault = sys.argv[1:]
+root = Path(root)
 checked = datetime.fromisoformat(sample)
 class Clock(datetime):
     @classmethod
     def now(cls, tz=None):
         return checked.astimezone(tz or UTC)
 prepared.datetime = Clock
-connections, observations = [], []
+connections, observations, destinations = [], [], []
+fabro_port = urlsplit(json.loads((root / "intake/launch.json").read_bytes())["fabro"]["base_url"]).port
+def count_destination(operation):
+    def checked_destination(sock, address):
+        if sock.family in (socket.AF_INET, socket.AF_INET6):
+            allowed = address[1] == fabro_port and address[0] == "127.0.0.1"
+            destinations.append("fabro" if allowed else "other")
+            assert allowed, "Unexpected inference or non-Fabro connection"
+        return operation(sock, address)
+    return checked_destination
+socket.socket.connect = count_destination(socket.socket.connect)
+socket.socket.connect_ex = count_destination(socket.socket.connect_ex)
 connect = prepared._private_connection
 observe = reader.observe_run
 def read_connection(*args, **kwargs):
     assert kwargs.get("readonly") is True
     connections.append(True)
+    if fault == "sqlite-io":
+        raise sqlite3.OperationalError("fixture I/O failure")
     return connect(*args, **kwargs)
 def read_native(*args, **kwargs):
+    global checked
     observations.append(kwargs.get("terminal_evidence", False))
-    return observe(*args, **kwargs)
+    if fault == "unavailable":
+        raise Refused("PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE")
+    result = observe(*args, **kwargs)
+    if fault == "clock-backward":
+        checked -= timedelta(microseconds=1)
+    if fault == "custody-changed":
+        os.utime(root / "authority/operations.json", None)
+    if result is not None and kwargs.get("terminal_evidence"):
+        if fault == "cancelled":
+            return replace(result, native_state="failed", terminal=NativeTerminal("cancelled"))
+        if fault == "partial-success":
+            return replace(result, terminal=NativeTerminal("completed"))
+        if fault == "no-intake-event":
+            return replace(result, terminal=replace(result.terminal, intake=None))
+    return result
 prepared._private_connection = read_connection
 reader.observe_run = read_native
 try:
-    with reader._retained_unadopted_terminal(Path(root), REPO_ROOT, json.loads(Path(envelope).read_bytes()), worker) as evidence:
+    with reader._retained_unadopted_terminal(root, REPO_ROOT, json.loads(Path(envelope).read_bytes()), worker) as evidence:
         proof = evidence.observed
         result = {"status": "TERMINAL_OBSERVED", "state": proof.native_state, "reason": proof.terminal.reason,
                   "run": proof.run_id, "cause": evidence.ended.cause["kind"], "history_sha256": evidence.history_sha256,
                   "receipt_sha256": evidence.receipt_evidence_sha256}
-except (Refused, RecoveryError) as exc:
+except (Refused, RecoveryError, QueueError) as exc:
     result = {"status": "HELD", "reason": str(exc), "location": [
         [Path(frame.filename).name, frame.lineno] for frame in traceback.extract_tb(exc.__traceback__)
         if "forge_factory" in frame.filename]}
-result.update(read_connections=len(connections), observations=observations)
+result.update(read_connections=len(connections), observations=observations,
+              fabro_connections=destinations.count("fabro"), provider_connections=destinations.count("other"))
 print(json.dumps(result))
 '''
     with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as connection:
@@ -3535,15 +3575,18 @@ print(json.dumps(result))
     witness = pending["launch_authority"]
     at = datetime.fromisoformat(witness["verified_at"])
 
-    def invoke(checked):
+    def invoke(checked, fault="none", grant=FIXTURE_WORKER_GRANT):
         original = _historical_fingerprint(root, detail, journal, envelope)
-        result = subprocess.run(executable + ["-c", child, str(root), str(envelope), FIXTURE_WORKER_GRANT,
-                                               checked.isoformat()], cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)
+        result = subprocess.run(executable + ["-c", child, str(root), str(envelope), grant,
+                                               checked.isoformat(), fault], cwd=REPO_ROOT, capture_output=True, text=True, timeout=60)
         assert result.returncode == 0, (result.returncode, result.stderr[-2500:])
         reply = json.loads(result.stdout)
         assert _historical_fingerprint(root, detail, journal, envelope) == original
         assert snapshot("after-unadopted-terminal-read") == before
         assert reply["read_connections"] > 0, reply
+        assert reply["provider_connections"] == 0, reply
+        if not reply["observations"]:
+            assert reply["fabro_connections"] == 0, reply
         return reply
 
     active = invoke(at)
@@ -3581,7 +3624,7 @@ print(json.dumps(result))
         assert reply["state"] == native["native_state"] and reply["cause"] == cause, reply
         assert reply["observations"] == expected_reads, reply
         assert reply["receipt_sha256"] == native.get("native_stage_receipt"), reply
-    receipt_controls = {}
+    receipt_controls, reader_faults = {}, {}
     if case == "success":
         receipt = detail / "stages/intake.json"
         retained = receipt.with_suffix(".fixture-original")
@@ -3599,9 +3642,26 @@ print(json.dumps(result))
         finally:
             receipt.unlink(missing_ok=True)
             retained.rename(receipt)
+        for fault in ("unavailable", "cancelled", "partial-success", "clock-backward", "custody-changed", "sqlite-io"):
+            observation = invoke(at, fault)
+            assert observation["status"] == "HELD", observation
+            reader_faults[fault] = observation
+        no_intake = invoke(at, "no-intake-event")
+        assert no_intake["status"] == "TERMINAL_OBSERVED" and no_intake["receipt_sha256"] is None, no_intake
+        receipt_controls["no-intake-event"] = no_intake
+        invalid_scope = invoke(at, grant="WRONG")
+        assert invalid_scope["status"] == "HELD" and not invalid_scope["observations"], invalid_scope
+        reader_faults["invalid-scope"] = invalid_scope
+        provider_port = int(native["denied_provider_url"].rsplit(":", 1)[1])
+        with socket.socket() as busy_provider:
+            busy_provider.bind(("127.0.0.1", provider_port))
+            busy_provider.listen()
+            busy = invoke(at)
+            assert busy["status"] == "HELD" and not busy["observations"], busy
+        reader_faults["busy-provider"] = busy
     return {"unadopted_terminal_case": case, "unadopted_terminal_reader": reply,
             "unadopted_active_refusal": active, "unadopted_predecessor_unchanged": True,
-            "unadopted_receipt_controls": receipt_controls}
+            "unadopted_receipt_controls": receipt_controls, "unadopted_reader_faults": reader_faults}
 
 
 def _invoke_historical_settlement(executable, root, envelope, *, expected=0, checked_at=0, fault="none", finalize=False):

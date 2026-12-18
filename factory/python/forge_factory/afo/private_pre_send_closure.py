@@ -541,20 +541,21 @@ def _claimed_predecessor(connection, custody, version, order, before_send, archi
     mission_at = _queue_stamp(prepared._stored_object(mission["record"], FENCED).get("created_at"))
     heartbeat_us = _epoch_lower_bound(record["scheduler_heartbeat_epoch"])
     _require(heartbeat_us <= _microseconds(mission_at) + 1 and mission_at <= _queue_stamp(order["admitted_utc"]))
-    latest_us = max(_epoch_lower_bound(current_lease["scheduler_heartbeat_epoch"]), _microseconds(command_at))
+    recorded_us = _microseconds(command_at)
+    latest_us = max(_epoch_lower_bound(current_lease["scheduler_heartbeat_epoch"]), recorded_us)
     if before_send is None:
         owner_rows = connection.execute("SELECT * FROM afo_resource_ownership LIMIT 2").fetchall()
     else:
         owner_rows = [before_send.inference] if before_send.inference is not None else []
     if reserved is None:
         _require(not owner_rows)
-        return product_policy, claim, original, None, send, latest_us, None, (
+        return product_policy, claim, original, None, send, latest_us, recorded_us, None, (
             attempt_at, command_at, heartbeat_us, None,
         )
     _require(len(owner_rows) == 1 and owner_rows[0]["resource"] == "inference")
     execution = claim._one(connection, "SELECT * FROM afo_execution_liveness") if before_send is None else before_send.execution
     if intent is not None:
-        latest_us = max(latest_us, _microseconds(_utc_stamp(intent["recorded_at"])))
+        recorded_us = max(recorded_us, _microseconds(_utc_stamp(intent["recorded_at"])))
     reserved_at = _utc_stamp(booking["reserved_utc"])
     reservation_record = {
         "job_id": reservation.job["job_id"], "lease_epoch": reserved["lease_epoch"],
@@ -563,7 +564,8 @@ def _claimed_predecessor(connection, custody, version, order, before_send, archi
         "intent_sha256": digest(intent) if intent is not None else None,
         "send_fence_sha256": digest(send.receipt) if send is not None else None,
     }
-    return product_policy, claim, original, reservation_record, send, max(latest_us, _microseconds(reserved_at)), (
+    recorded_us = max(recorded_us, _microseconds(reserved_at))
+    return product_policy, claim, original, reservation_record, send, max(latest_us, recorded_us), recorded_us, (
         _finite_epoch(booking["deadline_epoch"])
     ), (attempt_at, command_at, heartbeat_us, reserved_at)
 
@@ -585,6 +587,7 @@ def _read_queue_predecessor(custody, connection, version, *, before_send=None, a
              and _queue_stamp(control[0]["updated_utc"]) <= _queue_stamp(order["created_utc"]))
     aid = f"{order['order_id']}-a1"
     latest_us = _microseconds(_queue_stamp(order["created_utc"]))
+    recorded_us = latest_us
     product_deadline = None
     claim_times = (None, None, None, None)
     product_policy = claim = original = reservation = send = None
@@ -595,17 +598,13 @@ def _read_queue_predecessor(custody, connection, version, *, before_send=None, a
         entries = connection.execute("SELECT job_id,kind FROM afo_execution_evidence LIMIT 2").fetchall()
         _require(tuple(map(tuple, entries)) == terminal_keys)
     else:
-        product_policy, claim, original, reservation, send, latest_us, product_deadline, claim_times = _claimed_predecessor(
+        product_policy, claim, original, reservation, send, latest_us, recorded_us, product_deadline, claim_times = _claimed_predecessor(
             connection, custody, version, order, before_send, archived, terminal_keys,
         )
         _require(original["attempt_id"] == aid)
     events_sha, last_event = _original_events(connection, order, claim, *claim_times, before_send=before_send)
-    recorded_times = [last_event, _queue_stamp(order["created_utc"])]
-    recorded_times.extend(stamp for stamp in (claim_times[0], claim_times[1], claim_times[3]) if stamp is not None)
-    if send is not None:
-        recorded_times.append(_utc_stamp(send.intent["recorded_at"]))
     return _QueuePredecessor(version, order, aid, events_sha, product_policy, original, reservation,
-                             max(latest_us, _microseconds(last_event)), _microseconds(max(recorded_times)), product_deadline, send)
+                             max(latest_us, _microseconds(last_event)), max(recorded_us, _microseconds(last_event)), product_deadline, send)
 
 
 def _read_predecessor(custody, connection, journal, version, *, before_send=None, archived=None, terminal_keys=()):
