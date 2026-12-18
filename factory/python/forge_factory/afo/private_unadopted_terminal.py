@@ -418,7 +418,7 @@ def _restore_unadopted_rows(connection, receipt, sha):
                 "terminal_reason": PRIVATE_ENDED_OUTCOME, "outcome_evidence_ref": reference,
                 "quiescence_evidence_ref": quiet["evidence_ref"], "last_reconciled_at": stamp}
     _require(execution["job_id"] == job and execution["mission_id"] == receipt["mission_id"] and execution["record"] == canonical(record).decode()
-             and all(key in record and record[key] == value for key, value in expected.items())
+             and expected.keys() <= record.keys() and canonical({key: record[key] for key in expected}) == canonical(expected)
              and (inference["resource"], inference["holder"], inference["epoch"]) == ("inference", None, receipt["lease_epoch"] + 1))
     intent = prepared._PreparedClaim._one(connection, "SELECT record,sha256 FROM afo_execution_evidence WHERE job_id=? AND kind=?",
                                           (job, prepared._DISPATCH_INTENT_KIND))

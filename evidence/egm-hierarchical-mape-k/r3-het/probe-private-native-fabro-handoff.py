@@ -34,7 +34,7 @@ from forge_factory.afo.execution_lifecycle import Executions
 from forge_factory.afo.mission_ledger import MissionLedger
 from forge_factory.afo.operations import Intent
 from forge_factory.afo.private_prepared_launch import (
-    EXPIRED, FILE_FLAGS, _prepared_launch_authority, _prepared_worker_authority, _private_connection,
+    COMMIT_UNKNOWN, EXPIRED, FILE_FLAGS, _prepared_launch_authority, _prepared_worker_authority, _private_connection,
     submit_prepared_launch, validate_prepared_launch,
 )
 from forge_factory.afo.queue import PRIVATE_SEND_FENCE_PREFIX, Store, order_id_for
@@ -1285,7 +1285,7 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
                            native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None,
                            settle_terminal=None, settle_ack=None, historical_terminal=False, time_scoped_signer=False,
                            ended_writer=None, witnessed_before_send=False, file_authority="stop", unadopted_reader=None,
-                           unadopted_settlement=None):
+                           unadopted_settlement=None, unadopted_faults=None, unadopted_receipt=None):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     claim_store = initialize_claim_journal_store(root)
@@ -1591,7 +1591,7 @@ conductor.main()
                 executable, root, envelope, journal, workspace, detail, instance, primary, peer, native, provider,
                 last_snapshot, snapshot, native_send, fail_intake=fail_intake, defer_terminal=late_terminal,
                 hint_journal=SideEffectJournal(claim_store, load_cre_policy()) if unadopted_case == "hint" else None,
-                capture_binding=captured_bindings if unadopted_reader == "success" else None,
+                capture_binding=captured_bindings if unadopted_case == "success" else None,
             )
         if native_confirm:
             native_evidence.update(rehearse_native_confirmation(
@@ -1602,7 +1602,7 @@ conductor.main()
             reader_result, offline_reader, last_snapshot = rehearse_unadopted_terminal(
                 executable, root, envelope, detail, journal, intent, last_snapshot, snapshot,
                 native_evidence, unadopted_case, captured_bindings[0] if captured_bindings else None,
-                settle=bool(unadopted_settlement),
+                settle=bool(unadopted_settlement), writer_faults=unadopted_faults, writer_receipt=unadopted_receipt,
             )
             native_evidence.update(reader_result)
             if unadopted_settlement:
@@ -3520,7 +3520,8 @@ def _historical_fingerprint(root, detail, journal, envelope):
     return {path: sha256_file(path) if path.exists() else None for path in protected}
 
 
-def rehearse_unadopted_terminal(executable, root, envelope, detail, journal, intent, before, snapshot, native, case, binding, *, settle=False):
+def rehearse_unadopted_terminal(executable, root, envelope, detail, journal, intent, before, snapshot, native, case, binding, *,
+                                settle=False, writer_faults=None, writer_receipt=None):
     child = '''
 import json
 import os
@@ -3687,7 +3688,8 @@ print(json.dumps(result))
         assert reply["receipt_sha256"] == native.get("native_stage_receipt"), reply
     receipt_controls, reader_faults = {}, {}
     if settle:
-        result = rehearse_unadopted_writer(executable, root, envelope, detail, journal, at, before, snapshot, native, case, reply)
+        result = rehearse_unadopted_writer(executable, root, envelope, detail, journal, at, before, snapshot, native, case, reply,
+                                          binding, faults=writer_faults, receipt_control=writer_receipt)
         result["unadopted_writer_active_refusal"] = writer_active
         return result, None, snapshot("after-unadopted-writer")
     if case == "success":
@@ -3727,35 +3729,11 @@ print(json.dumps(result))
         lifetime = invoke(at, "context-lifetime")
         assert lifetime["status"] == "TERMINAL_OBSERVED" and lifetime["callback_after_exit"] == "HELD", lifetime
         reader_faults["context-lifetime"] = lifetime
-        # Generate invalid historical inputs exclusively in the disposable fixture.
-        # The enrolled journal is restored byte-for-byte after each read-only check.
-        original_cre = journal.read_bytes()
-        assert binding is not None
         for label in ("missing-witness", "alternate-nonce", "incompatible-audit"):
-            bad_path = root / f"fixture-{label}.sqlite3"
-            if label == "incompatible-audit":
-                bad_path.write_bytes(original_cre)
-            fault_store = CREStore(bad_path)
-            with fault_store.conn() as connection:
-                if label == "missing-witness":
-                    stripped = replace(binding, preparation=replace(binding.preparation, authority_sha256=None))
-                    assert SideEffectJournal.begin_private_launch_in(connection, stripped, lambda: None, load_cre_policy())
-                else:
-                    alternate = replace(binding, expected=replace(binding.expected, nonce="f" * 32), preparation=None)
-                    assert alternate.expected.nonce != binding.expected.nonce
-                    if label == "alternate-nonce":
-                        assert SideEffectJournal.begin_private_launch_in(connection, alternate, lambda: None, load_cre_policy())
-                    else:
-                        event = SideEffectJournal._private_event(alternate, alternate.sha256(), load_cre_policy(), "pending")
-                        assert CREStore._insert_event(connection, event)
-                assert connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
-            try:
-                journal.write_bytes(bad_path.read_bytes())
+            with _invalid_unadopted_history(root, journal, binding, label):
                 observation = invoke(at)
                 assert observation["status"] == "HELD" and not observation["observations"], observation
                 reader_faults[label] = observation
-            finally:
-                journal.write_bytes(original_cre)
         restored = invoke(at)
         assert restored["status"] == "TERMINAL_OBSERVED" and restored["history_sha256"] == reply["history_sha256"], restored
     if case == "expired":
@@ -3768,7 +3746,36 @@ print(json.dumps(result))
     return report, (lambda: invoke(at, offline=True)) if case == "success" else None, before
 
 
-def _invoke_unadopted_writer(executable, root, envelope, at, *, expected, fault="none"):
+@contextmanager
+def _invalid_unadopted_history(root, journal, binding, label):
+    """Produce each conflicting history only within the disposable fixture."""
+    original_cre = journal.read_bytes()
+    assert binding is not None
+    bad_path = root / f"fixture-{label}.sqlite3"
+    if label == "incompatible-audit":
+        bad_path.write_bytes(original_cre)
+    fault_store = CREStore(bad_path)
+    with fault_store.conn() as connection:
+        if label == "missing-witness":
+            stripped = replace(binding, preparation=replace(binding.preparation, authority_sha256=None))
+            assert SideEffectJournal.begin_private_launch_in(connection, stripped, lambda: None, load_cre_policy())
+        else:
+            alternate = replace(binding, expected=replace(binding.expected, nonce="f" * 32), preparation=None)
+            assert alternate.expected.nonce != binding.expected.nonce
+            if label == "alternate-nonce":
+                assert SideEffectJournal.begin_private_launch_in(connection, alternate, lambda: None, load_cre_policy())
+            else:
+                event = SideEffectJournal._private_event(alternate, alternate.sha256(), load_cre_policy(), "pending")
+                assert CREStore._insert_event(connection, event)
+        assert connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+    try:
+        journal.write_bytes(bad_path.read_bytes())
+        yield
+    finally:
+        journal.write_bytes(original_cre)
+
+
+def _invoke_unadopted_writer(executable, root, envelope, at, *, expected, fault="none", grant=FIXTURE_WORKER_GRANT):
     child = '''
 import json
 import os
@@ -3777,20 +3784,26 @@ import sys
 import time
 import traceback
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 from forge_factory.afo import conductor, private_prepared_launch as prepared, private_unadopted_terminal as writer
 from forge_factory.afo import private_terminal_settlement as terminal, queue, execution_lifecycle, mission_ledger
+from forge_factory.afo.durable import Refused
+from forge_factory.fabro.private_observation import NativeTerminal
 
 root, sample, fault, *options = sys.argv[1:]
+root = Path(root)
+checked = datetime.fromisoformat(sample)
 class Clock(datetime):
     @classmethod
     def now(cls, tz=None):
-        return datetime.fromisoformat(sample).astimezone(tz or UTC)
+        return checked.astimezone(tz or UTC)
 prepared.datetime = Clock
-port = urlsplit(json.loads((Path(root) / "intake/launch.json").read_bytes())["fabro"]["base_url"]).port
+port = urlsplit(json.loads((root / "intake/launch.json").read_bytes())["fabro"]["base_url"]).port
 destinations = []
+reached = []
 def count_destination(operation):
     def checked(sock, address):
         if sock.family in (socket.AF_INET, socket.AF_INET6):
@@ -3801,39 +3814,97 @@ def count_destination(operation):
     return checked
 socket.socket.connect = count_destination(socket.socket.connect)
 socket.socket.connect_ex = count_destination(socket.socket.connect_ex)
+def exit_fixture(code):
+    (root / "writer-fault-count.json").write_text(json.dumps({"fabro_connections": destinations.count("fabro"),
+                                                           "provider_connections": destinations.count("other"), "exit_code": code}))
+    os._exit(code)
 if fault in ("before-migration", "after-migration"):
     migrate = queue.Store._migrate_private_unadopted_in
     def interrupted(*args):
         if fault == "before-migration":
-            os._exit(90)
+            exit_fixture(90)
         migrate(*args)
-        os._exit(91)
+        exit_fixture(91)
     queue.Store._migrate_private_unadopted_in = interrupted
 elif fault == "after-release":
     release = mission_ledger.MissionLedger._release_private_owner_in
     def interrupted(*args):
         release(*args)
-        os._exit(92)
+        exit_fixture(92)
     mission_ledger.MissionLedger._release_private_owner_in = interrupted
-elif fault == "after-commit":
+elif fault in ("after-commit", "ack-io"):
     transaction = prepared._ParkedIntake._existing_transaction
+    committed = False
     @contextmanager
     def interrupted(owner, *args, capture_commit, **kwargs):
         def capture():
+            global committed
             capture_commit()
-            os._exit(93)
+            committed = True
+            if fault == "after-commit":
+                exit_fixture(93)
         with transaction(owner, *args, capture_commit=capture, **kwargs) as result:
+            yield result
+    prepared._ParkedIntake._existing_transaction = interrupted
+    if fault == "ack-io":
+        readback = writer._unadopted_readback
+        def delayed(*args, **kwargs):
+            if committed:
+                reached.append(fault)
+                raise OSError("fixture committed readback failure")
+            return readback(*args, **kwargs)
+        writer._unadopted_readback = delayed
+elif fault == "precommit-io":
+    transaction = prepared._ParkedIntake._existing_transaction
+    @contextmanager
+    def interrupted(owner, *args, authorize_commit, **kwargs):
+        def verify():
+            authorize_commit()
+            reached.append(fault)
+            raise OSError("fixture final precommit I/O failure")
+        with transaction(owner, *args, authorize_commit=verify, **kwargs) as result:
             yield result
     prepared._ParkedIntake._existing_transaction = interrupted
 
 events = []
 observed = None
+changed_revocation = False
+revocation = root / "authority/revoked.txt"
 observe = writer.observe_run
 def measured(*args, **kwargs):
-    global observed
+    global observed, checked, changed_revocation
+    if fault == "unavailable":
+        reached.append(fault)
+        raise Refused("PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE")
     result = observe(*args, **kwargs)
+    if fault == "clock-backward":
+        reached.append(fault)
+        checked -= timedelta(microseconds=1)
+    if fault in ("control-changed", "journal-changed", "source-changed"):
+        reached.append(fault)
+        path = {"control-changed": root / "authority/operations.json", "journal-changed": root / "supervisor/incidents.sqlite3",
+                "source-changed": root / "intake/launch.json"}[fault]
+        os.utime(path, None)
+    if fault == "cause-changed" and not changed_revocation:
+        reached.append(fault)
+        assert not revocation.exists()
+        worker = options[options.index("--private-worker-grant") + 1]
+        revocation.write_text(worker + " # fixture change during observation" + chr(10))
+        changed_revocation = True
     if result is not None and kwargs.get("terminal_evidence"):
         observed = result.observed_monotonic
+        if fault == "cancelled":
+            reached.append(fault)
+            return replace(result, native_state="failed", terminal=NativeTerminal("cancelled"))
+        if fault == "partial-success":
+            reached.append(fault)
+            return replace(result, terminal=NativeTerminal("completed"))
+        if fault == "foreign-native-result":
+            reached.append(fault)
+            return replace(result, run_id="another-disposable-run")
+        if fault == "no-intake-event":
+            reached.append(fault)
+            return replace(result, terminal=replace(result.terminal, intake=None))
     return result
 writer.observe_run = measured
 write = writer._write_unadopted_settlement
@@ -3848,34 +3919,115 @@ def recorded(*args, **kwargs):
                       for frame in traceback.extract_tb(exc.__traceback__) if "forge_factory" in frame.filename)
         raise
 writer._write_unadopted_settlement = recorded
-status = conductor.main(options)
+try:
+    status = conductor.main(options)
+finally:
+    if changed_revocation:
+        revocation.unlink()
 print(json.dumps({"fabro_connections": destinations.count("fabro"), "provider_connections": destinations.count("other"),
-                  "refusals": events[-14:], "terminal_age_seconds": time.monotonic() - observed if observed is not None else None}), file=sys.stderr)
+                  "refusals": events[-14:], "terminal_age_seconds": time.monotonic() - observed if observed is not None else None,
+                  "fault_reached": fault in reached}), file=sys.stderr)
 raise SystemExit(status)
 '''
-    args = ["--private-prepared-root", str(root), "--private-envelope", str(envelope), "--private-worker-grant", FIXTURE_WORKER_GRANT,
+    args = ["--private-prepared-root", str(root), "--private-envelope", str(envelope), "--private-worker-grant", grant,
             "--max-cycles", "1", "--finalize-ended-private-native"]
     run = subprocess.run(executable + ["-c", child, str(root), at.isoformat(), fault, *args], cwd=REPO_ROOT,
                          capture_output=True, text=True, timeout=60, check=False)
     reply = json.loads(run.stdout) if run.stdout else None
     diagnostics = json.loads(run.stderr.splitlines()[-1]) if run.stderr.splitlines() and run.stderr.splitlines()[-1].startswith("{") else {}
     assert run.returncode == expected, (fault, run.returncode, reply, diagnostics, run.stderr[-1200:] if not diagnostics else "")
-    if expected in (0, 2):
-        assert diagnostics["provider_connections"] == 0, diagnostics
+    if expected in (90, 91, 92, 93):
+        count_path = root / "writer-fault-count.json"
+        diagnostics = json.loads(count_path.read_bytes())
+        count_path.unlink()
+    assert diagnostics["provider_connections"] == 0, diagnostics
     return reply, diagnostics
 
 
-def rehearse_unadopted_writer(executable, root, envelope, detail, journal, at, before, snapshot, native, case, reader_result):
+def rehearse_unadopted_writer(executable, root, envelope, detail, journal, at, before, snapshot, native, case, reader_result,
+                              binding, *, faults=None, receipt_control=None):
+    receipt_path = detail / "stages/intake.json"
+    if receipt_control in ("missing", "mismatched"):
+        receipt_path.rename(receipt_path.with_suffix(".fixture-original"))
+        if receipt_control == "mismatched":
+            receipt_path.write_bytes(b"{}")
+            receipt_path.chmod(0o400)
     protected = _historical_fingerprint(root, detail, journal, envelope)
+    queue_path = root / "conductor/private-prepared.sqlite3"
+    sidecar = queue_path.with_name(queue_path.name + "-journal")
+    controls = {}
+
+    def assert_hold(label, *, fault="none", grant=FIXTURE_WORKER_GRANT):
+        fingerprint = _historical_fingerprint(root, detail, journal, envelope)
+        observation, trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=2, fault=fault, grant=grant)
+        assert observation["status"] == "SETTLEMENT_REQUIRED" and snapshot(f"writer-refusal-{label}") == before, observation
+        assert _historical_fingerprint(root, detail, journal, envelope) == fingerprint
+        assert fault == "none" or trace["fault_reached"], trace
+        controls[label] = {"reply": observation, "trace": trace}
+
+    if case == "expired":
+        assert_hold("changed-ended-cause", fault="cause-changed")
+    if faults:
+        assert case == "success" and binding is not None
+        for fault in ("unavailable", "cancelled", "partial-success", "foreign-native-result", "clock-backward",
+                      "control-changed", "journal-changed", "source-changed", "precommit-io"):
+            assert_hold(fault, fault=fault)
+        assert_hold("invalid-scope", grant="WRONG")
+        assert controls["invalid-scope"]["trace"]["fabro_connections"] == 0
+        provider_port = int(native["denied_provider_url"].rsplit(":", 1)[1])
+        with socket.socket() as busy_provider:
+            busy_provider.bind(("127.0.0.1", provider_port))
+            busy_provider.listen()
+            assert_hold("busy-provider")
+            assert controls["busy-provider"]["trace"]["fabro_connections"] == 0
+        for label in ("missing-witness", "alternate-nonce", "incompatible-audit"):
+            with _invalid_unadopted_history(root, journal, binding, label):
+                assert_hold(label)
+                assert controls[label]["trace"]["fabro_connections"] == 0
+        assert _historical_fingerprint(root, detail, journal, envelope) == protected
+
+        for fault, code in (("before-migration", 90), ("after-migration", 91), ("after-release", 92)):
+            observation, trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=code, fault=fault)
+            assert observation is None and snapshot(f"writer-interruption-{fault}") == before
+            interrupted = _historical_fingerprint(root, detail, journal, envelope)
+            assert all(interrupted[path] == sha for path, sha in protected.items() if path != sidecar)
+            if fault == "before-migration":
+                assert not sidecar.exists()
+            else:
+                cold = sidecar.read_bytes()
+                assert cold[:12] == bytes(12)
+                controls[fault] = {"cold_rollback_sha256": sha256_bytes(cold), "v12_preserved": True, "trace": trace}
+                if fault == "after-migration":
+                    sidecar.write_bytes(b"x" + cold[1:])
+                    try:
+                        foreign = _historical_fingerprint(root, detail, journal, envelope)
+                        invalid, trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=2)
+                        assert invalid["status"] == "SETTLEMENT_REQUIRED" and trace["fabro_connections"] == 0
+                        assert _historical_fingerprint(root, detail, journal, envelope) == foreign
+                        controls["invalid-cold-rollback"] = {"reply": invalid, "trace": trace}
+                    finally:
+                        sidecar.write_bytes(cold)
+            controls.setdefault(fault, {"v12_preserved": True, "trace": trace})
+
     held = case in ("pending-empty", "live")
-    reply, trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=2 if held else 0)
+    if faults == "lost-ack":
+        lost, trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=93, fault="after-commit")
+        assert lost is None
+        reply = _invoke_historical_settlement(executable, root, envelope)
+    elif faults == "ack-io":
+        unknown, trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=2, fault="ack-io")
+        assert unknown == {"status": "SETTLEMENT_REQUIRED", "reason": COMMIT_UNKNOWN} and trace["fault_reached"], (unknown, trace)
+        reply = _invoke_historical_settlement(executable, root, envelope)
+    else:
+        fault = "no-intake-event" if receipt_control == "no-intake-event" else "none"
+        reply, trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=2 if held else 0, fault=fault)
+        assert fault == "none" or trace["fault_reached"], trace
     after = snapshot("unadopted-writer-result")
     actual = _historical_fingerprint(root, detail, journal, envelope)
-    queue_path = root / "conductor/private-prepared.sqlite3"
     if held:
         assert reply["status"] == "SETTLEMENT_REQUIRED" and after == before and actual == protected
     else:
-        assert reply["status"] == "NATIVE_SETTLED" and reply["disposition"] == "BLOCKED" and not reply["replayed"]
+        assert reply["status"] == "NATIVE_SETTLED" and reply["disposition"] == "BLOCKED" and reply["replayed"] == bool(faults)
         assert reply["run_id"] == native["native_run"] and after["afo_schema_version"][-1][0] == 17
         assert all(actual[path] == sha for path, sha in protected.items() if path != queue_path)
         assert all(after[table] == before[table] for table in ("afo_product_jobs", "afo_missions", "afo_mission_orders",
@@ -3887,11 +4039,15 @@ def rehearse_unadopted_writer(executable, root, envelope, detail, journal, at, b
             assert connection.execute("SELECT state,ack_ref FROM afo_commands_outbox").fetchall() == [("QUARANTINED", None)]
             assert [r[0] for r in connection.execute("SELECT type FROM afo_lifecycle_events ORDER BY seq DESC LIMIT 3")] == [
                 "afo.state_blocked", "afo.attempt_cancelled", "afo.attempt_unknown"]
+            stored = json.loads(connection.execute("SELECT record FROM afo_execution_evidence WHERE kind='PRIVATE_PREPARED_UNADOPTED_SETTLEMENT'").fetchone()[0])
+            assert stored["terminal_proof"]["evidence_sha256"] == (native.get("native_stage_receipt") if receipt_control is None else None)
         after_proof = _historical_fingerprint(root, detail, journal, envelope)
         assert _invoke_historical_settlement(executable, root, envelope) == {**reply, "replayed": True}
         assert _historical_fingerprint(root, detail, journal, envelope) == after_proof
     return {"unadopted_writer_case": case, "unadopted_writer_ack": reply, "unadopted_writer_trace": trace,
-            "unadopted_writer_reader": reader_result, "unadopted_writer_original_inputs_preserved": True}
+            "unadopted_writer_reader": reader_result, "unadopted_writer_original_inputs_preserved": True,
+            "unadopted_writer_controls": controls, "unadopted_writer_receipt_control": receipt_control,
+            "unadopted_writer_ack_control": faults}
 
 
 def _invoke_historical_settlement(executable, root, envelope, *, expected=0, checked_at=0, fault="none", finalize=False):
@@ -4238,6 +4394,9 @@ def main():
                                                                  "confirmation", "expired", "revoked-product", "revoked-worker"))
     exercise.add_argument("--unadopted-settlement-proof", choices=("pending-empty", "live", "success", "failure", "hint",
                                                                    "confirmation", "expired", "revoked-product", "revoked-worker"))
+    writer_controls = parser.add_mutually_exclusive_group()
+    writer_controls.add_argument("--unadopted-settlement-faults", choices=("lost-ack", "ack-io"))
+    writer_controls.add_argument("--unadopted-settlement-receipt", choices=("missing", "mismatched", "no-intake-event"))
     parser.add_argument("--pre-send-closure-faults", action="store_true")
     parser.add_argument("--pre-send-closure-authority", choices=("stop", "expire-prepared", "expire-booked",
                                                                "revoke-product", "revoke-worker"), default="stop")
@@ -4250,6 +4409,8 @@ def main():
     parser.add_argument("--ended-native-settlement", choices=("stop", "revoked", "expired"))
     parser.add_argument("--witnessed-before-send", action="store_true")
     args = parser.parse_args()
+    if (args.unadopted_settlement_faults or args.unadopted_settlement_receipt) and args.unadopted_settlement_proof != "success":
+        parser.error("The unadopted writer fault and receipt controls require the success fixture")
     if args.pre_send_closure_faults and args.pre_send_closure_proof in (None, "pending"):
         parser.error("--pre-send-closure-faults requires an eligible --pre-send-closure-proof case")
     if args.pre_send_closure_commit_fault == "ack-io" and not args.pre_send_closure_faults:
@@ -4382,7 +4543,9 @@ def main():
                                                 witnessed_before_send=args.witnessed_before_send,
                                                 file_authority=args.pre_send_closure_authority,
                                                 unadopted_reader=args.unadopted_terminal_proof,
-                                                unadopted_settlement=args.unadopted_settlement_proof)
+                                                unadopted_settlement=args.unadopted_settlement_proof,
+                                                unadopted_faults=args.unadopted_settlement_faults,
+                                                unadopted_receipt=args.unadopted_settlement_receipt)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
             if args.pre_send_closure_proof:

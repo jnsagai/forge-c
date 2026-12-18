@@ -34,6 +34,8 @@ def _field_keys(raw, fields):
 
 
 def _receipt_insert(scope, outcome, fields):
+    from ..fabro.private_observation import _FAILURE_REASONS
+
     def field(name):
         return f"json_extract(NEW.record,'$.{name}')"
 
@@ -41,6 +43,7 @@ def _receipt_insert(scope, outcome, fields):
               "envelope_sha256", "claim_sha256", "intent_sha256", "inference_sha256")
     proof_hashes = " AND ".join(_hash(field("terminal_proof." + name)) for name in PROOF_HASHES)
     row_hashes = " AND ".join(_hash(field(name)) for name in hashes)
+    failure_reasons = ",".join(f"'{reason}'" for reason in sorted(_FAILURE_REASONS - {"cancelled"}))
     return f"""
         {_field_keys('NEW.record', fields)} AND {_field_keys(field('terminal_proof'), PROOF_FIELDS)}
         AND {field('schema')}='{SCHEMA}' AND NEW.job_id={field('job_id')}
@@ -58,9 +61,18 @@ def _receipt_insert(scope, outcome, fields):
         AND {field('terminal_proof.status')}='{PROOF_STATUS}'
         AND {field('terminal_proof.job_id')}=NEW.job_id AND {field('terminal_proof.attempt_id')}={field('attempt_id')}
         AND {field('terminal_proof.nonce')}={field('nonce')} AND {field('terminal_proof.lease_epoch')}={field('lease_epoch')}
-        AND length({field('terminal_proof.run_id')})>0
-        AND (({field('terminal_proof.native_state')}='succeeded' AND {field('terminal_proof.native_reason')}='completed')
-          OR ({field('terminal_proof.native_state')}='failed' AND {field('terminal_proof.native_reason')}!='cancelled'))
+        AND json_type(NEW.record,'$.terminal_proof.lease_epoch')='integer'
+        AND json_type(NEW.record,'$.terminal_proof.run_id')='text' AND length({field('terminal_proof.run_id')}) BETWEEN 1 AND 128
+        AND {field('terminal_proof.run_id')} NOT GLOB '*[^A-Za-z0-9_-]*'
+        AND (({field('terminal_proof.native_state')}='succeeded' AND {field('terminal_proof.native_reason')}='completed'
+              AND json_type(NEW.record,'$.terminal_proof.run_event_sequence')='integer'
+              AND {field('terminal_proof.run_event_sequence')}>0 AND {_hash(field('terminal_proof.run_event_sha256'))})
+          OR ({field('terminal_proof.native_state')}='failed' AND {field('terminal_proof.native_reason')} IN ({failure_reasons})
+              AND json_type(NEW.record,'$.terminal_proof.run_event_sequence') IS 'null'
+              AND json_type(NEW.record,'$.terminal_proof.run_event_sha256') IS 'null'
+              AND json_type(NEW.record,'$.terminal_proof.event_sequence') IS 'null'
+              AND json_type(NEW.record,'$.terminal_proof.event_sha256') IS 'null'
+              AND json_type(NEW.record,'$.terminal_proof.advertised_receipt_sha256') IS 'null'))
         AND {field('ended_cause.kind')} IN ('STOP','REVOKED','EXPIRED')
         AND json_type(NEW.record,'$.settled_at')='text' AND length({field('settled_at')})>0
         AND {field('provider.active_sockets')}=0 AND {field('provider.request_rows')}=0
@@ -151,6 +163,7 @@ def migration(scope, outcome, producer, fields):
         OLD.job_id=s.job_id AND {_unchanged('rowid','execution_id','job_id','mission_id')}
         AND json_extract(OLD.record,'$.launch_nonce')=s.nonce AND json_extract(OLD.record,'$.lease_epoch')=s.lease_epoch
         AND json_extract(OLD.record,'$.admission_state')='DISPATCH_INTENT_RECORDED'
+        AND json_type(OLD.record,'$.revision')='integer' AND json_type(NEW.record,'$.revision')='integer'
         AND json_extract(OLD.record,'$.resource_lease')='HELD' AND json_extract(OLD.record,'$.task_outcome')='ACTIVE'
         AND {confirmed} AND {proved}
         AND ((json_extract(OLD.record,'$.revision')=2 AND json_extract(NEW.record,'$.revision')=3
