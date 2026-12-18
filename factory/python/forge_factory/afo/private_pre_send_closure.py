@@ -6,11 +6,15 @@ import json
 import math
 import os
 import re
+import sqlite3
 import stat
+import subprocess
 import time
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import yaml
 
@@ -24,10 +28,9 @@ from .private_pre_send_schema import (FIELDS as _CLOSURE_FIELDS, KIND as _CLOSUR
                                       SCHEMA as _CLOSURE_SCHEMA, VERSION)
 from .private_terminal_settlement import _ended_revocations, _ended_timestamp, _expired_at
 from .queue import (CONDUCTOR_EVENT_PRODUCER, PRIVATE_ENDED_OUTCOME, PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE,
-                    PRIVATE_SEND_FENCE_VERSION, Store, order_id_for)
+                    PRIVATE_PRE_SEND_PREDECESSORS, PRIVATE_SEND_FENCE_VERSION, QueueError, Store, order_id_for)
 
 FENCED = "PRIVATE_PREPARED_SETTLEMENT_FENCED"
-_PREDECESSOR_VERSIONS = (prepared._PARKED_QUEUE_VERSION, prepared._CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION)
 _EVENT_COLUMNS = ("event_id", "occurred_utc", "type", "order_id", "attempt_id")
 _UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
@@ -559,7 +562,7 @@ def _claimed_predecessor(connection, custody, version, order, before_send, archi
 
 def _read_predecessor(custody, connection, journal, version, *, before_send=None, archived=None, terminal_keys=()):
     """Prove and retain one enrolled queue predecessor and its separate CRE absence."""
-    _require(version in _PREDECESSOR_VERSIONS)
+    _require(type(version) is int and version in PRIVATE_PRE_SEND_PREDECESSORS)
     _require_empty(connection, "afo_request_ledger", "afo_mission_counters", "afo_semantic_proposals",
                    "afo_completion_receipts", "afo_durable_effects", "afo_independent_decisions",
                    "afo_verification_jobs", "afo_dependency_waits", "afo_recovery_incidents",
@@ -650,3 +653,139 @@ def _verify_closed(custody, connection, journal, worker_ref):
     authority = _verify_frozen_authority(custody, predecessor, closure, worker_ref)
     _require(_project_closure(custody, predecessor, authority) == (canonical(closure), receipt_sha))
     return predecessor, closure, receipt_sha
+
+
+def _check_named_queue(custody, revision, *, allow_cold=False):
+    owner = custody.owner
+    owner._check_existing(custody.fd, custody.marker, 1, check_authority=False)
+    owner._sidecars(prepared._QUEUE_NAME, allow_journal=allow_cold)
+    _require(prepared._private_entry(owner.directory, prepared._QUEUE_PENDING) is None
+             and prepared._revision(os.fstat(custody.fd)) == revision)
+
+
+@contextmanager
+def _read_queue(custody, revision, *, allow_cold=False):
+    _check_named_queue(custody, revision, allow_cold=allow_cold)
+    anchor = Path(f"/proc/self/fd/{custody.owner.directory}") / prepared._QUEUE_NAME
+    with prepared._private_connection(anchor, revision[:2], readonly=True) as reader:
+        reader.execute("BEGIN")
+        version = custody.owner._check_queue(reader, custody.marker, allow_pre_send_closed=not allow_cold)
+        _require(version in PRIVATE_PRE_SEND_PREDECESSORS or (not allow_cold and version == VERSION))
+        yield reader, version
+        _check_named_queue(custody, revision, allow_cold=allow_cold)
+    _check_named_queue(custody, revision, allow_cold=allow_cold)
+
+
+def _recheck_launch_absence(custody, journal, predecessor):
+    custody.owner.recheck()
+    custody.verify_operations_lock()
+    custody.verify_journal()
+    nonce = predecessor.claim["nonce"] if predecessor.claim is not None else None
+    SideEffectJournal.verify_private_pre_send_absent(journal, predecessor.attempt_id, nonce)
+    custody.verify_journal()
+    predecessor.verify_files()
+
+
+def _recover_cold_queue(custody, revision, journal, worker_ref):
+    owner = custody.owner
+    name = prepared._QUEUE_NAME + "-journal"
+    predecessor = authority = None
+
+    def check_names():
+        _check_named_queue(custody, revision, allow_cold=True)
+        custody.verify_operations_lock()
+        custody.verify_journal()
+        if predecessor is not None:
+            refresh_authority()
+        return prepared._private_entry(owner.directory, name)
+
+    def refresh_authority():
+        nonlocal authority
+        _recheck_launch_absence(custody, journal, predecessor)
+        authority = _sample_ended_authority(custody, predecessor, worker_ref, authority)
+
+    def verify_readonly(check_cold):
+        nonlocal predecessor
+        with _read_queue(custody, revision, allow_cold=True) as (reader, version):
+            predecessor = _read_predecessor(custody, reader, journal, version)
+            refresh_authority()
+            check_cold()
+
+    prepared._clear_cold_rollback(owner.directory, prepared._QUEUE_NAME, custody.fd,
+                                 check_names, verify_readonly, FENCED, verify_pages=True)
+    return predecessor, authority
+
+
+def _write_closed(custody, revision, journal, worker_ref, original, authority, capture_commit):
+    owner = custody.owner
+    writer = prepared._ParkedIntake(owner.root, owner.root_fd, owner.directory, owner.evidence, owner.envelope, 0, owner.recheck)
+
+    def recheck_authority():
+        nonlocal authority
+        _recheck_launch_absence(custody, journal, original)
+        authority = _sample_ended_authority(custody, original, worker_ref, authority)
+
+    def check_predecessor():
+        recheck_authority()
+        _check_named_queue(custody, revision)
+
+    def before_commit(connection):
+        _require(writer._check_queue(connection, custody.marker, allow_pre_send_closed=True) == VERSION)
+        earlier, _, stored_sha = _verify_closed(custody, connection, journal, worker_ref)
+        _require(earlier == original and stored_sha == receipt_sha)
+        recheck_authority()
+
+    check_predecessor()
+    with writer._existing_transaction(custody.fd, custody.marker, adopting=True, settling=True, pre_send=True,
+                                      sealed_queue_revision=revision, before_commit=before_commit,
+                                      authorize_commit=recheck_authority, capture_commit=capture_commit) as (store, connection, version):
+        check_predecessor()
+        predecessor = _read_predecessor(custody, connection, journal, version)
+        _require(predecessor == original)
+        recheck_authority()
+        raw, receipt_sha = _project_closure(custody, predecessor, authority)
+        store._migrate_private_pre_send_in(connection, marker=custody.marker, version=version, authorize=check_predecessor)
+        _commit_projection(store, connection, raw, receipt_sha)
+    return receipt_sha
+
+
+def _acknowledge_closed(custody, revision, journal, reader, worker_ref, expected_sha, *, replayed):
+    predecessor, closure, receipt_sha = _verify_closed(custody, reader, journal, worker_ref)
+    _require(expected_sha is None or receipt_sha == expected_sha)
+    custody.verify(revision)
+    _recheck_launch_absence(custody, journal, predecessor)
+    custody.verify(revision)
+    return {"status": "PRIVATE_ORDER_CLOSED", "order_id": closure["order_id"], "disposition": "BLOCKED",
+            "closure_sha256": receipt_sha, "replayed": replayed}
+
+
+def close_ended_private_before_send(root, source, envelope, worker_ref):
+    """Close an enrolled private order whose original CRE journal proves launch absence."""
+    committed = False
+    try:
+        with (prepared._retained_historical_custody(root, source, envelope) as custody,
+              prepared._retained_private_journal(custody.journal) as journal):
+            revision = prepared._revision(os.fstat(custody.fd))
+            cold_predecessor, authority = _recover_cold_queue(custody, revision, journal, worker_ref)
+            with _read_queue(custody, revision) as (reader, version):
+                if version == VERSION:
+                    return _acknowledge_closed(custody, revision, journal, reader, worker_ref, None, replayed=True)
+                predecessor = _read_predecessor(custody, reader, journal, version)
+                _require(cold_predecessor is None or predecessor == cold_predecessor)
+                authority = _sample_ended_authority(custody, predecessor, worker_ref, authority)
+            custody.verify(revision)
+
+            def capture_commit():
+                nonlocal committed, revision
+                committed = True
+                revision = prepared._revision(os.fstat(custody.fd))
+
+            receipt_sha = _write_closed(custody, revision, journal, worker_ref, predecessor, authority, capture_commit)
+            custody.verify(revision)
+            with _read_queue(custody, revision) as (reader, version):
+                _require(version == VERSION)
+                return _acknowledge_closed(custody, revision, journal, reader, worker_ref, receipt_sha, replayed=False)
+    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, OverflowError, RuntimeError,
+            subprocess.SubprocessError, yaml.YAMLError) as exc:
+        reason = prepared.COMMIT_UNKNOWN if committed or getattr(exc, "code", None) == prepared.COMMIT_UNKNOWN else FENCED
+        return {"status": "SETTLEMENT_REQUIRED", "reason": reason}

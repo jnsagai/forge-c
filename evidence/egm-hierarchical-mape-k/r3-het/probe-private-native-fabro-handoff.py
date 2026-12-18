@@ -983,6 +983,131 @@ def observe_pre_send_binding_states(root, request, workspace, journal, successor
             "pre_send_binding_inode_replacement_refused": True}
 
 
+def rehearse_file_pre_send_closure(root, primary, peer, data, outcome, *, failures, hold=False):
+    _, detail, _, intent, _, _, _ = data
+    envelope = root / "operator-request.json"
+    journal = root / "supervisor/incidents.sqlite3"
+    queue = root / "conductor/private-prepared.sqlite3"
+    rollback = queue.with_name(queue.name + "-journal")
+    booked = bool((outcome.get("ended_predecessor_projection") or {}).get("reservation"))
+    successor_second = outcome.get("successor_heartbeat_epoch", 0)
+    child = """
+import os
+import socket
+import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from forge_factory.afo import conductor, private_pre_send_closure as closure
+from forge_factory.afo import private_prepared_launch as prepared
+from forge_factory.afo.mission_ledger import MissionLedger
+from forge_factory.afo.queue import Store
+
+root, envelope, grant, stage, epoch = sys.argv[1:]
+def no_network(*args, **kwargs):
+    os._exit(99)
+socket.socket.connect = no_network
+socket.socket.connect_ex = no_network
+
+if epoch != "0":
+    real = datetime.now(UTC)
+    simulated = max(real, datetime.fromtimestamp(int(epoch), UTC) + timedelta(seconds=1))
+    class ClosedClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return simulated.astimezone(tz)
+    prepared.datetime = ClosedClock
+
+if stage in ("before-migrate", "after-migrate"):
+    migrate = Store._migrate_private_pre_send_in
+    def interrupt(*args, **kwargs):
+        if stage == "after-migrate":
+            migrate(*args, **kwargs)
+        os._exit(90 if stage == "before-migrate" else 91)
+    Store._migrate_private_pre_send_in = interrupt
+elif stage == "after-release":
+    release = MissionLedger._release_pre_send_owner_in
+    def interrupt(*args, **kwargs):
+        release(*args, **kwargs)
+        os._exit(92)
+    MissionLedger._release_pre_send_owner_in = interrupt
+elif stage == "after-commit":
+    write = closure._write_closed
+    def interrupt(*args, **kwargs):
+        write(*args, **kwargs)
+        os._exit(93)
+    closure._write_closed = interrupt
+elif stage == "read-only":
+    connect = prepared._private_connection
+    def require_readonly(*args, **kwargs):
+        if not kwargs.get("readonly"):
+            os._exit(98)
+        return connect(*args, **kwargs)
+    prepared._private_connection = require_readonly
+
+raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-envelope", envelope,
+                                "--private-worker-grant", grant, "--max-cycles", "1",
+                                "--close-ended-private-before-send"]))
+"""
+
+    def invoke(stage, expected):
+        executable = [sys.executable, "-B", "-X", f"pycache_prefix={root / 'empty-bytecode'}"]
+        run = subprocess.run(executable + ["-c", child, str(root), str(envelope), FIXTURE_WORKER_GRANT,
+                                          stage, str(successor_second)], cwd=REPO_ROOT, capture_output=True,
+                             text=True, timeout=90, check=False)
+        assert run.returncode == expected, (stage, run.returncode, run.stdout, run.stderr)
+        return json.loads(run.stdout) if run.stdout else None
+
+    held = {"status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_SETTLEMENT_FENCED"}
+    before = _historical_fingerprint(root, detail, journal, envelope)
+    if hold:
+        assert invoke("read-only", 2) == held
+        assert _historical_fingerprint(root, detail, journal, envelope) == before
+        return {"v16_file_pending_refused_before_writer": True}
+    faults = {}
+    if failures:
+        for stage, code in (("before-migrate", 90), ("after-migrate", 91), ("after-release", 92)):
+            if stage == "after-release" and not booked:
+                continue
+            assert invoke(stage, code) is None
+            if stage != "before-migrate":
+                assert rollback.read_bytes()[:12] == bytes(12)
+            saved = _historical_fingerprint(root, detail, journal, envelope)
+            assert all(saved[path] == sha for path, sha in before.items() if path != rollback)
+            faults[stage] = saved[rollback]
+        assert invoke("after-commit", 93) is None
+        acknowledgment = invoke("read-only", 0)
+        assert acknowledgment["replayed"]
+    else:
+        acknowledgment = invoke("normal", 0)
+        assert not acknowledgment["replayed"]
+    assert acknowledgment["status"] == "PRIVATE_ORDER_CLOSED" and acknowledgment["disposition"] == "BLOCKED"
+    assert not rollback.exists()
+    after = _historical_fingerprint(root, detail, journal, envelope)
+    assert all(after[path] == sha for path, sha in before.items() if path != queue)
+    with closing(sqlite3.connect(f"{queue.as_uri()}?mode=ro", uri=True)) as reader:
+        assert reader.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0] == 16
+        assert reader.execute("SELECT order_id,state FROM afo_work_orders").fetchone() == (acknowledgment["order_id"], "BLOCKED")
+        proof = reader.execute("SELECT record,sha256 FROM afo_execution_evidence"
+                               " WHERE kind='PRIVATE_PREPARED_PRE_SEND_CLOSURE'").fetchone()
+        stored = json.loads(proof[0])
+        assert proof[1] == acknowledgment["closure_sha256"] == digest(stored)
+        assert reader.execute("SELECT COUNT(*) FROM afo_lifecycle_events").fetchone()[0] == (8 if stored["claim"] else 3)
+        assert reader.execute("SELECT COUNT(*) FROM afo_request_ledger").fetchone()[0] == 0
+        lease = reader.execute("SELECT holder,epoch FROM afo_resource_ownership").fetchone()
+        assert lease == ((None, stored["reservation"]["lease_epoch"] + 1) if booked else None)
+    for fabro in (primary, peer):
+        catalog = fabro[4].run_inventory()
+        assert catalog.fresh() and not catalog.rows
+    primary[0].terminate()
+    primary[0].wait(timeout=15)
+    intent.set("RUNNING", actor="fixture", reason="resume after proving one durable private closure")
+    snapshot = _historical_fingerprint(root, detail, journal, envelope)
+    assert invoke("read-only", 0) == {**acknowledgment, "replayed": True}
+    assert _historical_fingerprint(root, detail, journal, envelope) == snapshot
+    return {"v16_file_closure": acknowledgment, "v16_file_crash_faults": faults,
+            "v16_file_replay_after_resume_and_offline": True, "v16_file_released_slot": booked}
+
+
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
                            send_fence=False, cre_boundary=None, native_send=None, native_confirm=False,
                            native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None,
@@ -1495,7 +1620,8 @@ print(json.dumps(receipt))
     assert snapshot("after-stale-sender") == complete
     return {"transfer_pre_commit_exit": 85, "transfer_post_commit_exit": 86, "transfer_replayed": True,
             "original_scheduler_epoch": original[2], "successor_scheduler_epoch": successor["scheduler_epoch"],
-            "successor_order_version": successor["order_version"], "successor_fence_sha256": digest(successor)}, complete, successor_second * 1_000_000
+            "successor_order_version": successor["order_version"], "successor_fence_sha256": digest(successor),
+            "successor_heartbeat_epoch": successor_second}, complete, successor_second * 1_000_000
 
 
 def rehearse_cre_boundary(executable, root, envelope, journal, binding_path, detail, before, snapshot, mode):
@@ -3517,6 +3643,8 @@ def main():
     exercise.add_argument("--native-terminal-evidence-proof", action="store_true")
     exercise.add_argument("--native-terminal-failure-proof", action="store_true")
     exercise.add_argument("--native-terminal-settlement-proof", action="store_true")
+    exercise.add_argument("--pre-send-closure-proof", choices=("parked", "claimed", "reserved", "intent", "fenced", "pending"))
+    parser.add_argument("--pre-send-closure-faults", action="store_true")
     parser.add_argument("--terminal-settlement-outcome", choices=("healthy", "unproven", "failed"), default="healthy")
     parser.add_argument("--terminal-settlement-ack", choices=("crash", "clean", "postcommit-receipt", "postcommit-expiry"))
     parser.add_argument("--historical-terminal-settlement", action="store_true")
@@ -3524,6 +3652,13 @@ def main():
     parser.add_argument("--ended-native-settlement", choices=("stop", "revoked", "expired"))
     parser.add_argument("--witnessed-before-send", action="store_true")
     args = parser.parse_args()
+    if args.pre_send_closure_faults and args.pre_send_closure_proof in (None, "pending"):
+        parser.error("--pre-send-closure-faults requires an eligible --pre-send-closure-proof case")
+    if args.pre_send_closure_proof:
+        route = {"parked": "park_only", "claimed": "claim_proof", "reserved": "reservation_proof",
+                 "intent": "dispatch_intent_ack_proof", "fenced": "send_fence_proof", "pending": "native_send_postcommit_proof"}
+        setattr(args, route[args.pre_send_closure_proof], True)
+        args.witnessed_before_send = args.pre_send_closure_proof != "pending"
     if args.witnessed_before_send and not any((args.park_only, args.claim_proof, args.reservation_proof,
                                               args.dispatch_intent_ack_proof, args.send_fence_proof)):
         parser.error("--witnessed-before-send requires a parked, claim, reservation, dispatch intent or send fence proof")
@@ -3635,6 +3770,10 @@ def main():
                                                 witnessed_before_send=args.witnessed_before_send)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
+            if args.pre_send_closure_proof:
+                result.update(rehearse_file_pre_send_closure(root, primary, peer, data, result,
+                                                            failures=args.pre_send_closure_faults,
+                                                            hold=args.pre_send_closure_proof == "pending"))
         result["denied_provider_port"] = port
         result["allowed_fabro_tcp_ports"] = fabro_ports
         result["landlock_network_abi"] = abi

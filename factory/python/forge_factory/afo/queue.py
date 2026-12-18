@@ -43,6 +43,8 @@ PRIVATE_CLAIM_KIND = "PRIVATE_PREPARED_CLAIM"
 PRIVATE_DISPATCH_INTENT_KIND = "PRIVATE_PREPARED_DISPATCH_INTENT"
 PRIVATE_SEND_FENCE_PREFIX = "PRIVATE_PREPARED_SEND_FENCE:"
 PRIVATE_SEND_FENCE_VERSION = 12
+PRIVATE_PRE_SEND_PREDECESSORS = (10, 11, PRIVATE_SEND_FENCE_VERSION)
+_PRE_SEND_MIGRATION = object()
 PRIVATE_ADOPTION_VERSION = 13
 PRIVATE_ADOPTION_KIND = "PRIVATE_PREPARED_NATIVE_ADOPTION"
 PRIVATE_ADOPTION_FIELDS = (
@@ -941,7 +943,7 @@ class Store:
         self.path.chmod(0o600)
 
     @staticmethod
-    def _migrate(c, *, through: int | None = None, _settlement_writer=None) -> None:
+    def _migrate(c, *, through: int | None = None, _settlement_writer=None, _pre_send_writer=None) -> None:
         migrations = MIGRATIONS
         private_versions = (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION,
                             PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION, private_pre_send_schema.VERSION)
@@ -951,13 +953,14 @@ class Store:
                 migrations.append(_private_adoption_migration())
             if through >= PRIVATE_SETTLEMENT_VERSION:
                 reference = c.execute("PRAGMA database_list").fetchone()[2] == ""
-                if not reference and _settlement_writer != through:
+                v16_writer = through == private_pre_send_schema.VERSION and _pre_send_writer is _PRE_SEND_MIGRATION
+                if not reference and _settlement_writer != through and not v16_writer:
                     raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
                 migrations.append(_private_settlement_migration())
             if through >= PRIVATE_ENDED_SETTLEMENT_VERSION:
                 migrations.append(_private_settlement_migration(ended=True))
             if through == private_pre_send_schema.VERSION:
-                if not reference or not c.in_transaction:
+                if (not reference and not v16_writer) or not c.in_transaction:
                     raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
                 migrations.append(private_pre_send_schema.migration(PRIVATE_INTAKE_SCOPE, PRIVATE_ENDED_OUTCOME,
                                                                      CONDUCTOR_EVENT_PRODUCER))
@@ -983,6 +986,18 @@ class Store:
             raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
         target = PRIVATE_ENDED_SETTLEMENT_VERSION if ended else PRIVATE_SETTLEMENT_VERSION
         self._migrate(c, through=target, _settlement_writer=target)
+
+    def _migrate_private_pre_send_in(self, c, *, marker, version, authorize):
+        if (c is not self._prepared_connection or not c.in_transaction or version not in PRIVATE_PRE_SEND_PREDECESSORS
+                or [row[0] for row in c.execute("SELECT version FROM afo_schema_version ORDER BY version LIMIT ?",
+                                                (private_pre_send_schema.VERSION + 1,))]
+                != list(range(1, version + 1))):
+            raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+        owner = c.execute("SELECT value FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()
+        if owner is None or owner[0] != marker.decode():
+            raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+        authorize()
+        self._migrate(c, through=private_pre_send_schema.VERSION, _pre_send_writer=_PRE_SEND_MIGRATION)
 
     def _check_existing(self):
         import os
