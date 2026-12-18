@@ -136,7 +136,9 @@ def _write_cursor(directory, verify, value):
         Path(temporary).unlink(missing_ok=True)
 
 
-def _cursor(directory, root, task_key, verify, *, initialize=False):
+def _cursor(directory, root, task_key, verify, *, initialize=False, check_read=False):
+    if check_read:
+        verify()
     value = _record(directory, _cursor_name(task_key))
     if value is None:
         _require(initialize and _slot(directory, root, task_key, 1) is None, INCOMPLETE)
@@ -150,9 +152,13 @@ def _cursor(directory, root, task_key, verify, *, initialize=False):
     if ordinal == 0:
         _require(pin is None, CONFLICT)
     else:
+        if check_read:
+            verify()
         latest = _slot(directory, root, task_key, ordinal)
-        _require(latest is not None and digest(latest) == pin
-                 and _checked_index(directory, latest["scope"]["request_id"]) == _index_for(latest), CONFLICT)
+        _require(latest is not None and digest(latest) == pin, CONFLICT)
+        if check_read:
+            verify()
+        _require(_checked_index(directory, latest["scope"]["request_id"]) == _index_for(latest), CONFLICT)
     return value
 
 
@@ -327,6 +333,7 @@ def _inventory_row(directory, verify, slot, names):
         pin_name = _pin_name(request_id, observer)
         receipt_name = provenance._name(scope, observer)
         pin = _pin(directory, scope, observer, slot)
+        verify()
         raw = provenance._read_leaf(directory / receipt_name)
         _require((pin is None) == (raw is None), INCOMPLETE)
         if pin is None:
@@ -340,6 +347,7 @@ def _inventory_row(directory, verify, slot, names):
         names.update((pin_name, receipt_name))
     body_sha = None
     if all(pins.values()):
+        verify()
         joined = provenance._join_locked(directory, verify, scope, sender_sha256=pins[provenance.SENDER],
                                          gateway_sha256=pins[provenance.GATEWAY])
         body_sha = joined["body_sha256"]
@@ -366,10 +374,12 @@ def observe(root: Path, *, max_entries: int = 200000, timeout_s: float = 120) ->
         def verify():
             check_time()
             verify_directory()
+            check_time()
 
         actual = set()
         cursors = set()
         slots = {}
+        verify()
         with os.scandir(directory) as entries:
             for entry in entries:
                 check_time()
@@ -393,7 +403,7 @@ def observe(root: Path, *, max_entries: int = 200000, timeout_s: float = 120) ->
         _require(slots.keys() <= cursors, INCOMPLETE)
         for task_key in sorted(cursors):
             verify()
-            cursor = _cursor(directory, root, task_key, verify)
+            cursor = _cursor(directory, root, task_key, verify, check_read=True)
             ordinals = sorted(slots.get(task_key, []))
             _require(len(ordinals) >= cursor["last_visit"], INCOMPLETE)
             _require(len(ordinals) == cursor["last_visit"], CONFLICT)
@@ -412,6 +422,7 @@ def observe(root: Path, *, max_entries: int = 200000, timeout_s: float = 120) ->
                 request_id = scope["request_id"]
                 _require(request_id not in seen_requests, CONFLICT)
                 seen_requests.add(request_id)
+                verify()
                 index = _checked_index(directory, request_id)
                 _require(index is not None, INCOMPLETE)
                 _require(index == _index_for(slot), CONFLICT)
@@ -419,5 +430,7 @@ def observe(root: Path, *, max_entries: int = 200000, timeout_s: float = 120) ->
                 visits.append(_inventory_row(directory, verify, slot, expected))
         _require(expected == actual, CONFLICT)
         verify()
-        return {"schema": "forge-c/native-experiment-visit-inventory/1", "job_id": root.name,
-                "manifest_sha256": root.parent.name.removesuffix("-evidence"), "cursors": cursor_rows, "visits": visits}
+        result = {"schema": "forge-c/native-experiment-visit-inventory/1", "job_id": root.name,
+                  "manifest_sha256": root.parent.name.removesuffix("-evidence"), "cursors": cursor_rows, "visits": visits}
+    check_time()
+    return result

@@ -397,3 +397,44 @@ def test_observe_nonblocking_conflicting_writer_lock(evidence_root, scope):
     with provenance._directory(evidence_root):
         _observe_refused(evidence_root, provenance.OBSERVATION_BUSY)
     assert len(visit.observe(evidence_root)["visits"]) == 1
+
+
+@pytest.mark.parametrize("cut", ["cursor", "slot", "index", "pin"])
+def test_observe_expires_between_record_reads(evidence_root, scope, monkeypatch, cut):
+    root = evidence_root
+    visit.register(root, fields(scope))
+    visit.capture(root, scope, provenance.SENDER, _wire(scope), nonce=NONCE)
+    clock = [0]
+    original = visit._record
+
+    def delayed(directory, name):
+        assert clock[0] == 0, "observer read a record after its deadline"
+        value = original(directory, name)
+        if name.startswith(cut + "-") or (cut == "slot" and name.startswith("visit-")) or (
+                cut == "index" and name == visit._index_name(scope["request_id"])) or (
+                cut == "pin" and name.endswith(".pin.json")):
+            clock[0] = 2
+        return value
+
+    monkeypatch.setattr(visit.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(visit, "_record", delayed)
+    _observe_refused(root, visit.OBSERVATION_BOUND, timeout_s=1)
+
+
+def test_observe_expires_after_directory_exit_recheck(evidence_root, scope, monkeypatch):
+    from contextlib import contextmanager
+
+    root = evidence_root
+    visit.register(root, fields(scope))
+    clock = [0]
+    original = provenance._directory
+
+    @contextmanager
+    def delayed(*args, **kwargs):
+        with original(*args, **kwargs) as result:
+            yield result
+        clock[0] = 2
+
+    monkeypatch.setattr(visit.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(provenance, "_directory", delayed)
+    _observe_refused(root, visit.OBSERVATION_BOUND, timeout_s=1)
