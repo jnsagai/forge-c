@@ -1280,12 +1280,263 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
             "v16_file_binding_substitution_refused": binding_state is not None}
 
 
+def _private_stop_snapshot(root):
+    queue = root / "conductor/private-prepared.sqlite3"
+    with closing(sqlite3.connect(f"{queue.as_uri()}?mode=ro", uri=True)) as reader:
+        return {name: reader.execute(f"SELECT * FROM {name}").fetchall() for name in (
+            "afo_schema_version", "afo_work_orders", "afo_attempts", "afo_commands_outbox", "afo_execution_evidence",
+            "afo_execution_liveness", "afo_resource_ownership", "afo_product_jobs", "afo_missions",
+            "afo_mission_orders", "afo_mission_executions", "afo_leases", "afo_request_ledger")}
+
+
+def _private_stop_sample(root, native):
+    journal = root / "supervisor/incidents.sqlite3"
+    with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as reader:
+        row = reader.execute("SELECT receipt FROM cre_side_effects WHERE status='PENDING'").fetchone()
+    if row is None:
+        successor = native.get("successor_heartbeat_epoch", 0)
+        return datetime.fromtimestamp(successor + 1, UTC) if successor else datetime.now(UTC) + timedelta(seconds=1)
+    witness = json.loads(row[0])["launch_authority"]
+    samples = [datetime.fromisoformat(witness["verified_at"])]
+    for row in _private_stop_snapshot(root)["afo_execution_evidence"]:
+        value = json.loads(row[2])
+        if row[1].startswith("PRIVATE_PREPARED_NATIVE_CANCEL_INTENT:"):
+            samples.append(datetime.fromisoformat(value["reserved_at"]))
+        elif row[1].startswith("PRIVATE_PREPARED_NATIVE_CANCEL_RESULT:") or row[1] == "PRIVATE_PREPARED_NATIVE_ADOPTION":
+            samples.append(datetime.fromisoformat(value["recorded_at"]))
+    return max(samples) + timedelta(seconds=1)
+
+
+def _invoke_private_stop_cycle(root, envelope, native, *, actor, expected=0, fault="none"):
+    sample = _private_stop_sample(root, native)
+    child = '''
+import json, os, socket, sqlite3, sys
+from contextlib import closing
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import urlsplit
+from forge_factory.afo import conductor, watchdog, operations, private_stop as stop, private_prepared_launch as prepared
+from forge_factory.afo.private_native_cancellation import _read_history
+from forge_factory.fabro.client import FabroClient
+
+root, envelope, grant, actor, sample, fault = sys.argv[1:]
+root = Path(root)
+fixed = datetime.fromisoformat(sample)
+class Clock(datetime):
+    @classmethod
+    def now(cls, tz=None):
+        return fixed.astimezone(tz or UTC)
+prepared.datetime = Clock
+port = urlsplit(json.loads((root / "intake/launch.json").read_bytes())["fabro"]["base_url"]).port
+destinations, posts, reached = [], [], []
+def diagnostics():
+    return {"fabro_connections": destinations.count("fabro"), "provider_connections": destinations.count("other"),
+            "posts": posts, "fault_reached": fault in reached}
+def interrupt(code):
+    reached.append(fault)
+    print(json.dumps(diagnostics()), file=sys.stderr, flush=True)
+    os._exit(code)
+def forbid(*args, **kwargs):
+    raise AssertionError("Private stop entered an ordinary effect")
+operations.recover = operations.recover_profile = operations.settle_shutdown = conductor.Conductor.run = watchdog.check = forbid
+FabroClient.cancel = forbid
+def checked_connection(operation):
+    def connect(sock, address):
+        if sock.family in (socket.AF_INET, socket.AF_INET6):
+            allowed = address[0] == "127.0.0.1" and address[1] == port
+            destinations.append("fabro" if allowed else "other")
+            assert allowed
+        return operation(sock, address)
+    return connect
+socket.socket.connect = checked_connection(socket.socket.connect)
+socket.socket.connect_ex = checked_connection(socket.socket.connect_ex)
+post = FabroClient.bounded_cancel
+def checked_post(self, run_id, *, timeout_s):
+    queue = root / "conductor/private-prepared.sqlite3"
+    with closing(sqlite3.connect(f"{queue.as_uri()}?mode=ro", uri=True)) as reader:
+        reader.row_factory = sqlite3.Row
+        version = reader.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0]
+        history = _read_history(reader, version)
+        assert version == 18 and history.last["run_id"] == run_id and history.acknowledged is None
+        assert reader.execute("SELECT holder FROM afo_resource_ownership WHERE resource='inference'").fetchone()[0] == history.last["job_id"]
+    posts.append(run_id)
+    return post(self, run_id, timeout_s=timeout_s)
+FabroClient.bounded_cancel = checked_post
+if fault in ("before-projection", "after-projection"):
+    write = operations.Intent._write_private_projection
+    def projection(self, *args, **kwargs):
+        if fault == "before-projection":
+            interrupt(95)
+        write(self, *args, **kwargs)
+        interrupt(96)
+    operations.Intent._write_private_projection = projection
+if fault == "resume-between-actions":
+    call = stop._call
+    def resume(*args, **kwargs):
+        result = call(*args, **kwargs)
+        if args[0] == stop.CANCEL and result.get("status") == "TERMINAL_OBSERVED":
+            operations.Intent(root / "authority/operations.json").set("RUNNING", actor="fixture", reason="supersede private STOP")
+            reached.append(fault)
+        return result
+    stop._call = resume
+arguments = ["--reconcile-private-stop", "--private-prepared-root", str(root), "--private-envelope", envelope,
+             "--private-worker-grant", grant]
+try:
+    if actor == "conductor":
+        result = conductor.main(arguments + ["--max-cycles", "1"])
+    else:
+        assert actor == "watchdog"
+        result = watchdog.main(arguments)
+finally:
+    print(json.dumps(diagnostics()), file=sys.stderr)
+raise SystemExit(result)
+'''
+    executable = [sys.executable, "-B", "-X", f"pycache_prefix={root / 'empty-bytecode'}"]
+    run = subprocess.run(executable + ["-c", child, str(root), str(envelope), FIXTURE_WORKER_GRANT, actor, sample.isoformat(), fault],
+                         cwd=REPO_ROOT, capture_output=True, text=True, timeout=90, check=False)
+    reply = json.loads(run.stdout) if run.stdout else None
+    trace = json.loads(run.stderr.splitlines()[-1]) if run.stderr.splitlines() and run.stderr.splitlines()[-1].startswith("{") else {}
+    assert run.returncode == expected and trace["provider_connections"] == 0, (actor, fault, run.returncode, reply, trace, run.stderr[-1200:])
+    assert fault == "none" or trace["fault_reached"], trace
+    return reply, trace
+
+
+def rehearse_private_stop_cycle(root, detail, journal, envelope, intent, primary, peer, native, *, case, release_gate=None):
+    import httpx
+
+    probe = load_probe("fabro-identity")
+    peer_inventory = peer[4].run_inventory()
+    if not peer_inventory.rows:
+        with httpx.Client(base_url=peer[1], timeout=3, trust_env=False, headers={"Authorization": f"Bearer {peer[2]}"}) as api:
+            _, peer_run = probe.marker(api, root / "private-stop-peer")
+            assert not api.post(f"/api/v1/runs/{peer_run}/start").is_error
+    else:
+        assert len(peer_inventory.rows) == 1
+        peer_run = peer_inventory.rows[0]["id"]
+
+    if intent.read()["mode"] != "STOPPED":
+        intent.set("STOPPED", actor="fixture", reason="authenticated private STOP reconciliation")
+    original = intent.read()
+    assert original["effective_stop"] is False
+    queue = root / "conductor/private-prepared.sqlite3"
+    before = _private_stop_snapshot(root)
+    protected = _historical_fingerprint(root, detail, journal, envelope)
+    ticks = []
+
+    def invoke(actor, expected=0, fault="none"):
+        reply, trace = _invoke_private_stop_cycle(root, envelope, native, actor=actor, expected=expected, fault=fault)
+        ticks.append({"actor": actor, "reply": reply, "trace": trace, "fault": fault})
+        return reply, trace
+
+    if case == "pending-empty":
+        for actor in ("conductor", "watchdog"):
+            reply, trace = invoke(actor, 2)
+            assert reply["status"] == "PRIVATE_STOP_ATTENTION" and not reply["settled"] and not trace["posts"]
+        assert _private_stop_snapshot(root) == before and not intent.read()["effective_stop"]
+        assert _historical_fingerprint(root, detail, journal, envelope) == protected
+        settled = False
+    else:
+        if case in ("unadopted-live", "adopted-live"):
+            reply, trace = invoke("conductor")
+            assert reply["status"] == "PRIVATE_STOP_PENDING" and reply["action_result"]["status"] == "CANCEL_ACKNOWLEDGED"
+            assert trace["posts"] == [native["native_run"]] and not intent.read()["effective_stop"]
+            parked = _private_stop_snapshot(root)
+            assert parked["afo_schema_version"][-1][0] == 18
+            assert parked["afo_resource_ownership"] == before["afo_resource_ownership"]
+            def native_terminal():
+                candidate = primary[4].get_run(native["native_run"])
+                return candidate if candidate["lifecycle"]["status"]["kind"] in {"succeeded", "failed"} else None
+            probe.wait_for(native_terminal, primary[0])
+            if release_gate is not None:
+                release_gate()
+            reply, trace = invoke("watchdog")
+        elif case in ("before-projection", "after-projection"):
+            interrupted, trace = invoke("conductor", 95 if case == "before-projection" else 96, fault=case)
+            assert interrupted is None and not trace["posts"]
+            assert intent.read()["effective_stop"] == (case == "after-projection")
+            held_after_commit = _private_stop_snapshot(root)
+            assert held_after_commit["afo_schema_version"][-1][0] == 16
+            assert held_after_commit["afo_resource_ownership"][0][1] is None
+            reply, trace = invoke("watchdog")
+            assert _private_stop_snapshot(root) == held_after_commit
+        elif case == "resume-race":
+            reply, trace = invoke("conductor", 2, fault="resume-between-actions")
+            assert reply["status"] == "PRIVATE_STOP_ATTENTION" and reply["action_result"] == {"rejected": "PRIVATE_STOP_SELECTION_CHANGED"}
+            assert not trace["posts"] and _private_stop_snapshot(root) == before
+            assert intent.read()["mode"] == "RUNNING" and not intent.read()["effective_stop"]
+            original = intent.set("STOPPED", actor="fixture", reason="new authorized private STOP")
+            reply, trace = invoke("watchdog")
+        else:
+            reply, trace = invoke("conductor")
+        assert reply["status"] == "PRIVATE_STOP_SETTLED" and reply["settled"] and not trace["posts"], (case, reply, trace)
+        after = _private_stop_snapshot(root)
+        version = after["afo_schema_version"][-1][0]
+        expected_version = {"parked": 16, "claimed": 16, "fenced": 16, "before-projection": 16, "after-projection": 16,
+                            "unadopted-live": 19, "adopted-live": 19, "v18": 19,
+                            "terminal-success": 17, "terminal-failure": 17, "resume-race": 17}[case]
+        assert version == expected_version
+        current = intent.read()
+        projection = current["stop_settlement"]
+        assert current == {**original, "effective_stop": True, "stop_settlement": projection}
+        assert projection["scope"] == "PRIVATE_PREPARED_NATIVE" and projection["queue_version"] == version
+        assert projection["operations_epoch"] == original["epoch"] and projection["control_id"] == original["control_context"]["control_id"]
+        assert projection["disposition"] == "BLOCKED" and projection["order_id"] == after["afo_work_orders"][0][0]
+        action = reply["action_result"]
+        assert projection["receipt_sha256"] == action.get("settlement_sha256", action.get("closure_sha256"))
+        assert projection["run_id"] == action.get("run_id")
+        if before["afo_resource_ownership"]:
+            assert after["afo_resource_ownership"][0][1] is None
+            assert after["afo_resource_ownership"][0][2] == before["afo_resource_ownership"][0][2] + 1
+        else:
+            assert not after["afo_resource_ownership"]
+        assert all(after[name] == before[name] for name in ("afo_product_jobs", "afo_missions", "afo_mission_orders",
+                                                           "afo_mission_executions", "afo_leases", "afo_request_ledger"))
+        completed = _historical_fingerprint(root, detail, journal, envelope)
+        assert all(completed[path] == sha for path, sha in protected.items() if path not in (queue, intent.path))
+        assert after["afo_execution_evidence"][:len(before["afo_execution_evidence"])] == before["afo_execution_evidence"]
+        if case in ("terminal-success", "terminal-failure", "resume-race", "unadopted-live", "adopted-live", "v18"):
+            expected_reason = {"terminal-failure": "workflow_error", "unadopted-live": "cancelled",
+                               "adopted-live": "cancelled", "v18": "cancelled"}.get(case, "completed")
+            terminal_row, = [row for row in after["afo_execution_evidence"] if row[1] == "NATIVE_TERMINAL"]
+            assert json.loads(terminal_row[2])["native_reason"] == expected_reason
+        intent_id = intent.path.stat().st_ino
+        replay, trace = invoke("watchdog")
+        assert replay["settled"] and replay["action_result"]["replayed"] and not trace["posts"] and trace["fabro_connections"] == 0
+        assert intent.path.stat().st_ino == intent_id and intent.read() == current and _private_stop_snapshot(root) == after
+        assert _historical_fingerprint(root, detail, journal, envelope) == completed
+        settled = True
+    def peer_terminal():
+        candidate = peer[4].get_run(peer_run)
+        return candidate if candidate["lifecycle"]["status"]["kind"] in {"succeeded", "failed"} else None
+    peer_result = probe.wait_for(peer_terminal, peer[0])
+    assert peer_result["lifecycle"]["status"]["kind"] == "succeeded" and not any(peer_result["usage"]["tokens"].values())
+    if native.get("native_run"):
+        native_result = primary[4].get_run(native["native_run"])
+        assert not any(native_result["usage"]["tokens"].values())
+    assert all(tick["trace"]["provider_connections"] == 0 and peer_run not in tick["trace"]["posts"] for tick in ticks)
+    return {"private_stop_case": case, "private_stop_settled": settled, "private_stop_ticks": ticks,
+            "private_stop_effective_stop": intent.read()["effective_stop"], "private_stop_zero_tokens": True,
+            "private_stop_peer_terminal": "succeeded", "peer_runs": 1}
+
+
+def replay_private_stop_offline(root, envelope, intent, native, primary):
+    primary[0].terminate()
+    primary[0].wait(timeout=15)
+    original = _private_stop_snapshot(root), intent.path.read_bytes(), intent.path.stat().st_ino
+    reply, trace = _invoke_private_stop_cycle(root, envelope, native, actor="watchdog")
+    assert reply["status"] == "PRIVATE_STOP_SETTLED" and reply["action_result"]["replayed"]
+    assert trace["fabro_connections"] == trace["provider_connections"] == 0 and not trace["posts"]
+    assert (_private_stop_snapshot(root), intent.path.read_bytes(), intent.path.stat().st_ino) == original
+    return {"private_stop_offline_replay": True}
+
+
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
                            send_fence=False, cre_boundary=None, native_send=None, native_confirm=False,
                            native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None,
                            settle_terminal=None, settle_ack=None, historical_terminal=False, time_scoped_signer=False,
                            ended_writer=None, witnessed_before_send=False, file_authority="stop", unadopted_reader=None,
-                           unadopted_settlement=None, unadopted_faults=None, unadopted_receipt=None, cancel_dialect=False, durable_cancel=None, cancel_terminal=False):
+                           unadopted_settlement=None, unadopted_faults=None, unadopted_receipt=None, cancel_dialect=False, durable_cancel=None,
+                           cancel_terminal=False, stop_case=None):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     claim_store = initialize_claim_journal_store(root)
@@ -1580,7 +1831,8 @@ conductor.main()
     with ExitStack() as native_gate:
         captured_bindings = []
         unadopted_case = unadopted_reader or unadopted_settlement
-        late_terminal = ended_writer in {"stop", "expired"} or unadopted_case == "live" or cancel_dialect or durable_cancel
+        late_terminal = (ended_writer in {"stop", "expired"} or unadopted_case == "live" or cancel_dialect or durable_cancel
+                         or stop_case in ("unadopted-live", "adopted-live"))
         if late_terminal:
             handle = native_gate.enter_context((detail / "acceptance.lock").open("rb"))
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -1623,6 +1875,9 @@ conductor.main()
                 final_result, last_snapshot = rehearse_cancel_terminal(executable, root, envelope, detail, journal, last_snapshot, snapshot,
                                                                       case=cancel_terminal, native=native_evidence)
                 native_evidence.update(final_result)
+        if stop_case:
+            native_evidence.update(rehearse_private_stop_cycle(root, detail, journal, envelope, intent, primary, peer, native_evidence,
+                                                              case=stop_case, release_gate=native_gate.close))
         if ended_writer:
             finalized, last_snapshot = rehearse_ended_writer(
                 executable, root, envelope, detail, journal, intent, last_snapshot, snapshot, native_evidence, ended_writer,
@@ -1668,7 +1923,7 @@ conductor.main()
         )["rejected"]
         assert native_evidence["terminal_epoch_refusal"] == "PRIVATE_PREPARED_AUTHORITY_CHANGED"
     stopped = None
-    if file_authority == "stop":
+    if file_authority == "stop" and not stop_case:
         intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
         if native_terminal:
             native_evidence["terminal_stop_refusal"] = _invoke_terminal_evidence(
@@ -1702,9 +1957,11 @@ conductor.main()
     named_journal = journal.stat()
     assert (named_journal.st_dev, named_journal.st_ino) == (journal_identity.st_dev, journal_identity.st_ino)
     assert (sha256_file(journal) == journal_hash) == (cre_boundary is None and native_send is None)
-    for fabro, count in ((primary, native_evidence.get("original_runs", 0)), (peer, int(bool(cancel_dialect or durable_cancel)))):
+    for fabro, count in ((primary, native_evidence.get("original_runs", 0)), (peer, int(bool(cancel_dialect or durable_cancel or stop_case)))):
         inventory = fabro[4].run_inventory()
         assert inventory.fresh() and len(inventory.rows) == count
+    if stop_case and native_evidence["private_stop_settled"]:
+        native_evidence.update(replay_private_stop_offline(root, envelope, intent, native_evidence, primary))
     if offline_reader is not None:
         primary[0].terminate()
         primary[0].wait(timeout=15)
@@ -5076,6 +5333,9 @@ def main():
     exercise.add_argument("--private-native-cancel-terminal-proof", choices=("unadopted", "adopted", "uncertain", "missing-result",
                                                                             "controls", "adopted-controls", "after-commit", "commit-unknown",
                                                                             "race-success", "race-failure"))
+    exercise.add_argument("--private-stop-reconciliation-proof", choices=("parked", "claimed", "fenced", "before-projection", "after-projection",
+                                                                          "pending-empty", "unadopted-live", "adopted-live", "v18",
+                                                                          "terminal-success", "terminal-failure", "resume-race"))
     writer_controls = parser.add_mutually_exclusive_group()
     writer_controls.add_argument("--unadopted-settlement-faults", choices=("lost-ack", "ack-io", "ack-exception"))
     writer_controls.add_argument("--unadopted-settlement-receipt", choices=("missing", "mismatched", "no-intake-event"))
@@ -5091,6 +5351,10 @@ def main():
     parser.add_argument("--ended-native-settlement", choices=("stop", "revoked", "expired"))
     parser.add_argument("--witnessed-before-send", action="store_true")
     args = parser.parse_args()
+    stop_case = args.private_stop_reconciliation_proof
+    pre_send_stop = stop_case in ("parked", "claimed", "fenced", "before-projection", "after-projection")
+    if pre_send_stop:
+        args.pre_send_closure_proof = stop_case if stop_case in ("parked", "claimed", "fenced") else "fenced"
     if (args.unadopted_settlement_faults or args.unadopted_settlement_receipt) and args.unadopted_settlement_proof != "success":
         parser.error("The unadopted writer fault and receipt controls require the success fixture")
     if args.pre_send_closure_faults and args.pre_send_closure_proof in (None, "pending"):
@@ -5176,7 +5440,7 @@ def main():
                       args.native_send_cli_spawn_proof, args.native_confirm_proof, args.native_adopt_proof,
                       args.native_terminal_evidence_proof, args.native_terminal_failure_proof, args.native_terminal_settlement_proof,
                       args.unadopted_terminal_proof, args.unadopted_settlement_proof, args.private_native_cancel_dialect,
-                      args.private_native_cancel_proof, args.private_native_cancel_terminal_proof)):
+                      args.private_native_cancel_proof, args.private_native_cancel_terminal_proof, stop_case)):
                 unadopted_case = args.unadopted_terminal_proof or args.unadopted_settlement_proof
                 terminal_proof = args.native_terminal_evidence_proof or args.native_terminal_failure_proof or args.native_terminal_settlement_proof
                 settle_terminal = args.terminal_settlement_outcome if args.native_terminal_settlement_proof else None
@@ -5188,6 +5452,8 @@ def main():
                 send_mode = None
                 if args.native_send_proof:
                     send_mode = "positive"
+                elif stop_case and not pre_send_stop:
+                    send_mode = "postcommit" if stop_case == "pending-empty" else "lost"
                 elif args.private_native_cancel_dialect or args.private_native_cancel_proof or args.private_native_cancel_terminal_proof:
                     send_mode = "lost"
                 elif unadopted_case:
@@ -5210,11 +5476,14 @@ def main():
                 elif args.dispatch_intent_ack_proof or args.send_fence_proof or cre_mode or send_mode:
                     intent_mode = "acknowledged"
                 adopt = (args.native_adopt_proof or terminal_proof or args.private_native_cancel_proof == "adopted"
-                         or args.private_native_cancel_terminal_proof in ("adopted", "adopted-controls", "commit-unknown"))
+                         or args.private_native_cancel_terminal_proof in ("adopted", "adopted-controls", "commit-unknown")
+                         or stop_case == "adopted-live")
                 durable_cancel = args.private_native_cancel_proof or {"uncertain": "lost-response", "missing-result": "result-precommit",
                                                                      "controls": "unadopted", "adopted-controls": "adopted",
                                                                      "after-commit": "unadopted", "commit-unknown": "adopted"}.get(
                     args.private_native_cancel_terminal_proof, args.private_native_cancel_terminal_proof)
+                if stop_case == "v18":
+                    durable_cancel = "unadopted"
                 result = rehearse_private_claim(root, primary, peer, captured, data,
                                                 book_product=args.reservation_proof or intent_mode is not None,
                                                 dispatch_intent=intent_mode, send_fence=args.send_fence_proof,
@@ -5223,7 +5492,7 @@ def main():
                                                 native_adopt=adopt,
                                                 native_terminal=terminal_proof,
                                                 fail_intake=args.native_terminal_failure_proof or settle_terminal == "failed"
-                                                or unadopted_case == "failure",
+                                                or unadopted_case == "failure" or stop_case == "terminal-failure",
                                                 prior_intake=prior_intake,
                                                 provider=provider, settle_terminal=settle_terminal,
                                                 settle_ack=args.terminal_settlement_ack or ("crash" if settle_terminal == "healthy" else "clean"),
@@ -5237,10 +5506,17 @@ def main():
                                                 unadopted_faults=args.unadopted_settlement_faults,
                                                 unadopted_receipt=args.unadopted_settlement_receipt,
                                                 cancel_dialect=args.private_native_cancel_dialect, durable_cancel=durable_cancel,
-                                                cancel_terminal=args.private_native_cancel_terminal_proof)
+                                                cancel_terminal=args.private_native_cancel_terminal_proof,
+                                                stop_case=stop_case if not pre_send_stop else None)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
-            if args.pre_send_closure_proof:
+            if pre_send_stop:
+                _, detail, _, intent, _, _, _ = data
+                envelope = root / "operator-request.json"
+                journal = root / "supervisor/incidents.sqlite3"
+                result.update(rehearse_private_stop_cycle(root, detail, journal, envelope, intent, primary, peer, result, case=stop_case))
+                result.update(replay_private_stop_offline(root, envelope, intent, result, primary))
+            elif args.pre_send_closure_proof:
                 result.update(rehearse_file_pre_send_closure(root, primary, peer, data, result,
                                                             failures=args.pre_send_closure_faults,
                                                             authority=args.pre_send_closure_authority,
