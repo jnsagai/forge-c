@@ -208,6 +208,9 @@ def verify_treatment(repo, document):
                      for revision in (baseline, candidate)), SOURCE)
         path = document["treatment"]["path"]
         _require(path == "factory/python/forge_factory/lrtx/swe3_design.py", SOURCE)
+        modes = [_git(repo, "ls-tree", "-z", revision, "--", path).split(b" ", 1)[0]
+                 for revision in (baseline, candidate)]
+        _require(modes[0] == modes[1] and modes[0] in (b"100644", b"100755"), SOURCE)
         _require(_git(repo, "diff", "--name-only", "-z", baseline, candidate).split(b"\0") == [
             path.encode(), b""], SOURCE)
         patch = _git(repo, "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff",
@@ -353,7 +356,7 @@ def _arm_inputs(root, case, arm, document, source):
 def select(document, spec, control, eff, root):
     """Intersect the selected arm with the actual protected source and signed authority."""
     from ..lrtx.profile import load as load_profile, role_models
-    from .line_launcher import LineConfig, resolve_rev
+    from .line_launcher import LaunchError, LineConfig, resolve_rev
     from . import grouped_native_source as grouped
 
     root = Path(root)
@@ -405,5 +408,7 @@ def select(document, spec, control, eff, root):
         return {"case_id": case["case_id"], "repeat": case["repeat"], "arm": name, "manifest_sha256": digest(document)}
     except Refused:
         raise
+    except LaunchError as exc:
+        raise Refused(ARM, exc.code) from None
     except (ValueError, TypeError, KeyError, OSError, AttributeError):
         raise Refused(ARM) from None

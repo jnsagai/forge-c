@@ -311,6 +311,10 @@ def test_exact_treatment_only_changes_the_approved_assignment(document, tmp_path
     candidate(new, suffix + b"# outside\n")
     with pytest.raises(Refused, match=native.SOURCE):
         native.verify_treatment(repo, doc)
+    source.chmod(0o755)
+    candidate(new)
+    with pytest.raises(Refused, match=native.SOURCE):
+        native.verify_treatment(repo, doc)
 
 
 def prepare_candidate(cfg, spec, control, document, monkeypatch, request):
@@ -499,6 +503,8 @@ def test_selected_manifest_intersects_real_fixture_grants_and_prepared_source(pr
         candidate_graph.write_bytes(saved)
     with pytest.raises(Refused, match=native.ARM):
         native.select(doc, {**spec, "authorization_id": "AUTH-FOREIGN-LINE"}, control, eff, root)
+    with pytest.raises(Refused, match=native.ARM + ":REV_UNKNOWN"):
+        native.select(doc, {**spec, "revision": "f" * 40}, control, eff, root)
     with pytest.raises(Refused, match=native.ARM):
         native.select(doc, spec, {**control, "product_role_trials": {aliases[0]: arm["role_trials"]["inspector"]}}, eff, root)
     signed(arm["manifest_authorization_id"], "sha256:" + digest(doc), ["cpu", aliases[0]])
