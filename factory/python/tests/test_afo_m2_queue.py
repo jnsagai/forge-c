@@ -112,6 +112,14 @@ def test_pre_send_schema_reference_only_allows_the_parked_close_projection(repo,
                 "INSERT INTO afo_lifecycle_events (seq,event_id,occurred_utc,type,order_id,attempt_id,record)"
                 " VALUES (-1,?,?,?,?,NULL,?)", (event["event_id"], stamp, event["type"], oid, json.dumps(event)),
             )
+        for field in ("payload", "evidence_refs"):
+            encoded = json.dumps(event[field], separators=(",", ":"))
+            malformed = json.dumps({**event, field: encoded})
+            with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
+                connection.execute(
+                    "INSERT INTO afo_lifecycle_events (event_id,occurred_utc,type,order_id,attempt_id,record)"
+                    " VALUES (?,?,?,?,NULL,?)", (event["event_id"], stamp, event["type"], oid, malformed),
+                )
         connection.execute("UPDATE sqlite_sequence SET seq=4 WHERE name='afo_lifecycle_events'")
         with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
             store._event(connection, "state:BLOCKED", oid, payload=payload, occurred_utc=stamp)

@@ -282,7 +282,8 @@ def migration(scope, outcome, producer):
         AND json_extract(NEW.record,'$.producer_id')='{producer}' AND json_extract(NEW.record,'$.severity')='INFO'
         AND json_extract(NEW.record,'$.correlation_id')=NEW.order_id
         AND json_extract(NEW.record,'$.schema_version')='1.0' AND json_extract(NEW.record,'$.privacy')='INTERNAL'
-        AND json_extract(NEW.record,'$.evidence_refs')='[]'
+        AND json_type(NEW.record,'$.evidence_refs') IS 'array' AND json_extract(NEW.record,'$.evidence_refs')='[]'
+        AND json_type(NEW.record,'$.payload') IS 'object'
         AND (SELECT COUNT(*) FROM json_each(NEW.record))=13
         AND ((NEW.type='afo.attempt_failed' AND NEW.attempt_id={attempt}
                 AND (SELECT COUNT(*) FROM afo_lifecycle_events)=6
