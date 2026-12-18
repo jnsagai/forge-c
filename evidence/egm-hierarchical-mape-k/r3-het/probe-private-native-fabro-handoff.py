@@ -162,7 +162,7 @@ def enroll_fixture_worker(root, detail, worker, cohort, now, end, *, time_scoped
 
 def signed_intake(root, detail, worker, intent, epoch, native, instance, plantuml, *,
                   enroll_worker=False, claim_journal=None, cutoff_seconds=180, authority_witness=False,
-                  time_scoped_signer=False, worker_mode="PILOT"):
+                  time_scoped_signer=False, worker_mode="PILOT", order_wall_seconds=None):
     now = datetime.now(UTC)
     end = now + timedelta(seconds=cutoff_seconds + 120)
     cutoff = now + timedelta(seconds=cutoff_seconds)
@@ -205,6 +205,8 @@ def signed_intake(root, detail, worker, intent, epoch, native, instance, plantum
     settings.update(mode="PILOT", authorization_ref=grant_ref)
     settings["engineering"]["allowed_model_profiles"] = [native["profile"]]
     settings["budgets"]["max_model_tokens_per_order"] = 1
+    if order_wall_seconds is not None:
+        settings["budgets"]["max_order_wall_seconds"] = order_wall_seconds
     p = policy_dir / "afo.yaml"
     p.write_text(yaml.safe_dump(settings))
     key = root / "fixture-owner-key"
@@ -340,7 +342,7 @@ def rehearse(root, primary, peer, binary, instance, data):
                 "controller_exit": controller.exitcode, "outbox": store.commands()[0]["state"], "b1_package_digest": sealed.manifest_sha256}
 
 
-def rehearse_parked_intake(root, primary, peer, instance, data, *, witnessed_before_send=False):
+def rehearse_parked_intake(root, primary, peer, instance, data, *, witnessed_before_send=False, file_authority="stop"):
     _, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root) if witnessed_before_send else None
@@ -375,8 +377,9 @@ def rehearse_parked_intake(root, primary, peer, instance, data, *, witnessed_bef
     ended = {}
     if witnessed_before_send:
         ended.update(observe_unstopped_pre_send_authority(root, request, journal))
-        intent.set("STOPPED", actor="fixture", reason="inspect witnessed predecessor after STOP")
-        ended.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 10))
+        if file_authority == "stop":
+            intent.set("STOPPED", actor="fixture", reason="inspect witnessed predecessor after STOP")
+            ended.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 10))
     return {"schema": "forge-c/private-native-fabro-parked-intake-probe/1", "source_revision": native["factory_revision"],
             "input_receipt": native["input_receipt"], "order_id": expected_order, "state": "QUEUED",
             "scope": rows[0][2], "envelope_sha256": rows[0][3], "events": events, "changed_prepared_files": 0,
@@ -983,14 +986,41 @@ def observe_pre_send_binding_states(root, request, workspace, journal, successor
             "pre_send_binding_inode_replacement_refused": True}
 
 
-def rehearse_file_pre_send_closure(root, primary, peer, data, outcome, *, failures, hold=False):
-    _, detail, _, intent, _, _, _ = data
+def rehearse_file_pre_send_closure(root, primary, peer, data, outcome, *, failures, authority, binding_state, hold=False):
+    workspace, detail, worker, intent, _, _, _ = data
     envelope = root / "operator-request.json"
     journal = root / "supervisor/incidents.sqlite3"
     queue = root / "conductor/private-prepared.sqlite3"
     rollback = queue.with_name(queue.name + "-journal")
-    booked = bool((outcome.get("ended_predecessor_projection") or {}).get("reservation"))
     successor_second = outcome.get("successor_heartbeat_epoch", 0)
+    with closing(sqlite3.connect(f"{queue.as_uri()}?mode=ro", uri=True)) as reader:
+        job = reader.execute("SELECT record FROM afo_product_jobs").fetchone()
+    booked = job is not None
+    launch = json.loads((root / "intake/launch.json").read_bytes())
+    run_directory = workspace / ".forge-run"
+    staged = run_directory / ".durable-binding.pending"
+    final = run_directory / "durable-binding.json"
+    if binding_state is not None:
+        assert booked and not staged.exists() and not final.exists()
+        reservation = json.loads(job[0])
+        target = final if binding_state == "PUBLISHED" else staged
+        fields = ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")
+        target.write_bytes(canonical({name: reservation[name] for name in fields}))
+        target.chmod(0o400)
+        if binding_state == "LINKED":
+            os.link(staged, final)
+
+    def fingerprint():
+        scope = _historical_fingerprint(root, detail, journal, envelope)
+        for path in (staged, final, detail / "stages"):
+            if path.exists():
+                info = path.stat()
+                scope[path] = (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_ctime_ns,
+                               tuple(sorted(os.listdir(path))) if path.is_dir() else sha256_file(path))
+            else:
+                scope[path] = None
+        return scope
+
     child = """
 import os
 import socket
@@ -1002,15 +1032,14 @@ from forge_factory.afo import private_prepared_launch as prepared
 from forge_factory.afo.mission_ledger import MissionLedger
 from forge_factory.afo.queue import Store
 
-root, envelope, grant, stage, epoch = sys.argv[1:]
+root, envelope, grant, stage, timestamp = sys.argv[1:]
 def no_network(*args, **kwargs):
     os._exit(99)
 socket.socket.connect = no_network
 socket.socket.connect_ex = no_network
 
-if epoch != "0":
-    real = datetime.now(UTC)
-    simulated = max(real, datetime.fromtimestamp(int(epoch), UTC) + timedelta(seconds=1))
+if timestamp != "real":
+    simulated = datetime.fromisoformat(timestamp)
     class ClosedClock(datetime):
         @classmethod
         def now(cls, tz=None):
@@ -1049,20 +1078,43 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
                                 "--close-ended-private-before-send"]))
 """
 
-    def invoke(stage, expected):
+    sample = datetime.fromtimestamp(successor_second + 1, UTC) if successor_second else None
+
+    def invoke(stage, expected, *, at=None):
+        fixed = at if at is not None else sample
         executable = [sys.executable, "-B", "-X", f"pycache_prefix={root / 'empty-bytecode'}"]
         run = subprocess.run(executable + ["-c", child, str(root), str(envelope), FIXTURE_WORKER_GRANT,
-                                          stage, str(successor_second)], cwd=REPO_ROOT, capture_output=True,
+                                          stage, fixed.isoformat() if fixed is not None else "real"], cwd=REPO_ROOT, capture_output=True,
                              text=True, timeout=90, check=False)
         assert run.returncode == expected, (stage, run.returncode, run.stdout, run.stderr)
         return json.loads(run.stdout) if run.stdout else None
 
     held = {"status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_SETTLEMENT_FENCED"}
-    before = _historical_fingerprint(root, detail, journal, envelope)
+    before = fingerprint()
     if hold:
         assert invoke("read-only", 2) == held
-        assert _historical_fingerprint(root, detail, journal, envelope) == before
+        assert fingerprint() == before
         return {"v16_file_pending_refused_before_writer": True}
+    retired_list = None
+    if authority.startswith("expire"):
+        window_us = launch["expires_epoch_ms"] * 1000
+        if authority == "expire-booked":
+            assert booked
+            deadline = Fraction(json.loads(job[0])["deadline_epoch"]) * 1_000_000
+            deadline_us = math.ceil(deadline)
+            assert deadline_us < window_us
+            window_us = deadline_us
+        sample = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=window_us)
+        assert invoke("read-only", 2, at=sample - timedelta(microseconds=1)) == held
+        assert fingerprint() == before
+    elif authority.startswith("revoke"):
+        assert invoke("read-only", 2) == held
+        assert fingerprint() == before
+        product = authority == "revoke-product"
+        retired_list = root / ("authority/product/revoked.txt" if product else "authority/revoked.txt")
+        ref = launch["request"]["authorization_ref"] if product else FIXTURE_WORKER_GRANT
+        assert not retired_list.exists()
+        retired_list.write_text(ref + " # fixture revokes enrolled authority\n")
     faults = {}
     if failures:
         for stage, code in (("before-migrate", 90), ("after-migrate", 91), ("after-release", 92)):
@@ -1071,7 +1123,7 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
             assert invoke(stage, code) is None
             if stage != "before-migrate":
                 assert rollback.read_bytes()[:12] == bytes(12)
-            saved = _historical_fingerprint(root, detail, journal, envelope)
+            saved = fingerprint()
             assert all(saved[path] == sha for path, sha in before.items() if path != rollback)
             faults[stage] = saved[rollback]
         assert invoke("after-commit", 93) is None
@@ -1082,7 +1134,7 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
         assert not acknowledgment["replayed"]
     assert acknowledgment["status"] == "PRIVATE_ORDER_CLOSED" and acknowledgment["disposition"] == "BLOCKED"
     assert not rollback.exists()
-    after = _historical_fingerprint(root, detail, journal, envelope)
+    after = fingerprint()
     assert all(after[path] == sha for path, sha in before.items() if path != queue)
     with closing(sqlite3.connect(f"{queue.as_uri()}?mode=ro", uri=True)) as reader:
         assert reader.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0] == 16
@@ -1090,6 +1142,11 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
         proof = reader.execute("SELECT record,sha256 FROM afo_execution_evidence"
                                " WHERE kind='PRIVATE_PREPARED_PRE_SEND_CLOSURE'").fetchone()
         stored = json.loads(proof[0])
+        cause = "STOP" if authority == "stop" else ("EXPIRED" if authority.startswith("expire") else "REVOKED")
+        assert stored["ended_cause"]["kind"] == cause
+        if retired_list is not None:
+            assert stored["ended_cause"]["revocations"] == {authority.removeprefix("revoke-"): sha256_file(retired_list)}
+        assert (stored["binding"]["state"] if stored["binding"] else None) == binding_state
         assert proof[1] == acknowledgment["closure_sha256"] == digest(stored)
         assert reader.execute("SELECT COUNT(*) FROM afo_lifecycle_events").fetchone()[0] == (8 if stored["claim"] else 3)
         assert reader.execute("SELECT COUNT(*) FROM afo_request_ledger").fetchone()[0] == 0
@@ -1100,19 +1157,28 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
         assert catalog.fresh() and not catalog.rows
     primary[0].terminate()
     primary[0].wait(timeout=15)
-    intent.set("RUNNING", actor="fixture", reason="resume after proving one durable private closure")
-    snapshot = _historical_fingerprint(root, detail, journal, envelope)
+    intent.set("STOPPED", actor="fixture", reason="record a supported newer STOP after closure")
+    snapshot = fingerprint()
     assert invoke("read-only", 0) == {**acknowledgment, "replayed": True}
-    assert _historical_fingerprint(root, detail, journal, envelope) == snapshot
+    assert fingerprint() == snapshot
+    intent.set("RUNNING", actor="fixture", reason="resume after proving one durable private closure")
+    if retired_list is not None:
+        retired_list.unlink()
+    for path in (root / "authority/product/afo.yaml", root / "authority/afo.yaml", worker / swe3_preflight_cohort.MARKER):
+        path.unlink()
+    snapshot = fingerprint()
+    assert invoke("read-only", 0) == {**acknowledgment, "replayed": True}
+    assert fingerprint() == snapshot
     return {"v16_file_closure": acknowledgment, "v16_file_crash_faults": faults,
-            "v16_file_replay_after_resume_and_offline": True, "v16_file_released_slot": booked}
+            "v16_file_replay_after_resume_and_offline": True, "v16_file_released_slot": booked,
+            "v16_file_binding_state": binding_state, "v16_file_ended_cause": authority}
 
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
                            send_fence=False, cre_boundary=None, native_send=None, native_confirm=False,
                            native_adopt=False, native_terminal=False, fail_intake=False, prior_intake=None, provider=None,
                            settle_terminal=None, settle_ack=None, historical_terminal=False, time_scoped_signer=False,
-                           ended_writer=None, witnessed_before_send=False):
+                           ended_writer=None, witnessed_before_send=False, file_authority="stop"):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     journal = initialize_claim_journal(root)
@@ -1121,7 +1187,8 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
     cutoff_seconds = 300 if ended_writer == "expired" else 600 if send_fence or cre_boundary or native_send else 180
     request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
                                        claim_journal=journal, cutoff_seconds=cutoff_seconds,
-                                       authority_witness=bool(native_send or witnessed_before_send), time_scoped_signer=time_scoped_signer)
+                                       authority_witness=bool(native_send or witnessed_before_send), time_scoped_signer=time_scoped_signer,
+                                       order_wall_seconds=120 if file_authority == "expire-booked" else None)
     envelope = root / "operator-request.json"
     envelope.write_bytes(canonical(request))
     order_id, created = submit_prepared_launch(root, REPO_ROOT, request)
@@ -1468,16 +1535,18 @@ conductor.main()
             executable, root, envelope, detail, last_snapshot["afo_leases"][0][3] + 1, fault="forbid-http", expected=1,
         )["rejected"]
         assert native_evidence["terminal_epoch_refusal"] == "PRIVATE_PREPARED_AUTHORITY_CHANGED"
-    intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
-    if native_terminal:
-        native_evidence["terminal_stop_refusal"] = _invoke_terminal_evidence(
-            executable, root, envelope, detail, last_snapshot["afo_leases"][0][3] + 1, fault="forbid-http", expected=1,
-        )["rejected"]
-        assert native_evidence["terminal_stop_refusal"] == "PRIVATE_PREPARED_AUTHORITY_CHANGED"
-    stopped = invoke(["-m", "forge_factory.afo.conductor"], 1, action=last_action)
-    assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
-    assert snapshot("after-stop") == last_snapshot
-    if witnessed_before_send:
+    stopped = None
+    if file_authority == "stop":
+        intent.set("STOPPED", actor="fixture", reason="revoke private claim replay authority")
+        if native_terminal:
+            native_evidence["terminal_stop_refusal"] = _invoke_terminal_evidence(
+                executable, root, envelope, detail, last_snapshot["afo_leases"][0][3] + 1, fault="forbid-http", expected=1,
+            )["rejected"]
+            assert native_evidence["terminal_stop_refusal"] == "PRIVATE_PREPARED_AUTHORITY_CHANGED"
+        stopped = invoke(["-m", "forge_factory.afo.conductor"], 1, action=last_action)
+        assert stopped == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
+        assert snapshot("after-stop") == last_snapshot
+    if witnessed_before_send and stopped:
         native_evidence.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 12 if send_fence else 11,
                                                             booked=book_product, dispatched=dispatch_intent is not None,
                                                             successor_us=successor_us if send_fence else None))
@@ -1518,7 +1587,7 @@ conductor.main()
     return {"schema": "forge-c/private-native-atomic-claim-proof/1", "source_revision": native["factory_revision"],
             "order_id": order_id, "input_receipt": native["input_receipt"], "claim_sha256": evidence[3],
             "pre_commit_exit": 79, "post_commit_exit": 80, "rollback_version": 10, "committed_version": 11,
-            "exact_replay": True, "malformed_worker_grant": bad_grant["rejected"], "stopped_replay": stopped["rejected"],
+            "exact_replay": True, "malformed_worker_grant": bad_grant["rejected"], "stopped_replay": stopped and stopped["rejected"],
             "attempt_state": "DISPATCH_PENDING", "command_state": "IN_FLIGHT",
             "prepared_files_unchanged": len(prepared_files), "worker_records_unchanged": len(worker_files),
             "cre_journal_unchanged": not (cre_boundary or native_send), "cre_journal_identity_unchanged": True,
@@ -3645,6 +3714,9 @@ def main():
     exercise.add_argument("--native-terminal-settlement-proof", action="store_true")
     exercise.add_argument("--pre-send-closure-proof", choices=("parked", "claimed", "reserved", "intent", "fenced", "pending"))
     parser.add_argument("--pre-send-closure-faults", action="store_true")
+    parser.add_argument("--pre-send-closure-authority", choices=("stop", "expire-prepared", "expire-booked",
+                                                               "revoke-product", "revoke-worker"), default="stop")
+    parser.add_argument("--pre-send-closure-binding", choices=("STAGED", "LINKED", "PUBLISHED"))
     parser.add_argument("--terminal-settlement-outcome", choices=("healthy", "unproven", "failed"), default="healthy")
     parser.add_argument("--terminal-settlement-ack", choices=("crash", "clean", "postcommit-receipt", "postcommit-expiry"))
     parser.add_argument("--historical-terminal-settlement", action="store_true")
@@ -3654,6 +3726,11 @@ def main():
     args = parser.parse_args()
     if args.pre_send_closure_faults and args.pre_send_closure_proof in (None, "pending"):
         parser.error("--pre-send-closure-faults requires an eligible --pre-send-closure-proof case")
+    cause_cases = {"expire-prepared": "parked", "expire-booked": "reserved", "revoke-product": "intent", "revoke-worker": "intent"}
+    if args.pre_send_closure_authority != "stop" and args.pre_send_closure_proof != cause_cases[args.pre_send_closure_authority]:
+        parser.error("--pre-send-closure-authority is available with its matching predecessor case")
+    if args.pre_send_closure_binding is not None and args.pre_send_closure_proof != "fenced":
+        parser.error("--pre-send-closure-binding requires --pre-send-closure-proof fenced")
     if args.pre_send_closure_proof:
         route = {"parked": "park_only", "claimed": "claim_proof", "reserved": "reservation_proof",
                  "intent": "dispatch_intent_ack_proof", "fenced": "send_fence_proof", "pending": "native_send_postcommit_proof"}
@@ -3713,7 +3790,8 @@ def main():
                                    args.plantuml.resolve(strict=True), port)
             if args.park_only:
                 result = rehearse_parked_intake(root, primary, peer, captured, data,
-                                                witnessed_before_send=args.witnessed_before_send)
+                                                witnessed_before_send=args.witnessed_before_send,
+                                                file_authority=args.pre_send_closure_authority)
             elif args.bound_journal:
                 result = rehearse_bound_journal(root, primary, peer, binary, captured, data)
             elif args.worker_proof:
@@ -3767,12 +3845,15 @@ def main():
                                                 historical_terminal=args.historical_terminal_settlement,
                                                 time_scoped_signer=args.historical_time_scoped_signer,
                                                 ended_writer=args.ended_native_settlement,
-                                                witnessed_before_send=args.witnessed_before_send)
+                                                witnessed_before_send=args.witnessed_before_send,
+                                                file_authority=args.pre_send_closure_authority)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
             if args.pre_send_closure_proof:
                 result.update(rehearse_file_pre_send_closure(root, primary, peer, data, result,
                                                             failures=args.pre_send_closure_faults,
+                                                            authority=args.pre_send_closure_authority,
+                                                            binding_state=args.pre_send_closure_binding,
                                                             hold=args.pre_send_closure_proof == "pending"))
         result["denied_provider_port"] = port
         result["allowed_fabro_tcp_ports"] = fabro_ports
