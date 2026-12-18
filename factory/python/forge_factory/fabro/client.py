@@ -409,6 +409,36 @@ class FabroClient:
         except httpx.HTTPError as exc:
             raise FabroUnavailable(type(exc).__name__) from exc
 
+    def bounded_cancel(self, run_id: str, *, timeout_s: float) -> int:
+        """Return the cancellation HTTP status within one total transport deadline."""
+        from .private_observation import RUN_ID
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise FabroUnavailable("BOUNDED_CANCEL_SYNC_IN_ASYNC_CONTEXT")
+        if (not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id)
+                or type(timeout_s) not in (int, float) or not 0 < timeout_s <= 6):
+            raise FabroUnavailable("BOUNDED_CANCEL_ARGUMENT_INVALID")
+        if self._inventory_transport is not None and not isinstance(self._inventory_transport, httpx.AsyncBaseTransport):
+            raise FabroUnavailable("BOUNDED_CANCEL_ASYNC_TRANSPORT_UNSUPPORTED")
+
+        async def send():
+            async with asyncio.timeout(timeout_s), httpx.AsyncClient(
+                base_url=self._http.base_url, headers=self._http.headers, timeout=timeout_s,
+                transport=self._inventory_transport, trust_env=False, follow_redirects=False,
+            ) as transport, transport.stream("POST", f"/api/v1/runs/{run_id}/cancel") as response:
+                return response.status_code
+
+        try:
+            return asyncio.run(send())
+        except TimeoutError:
+            raise FabroUnavailable("BOUNDED_CANCEL_TIMEOUT") from None
+        except httpx.HTTPError:
+            raise FabroUnavailable("BOUNDED_CANCEL_TRANSPORT_UNAVAILABLE") from None
+
 
 def client_for_workspace(ws: Path, timeout: float = 5.0) -> FabroClient:
     """Client for the Fabro server that holds this work order's run (.forge-run/fabro_server.json, written at launch;

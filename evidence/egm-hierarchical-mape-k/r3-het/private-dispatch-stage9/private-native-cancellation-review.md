@@ -34,4 +34,4 @@ Three fresh-context Goldfish agents completed the official EGM implementation-re
 | Major | Missing exact scope and named tests/CLI results (`conductor.py:304–308`) | Exact file allowlist, phased tests and typed compact returns with existing conventions. |
 | Nit | The 600 seconds was described as an existing acknowledgment deadline | Explicit new attention deadline equal to the existing probe-delay ceiling. |
 
-The bounded re-audit is pending. Durable reservation, retry, terminal settlement and effective STOP remain unqualified.
+The fresh-context bounded Stage 9 re-audit examined revised design `a3a01f026d49a9ff9b07be8a55ccac3b07231e0a` and returned PASS for all eight consolidated findings, with no remaining material readiness issue for this checkpoint. The reviewer also noted that incumbent observation/history helpers raise `RecoveryError`, so the implementation must translate those into the specified phase-dependent refusal or held status. The re-audit was read-only. Durable reservation, retry, terminal settlement and effective STOP remain unqualified.
