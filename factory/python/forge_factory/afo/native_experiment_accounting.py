@@ -640,3 +640,167 @@ def observe_job_requests(reader: ReadSnapshot, root: Path, job_id: str, *, datab
         raise Refused(INCOMPLETE) from None
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         raise Refused(INVALID) from None
+
+
+# C2a.4: read-only job task-note outcomes (native-experiment-accounting.md, contract revision 2).
+NOTES_SCHEMA = "forge-c/native-experiment-job-notes/1"
+NOTE_NAME = re.compile(r"([0-9a-f]{64})\.visit-([1-9][0-9]{0,9})\.json")
+NOTE_RESULTS = ("VALID", "REVISE", "WAITING_FOR_GATEWAY")
+EXPERIMENTAL_NOTE_FIELDS = ("request_id", "native_job_id", "protected_visit", "native_registration_sha256")
+PRODUCT_JOB = re.compile(r"afo-product-[a-f0-9]{24}")
+NOTE_ENTRY_LIMIT = 200000
+NOTE_BYTE_LIMIT = 256 * 1024 * 1024
+
+
+def _read_note(path, task, match, before):
+    """Read one note whose pre-read lstat passed; a change during the read is INCOMPLETE, a bad note INVALID."""
+    from . import fault_observer
+    from .private_prepared_launch import _revision
+
+    try:
+        raw = fault_observer.read_bytes(path, LIMIT)
+    except (Refused, OSError):
+        raise Refused(INCOMPLETE) from None
+    _require(_revision(os.lstat(path)) == _revision(before), INCOMPLETE)
+    value = strict_json(raw, LIMIT)
+    key, attempt = match.group(1), int(match.group(2))
+    _require(type(value) is dict and value.get("task") == task and value.get("key") == key
+             and type(value.get("attempt")) is int and value["attempt"] == attempt)
+    present = [field for field in EXPERIMENTAL_NOTE_FIELDS if field in value]
+    _require(len(present) == len(EXPERIMENTAL_NOTE_FIELDS))
+    _require(type(value["request_id"]) is str
+             and provenance._matches(provenance.ID_PATTERNS["request_id"], value["request_id"])
+             and type(value["native_job_id"]) is str and PRODUCT_JOB.fullmatch(value["native_job_id"])
+             and type(value["protected_visit"]) is int and 1 <= value["protected_visit"] <= visit.MAX_VISIT
+             and _hex(value["native_registration_sha256"]) and _hex(value.get("packet"))
+             and type(value.get("role")) is str and type(value.get("model")) is str
+             and value.get("result") in NOTE_RESULTS
+             and ("receipt_sha256" in value) == (value["result"] == "VALID")
+             and (value["result"] != "VALID" or _hex(value["receipt_sha256"])))
+    return raw, value
+
+
+def observe_job_notes(root: Path, work_order: str, projection: dict, *, max_entries: int = NOTE_ENTRY_LIMIT,
+                      max_bytes: int = NOTE_BYTE_LIMIT, timeout_s: float = 120) -> dict:
+    """Join a closed C2a.2 job projection to the experimental task notes of its prepared order (read-only)."""
+    try:
+        from . import native_experiment_adapter as adapter
+        from .private_prepared_launch import _revision
+
+        _require(isinstance(root, Path) and root.is_absolute() and os.path.realpath(root) == str(root))
+        _require(type(projection) is dict and projection.get("schema") == SCHEMA
+                 and type(projection.get("job_id")) is str and PRODUCT_JOB.fullmatch(projection["job_id"]))
+        _require(type(work_order) is str and work_order not in ("", ".", "..") and work_order == Path(work_order).name
+                 and order_id_for("line-local", work_order) == projection["order_id"])
+        _require(type(max_entries) is int and 1 <= max_entries <= NOTE_ENTRY_LIMIT
+                 and type(max_bytes) is int and 1 <= max_bytes <= NOTE_BYTE_LIMIT
+                 and type(timeout_s) in (int, float) and math.isfinite(timeout_s) and 0 < timeout_s <= 120)
+        _require(projection["closure"] == "CLOSED", INCOMPLETE)
+        deadline = time.monotonic() + timeout_s
+
+        def clock():
+            _require(time.monotonic() <= deadline, BOUND)
+
+        detail = root / "state/workorders" / work_order / "detailed-design"
+        tasks_root = detail / "tasks"
+        entries, note_bytes = 0, 0
+        listings, directories, read = {}, {}, {}
+        notes = {}
+        present = os.path.lexists(tasks_root)
+        if present:
+            _require(os.path.realpath(detail) == str(detail))
+
+            def listed(directory):
+                nonlocal entries
+                clock()
+                directories[directory] = adapter._rework_dir(directory)
+                names = []
+                with os.scandir(directory) as scan:
+                    for entry in scan:
+                        entries += 1
+                        _require(entries <= max_entries, BOUND)
+                        names.append(entry.name)
+                listings[directory] = tuple(sorted(names))
+                return listings[directory]
+
+            directories[detail] = adapter._rework_dir(detail)
+            for task in listed(tasks_root):
+                folder = tasks_root / task
+                names = listed(folder)
+                _require(not any(name.startswith(".publish-") for name in names), INCOMPLETE)
+                for name in names:
+                    match = NOTE_NAME.fullmatch(name)
+                    if match is None:
+                        continue
+                    clock()
+                    path = folder / name
+                    before = os.lstat(path)
+                    _require(stat.S_ISREG(before.st_mode) and before.st_uid == os.getuid() and before.st_nlink == 1
+                             and before.st_mode & 0o022 == 0 and before.st_size <= LIMIT)
+                    note_bytes += before.st_size
+                    _require(note_bytes <= max_bytes, BOUND)
+                    raw, value = _read_note(path, task, match, before)
+                    read[path] = _revision(before)
+                    _require(value["request_id"] not in notes)
+                    notes[value["request_id"]] = (path, raw, value)
+        rows = projection["requests"]
+        _require(type(rows) is list)
+        out, matched = [], set()
+        complete = True
+        for row in rows:
+            request = row["request_id"]
+            refused = row["visit"] is None or (row["refusal_code"] is not None and row["sender_receipt_sha256"] is None)
+            found = notes.get(request)
+            if refused:
+                _require(found is None)
+                outcome = None
+            elif found is None:
+                outcome = "ABSENT"
+                complete = False
+            else:
+                _, _, value = found
+                _require(value["native_job_id"] == projection["job_id"] and value["protected_visit"] == row["visit"]
+                         and value["key"] == row["task_key"]
+                         and value["native_registration_sha256"] == row["registration_sha256"]
+                         and value["role"] == row["role"] and value["model"] == row["model"]
+                         and value["packet"] == row["packet_sha256"])
+                outcome = "NOTED"
+            _require(request not in matched)
+            matched.add(request)
+            path, raw, value = found if found is not None else (None, None, {})
+            out.append({"request_id": request, "note_outcome": outcome,
+                        "note_path": str(path.relative_to(detail)) if path is not None else None,
+                        "note_sha256": hashlib.sha256(raw).hexdigest() if raw is not None else None,
+                        "result": value.get("result"), "receipt_sha256": value.get("receipt_sha256"),
+                        "refusal_code": value.get("refusal_code"), "transport_failure": value.get("transport_failure")})
+        others = {}
+        for request, (_, _, value) in notes.items():
+            if request in matched:
+                continue
+            _require(value["native_job_id"] != projection["job_id"])
+            others.setdefault(value["native_job_id"], []).append(request)
+        clock()
+        if not present:
+            _require(not os.path.lexists(tasks_root), INCOMPLETE)
+        else:
+            for directory, names in listings.items():
+                with os.scandir(directory) as scan:
+                    _require(tuple(sorted(entry.name for entry in scan)) == names, INCOMPLETE)
+            for directory, revision in directories.items():
+                _require(_revision(os.lstat(directory)) == revision, INCOMPLETE)
+            for path, revision in read.items():
+                _require(_revision(os.lstat(path)) == revision, INCOMPLETE)
+        return {"schema": NOTES_SCHEMA, "job_id": projection["job_id"], "order_id": projection["order_id"],
+                "work_order": work_order, "projection_sha256": digest(projection), "entries": entries,
+                "note_bytes": note_bytes, "notes": out,
+                "other_job_notes": [{"native_job_id": job, "request_ids": sorted(requests)}
+                                    for job, requests in sorted(others.items())],
+                "notes_complete": complete}
+    except Refused as exc:
+        if exc.code in (INVALID, INCOMPLETE, BOUND):
+            raise Refused(exc.code) from None
+        raise Refused(INVALID) from None
+    except FileNotFoundError:
+        raise Refused(INCOMPLETE) from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
+        raise Refused(INVALID) from None

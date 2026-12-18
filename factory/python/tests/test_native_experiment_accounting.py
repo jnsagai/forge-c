@@ -687,3 +687,231 @@ def test_local_source_proof_must_match_native_terminal_copy(job_fixture):
         _event(f, kind, proof("DIFFERENT"))
     with pytest.raises(Refused, match=accounting.INVALID):
         _observe(f)
+
+
+
+# C2a.4: read-only job task-note outcomes.
+from forge_factory.afo import fault_observer  # noqa: E402
+from forge_factory.lrtx import swe3_tasks  # noqa: E402
+
+
+def _tasks_dir(f, task):
+    return private_dir(f.root, f"state/workorders/{f.arm['work_order']}/detailed-design/tasks/{task}")
+
+
+def _note(f, request, *, task="fixture-task", attempt=1, name_attempt=None, drop=(), **changes):
+    scope = visit.lookup(f.directory, request)
+    note = {"task": task, "role": scope["role"], "model": scope["model_id"], "attempt": attempt, "at": utc_now(),
+            "key": scope["task_key"], "packet": scope["packet_sha256"], "result": "VALID", "request_id": request,
+            "native_job_id": scope["job_id"], "protected_visit": scope["visit"],
+            "native_registration_sha256": digest({"schema": visit.VISIT, "scope": scope}),
+            "receipt_sha256": digest("receipt")}
+    note.update(changes)
+    for field in drop:
+        note.pop(field)
+    path = _tasks_dir(f, task) / f"{note['key']}.visit-{name_attempt or attempt}.json"
+    swe3_tasks.save_note(path, note, True)
+    return path
+
+
+def _notes(f, projection=None, **kw):
+    return accounting.observe_job_notes(f.root, f.arm["work_order"], projection or _observe(f), **kw)
+
+
+def _refused(code, call):
+    with pytest.raises(Refused) as exc:
+        call()
+    assert exc.value.code == code
+
+
+def _scope(f, index, role="author"):
+    pin = f.doc["roles"][role]
+    return {"manifest_sha256": f.job["native_experiment_ref"]["sha256"], "case_id": f.case["case_id"],
+            "arm": "baseline", "order_id": f.job["order_id"], "native_order_id": f.arm["work_order"],
+            "order_sha256": f.source["order_sha256"], "attempt_id": f.job["attempt_id"], "job_id": f.job["job_id"],
+            "native_run_id": RUN, "native_instance_sha256": f.instance_sha, "source_revision": f.arm["revision"],
+            "source_tree_sha256": f.arm["tree_sha256"], "export_sha256": f.arm["export_sha256"],
+            "graph_sha256": f.source["files"]["graph"], "role": "swe3-" + role, "skill_sha256": pin["skill_sha256"],
+            "model_id": pin["model"], "model_sha256": pin["weight_sha256"], "task_key": digest("task" + str(index)),
+            "packet_sha256": digest("packet" + str(index)),
+            "request_id": "structured-request-" + format(index, "032x")}
+
+
+def _registered(f, index, *, pre):
+    """A registration without capture: a registered pre-refusal (pre=True) or a capture refusal (pre=False)."""
+    scope = visit.register(f.directory, _scope(f, index))
+    if pre:
+        _event(f, accounting.PRE_REFUSAL + scope["request_id"],
+               {"request_id": scope["request_id"], "task_key": scope["task_key"],
+                "packet_sha256": scope["packet_sha256"], "role": scope["role"], "model": scope["model_id"],
+                "code": "FIXTURE_REFUSAL", "state": "REFUSED_BEFORE_REGISTRATION", "provider_called": False})
+    return scope["request_id"]
+
+
+def test_job_note_outcomes(job_fixture):
+    f = job_fixture
+    assert _observe(f)["closure"] == "CLOSED"
+    empty = _notes(f)
+    assert empty["notes"] == [] and empty["notes_complete"] is True and empty["other_job_notes"] == []
+    a, _, _ = _request(f, 1)
+    b, _, _ = _request(f, 2, kind="unmeasured")
+    c, _, _ = _request(f, 3, role="inspector", kind="unknown")
+    d, _, _ = _request(f, 4)
+    e, _, _ = _request(f, 5, kind="pre")
+    _note(f, a)
+    _note(f, b, task="revise-task", result="REVISE", drop=("receipt_sha256",))
+    _note(f, c, task="waiting-task", result="WAITING_FOR_GATEWAY", drop=("receipt_sha256",))
+    report = _notes(f)
+    rows = {row["request_id"]: row for row in report["notes"]}
+    assert [rows[r]["note_outcome"] for r in (a, b, c, d, e)] == ["NOTED", "NOTED", "NOTED", "ABSENT", None]
+    assert rows[a]["result"] == "VALID" and rows[a]["receipt_sha256"] == digest("receipt")
+    assert rows[b]["receipt_sha256"] is None and rows[d]["note_path"] is None
+    assert rows[a]["note_path"] == f"tasks/fixture-task/{visit.lookup(f.directory, a)['task_key']}.visit-1.json"
+    assert report["notes_complete"] is False
+    _note(f, d, task="late-task")
+    assert _notes(f)["notes_complete"] is True
+    g = _registered(f, 6, pre=True)
+    h, _, _ = _request(f, 7, kind="refused")
+    k = _registered(f, 8, pre=False)
+    rows = {row["request_id"]: row for row in _notes(f)["notes"]}
+    assert [rows[r]["note_outcome"] for r in (g, h, k)] == [None, "ABSENT", "ABSENT"]
+    _note(f, h, task="refused-task", result="REVISE", drop=("receipt_sha256",), refusal_code="CAPABILITY_LIMIT")
+    _note(f, k, task="capture-task", result="REVISE", drop=("receipt_sha256",), refusal_code="FIXTURE_CAPTURE")
+    report = _notes(f)
+    rows = {row["request_id"]: row for row in report["notes"]}
+    assert [rows[r]["note_outcome"] for r in (g, h, k)] == [None, "NOTED", "NOTED"]
+    assert rows[k]["refusal_code"] == "FIXTURE_CAPTURE" and report["notes_complete"] is True
+
+
+def test_job_notes_ignore_non_note_files_and_list_other_jobs(job_fixture, monkeypatch):
+    f = job_fixture
+    a, _, _ = _request(f, 1)
+    path = _note(f, a)
+    folder = path.parent
+    for name in ("f" * 64 + ".json", "f" * 64 + ".partition.json", "tmpX"):
+        (folder / name).write_text("{}")
+        (folder / name).chmod(0o600)
+    read = []
+    original = fault_observer.read_bytes
+    monkeypatch.setattr(fault_observer, "read_bytes", lambda p, limit: read.append(p.name) or original(p, limit))
+    other = "afo-product-" + "1" * 24
+    foreign = "structured-request-" + "f" * 32
+    other_path = _note(f, a, task="other-task", request_id=foreign, native_job_id=other)
+    report = _notes(f)
+    assert report["entries"] == 2 + 4 + 1 and sorted(read) == sorted([path.name, other_path.name])
+    assert report["other_job_notes"] == [{"native_job_id": other, "request_ids": [foreign]}]
+    assert report["notes_complete"] is True
+
+
+@pytest.mark.parametrize("case", ["duplicate", "foreign_job", "protected_visit", "key", "native_registration_sha256",
+                                  "role", "model", "packet", "pre_refused", "unregistered", "drop_request_id",
+                                  "drop_native_job_id", "drop_protected_visit", "drop_native_registration_sha256",
+                                  "ordinary", "valid_without_receipt", "revise_with_receipt", "attempt_name",
+                                  "file_under_tasks", "group_writable", "symlink", "registered_pre_refused",
+                                  "extra_link"])
+def test_job_notes_invalid(job_fixture, case):
+    f = job_fixture
+    a, _, _ = _request(f, 1)
+    assert _notes(f)["notes"][0]["note_outcome"] == "ABSENT"
+    if case.startswith("drop_"):
+        _note(f, a, drop=(case[5:],))
+    elif case == "duplicate":
+        _note(f, a)
+        _note(f, a, task="copy-task")
+    elif case == "foreign_job":
+        _note(f, a, native_job_id="afo-product-" + "2" * 24)
+    elif case in ("protected_visit", "key", "native_registration_sha256", "packet"):
+        _note(f, a, **{case: 2 if case == "protected_visit" else "d" * 64})
+    elif case in ("role", "model"):
+        _note(f, a, **{case: "other"})
+    elif case == "pre_refused":
+        e, _, _ = _request(f, 2, kind="pre")
+        _note(f, a)
+        assert _notes(f)["notes"][1]["note_outcome"] is None
+        _note(f, a, task="pre-task", request_id=e)
+    elif case == "registered_pre_refused":
+        e = _registered(f, 2, pre=True)
+        _note(f, a)
+        assert _notes(f)["notes"][1]["note_outcome"] is None
+        _note(f, e, task="pre-task")
+    elif case == "extra_link":
+        os.link(_note(f, a), f.root / "extra-link")
+    elif case == "unregistered":
+        _note(f, a)
+        _note(f, a, task="ghost-task", request_id="structured-request-" + "9" * 32)
+    elif case == "ordinary":
+        _note(f, a, drop=EXPERIMENTAL_FIELDS)
+    elif case == "valid_without_receipt":
+        _note(f, a, drop=("receipt_sha256",))
+    elif case == "revise_with_receipt":
+        _note(f, a, result="REVISE")
+    elif case == "attempt_name":
+        _note(f, a, name_attempt=2)
+    elif case == "file_under_tasks":
+        _note(f, a)
+        stray = _tasks_dir(f, "fixture-task").parent / "stray.json"
+        stray.write_text("{}")
+        stray.chmod(0o600)
+    elif case == "group_writable":
+        _note(f, a).parent.chmod(0o770)
+    elif case == "symlink":
+        path = _note(f, a)
+        copy = f.root / "copy.bin"
+        copy.write_bytes(path.read_bytes())
+        copy.chmod(0o600)
+        path.unlink()
+        path.symlink_to(copy)
+    _refused(accounting.INVALID, lambda: _notes(f))
+
+
+EXPERIMENTAL_FIELDS = ("request_id", "native_job_id", "protected_visit", "native_registration_sha256")
+
+
+def test_job_notes_bounds(job_fixture, monkeypatch):
+    f = job_fixture
+    a, _, _ = _request(f, 1)
+    path = _note(f, a)
+    report = _notes(f)
+    _refused(accounting.BOUND, lambda: _notes(f, max_entries=report["entries"] - 1))
+    _refused(accounting.BOUND, lambda: _notes(f, max_bytes=path.stat().st_size - 1))
+    projection = _observe(f)
+    start = accounting.time.monotonic()
+    ticks = iter([start] + [start + 121] * 1000)
+    monkeypatch.setattr(accounting.time, "monotonic", lambda: next(ticks))
+    _refused(accounting.BOUND, lambda: _notes(f, projection))
+
+
+@pytest.mark.parametrize("case", ["publish", "publish_link", "appears", "open_projection"])
+def test_job_notes_incomplete(job_fixture, monkeypatch, case):
+    f = job_fixture
+    a, _, _ = _request(f, 1)
+    path = _note(f, a)
+    projection = _observe(f)
+    if case == "publish":
+        (path.parent / ".publish-X").write_text("{}")
+    elif case == "publish_link":
+        os.link(path, path.parent / ".publish-X")
+    elif case == "appears":
+        original = fault_observer.read_bytes
+
+        def read(p, limit):
+            raw = original(p, limit)
+            extra = path.parent / ("0" * 64 + ".json")
+            if not extra.exists():
+                extra.write_text("{}")
+            return raw
+
+        monkeypatch.setattr(fault_observer, "read_bytes", read)
+    else:
+        projection = {**projection, "closure": "UNPROVEN"}
+    _refused(accounting.INCOMPLETE, lambda: _notes(f, projection))
+
+
+def test_job_notes_inputs(job_fixture):
+    f = job_fixture
+    projection = _observe(f)
+    _refused(accounting.INVALID, lambda: accounting.observe_job_notes(f.root, "WO-OTHER", projection))
+    _refused(accounting.INVALID, lambda: _notes(f, {**projection, "schema": "other"}))
+    _refused(accounting.INVALID, lambda: _notes(f, projection, max_entries=True))
+    _refused(accounting.INVALID, lambda: accounting.observe_job_notes(Path("relative"), f.arm["work_order"],
+                                                                       projection))
