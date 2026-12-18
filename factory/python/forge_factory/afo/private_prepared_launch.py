@@ -2410,6 +2410,55 @@ def _adoption_confirmation(adoption, current, binding):
              and adoption["confirmation_sha256"] == digest(current) and adoption["run_id"] == current["run_id"], ADOPTION_HELD)
 
 
+def _stage_adoption_record(evidence, projection, binding, confirmed):
+    """Project a verified model-free adoption without granting stage access or publishing it."""
+    def matches(record, expected):
+        return all(type(record[key]) is type(value) and record[key] == value for key, value in expected.items())
+
+    try:
+        adopted = projection.adoption
+        job = projection.reservation.job
+        names = ("order_id", "attempt_id", "job_id", "nonce", "operations_epoch", "lease_epoch")
+        identity = {key: projection.binding[key] for key in names}
+        files = dict(evidence.file_hashes)
+        fence_sha = digest(projection.receipt)
+        _require(evidence.witness_required is True and adopted is not None and binding.preparation is not None
+                 and binding.preparation.authority_sha256 is not None
+                 and matches(adopted, {**identity, "source_revision": evidence.source_revision,
+                                       "scheduler_epoch": projection.receipt["scheduler_epoch"], "send_fence_sha256": fence_sha})
+                 and matches(identity, {"order_id": evidence.order_id, "operations_epoch": evidence.operations_epoch})
+                 and binding.order_id == evidence.order_id and binding.manifest_sha256 == evidence.manifest_sha256
+                 and binding.operations_epoch == evidence.operations_epoch and binding.instance == evidence.instance
+                 and binding.preparation.send_fence_sha256 == fence_sha
+                 and binding.expected.work_order == evidence.work_order and binding.expected.workspace == str(evidence.workspace)
+                 and binding.expected.graph_sha256 == files["graph"]
+                 and matches(identity, {"attempt_id": binding.expected.attempt_id, "job_id": binding.expected.job_id,
+                                        "nonce": binding.expected.nonce})
+                 and matches(job, {**{key: identity[key] for key in names if key != "lease_epoch"},
+                                   "workspace": str(evidence.workspace), "execution_scope": PRIVATE_INTAKE_SCOPE,
+                                   "qualification_only": True, "acceptance": "UNACCEPTED"})
+                 and files.keys() == {"order", "graph", "toml", "hook_binding", "workspace_manifest"}, ADOPTION_HELD)
+        _adoption_confirmation(adopted, confirmed, binding)
+        return {"schema": "forge-c/private-stage-adoption/1", "through": "intake",
+                "manifest_sha256": evidence.manifest_sha256, "source_revision": evidence.source_revision,
+                **identity, "work_order": evidence.work_order, "workspace": str(evidence.workspace), "detail": str(evidence.detail),
+                "instance_sha256": digest(asdict(evidence.instance)), "run_id": adopted["run_id"],
+                "scheduler_epoch": adopted["scheduler_epoch"], "execution_scope": job["execution_scope"],
+                "qualification_only": job["qualification_only"], "acceptance": job["acceptance"],
+                "adoption_sha256": digest(adopted), "confirmation_sha256": digest(confirmed),
+                "binding_sha256": binding.sha256(), "send_fence_sha256": fence_sha,
+                "worker_manifest_sha256": evidence.worker_manifest_sha256, "worker_marker_sha256": evidence.worker_marker_sha256,
+                "worker_output_id": list(evidence.worker_output_id), "operations_lock_id": list(evidence.operations_lock_id),
+                "files": files, "expires_epoch_ms": _witness_cutoff_ms(evidence, projection), "adopted_at": adopted["recorded_at"]}
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        raise Refused(ADOPTION_HELD) from None
+
+
+def _stage_adoption_projection_values(projection):
+    return (projection.receipt, projection.binding, projection.intent, projection.order_sha256, projection.command_sha256,
+            projection.adoption, projection.reservation.job, projection.reservation.scheduler_epoch, projection.reservation.claimed_at)
+
+
 def _retain_intake_receipt(stack, stages):
     name = "intake.json"
     try:
@@ -2915,7 +2964,7 @@ def _adopt_confirmed_native(owner, fd, marker, original, binding, observed, conf
     return result(adoption, False)
 
 
-def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=False):
+def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=False, project_stage_adoption=False):
     """Confirm the original effect or project its existing exact confirmation into AFO."""
     from ..fabro.private_observation import observe_run
     from ..reliability.recovery import RecoveryError, SideEffectJournal
@@ -2925,6 +2974,7 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
     def settlement(reason):
         return {"status": "SETTLEMENT_REQUIRED", "reason": reason}
 
+    _require(not project_stage_adoption or adopt is True, ADOPTION_HELD)
     _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1", _QUEUE_UNAVAILABLE)
     root = Path(root)
     snapshot = _Snapshot(root)
@@ -2933,7 +2983,10 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
             _prepared_worker_authority(root, source, envelope, worker_grant, snapshot=snapshot))
         journal = stack.enter_context(_journal_custody(root_fd, evidence.claim_custody))
         try:
-            journal.clear_cold_rollback()
+            if project_stage_adoption:
+                journal.check_names()
+            else:
+                journal.clear_cold_rollback()
         except (OSError, sqlite3.Error, Refused) as exc:
             raise Refused(JOURNAL_UNVERIFIED) from exc
         directory = os.open("conductor", DIRECTORY_FLAGS, dir_fd=root_fd)
@@ -2941,8 +2994,13 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
         owner = _ParkedIntake(root, root_fd, directory, evidence, envelope, max_queued,
                               lambda: _checked_launch_window(verify_worker))
         fd, marker = stack.enter_context(owner._enrolled_queue())
-        owner.clear_cold_queue_rollback(fd, marker)
+        if project_stage_adoption:
+            owner._sidecars(_QUEUE_NAME)
+        else:
+            owner.clear_cold_queue_rollback(fd, marker)
         projection = _read_live_send_fence(owner, fd, marker, require_live=False, allow_adopted=True)
+        if project_stage_adoption:
+            _require(evidence.witness_required is True and projection.adoption is not None, ADOPTION_HELD)
         product = _launch_product(projection)
         if adopt and projection.adoption is None:
             def no_launch_receipt(connection):
@@ -3012,7 +3070,26 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
             if not _ADOPTABLE_RUN_ID.fullmatch(observed.run_id):
                 return settlement("PRIVATE_ADOPTION_RUN_ID_UNSUPPORTED")
             try:
-                return _adopt_confirmed_native(owner, fd, marker, projection, binding, observed, confirmed, verify_bound)
+                result = _adopt_confirmed_native(owner, fd, marker, projection, binding, observed, confirmed, verify_bound)
+                if project_stage_adoption:
+                    _require(result["status"] == "NATIVE_ADOPTED" and result["replayed"] is True, ADOPTION_HELD)
+
+                    def check_stage_projection():
+                        current = _read_live_send_fence(owner, fd, marker, projection.receipt, require_live=False, allow_adopted=True)
+                        _require(_stage_adoption_projection_values(current) == _stage_adoption_projection_values(projection), ADOPTION_HELD)
+                        verify_bound()
+                        checked_at, window = owner.recheck()
+                        current.check_interval(checked_at, window, require_live=False)
+                        _require(checked_at < _milliseconds_utc(_witness_cutoff_ms(evidence, current)), EXPIRED)
+                        return current
+
+                    stage_record = _stage_adoption_record(evidence, check_stage_projection(), binding, confirmed)
+                    stage_sha = digest(stage_record)
+                    _checkout(Path(source), evidence.source_revision)
+                    check_stage_projection()
+                    _require(datetime.now(UTC) < _milliseconds_utc(stage_record["expires_epoch_ms"]), EXPIRED)
+                    return {**result, "stage_adoption_sha256": stage_sha}
+                return result
             except RecoveryError as exc:
                 return settlement(str(exc))
             except Refused as exc:
