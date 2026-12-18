@@ -737,6 +737,8 @@ def _start(s: dict, *, recovery=False, control_only=False) -> dict:
         require_current_fabro_settings(s)
     r, p, prof = s["root"], s["ports"], s["profile"]
     cpu = prof.get("id") == "cpu"
+    experimental_ref = getattr(_EFFECT_GUARD.get(), "native_experiment_ref", None)
+    fabro_instance_ref = None
     if cpu:
         from ..afo import line_stack_lifecycle
         from ..afo.durable import Refused
@@ -1011,7 +1013,20 @@ def _start(s: dict, *, recovery=False, control_only=False) -> dict:
             procs[name]["owner_view"] = provider.owner_view(proc.pid)
         if managed_serving() and serving is not None and name == "llama_server":
             procs[name]["worker"] = provider.capture_worker(serving, proc.pid, argv)
+        if name == "fabro" and experimental_ref is not None:
+            from ..afo import native_experiment_runtime as native_runtime
+            from ..fabro.private_observation import PRIVATE_TERMINAL_DIALECT
+
+            guard()
+            fabro_instance_ref = native_runtime.enroll(
+                r, proc, f"http://127.0.0.1:{p['fabro']}", Path(env["FORGE_FABRO_STORAGE"]),
+                Path(env["FORGE_FABRO_BIN"]).resolve(strict=True), PRIVATE_TERMINAL_DIALECT,
+                network_namespace=os.readlink(f"/proc/{holder}/ns/net"))
     health = {n: _probe(holder, env, v["health"]) for n, v in procs.items()}
+    if experimental_ref is not None and (not cpu or not fabro_instance_ref or not health.get("fabro")):
+        from ..afo.durable import Refused
+
+        raise Refused("NATIVE_EXPERIMENT_FABRO_STARTUP_UNCONFIRMED")
     if cpu and not health.get("gateway"):
         raise Refused("CPU_STACK_STARTUP_UNCONFIRMED")
     if cb is not None:
@@ -1033,6 +1048,8 @@ def _start(s: dict, *, recovery=False, control_only=False) -> dict:
         "health": health,
         "shared_readonly": prof["deployment"]["shared_readonly"],
         **({"serving_instance": serving} if serving else {}),
+        **({"native_experiment_ref": experimental_ref, "fabro_instance_ref": fabro_instance_ref,
+            "startup_binding": _EFFECT_GUARD.get().startup_binding} if experimental_ref is not None else {}),
         **({"serving_holder": rec["serving_holder"]} if rec.get("serving_holder") else {}),
         **({"owner_bootstrap_binding": rec["owner_bootstrap_binding"]} if rec.get("owner_bootstrap_binding") else {}),
         # Recovery refreshes service health frequently. Keep the relay ownership
@@ -1451,7 +1468,10 @@ def expose_api(s: dict, host_port: int | None = None) -> dict:
         "outer": {"pid": po.pid, "argv": outer, "identity": process_identity(po.pid)},
         "started_at": utc_now(),
     }
-    f.write_text(pretty_json(rec))
+    if rec.get("native_experiment_ref") is not None:
+        _save_services(s["root"], rec)
+    else:
+        f.write_text(pretty_json(rec))
     # Fabro's startup integrity check took 29 s on a cold 400 MB database.
     ok = _wait(f"http://127.0.0.1:{port}/health", API_READY_SECONDS)
     return {"api_bridge": "UP" if ok else "NOT_HEALTHY", "url": f"http://127.0.0.1:{port}/api/v1"}

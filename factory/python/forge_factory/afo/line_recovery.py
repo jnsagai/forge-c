@@ -232,7 +232,7 @@ def grouped_context(store, job, control, *, cfg=None, runtime=False, native_envi
 
 def valid_job(job, store=None, *, runtime=False):
     """Reverify a line-origin job before every dispatch/poll, including after process restart."""
-    if job.get("native_experiment_ref") and not job.get("grouped_source_ref"):
+    if job.get("native_experiment_ref") and (not job.get("grouped_source_ref") or not job.get("native_fabro_instance_ref")):
         return False
     if "line_origin" not in job:
         return not job.get("grouped_source_ref")
@@ -249,7 +249,7 @@ def valid_job(job, store=None, *, runtime=False):
             original = registered(reader, job["job_id"])
             fields = ("job_id", "nonce", "order_id", "attempt_id", "mission_id", "operations_epoch", "line_role_authority_ref",
                       "line_origin", "source_workspace", "workspace", "profile", "profile_sha256", "policy_sha256",
-                      "factory_revision", "line_context_sha256", "line_product_context", "grouped_source_ref", "native_experiment_ref")
+                      "factory_revision", "line_context_sha256", "line_product_context", "grouped_source_ref", "native_experiment_ref", "native_fabro_instance_ref")
             _require(all(original.get(key) == job.get(key) for key in fields), "SOURCE_GROUPED_REQUEST_JOB_CHANGED")
             row = reader.order(original["order_id"])
             control = configuration(original["line_role_authority_ref"], load(), request=request_for(row))

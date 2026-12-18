@@ -417,6 +417,10 @@ def bind_native(store, jid):
         # The graph holds every phase; a resumed order acts only in its bound phase.
         reference = capture(Path(job["workspace"]), job, profile, phase=context["phase"])
     candidate = {**job, "line_context_sha256": digest(context), "line_product_context": reference}
+    if job.get("native_experiment_ref") is not None:
+        from .native_experiment_runtime import bind_submission
+
+        candidate["native_fabro_instance_ref"] = bind_submission(job, execution)
     # Every actual role/model needs measured objective proof, or its separately
     # signed finite experiment. No semantic complexity is invented for a phase.
     from .line_product_context import resolve
@@ -452,10 +456,13 @@ def bind_native(store, jid):
                 require(entry["ref"], entry["identity"], semantic_obligations=size, work_class=work_class)
     with store.tx() as c:
         current = json.loads(c.execute("SELECT record FROM afo_product_jobs WHERE job_id=?", (jid,)).fetchone()[0])
-        for key in ("line_context_sha256", "line_product_context"):
+        context_fields = ("line_context_sha256", "line_product_context")
+        if "native_fabro_instance_ref" in candidate:
+            context_fields += ("native_fabro_instance_ref",)
+        for key in context_fields:
             if key in current and current[key] != candidate[key]:
                 raise Refused("LINE_PRODUCT_NATIVE_CONTEXT_REBOUND")
-        current.update({key: candidate[key] for key in ("line_context_sha256", "line_product_context")})
+        current.update({key: candidate[key] for key in context_fields})
         c.execute("UPDATE afo_product_jobs SET record=? WHERE job_id=?", (canonical(current).decode(), jid))
     authorized = (local_agent.authorized_job(order, eff, current, runtime=True) if current.get("grouped_source_ref")
                   else local_agent.authorized_job(order, eff, current))

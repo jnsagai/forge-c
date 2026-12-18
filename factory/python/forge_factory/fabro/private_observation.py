@@ -146,12 +146,13 @@ def _directory(path):
         os.close(descriptor)
 
 
-def _running_process(pid, process):
+def _running_process(pid, process, network_namespace=None):
     identity = provider_process.identity(pid)
     if not identity or identity["state"] == "Z" or identity["uid"] != os.getuid():
         raise Refused("PRIVATE_FABRO_PROCESS_UNAVAILABLE")
     net = os.readlink(process / "ns/net")
-    if net != os.readlink("/proc/self/ns/net"):
+    expected = os.readlink("/proc/self/ns/net") if network_namespace is None else network_namespace
+    if net != expected:
         raise Refused("PRIVATE_FABRO_NETWORK_NAMESPACE_CHANGED")
     return identity["boot_id"], identity["start_ticks"], identity["uid"], net
 
@@ -216,16 +217,16 @@ def _runtime_storage(process, storage, port):
         return _file_id(root_info), _file_id(db_info), listener
 
 
-def _snapshot(pid, base_url, storage, executable, version):
+def _snapshot(pid, base_url, storage, executable, version, *, network_namespace=None):
     endpoint = LOOPBACK.fullmatch(base_url) if isinstance(base_url, str) else None
     if not endpoint or int(endpoint[1]) > 65535:
         raise Refused("PRIVATE_FABRO_ENDPOINT_INVALID")
     process = Path(f"/proc/{pid}")
     try:
-        before = _running_process(pid, process)
+        before = _running_process(pid, process, network_namespace)
         binary_sha, binary_id = _executable_identity(process, executable)
         storage_id, sqlite_id, listener = _runtime_storage(process, storage, int(endpoint[1]))
-        if _running_process(pid, process) != before:
+        if _running_process(pid, process, network_namespace) != before:
             raise Refused("PRIVATE_FABRO_PROCESS_CHANGED")
         return PrivateFabroInstance(base_url, version, pid, *before, str(executable), binary_sha, binary_id,
                                     str(storage), storage_id, sqlite_id, listener)
@@ -233,11 +234,12 @@ def _snapshot(pid, base_url, storage, executable, version):
         raise Refused("PRIVATE_FABRO_RUNTIME_UNAVAILABLE") from None
 
 
-def capture_instance(process, base_url, storage, executable, version):
-    """Capture the original live child for the owner to bind to its launch scope."""
+def capture_instance(process, base_url, storage, executable, version, *, network_namespace=None):
+    """Capture the original live child, optionally in the launcher's pinned network namespace."""
     if not isinstance(process, subprocess.Popen) or process.poll() is not None:
         raise Refused("PRIVATE_FABRO_ORIGINAL_CHILD_REQUIRED")
-    snapshot = _snapshot(process.pid, base_url, Path(storage), Path(executable), version)
+    snapshot = _snapshot(process.pid, base_url, Path(storage), Path(executable), version,
+                         network_namespace=network_namespace)
     if process.poll() is not None:
         raise Refused("PRIVATE_FABRO_ORIGINAL_CHILD_REQUIRED")
     return snapshot

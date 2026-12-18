@@ -289,6 +289,10 @@ job = P.registered(store, job_id)
 eff = policy.load()
 assert eff.mode == "PILOT"
 C.require_native_transport = lambda *a, **k: None
+# The B2 live Fabro receipt is separately tested with a real private server.
+# This B1b fixture deliberately substitutes only that external observation.
+from forge_factory.afo import native_experiment_runtime as native_runtime
+native_runtime.bind_submission = lambda *a, **k: {"path": "fixture-live-observation", "sha256": "1" * 64}
 def health(url, **kwargs):
     assert url.endswith("/health"), "unexpected external HTTP call"
     return io.BytesIO(canonical({"afo_queue_scope": "line-local", "factory_revision": {

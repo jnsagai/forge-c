@@ -81,6 +81,8 @@ def _descendant(pid, ancestor, start):
 def _with_cleanup_records(effect_guard, store, job, execution, root):
     effect_guard.startup_binding = {k: job[k] for k in ("job_id", "nonce", "mission_id", "operations_epoch")}
     effect_guard.startup_binding["lease_epoch"] = execution["lease_epoch"]
+    if job.get("native_experiment_ref") is not None:
+        effect_guard.native_experiment_ref = job["native_experiment_ref"]
 
     def failure_record(instance):
         return {"schema": "forge-c/line-startup-cleanup-unknown/1", "binding": effect_guard.startup_binding,
