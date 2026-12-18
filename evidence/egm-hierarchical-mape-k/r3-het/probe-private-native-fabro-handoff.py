@@ -1816,7 +1816,7 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
     request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar, enroll_worker=True,
                                        claim_journal=journal, cutoff_seconds=cutoff_seconds,
                                        authority_witness=bool(native_send or witnessed_before_send), time_scoped_signer=time_scoped_signer,
-                                       order_wall_seconds=120 if file_authority == "expire-booked" or project_stage_adoption else None)
+                                       order_wall_seconds=120 if file_authority == "expire-booked" else (480 if project_stage_adoption else None))
     envelope = root / "operator-request.json"
     envelope.write_bytes(canonical(request))
     order_id, created = submit_prepared_launch(root, REPO_ROOT, request)
