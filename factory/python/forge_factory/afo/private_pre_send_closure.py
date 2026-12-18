@@ -20,7 +20,8 @@ from . import policy, private_prepared_launch as prepared, product_job
 from .durable import Refused, canonical, digest
 from .execution_lifecycle import Executions
 from .mission_ledger import MissionLedger
-from .private_pre_send_schema import KIND as _CLOSURE_KIND, MAX_BYTES as _CLOSURE_LIMIT, SCHEMA as _CLOSURE_SCHEMA, VERSION
+from .private_pre_send_schema import (FIELDS as _CLOSURE_FIELDS, KIND as _CLOSURE_KIND, MAX_BYTES as _CLOSURE_LIMIT,
+                                      SCHEMA as _CLOSURE_SCHEMA, VERSION)
 from .private_terminal_settlement import _ended_revocations, _expired_at
 from .queue import (CONDUCTOR_EVENT_PRODUCER, PRIVATE_ENDED_OUTCOME, PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE,
                     PRIVATE_SEND_FENCE_VERSION, Store, order_id_for)
@@ -53,6 +54,16 @@ class _AuthoritySample:
     worker_authority: dict | None
     wall: datetime
     monotonic_ns: int
+
+
+@dataclass(frozen=True)
+class _RestoredQueue:
+    order: dict
+    attempt: dict | None
+    command: dict | None
+    execution: dict | None
+    inference: dict | None
+    lifecycle: list
 
 
 def _require(condition):
@@ -279,6 +290,98 @@ def _commit_projection(store, connection, raw, receipt_sha):
                                   evidence_refs=[*prior["evidence_refs"], reference])
     _require(store._transition(connection, oid, "BLOCKED", PRIVATE_ENDED_OUTCOME, expect_version=closure["order_version"],
                                terminal_reason=PRIVATE_ENDED_OUTCOME, event_at=stamp))
+
+
+def _read_closure(connection, order_id):
+    rows = connection.execute(
+        "SELECT job_id,sha256,CASE WHEN length(CAST(record AS BLOB))<=? THEN record END AS bounded_record"
+        " FROM afo_execution_evidence WHERE kind=? LIMIT 2", (_CLOSURE_LIMIT, _CLOSURE_KIND),
+    ).fetchall()
+    _require(len(rows) == 1 and rows[0]["job_id"] == "order:" + order_id)
+    row = rows[0]
+    _require(isinstance(row["bounded_record"], str))
+    raw = row["bounded_record"].encode()
+    closure = prepared._object(raw, _CLOSURE_LIMIT, FENCED)
+    _require(closure.keys() == set(_CLOSURE_FIELDS) and closure["schema"] == _CLOSURE_SCHEMA
+             and closure["order_id"] == order_id and raw == canonical(closure) and row["sha256"] == digest(closure))
+    return closure, row["sha256"]
+
+
+def _check_terminal_events(connection, closure):
+    claimed = closure["claim"] is not None
+    expected = []
+    if claimed:
+        expected.append(("attempt:FAILED", closure["attempt_scope_id"], {"from": "DISPATCH_PENDING"}))
+    expected.append(("state:BLOCKED", None, {"from": "ADMITTED" if claimed else "QUEUED",
+                                             "reason": PRIVATE_ENDED_OUTCOME}))
+    prior = prepared._event_prefix(prepared._lifecycle_events(connection), closure["order_id"], expected,
+                                   closure["recorded_at"], FENCED, exact_encoding=True)
+    _require(len(prior) == (6 if claimed else 2) and digest([dict(row) for row in prior]) == closure["prior_events_sha256"]
+             and connection.execute("SELECT 1 FROM afo_lifecycle_events WHERE forwarded IS NOT 0 LIMIT 1").fetchone() is None)
+    return prior
+
+
+def _restore_terminal_rows(connection, closure, receipt_sha):
+    """Reconstruct original rows using the exact terminal fields and sealed row digests."""
+    claim, reservation = closure["claim"], closure["reservation"]
+    reference = "private-pre-send-closure:" + receipt_sha
+    stamp = closure["recorded_at"]
+    current = prepared._PreparedClaim._one(connection, "SELECT * FROM afo_work_orders")
+    _require((current["order_id"], current["state"], current["version"], current["terminal_reason"]) ==
+             (closure["order_id"], "BLOCKED", closure["order_version"] + 1, PRIVATE_ENDED_OUTCOME))
+    order = {**dict(current), "state": "ADMITTED" if claim is not None else "QUEUED",
+             "version": closure["order_version"], "terminal_reason": None}
+    _require(digest(order) == closure["order_sha256"])
+    attempt = command = execution = inference = None
+    if claim is None:
+        _require_empty(connection, "afo_attempts", "afo_commands_outbox")
+    else:
+        attempt = dict(prepared._PreparedClaim._one(connection, "SELECT * FROM afo_attempts"))
+        command = dict(prepared._PreparedClaim._one(connection, "SELECT * FROM afo_commands_outbox"))
+        body = prepared._stored_object(attempt["record"], FENCED)
+        _require((attempt["attempt_id"], attempt["state"], attempt["finished_utc"], body.get("state"),
+                  body.get("finished_utc"), body.get("exit_status")) ==
+                 (claim["attempt_id"], "FAILED", stamp, "FAILED", stamp, PRIVATE_ENDED_OUTCOME)
+                 and command["command_id"] == claim["command_id"] and command["state"] == "QUARANTINED"
+                 and body.get("evidence_refs", [])[-1:] == [reference] and attempt["record"] == json.dumps(body))
+        body.update(state="DISPATCH_PENDING", finished_utc=None, exit_status=None, evidence_refs=body["evidence_refs"][:-1])
+        attempt.update(state="DISPATCH_PENDING", finished_utc=None, record=json.dumps(body))
+        command.update(state="IN_FLIGHT")
+        _require(digest(attempt) == claim["attempt_sha256"] and digest(command) == claim["command_sha256"])
+    if reservation is None:
+        _require_empty(connection, "afo_execution_liveness", "afo_resource_ownership")
+    else:
+        execution = dict(prepared._PreparedClaim._one(connection, "SELECT * FROM afo_execution_liveness"))
+        inference = dict(prepared._PreparedClaim._one(connection, "SELECT * FROM afo_resource_ownership"))
+        live = prepared._stored_object(execution["record"], FENCED)
+        expected = {"revision": reservation["execution_revision"] + 2, "resource_lease": "RELEASED",
+                    "execution_liveness": "NOT_STARTED", "identity_state": "NONE", "task_outcome": "BLOCKED",
+                    "terminal_reason": PRIVATE_ENDED_OUTCOME, "outcome_evidence_ref": reference,
+                    "quiescence_evidence_ref": None, "last_reconciled_at": stamp}
+        _require(execution["job_id"] == reservation["job_id"] and execution["record"] == canonical(live).decode()
+                 and all(field in live and live[field] == value for field, value in expected.items())
+                 and (inference["resource"], inference["holder"], inference["epoch"])
+                 == ("inference", None, reservation["lease_epoch"] + 1))
+        dispatched = reservation["intent_sha256"] is not None
+        last_reconciled_at = None
+        if dispatched:
+            intent = prepared._PreparedClaim._one(
+                connection, "SELECT record,sha256 FROM afo_execution_evidence WHERE job_id=? AND kind=?",
+                (reservation["job_id"], prepared._DISPATCH_INTENT_KIND),
+            )
+            intent_record = prepared._stored_object(intent["record"], FENCED)
+            _require(reservation["intent_sha256"] == digest(intent_record) == intent["sha256"]
+                     and intent["record"] == canonical(intent_record).decode())
+            last_reconciled_at = intent_record["recorded_at"]
+        live.update(revision=reservation["execution_revision"], resource_lease="HELD", task_outcome="ACTIVE",
+                    execution_liveness="POSSIBLY_LIVE" if dispatched else "NOT_STARTED",
+                    identity_state="UNCONFIRMED" if dispatched else "NONE", terminal_reason=None,
+                    outcome_evidence_ref=None, last_reconciled_at=last_reconciled_at)
+        execution["record"] = canonical(live).decode()
+        inference.update(holder=reservation["job_id"], epoch=reservation["lease_epoch"])
+        _require(digest(execution) == reservation["execution_sha256"] and digest(inference) == reservation["inference_sha256"])
+    lifecycle = _check_terminal_events(connection, closure)
+    return _RestoredQueue(order, attempt, command, execution, inference, lifecycle)
 
 
 def _require_empty(connection, *tables):

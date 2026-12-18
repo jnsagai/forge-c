@@ -837,9 +837,9 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
 
 
 def rehearse_pre_send_memory_projection(original_reader, raw, sha, *, booked):
-    from forge_factory.afo.private_pre_send_closure import FENCED, _commit_projection
+    from forge_factory.afo.private_pre_send_closure import FENCED, _commit_projection, _read_closure, _restore_terminal_rows
     from forge_factory.afo.mission_ledger import MissionLedger
-    from forge_factory.afo.private_pre_send_schema import KIND, VERSION
+    from forge_factory.afo.private_pre_send_schema import VERSION
 
     receipt = json.loads(raw)
     with closing(sqlite3.connect(":memory:", isolation_level=None)) as connection:
@@ -861,9 +861,13 @@ def rehearse_pre_send_memory_projection(original_reader, raw, sha, *, booked):
         _commit_projection(store, connection, raw, sha)
         order = connection.execute("SELECT state,version FROM afo_work_orders").fetchone()
         assert tuple(order) == ("BLOCKED", receipt["order_version"] + 1)
-        assert tuple(connection.execute("SELECT record,sha256 FROM afo_execution_evidence WHERE kind=?", (KIND,)).fetchone()) == (
-            raw.decode(), sha,
-        )
+        assert _read_closure(connection, receipt["order_id"]) == (receipt, sha)
+        restored = _restore_terminal_rows(connection, receipt, sha)
+        for field, table in (("order", "afo_work_orders"), ("attempt", "afo_attempts"), ("command", "afo_commands_outbox"),
+                             ("execution", "afo_execution_liveness"), ("inference", "afo_resource_ownership")):
+            row = original_reader.execute(f"SELECT * FROM {table}").fetchone()
+            assert getattr(restored, field) == (dict(row) if row is not None else None)
+        assert len(restored.lifecycle) == (6 if receipt["claim"] is not None else 2)
         command = connection.execute("SELECT state,attempts,ack_ref FROM afo_commands_outbox").fetchone()
         attempt = connection.execute("SELECT state FROM afo_attempts").fetchone()
         if receipt["claim"] is None:
