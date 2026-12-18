@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 import yaml
 
 from ..fabro.private_observation import _FAILURE_REASONS
+from . import private_cancel_terminal_schema as cancel_schema
 from .durable import Refused, canonical, digest
 from .execution_lifecycle import Executions
 from .queue import (PRIVATE_ADOPTION_KIND, PRIVATE_ADOPTION_VERSION, PRIVATE_ENDED_OUTCOME,
@@ -57,24 +58,27 @@ def _hash(value):
     return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
 
 
-def _check_terminal_proof(proof, *, ended=False):
+def _check_terminal_proof(proof, *, ended=False, allow_cancelled=False):
     from .private_prepared_launch import _PrivateTerminalProof
 
     if not isinstance(proof, dict) or proof.keys() != {field.name for field in fields(_PrivateTerminalProof)}:
         raise Refused(SETTLEMENT_HELD)
+    if allow_cancelled and not ended:
+        raise Refused(SETTLEMENT_HELD)
     if ended:
-        _check_ended_terminal_status(proof, "VERIFIED_ENDED_TERMINAL")
+        _check_ended_terminal_status(proof, "VERIFIED_ENDED_TERMINAL", allow_cancelled=allow_cancelled)
     else:
         _outcome(proof)
     always_hashed = ("instance_sha256", "manifest_sha256", "adoption_sha256", "confirmation_sha256", "send_fence_sha256")
     _check_terminal_fields(proof, always_hashed, ended=ended)
 
 
-def _check_ended_terminal_status(proof, status):
+def _check_ended_terminal_status(proof, status, *, allow_cancelled=False):
     state, reason = proof["native_state"], proof["native_reason"]
+    failures = _FAILURE_REASONS if allow_cancelled else _FAILURE_REASONS - {"cancelled"}
     if (proof["status"] != status
             or not ((state == "succeeded" and reason == "completed")
-                    or (state == "failed" and isinstance(reason, str) and reason in _FAILURE_REASONS - {"cancelled"}))):
+                    or (state == "failed" and isinstance(reason, str) and reason in failures))):
         raise Refused(SETTLEMENT_HELD)
 
 
@@ -156,8 +160,8 @@ def _check_ended_cause(cause, original_epoch):
 
 
 def _settlement_disposition(settlement):
-    if settlement["schema"] == PRIVATE_ENDED_SETTLEMENT_SCHEMA:
-        _check_terminal_proof(settlement["terminal_proof"], ended=True)
+    if settlement["schema"] in (PRIVATE_ENDED_SETTLEMENT_SCHEMA, cancel_schema.ADOPTED_SCHEMA):
+        _check_terminal_proof(settlement["terminal_proof"], ended=True, allow_cancelled=settlement["schema"] == cancel_schema.ADOPTED_SCHEMA)
         _check_ended_cause(settlement["ended_cause"], settlement["operations_epoch"])
         return "BLOCKED", PRIVATE_ENDED_OUTCOME, "CANCELLED", PRIVATE_ENDED_OUTCOME
     if settlement["schema"] != PRIVATE_SETTLEMENT_SCHEMA:
@@ -240,7 +244,7 @@ def _settlement_events(settlement, disposition, reason, attempt_state):
             ("state:" + disposition, None, {"from": "RUNNING", "reason": reason}))
 
 
-def _new_settlement(c, projection, proof, provider, stamp, *, ended_cause=None):
+def _new_settlement(c, projection, proof, provider, stamp, *, ended_cause=None, cancellation=None):
     from .private_prepared_launch import _adoption_events
 
     adoption = projection.adoption
@@ -250,6 +254,10 @@ def _new_settlement(c, projection, proof, provider, stamp, *, ended_cause=None):
     decision = {"schema": PRIVATE_SETTLEMENT_SCHEMA, "terminal_proof": proof}
     if ended_cause is not None:
         decision.update(schema=PRIVATE_ENDED_SETTLEMENT_SCHEMA, ended_cause=ended_cause, operations_epoch=identity["operations_epoch"])
+    if cancellation is not None:
+        if ended_cause is None or cancellation.keys() != set(cancel_schema.HISTORY_FIELDS):
+            raise Refused(SETTLEMENT_HELD)
+        decision.update(schema=cancel_schema.ADOPTED_SCHEMA, predecessor_version=PRIVATE_ADOPTION_VERSION, **cancellation)
     disposition, reason, _, _ = _settlement_disposition(decision)
     settlement = {**decision, **identity,
                   "mission_id": rows["execution"]["mission_id"], "order_version": rows["order"]["version"],
@@ -276,7 +284,7 @@ def _settled_predecessor(c, settlement, sha, adoption):
             or type(settlement["execution_revision"]) is not int or settlement["execution_revision"] != adoption["execution_revision"] + 1):
         raise Refused(SETTLEMENT_HELD)
 
-    ended = settlement["schema"] == PRIVATE_ENDED_SETTLEMENT_SCHEMA
+    ended = settlement["schema"] in (PRIVATE_ENDED_SETTLEMENT_SCHEMA, cancel_schema.ADOPTED_SCHEMA)
     rows = _projection_rows(c, settlement, verify_encoding=ended)
     attempt, order, execution, inference = (rows[label] for label in ("attempt", "order", "execution", "inference"))
     stamp = settlement["settled_at"]
@@ -315,13 +323,20 @@ def _commit_projection(store, c, settlement, execution):
     """Use the already protected writer. The caller verifies the exact terminal projection before COMMIT."""
     if c is not store._prepared_connection or not c.in_transaction:
         raise Refused(SETTLEMENT_HELD)
+    version = c.execute("SELECT MAX(version) FROM afo_schema_version").fetchone()[0]
+    allowed = {PRIVATE_SETTLEMENT_VERSION: (PRIVATE_SETTLEMENT_SCHEMA, PRIVATE_SETTLEMENT_KIND),
+               PRIVATE_ENDED_SETTLEMENT_VERSION: (PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_SETTLEMENT_KIND),
+               cancel_schema.VERSION: (cancel_schema.ADOPTED_SCHEMA, cancel_schema.KIND)}
+    if version not in allowed or settlement["schema"] != allowed[version][0]:
+        raise Refused(SETTLEMENT_HELD)
+    settlement_kind = allowed[version][1]
     disposition, reason, attempt_state, exit_status = _settlement_disposition(settlement)
     if (settlement["disposition"], settlement["reason"]) != (disposition, reason):
         raise Refused(SETTLEMENT_HELD)
     job = settlement["job_id"]
     aid, oid, stamp = (settlement[key] for key in ("attempt_id", "order_id", "settled_at"))
     terminal, quiet = _scoped_evidence(settlement)
-    for kind, value in ((PRIVATE_SETTLEMENT_KIND, settlement), ("NATIVE_TERMINAL", terminal), ("QUIESCENCE", quiet)):
+    for kind, value in ((settlement_kind, settlement), ("NATIVE_TERMINAL", terminal), ("QUIESCENCE", quiet)):
         c.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)", (job, kind, canonical(value).decode(), digest(value)))
     Executions(store).settle_private_in(c, execution, settlement, quiet)
     prior = json.loads(c.execute("SELECT record FROM afo_attempts WHERE attempt_id=?", (aid,)).fetchone()[0])
@@ -460,7 +475,7 @@ class _HistoricalLaunch:
 
 @contextmanager
 def _authenticated_historical_launch(source, custody, reader, worker_grant, stored=None, *,
-                                     retained_journal=None, cancel_predecessor=None, terminal_keys=()):
+                                     retained_journal=None, cancel_predecessor=None, terminal_keys=(), cancel_terminal=False):
     from ..reliability.recovery import SideEffectJournal
     from . import product_job
     from .private_prepared_launch import (
@@ -472,8 +487,9 @@ def _authenticated_historical_launch(source, custody, reader, worker_grant, stor
     owner, fd, marker, snapshot, journal = custody.owner, custody.fd, custody.marker, custody.snapshot, custody.journal
     cancellation = cancel_predecessor is not None
     _require((cancellation and cancel_predecessor == PRIVATE_ADOPTION_VERSION and retained_journal is not None
-              and retained_journal.in_transaction and stored is None)
-             or (not cancellation and retained_journal is None and not terminal_keys), SETTLEMENT_HELD)
+              and retained_journal.in_transaction and (stored is None and not cancel_terminal or cancel_terminal and stored is not None
+              and stored[0]["schema"] == cancel_schema.ADOPTED_SCHEMA and bool(terminal_keys)))
+             or (not cancellation and retained_journal is None and not terminal_keys and not cancel_terminal), SETTLEMENT_HELD)
     identity = owner.evidence
     attempt = f"{identity.order_id}-a1"
     job = product_job._job_id(attempt)
@@ -517,7 +533,8 @@ def _authenticated_historical_launch(source, custody, reader, worker_grant, stor
             checked_owner = _PrivateQueueCustody(owner.root, owner.root_fd, owner.directory, evidence, owner.envelope, owner.recheck)
             if cancellation:
                 projection = _read_send_projection(checked_owner, fd, marker, reader, allow_adopted=True,
-                                                   cancel_predecessor=cancel_predecessor, terminal_keys=terminal_keys)
+                                                   cancel_predecessor=cancel_predecessor, terminal_keys=terminal_keys,
+                                                   settlement=stored, cancel_terminal=cancel_terminal)
             else:
                 projection = _read_send_projection(checked_owner, fd, marker, reader, allow_adopted=True, settlement=stored)
             _require(projection.adoption == adoption
@@ -609,10 +626,17 @@ def replay_ended_private_native(root, source, envelope, worker_grant):
     """Acknowledge an existing settlement under retained historical custody."""
     from .private_prepared_launch import _retained_historical_custody, _retained_private_journal, _revision
     from .private_unadopted_terminal import _unadopted_readback
+    from .private_cancel_terminal import replay_cancel_terminal, select_ended_version
+    from .private_cancel_schema import VERSION as CANCEL_VERSION
 
     try:
         with _retained_historical_custody(root, source, envelope) as custody:
             revision = _revision(os.fstat(custody.fd))
+            selected = select_ended_version(custody, revision)
+            if selected == cancel_schema.VERSION:
+                return replay_cancel_terminal(source, custody, worker_grant)
+            if selected == CANCEL_VERSION:
+                raise Refused(SETTLEMENT_HELD)
             with _read_image(custody.owner, custody.fd, custody.marker, allow_ended=True, allow_unadopted=True) as (reader, version):
                 if version == PRIVATE_UNADOPTED_SETTLEMENT_VERSION:
                     with _retained_private_journal(custody.journal) as journal:
@@ -824,6 +848,8 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
     """Release the exact private slot after current launch authority ends."""
     from .private_prepared_launch import COMMIT_UNKNOWN, _retained_historical_custody, _retained_private_journal, _revision
     from .private_unadopted_terminal import _prepare_unadopted_writer, _unadopted_readback, _write_unadopted_settlement
+    from .private_cancel_terminal import finalize_cancel_terminal, select_ended_version
+    from .private_cancel_schema import VERSION as CANCEL_VERSION
 
     committed = False
     committed_revision = None
@@ -835,8 +861,12 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
 
     try:
         with _retained_historical_custody(root, source, envelope) as custody, ExitStack() as stack:
-            cold = _recover_ended_cold(source, custody, worker_grant, stack)
             owner, fd, marker = custody.owner, custody.fd, custody.marker
+            revision = _revision(os.fstat(fd))
+            selected = select_ended_version(custody, revision)
+            if selected in (CANCEL_VERSION, cancel_schema.VERSION):
+                return finalize_cancel_terminal(source, custody, worker_grant, selected, mark_committed, stack)
+            cold = _recover_ended_cold(source, custody, worker_grant, stack)
             revision = _revision(os.fstat(fd))
             with _read_image(owner, fd, marker, allow_ended=True, allow_unadopted=True) as (reader, version):
                 if version == PRIVATE_ENDED_SETTLEMENT_VERSION:

@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..common import canonical_json, sha256_bytes, state_dir, utc_now
-from . import contracts, private_cancel_schema, private_pre_send_schema, private_unadopted_schema
+from . import contracts, private_cancel_schema, private_cancel_terminal_schema, private_pre_send_schema, private_unadopted_schema
 from .durable import MIGRATION as DURABLE_MIGRATION
 
 PRIORITY = {"LOW": 0, "NORMAL": 1, "HIGH": 2}
@@ -47,6 +47,7 @@ PRIVATE_PRE_SEND_PREDECESSORS = (10, 11, PRIVATE_SEND_FENCE_VERSION)
 _PRE_SEND_MIGRATION = object()
 _UNADOPTED_MIGRATION = object()
 _CANCEL_MIGRATION = object()
+_CANCEL_TERMINAL_MIGRATION = object()
 PRIVATE_ADOPTION_VERSION = 13
 PRIVATE_ADOPTION_KIND = "PRIVATE_PREPARED_NATIVE_ADOPTION"
 PRIVATE_ADOPTION_FIELDS = (
@@ -71,6 +72,9 @@ PRIVATE_UNADOPTED_SETTLEMENT_VERSION = private_unadopted_schema.VERSION
 PRIVATE_CANCEL_VERSION = private_cancel_schema.VERSION
 PRIVATE_UNADOPTED_SETTLEMENT_FIELDS = (*PRIVATE_ENDED_SETTLEMENT_FIELDS, "predecessor_version", "envelope_sha256",
                                        "journal_id", "claim_sha256", "intent_sha256", "inference_sha256")
+PRIVATE_CANCEL_TERMINAL_VERSION = private_cancel_terminal_schema.VERSION
+PRIVATE_CANCEL_ADOPTED_FIELDS = (*PRIVATE_ENDED_SETTLEMENT_FIELDS, "predecessor_version", *private_cancel_terminal_schema.HISTORY_FIELDS)
+PRIVATE_CANCEL_UNADOPTED_FIELDS = (*PRIVATE_UNADOPTED_SETTLEMENT_FIELDS, *private_cancel_terminal_schema.HISTORY_FIELDS)
 PRIVATE_ENDED_OUTCOME = "PRIVATE_LAUNCH_AUTHORITY_ENDED"
 PRIVATE_INTAKE_OUTCOME = "QUALIFICATION_ONLY_NO_PRODUCT_ACCEPTANCE"
 CONDUCTOR_EVENT_PRODUCER = "afo-conductor"
@@ -898,7 +902,7 @@ def _reject_private_queue(path):
 class Store:
     def __init__(self, path: Path | None = None, producer: str = CONDUCTOR_EVENT_PRODUCER, *, must_exist: bool | None = None,
                  _prepared_connection: sqlite3.Connection | None = None, _pre_send_migration_scope=None,
-                 _unadopted_migration_scope=None, _cancel_migration_scope=None):
+                 _unadopted_migration_scope=None, _cancel_migration_scope=None, _cancel_terminal_migration_scope=None):
         import os
 
         if must_exist is not None and type(must_exist) is not bool:
@@ -914,6 +918,7 @@ class Store:
         self._pre_send_migration_scope = _pre_send_migration_scope
         self._unadopted_migration_scope = _unadopted_migration_scope
         self._cancel_migration_scope = _cancel_migration_scope
+        self._cancel_terminal_migration_scope = _cancel_terminal_migration_scope
         if _prepared_connection is not None:
             return
         _reject_private_queue(self.path)
@@ -953,11 +958,11 @@ class Store:
 
     @staticmethod
     def _migrate(c, *, through: int | None = None, _settlement_writer=None, _pre_send_writer=None,
-                 _unadopted_writer=None, _cancel_writer=None) -> None:
+                 _unadopted_writer=None, _cancel_writer=None, _cancel_terminal_writer=None) -> None:
         migrations = MIGRATIONS
         private_versions = (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION,
                             PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION, private_pre_send_schema.VERSION,
-                            PRIVATE_UNADOPTED_SETTLEMENT_VERSION, PRIVATE_CANCEL_VERSION)
+                            PRIVATE_UNADOPTED_SETTLEMENT_VERSION, PRIVATE_CANCEL_VERSION, PRIVATE_CANCEL_TERMINAL_VERSION)
         if type(through) is int and through in private_versions:
             migrations = [*MIGRATIONS, _prepared_claim_migration(extend_fence=True)]
             if through >= PRIVATE_ADOPTION_VERSION:
@@ -967,25 +972,32 @@ class Store:
                 v16_writer = through == private_pre_send_schema.VERSION and _pre_send_writer is _PRE_SEND_MIGRATION
                 v17_writer = through == PRIVATE_UNADOPTED_SETTLEMENT_VERSION and _unadopted_writer is _UNADOPTED_MIGRATION
                 v18_writer = through == PRIVATE_CANCEL_VERSION and _cancel_writer is _CANCEL_MIGRATION
-                if not reference and _settlement_writer != through and not v16_writer and not v17_writer and not v18_writer:
+                v19_writer = through == PRIVATE_CANCEL_TERMINAL_VERSION and _cancel_terminal_writer is _CANCEL_TERMINAL_MIGRATION
+                if not reference and _settlement_writer != through and not v16_writer and not v17_writer and not v18_writer and not v19_writer:
                     raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
                 migrations.append(_private_settlement_migration())
             if through >= PRIVATE_ENDED_SETTLEMENT_VERSION:
                 migrations.append(_private_settlement_migration(ended=True))
             if through >= private_pre_send_schema.VERSION:
-                if (not reference and not v16_writer and not v17_writer and not v18_writer) or not c.in_transaction:
+                if (not reference and not v16_writer and not v17_writer and not v18_writer and not v19_writer) or not c.in_transaction:
                     raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
                 migrations.append(private_pre_send_schema.migration(PRIVATE_INTAKE_SCOPE, PRIVATE_ENDED_OUTCOME,
                                                                      CONDUCTOR_EVENT_PRODUCER))
             if through >= PRIVATE_UNADOPTED_SETTLEMENT_VERSION:
-                if not reference and not v17_writer and not v18_writer:
+                if not reference and not v17_writer and not v18_writer and not v19_writer:
                     raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
                 migrations.append(private_unadopted_schema.migration(PRIVATE_INTAKE_SCOPE, PRIVATE_ENDED_OUTCOME,
                                                                      CONDUCTOR_EVENT_PRODUCER, PRIVATE_UNADOPTED_SETTLEMENT_FIELDS))
-            if through == PRIVATE_CANCEL_VERSION:
-                if (not reference and not v18_writer) or not c.in_transaction:
+            if through >= PRIVATE_CANCEL_VERSION:
+                if (not reference and not v18_writer and not v19_writer) or not c.in_transaction:
                     raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
                 migrations.append(private_cancel_schema.migration(PRIVATE_INTAKE_SCOPE, _ended_settlement_cause_sql("f.operations_epoch")))
+            if through == PRIVATE_CANCEL_TERMINAL_VERSION:
+                if (not reference and not v19_writer) or not c.in_transaction:
+                    raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+                migrations.append(private_cancel_terminal_schema.migration(PRIVATE_INTAKE_SCOPE, PRIVATE_ENDED_OUTCOME,
+                                                                           CONDUCTOR_EVENT_PRODUCER, PRIVATE_CANCEL_ADOPTED_FIELDS,
+                                                                           PRIVATE_CANCEL_UNADOPTED_FIELDS, _ended_settlement_cause_sql()))
         if through is not None and (type(through) is not int or not 1 <= through <= len(migrations)):
             raise QueueError("AFO_SCHEMA_TARGET_INVALID")
         c.execute("CREATE TABLE IF NOT EXISTS afo_schema_version (version INTEGER NOT NULL, applied_utc TEXT NOT NULL)")
@@ -1055,6 +1067,21 @@ class Store:
         authorize()
         self._cancel_migration_scope = None
         self._migrate(c, through=PRIVATE_CANCEL_VERSION, _cancel_writer=_CANCEL_MIGRATION)
+
+    def _migrate_private_cancel_terminal_in(self, c):
+        if c is not self._prepared_connection or not c.in_transaction or self._cancel_terminal_migration_scope is None:
+            raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+        marker, version, authorize = self._cancel_terminal_migration_scope
+        versions = [row[0] for row in c.execute("SELECT version FROM afo_schema_version ORDER BY version LIMIT ?",
+                                              (PRIVATE_CANCEL_TERMINAL_VERSION + 1,))]
+        if version != PRIVATE_CANCEL_VERSION or versions != list(range(1, version + 1)):
+            raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+        owner = c.execute("SELECT value FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()
+        if owner is None or owner[0] != marker.decode():
+            raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+        authorize()
+        self._cancel_terminal_migration_scope = None
+        self._migrate(c, through=PRIVATE_CANCEL_TERMINAL_VERSION, _cancel_terminal_writer=_CANCEL_TERMINAL_MIGRATION)
 
     def _check_existing(self):
         import os

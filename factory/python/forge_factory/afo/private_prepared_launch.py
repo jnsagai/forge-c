@@ -42,7 +42,7 @@ from .private_pre_send_schema import VERSION as _PRE_SEND_CLOSED_VERSION
 from .queue import (PRIVATE_ADOPTION_FIELDS, PRIVATE_ADOPTION_KIND, PRIVATE_ADOPTION_VERSION, PRIVATE_CLAIM_KIND,
                     PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_ENDED_SETTLEMENT_VERSION,
                     PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_VERSION, PRIVATE_PRE_SEND_PREDECESSORS,
-                    PRIVATE_UNADOPTED_SETTLEMENT_VERSION, PRIVATE_CANCEL_VERSION,
+                    PRIVATE_UNADOPTED_SETTLEMENT_VERSION, PRIVATE_CANCEL_VERSION, PRIVATE_CANCEL_TERMINAL_VERSION,
                     PRIVATE_DISPATCH_INTENT_KIND as _DISPATCH_INTENT_KIND,
                     PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, PRIVATE_PREPARED_MANIFEST_V2, PRIVATE_QUEUE_FILENAME, PRIVATE_QUEUE_XATTR,
                     PRIVATE_SCHEDULER_SCOPE, PRIVATE_SEND_FENCE_PREFIX, PRIVATE_SEND_FENCE_VERSION,
@@ -1082,7 +1082,7 @@ def _queue_schema(connection):
 @cache
 def _prepared_queue_schema(version):
     with closing(sqlite3.connect(":memory:")) as connection:
-        if version in (_PRE_SEND_CLOSED_VERSION, PRIVATE_UNADOPTED_SETTLEMENT_VERSION, PRIVATE_CANCEL_VERSION):
+        if version in (_PRE_SEND_CLOSED_VERSION, PRIVATE_UNADOPTED_SETTLEMENT_VERSION, PRIVATE_CANCEL_VERSION, PRIVATE_CANCEL_TERMINAL_VERSION):
             connection.execute("BEGIN")
         Store._migrate(connection, through=version)
         return _queue_schema(connection)
@@ -1138,9 +1138,9 @@ class _PrivateQueueCustody:
 
     @staticmethod
     def _check_queue(connection, marker, *, expected_version=None, allow_settled=False, allow_ended=False,
-                     allow_pre_send_closed=False, allow_unadopted_settled=False, allow_cancel=False):
+                     allow_pre_send_closed=False, allow_unadopted_settled=False, allow_cancel=False, allow_cancel_terminal=False):
         versions = [row[0] for row in connection.execute(
-            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (PRIVATE_CANCEL_VERSION + 1,)
+            "SELECT version FROM afo_schema_version ORDER BY version LIMIT ?", (PRIVATE_CANCEL_TERMINAL_VERSION + 1,)
         )]
         version = len(versions)
         record = connection.execute("SELECT value FROM afo_control WHERE key=?", (PRIVATE_INTAKE_OWNER,)).fetchone()
@@ -1149,7 +1149,8 @@ class _PrivateQueueCustody:
                   or (allow_ended and version == PRIVATE_ENDED_SETTLEMENT_VERSION)
                   or (allow_pre_send_closed and version == _PRE_SEND_CLOSED_VERSION)
                   or (allow_unadopted_settled and version == PRIVATE_UNADOPTED_SETTLEMENT_VERSION)
-                  or (allow_cancel and version == PRIVATE_CANCEL_VERSION))
+                  or (allow_cancel and version == PRIVATE_CANCEL_VERSION)
+                  or (allow_cancel_terminal and version == PRIVATE_CANCEL_TERMINAL_VERSION))
                  and (expected_version is None or expected_version == version)
                  and versions == list(range(1, version + 1))
                  and _queue_schema(connection) == _prepared_queue_schema(version)
@@ -1239,17 +1240,19 @@ class _ParkedIntake(_PrivateQueueCustody):
     @contextmanager
     def _existing_transaction(self, fd, marker, *, links=1, before_commit=None, adopting=False, authorize_commit=None,
                               settling=False, sealed_queue_revision=None, authorize_migration=None, capture_commit=None,
-                              authorize_unadopted_migration=None, authorize_cancel=None):
+                              authorize_unadopted_migration=None, authorize_cancel=None, authorize_cancel_terminal=None):
         pre_send = authorize_migration is not None
         unadopted = authorize_unadopted_migration is not None
         cancel = authorize_cancel is not None
-        _require(sum((pre_send, unadopted, cancel)) <= 1, ADOPTION_HELD)
+        cancel_terminal = authorize_cancel_terminal is not None
+        _require(sum((pre_send, unadopted, cancel, cancel_terminal)) <= 1, ADOPTION_HELD)
         _require(not adopting or (before_commit is not None and authorize_commit is not None), ADOPTION_HELD)
         _require(not settling or adopting, ADOPTION_HELD)
         _require(sealed_queue_revision is None or settling, ADOPTION_HELD)
-        _require(not (pre_send or unadopted or cancel) or (settling and sealed_queue_revision is not None and capture_commit is not None),
+        _require(not (pre_send or unadopted or cancel or cancel_terminal) or
+                 (settling and sealed_queue_revision is not None and capture_commit is not None),
                  ADOPTION_HELD)
-        _require(capture_commit is None or pre_send or unadopted or cancel, ADOPTION_HELD)
+        _require(capture_commit is None or pre_send or unadopted or cancel or cancel_terminal, ADOPTION_HELD)
         self._check_existing(fd, marker, links, check_authority=not adopting)
         if settling:
             self._sidecars(_QUEUE_NAME)
@@ -1269,17 +1272,20 @@ class _ParkedIntake(_PrivateQueueCustody):
                 self._current(check_authority=not adopting)
                 if settling:
                     self._sidecars(_QUEUE_NAME)
-                version = self._check_queue(connection, marker, allow_cancel=cancel)
+                version = self._check_queue(connection, marker, allow_cancel=cancel or cancel_terminal)
                 expected = (PRIVATE_PRE_SEND_PREDECESSORS if pre_send else
                             (PRIVATE_SEND_FENCE_VERSION,) if unadopted else
                             (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION, PRIVATE_CANCEL_VERSION) if cancel
+                            else (PRIVATE_CANCEL_VERSION,) if cancel_terminal
                             else (PRIVATE_ADOPTION_VERSION,))
                 _require(not settling or version in expected, _QUEUE_CUSTODY)
                 migration_scope = (marker, version, authorize_migration) if pre_send else None
                 unadopted_scope = (marker, version, authorize_unadopted_migration) if unadopted else None
                 cancel_scope = (marker, version, authorize_cancel) if cancel and version != PRIVATE_CANCEL_VERSION else None
+                terminal_scope = (marker, version, authorize_cancel_terminal) if cancel_terminal else None
                 yield Store(self.path, _prepared_connection=connection, _pre_send_migration_scope=migration_scope,
-                            _unadopted_migration_scope=unadopted_scope, _cancel_migration_scope=cancel_scope), connection, version
+                            _unadopted_migration_scope=unadopted_scope, _cancel_migration_scope=cancel_scope,
+                            _cancel_terminal_migration_scope=terminal_scope), connection, version
                 self._check_existing(fd, marker, links, check_authority=not adopting)
                 if adopting:
                     journal = _private_entry(self.directory, _QUEUE_NAME + "-journal")
@@ -1303,13 +1309,15 @@ class _ParkedIntake(_PrivateQueueCustody):
                         authorize_commit()
                     else:
                         _require(_revision(os.fstat(fd)) == sealed_queue_revision, _QUEUE_CUSTODY)
+                    if cancel_terminal:
+                        authorize_commit()
                 committing = before_commit is not None
                 connection.execute("COMMIT")
                 if capture_commit is not None:
                     capture_commit()
             os.fsync(self.directory)
         except Exception as exc:
-            if committing and (cancel or isinstance(exc, (sqlite3.Error, OSError))):
+            if committing and (cancel or cancel_terminal or isinstance(exc, (sqlite3.Error, OSError))):
                 raise QueueError(COMMIT_UNKNOWN) from exc
             raise
 
@@ -1932,17 +1940,23 @@ class _PrivateSendFence:
                 "scheduler_heartbeat_epoch": heartbeat, "scheduler_expires_epoch": heartbeat + _SCHEDULER_TTL,
                 "previous_order_version": cls._order_version(previous), "order_version": cls._order_version(previous) + 1}
 
-    def read(self, connection, version, *, allow_adopted=False, settlement=None, before_send=None, terminal_keys=()):
+    def read(self, connection, version, *, allow_adopted=False, settlement=None, before_send=None, terminal_keys=(), cancel_terminal=False):
         try:
             return self._check_projection(connection, version, allow_adopted=allow_adopted, settlement=settlement,
-                                          before_send=before_send, terminal_keys=terminal_keys)
+                                          before_send=before_send, terminal_keys=terminal_keys, cancel_terminal=cancel_terminal)
         except Refused as exc:
             if exc.code in (CLAIM_HELD, RESERVATION_HELD, DISPATCH_INTENT_HELD, "INFERENCE_EXECUTION_BUSY"):
                 raise Refused(SEND_FENCE_HELD) from exc
             raise
 
-    def _check_projection(self, connection, version, *, allow_adopted, settlement, before_send, terminal_keys):
+    def _check_projection(self, connection, version, *, allow_adopted, settlement, before_send, terminal_keys, cancel_terminal=False):
+        from . import private_cancel_terminal_schema as cancel_schema
+
         settled = version in (PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION) and settlement is not None
+        if cancel_terminal:
+            _require(version == PRIVATE_CANCEL_TERMINAL_VERSION and allow_adopted and settlement is not None
+                     and settlement[0]["schema"] == cancel_schema.ADOPTED_SCHEMA and bool(terminal_keys), SEND_FENCE_HELD)
+            settled = True
         adopted = (version == PRIVATE_ADOPTION_VERSION and allow_adopted) or settled
         _require(before_send is None or (not adopted and version == PRIVATE_SEND_FENCE_VERSION), SEND_FENCE_HELD)
         _require(adopted or version in (_CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION), SEND_FENCE_HELD)
@@ -1984,7 +1998,8 @@ class _PrivateSendFence:
         if adopted:
             keys += ((reservation.job["job_id"], PRIVATE_ADOPTION_KIND),)
         if settled:
-            keys += tuple((reservation.job["job_id"], kind) for kind in (PRIVATE_SETTLEMENT_KIND, "NATIVE_TERMINAL", "QUIESCENCE"))
+            settlement_kind = cancel_schema.KIND if cancel_terminal else PRIVATE_SETTLEMENT_KIND
+            keys += tuple((reservation.job["job_id"], kind) for kind in (settlement_kind, "NATIVE_TERMINAL", "QUIESCENCE"))
         _, _, intent = reservation._projection(connection, allow_intent=True, fence_keys=keys, adoption=adoption,
                                                predecessor=restored)
         _require(intent is not None, SEND_FENCE_HELD)
@@ -2115,15 +2130,23 @@ def _pinned_cre_policy(source, revision):
 
 
 def _read_send_projection(owner, fd, marker, connection, *, allow_adopted=False, settlement=None,
-                          cancel_predecessor=None, terminal_keys=()):
+                          cancel_predecessor=None, terminal_keys=(), cancel_terminal=False):
+    from . import private_cancel_terminal_schema as cancel_schema
+
     claim = _PreparedClaim(owner.evidence, owner.envelope, _identity(os.fstat(fd)))
     fence = _PrivateSendFence(claim, owner.evidence, owner.envelope["model_profile"])
     ended = settlement is not None and settlement[0]["schema"] == PRIVATE_ENDED_SETTLEMENT_SCHEMA
     cancellation = cancel_predecessor is not None
-    _require(not cancellation or (cancel_predecessor == PRIVATE_ADOPTION_VERSION and allow_adopted and settlement is None), _QUEUE_CUSTODY)
+    _require(not cancellation or (cancel_predecessor == PRIVATE_ADOPTION_VERSION and allow_adopted
+                                  and (settlement is None or cancel_terminal)), _QUEUE_CUSTODY)
     _require(not terminal_keys or cancellation, _QUEUE_CUSTODY)
+    _require(not cancel_terminal or (cancellation and settlement is not None and settlement[0]["schema"] == cancel_schema.ADOPTED_SCHEMA
+                                     and bool(terminal_keys)), _QUEUE_CUSTODY)
     version = owner._check_queue(connection, marker, allow_settled=settlement is not None and not ended, allow_ended=ended,
-                                 allow_cancel=cancellation)
+                                 allow_cancel=cancellation and not cancel_terminal, allow_cancel_terminal=cancel_terminal)
+    if cancel_terminal:
+        _require(version == PRIVATE_CANCEL_TERMINAL_VERSION, _QUEUE_CUSTODY)
+        return fence.read(connection, version, allow_adopted=True, settlement=settlement, terminal_keys=terminal_keys, cancel_terminal=True)
     if cancellation:
         _require(version in (PRIVATE_ADOPTION_VERSION, PRIVATE_CANCEL_VERSION), _QUEUE_CUSTODY)
         _require(version == PRIVATE_CANCEL_VERSION or not terminal_keys, _QUEUE_CUSTODY)
@@ -2627,11 +2650,11 @@ def _expected_intake(snapshot, order):
         raise Refused(INPUT_CHANGED) from exc
 
 
-def _replay_terminal(replay, *, ended=False):
+def _replay_terminal(replay, *, ended=False, allow_cancelled=False):
     from ..fabro.private_observation import IntakeCompletion, NativeTerminal
     from .private_terminal_settlement import _check_terminal_proof
 
-    _check_terminal_proof(replay, ended=ended)
+    _check_terminal_proof(replay, ended=ended, allow_cancelled=allow_cancelled)
     intake = (IntakeCompletion(replay["event_sequence"], replay["event_sha256"], replay["advertised_receipt_sha256"])
               if replay["event_sequence"] is not None else None)
     terminal = NativeTerminal(replay["native_reason"], intake, replay["run_event_sequence"], replay["run_event_sha256"])

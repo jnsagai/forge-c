@@ -105,6 +105,29 @@ def test_cancel_schema_reference_is_final_and_business_rows_fenced():
         connection.execute("ROLLBACK")
 
 
+def test_cancel_terminal_schema_reference_is_final_and_evidence_fenced():
+    from forge_factory.afo.private_cancel_terminal_schema import VERSION
+    from forge_factory.afo.private_prepared_launch import _prepared_queue_schema
+
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as connection:
+        with pytest.raises(QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+            Store._migrate(connection, through=VERSION)
+        connection.execute("BEGIN EXCLUSIVE")
+        Store._migrate(connection, through=VERSION)
+        assert connection.execute("SELECT version FROM afo_schema_version ORDER BY version").fetchall() == [(i,) for i in range(1, VERSION + 1)]
+        assert connection.execute("SELECT type,name,tbl_name,sql FROM sqlite_schema ORDER BY type,name").fetchall() == _prepared_queue_schema(VERSION)
+        for statement in (
+            "INSERT INTO afo_schema_version VALUES (20,'fixture')",
+            "UPDATE afo_schema_version SET applied_utc='fixture' WHERE version=19",
+            "DELETE FROM afo_schema_version WHERE version=19",
+            "INSERT INTO afo_execution_evidence VALUES ('fixture','PRIVATE_PREPARED_NATIVE_CANCEL_INTENT:1','{}','fixture')",
+            "INSERT INTO afo_execution_evidence VALUES ('fixture','NATIVE_TERMINAL','{}','fixture')",
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
+                connection.execute(statement)
+        connection.execute("ROLLBACK")
+
+
 @pytest.mark.parametrize("version", (10, 11, 12))
 def test_pre_send_schema_reference_fences_lease_and_preserves_rollback(version):
     from forge_factory.afo.private_pre_send_schema import VERSION

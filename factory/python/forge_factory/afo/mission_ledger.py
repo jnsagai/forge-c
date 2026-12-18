@@ -510,18 +510,40 @@ class MissionLedger:
         from .queue import (PRIVATE_ENDED_SETTLEMENT_SCHEMA, PRIVATE_ENDED_SETTLEMENT_VERSION, PRIVATE_SETTLEMENT_KIND,
                             PRIVATE_SETTLEMENT_SCHEMA, PRIVATE_SETTLEMENT_VERSION)
         from . import private_unadopted_schema as unadopted
+        from . import private_cancel_terminal_schema as cancel_schema
 
         job_id = ex["job_id"]
         version = c.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0]
         schemas = {PRIVATE_SETTLEMENT_VERSION: (PRIVATE_SETTLEMENT_KIND, PRIVATE_SETTLEMENT_SCHEMA, 4),
                    PRIVATE_ENDED_SETTLEMENT_VERSION: (PRIVATE_SETTLEMENT_KIND, PRIVATE_ENDED_SETTLEMENT_SCHEMA, 4),
                    unadopted.VERSION: (unadopted.KIND, unadopted.SCHEMA, 3)}
-        if version not in schemas:
+        if version not in (*schemas, cancel_schema.VERSION):
             raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
-        kind, schema, revision = schemas[version]
+        cancellation = version == cancel_schema.VERSION
+        if cancellation:
+            kind = cancel_schema.KIND
+        else:
+            kind, schema, revision = schemas[version]
         settled = c.execute("SELECT record,sha256 FROM afo_execution_evidence WHERE job_id=? AND kind=?",
                             (job_id, kind)).fetchone()
         record = json.loads(settled["record"]) if settled else None
+        if cancellation:
+            if not isinstance(record, dict) or record.get("schema") not in (cancel_schema.UNADOPTED_SCHEMA, cancel_schema.ADOPTED_SCHEMA):
+                raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
+            schema = record["schema"]
+            missing_adoption = schema == cancel_schema.UNADOPTED_SCHEMA
+            revision = 3 if missing_adoption else 4
+            from .private_native_cancellation import _read_history
+            from .private_cancel_schema import VERSION as CANCEL_VERSION
+
+            history = _read_history(c, CANCEL_VERSION)
+            if (not history.intents or record.get("predecessor_version") != (12 if missing_adoption else 13)
+                    or any(record.get(key) != value for key, value in cancel_schema.history_evidence(history).items())
+                    or history.last["run_id"] != record["terminal_proof"]["run_id"]
+                    or history.last["job_id"] != job_id):
+                raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
+        else:
+            missing_adoption = version == unadopted.VERSION
         owner = c.execute("SELECT * FROM afo_resource_ownership WHERE resource='inference'").fetchone()
         if (c is not self.store._prepared_connection or not c.in_transaction
                 or not isinstance(record, dict) or record.get("schema") != schema
@@ -536,14 +558,16 @@ class MissionLedger:
                 or not owner or (owner["holder"], owner["epoch"]) != (job_id, ex["lease_epoch"])
                 or dict(owner) != {**original_owner, "record": canonical(original_owner["record"]).decode()}):
             raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
-        if version == unadopted.VERSION:
+        if missing_adoption or cancellation:
             from .private_terminal_settlement import _scoped_evidence
 
             terminal, quiet = _scoped_evidence(record)
             native = c.execute("SELECT record,sha256 FROM afo_execution_evidence WHERE job_id=? AND kind='NATIVE_TERMINAL'",
                                (job_id,)).fetchone()
-            if (record.get("execution_revision") != 2 or digest(dict(owner)) != record.get("inference_sha256")
-                    or ex.get("admission_state") != "DISPATCH_INTENT_RECORDED" or ex.get("identity_state") != "CONFIRMED"
+            if ((missing_adoption and (record.get("execution_revision") != 2 or digest(dict(owner)) != record.get("inference_sha256")
+                                       or ex.get("admission_state") != "DISPATCH_INTENT_RECORDED"))
+                    or (not missing_adoption and (record.get("execution_revision") != 3 or ex.get("admission_state") != "NATIVE_ACCEPTED"))
+                    or ex.get("identity_state") != "CONFIRMED"
                     or ex.get("native_run_ids") != [terminal["run_id"]] or ex.get("task_outcome") != "ACTIVE"
                     or quiet != proof or native is None or tuple(native) != (canonical(terminal).decode(), digest(terminal))):
                 raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")

@@ -216,9 +216,13 @@ class Executions:
 
     def settle_private_in(self, connection, original, settlement, quiescence):
         from .private_unadopted_schema import SCHEMA as UNADOPTED_SCHEMA
+        from . import private_cancel_terminal_schema as cancel_schema
 
         proof = settlement["terminal_proof"]
-        unadopted = settlement["schema"] == UNADOPTED_SCHEMA
+        unadopted = settlement["schema"] in (UNADOPTED_SCHEMA, cancel_schema.UNADOPTED_SCHEMA)
+        if settlement["schema"] in (cancel_schema.UNADOPTED_SCHEMA, cancel_schema.ADOPTED_SCHEMA):
+            if settlement.get("predecessor_version") != (12 if unadopted else 13):
+                raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
         if unadopted:
             expected = (2, [], "POSSIBLY_LIVE")
             if (original["admission_state"] != "DISPATCH_INTENT_RECORDED" or original["identity_state"] != "UNCONFIRMED"

@@ -17,7 +17,7 @@ import yaml
 from ..common import sha256_bytes
 from ..fabro.private_observation import IntakeCompletion, NativeTerminal, ObservedRun, RUN_ID, _FAILURE_REASONS, observe_run
 from ..reliability.recovery import PrivateLaunchBinding, SideEffectJournal, _check_private_observation
-from . import private_prepared_launch as prepared, private_unadopted_schema as schema, product_job
+from . import private_cancel_terminal_schema as cancel_schema, private_prepared_launch as prepared, private_unadopted_schema as schema, product_job
 from .durable import canonical, digest
 from .private_native_dispatch import _credentials, _reserve_quiescent_provider
 from .execution_lifecycle import Executions
@@ -136,14 +136,16 @@ def _run_hint(history):
     return next(iter(ids), None)
 
 
-def _terminal_receipt(observed, raw_receipt, order, expected_intake):
-    return _terminal_receipt_fields(observed.terminal, observed.native_state, raw_receipt, order, expected_intake)
+def _terminal_receipt(observed, raw_receipt, order, expected_intake, *, allow_cancelled=False):
+    return _terminal_receipt_fields(observed.terminal, observed.native_state, raw_receipt, order, expected_intake,
+                                    allow_cancelled=allow_cancelled)
 
 
-def _terminal_receipt_fields(terminal, native_state, raw_receipt, order, expected_intake):
+def _terminal_receipt_fields(terminal, native_state, raw_receipt, order, expected_intake, *, allow_cancelled=False):
     _require(terminal is not None)
     if native_state == "failed":
-        _require(terminal.reason in _FAILURE_REASONS - {"cancelled"} and terminal.intake is None
+        failures = _FAILURE_REASONS if allow_cancelled else _FAILURE_REASONS - {"cancelled"}
+        _require(terminal.reason in failures and terminal.intake is None
                  and terminal.run_event_sequence is None and terminal.run_event_sha256 is None)
         return None, None
     _require(native_state == "succeeded" and terminal.reason == "completed"
@@ -294,17 +296,18 @@ def _same_predecessor(first, second):
     return first == second and projection(first) == projection(second)
 
 
-def _check_unadopted_proof(proof):
+def _check_unadopted_proof(proof, *, allow_cancelled=False):
     _require(isinstance(proof, dict) and proof.keys() == set(schema.PROOF_FIELDS)
              and isinstance(proof["run_id"], str) and RUN_ID.fullmatch(proof["run_id"]))
-    _check_ended_terminal_status(proof, schema.PROOF_STATUS)
+    _check_ended_terminal_status(proof, schema.PROOF_STATUS, allow_cancelled=allow_cancelled)
     _check_terminal_fields(proof, schema.PROOF_HASHES, ended=True)
 
 
-def _unadopted_proof(launch, terminal, native_state, run_id, order):
+def _unadopted_proof(launch, terminal, native_state, run_id, order, *, allow_cancelled=False):
     hinted = _run_hint(launch.history)
     _require(isinstance(run_id, str) and RUN_ID.fullmatch(run_id) and (hinted is None or hinted == run_id))
-    seal, receipt_at = _terminal_receipt_fields(terminal, native_state, launch.raw_receipt, order, launch.expected_intake)
+    seal, receipt_at = _terminal_receipt_fields(terminal, native_state, launch.raw_receipt, order, launch.expected_intake,
+                                                allow_cancelled=allow_cancelled)
     binding, intake = launch.binding, terminal.intake
     proof = {
         "status": schema.PROOF_STATUS, "native_state": native_state, "native_reason": terminal.reason, "run_id": run_id,
@@ -320,7 +323,7 @@ def _unadopted_proof(launch, terminal, native_state, run_id, order):
         "event_sha256": intake.event_sha256 if intake else None, "run_event_sequence": terminal.run_event_sequence,
         "run_event_sha256": terminal.run_event_sha256,
     }
-    _check_unadopted_proof(proof)
+    _check_unadopted_proof(proof, allow_cancelled=allow_cancelled)
     return proof
 
 
@@ -336,7 +339,7 @@ def _historical_ended_interval(custody, launch, cause, settled_at):
         _require(cause["deadline_epoch"] == deadline and _expired_at(cause_at, launch.window[1], deadline))
 
 
-def _settlement_body(custody, launch, proof, original_owner, provider, cause, settled_at):
+def _settlement_body(custody, launch, proof, original_owner, provider, cause, settled_at, *, cancellation=None):
     predecessor = launch.predecessor
     claim, reservation, binding = predecessor.claim, predecessor.reservation, launch.binding
     _historical_ended_interval(custody, launch, cause, settled_at)
@@ -357,7 +360,12 @@ def _settlement_body(custody, launch, proof, original_owner, provider, cause, se
         "claim_sha256": claim["claim_sha256"], "intent_sha256": reservation["intent_sha256"],
         "inference_sha256": reservation["inference_sha256"],
     }
-    _require(receipt.keys() == set(PRIVATE_UNADOPTED_SETTLEMENT_FIELDS) and len(canonical(receipt)) <= schema.MAX_BYTES)
+    fields = set(PRIVATE_UNADOPTED_SETTLEMENT_FIELDS)
+    if cancellation is not None:
+        _require(cancellation.keys() == set(cancel_schema.HISTORY_FIELDS))
+        receipt.update(schema=cancel_schema.UNADOPTED_SCHEMA, **cancellation)
+        fields.update(cancel_schema.HISTORY_FIELDS)
+    _require(receipt.keys() == fields and len(canonical(receipt)) <= schema.MAX_BYTES)
     _check_settled_provider(launch.evidence, receipt)
     return receipt
 
@@ -471,13 +479,18 @@ def _unadopted_readback(source, custody, reader, journal, worker_ref, *, retaine
 
 
 def _commit_unadopted_projection(store, connection, receipt):
-    _require(connection is store._prepared_connection and connection.in_transaction
-             and connection.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0] == schema.VERSION)
+    version = connection.execute("SELECT max(version) FROM afo_schema_version").fetchone()[0]
+    allowed = {schema.VERSION: (schema.SCHEMA, schema.KIND, set(PRIVATE_UNADOPTED_SETTLEMENT_FIELDS)),
+               cancel_schema.VERSION: (cancel_schema.UNADOPTED_SCHEMA, cancel_schema.KIND,
+                                       set(PRIVATE_UNADOPTED_SETTLEMENT_FIELDS) | set(cancel_schema.HISTORY_FIELDS))}
+    _require(connection is store._prepared_connection and connection.in_transaction and version in allowed
+             and receipt["schema"] == allowed[version][0] and receipt.keys() == allowed[version][2])
+    settlement_kind = allowed[version][1]
     job, aid, oid, stamp = (receipt[key] for key in ("job_id", "attempt_id", "order_id", "settled_at"))
     current = prepared._PreparedClaim._one(connection, "SELECT * FROM afo_execution_liveness")
     _require(digest(dict(current)) == receipt["execution_sha256"])
     terminal, quiet = _scoped_evidence(receipt)
-    for kind, value in ((schema.KIND, receipt), ("NATIVE_TERMINAL", terminal), ("QUIESCENCE", quiet)):
+    for kind, value in ((settlement_kind, receipt), ("NATIVE_TERMINAL", terminal), ("QUIESCENCE", quiet)):
         connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)", (job, kind, canonical(value).decode(), digest(value)))
     Executions(store).settle_private_in(connection, prepared._stored_object(current["record"], HELD), receipt, quiet)
     changed = connection.execute("UPDATE afo_commands_outbox SET state='QUARANTINED' WHERE command_id=? AND state='IN_FLIGHT'"
