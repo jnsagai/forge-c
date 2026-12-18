@@ -3228,6 +3228,29 @@ if fault.startswith("stage-project"):
             observed_at = prepared._milliseconds_utc(record["expires_epoch_ms"])
             return record
         prepared._stage_adoption_record = cross_cutoff
+    elif fault == "stage-project-source-after":
+        original_record = prepared._stage_adoption_record
+        original_read = prepared._read_live_send_fence
+        original_checkout = prepared._checkout
+        projected = checked = False
+        def remember_projection(*args, **kwargs):
+            global projected
+            record = original_record(*args, **kwargs)
+            projected = True
+            return record
+        def change_checkout_after_read(*args, **kwargs):
+            global checked
+            result = original_read(*args, **kwargs)
+            if projected:
+                checked = True
+            return result
+        def changed_checkout(*args, **kwargs):
+            if checked:
+                raise Refused(prepared.INPUT_CHANGED)
+            return original_checkout(*args, **kwargs)
+        prepared._stage_adoption_record = remember_projection
+        prepared._read_live_send_fence = change_checkout_after_read
+        prepared._checkout = changed_checkout
     root = Path(arguments[arguments.index("--private-prepared-root") + 1])
     envelope = Path(arguments[arguments.index("--private-envelope") + 1])
     grant = arguments[arguments.index("--private-worker-grant") + 1]
@@ -3413,6 +3436,7 @@ def rehearse_stage_adoption_projection(root, journal, adoption, adoption_sha, ad
     before = fingerprint()
     assert invoke(lease_deadline + 1, 0, "stage-project") == expected_reply
     assert invoke(lease_deadline + 1, 0, "stage-project") == expected_reply
+    assert invoke(lease_deadline + 1, 1, "stage-project-source-after") == {"rejected": "PRIVATE_PREPARED_INPUT_CHANGED"}
     assert fingerprint() == before and snapshot("after-stage-adoption-projection") == adopted
     assert invoke(lease_deadline + 1, 1, "stage-project-forbid-http", grant="WRONG") == {"rejected": "PRIVATE_PREPARED_AUTHORITY_CHANGED"}
     for db, reason in ((queue_path, "PRIVATE_QUEUE_CUSTODY_CHANGED"), (journal, "PRIVATE_PREPARED_JOURNAL_UNVERIFIED")):
@@ -3455,7 +3479,8 @@ def rehearse_stage_adoption_projection(root, journal, adoption, adoption_sha, ad
             "stage_adoption_projection_scope": expected["execution_scope"], "stage_adoption_projection_cutoff_ms": projected_cutoff,
             "stage_adoption_projection_predecessor_refused": True, "stage_adoption_projection_sidecar_refused": True,
             "stage_adoption_projection_grant_source_epoch_refused": True, "stage_adoption_projection_exact_cutoff_refused": True,
-            "stage_adoption_projection_cross_cutoff_refused": True, "stage_adoption_projection_read_only": True}
+            "stage_adoption_projection_cross_cutoff_refused": True, "stage_adoption_projection_late_checkout_refused": True,
+            "stage_adoption_projection_read_only": True}
 
 
 def _invoke_terminal_evidence(executable, root, envelope, detail, checked_at, *, fault="none", expected=0,

@@ -3085,8 +3085,10 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
 
                     stage_record = _stage_adoption_record(evidence, check_stage_projection(), binding, confirmed)
                     stage_sha = digest(stage_record)
-                    _checkout(Path(source), evidence.source_revision)
                     check_stage_projection()
+                    _checkout(Path(source), evidence.source_revision)
+                    checked_at, window = owner.recheck()
+                    projection.check_interval(checked_at, window, require_live=False)
                     _require(datetime.now(UTC) < _milliseconds_utc(stage_record["expires_epoch_ms"]), EXPIRED)
                     return {**result, "stage_adoption_sha256": stage_sha}
                 return result
