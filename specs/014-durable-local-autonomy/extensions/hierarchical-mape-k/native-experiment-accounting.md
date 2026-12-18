@@ -124,6 +124,227 @@ The existing prepare_sender return remains `{"scope":..., "root":...}` for origi
 
 Use existing signed model-free grouped fixture and actual TaskRunner sender/gateway route; extend it to perform a genuine copied rework candidate using the existing rework copy semantics and original task workspace, original registered job and real protected binding. Exercise normal original path and valid explicit rework candidate across Author and Inspector, original job/role/native instance/body pair, exact unchanged source and acceptance. Refuse candidate without explicit origin, foreign original, wrong copied binding, symlink/foreign path, stale/reused ordinal, copy-parent or baseline changed, changed sealed original state, original binding changed, altered task packet and changed gateway context. Verify no reservation/provider effect in these invalid cases and existing nonexperimental rework behavior. Run isolated scoped native source/TaskRunner/rework/admission/provenance/accounting tests with existing private interpreter and actual deterministic fixtures; never claim model-bearing runtime qualification from stubs.
 
+### C2a.3a frozen implementation contract (revision 2)
+
+This section supersedes lines 111–125 and the C2a.3a paragraphs of "C2a.3a source discovery and bounded refinement" wherever they conflict. It resolves the Stage 9 implementation-readiness HOLD (readiness, codebase-details and style Goldfish reviews of `e0ff9301`). Where this section is silent, the earlier text still applies.
+
+**Terms.** These names are used only in the meanings below.
+
+| Term | Meaning |
+| --- | --- |
+| origin workspace `O` | the registered `job["workspace"]` string of the experimental job, e.g. `<data_root>/state/workorders/<native_order>/workspace` |
+| stage root `D` | `O.parent / "detailed-design"`; the `root` argument of `swe3_rework.run` |
+| candidate workspace `C` | `D / "revisions" / R / "workspace"`, created by `swe3_rework.copy_candidate` |
+| revision name `R`, ordinal `n` | `R` is a decimal string with `R == f"{int(R):05d}"` and `int(R) >= 1`; `n = int(R)`; there is no upper bound |
+| binding file `B` | the relative path `.forge-run/durable-binding.json` |
+| `native_origin` | new keyword-only `TaskRunner` parameter and attribute holding `O` |
+| `origin_ws` | new keyword-only `prepare_sender` parameter holding `O` |
+| `origin_workspace`, `request_workspace` | registration keys holding `str(O)` and `str(C)` |
+| visit ordinal | the protected per-job, per-task-key ordinal from `native_experiment_visit.register` |
+| note attempt | the existing order-local `note["attempt"]` sequence of `TaskRunner` |
+
+"Existing" means already present at `cc4a8a64`. Authority is read only from `O`; the copied binding in `C` is compared with it and never used to identify a job.
+
+**File boundary.** Modify exactly these files and no others:
+
+- `factory/python/forge_factory/lrtx/swe3_tasks.py`
+- `factory/python/forge_factory/lrtx/swe3_rework.py`
+- `factory/python/forge_factory/lrtx/structured.py`
+- `factory/python/forge_factory/afo/native_experiment_adapter.py`
+- `factory/python/tests/test_grouped_native_admission.py` (all new tests go here and reuse its signed grouped fixture)
+- this document and `tasks.md` (status only), plus new evidence files.
+
+No change to job registration, source proof, gateway admission, AFO control, provider, role/task identity, `structured.RECOVERY_WORKSPACE` semantics, `reserve_call`, ordinary development execution, product acceptance, or the C2a.3b note behaviour.
+
+#### 1. `swe3_tasks.TaskRunner`
+
+- Signature: `__init__(self, ws, run, profile_id, criteria_sha, previous=None, *, native_origin=None)`; store `self.native_origin = native_origin`.
+- In `_perform`, read the attribute as `origin = getattr(self, "native_origin", None)` so that test doubles built with `object.__new__(TaskRunner)` or `SimpleNamespace` keep working.
+- Replace the entry condition at line 369 with exactly:
+
+```python
+origin = getattr(self, "native_origin", None)
+if getattr(self, "profile", {}).get("id") == "cpu" and (
+    (self.ws / B).is_file() or (origin is not None and (origin / B).is_file())
+):
+    ...
+    kwargs = {"origin_ws": origin} if origin is not None else {}
+    native_visit = native_experiment_adapter.prepare_sender(self.ws, key, p, request_id, **kwargs)
+```
+
+The `except Refused` branch, the `activity.json` record and the `note.update(...)` stay unchanged. For a non-CPU profile nothing changes and the adapter is not called. An ordinary CPU rework (non-experimental job) now also reaches `prepare_sender` when only `O` holds a binding; that call returns `None` exactly as the original-workspace call does today, so the request bytes are unchanged.
+
+#### 2. `swe3_rework.run`
+
+At line 992 construct the candidate runner as:
+
+```python
+origin = getattr(runner, "ws", None)
+local = tasks.TaskRunner(effort, root, order["profile"], criteria["sha256"], runner.previous,
+                         **({"native_origin": origin} if origin is not None else {}))
+```
+
+`runner.ws` is the stage runner's workspace, which is `O`. Nothing else in `swe3_rework.py` changes.
+
+#### 3. `native_experiment_adapter`
+
+`_workspace_job(ws)` keeps its signature and its strict checks, including `job["workspace"] == str(ws)`.
+
+New `prepare_sender(ws, task_key, packet, request_id, *, origin_ws=None)`:
+
+```python
+rework = origin_ws is not None and str(origin_ws) != str(ws) and (Path(origin_ws) / B).is_file()
+store, job, binding = _workspace_job(Path(origin_ws) if rework else ws)
+if job is None:
+    return None
+try:
+    dynamic = _packet_fields(packet, task_key, request_id)
+    static = _static_scope(store, job, packet["role"], packet["model"], provenance.SENDER)
+    _require((packet.get("skill") or {}).get("sha256") == static["skill_sha256"])
+    if rework:
+        _verify_rework_workspace(Path(ws), Path(origin_ws), binding, static["order_sha256"])
+    path = evidence_directory(data_root(), job)
+    scope = visit.register(path, {**static, **dynamic})
+    result = {"scope": scope, "root": str(path)}
+    if rework:
+        result.update(origin_workspace=str(origin_ws), request_workspace=str(ws))
+    return result
+except Refused as exc:
+    _record_pre_registration_refusal(store, job, packet, task_key, request_id, exc)
+    raise
+```
+
+When `O` has no binding file, `rework` is false and the call is exactly today's call on `ws`. If `ws` is a candidate holding a copied experimental binding, the existing strict check refuses it.
+
+New `capture_sender(ws, packet, registration, raw, *, nonce)`:
+
+```python
+keys = set(registration) if isinstance(registration, dict) else set()
+if keys == {"scope", "root"}:
+    origin = None
+elif keys == {"scope", "root", "origin_workspace", "request_workspace"}:
+    _require(registration["request_workspace"] == str(ws))
+    origin = Path(registration["origin_workspace"])
+else:
+    raise Refused(CODE)
+store, job, binding = _workspace_job(origin if origin is not None else ws)
+_require(job is not None and binding["nonce"] == nonce)
+# existing scope/root/static/dynamic checks, unchanged
+if origin is not None:
+    _verify_rework_workspace(Path(ws), origin, binding, static["order_sha256"])
+return visit.capture(path, scope, provenance.SENDER, raw, nonce=nonce)
+```
+
+`receive` and `recheck_receiver` do not change: the gateway already checks the original registered job, nonce, request ID and byte pair.
+
+New `_verify_rework_workspace(ws: Path, origin: Path, binding: dict, order_sha256: str) -> None`. The whole body runs inside `try:`. Any `Refused` raised inside it is re-raised as `Refused(CODE)`, and so is any `OSError`, `ValueError`, `TypeError`, `KeyError` or `AttributeError`. `CODE` is the existing `NATIVE_EXPERIMENT_REQUEST_SCOPE_CHANGED`. Checks, in order:
+
+1. **Path shape.** Paths are compared literally as strings, with no `resolve()`. `D = origin.parent / "detailed-design"`. Require `str(ws.parent.parent) == str(D / "revisions")`, `ws.name == "workspace"`, and that `R = ws.parent.name` is a valid revision name; `n = int(R)`. Require `os.path.realpath(ws) == str(ws)` and `os.path.realpath(D) == str(D)`. Production roots are canonical, so these comparisons refuse only redirected paths.
+2. **Directories.** For each of `D`, `D/revisions`, `D/revisions/R`, `ws` and `ws/.forge-run`, `os.lstat` must show a directory, not a symlink, with `st_uid == os.geteuid()` and `st_mode & 0o022 == 0`. The `0700` mode of the original `_Snapshot` is not required here, because ordinary rework creates these directories under the process umask. The factory services run with umask `0022` or stricter. A group- or other-writable directory refuses the request, and a CPU qualification run will show any such refusal as a `CODE` row.
+3. **Bounded file reads.** Every file below is read with one helper. It calls `os.lstat` and requires a regular file with `st_nlink == 1`, `st_uid == os.geteuid()` and `st_mode & 0o022 == 0`. It then reads with `fault_observer.read_bytes(path, 1 << 20)` (16384 for the binding), parses with `strict_json`, and keeps the stat tuple `(st_dev, st_ino, st_size, st_mtime_ns, st_ctime_ns)`.
+4. **Progress state.** If `D/rework-progress.json` exists, read it as `state` and require:
+   - `swe2_acceptance.identity({k: v for k, v in state.items() if k != "seal"}) == state["seal"]`;
+   - `state["order"] == order_sha256`;
+   - `type(state["history"]) is list` and `n == len(state["history"]) + 1`;
+   - `state["root"]` is `""` or `f"revisions/{m:05d}/detailed-design"` for an integer `1 <= m < n`, spelled exactly;
+   - `type(state["baseline"]) is str` and non-empty.
+
+   `state["initial"]` is not re-derived, because `gate.assessment` is not available in the adapter. `swe3_rework.run` keeps checking it. If the file is absent, require `n == 1`, read `D/stages/independent_review.json` as `ir`, and require `ir["order"] == order_sha256`, `ir["sha256"] == identity(ir["evidence"])` and `type(ir["evidence"]["baseline"]) is str`. Then set `root = ""` and `baseline = ir["evidence"]["baseline"]`.
+5. **Copy marker.** The parent workspace string is `str(origin)` when `root == ""`, otherwise `str(D / root).removesuffix("/detailed-design") + "/workspace"`. Require that `ws.parent / "copy-complete.json"` parses to exactly `{"source": <parent workspace string>, "baseline": baseline}`, with no other keys.
+6. **Copied binding.** `ws / B` must read as bytes equal to `canonical(binding)`. Here `binding` is the original binding already verified by `_workspace_job(origin)` through `_Snapshot`. Its mode must be `0o400`, because `copytree` keeps the original `0400`.
+7. **Recheck.** `os.lstat` every directory and file again and compare stat tuples. A progress file that was absent must still be absent.
+
+The trusted stage lock `swe2_acceptance.lock(<order root>)`, taken by `swe3_phase` at line 929, serializes rework. The adapter relies on that lock but cannot verify it. The step 7 recheck detects a change only within the helper's own window.
+
+**Refusal table.** Every refusal uses `CODE`. "Row" means an `afo_execution_evidence` row of kind `NATIVE_EXPERIMENT_PRE_REGISTRATION_REFUSAL:<request_id>`. In every refused case there is no visit registration, no ledger reservation, no sender pin and no provider call. The `activity.json` state comes from the existing `TaskRunner` branch.
+
+| Case | Where it fails | Row |
+| --- | --- | --- |
+| candidate `C` with a copied experimental binding, no `native_origin` | `_workspace_job(C)` strict workspace check | absent |
+| `origin_ws` not equal to the registered `job["workspace"]` | `_workspace_job(origin)` | absent |
+| candidate not under `D/revisions/R/workspace`, bad `R` spelling, symlinked component | check 1 | present |
+| group- or other-writable or foreign-owned directory | check 2 | present |
+| linked, foreign-owned or group-writable file, or an oversize file | check 3 | present |
+| broken seal, other order hash, stale ordinal, malformed history or root | check 4 | present |
+| absent state with `n != 1`, or an independent-review wrapper bound to another order | check 4 | present |
+| marker source or baseline changed, or extra keys | check 5 | present |
+| copied binding bytes or mode differ | check 6 | present |
+| any file replaced during the helper | check 7 | present |
+| any of the above becoming true between prepare and capture, registration keys tampered, `RECOVERY_WORKSPACE` not equal to `request_workspace` | `capture_sender` | none; `structured.call` returns `CALL_REFUSED:` + `CODE` |
+
+#### 4. `structured.call`
+
+Replace the binding lookup at line 571 with:
+
+```python
+ws = RECOVERY_WORKSPACE.get()
+binding_ws = ws
+if native_visit is not None and "origin_workspace" in native_visit:
+    binding_ws = (Path(native_visit["origin_workspace"])
+                  if ws is not None and native_visit.get("request_workspace") == str(ws) else None)
+if binding_ws is not None and (binding_ws / ".forge-run/durable-binding.json").is_file():
+    binding = json.loads((binding_ws / ".forge-run/durable-binding.json").read_text())
+    ...  # existing forge_execution body, unchanged
+```
+
+The existing reader stays as it is; authority is enforced by `capture_sender` and by the gateway. When there is no `native_visit`, or the registration has no `origin_workspace`, behaviour is exactly as at `cc4a8a64`.
+
+#### 5. Verification
+
+Add the tests to `test_grouped_native_admission.py`, reusing its signed model-free grouped fixture and the real sender/gateway route.
+
+New fixture helper `_rework_candidate(fixture, n)`:
+
+- It writes `D/stages/{decomposition,detailed_design,specification,independent_review}.json` with `swe3_rework.write_stage`, using the fixture order and an independent-review evidence `{"baseline": "baseline-0", ...}`.
+- For `n >= 2` it writes a sealed `rework-progress.json` with `n - 1` history entries, `root = f"revisions/{n-1:05d}/detailed-design"` and `baseline = f"baseline-{n-1}"`, and it creates that previous revision's workspace by an earlier `copy_candidate`.
+- It then calls the real `swe3_rework.copy_candidate(O, D, active, n)`.
+
+The positive cases, all of which must pass:
+
+- The existing original-workspace tests still pass.
+- `n = 1` and `n = 2` candidates, through `TaskRunner(C, ..., native_origin=O)`, for Author and Inspector:
+  - the registration has the four keys;
+  - the scope equals the original-path scope apart from `request_id` and `visit`;
+  - capture succeeds and the gateway `receive` and `recheck_receiver` accept it.
+- Regression: an ordinary CPU product job and a GPU profile with `native_origin` set produce request bytes identical to a run without it, with no adapter Store write. For GPU, the adapter is monkeypatched to raise if called.
+
+Each negative case is a single mutation of a passing positive fixture, so the exact check that fires is identified by construction. Every row of the refusal table has one negative case. Each case asserts:
+
+- the refusal code;
+- whether the row is present;
+- that the visit inventory is empty, with no ledger reservation and no sender pin;
+- for the capture cases, the `CALL_REFUSED:` result.
+
+One more case monkeypatches the bounded reader to raise `ValueError` and asserts `CODE`.
+
+The command runs on Omniverse2 with the private interpreter. Each trial uses a new private basetemp.
+
+```bash
+nice -n 15 taskset -c 20-23 "$py" -B -m pytest -q \
+  factory/python/tests/test_grouped_native_admission.py \
+  factory/python/tests/test_native_experiment_visit.py \
+  factory/python/tests/test_native_experiment_accounting.py \
+  factory/python/tests/test_afo_native_request_provenance.py \
+  factory/python/tests/test_swe3_rework_options.py \
+  factory/python/tests/test_swe3_design_run.py \
+  factory/python/tests/test_swe3_task_recovery.py \
+  factory/python/tests/test_swe3_native_progress.py \
+  --basetemp "$base/scratch/mode0700-tests/c2a3a-<trial>" \
+  --junitxml "$base/evidence/remote-c2a3a-<trial>.xml"
+nice -n 15 taskset -c 20-23 "$py" -B tests/spec/validate_design.py
+```
+
+Also run the authored SDD-1 check. Stubs never establish model-bearing qualification.
+
+**C2a.3b status.** C2a.3b is NOT READY. The receipt design in its first two paragraphs is withdrawn in favour of the immutable native-note direction in the refinement. C2a.3b needs its own frozen contract and Stage 9 review before any code is written. That contract must cover:
+
+- the ordinal rule for non-batch entries, where `first_visit` is 0;
+- `native_retry.attempt` binding;
+- the no-replacement publication primitive;
+- collision handling;
+- lifecycle notes;
+- the file list and test command.
+
 ## C2a.3b — Preserve original task outcomes across registered job attempts (separate readiness slice)
 
 `native_experiment_visit.register` allocates visit ordinals in the protected job-specific directory. `TaskRunner._perform` lines 323, 367–384, 413 and 488 currently overwrites note.attempt with that protected ordinal, then `swe3_tasks.save` delegates to `swe2_acceptance.write`, whose atomic replace overwrites the existing work-order-native `<key>.visit-<attempt>.json` path. When the same native order and semantic task key are entered under a new registered job/attempt, that job's visit ordinal starts at 1 independently; the previous work-order-local note can be overwritten and the native retry checkpoint's sequential lookup can regress. The same issue exists if a fresh semantic task attempt encounters an existing native note in a non-batch path. Historical accounting must distinguish the protected visit ordinal (per job) and the existing native task-note attempt ordinal (per native order/task).
