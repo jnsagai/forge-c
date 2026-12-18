@@ -38,7 +38,7 @@ from forge_factory.afo.private_prepared_launch import (
     submit_prepared_launch, validate_prepared_launch,
 )
 from forge_factory.afo.queue import PRIVATE_SEND_FENCE_PREFIX, Store, order_id_for
-from forge_factory.common import REPO_ROOT, sha256_bytes, sha256_file
+from forge_factory.common import REPO_ROOT, sha256_bytes, sha256_file, utc_now
 from forge_factory.fabro.private_observation import ExpectedRun, PrivateFabroInstance, _directory, capture_instance, observe_run
 from forge_factory.lrtx import heterogeneous_preflight, profile, swe3_order, swe3_preflight_cohort
 from forge_factory.reliability.policy import load as load_cre_policy
@@ -685,6 +685,13 @@ def observe_unstopped_pre_send_authority(root, request, journal):
     before_cre = sha256_file(journal)
     with patch.object(prepared, "datetime", FixtureClock):
         expect_active_refusal()
+        unrelated = root / "authority/revoked.txt"
+        assert not unrelated.exists()
+        unrelated.write_text("fixture-unrelated-worker\n")
+        try:
+            expect_active_refusal()
+        finally:
+            unrelated.unlink()
         frontier = cutoff
         expired = observe()
         assert expired["ended_cause"]["kind"] == "EXPIRED" and expired["ended_cause"]["product_deadline_epoch"] is None
@@ -701,6 +708,7 @@ def observe_unstopped_pre_send_authority(root, request, journal):
             revocations.unlink()
     assert sha256_file(root / "conductor/private-prepared.sqlite3") == before_queue and sha256_file(journal) == before_cre
     return {"pre_send_prepared_cutoff_boundary": True, "pre_send_revocation_precedence": True,
+            "pre_send_unrelated_revocation_refused": True,
             "pre_send_historical_worker_mode": "ACTIVE"}
 
 
@@ -991,7 +999,7 @@ def observe_pre_send_binding_states(root, request, workspace, journal, successor
 
 
 def rehearse_file_pre_send_closure(root, primary, peer, data, outcome, *, failures, authority, binding_state,
-                                    commit_fault, hold=False):
+                                    commit_fault, hold=False, negative_controls=False):
     workspace, detail, worker, intent, _, _, _ = data
     envelope = root / "operator-request.json"
     journal = root / "supervisor/incidents.sqlite3"
@@ -1000,6 +1008,7 @@ def rehearse_file_pre_send_closure(root, primary, peer, data, outcome, *, failur
     successor_second = outcome.get("successor_heartbeat_epoch", 0)
     with closing(sqlite3.connect(f"{queue.as_uri()}?mode=ro", uri=True)) as reader:
         job = reader.execute("SELECT record FROM afo_product_jobs").fetchone()
+        order_id, = reader.execute("SELECT order_id FROM afo_work_orders").fetchone()
     booked = job is not None
     launch = json.loads((root / "intake/launch.json").read_bytes())
     run_directory = workspace / ".forge-run"
@@ -1142,6 +1151,152 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
 
     held = {"status": "SETTLEMENT_REQUIRED", "reason": "PRIVATE_PREPARED_SETTLEMENT_FENCED"}
     before = fingerprint()
+    refusals = {}
+    if negative_controls:
+        from forge_factory.reliability import events as cre_events
+        from forge_factory.reliability.recovery import _PRIVATE_LAUNCH_PREFIX
+
+        assert authority == "stop" and not hold and binding_state is None
+        attempt = order_id + "-a1"
+        nonce = json.loads(job[0])["nonce"] if booked else "1" * 32
+        alternate_nonce = "3" * 32 if nonce != "3" * 32 else "4" * 32
+        key = _PRIVATE_LAUNCH_PREFIX + attempt + ":" + nonce
+
+        def verify_refused(label):
+            disturbed = fingerprint()
+            assert invoke("read-only", 2) == held
+            assert fingerprint() == disturbed
+            refusals[label] = "read-only refusal; disturbed image preserved"
+
+        def append_event(connection, event, raw=None):
+            connection.execute("INSERT INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
+                               (event["event_id"], event["type"], event["ts_utc"], raw or canonical(event).decode()))
+
+        def event_for(label, correlation):
+            return cre_events.build("cre.side_effect", label,
+                                    {"op_class": "artifact_upload", "replay_class": "NON_REPLAYABLE", "state": "PENDING"},
+                                    policy_sha256=load_cre_policy().sha256, correlation_id=correlation)
+
+        def cre_mutation(label, mutate):
+            saved = journal.read_bytes()
+            try:
+                with closing(sqlite3.connect(journal)) as connection:
+                    mutate(connection)
+                    connection.commit()
+                verify_refused(label)
+            finally:
+                journal.write_bytes(saved)
+            assert journal.read_bytes() == saved and fingerprint() == before
+
+        orphan = event_for(key + "|pending", key)
+        cre_mutation("orphan-original-audit", lambda connection: append_event(connection, orphan))
+        if booked:
+            mismatched = event_for("fixture-unrelated-event", "fixture-unrelated-event")
+            mismatched["event_id"] = cre_events.event_id("cre.side_effect", key + "|pending")
+            cre_mutation("derived-audit-id-with-foreign-correlation", lambda connection: append_event(connection, mismatched))
+        duplicate = event_for("fixture-duplicate-audit", "fixture-duplicate-audit")
+        duplicate_raw = '{"correlation_id":"fixture-alternate",' + canonical(duplicate).decode()[1:]
+        cre_mutation("duplicate-key-audit", lambda connection: append_event(connection, duplicate, duplicate_raw))
+        alternate_key = _PRIVATE_LAUNCH_PREFIX + attempt + ":" + alternate_nonce
+        cre_mutation("same-attempt-alternate-nonce", lambda connection: connection.execute(
+            "INSERT INTO cre_side_effects(idem_key,op_class,replay_class,status,at,receipt) VALUES (?,?,?,?,?,?)",
+            (alternate_key, "workorder_launch", "NON_REPLAYABLE", "PENDING", utc_now(),
+             canonical({"kind": "pending", "binding_sha256": "a" * 64}).decode())))
+
+        preserved_journal = journal.with_name("fixture-original-journal.sqlite3")
+        journal.rename(preserved_journal)
+        shutil.copyfile(preserved_journal, journal)
+        journal.chmod(0o600)
+        try:
+            verify_refused("foreign-journal-inode")
+        finally:
+            journal.unlink()
+            preserved_journal.rename(journal)
+        assert fingerprint() == before
+
+        def file_mutation(label, path, raw):
+            original_raw = path.read_bytes()
+            path.write_bytes(raw)
+            try:
+                verify_refused(label)
+            finally:
+                path.write_bytes(original_raw)
+
+        launch_path = root / "intake/launch.json"
+        changed = json.loads(launch_path.read_bytes())
+        changed["native"]["factory_revision"] = "0" * 40
+        file_mutation("foreign-prepared-source", launch_path, canonical(changed))
+
+        if booked:
+            assert not staged.exists() and not final.exists()
+            reservation = json.loads(job[0])
+            fields = ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")
+            staged.write_bytes(canonical({field: reservation[field] for field in fields}))
+            staged.chmod(0o600)
+            try:
+                verify_refused("unsealed-binding-stage")
+            finally:
+                staged.unlink()
+            final.write_bytes(b"{}")
+            final.chmod(0o400)
+            try:
+                verify_refused("wrong-published-binding")
+            finally:
+                final.unlink()
+            original_policy = root / "authority/product/afo.yaml"
+            moved_policy = original_policy.with_name("fixture-original-policy.yaml")
+            original_policy.rename(moved_policy)
+            try:
+                verify_refused("unavailable-original-product-policy")
+            finally:
+                moved_policy.rename(original_policy)
+            for label, statement in (
+                ("foreign-inference-holder", "UPDATE afo_resource_ownership SET holder='foreign' WHERE resource='inference'"),
+                ("generation-owner", "INSERT INTO afo_resource_ownership VALUES ('generation','other',1,'{}')"),
+                ("request-owner", "INSERT INTO afo_request_ledger VALUES ('other','other','other','RESERVED','{}')"),
+            ):
+                saved = queue.read_bytes()
+                try:
+                    with closing(sqlite3.connect(queue)) as connection:
+                        try:
+                            cursor = connection.execute(statement)
+                            assert cursor.rowcount == 1
+                            connection.commit()
+                        except sqlite3.IntegrityError:
+                            connection.rollback()
+                            assert queue.read_bytes() == saved
+                            refusals[label] = "signed queue SQL guard refused mutation"
+                        else:
+                            verify_refused(label)
+                finally:
+                    if queue.read_bytes() != saved:
+                        queue.write_bytes(saved)
+        stages = detail / "stages"
+        made_directory = not stages.exists()
+        if made_directory:
+            stages.mkdir(mode=0o700)
+        unexpected = stages / "intake.json"
+        assert not unexpected.exists()
+        unexpected.write_bytes(b"{}")
+        try:
+            verify_refused("unexpected-intake-receipt")
+        finally:
+            unexpected.unlink()
+            if made_directory:
+                stages.rmdir()
+        intent.set("RUNNING", actor="fixture", reason="supersede pre-send closure STOP")
+        verify_refused("superseding-running-intent")
+        intent.set("STOPPED", actor="fixture", reason="new authorized pre-send closure STOP")
+        # A well-formed unrelated effect and audit must survive closure exactly.
+        with closing(sqlite3.connect(journal)) as connection:
+            audit = cre_events.build("cre.retry_decided", "fixture-unrelated-retry", {"allowed": False},
+                                     policy_sha256=load_cre_policy().sha256, correlation_id="fixture-unrelated-upload")
+            append_event(connection, audit)
+            connection.execute("INSERT INTO cre_side_effects(idem_key,op_class,replay_class,status,at,receipt) VALUES (?,?,?,?,?,?)",
+                               ("fixture-unrelated-upload", "artifact_upload", "NON_REPLAYABLE", "PENDING", audit["ts_utc"], None))
+            connection.commit()
+        before = fingerprint()
+        refusals["unrelated-cre-effect-and-audit"] = "retained in original closure journal"
     if hold:
         assert invoke("read-only", 2) == held
         assert fingerprint() == before
@@ -1277,7 +1432,8 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
             "v16_file_replay_after_resume_and_offline": True, "v16_file_released_slot": booked,
             "v16_file_binding_state": binding_state, "v16_file_ended_cause": authority,
             "v16_file_old_reader_and_unknown_sidecar_refused": True,
-            "v16_file_binding_substitution_refused": binding_state is not None}
+            "v16_file_binding_substitution_refused": binding_state is not None,
+            "v16_file_negative_controls": refusals}
 
 
 def _private_stop_snapshot(root):
@@ -5406,6 +5562,7 @@ def main():
     writer_controls.add_argument("--unadopted-settlement-faults", choices=("lost-ack", "ack-io", "ack-exception"))
     writer_controls.add_argument("--unadopted-settlement-receipt", choices=("missing", "mismatched", "no-intake-event"))
     parser.add_argument("--pre-send-closure-faults", action="store_true")
+    parser.add_argument("--pre-send-closure-negative-proof", action="store_true")
     parser.add_argument("--pre-send-closure-authority", choices=("stop", "expire-prepared", "expire-booked",
                                                                "revoke-product", "revoke-worker"), default="stop")
     parser.add_argument("--pre-send-closure-binding", choices=("STAGED", "LINKED", "PUBLISHED"))
@@ -5425,6 +5582,9 @@ def main():
         parser.error("The unadopted writer fault and receipt controls require the success fixture")
     if args.pre_send_closure_faults and args.pre_send_closure_proof in (None, "pending"):
         parser.error("--pre-send-closure-faults requires an eligible --pre-send-closure-proof case")
+    if args.pre_send_closure_negative_proof and (stop_case is not None or args.pre_send_closure_proof not in ("parked", "fenced")
+                                                or args.pre_send_closure_binding is not None or args.pre_send_closure_authority != "stop"):
+        parser.error("--pre-send-closure-negative-proof requires the parked or unbound fenced STOP case")
     if args.pre_send_closure_commit_fault == "ack-io" and not args.pre_send_closure_faults:
         parser.error("--pre-send-closure-commit-fault ack-io requires --pre-send-closure-faults")
     cause_cases = {"expire-prepared": "parked", "expire-booked": "reserved", "revoke-product": "intent", "revoke-worker": "intent"}
@@ -5588,7 +5748,8 @@ def main():
                                                             authority=args.pre_send_closure_authority,
                                                             binding_state=args.pre_send_closure_binding,
                                                             commit_fault=args.pre_send_closure_commit_fault,
-                                                            hold=args.pre_send_closure_proof == "pending"))
+                                                            hold=args.pre_send_closure_proof == "pending",
+                                                            negative_controls=args.pre_send_closure_negative_proof))
         result["denied_provider_port"] = port
         result["allowed_fabro_tcp_ports"] = fabro_ports
         result["landlock_network_abi"] = abi
