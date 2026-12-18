@@ -3563,7 +3563,7 @@ def read_native(*args, **kwargs):
         os.utime(root / "authority/operations.json", None)
     if fault == "cause-changed" and not changed_revocation:
         assert not revocation.exists()
-        revocation.write_text(worker + " # fixture change during observation\n")
+        revocation.write_text(worker + " # fixture change during observation" + chr(10))
         changed_revocation = True
     if result is not None and kwargs.get("terminal_evidence"):
         if fault == "cancelled":
