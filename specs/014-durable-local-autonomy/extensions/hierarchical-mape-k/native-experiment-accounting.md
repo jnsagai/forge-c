@@ -393,9 +393,11 @@ Design a small versioned outcome receipt in the same protected job evidence dire
 
 Before implementation of this second slice, freeze exact schema, names, bounded APIs, output/compatibility, error classification, publication sequence and tests. Include independent original note equality, no-overwrite/replay, same task key across two distinct registered jobs, native retry checkpoint position, absent/foreign/partial/conflicting outcome, terminal/in-flight and early refusal handling, final bounded read-only inventory and original ledger correlation. No new queue or knowledge store. Only after these corrections can the outer complete original arm projector safely bind all attempts and native task notes.
 
-### C2a.3b frozen implementation contract (revision 2)
+### C2a.3b frozen implementation contract (revision 3)
 
-This section supersedes the C2a.3b paragraphs above and the C2a.3b paragraph of "C2a.3a source discovery and bounded refinement". It is complete: no earlier C2a.3b text applies. Revision 1 (`f1162c0b`) was held by both Stage 9 reviewers. Its findings, and how revision 2 resolves each one, are at the end of this section.
+This section supersedes the C2a.3b paragraphs above and the C2a.3b paragraph of "C2a.3a source discovery and bounded refinement". It is complete: no earlier C2a.3b text applies. Revision 1 (`f1162c0b`) was held by both Stage 9 reviewers, and revision 2 (`d2d9b55c`) by the bounded re-audit. Their findings, and how each was resolved, are at the end of this section. Under the bounded Stage 9 rule, revision 3 records those resolutions and proceeds to implementation. The independent source review is the next gate.
+
+This contract supersedes the test list in the C2a.3b introduction. Inventory enumeration and the absent, foreign, partial and conflicting outcome cases belong to C2a.4, which must implement the §4 rule. In the C2a projector text, "visit ordinal" now means `protected_visit`, and the join to a registration is on `native_registration_sha256`.
 
 **Scope.** Experimental native task notes:
 - no longer reuse the protected per-job visit ordinal as their file number;
@@ -486,6 +488,15 @@ Use the existing primitive `durable.immutable_bytes` (`afo/durable.py:78-102`). 
 
 The bytes are exactly those of `swe2_acceptance.write`: canonical JSON plus a newline, with mode 0600. The staging name cannot match the `*.visit-*.json` globs.
 
+**Receipt binding.** Directly before the final note save (`:501`), insert:
+
+```python
+if native_visit is not None and not last_issues:
+    note["receipt_sha256"] = identity(body)
+```
+
+`identity(body)` is exactly the seal that `:503` gives the task receipt written right after this note. A draft promoted later from the same call carries the same seal, because `proposal_sha256` and the promoted `receipt_sha256` are both `identity(body)` over the same body. Every body has a fresh `at`, so the seal names exactly one call. Ordinary notes do not get the field.
+
 At both note save sites, `:426` (WAITING_FOR_GATEWAY) and `:501` (final), replace `save(path.parent / f"{key}.visit-{note['attempt']}.json", note)` with:
 
 ```python
@@ -497,7 +508,7 @@ save_note(path.parent / f"{key}.visit-{note['attempt']}.json", note, native_visi
 An identical replay is reachable only in tests, because every note carries a fresh `at` and `request_id`.
 
 **Error classification.**
-- `IMMUTABLE_ARTIFACT_CHANGED` (a collision): `swe2_acceptance.lock(order)` in `swe3_phase.main` (`swe3_phase.py:929`) wraps `stage()` and serializes the writers of `N`. A collision therefore means another writer violated that lock. The `Refused` exception propagates out of `perform`. `swe3_phase.main` publishes it as its generic BLOCKED status, with `str(exc)` as the reason. This classification is intended, and no new code is added for it.
+- `IMMUTABLE_ARTIFACT_CHANGED` (a collision): `swe2_acceptance.lock(order)` in `swe3_phase.main` (`swe3_phase.py:929`) wraps `stage()` and serializes the processes writing `N`. Inside one stage, the threads of `independent_item_reviews` (`swe3_phase.py:464-468`) work on distinct task directories. A collision therefore means another writer violated that lock. The `Refused` exception propagates out of `perform`. `swe3_phase.main` publishes it as its generic BLOCKED status, with `str(exc)` as the reason. This classification is intended, and no new code is added for it.
 - `OSError` (for example a filesystem without hard links): fails closed through the same path, unclassified.
 - Symlinks: a symlink at the note path pointing at identical bytes is accepted as a replay, as for every other `immutable_bytes` artifact.
 
@@ -508,10 +519,21 @@ The runtime is unchanged, and this is intended:
 2. **Reused attempt numbers.** An attempt number can be reused after an unpublished request. The order-local sequence counts published notes only. A request that was registered but never noted leaves its number free, and the next call takes it under a different `request_id`. A stale IN_FLIGHT activity is overwritten by the next activity save, as today.
 3. **Pre-registration refusals** keep their existing activity record and execution-evidence row. They write no note.
 
-The accounting rule that C2a.4 must implement is fixed here:
-- **Registered without a note.** A registered request with no note carrying its `request_id` and its `native_registration_sha256` is `OUTCOME_INCOMPLETE`. Its ledger cost is still counted.
-- **Receipt without a note.** A task receipt whose `packet` matches no published VALID experimental note of the same order and key is never attributed to any visit. This covers a receipt promoted from a draft. Its arm outcome for that task is `OUTCOME_INCOMPLETE`.
-- **Mutable files.** No outcome is ever derived from activity files or drafts.
+The accounting rule that C2a.4 must implement is fixed here. It uses the per-request `note outcome` field of the existing arm request projection, plus the typed arm outcome `ELIGIBLE|INCOMPLETE|INVALID`. Let `R` be a registered request of the arm, with registration `(scope, registration_sha256)`, and let `notes(R)` be the notes in the prepared order's task directories that carry `request_id == R`.
+
+| Condition | Note outcome | Arm effect |
+| --- | --- | --- |
+| `notes(R)` has exactly one note, with equal `native_registration_sha256`, `native_job_id == scope.job_id`, `protected_visit == scope.visit` and `key == scope.task_key` | `NOTED` | none |
+| `notes(R)` is empty | `ABSENT` | `INCOMPLETE`, reason `NOTE_ABSENT`. Ledger cost is still counted |
+| `notes(R)` has two or more notes, or one note whose identity fields differ from the registration | `CONFLICTING` | `INVALID`, reason `NOTE_CONFLICT` |
+
+An `ABSENT` request makes the whole arm `INCOMPLETE`, as the C2a.3b introduction requires. This is intended: an arm interrupted mid-call is not credited and is rerun as a new declared repetition. WAITING_FOR_GATEWAY and refused calls do write notes, so only a stopped process or a refused publication produces `ABSENT`.
+
+Receipt attribution uses `receipt_sha256`. A task receipt of the order is attributed to the unique experimental note whose `result == "VALID"` and whose `receipt_sha256` equals the receipt's seal.
+- If no note matches, the receipt is unattributed and the arm is `INCOMPLETE`, reason `RECEIPT_UNATTRIBUTED`. This covers a draft promoted after a refused or interrupted publication.
+- If more than one note matches, the arm is `INVALID`, reason `RECEIPT_CONFLICT`.
+
+A draft promoted after a stop between `:501` and `:504` matches its own published note and is attributed correctly. No outcome is ever derived from activity files, drafts or `packet` equality.
 
 #### 5. Verification
 
@@ -529,7 +551,7 @@ The accounting rule that C2a.4 must implement is fixed here:
 
 **Batch test (`test_swe3_native_progress.py`)**
 
-Add `test_experimental_native_author_numbers_notes_order_locally_and_keeps_its_retry_budget`, parametrized over `progress` exactly like `test_native_author_yields_at_the_batch_deadline_and_retains_its_retry_budget`. It uses the same runner setup, the same outcome sequences and the same per-index loop, plus:
+Add `test_experimental_native_author_numbers_notes_order_locally_and_keeps_its_retry_budget`, parametrized over `progress` exactly like `test_native_author_yields_at_the_batch_deadline_and_retains_its_retry_budget`. It imports `native_experiment_adapter` and `native_experiment_visit` from `forge_factory.afo`, and `digest` from `forge_factory.afo.durable`. It uses the same runner setup, the same outcome sequences and the same per-index loop, plus:
 - `runner._native_entry = lambda: {}`;
 - `monkeypatch.setattr(native_experiment_adapter, "prepare_sender", fake)`, where `fake(ws, key, packet, request_id, **kw)` returns the following and records `(key, request_id)`. Every call returns protected ordinal 1, which emulates a fresh registered job for each stage invocation:
 
@@ -560,7 +582,7 @@ Insert the steps between `assert len(cases) == len(set(cases)) == 26, cases` and
 - `ledger_row`;
 - `digest`.
 
-Use `swe3_tasks.canonical_json` for bytes. Let:
+Use `swe3_tasks.canonical_json` for bytes and `visit.VISIT` for the visit schema. Because the script is a non-raw string literal, write a newline byte as `chr(10).encode()`, never as a backslash-n bytes literal. Let:
 - `N = detail / "tasks" / "notes-namespaces"`
 - `U = detail / "unverified-tasks" / "notes-namespaces"`
 - `key = registrations[-1]["scope"]["task_key"]`, read after step 1.
@@ -571,12 +593,13 @@ Use `swe3_tasks.canonical_json` for bytes. Let:
      - `attempt == 1` and `protected_visit == 1`;
      - `native_job_id == job["job_id"]`;
      - `request_id == registrations[-1]["scope"]["request_id"]`;
-     - `native_registration_sha256 == digest({"schema": native_experiment_visit.VISIT, "scope": registrations[-1]["scope"]})`.
-   - Its bytes equal `swe3_tasks.canonical_json(json.loads(bytes)) + b"\n"`.
+     - `native_registration_sha256 == digest({"schema": visit.VISIT, "scope": registrations[-1]["scope"]})`;
+     - `receipt_sha256` equals the `receipt_sha256` of the receipt `N / f"{key}.json"`.
+   - Its bytes equal `swe3_tasks.canonical_json(json.loads(bytes)) + chr(10).encode()`.
 
 2. **Fresh attempt over existing notes.**
    - Delete `N / f"{key}.json"` (the receipt) and `U / f"{key}.json"` (the draft), so that the same task key is attempted again with a model call.
-   - Write ordinary notes `visit-2` and `visit-3` for that key with `swe3_tasks.save`, and record the bytes of `visit-1` to `visit-3`.
+   - Write ordinary notes `visit-2` and `visit-3` for that key with `swe3_tasks.save`, with contents `{"task": "notes-namespaces", "attempt": n}`,, and record the bytes of `visit-1` to `visit-3`.
    - Call `perform` again. Then:
      - the new registration has `visit == 2`;
      - `N / f"{key}.visit-4.json"` exists with `attempt == 4` and `protected_visit == 2`, mode 0600 and one link;
@@ -584,13 +607,13 @@ Use `swe3_tasks.canonical_json` for bytes. Let:
 
 3. **Collision.**
    - Delete the receipt and the draft again.
-   - Patch `swe3_tasks.last_note_attempt` to return 0, so the next experimental attempt is 1. Inside a `try`/`finally` that restores the original:
+   - Patch `swe3_tasks.last_note_attempt = lambda directory, task_key: 0`, so the next experimental attempt is 1. Inside a `try`/`finally` that restores the original:
      - `perform` raises `ValueError` matching `IMMUTABLE_ARTIFACT_CHANGED`;
      - `visit-1` is byte-identical to before;
      - `ledger_row(registrations[-1]["scope"]["request_id"])` is non-empty, so the request was registered with its cost;
      - no file in `N` contains that `request_id`, so its outcome is unpublished.
 
-The summary becomes `{"mode": "rework", "cases": 26, "notes": 3, "model_calls": 0}`. Update the assertion in `fixture_launch` to match.
+The summary becomes `{"mode": "rework", "cases": 26, "notes": 3, "model_calls": 0}`, where `notes` counts the three steps. Update the assertion in `fixture_launch` to match.
 
 The cross-job case required by the C2a.3b introduction is emulated inside one registered job. The protected ordinal restarts in the batch unit test and differs from the order-local attempt in the integration test. A second normal job on the same workspace is not admitted today.
 
@@ -614,6 +637,9 @@ A fresh, independent Goldfish source review follows.
 | The no-overwrite guarantee was broader than the code (Major) | §3 limits it to experimental writers and states the admission precondition |
 | WAITING_FOR_GATEWAY site and batch retry checkpoint untested (Major) | Added the batch test in `test_swe3_native_progress.py`, including the `save`-path recorder |
 | Nits: imports, tautological unit test, undefined symbols, which `tasks.md`, lock location, `expect_capture`, replay reachability, step 3 assertion, symlink and `OSError` classes, trial prefix | Exact imports given. Shared `last_note_attempt` used by `first_visit`. Script names used. `tasks.md` path named. Lock cited in `swe3_phase.main`. Replay reachability stated. Concrete step 3 assertions. Error classes stated. Prefix `c2a3b-`. `expect_capture` is unaffected because each `neg-*` task has a fresh key, so both ordinals are 1 |
+| Re-audit of revision 2, Major A: a `packet` join is not unique; the outcome name and level were undefined; partial matches were not classified | VALID experimental notes carry `receipt_sha256`. §4 now uses typed note outcomes `NOTED`, `ABSENT` and `CONFLICTING`, each with its arm effect and reason |
+| Re-audit Major B: a backslash-n bytes literal breaks the non-raw script string | Use `chr(10).encode()` |
+| Re-audit Nits: `visit.VISIT`; note contents; the meaning of `notes`; batch test imports; patch signature; thread wording; superseded introduction tests; the C2a "visit ordinal" mapping | All are stated in revision 3 |
 
 ### C2a.3a source discovery and bounded refinement
 
