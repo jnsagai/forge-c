@@ -637,6 +637,7 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
 
 def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, expected_version, *, has_effect=False):
     from forge_factory.afo import private_prepared_launch as prepared
+    from forge_factory.afo.private_pre_send_closure import _read_predecessor
 
     protected = _historical_fingerprint(root, detail, journal, envelope)
     launch = root / "intake/launch.json"
@@ -646,31 +647,29 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
         assert custody.control["mode"] == "STOPPED" and custody.control["epoch"] > custody.owner.evidence.operations_epoch
         revision = prepared._revision(os.fstat(custody.fd))
         queue = Path(f"/proc/self/fd/{custody.owner.directory}") / "private-prepared.sqlite3"
-        with prepared._private_connection(queue, revision[:2], readonly=True) as reader:
-            reader.execute("BEGIN")
-            assert custody.owner._check_queue(reader, custody.marker) == expected_version
-            orders = reader.execute("SELECT order_id, state FROM afo_work_orders").fetchall()
-            assert [tuple(row) for row in orders] == [(custody.owner.evidence.order_id, "QUEUED" if expected_version == 10 else "ADMITTED")]
-            attempt_id = f"{orders[0]['order_id']}-a1"
-            claims = reader.execute("SELECT record FROM afo_execution_evidence WHERE kind=?",
-                                    (prepared.PRIVATE_CLAIM_KIND,)).fetchall()
-            assert len(claims) == (expected_version != 10)
-            nonce = json.loads(claims[0][0])["nonce"] if claims else None
-
-        def verify_journal(cre):
-            SideEffectJournal.verify_private_pre_send_absent(cre, attempt_id, nonce)
-
         try:
-            prepared._read_private_journal(custody.journal, verify_journal)
+            with (prepared._private_connection(queue, revision[:2], readonly=True) as reader,
+                  prepared._retained_private_journal(custody.journal) as cre):
+                reader.execute("BEGIN")
+                version = custody.owner._check_queue(reader, custody.marker)
+                assert version == expected_version
+                projection = _read_predecessor(custody, reader, cre, version)
         except RecoveryError as exc:
             assert has_effect and str(exc) == "PRIVATE_LAUNCH_HISTORY_CONFLICT", str(exc)
+            observed = None
         else:
-            assert not has_effect
+            assert not has_effect and (projection.claim is None) == (version == 10)
+            assert projection.order["order_id"] == custody.owner.evidence.order_id
+            assert projection.order["state"] == ("QUEUED" if version == 10 else "ADMITTED")
+            observed = {"claim": projection.claim is not None, "reservation": projection.reservation is not None,
+                        "dispatch_intent": bool(projection.reservation and projection.reservation["intent_sha256"]),
+                        "transfer": bool(projection.reservation and projection.reservation["send_fence_sha256"]),
+                        "binding": projection.binding["state"] if projection.binding else None}
         custody.verify(revision)
     assert _historical_fingerprint(root, detail, journal, envelope) == protected
     return {"prepared_manifest_schema": sealed["schema"], "ended_predecessor_version": expected_version,
             "ended_same_source_custody_verified": True, "ended_cre_attempt_namespace_absent": not has_effect,
-            "ended_predecessor_preserved": True}
+            "ended_predecessor_preserved": True, "ended_predecessor_projection": observed}
 
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,

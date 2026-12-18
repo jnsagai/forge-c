@@ -2115,15 +2115,20 @@ def _read_live_send_scope(owner, fd, marker, receipt=None, *, require_live, allo
     return projection, interval
 
 
-def _read_private_journal(journal, inspect):
+@contextmanager
+def _retained_private_journal(journal):
     journal.check_names()
     with _private_connection(journal.path, journal.custody.journal_id, readonly=True) as reader:
         reader.execute("BEGIN")
         journal.check_schema(reader, include_audit=True)
-        result = inspect(reader)
+        yield reader
         journal.check_names()
     journal.check_names()
-    return result
+
+
+def _read_private_journal(journal, inspect):
+    with _retained_private_journal(journal) as reader:
+        return inspect(reader)
 
 
 def _verify_pending_launch(journal, binding, cre_policy):
