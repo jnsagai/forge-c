@@ -308,3 +308,39 @@ def test_grouped_preparation_passes_both_frozen_renderers(tmp_path, monkeypatch)
                                              binding_id=binding.binding_id, render_context=toml_context)
     assert config.read_text() == expected_toml
     assert "ambient-intent.json" not in expected_toml and "18099" not in expected_graph
+
+
+def test_grouped_native_source_contract_fixes_private_cpu_and_render_fields():
+    from copy import deepcopy
+    from jsonschema import Draft202012Validator
+    from forge_factory.common import REPO_ROOT
+
+    schema = json.loads((REPO_ROOT / "specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/grouped-native-source.schema.json").read_bytes())
+    Draft202012Validator.check_schema(schema)
+    validator = Draft202012Validator(schema)
+    pin = "b" * 64
+    doc = {
+        "schema": "forge-c/grouped-native-source/1", "work_order": "WO-CPU-FIXTURE", "phase": "SWE.3", "purpose": "ASPICE_ONLY",
+        "factory_revision": "a" * 40, "profile": "cpu", "profile_sha256": pin, "author_model": "fixture-author",
+        "predecessor": "WO-FROZEN-SWE2", "input_receipt": pin, "order_sha256": pin,
+        "example": "fixture-module", "example_sha256": pin, "driver_class": "FIXTURE", "driver": "fixture driver",
+        "target": {"part_number": "fixture"}, "quality": {"fixture": True},
+        "source_worktree": "/private/runs/WO-CPU-FIXTURE", "workspace": "/private/stack/state/workorders/WO-CPU-FIXTURE/workspace",
+        "files": {key: pin for key in ("order", "workspace_manifest", "graph", "toml", "hook_binding")},
+        "graph_render": {"python": "/private/venv/bin/python", "variables": {
+            "PYTHONPATH": "/private/runs/WO-CPU-FIXTURE/factory/python", "FORGE_REPO_ROOT": "/private/runs/WO-CPU-FIXTURE",
+            "FORGE_LRTX_PROFILE": "cpu", "FORGE_STATE_DIR": "/private/stack/state", "FORGE_DATA_ROOT": "/private/stack",
+            "FORGE_LRTX_GATEWAY_URL": "http://127.0.0.1:18080/v1", "PATH": "/usr/bin"}},
+        "toml_render": {"python": "/private/venv/bin/python", "path": "/usr/bin", "variables": {
+            "PYTHONPATH": "/private/runs/WO-CPU-FIXTURE/factory/python", "FORGE_STATE_DIR": "/private/stack/state",
+            "FORGE_DATA_ROOT": "/private/stack", "FORGE_AFO_QUEUE_SCOPE": "line-local", "FORGE_OPERATIONS_INTENT": "/private/stack/intent.json"}},
+    }
+    assert validator.is_valid(doc)
+    for key, invalid in (("profile", "gpu"), ("phase", "SWE.2"), ("workspace", "relative"), ("example_sha256", "unknown")):
+        assert not validator.is_valid({**doc, key: invalid})
+    changed = deepcopy(doc)
+    changed["files"].pop("hook_binding")
+    assert not validator.is_valid(changed)
+    changed = deepcopy(doc)
+    changed["toml_render"]["variables"]["FORGE_OWNER_DEVELOPMENT_RECORD"] = "/foreign/record"
+    assert not validator.is_valid(changed)

@@ -1,0 +1,249 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "forge-c/grouped-native-source/1",
+  "title": "Protected grouped native source receipt",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "forge-c/grouped-native-source/1"
+    },
+    "work_order": {
+      "type": "string",
+      "pattern": "^WO-[A-Za-z0-9][A-Za-z0-9-]{2,120}$"
+    },
+    "phase": {
+      "const": "SWE.3"
+    },
+    "purpose": {
+      "const": "ASPICE_ONLY"
+    },
+    "factory_revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "profile": {
+      "const": "cpu"
+    },
+    "profile_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "author_model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "predecessor": {
+      "type": "string",
+      "pattern": "^WO-[A-Za-z0-9][A-Za-z0-9-]{2,120}$"
+    },
+    "input_receipt": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "order_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "example": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$"
+    },
+    "example_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "driver_class": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "driver": {
+      "type": "string",
+      "minLength": 1
+    },
+    "target": {
+      "type": "object",
+      "minProperties": 1
+    },
+    "quality": {
+      "type": "object",
+      "minProperties": 1
+    },
+    "source_worktree": {
+      "type": "string",
+      "pattern": "^/[^\\x00]+$"
+    },
+    "workspace": {
+      "type": "string",
+      "pattern": "^/[^\\x00]+$"
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "order": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "workspace_manifest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "graph": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "toml": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "hook_binding": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      },
+      "required": [
+        "order",
+        "workspace_manifest",
+        "graph",
+        "toml",
+        "hook_binding"
+      ]
+    },
+    "graph_render": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "python": {
+          "type": "string",
+          "pattern": "^/[^\\x00]+$"
+        },
+        "variables": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "PYTHONPATH": {
+              "type": "string",
+              "pattern": "^/[^\\x00]+$"
+            },
+            "FORGE_REPO_ROOT": {
+              "type": "string",
+              "pattern": "^/[^\\x00]+$"
+            },
+            "FORGE_STATE_DIR": {
+              "type": "string",
+              "pattern": "^/[^\\x00]+$"
+            },
+            "FORGE_DATA_ROOT": {
+              "type": "string",
+              "pattern": "^/[^\\x00]+$"
+            },
+            "FORGE_LRTX_PROFILE": {
+              "const": "cpu"
+            },
+            "FORGE_LRTX_GATEWAY_URL": {
+              "type": "string",
+              "minLength": 1
+            },
+            "FORGE_LRTX_CONTEXT_TOKENS": {
+              "type": "string",
+              "minLength": 1
+            },
+            "PATH": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "PYTHONPATH",
+            "FORGE_REPO_ROOT",
+            "FORGE_LRTX_PROFILE",
+            "FORGE_STATE_DIR",
+            "FORGE_DATA_ROOT",
+            "FORGE_LRTX_GATEWAY_URL",
+            "PATH"
+          ]
+        }
+      },
+      "required": [
+        "python",
+        "variables"
+      ]
+    },
+    "toml_render": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "python": {
+          "type": "string",
+          "pattern": "^/[^\\x00]+$"
+        },
+        "variables": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "PYTHONPATH": {
+              "type": "string",
+              "pattern": "^/[^\\x00]+$"
+            },
+            "FORGE_DATA_ROOT": {
+              "type": "string",
+              "pattern": "^/[^\\x00]+$"
+            },
+            "FORGE_STATE_DIR": {
+              "type": "string",
+              "pattern": "^/[^\\x00]+$"
+            },
+            "FORGE_OPERATIONS_INTENT": {
+              "type": "string",
+              "pattern": "^/[^\\x00]+$"
+            },
+            "FORGE_AFO_QUEUE_SCOPE": {
+              "const": "line-local"
+            }
+          },
+          "required": [
+            "PYTHONPATH",
+            "FORGE_DATA_ROOT",
+            "FORGE_STATE_DIR",
+            "FORGE_OPERATIONS_INTENT",
+            "FORGE_AFO_QUEUE_SCOPE"
+          ]
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "python",
+        "variables",
+        "path"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "work_order",
+    "phase",
+    "purpose",
+    "factory_revision",
+    "profile",
+    "profile_sha256",
+    "author_model",
+    "predecessor",
+    "input_receipt",
+    "order_sha256",
+    "example",
+    "example_sha256",
+    "driver_class",
+    "driver",
+    "target",
+    "quality",
+    "source_worktree",
+    "workspace",
+    "files",
+    "graph_render",
+    "toml_render"
+  ]
+}
