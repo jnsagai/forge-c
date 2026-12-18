@@ -222,7 +222,7 @@ def test_selected_control_queue_and_named_sidecar_are_fenced(tmp_path):
             prepared._require_private_stop_selection(custody, selected_cold)
         assert sidecar.read_bytes() == b"changed"
         sidecar.unlink()
-        queue.write_bytes(b"altered queue")
+        queue.write_bytes(b"altered queue image")
         with pytest.raises(Refused, match=stop.SELECTION_CHANGED):
             prepared._require_private_stop_selection(custody, selected)
         selected = prepared._private_stop_selection(custody)

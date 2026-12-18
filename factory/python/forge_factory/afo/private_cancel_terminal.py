@@ -259,9 +259,10 @@ def finalize_cancel_terminal(source, custody, worker_ref, selected, revision, ma
         _require(expected_run_id is None or result["run_id"] == expected_run_id)
         return result
     _require(selected == cancel_schema.VERSION)
-    _check_named_queue(custody, revision, allow_cold=True)
+    _check_named_queue(custody, revision, allow_cold=expected_run_id is None)
     journal = stack.enter_context(prepared._retained_private_journal(custody.journal))
-    cold = _recover_cold(stack, source, custody, worker_ref, journal, revision, expected_version=cancel_schema.VERSION)
+    cold = (_recover_cold(stack, source, custody, worker_ref, journal, revision, expected_version=cancel_schema.VERSION)
+            if expected_run_id is None else None)
     with _read_selected_image(custody, revision) as (reader, version):
         _require(version == cancel_schema.VERSION)
         history = _read_history(reader, version)

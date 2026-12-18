@@ -872,7 +872,7 @@ def finalize_ended_private_native(root, source, envelope, worker_grant, *, expec
             if selected in (CANCEL_VERSION, cancel_schema.VERSION):
                 return finalize_cancel_terminal(source, custody, worker_grant, selected, revision, mark_committed, stack,
                                                 expected_run_id=expected_run_id)
-            cold = _recover_ended_cold(source, custody, worker_grant, stack)
+            cold = _recover_ended_cold(source, custody, worker_grant, stack) if expected_run_id is None else None
             revision = _revision(os.fstat(fd))
             with _read_image(owner, fd, marker, allow_ended=True, allow_unadopted=True) as (reader, version):
                 if version == PRIVATE_ENDED_SETTLEMENT_VERSION:
