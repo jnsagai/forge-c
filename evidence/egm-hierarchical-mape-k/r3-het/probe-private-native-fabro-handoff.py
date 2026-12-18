@@ -4031,7 +4031,8 @@ def checked_post(self, run_id, *, timeout_s):
         raise FabroUnavailable("BOUNDED_CANCEL_TRANSPORT_UNAVAILABLE")
     return response
 FabroClient.bounded_cancel = checked_post
-if fault in ("before-intent-commit", "intent-commit-unknown", "before-result-commit", "result-commit-unknown"):
+if fault in ("before-intent-commit", "intent-commit-unknown", "before-result-commit", "result-commit-unknown",
+             "after-result-commit-exit"):
     connection = prepared._private_connection
     class CommitFault:
         def __init__(self, inner):
@@ -4043,6 +4044,8 @@ if fault in ("before-intent-commit", "intent-commit-unknown", "before-result-com
                 if fault.startswith("before-"):
                     interrupt(93 if posts else 92)
                 self.inner.execute(sql, *args)
+                if fault == "after-result-commit-exit":
+                    interrupt(94)
                 raise AttributeError("fixture committed before capture")
             return self.inner.execute(sql, *args)
     @contextmanager
@@ -4115,7 +4118,7 @@ raise SystemExit(status)
     reply = json.loads(run.stdout) if run.stdout else None
     diagnostics = json.loads(run.stderr.splitlines()[-1]) if run.stderr.splitlines() and run.stderr.splitlines()[-1].startswith("{") else {}
     assert run.returncode == expected, (fault, run.returncode, reply, diagnostics, run.stderr[-1200:] if not diagnostics else "")
-    if expected in (91, 92, 93):
+    if expected in (91, 92, 93, 94):
         count_path = root / "cancel-fault-count.json"
         diagnostics = json.loads(count_path.read_bytes())
         count_path.unlink()
@@ -4135,6 +4138,11 @@ def rehearse_private_cancel_dialect(root, detail, journal, envelope, intent, ins
     chosen = observe_run(instance, expected, token=primary[2], returned_id=native["native_run"])
     assert chosen.native_state == "running"
     assert not (detail / "stages/intake.json").exists()
+    active_refusal = None
+    if durable == "unadopted":
+        active_refusal, trace = _invoke_durable_cancel(executable, root, envelope, journal, before, expected=1)
+        assert "rejected" in active_refusal and trace["posts"] == 0
+        assert snapshot("after-active-authority-cancel-refusal") == before
     if durable == "cause-change":
         (root / "authority/revoked.txt").write_text(FIXTURE_WORKER_GRANT + "\n")
     else:
@@ -4227,6 +4235,11 @@ def rehearse_private_cancel_dialect(root, detail, journal, envelope, intent, ins
             response, transport = invoke("before-result-commit", 93)
             assert response is None and transport["posts"] == 1
             assert queue_path.with_name(queue_path.name + "-journal").read_bytes()[:12] == bytes(12)
+        elif durable == "result-postcommit":
+            response, transport = invoke("after-result-commit-exit", 94)
+            assert response is None and transport["posts"] == 1
+            expect_held_ordinal(1, 1)
+            assert not queue_path.with_name(queue_path.name + "-journal").exists()
         elif durable in ("provider-before-result", "token-before-result"):
             response, transport = invoke(durable, 2)
             assert response["reason"] == "CUSTODY_CHANGED" and transport["posts"] == 1
@@ -4244,7 +4257,7 @@ def rehearse_private_cancel_dialect(root, detail, journal, envelope, intent, ins
             fixture_cleanup = True
         else:
             response, transport = invoke()
-        if durable not in ("cap", "result-commit", "lost-response", "result-precommit", "provider-before-result", "token-before-result"):
+        if durable not in ("cap", "result-commit", "lost-response", "result-precommit", "result-postcommit", "provider-before-result", "token-before-result"):
             assert response == {"status": "CANCEL_ACKNOWLEDGED", "reason": "HTTP_202", "ordinal": ordinal, "run_id": chosen.run_id}, (response, transport)
         if not fixture_cleanup:
             assert total_posts == 1 and transport["provider_connections"] == 0
@@ -4313,6 +4326,8 @@ def rehearse_private_cancel_dialect(root, detail, journal, envelope, intent, ins
                       cancel_result_sha256=new_rows[-1][3] if has_result else None, cancel_lease_held=True,
                       cancel_business_rows_unchanged=True, cancel_fixture_cleanup_post=fixture_cleanup,
                       cancel_spent_ordinals=ordinal, cancel_controls=arms)
+        if active_refusal is not None:
+            report["cancel_active_authority_refusal"] = active_refusal
         assert sha256_file(root / "cli-home/.fabro/auth.json") == auth_sha
     else:
         assert _historical_fingerprint(root, detail, journal, envelope) == protected and after == before
@@ -4774,7 +4789,7 @@ def main():
                                                                    "confirmation", "expired", "revoked-product", "revoked-worker"))
     exercise.add_argument("--private-native-cancel-dialect", action="store_true")
     exercise.add_argument("--private-native-cancel-proof", choices=("unadopted", "adopted", "precommit", "before-post",
-                                                                    "intent-commit", "result-precommit", "result-commit",
+                                                                    "intent-commit", "result-precommit", "result-postcommit", "result-commit",
                                                                     "lost-response", "cause-change", "cap", "provider-before-post",
                                                                     "provider-before-result", "token-before-result"))
     writer_controls = parser.add_mutually_exclusive_group()
