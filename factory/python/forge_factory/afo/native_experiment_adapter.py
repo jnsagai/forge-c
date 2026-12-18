@@ -1,6 +1,9 @@
 """Trusted SWE.3 adapter between original product authority and visit evidence."""
 from __future__ import annotations
 
+import os
+import re
+import stat
 from pathlib import Path
 
 from ..common import data_root, state_dir
@@ -9,6 +12,9 @@ from . import native_experiment_visit as visit, native_request_provenance as pro
 from .durable import Refused, canonical, digest, strict_json
 
 CODE = "NATIVE_EXPERIMENT_REQUEST_SCOPE_CHANGED"
+BINDING = ".forge-run/durable-binding.json"
+BINDING_LIMIT = 16384
+REVISION = re.compile(r"[0-9]+")
 
 
 def _require(condition, code=CODE):
@@ -81,6 +87,101 @@ def _workspace_job(ws):
         raise Refused(CODE) from None
 
 
+def _rework_read(path, limit):
+    """Bounded owner-controlled single-link regular file, parsed with the same bound; returns (value, raw, revision)."""
+    from .fault_observer import read_bytes
+    from .private_prepared_launch import _revision
+
+    before = os.lstat(path)
+    _require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1 and before.st_uid == os.getuid()
+             and before.st_mode & 0o022 == 0)
+    raw = read_bytes(path, limit)
+    value = strict_json(raw, limit)
+    _require(_revision(os.lstat(path)) == _revision(before))
+    return value, raw, _revision(before)
+
+
+def _rework_dir(path):
+    from .private_prepared_launch import _revision
+
+    info = os.lstat(path)
+    _require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and info.st_mode & 0o022 == 0)
+    return _revision(info)
+
+
+def _revision_name(name):
+    return type(name) is str and REVISION.fullmatch(name) is not None and int(name) >= 1 \
+        and name == f"{int(name):05d}"
+
+
+def _verify_rework_workspace(ws: Path, origin: Path, binding: dict, order_sha256: str) -> None:
+    """C2a.3a checks 1-7: a native rework candidate copied from the original registered workspace.
+
+    Authority is the original binding already verified by `_workspace_job(origin)`; the copy is only compared."""
+    from .fault_observer import MAX_BYTES
+    from ..lrtx.swe2_acceptance import identity
+
+    try:
+        # 1. Literal canonical paths.
+        _require(origin.is_absolute() and os.path.realpath(origin) == str(origin))
+        detail = origin.parent / "detailed-design"
+        _require(os.path.realpath(detail) == str(detail))
+        _require(str(ws.parent.parent) == str(detail / "revisions") and ws.name == "workspace"
+                 and _revision_name(ws.parent.name) and os.path.realpath(ws) == str(ws))
+        number = int(ws.parent.name)
+        # 2. Owner-controlled directories without symlinks.
+        directories = [detail, detail / "stages", detail / "revisions", ws.parent, ws, ws / ".forge-run"]
+        seen = {str(path): _rework_dir(path) for path in directories}
+        files = {}
+
+        def read(path, limit):
+            value, raw, revision = _rework_read(path, limit)
+            files[str(path)] = revision
+            return value, raw
+
+        # 3. The original binding bytes.
+        _, raw = read(origin / BINDING, BINDING_LIMIT)
+        _require(raw == canonical(binding))
+        # 4. The selected candidate in the sealed rework state, or the first candidate from the reviewed stage.
+        progress = detail / "rework-progress.json"
+        if os.path.lexists(progress):
+            state, _ = read(progress, MAX_BYTES)
+            _require(type(state) is dict and "seal" in state
+                     and identity({k: v for k, v in state.items() if k != "seal"}) == state["seal"]
+                     and state["order"] == order_sha256 and type(state["history"]) is list
+                     and number == len(state["history"]) + 1)
+            root, baseline = state["root"], state["baseline"]
+            if root != "":
+                parts = root.split("/") if type(root) is str else []
+                _require(len(parts) == 3 and parts[0] == "revisions" and parts[2] == "detailed-design"
+                         and _revision_name(parts[1]) and int(parts[1]) < number)
+            _require(type(baseline) is str and baseline != "")
+        else:
+            _require(number == 1)
+            wrapper, _ = read(detail / "stages/independent_review.json", MAX_BYTES)
+            _require(type(wrapper) is dict and wrapper["order"] == order_sha256
+                     and wrapper["sha256"] == identity(wrapper["evidence"])
+                     and type(wrapper["evidence"]["baseline"]) is str)
+            root, baseline = "", wrapper["evidence"]["baseline"]
+        # 5. The copy marker names the exact parent workspace and baseline.
+        parent = str(origin) if root == "" else str(detail / root).removesuffix("/detailed-design") + "/workspace"
+        marker, _ = read(ws.parent / "copy-complete.json", MAX_BYTES)
+        _require(marker == {"source": parent, "baseline": baseline})
+        # 6. The copied binding is byte-identical to the original and keeps its 0400 mode.
+        _, copied = read(ws / BINDING, BINDING_LIMIT)
+        _require(copied == canonical(binding) and os.lstat(ws / BINDING).st_mode & 0o777 == 0o400)
+        # 7. Nothing used changed while it was checked.
+        from .private_prepared_launch import _revision
+
+        _require(all(_revision(os.lstat(path)) == revision for path, revision in seen.items()))
+        _require(all(_revision(os.lstat(path)) == revision for path, revision in files.items()))
+        _require(os.path.lexists(progress) == (str(progress) in files))
+    except Refused:
+        raise Refused(CODE) from None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        raise Refused(CODE) from None
+
+
 def _static_scope(store, job, role, model, observer):
     try:
         return _derive_scope(store, job, role, model, observer)
@@ -142,18 +243,28 @@ def _record_pre_registration_refusal(store, job, packet, task_key, request_id, e
         _require(row is not None and row[0] == digest(value))
 
 
-def prepare_sender(ws, task_key, packet, request_id):
-    """Allocate the visit before the native task writes its in-flight note."""
-    store, job, _ = _workspace_job(ws)
+def prepare_sender(ws, task_key, packet, request_id, *, origin_ws=None):
+    """Allocate the visit before the native task writes its in-flight note.
+
+    `origin_ws` (C2a.3a) names the original registered workspace of a native rework candidate `ws`; execution
+    authority is always read from the original binding."""
+    rework = (isinstance(origin_ws, (str, Path)) and str(origin_ws) != str(ws)
+              and (Path(origin_ws) / BINDING).is_file())
+    store, job, binding = _workspace_job(Path(origin_ws) if rework else ws)
     if job is None:
         return None
     try:
         dynamic = _packet_fields(packet, task_key, request_id)
         static = _static_scope(store, job, packet["role"], packet["model"], provenance.SENDER)
         _require((packet.get("skill") or {}).get("sha256") == static["skill_sha256"])
+        if rework:
+            _verify_rework_workspace(Path(ws), Path(origin_ws), binding, static["order_sha256"])
         path = evidence_directory(data_root(), job)
         scope = visit.register(path, {**static, **dynamic})
-        return {"scope": scope, "root": str(path)}
+        result = {"scope": scope, "root": str(path)}
+        if rework:
+            result.update(origin_workspace=str(origin_ws), request_workspace=str(ws))
+        return result
     except Refused as exc:
         _record_pre_registration_refusal(store, job, packet, task_key, request_id, exc)
         raise
@@ -161,7 +272,16 @@ def prepare_sender(ws, task_key, packet, request_id):
 
 def capture_sender(ws, packet, registration, raw, *, nonce):
     """Capture the exact bytes that urllib will send, against the original visit."""
-    store, job, binding = _workspace_job(ws)
+    keys = set(registration) if type(registration) is dict else set()
+    if keys == {"scope", "root"}:
+        origin = None
+    elif (keys == {"scope", "root", "origin_workspace", "request_workspace"}
+          and type(registration["origin_workspace"]) is str and type(registration["request_workspace"]) is str
+          and registration["request_workspace"] == str(ws)):
+        origin = Path(registration["origin_workspace"])
+    else:
+        raise Refused(CODE)
+    store, job, binding = _workspace_job(origin if origin is not None else ws)
     _require(job is not None and binding["nonce"] == nonce)
     scope = provenance._validate_scope(registration["scope"])
     path = evidence_directory(data_root(), job)
@@ -170,6 +290,8 @@ def capture_sender(ws, packet, registration, raw, *, nonce):
     dynamic = _packet_fields(packet, scope["task_key"], scope["request_id"])
     _require(scope == {**static, **dynamic, "visit": scope["visit"]}
              and (packet.get("skill") or {}).get("sha256") == scope["skill_sha256"])
+    if origin is not None:
+        _verify_rework_workspace(Path(ws), origin, binding, static["order_sha256"])
     return visit.capture(path, scope, provenance.SENDER, raw, nonce=nonce)
 
 

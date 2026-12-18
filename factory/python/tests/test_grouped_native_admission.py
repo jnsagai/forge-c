@@ -1,5 +1,6 @@
 """Model-free signed Line integration using an ephemeral fixture owner and real queue."""
 from copy import deepcopy
+import json
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
@@ -260,6 +261,8 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
             # experimental descriptor ancestry or visit allocation.
             run_dir.chmod(0o755)
             assert native_experiment_adapter.prepare_sender(workspace, "fixture-task", {}, "fixture-request") is None
+            assert native_experiment_adapter.prepare_sender(workspace, "fixture-task", {}, "fixture-request",
+                                                            origin_ws=workspace) is None
         finally:
             run_dir.chmod(0o700)
             (run_dir / "durable-binding.json").unlink()
@@ -344,7 +347,7 @@ if mode == "bind":
         client=SimpleNamespace(get_run=lambda _: {"labels": payload["labels"]}))
     assert observed == {"job_id": job_id, "nonce": job["nonce"]}
     assert Executions(store).get(job_id)["native_run_ids"] == [native_id]
-else:
+elif mode == "restart":
     # A separate interpreter reopens the original job, scope and mission.
     assert R.valid_job(job, store, runtime=True)
     assert product_job.from_native(store, native_id) == {"job_id": job_id, "nonce": job["nonce"]}
@@ -470,6 +473,277 @@ else:
                        (scope["task_key"] + ".visit-1.json")).read_text())
     assert note["request_id"] == scope["request_id"] and note["refusal_code"] == "cost_cap"
     refused(lambda: visit.join(evidence, scope), {visit.INCOMPLETE})
+else:
+    # C2a.3a: native rework candidates copied from the original registered workspace by the real
+    # write_stage/copy_candidate. Measured production candidate trees are owner-only (2700
+    # directories, 0600 files); the umask reproduces that here.
+    import shutil
+    from hashlib import sha256
+    from forge_factory.afo import native_experiment_adapter as adapter, native_experiment_visit as visit
+    from forge_factory.afo import native_request_provenance as provenance
+    from forge_factory.lrtx import swe3_tasks, swe3_order, swe3_rework
+    from forge_factory.lrtx.swe2_acceptance import identity
+    from forge_factory.llm_gateway import sanitize_request
+    os.umask(0o077)
+    assert R.valid_job(job, store, runtime=True)
+    native_runtime.observe_identity = lambda *a, **k: {
+        "native_run_id": native_id, "native_instance_sha256": "e" * 64}
+    root = state_dir().parent
+    evidence = adapter.evidence_directory(root, job)
+    selected_profile = load_profile("cpu")
+    observed, registrations, after_prepare = [], [], []
+
+    def exchange(req, timeout):
+        raw = req.data
+        original = json.loads(raw)
+        wire_binding = original.pop("forge_execution")
+        body = sanitize_request(original, role=wire_binding["role"],
+                                policy=selected_profile["gateway"]["reasoning"])
+        scope = adapter.receive(store, wire_binding, body, raw)
+        assert visit.join(evidence, scope)["body_sha256"] == sha256(raw).hexdigest()
+        assert adapter.recheck_receiver(store, wire_binding, body, scope)["body_sha256"] == sha256(raw).hexdigest()
+        measurement = {"sha256": digest(body), "input_tokens": 8, "provider_instance_sha256": digest(None)}
+        reserved = request_admission.reserve(store, wire_binding, body, eff=eff, measurement=measurement)
+        assert request_admission.start(store, reserved, body)["state"] == "SENT"
+        request_admission.reconcile(store, wire_binding["request_id"],
+            {"prompt_tokens": 8, "completion_tokens": 2, "prompt_cache_hit_tokens": 0}, completed=True)
+        observed.append(scope)
+        return io.BytesIO(canonical({"choices": [{"message": {"content": '{"answer":"fixture"}'},
+            "finish_reason": "stop"}], "usage": {"prompt_tokens": 8, "completion_tokens": 2}}))
+
+    urllib.request.urlopen = exchange
+    prepare = adapter.prepare_sender
+
+    def recording(*args, **kwargs):
+        result = prepare(*args, **kwargs)
+        if after_prepare:
+            result = after_prepare.pop()(result)
+        registrations.append(result)
+        return result
+
+    adapter.prepare_sender = recording
+    origin = Path(job["workspace"])
+    detail = origin.parent / "detailed-design"
+    order = swe3_order.load_order(detail)
+    criteria = order["criteria_sha256"]
+
+    def perform(work, task, role="author", runner_origin=origin):
+        runner = swe3_tasks.TaskRunner(work, detail, "cpu", criteria, native_origin=runner_origin)
+        return runner.perform(role, task, "Return the fixture value.", [],
+                              swe3_tasks.obj(answer={"type": "string"}), lambda answer: [], reserve=128)
+
+    def positive(work, label):
+        for role in ("author", "inspector"):
+            before = len(observed)
+            assert perform(work, label + "-" + role, role)["answer"] == {"answer": "fixture"}
+            assert len(observed) == before + 1
+            scope, registration = observed[-1], registrations[-1]
+            assert set(registration) == {"scope", "root", "origin_workspace", "request_workspace"}
+            assert registration["origin_workspace"] == str(origin) and registration["request_workspace"] == str(work)
+            assert registration["scope"]["request_id"] == scope["request_id"] and scope["role"] == "swe3-" + role
+            static = adapter._static_scope(store, job, scope["role"], scope["model_id"], provenance.SENDER)
+            assert {key: scope[key] for key in static} == static
+
+    def evidence_row(request_id):
+        with store.tx() as c:
+            return c.execute("SELECT kind FROM afo_execution_evidence WHERE job_id=? AND kind=?",
+                (job["job_id"], "NATIVE_EXPERIMENT_PRE_REGISTRATION_REFUSAL:" + request_id)).fetchall()
+
+    def ledger_row(request_id):
+        with store.tx() as c:
+            return c.execute("SELECT request_id FROM afo_request_ledger WHERE request_id=?", (request_id,)).fetchall()
+
+    def rewrite(path, raw):
+        mode = path.stat().st_mode & 0o777
+        path.chmod(0o600)
+        path.write_bytes(raw)
+        path.chmod(mode)
+
+    def sealed(value):
+        body = {key: item for key, item in value.items() if key != "seal"}
+        return canonical({**body, "seal": identity(body)})
+
+    # Candidate 1: no rework state yet; the reviewed stage wrapper is larger than 16 KiB.
+    for name in ("decomposition", "detailed_design", "specification"):
+        if not (detail / "stages" / (name + ".json")).exists():
+            swe3_rework.write_stage(detail, order, name, {"fixture": name})
+    swe3_rework.write_stage(detail, order, "independent_review", {"baseline": "baseline-0", "padding": "x" * 20000})
+    assert (detail / "stages/independent_review.json").stat().st_size > 16384
+    assert not (detail / "rework-progress.json").exists()
+    work1, _ = swe3_rework.copy_candidate(origin, detail, {"root": "", "baseline": "baseline-0"}, 1)
+    positive(work1, "rework-1")
+    # Candidate 2: sealed rework state names candidate 1 as the parent.
+    progress = {"order": order["order_sha256"], "initial": "0" * 64, "history": [{"decision_sha256": "1" * 64}],
+                "root": "revisions/00001/detailed-design", "baseline": "baseline-1", "unproductive": 0, "target": None}
+    swe3_tasks.save(detail / "rework-progress.json", {**progress, "seal": identity(progress)})
+    work2, _ = swe3_rework.copy_candidate(origin, detail, {"root": progress["root"], "baseline": "baseline-1"}, 2)
+    positive(work2, "rework-2")
+
+    revision2 = work2.parent
+    progress_path = detail / "rework-progress.json"
+    marker = revision2 / "copy-complete.json"
+    copied = work2 / ".forge-run/durable-binding.json"
+    wrapper = detail / "stages/independent_review.json"
+    saved = {path: path.read_bytes() for path in (progress_path, marker, copied, wrapper)}
+    cases = []
+
+    def expect_prepare(name, work, row, runner_origin=origin):
+        calls = len(observed)
+        try:
+            perform(work, "neg-" + name, runner_origin=runner_origin)
+        except Refused as exc:
+            assert exc.code == adapter.CODE, (name, exc.code)
+        else:
+            raise AssertionError("accepted " + name)
+        activity = json.loads((detail / "activity.json").read_text())
+        assert activity["state"] == "REFUSED_BEFORE_REGISTRATION" and activity["code"] == adapter.CODE, name
+        request_id = activity["request_id"]
+        refused(lambda: visit.lookup(evidence, request_id), {visit.INCOMPLETE})
+        assert bool(evidence_row(request_id)) is row, name
+        assert not ledger_row(request_id) and len(observed) == calls, name
+
+    def expect_capture(name, work):
+        calls, count = len(observed), len(registrations)
+        try:
+            perform(work, "neg-" + name)
+        except ValueError as exc:
+            assert "CALL_REFUSED:" + adapter.CODE in str(exc), (name, str(exc)[:400])
+        else:
+            raise AssertionError("accepted " + name)
+        scope = registrations[count]["scope"]
+        assert visit.lookup(evidence, scope["request_id"]) == scope, name
+        note = json.loads((detail / "tasks" / ("neg-" + name) /
+                           (scope["task_key"] + ".visit-" + str(scope["visit"]) + ".json")).read_text())
+        assert note["request_id"] == scope["request_id"] and note["refusal_code"] == adapter.CODE, name
+        for observer in (provenance.SENDER, provenance.GATEWAY):
+            assert not (evidence / visit._pin_name(scope["request_id"], observer)).exists(), name
+        assert not ledger_row(scope["request_id"]) and len(observed) == calls, name
+
+    def case(name, mutate, restore, check):
+        try:
+            mutate()
+            check(name)
+        finally:
+            restore()
+            after_prepare.clear()
+        for path, raw in saved.items():
+            assert path.read_bytes() == raw, (name, str(path))
+        positive(work2, "recheck-" + name)
+        cases.append(name)
+
+    def nothing():
+        return None
+
+    def put(path, raw):
+        return lambda: rewrite(path, raw)
+
+    def restore_all():
+        for path, raw in saved.items():
+            if not path.exists():
+                continue
+            if path.read_bytes() != raw:
+                rewrite(path, raw)
+
+    def json_of(path):
+        return json.loads(saved[path])
+
+    # Prepare stage: P1-P11.
+    case("p1-copied-binding-alone", nothing, nothing, lambda n: expect_prepare(n, work2, False, runner_origin=None))
+    foreign = origin.parent / "foreign-origin"
+
+    def make_foreign():
+        (foreign / ".forge-run").mkdir(parents=True, mode=0o700)
+        shutil.copy2(origin / ".forge-run/durable-binding.json", foreign / ".forge-run/durable-binding.json")
+
+    case("p2-foreign-origin", make_foreign, lambda: shutil.rmtree(foreign),
+         lambda n: expect_prepare(n, work2, False, runner_origin=foreign))
+    for spelled in ("2", "000002"):
+        other = revision2.with_name(spelled)
+        case("p3-revision-" + spelled, lambda other=other: revision2.rename(other),
+             lambda other=other: other.rename(revision2),
+             lambda n, other=other: expect_prepare(n, other / "workspace", True))
+    real = revision2.with_name("00002-real")
+
+    def link_revision():
+        revision2.rename(real)
+        revision2.symlink_to(real.name)
+
+    def unlink_revision():
+        revision2.unlink()
+        real.rename(revision2)
+
+    case("p4-symlinked-revision", link_revision, unlink_revision, lambda n: expect_prepare(n, work2, True))
+    for label, directory in (("revision", revision2), ("stages", detail / "stages")):
+        mode = directory.stat().st_mode & 0o7777
+        case("p5-group-writable-" + label, lambda d=directory, m=mode: d.chmod(m | 0o020),
+             lambda d=directory, m=mode: d.chmod(m), lambda n: expect_prepare(n, work2, True))
+    state = json_of(progress_path)
+    for label, raw in (("seal", canonical({**state, "seal": "0" * 64})),
+                       ("order", sealed({**state, "order": "f" * 64})),
+                       ("ordinal", sealed({**state, "history": state["history"] * 2}))):
+        case("p6-progress-" + label, put(progress_path, raw), restore_all, lambda n: expect_prepare(n, work2, True))
+    aside = detail / "rework-progress.json.aside"
+    case("p7-absent-state-second-candidate", lambda: progress_path.rename(aside), lambda: aside.rename(progress_path),
+         lambda n: expect_prepare(n, work2, True))
+    other_order = {**json_of(wrapper), "order": "f" * 64}
+
+    def wrapper_elsewhere():
+        progress_path.rename(aside)
+        rewrite(wrapper, canonical(other_order))
+
+    def wrapper_back():
+        aside.rename(progress_path)
+        restore_all()
+
+    case("p7-wrapper-other-order", wrapper_elsewhere, wrapper_back, lambda n: expect_prepare(n, work1, True))
+    copy_marker = json_of(marker)
+    for label, value in (("baseline", {**copy_marker, "baseline": "baseline-other"}),
+                         ("source", {**copy_marker, "source": str(origin)}),
+                         ("extra-key", {**copy_marker, "extra": True})):
+        case("p8-marker-" + label, put(marker, canonical(value)), restore_all, lambda n: expect_prepare(n, work2, True))
+    hidden = revision2 / "durable-binding.hidden"
+    case("p9-copied-binding-missing", lambda: copied.rename(hidden), lambda: hidden.rename(copied),
+         lambda n: expect_prepare(n, work2, True))
+    case("p9-copied-binding-newline", put(copied, saved[copied] + chr(10).encode()), restore_all,
+         lambda n: expect_prepare(n, work2, True))
+    case("p9-copied-binding-mode", lambda: copied.chmod(0o600), lambda: copied.chmod(0o400),
+         lambda n: expect_prepare(n, work2, True))
+    extra_link = revision2 / "binding.extra-link"
+    case("p10-copied-binding-hard-link", lambda: os.link(copied, extra_link), lambda: extra_link.unlink(),
+         lambda n: expect_prepare(n, work2, True))
+    reader = adapter._rework_read
+
+    def failing_reader(*args, **kwargs):
+        raise ValueError("fixture reader failure")
+
+    case("p11-reader-exception", lambda: setattr(adapter, "_rework_read", failing_reader),
+         lambda: setattr(adapter, "_rework_read", reader), lambda n: expect_prepare(n, work2, True))
+
+    # Capture stage: K1-K3, after prepare_sender has registered the visit.
+    def baseline_after(registration):
+        rewrite(marker, canonical({**copy_marker, "baseline": "baseline-other"}))
+        return registration
+
+    case("k1-marker-after-registration", lambda: after_prepare.append(baseline_after), restore_all,
+         lambda n: expect_capture(n, work2))
+    case("k2-request-workspace", lambda: after_prepare.append(lambda r: {**r, "request_workspace": str(work1)}),
+         nothing, lambda n: expect_capture(n, work2))
+    case("k2-origin-not-string", lambda: after_prepare.append(lambda r: {**r, "origin_workspace": 7}),
+         nothing, lambda n: expect_capture(n, work2))
+    call = swe3_tasks.structured.call
+
+    def moved(*args, **kwargs):
+        token = swe3_tasks.structured.RECOVERY_WORKSPACE.set(work1)
+        try:
+            return call(*args, **kwargs)
+        finally:
+            swe3_tasks.structured.RECOVERY_WORKSPACE.reset(token)
+
+    case("k3-recovery-workspace-moved", lambda: setattr(swe3_tasks.structured, "call", moved),
+         lambda: setattr(swe3_tasks.structured, "call", call), lambda n: expect_capture(n, work2))
+    assert len(cases) == len(set(cases)) == 24, cases
+    print(json.dumps({"mode": mode, "cases": len(cases), "model_calls": 0}))
+    sys.exit(0)
 print(json.dumps({"mode": mode, "model_calls": 0}))
 """
 
@@ -479,10 +753,15 @@ print(json.dumps({"mode": mode, "model_calls": 0}))
         assert actual["binding"] == binding
         Executions(store).dispatch_intent(job["job_id"])
         assert line_recovery_product.claim_for_launch(config, order)["job_id"] == job["job_id"]
-        for mode in ("bind", "restart"):
+        for mode in ("bind", "restart", "rework"):
             result = subprocess.run([str(cfg.python), "-B", "-c", script, order.durable_file, order.durable_sha256, mode],
-                                    cwd=worktree, env=env, text=True, capture_output=True, timeout=160)
+                                    cwd=worktree, env=env, text=True, capture_output=True,
+                                    timeout=600 if mode == "rework" else 160)
             assert result.returncode == 0, result.stderr[-3500:]
+            if mode == "rework":
+                # C2a.3a: two positive candidates, 20 prepare-stage and 4 capture-stage single mutations.
+                assert json.loads(result.stdout.strip().splitlines()[-1]) == {"mode": "rework", "cases": 24,
+                                                                            "model_calls": 0}
         return {"outcome": "LAUNCHED", "fabro_run_id": "01NATIVEFIXTURE"}
 
     invoke = line_recovery_product.launcher(store, cmd, spec, cfg=cfg, launch=fixture_launch)

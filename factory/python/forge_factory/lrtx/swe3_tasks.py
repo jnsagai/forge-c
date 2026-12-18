@@ -110,7 +110,9 @@ def previous_orders(current, previous):
 
 
 class TaskRunner:
-    def __init__(self, ws: Path, run: Path, profile_id: str, criteria_sha: str, previous=None):
+    def __init__(self, ws: Path, run: Path, profile_id: str, criteria_sha: str, previous=None, *, native_origin=None):
+        # C2a.3a: the original registered workspace of a native rework candidate (execution authority only).
+        self.native_origin = native_origin
         self.ws, self.run, self.previous = ws, run, previous
         self.draft_recovery = None
         self.profile = profile.load(profile_id)
@@ -128,6 +130,16 @@ class TaskRunner:
         address = urlparse(self.gateway)
         if address.scheme != "http" or address.hostname not in {"localhost", "127.0.0.1", "::1"}:
             raise ValueError("SWE3_LOCAL_GPU_GATEWAY_REQUIRED")
+
+    def _native_entry(self):
+        """None: no native experiment call. Otherwise the keyword arguments for prepare_sender (C2a.3a)."""
+        binding = ".forge-run/durable-binding.json"
+        if getattr(self, "profile", {}).get("id") != "cpu":
+            return None
+        origin = getattr(self, "native_origin", None)
+        if (self.ws / binding).is_file() or (origin is not None and (Path(origin) / binding).is_file()):
+            return {"origin_ws": origin} if origin is not None else {}
+        return None
 
     def perform(
         self,
@@ -366,7 +378,8 @@ class TaskRunner:
                 raise ValueError(f"SWE3_REPARTITION_REQUIRED:{task}:{budget}")
             note = {"task": task, "role": agent, "model": model, "attempt": first_visit + n, "at": utc_now(), "key": key}
             native_visit = None
-            if getattr(self, "profile", {}).get("id") == "cpu" and (self.ws / ".forge-run/durable-binding.json").is_file():
+            entry = self._native_entry()
+            if entry is not None:
                 import uuid
 
                 from ..afo import native_experiment_adapter
@@ -374,7 +387,7 @@ class TaskRunner:
 
                 request_id = "structured-request-" + uuid.uuid4().hex
                 try:
-                    native_visit = native_experiment_adapter.prepare_sender(self.ws, key, p, request_id)
+                    native_visit = native_experiment_adapter.prepare_sender(self.ws, key, p, request_id, **entry)
                 except Refused as exc:
                     save(self.run / "activity.json", {**note, "attempt": None, "request_id": request_id,
                                                        "state": "REFUSED_BEFORE_REGISTRATION", "code": exc.code})

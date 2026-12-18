@@ -1520,3 +1520,37 @@ def test_stalled_draft_resumes_after_independent_work_without_reopening_approval
     saved = tasks.checked_receipt(receipt, receipt.stem)
     assert saved["answer"] == {"authority": "sealed source"}
     assert not (root / "offline_review.json").is_file()
+
+
+@pytest.mark.parametrize(
+    ("profile_id", "candidate", "origin", "origin_binding", "expected"),
+    [
+        ("gpu", True, True, True, None),
+        ("cpu", True, False, False, {}),
+        ("cpu", True, True, False, "origin"),
+        ("cpu", False, True, True, "origin"),
+        ("cpu", False, True, False, None),
+        ("cpu", False, False, False, None),
+    ],
+)
+def test_native_entry_reaches_the_adapter_only_for_bound_cpu_work(tmp_path, profile_id, candidate, origin,
+                                                                  origin_binding, expected):
+    """C2a.3a: GPU and unbound work never call the native experiment adapter; a candidate names its origin."""
+    work, original = tmp_path / "candidate", tmp_path / "original"
+    for path, present in ((work, candidate), (original, origin_binding)):
+        (path / ".forge-run").mkdir(parents=True)
+        if present:
+            (path / ".forge-run/durable-binding.json").write_text("{}")
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.profile = work, {"id": profile_id}
+    if origin:
+        runner.native_origin = original
+    assert runner._native_entry() == ({"origin_ws": original} if expected == "origin" else expected)
+
+
+def test_native_entry_without_the_attribute_matches_no_origin(tmp_path):
+    (tmp_path / ".forge-run").mkdir()
+    (tmp_path / ".forge-run/durable-binding.json").write_text("{}")
+    runner = object.__new__(tasks.TaskRunner)
+    runner.ws, runner.profile = tmp_path, {"id": "cpu"}
+    assert not hasattr(runner, "native_origin") and runner._native_entry() == {}
