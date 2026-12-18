@@ -48,28 +48,27 @@ def _refusal(operation=None, exc=None):
     return _result(ATTENTION, operation, {"rejected": code})
 
 
-def _select_operation(custody, reader, version, source, worker_grant):
+def _select_operation(custody, reader, version, source, worker_grant, stack):
     if version in (10, 11, 16):
-        return CLOSE
+        return CLOSE, None
     if version in (14, 15, 17, 19):
-        return REPLAY
+        return REPLAY, None
     if version in (13, 18):
-        return CANCEL
+        return CANCEL, None
     if version == 12:
-        with ExitStack() as stack:
-            journal = stack.enter_context(prepared._retained_private_journal(custody.journal))
-            try:
-                private_pre_send_closure._read_predecessor(custody, reader, journal, version)
-            except (Refused, RecoveryError):
-                history = private_native_cancellation._read_history(reader, version)
-                private_native_cancellation._open_scope(stack, source, custody, worker_grant, journal, reader, version, history)
-                return CANCEL
-            return CLOSE
+        journal = stack.enter_context(prepared._retained_private_journal(custody.journal))
+        try:
+            predecessor = private_pre_send_closure._read_predecessor(custody, reader, journal, version)
+        except (Refused, RecoveryError):
+            history = private_native_cancellation._read_history(reader, version)
+            scope = private_native_cancellation._open_scope(stack, source, custody, worker_grant, journal, reader, version, history)
+            return CANCEL, lambda: scope.check(history)
+        return CLOSE, lambda: private_pre_send_closure._recheck_launch_absence(custody, journal, predecessor)
     raise Refused(SCOPE_UNVERIFIED)
 
 
 def _select(root, source, envelope, worker_grant, *, expected_control=None):
-    with prepared._retained_historical_custody(root, source, envelope) as custody:
+    with prepared._retained_historical_custody(root, source, envelope) as custody, ExitStack() as stack:
         selected = prepared._private_stop_selection(custody)
         if expected_control is not None and selected.control_sha256 != expected_control:
             raise Refused(SELECTION_CHANGED)
@@ -79,7 +78,9 @@ def _select(root, source, envelope, worker_grant, *, expected_control=None):
         with private_cancel_terminal._read_selected_image(custody, selected.queue_revision, allow_cold=True) as (reader, version):
             if version in TERMINAL_VERSIONS:
                 custody.verify(selected.queue_revision)
-            operation = _select_operation(custody, reader, version, source, worker_grant)
+            operation, verify_proof = _select_operation(custody, reader, version, source, worker_grant, stack)
+        if verify_proof is not None:
+            verify_proof()
         prepared._require_private_stop_selection(custody, selected)
         return _Selection(version, selected, operation)
 
@@ -113,15 +114,18 @@ def reconcile(root, source, envelope, worker_grant):
             if not isinstance(run_id, str) or not RUN_ID.fullmatch(run_id):
                 return _refusal(operation)
             operation = None
-            second = _select(root, source, envelope, worker_grant, expected_control=first.expected.control_sha256)
-            if second is None:
-                raise Refused(SELECTION_CHANGED)
-            if second.operation == CANCEL and second.version in (12, 13, 18) and second.expected.rollback_revision is None:
-                operation = FINALIZE
-            elif second.operation == REPLAY:
-                operation = REPLAY
-            else:
-                raise Refused(SELECTION_CHANGED)
+            try:
+                second = _select(root, source, envelope, worker_grant, expected_control=first.expected.control_sha256)
+                if second is None:
+                    raise Refused(SELECTION_CHANGED)
+                if second.operation == CANCEL and second.version in (12, 13, 18) and second.expected.rollback_revision is None:
+                    operation = FINALIZE
+                elif second.operation == REPLAY:
+                    operation = REPLAY
+                else:
+                    raise Refused(SELECTION_CHANGED)
+            except EXPECTED_FAILURES:
+                return _refusal(exc=Refused(SELECTION_CHANGED))
             action = _call(operation, root, source, envelope, worker_grant, second, run_id=run_id)
             if type(action) is not dict:
                 return _refusal(operation)
