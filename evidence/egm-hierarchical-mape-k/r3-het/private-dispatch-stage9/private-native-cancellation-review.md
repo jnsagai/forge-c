@@ -77,3 +77,13 @@ Qualification uses controlled wall-clock samples relative to the archived witnes
 | `token-before-result` | 1 | 1 | `465b317ca75d399ac32521370e28a7393729904c6555accb2c3df03673f8d5b7` | `forge-egm-v17-result.b4VmTaCL` |
 
 The original case matrix index and stdout/stderr logs remain in `forge-egm-cancel-matrix.55rP3e9o` on the external evidence volume. Each arm uses `--private-native-cancel-proof <arm>` through the existing disposable model-free venue on the recorded source. The additional active-authority refusal and result-postcommit process exit controls and full combined regression are running separately.
+
+The three supplemental signed arms also passed on combined revision `320cca8a2f5cbae8ba1509b384f793b464797b09`. The unadopted control additionally proves original live-authority refusal before any ordinal is reserved. The result-postcommit case exits the actual process immediately after SQLite COMMIT and before capture, then verifies a single committed result and no sidecar or additional POST. The adopted case reproduces the original held v13 projection and preserved ACK with the final source implementation. The prior v12 intent-precommit proof checks raw predecessor SHA before rerunning. The result-precommit proof uses the actual page-preimage validator and unchanged original projection; a separate raw database/preimage archive pair was not retained.
+
+| Supplemental arm | Raw result SHA-256 | External evidence directory |
+| --- | --- | --- |
+| `unadopted` | `90a5546eaebce3ee814b19933a7ae43e57b79d4de3d3e55a250fd8aee62785b4` | `forge-egm-v17-result.7yHkFOdF` |
+| `result-postcommit` | `75ddf2a17b24e0b6aeb3a63e5677e8e802fd9bc3e927e0924edad2c4977bce62` | `forge-egm-v17-result.6dpf3CSm` |
+| `adopted` | `c4f4ede2e261f617424a7cf5eedefeb0f314c0ee7b4e68dd18ae375aecb12ce1` | `forge-egm-v17-result.WnNOfEjR` |
+
+An independent fresh-context EGM evidence audit verified all 11 primary receipt hashes, the supplemental unadopted and result-postcommit evidence and source assertions, including real process exits, provider/credential custody refusal, active authority, clock and foreign/missing observations, cause change, acknowledged-request suppression and cap. The audit returned PASS for the previous qualification residuals, conditional on the final adopted receipt and combined regression. It performed no further runtime actions. The final adopted receipt now passes and is indexed above. The broad regression is running separately.
