@@ -1805,7 +1805,7 @@ def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=
                            settle_terminal=None, settle_ack=None, historical_terminal=False, time_scoped_signer=False,
                            ended_writer=None, witnessed_before_send=False, file_authority="stop", unadopted_reader=None,
                            unadopted_settlement=None, unadopted_faults=None, unadopted_receipt=None, cancel_dialect=False, durable_cancel=None,
-                           cancel_terminal=False, stop_case=None, project_stage_adoption=False):
+                           cancel_terminal=False, stop_case=None, project_stage_adoption=False, retain_stage_adoption=False):
     workspace, detail, worker, intent, epoch, native, manifests = data
     jar = next((root / "data/toolchains/plantuml").glob("*.jar"))
     claim_store = initialize_claim_journal_store(root)
@@ -2131,7 +2131,7 @@ conductor.main()
         if native_adopt:
             adoption_evidence, last_snapshot = rehearse_native_adoption(
                 executable, root, envelope, journal, last_snapshot, snapshot, native_evidence,
-                project_stage_adoption=project_stage_adoption,
+                project_stage_adoption=project_stage_adoption, retain_stage_adoption=retain_stage_adoption,
             )
             native_evidence.update(adoption_evidence)
             last_action = "--adopt-private-native"
@@ -3096,7 +3096,8 @@ raise SystemExit(conductor.main(arguments))
             "confirmation_audit_sha256": digest(audit), "confirmation_queue_sha256": original_queue}
 
 
-def rehearse_native_adoption(executable, root, envelope, journal, before, snapshot, native, *, project_stage_adoption=False):
+def rehearse_native_adoption(executable, root, envelope, journal, before, snapshot, native, *, project_stage_adoption=False,
+                             retain_stage_adoption=False):
     child = """
 import json
 import os
@@ -3204,6 +3205,7 @@ if fault.startswith("stage-project"):
     from forge_factory.afo.durable import Refused
     from forge_factory.afo.queue import QueueError
     from forge_factory.common import REPO_ROOT
+    from forge_factory.afo import product_job
 
     connect = prepared._private_connection
     def require_readonly(*args, **kwargs):
@@ -3218,7 +3220,7 @@ if fault.startswith("stage-project"):
     prepared._PrivateJournal.clear_cold_rollback = forbid_write
     prepared._ParkedIntake.clear_cold_queue_rollback = forbid_write
     prepared._ParkedIntake._existing_transaction = forbid_write
-    if fault == "stage-project-forbid-http":
+    if fault in ("stage-project-forbid-http", "stage-project-retain-forbid-http"):
         private_observation.observe_run = forbid_write
     elif fault == "stage-project-cross-cutoff":
         original_record = prepared._stage_adoption_record
@@ -3260,12 +3262,28 @@ if fault.startswith("stage-project"):
             projection.reservation.job["execution_scope"] = "UNBOUND_FIXTURE_SCOPE"
             return original_record(evidence, projection, binding, confirmed)
         prepared._stage_adoption_record = malformed
+    elif fault in ("stage-project-retain-workspace-after", "stage-project-retain-expire-after"):
+        import shutil
+        original_retain = product_job.retain_private_stage_adoption
+        def after_publication(directory, record, **kwargs):
+            global observed_at
+            result = original_retain(directory, record, **kwargs)
+            if fault == "stage-project-retain-workspace-after":
+                named = Path(record["workspace"]) / ".forge-run"
+                original = named.with_name(".forge-run-retained-fixture")
+                named.rename(original)
+                shutil.copytree(original, named, symlinks=True)
+            else:
+                observed_at = prepared._milliseconds_utc(record["expires_epoch_ms"])
+            return result
+        product_job.retain_private_stage_adoption = after_publication
     root = Path(arguments[arguments.index("--private-prepared-root") + 1])
     envelope = Path(arguments[arguments.index("--private-envelope") + 1])
     grant = arguments[arguments.index("--private-worker-grant") + 1]
     try:
         result = prepared._confirm_prepared_native(root, REPO_ROOT, prepared.read_prepared_envelope(envelope), grant,
-                                                   adopt=fault != "stage-project-without-adopt", project_stage_adoption=True)
+                                                   adopt=fault != "stage-project-without-adopt", project_stage_adoption=True,
+                                                   retain_stage_adoption=fault.startswith("stage-project-retain"))
     except (Refused, QueueError) as exc:
         print(json.dumps({"rejected": exc.code}))
         raise SystemExit(1)
@@ -3386,11 +3404,13 @@ raise SystemExit(conductor.main(arguments))
             "adoption_receipt_sha256": row[3], "adoption_queue_sha256": written,
             "adoption_execution_revision": 3, "adoption_resource_lease": "HELD"}
     if project_stage_adoption:
-        output.update(rehearse_stage_adoption_projection(root, journal, record, row[3], adopted, snapshot, invoke, lease_deadline))
+        output.update(rehearse_stage_adoption_projection(root, journal, record, row[3], adopted, snapshot, invoke, lease_deadline,
+                                                         retain_stage_adoption=retain_stage_adoption))
     return output, adopted
 
 
-def rehearse_stage_adoption_projection(root, journal, adoption, adoption_sha, adopted, snapshot, invoke, lease_deadline):
+def rehearse_stage_adoption_projection(root, journal, adoption, adoption_sha, adopted, snapshot, invoke, lease_deadline, *,
+                                       retain_stage_adoption=False):
     queue_path = root / "conductor/private-prepared.sqlite3"
     manifest_path = root / "intake/launch.json"
     manifest = json.loads(manifest_path.read_bytes())
@@ -3506,13 +3526,67 @@ def rehearse_stage_adoption_projection(root, journal, adoption, adoption_sha, ad
     assert invoke(at_cutoff, 2, "stage-project") == {"status": "SETTLEMENT_REQUIRED", "reason": EXPIRED}
     assert invoke(lease_deadline + 1, 2, "stage-project-cross-cutoff") == {"status": "SETTLEMENT_REQUIRED", "reason": EXPIRED}
     assert fingerprint() == before and snapshot("after-stage-adoption-refusals") == adopted
-    return {"stage_adoption_projection_sha256": expected_sha, "stage_adoption_projection_replayed": True,
+    result = {"stage_adoption_projection_sha256": expected_sha, "stage_adoption_projection_replayed": True,
             "stage_adoption_projection_scope": expected["execution_scope"], "stage_adoption_projection_cutoff_ms": projected_cutoff,
             "stage_adoption_projection_predecessor_refused": True, "stage_adoption_projection_sidecar_refused": True,
             "stage_adoption_projection_grant_source_epoch_refused": True, "stage_adoption_projection_exact_cutoff_refused": True,
             "stage_adoption_projection_cross_cutoff_refused": True, "stage_adoption_projection_late_checkout_refused": True,
             "stage_adoption_projection_invalid_type_scope_refused": True, "stage_adoption_projection_changed_confirmation_refused": True,
             "stage_adoption_projection_read_only": True}
+    if retain_stage_adoption:
+        result.update(rehearse_stage_adoption_retention(workspace, expected, expected_reply, adopted, snapshot, invoke,
+                                                       fingerprint, before, lease_deadline))
+    return result
+
+
+def rehearse_stage_adoption_retention(workspace, record, reply, adopted, snapshot, invoke, fingerprint, before, lease_deadline):
+    run = workspace / ".forge-run"
+    final = run / "private-stage-adoption.json"
+    pending = run / ".private-stage-adoption.pending"
+    assert not final.exists() and not pending.exists()
+    expected_reply = {**reply, "stage_adoption_retained": True}
+    expected_bytes = canonical(record)
+    final.write_bytes(b"conflicting-fixture")
+    final.chmod(0o400)
+    try:
+        disturbed = fingerprint()
+        assert invoke(lease_deadline + 1, 1, "stage-project-retain") == {"rejected": "PRIVATE_STAGE_ADOPTION_RECORD_UNVERIFIED"}
+        assert fingerprint() == disturbed and final.read_bytes() == b"conflicting-fixture" and not pending.exists()
+    finally:
+        final.unlink()
+    assert fingerprint() == before
+    assert invoke(record["expires_epoch_ms"] / 1000, 2, "stage-project-retain") == {
+        "status": "SETTLEMENT_REQUIRED", "reason": EXPIRED,
+    }
+    assert fingerprint() == before and not final.exists() and not pending.exists()
+    assert invoke(lease_deadline + 1, 0, "stage-project-retain") == expected_reply
+    identity = final.stat()
+    assert final.read_bytes() == expected_bytes and stat.S_IMODE(identity.st_mode) == 0o400
+    assert identity.st_nlink == 1 and identity.st_uid == os.getuid() and not pending.exists()
+    retained = fingerprint()
+    assert retained[0] == before[0]
+    existing = [entry for entry in retained[1] if entry[0] != str(final.relative_to(workspace))]
+    assert existing == before[1] and snapshot("after-stage-adoption-retention") == adopted
+    assert invoke(lease_deadline + 1, 0, "stage-project-retain") == expected_reply
+    assert fingerprint() == retained and final.stat().st_ino == identity.st_ino
+    try:
+        rejected = invoke(lease_deadline + 1, 1, "stage-project-retain-workspace-after")
+        assert rejected.get("rejected") in ("PRIVATE_PREPARED_INPUT_CHANGED", "PRIVATE_STAGE_ADOPTION_RECORD_UNVERIFIED")
+        original = run.with_name(".forge-run-retained-fixture")
+        assert original.is_dir() and original.stat().st_ino != run.stat().st_ino
+        assert (original / final.name).stat().st_ino == identity.st_ino and final.read_bytes() == expected_bytes
+    finally:
+        original = run.with_name(".forge-run-retained-fixture")
+        if original.exists():
+            shutil.rmtree(run)
+            original.rename(run)
+    assert fingerprint() == retained
+    assert invoke(lease_deadline + 1, 2, "stage-project-retain-expire-after") == {"status": "SETTLEMENT_REQUIRED", "reason": EXPIRED}
+    assert fingerprint() == retained and final.stat().st_ino == identity.st_ino and snapshot("after-stage-retention-refused") == adopted
+    return {"stage_adoption_receipt_retained": True, "stage_adoption_receipt_sha256": sha256_file(final),
+            "stage_adoption_receipt_replayed": True, "stage_adoption_receipt_conflict_refused": True,
+            "stage_adoption_receipt_named_workspace_refused": True, "stage_adoption_receipt_expiry_refused": True,
+            "stage_adoption_receipt_original_owner_held": True}
 
 
 def _invoke_terminal_evidence(executable, root, envelope, detail, checked_at, *, fault="none", expected=0,
@@ -5821,6 +5895,7 @@ def main():
     parser.add_argument("--pre-send-closure-faults", action="store_true")
     parser.add_argument("--pre-send-closure-negative-proof", action="store_true")
     parser.add_argument("--native-adopt-projection-proof", action="store_true")
+    parser.add_argument("--native-adopt-retention-proof", action="store_true")
     parser.add_argument("--pre-send-closure-authority", choices=("stop", "expire-prepared", "expire-booked",
                                                                "revoke-product", "revoke-worker"), default="stop")
     parser.add_argument("--pre-send-closure-binding", choices=("STAGED", "LINKED", "PUBLISHED"))
@@ -5834,6 +5909,8 @@ def main():
     args = parser.parse_args()
     if args.native_adopt_projection_proof and not args.native_adopt_proof:
         parser.error("--native-adopt-projection-proof requires --native-adopt-proof")
+    if args.native_adopt_retention_proof and not args.native_adopt_projection_proof:
+        parser.error("--native-adopt-retention-proof requires --native-adopt-projection-proof")
     stop_case = args.private_stop_reconciliation_proof
     pre_send_stop = stop_case in ("parked", "claimed", "fenced", "before-projection", "after-projection", "projection-fsync", "cold-pre-send")
     if pre_send_stop:
@@ -5994,7 +6071,8 @@ def main():
                                                 cancel_dialect=args.private_native_cancel_dialect, durable_cancel=durable_cancel,
                                                 cancel_terminal=args.private_native_cancel_terminal_proof,
                                                 stop_case=stop_case if not pre_send_stop else None,
-                                                project_stage_adoption=args.native_adopt_projection_proof)
+                                                project_stage_adoption=args.native_adopt_projection_proof,
+                                                retain_stage_adoption=args.native_adopt_retention_proof)
             else:
                 result = rehearse(root, primary, peer, binary, captured, data)
             if pre_send_stop:

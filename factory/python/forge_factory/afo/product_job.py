@@ -184,6 +184,14 @@ def _require_unstarted_product(c, job):
 _PRODUCT_BINDING = "durable-binding.json"
 _BINDING_STAGE = ".durable-binding.pending"
 _BINDING_REFUSED = "PRIVATE_PRODUCT_BINDING_CUSTODY_CHANGED"
+_STAGE_ADOPTION = "private-stage-adoption.json"
+_STAGE_ADOPTION_PENDING = ".private-stage-adoption.pending"
+_STAGE_ADOPTION_REFUSED = "PRIVATE_STAGE_ADOPTION_RECORD_UNVERIFIED"
+_STAGE_ADOPTION_LIMIT = 16384
+
+
+class _StageAdoptionAuthorityRefused(Refused):
+    pass
 
 
 def _binding_revision(info):
@@ -200,9 +208,9 @@ def _check_binding_name(directory, name, info):
         raise Refused(_BINDING_REFUSED)
 
 
-def _require_binding_absent(directory):
+def _require_binding_absent(directory, name=_PRODUCT_BINDING):
     try:
-        os.stat(_PRODUCT_BINDING, dir_fd=directory, follow_symlinks=False)
+        os.stat(name, dir_fd=directory, follow_symlinks=False)
     except FileNotFoundError:
         return
     raise Refused(_BINDING_REFUSED)
@@ -229,54 +237,131 @@ def _read_binding(directory, name, limit):
 
 def verify_private_binding(directory, binding):
     """Return the immutable canonical binding's named inode under the held run directory."""
+    return _verify_private_record(directory, binding, _PRODUCT_BINDING, _BINDING_STAGE)
+
+
+def _verify_private_record(directory, binding, final_name, stage_name):
     raw = canonical(binding)
-    found = _read_binding(directory, _PRODUCT_BINDING, len(raw))
+    found = _read_binding(directory, final_name, len(raw))
     if (found is None or found[1] != raw or found[0].st_nlink != 1 or stat.S_IMODE(found[0].st_mode) != 0o400
-            or _read_binding(directory, _BINDING_STAGE, len(raw)) is not None):
+            or _read_binding(directory, stage_name, len(raw)) is not None):
         raise Refused(_BINDING_REFUSED)
     return found[0].st_dev, found[0].st_ino
 
 
 def _install_private_binding(directory, binding):
+    return _install_private_record(directory, binding, _PRODUCT_BINDING, _BINDING_STAGE)
+
+
+def _install_private_record(directory, binding, final_name, stage_name, *, authorize=None):
     raw = canonical(binding)
-    final = _read_binding(directory, _PRODUCT_BINDING, len(raw))
-    stage = _read_binding(directory, _BINDING_STAGE, len(raw))
+    strict_stage = authorize is not None
+    if strict_stage:
+        authorize()
+    final = _read_binding(directory, final_name, len(raw))
+    stage = _read_binding(directory, stage_name, len(raw))
+    retained_inode = (final[0].st_dev, final[0].st_ino) if final is not None else None
     if final is None:
         if stage is not None and stat.S_IMODE(stage[0].st_mode) == 0o600 and stage[0].st_nlink == 1:
-            _check_binding_name(directory, _BINDING_STAGE, stage[0])
-            _require_binding_absent(directory)
-            os.unlink(_BINDING_STAGE, dir_fd=directory)
+            if strict_stage:
+                if not raw.startswith(stage[1]):
+                    raise Refused(_BINDING_REFUSED)
+                authorize()
+            _check_binding_name(directory, stage_name, stage[0])
+            _require_binding_absent(directory, final_name)
+            os.unlink(stage_name, dir_fd=directory)
             stage = None
         if stage is None:
-            fd = os.open(_BINDING_STAGE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+            if strict_stage:
+                authorize()
+                _require_binding_absent(directory, final_name)
+            fd = os.open(stage_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
             with os.fdopen(fd, "wb") as stream:
+                if strict_stage:
+                    created = os.fstat(fd)
+                    retained_inode = (created.st_dev, created.st_ino)
                 stream.write(raw)
                 stream.flush()
                 os.fsync(fd)
                 os.fchmod(fd, 0o400)
                 os.fsync(fd)
-            stage = _read_binding(directory, _BINDING_STAGE, len(raw))
+            stage = _read_binding(directory, stage_name, len(raw))
         if stage is None or stage[1] != raw or stage[0].st_nlink != 1 or stat.S_IMODE(stage[0].st_mode) != 0o400:
             raise Refused(_BINDING_REFUSED)
-        _check_binding_name(directory, _BINDING_STAGE, stage[0])
-        _require_binding_absent(directory)
-        os.link(_BINDING_STAGE, _PRODUCT_BINDING, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
-        stage = _read_binding(directory, _BINDING_STAGE, len(raw))
-        final = _read_binding(directory, _PRODUCT_BINDING, len(raw))
+        if strict_stage:
+            if retained_inode is not None and (stage[0].st_dev, stage[0].st_ino) != retained_inode:
+                raise Refused(_BINDING_REFUSED)
+            retained_inode = stage[0].st_dev, stage[0].st_ino
+            authorize()
+        _check_binding_name(directory, stage_name, stage[0])
+        _require_binding_absent(directory, final_name)
+        os.link(stage_name, final_name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+        stage = _read_binding(directory, stage_name, len(raw))
+        final = _read_binding(directory, final_name, len(raw))
         if stage is None or final is None:
             raise Refused(_BINDING_REFUSED)
     if stage is not None:
         if (final[1] != raw or stage[1] != raw or _binding_revision(final[0]) != _binding_revision(stage[0])
                 or final[0].st_nlink != 2 or stat.S_IMODE(final[0].st_mode) != 0o400):
             raise Refused(_BINDING_REFUSED)
-        _check_binding_name(directory, _PRODUCT_BINDING, final[0])
-        _check_binding_name(directory, _BINDING_STAGE, stage[0])
+        if strict_stage and (final[0].st_dev, final[0].st_ino) != retained_inode:
+            raise Refused(_BINDING_REFUSED)
+        _check_binding_name(directory, final_name, final[0])
+        _check_binding_name(directory, stage_name, stage[0])
         os.fsync(directory)
-        _check_binding_name(directory, _PRODUCT_BINDING, final[0])
-        _check_binding_name(directory, _BINDING_STAGE, stage[0])
-        os.unlink(_BINDING_STAGE, dir_fd=directory)
+        if strict_stage:
+            authorize()
+        _check_binding_name(directory, final_name, final[0])
+        _check_binding_name(directory, stage_name, stage[0])
+        os.unlink(stage_name, dir_fd=directory)
     os.fsync(directory)
+    if strict_stage:
+        verified = _verify_private_record(directory, binding, final_name, stage_name)
+        if verified != retained_inode:
+            raise Refused(_BINDING_REFUSED)
+        authorize()
+        verified = _verify_private_record(directory, binding, final_name, stage_name)
+        if verified != retained_inode:
+            raise Refused(_BINDING_REFUSED)
+        return verified
     return verify_private_binding(directory, binding)
+
+
+def _stage_adoption_body(record):
+    if (type(record) is not dict or record.get("schema") != "forge-c/private-stage-adoption/1"
+            or not 1 <= len(canonical(record)) <= _STAGE_ADOPTION_LIMIT):
+        raise Refused(_STAGE_ADOPTION_REFUSED)
+
+
+def verify_private_stage_adoption(directory, record):
+    """Verify the fixed private evidence leaf without granting stage authority."""
+    try:
+        _stage_adoption_body(record)
+        return _verify_private_record(directory, record, _STAGE_ADOPTION, _STAGE_ADOPTION_PENDING)
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise Refused(_STAGE_ADOPTION_REFUSED) from None
+
+
+def retain_private_stage_adoption(directory, record, *, authorize):
+    """Publish the exact owner-verified record under its retained private run directory."""
+    def checked_authority():
+        try:
+            if authorize() is not None:
+                raise ValueError("Invalid stage adoption authority result")
+        except Refused as exc:
+            raise _StageAdoptionAuthorityRefused(exc.code) from None
+        except Exception:
+            raise Refused(_STAGE_ADOPTION_REFUSED) from None
+
+    try:
+        _stage_adoption_body(record)
+        if not callable(authorize):
+            raise Refused(_STAGE_ADOPTION_REFUSED)
+        return _install_private_record(directory, record, _STAGE_ADOPTION, _STAGE_ADOPTION_PENDING, authorize=checked_authority)
+    except _StageAdoptionAuthorityRefused as exc:
+        raise Refused(exc.code) from None
+    except (OSError, ValueError, TypeError, RecursionError):
+        raise Refused(_STAGE_ADOPTION_REFUSED) from None
 
 
 def install(ws, binding, *, run_directory_fd=None):

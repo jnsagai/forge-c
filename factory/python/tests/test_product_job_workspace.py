@@ -4,10 +4,12 @@ The private launch rehearsal found every durable product refusing at native admi
 SOURCE_WORKSPACE_MISMATCH, because attempts only become `workorder:<name>` after launch.
 """
 from pathlib import Path
+import os
+import stat
 
 import pytest
 from forge_factory.afo import product_job as P
-from forge_factory.afo.durable import Refused
+from forge_factory.afo.durable import Refused, canonical
 from forge_factory.common import state_dir
 from test_afo_m3_reconcile import admitted  # noqa: F401
 
@@ -49,6 +51,159 @@ def test_pending_attempt_without_a_name_refuses_instead_of_binding_the_placehold
 def test_dispatch_passes_the_launch_name():
     source = (Path(P.__file__).parent / "dispatch.py").read_text()
     assert "work_order=name)" in source
+
+
+@pytest.fixture
+def stage_receipt_directory(tmp_path):
+    final = tmp_path / P._STAGE_ADOPTION
+    stage = tmp_path / P._STAGE_ADOPTION_PENDING
+    record = {"schema": "forge-c/private-stage-adoption/1", "fixture": "canonical model-free adoption"}
+    fd = os.open(tmp_path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        yield fd, final, stage, record
+    finally:
+        os.close(fd)
+
+
+def stage_retain(fixture, authorize=lambda: None):
+    fd, _, _, record = fixture
+    return P.retain_private_stage_adoption(fd, record, authorize=authorize)
+
+
+def stage_refuse(fixture, authorize=lambda: None, reason=P._STAGE_ADOPTION_REFUSED):
+    with pytest.raises(Refused, match=reason) as exc:
+        stage_retain(fixture, authorize)
+    assert exc.value.detail == "" and exc.value.__suppress_context__
+
+
+def test_stage_adoption_receipt_publication_and_exact_replay(stage_receipt_directory):
+    fd, final, stage, record = stage_receipt_directory
+    product = {"fixture": "original private product binding"}
+    product_inode = P.install(final.parent, product, run_directory_fd=fd)
+    (final.parent / "unrelated").write_text("preserved")
+    inode = stage_retain(stage_receipt_directory)
+    assert final.read_bytes() == canonical(record) and not stage.exists()
+    assert stat.S_IMODE(final.stat().st_mode) == 0o400 and final.stat().st_uid == os.getuid() and final.stat().st_nlink == 1
+    assert P.verify_private_stage_adoption(fd, record) == stage_retain(stage_receipt_directory) == inode
+    assert P.verify_private_binding(fd, product) == product_inode and (final.parent / "unrelated").read_text() == "preserved"
+
+
+@pytest.mark.parametrize("prefix", [0, 5, None])
+def test_stage_adoption_recovers_only_exact_canonical_prefix(stage_receipt_directory, prefix):
+    _, final, stage, record = stage_receipt_directory
+    stage.write_bytes(canonical(record)[:prefix])
+    stage.chmod(0o600)
+    stage_retain(stage_receipt_directory)
+    assert final.read_bytes() == canonical(record) and not stage.exists()
+
+
+@pytest.mark.parametrize("kind", ["partial_conflict", "durable_conflict", "final_conflict", "wrong_mode", "symlink", "hardlink", "oversized"])
+def test_stage_adoption_conflicting_or_unsafe_files_refuse(stage_receipt_directory, kind):
+    _, final, stage, record = stage_receipt_directory
+    target = final if kind in ("final_conflict", "wrong_mode", "symlink", "hardlink") else stage
+    if kind == "symlink":
+        other = final.parent / "other"
+        other.write_bytes(canonical(record))
+        target.symlink_to(other)
+    else:
+        target.write_bytes(b"corrupt" if kind.endswith("conflict") else b"x" * 16385 if kind == "oversized" else canonical(record))
+        target.chmod(0o600 if kind in ("partial_conflict", "wrong_mode") else 0o400)
+        if kind == "hardlink":
+            os.link(target, target.with_name("other"))
+    before = target.lstat().st_ino, target.read_bytes()
+    stage_refuse(stage_receipt_directory)
+    assert (target.lstat().st_ino, target.read_bytes()) == before
+
+
+def test_stage_adoption_body_size_refused_before_writing(stage_receipt_directory):
+    fd, final, stage, record = stage_receipt_directory
+    with pytest.raises(Refused, match=P._STAGE_ADOPTION_REFUSED):
+        P.retain_private_stage_adoption(fd, {**record, "large": "x" * 16384}, authorize=lambda: None)
+    assert not final.exists() and not stage.exists()
+
+
+@pytest.mark.parametrize("boundary", ["before_link", "after_link", "before_unlink_sync", "after_unlink_sync"])
+def test_stage_adoption_recovers_exact_interrupted_publication(stage_receipt_directory, monkeypatch, boundary):
+    _, final, stage, record = stage_receipt_directory
+    real_link, real_fsync = os.link, os.fsync
+
+    def interrupted_link(*args, **kwargs):
+        if boundary == "before_link":
+            raise OSError("fixture before link")
+        real_link(*args, **kwargs)
+        if boundary == "after_link":
+            raise OSError("fixture after link")
+
+    def interrupted_sync(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode) and final.exists():
+            if boundary == "before_unlink_sync" and stage.exists() or boundary == "after_unlink_sync" and not stage.exists():
+                raise OSError("fixture directory sync")
+        real_fsync(fd)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(P.os, "link", interrupted_link)
+        scoped.setattr(P.os, "fsync", interrupted_sync)
+        stage_refuse(stage_receipt_directory)
+    retained = final if final.exists() else stage
+    before = retained.stat().st_dev, retained.stat().st_ino
+    assert retained.read_bytes() == canonical(record)
+    assert stage_retain(stage_receipt_directory) == before
+    assert final.read_bytes() == canonical(record) and not stage.exists()
+
+
+@pytest.mark.parametrize("failure", ["noncallable", "non_none", "exception", "refused"])
+def test_stage_adoption_requires_owner_authorization(stage_receipt_directory, failure):
+    _, final, stage, _ = stage_receipt_directory
+
+    def authorize():
+        if failure == "non_none":
+            return False
+        if failure == "exception":
+            raise RuntimeError("fixture-secret")
+        raise Refused("FIXTURE_AUTHORITY_EXPIRED", "fixture-private-detail")
+
+    stage_refuse(stage_receipt_directory, False if failure == "noncallable" else authorize,
+                 reason="FIXTURE_AUTHORITY_EXPIRED" if failure == "refused" else P._STAGE_ADOPTION_REFUSED)
+    assert not stage.exists() and not final.exists()
+
+
+@pytest.mark.parametrize("boundary", ["before_link", "after_publication"])
+def test_stage_adoption_authority_refusal_never_acknowledges(stage_receipt_directory, boundary):
+    _, final, stage, record = stage_receipt_directory
+
+    def deny():
+        if (boundary == "before_link" and stage.exists() and not final.exists() or
+                boundary == "after_publication" and final.exists() and not stage.exists()):
+            raise Refused("FIXTURE_AUTHORITY_EXPIRED")
+
+    stage_refuse(stage_receipt_directory, deny, "FIXTURE_AUTHORITY_EXPIRED")
+    retained = final if final.exists() else stage
+    assert retained.read_bytes() == canonical(record)
+    before = retained.stat().st_ino
+    assert stage_retain(stage_receipt_directory)[1] == before
+
+
+@pytest.mark.parametrize("target_name", ["stage", "final"])
+def test_same_body_inode_substitution_across_callback_refused(stage_receipt_directory, target_name):
+    _, final, stage, record = stage_receipt_directory
+    if target_name == "final":
+        stage_retain(stage_receipt_directory)
+    calls = []
+
+    def substitute():
+        calls.append(True)
+        target = stage if target_name == "stage" else final
+        if (target.exists() and target_name == "stage" and not final.exists() or
+                target_name == "final" and len(calls) == 2):
+            target.rename(target.with_name("retained-original"))
+            target.write_bytes(canonical(record))
+            target.chmod(0o400)
+
+    stage_refuse(stage_receipt_directory, substitute)
+    original = final.parent / "retained-original"
+    target = stage if target_name == "stage" else final
+    assert original.read_bytes() == target.read_bytes() == canonical(record)
+    assert original.stat().st_ino != target.stat().st_ino
 
 
 @pytest.fixture

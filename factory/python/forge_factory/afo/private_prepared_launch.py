@@ -2964,7 +2964,8 @@ def _adopt_confirmed_native(owner, fd, marker, original, binding, observed, conf
     return result(adoption, False)
 
 
-def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=False, project_stage_adoption=False):
+def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=False, project_stage_adoption=False,
+                             retain_stage_adoption=False):
     """Confirm the original effect or project its existing exact confirmation into AFO."""
     from ..fabro.private_observation import observe_run
     from ..reliability.recovery import RecoveryError, SideEffectJournal
@@ -2975,6 +2976,7 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
         return {"status": "SETTLEMENT_REQUIRED", "reason": reason}
 
     _require(not project_stage_adoption or adopt is True, ADOPTION_HELD)
+    _require(not retain_stage_adoption or (project_stage_adoption is True and adopt is True), ADOPTION_HELD)
     _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1", _QUEUE_UNAVAILABLE)
     root = Path(root)
     snapshot = _Snapshot(root)
@@ -3085,12 +3087,26 @@ def _confirm_prepared_native(root, source, envelope, worker_grant, *, adopt=Fals
 
                     stage_record = _stage_adoption_record(evidence, check_stage_projection(), binding, confirmed)
                     stage_sha = digest(stage_record)
-                    check_stage_projection()
-                    _checkout(Path(source), evidence.source_revision)
-                    checked_at, window = owner.recheck()
-                    projection.check_interval(checked_at, window, require_live=False)
-                    _require(datetime.now(UTC) < _milliseconds_utc(stage_record["expires_epoch_ms"]), EXPIRED)
-                    return {**result, "stage_adoption_sha256": stage_sha}
+
+                    def authorize_stage_record():
+                        check_stage_projection()
+                        _checkout(Path(source), evidence.source_revision)
+                        checked_at, window = owner.recheck()
+                        projection.check_interval(checked_at, window, require_live=False)
+                        _require(datetime.now(UTC) < _milliseconds_utc(stage_record["expires_epoch_ms"]), EXPIRED)
+
+                    authorize_stage_record()
+                    stage_result = {**result, "stage_adoption_sha256": stage_sha}
+                    if retain_stage_adoption:
+                        retained_id = product_job.retain_private_stage_adoption(run, stage_record, authorize=authorize_stage_record)
+                        authorize_stage_record()
+                        with snapshot.directory(evidence.workspace / ".forge-run") as named:
+                            _require(_identity(os.fstat(named)) == _identity(os.fstat(run)), product_job._STAGE_ADOPTION_REFUSED)
+                            _require(product_job.verify_private_stage_adoption(named, stage_record) == retained_id,
+                                     product_job._STAGE_ADOPTION_REFUSED)
+                        _require(datetime.now(UTC) < _milliseconds_utc(stage_record["expires_epoch_ms"]), EXPIRED)
+                        stage_result["stage_adoption_retained"] = True
+                    return stage_result
                 return result
             except RecoveryError as exc:
                 return settlement(str(exc))
