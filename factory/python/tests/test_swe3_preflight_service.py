@@ -5,6 +5,8 @@ import sys
 import threading
 import time
 from datetime import datetime
+from contextlib import ExitStack
+from types import SimpleNamespace
 
 import pytest
 
@@ -353,28 +355,44 @@ def test_binding_waits_for_the_short_hello_commit_lock(managed, monkeypatch):
     observed = service._observe
     locked = threading.Event()
     release = threading.Event()
-    finished = []
+    contended = threading.Event()
+    threads = []
+    actual_flock = service.progress.fcntl.flock
+    target = (case.detail / service.progress.PROGRESS_LOCK).stat()
 
     def competing_commit():
         with service.progress._native(case.detail) as native, native.lock(single_link=True):
             locked.set()
-            release.wait(.1)
-        finished.append(True)
+            release.wait(2)
+
+    def signal_actual_collision(handle, flags):
+        try:
+            return actual_flock(handle, flags)
+        except BlockingIOError:
+            info = os.fstat(handle.fileno() if hasattr(handle, "fileno") else handle)
+            if locked.is_set() and (info.st_dev, info.st_ino) == (target.st_dev, target.st_ino):
+                contended.set()
+                release.set()
+            raise
 
     def hello_then_contended(launch, argv):
         proof = observed(launch, argv)
         thread = threading.Thread(target=competing_commit)
+        threads.append(thread)
         thread.start()
         assert locked.wait(1)
         return proof
 
     monkeypatch.setattr(service, "_observe", hello_then_contended)
+    monkeypatch.setattr(service.progress.fcntl, "flock", signal_actual_collision)
     try:
         result = service.start_gated(case.detail, case.output, case.authority, lifetime_ms=10000)
-        assert result["status"] == "BOUND"
-        assert finished == [True]
+        assert result["status"] == "BOUND" and contended.is_set()
     finally:
         release.set()
+        for thread in threads:
+            thread.join(2)
+            assert not thread.is_alive()
 
 
 def test_bounded_binding_lock_still_refuses_persistent_contention(managed):
@@ -384,6 +402,25 @@ def test_bounded_binding_lock_still_refuses_persistent_contention(managed):
             with pytest.raises(service.progress.Unavailable):
                 with contender.lock(blocking=False, single_link=True, wait_until=time.monotonic() + .05):
                     pytest.fail("contended commit lock was not held")
+
+
+def test_binding_does_not_acquire_after_retry_cutoff(managed, monkeypatch):
+    case = managed()
+    clock = [1.0]
+    with ExitStack() as held:
+        owner = held.enter_context(service.progress._native(case.detail))
+        held.enter_context(owner.lock(single_link=True))
+
+        def release_after_cutoff(_):
+            clock[0] = 2.0
+            held.close()
+
+        monkeypatch.setattr(service.progress, "time", SimpleNamespace(
+            monotonic=lambda: clock[0], sleep=release_after_cutoff))
+        with service.progress._native(case.detail) as contender:
+            with pytest.raises(service.progress.Unavailable):
+                with contender.lock(blocking=False, single_link=True, wait_until=1.1):
+                    pytest.fail("post-cutoff lock acquisition was not refused")
 
 
 def test_dispatch_refuses_revocation_after_claim_before_manager_send(managed, monkeypatch):

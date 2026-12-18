@@ -226,15 +226,22 @@ class Progress:
         except (OSError, Unavailable) as exc:
             raise Unavailable() from exc
         with os.fdopen(guard, "rb+") as handle:
+            flags = 0 if blocking and wait_until is None else fcntl.LOCK_NB
+            retry = False
             while True:
+                if retry and time.monotonic() >= wait_until:
+                    raise Unavailable()
                 try:
-                    flags = 0 if blocking and wait_until is None else fcntl.LOCK_NB
                     fcntl.flock(handle, fcntl.LOCK_EX | flags)
-                    break
                 except BlockingIOError as exc:
                     if wait_until is None or time.monotonic() >= wait_until:
                         raise Unavailable() from exc
+                    retry = True
                     time.sleep(min(.025, max(0, wait_until - time.monotonic())))
+                    continue
+                if retry and time.monotonic() >= wait_until:
+                    raise Unavailable()
+                break
             yield
 
     def read(self, name):
