@@ -3963,7 +3963,7 @@ raise SystemExit(status)
     return reply, diagnostics
 
 
-def _invoke_durable_cancel(executable, root, envelope, journal, predecessor, *, offset=0):
+def _invoke_durable_cancel(executable, root, envelope, journal, predecessor, *, offset=0, fault="none", expected=0):
     with closing(sqlite3.connect(f"{journal.as_uri()}?mode=ro", uri=True)) as connection:
         witness = json.loads(connection.execute("SELECT receipt FROM cre_side_effects WHERE status='PENDING'").fetchone()[0])["launch_authority"]
     at = datetime.fromisoformat(witness["verified_at"])
@@ -3972,15 +3972,15 @@ def _invoke_durable_cancel(executable, root, envelope, journal, predecessor, *, 
             at = max(at, datetime.fromisoformat(json.loads(row[2])["recorded_at"]))
     at += timedelta(seconds=1 + offset)
     child = '''
-import json, socket, sqlite3, sys, traceback
-from contextlib import closing
+import json, os, socket, sqlite3, sys, traceback
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit
 from forge_factory.afo import conductor, private_prepared_launch as prepared, private_native_cancellation as cancel
-from forge_factory.fabro.client import FabroClient
+from forge_factory.fabro.client import FabroClient, FabroUnavailable
 
-root, sample, *options = sys.argv[1:]
+root, sample, fault, *options = sys.argv[1:]
 root = Path(root)
 checked = datetime.fromisoformat(sample)
 class Clock(datetime):
@@ -3989,6 +3989,11 @@ class Clock(datetime):
         return checked.astimezone(tz or UTC)
 prepared.datetime = Clock
 destinations, posts, failures = [], [], []
+def diagnostics():
+    return {"posts": len(posts), "provider_connections": destinations.count("other"), "refusals": failures[-16:]}
+def interrupt(code):
+    (root / "cancel-fault-count.json").write_text(json.dumps(diagnostics()))
+    os._exit(code)
 fabro_port = urlsplit(json.loads((root / "intake/launch.json").read_bytes())["fabro"]["base_url"]).port
 def check_destination(operation):
     def checked_destination(sock, address):
@@ -4010,9 +4015,59 @@ def checked_post(self, run_id, *, timeout_s):
         history = cancel._read_history(c, version)
         assert version == 18 and history.last["run_id"] == run_id and history.acknowledged is None
         assert c.execute("SELECT holder FROM afo_resource_ownership WHERE resource='inference'").fetchone()[0] == history.last["job_id"]
+    if fault == "before-post-exit":
+        interrupt(91)
     posts.append(run_id)
-    return post(self, run_id, timeout_s=timeout_s)
+    response = post(self, run_id, timeout_s=timeout_s)
+    if fault == "lost-response":
+        assert response == 202
+        raise FabroUnavailable("BOUNDED_CANCEL_TRANSPORT_UNAVAILABLE")
+    return response
 FabroClient.bounded_cancel = checked_post
+if fault in ("before-intent-commit", "intent-commit-unknown", "result-commit-unknown"):
+    connection = prepared._private_connection
+    class CommitFault:
+        def __init__(self, inner):
+            self.inner = inner
+        def __getattr__(self, name):
+            return getattr(self.inner, name)
+        def execute(self, sql, *args):
+            if sql == "COMMIT" and ((fault == "result-commit-unknown" and posts) or (fault != "result-commit-unknown" and not posts)):
+                if fault == "before-intent-commit":
+                    interrupt(92)
+                self.inner.execute(sql, *args)
+                raise AttributeError("fixture committed before capture")
+            return self.inner.execute(sql, *args)
+    @contextmanager
+    def wrapped_connection(*args, **kwargs):
+        with connection(*args, **kwargs) as c:
+            yield c if kwargs.get("readonly") else CommitFault(c)
+    prepared._private_connection = wrapped_connection
+if fault in ("provider-after-observation", "queue-after-observation", "missing-observation"):
+    observe = cancel.observe_run
+    returned = []
+    def observe_or_missing(*args, **kwargs):
+        value = None if fault == "missing-observation" else observe(*args, **kwargs)
+        returned.append(True)
+        return value
+    cancel.observe_run = observe_or_missing
+    if fault == "provider-after-observation":
+        reserve = cancel._reserve_quiescent_provider
+        def reserve_and_change(*args, **kwargs):
+            proof, verify = reserve(*args, **kwargs)
+            def changed():
+                verify()
+                if returned:
+                    raise cancel.Refused("PRIVATE_DENIED_PROVIDER_NOT_QUIESCENT")
+            return proof, changed
+        cancel._reserve_quiescent_provider = reserve_and_change
+    elif fault == "queue-after-observation":
+        verify = prepared._HistoricalCustody.verify
+        def changed_queue(self, *args, **kwargs):
+            verify(self, *args, **kwargs)
+            if returned:
+                raise cancel.Refused("PRIVATE_PREPARED_QUEUE_CUSTODY_CHANGED")
+        prepared._HistoricalCustody.verify = changed_queue
 def record_failure(operation):
     def tracked(*args, **kwargs):
         try:
@@ -4031,16 +4086,20 @@ cancel._CancelScope.check = record_failure(cancel._CancelScope.check)
 try:
     status = conductor.main(options)
 finally:
-    print(json.dumps({"posts": len(posts), "provider_connections": destinations.count("other"), "refusals": failures[-16:]}), file=sys.stderr)
+    print(json.dumps(diagnostics()), file=sys.stderr)
 raise SystemExit(status)
 '''
     args = ["--private-prepared-root", str(root), "--private-envelope", str(envelope), "--private-worker-grant", FIXTURE_WORKER_GRANT,
             "--max-cycles", "1", "--cancel-ended-private-native"]
-    run = subprocess.run(executable + ["-c", child, str(root), at.isoformat(), *args], cwd=REPO_ROOT,
+    run = subprocess.run(executable + ["-c", child, str(root), at.isoformat(), fault, *args], cwd=REPO_ROOT,
                          capture_output=True, text=True, timeout=60, check=False)
     reply = json.loads(run.stdout) if run.stdout else None
     diagnostics = json.loads(run.stderr.splitlines()[-1]) if run.stderr.splitlines() and run.stderr.splitlines()[-1].startswith("{") else {}
-    assert run.returncode == 0, (run.returncode, reply, diagnostics, run.stderr[-1200:] if not diagnostics else "")
+    assert run.returncode == expected, (fault, run.returncode, reply, diagnostics, run.stderr[-1200:] if not diagnostics else "")
+    if expected in (91, 92):
+        count_path = root / "cancel-fault-count.json"
+        diagnostics = json.loads(count_path.read_bytes())
+        count_path.unlink()
     assert diagnostics["provider_connections"] == 0, diagnostics
     return reply, diagnostics
 
@@ -4077,11 +4136,67 @@ def rehearse_private_cancel_dialect(root, detail, journal, envelope, intent, ins
     original_state = lifecycle(primary[4].get_run(chosen.run_id))
     peer_before = lifecycle(peer[4].get_run(peer_run))
     started_at = time.monotonic()
+    arms = []
+    ordinal = 1
+    last_offset = 0
+    total_posts = 0
+    fixture_cleanup = False
+    queue_path = root / "conductor/private-prepared.sqlite3"
+
+    def invoke(fault="none", expected=0, offset=0):
+        nonlocal total_posts, last_offset
+        reply, trace = _invoke_durable_cancel(executable, root, envelope, journal, before, offset=offset, fault=fault, expected=expected)
+        total_posts += trace["posts"]
+        last_offset = max(last_offset, offset)
+        arms.append({"fault": fault, "offset": offset, "reply": reply, "posts": trace["posts"]})
+        return reply, trace
+
+    def expect_held_ordinal(count, results):
+        rows = snapshot(f"cancel-held-{len(arms)}")
+        changed = {name for name in before if before[name] != rows[name]}
+        assert changed == {"afo_schema_version", "sqlite_schema", "afo_execution_evidence"}
+        evidence = rows["afo_execution_evidence"][len(before["afo_execution_evidence"]):]
+        assert len([r for r in evidence if r[1].startswith("PRIVATE_PREPARED_NATIVE_CANCEL_INTENT:")]) == count
+        assert len([r for r in evidence if r[1].startswith("PRIVATE_PREPARED_NATIVE_CANCEL_RESULT:")]) == results
+
     if durable:
-        response, transport = _invoke_durable_cancel(executable, root, envelope, journal, before)
-        assert response == {"status": "CANCEL_ACKNOWLEDGED", "reason": "HTTP_202", "ordinal": 1, "run_id": chosen.run_id}, (response, transport)
-        assert transport["posts"] == 1 and transport["provider_connections"] == 0
-        response_code = 202
+        if durable == "precommit":
+            reply, trace = invoke("before-intent-commit", 92)
+            assert reply is None and trace["posts"] == 0 and sha256_file(queue_path) == protected[queue_path]
+            assert queue_path.with_name(queue_path.name + "-journal").read_bytes()[:12] == bytes(12)
+            response, transport = invoke(offset=1)
+        elif durable in ("before-post", "intent-commit"):
+            fault, exit_code = ("before-post-exit", 91) if durable == "before-post" else ("intent-commit-unknown", 2)
+            reply, trace = invoke(fault, exit_code)
+            assert trace["posts"] == 0 and (reply is None if exit_code == 91 else reply["reason"] == "COMMIT_UNKNOWN")
+            expect_held_ordinal(1, 0)
+            waiting, trace = invoke(offset=1)
+            assert waiting["reason"] == "BACKOFF" and trace["posts"] == 0
+            ordinal = 2
+            response, transport = invoke(offset=16)
+        elif durable in ("result-commit", "lost-response"):
+            fault, exit_code = ("result-commit-unknown", 2) if durable == "result-commit" else ("lost-response", 0)
+            response, transport = invoke(fault, exit_code)
+            assert response["reason"] == ("COMMIT_UNKNOWN" if exit_code == 2 else "UNRESOLVED_RESPONSE")
+            expect_held_ordinal(1, 1)
+        elif durable == "cap":
+            for ordinal, offset in enumerate((0, 16, 47), 1):
+                reply, trace = invoke("before-post-exit", 91, offset)
+                assert reply is None and trace["posts"] == 0
+                expect_held_ordinal(ordinal, 0)
+            response, transport = invoke(expected=2, offset=110)
+            assert response["reason"] == "ATTEMPT_CAP" and transport["posts"] == 0
+            assert lifecycle(primary[4].get_run(chosen.run_id))["kind"] == "running"
+            # Tear down only the disposable fixture, after independently verifying the cap.
+            response_code = primary[4].cancel(chosen.run_id)
+            fixture_cleanup = True
+        else:
+            response, transport = invoke()
+        if durable not in ("cap", "result-commit", "lost-response"):
+            assert response == {"status": "CANCEL_ACKNOWLEDGED", "reason": "HTTP_202", "ordinal": ordinal, "run_id": chosen.run_id}, (response, transport)
+        if not fixture_cleanup:
+            assert total_posts == 1 and transport["provider_connections"] == 0
+            response_code = 202
     else:
         response_code = primary[4].cancel(chosen.run_id)
     observations = []
@@ -4110,21 +4225,32 @@ def rehearse_private_cancel_dialect(root, detail, journal, envelope, intent, ins
               "cancel_observations": observations, "cancel_native_terminal": exact_terminal.terminal.reason,
               "cancel_peer_before": peer_before, "cancel_peer_terminal": lifecycle(peer_finished), "cancel_zero_token_usage": True, "peer_runs": 1}
     if durable:
-        queue_path = root / "conductor/private-prepared.sqlite3"
         current = _historical_fingerprint(root, detail, journal, envelope)
         assert all(current[path] == sha for path, sha in protected.items() if path != queue_path)
         assert {name for name in before if before[name] != after[name]} == {"afo_schema_version", "sqlite_schema", "afo_execution_evidence"}
         assert after["afo_schema_version"][-1][0] == 18
         new_rows = after["afo_execution_evidence"][len(before["afo_execution_evidence"]):]
-        assert len(new_rows) == 2 and all(digest(json.loads(row[2])) == row[3] for row in new_rows)
+        assert len(new_rows) == ordinal + int(not fixture_cleanup) and all(digest(json.loads(row[2])) == row[3] for row in new_rows)
         assert before["afo_resource_ownership"] == after["afo_resource_ownership"]
-        replay, replay_transport = _invoke_durable_cancel(executable, root, envelope, journal, before, offset=16)
-        assert replay == {"status": "TERMINAL_OBSERVED", "reason": "NATIVE_TERMINAL_HELD", "ordinal": 1, "run_id": chosen.run_id}, replay
+        replay, replay_transport = invoke(offset=last_offset + 16)
+        assert replay == {"status": "TERMINAL_OBSERVED", "reason": "NATIVE_TERMINAL_HELD", "ordinal": ordinal, "run_id": chosen.run_id}, replay
         assert replay_transport["posts"] == 0 and replay_transport["provider_connections"] == 0
         assert snapshot("after-cancel-replay") == after
-        report.update(cancel_durable_predecessor=before["afo_schema_version"][-1][0], cancel_durable_post_count=transport["posts"],
+        if durable == "unadopted":
+            for fault in ("provider-after-observation", "queue-after-observation"):
+                rejected, trace = invoke(fault, 1, last_offset + 1)
+                assert "rejected" in rejected and trace["posts"] == 0
+                assert snapshot("after-cancel-custody-refusal") == after
+            acknowledged, trace = invoke("missing-observation", 0, last_offset + 1)
+            assert acknowledged["reason"] == "HTTP_202" and trace["posts"] == 0
+            attention, trace = invoke("missing-observation", 2, 700)
+            assert attention["reason"] == "ACK_TIMEOUT" and trace["posts"] == 0
+            assert snapshot("after-cancel-missing-acknowledgment") == after
+        report.update(cancel_durable_predecessor=before["afo_schema_version"][-1][0], cancel_durable_post_count=total_posts,
                       cancel_replay_post_count=replay_transport["posts"], cancel_intent_sha256=new_rows[0][3],
-                      cancel_result_sha256=new_rows[1][3], cancel_lease_held=True, cancel_business_rows_unchanged=True)
+                      cancel_result_sha256=new_rows[-1][3] if not fixture_cleanup else None, cancel_lease_held=True,
+                      cancel_business_rows_unchanged=True, cancel_fixture_cleanup_post=fixture_cleanup,
+                      cancel_spent_ordinals=ordinal, cancel_controls=arms)
     else:
         assert _historical_fingerprint(root, detail, journal, envelope) == protected and after == before
         report["cancel_original_queue_unchanged"] = True
@@ -4584,7 +4710,8 @@ def main():
     exercise.add_argument("--unadopted-settlement-proof", choices=("pending-empty", "live", "success", "failure", "hint",
                                                                    "confirmation", "expired", "revoked-product", "revoked-worker"))
     exercise.add_argument("--private-native-cancel-dialect", action="store_true")
-    exercise.add_argument("--private-native-cancel-proof", choices=("unadopted", "adopted"))
+    exercise.add_argument("--private-native-cancel-proof", choices=("unadopted", "adopted", "precommit", "before-post",
+                                                                    "intent-commit", "result-commit", "lost-response", "cap"))
     writer_controls = parser.add_mutually_exclusive_group()
     writer_controls.add_argument("--unadopted-settlement-faults", choices=("lost-ack", "ack-io", "ack-exception"))
     writer_controls.add_argument("--unadopted-settlement-receipt", choices=("missing", "mismatched", "no-intake-event"))

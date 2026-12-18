@@ -61,6 +61,15 @@ class _History:
 
 
 def _read_history(connection, version):
+    try:
+        return _decode_history(connection, version)
+    except Refused:
+        raise
+    except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        raise Refused(HELD) from None
+
+
+def _decode_history(connection, version):
     rows = connection.execute(
         "SELECT job_id,kind,sha256,CASE WHEN length(CAST(record AS BLOB))<=? THEN record END AS bounded_record"
         " FROM afo_execution_evidence WHERE kind GLOB ? OR kind GLOB ? ORDER BY kind LIMIT 7",

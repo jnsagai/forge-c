@@ -2237,6 +2237,23 @@ def test_private_cancel_cli_typed_exit_status(tmp_path, monkeypatch, capsys, sta
     assert reply == ({"rejected": reason} if status is None else {"status": status, "reason": reason, "ordinal": 1, "run_id": "fixture-run"})
 
 
+def test_private_cancel_malformed_history_timestamp_is_typed_refusal():
+    from forge_factory.afo import private_cancel_schema as schema, private_native_cancellation as cancel
+    from forge_factory.afo.durable import canonical, digest
+
+    value = {"schema": schema.INTENT_SCHEMA, **{key: "fixture" for key in schema.IDENTITY_FIELDS},
+             "ordinal": 1, "previous_intent_sha256": None, "ended_cause": {}, "observed_state": "running",
+             "reserved_at": "9999-12-31T23:59:59.999999+00:00", "next_send_at": "9999-12-31T23:59:59.999999+00:00"}
+    value.update(predecessor_version=12, lease_epoch=1, **{key: "1" * 64 for key in schema.HASH_FIELDS})
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("CREATE TABLE afo_execution_evidence(job_id,kind,record,sha256)")
+        connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                           (value["job_id"], schema.INTENT_PREFIX + "1", canonical(value).decode(), digest(value)))
+        with pytest.raises(Refused, match=cancel.HELD):
+            cancel._read_history(connection, schema.VERSION)
+
+
 @pytest.mark.parametrize("result, interruption", [
     ("healthy", None), ("unproven", None), ("failed", None), ("healthy", "revision-4"), ("healthy", "lease-release"),
 ])
