@@ -2220,6 +2220,8 @@ def _exercise_cancel_terminal_projection(owner, fd, marker, projection, predeces
     from forge_factory.afo import private_cancel_terminal_schema as schema, private_terminal_settlement as adopted
     from forge_factory.afo import private_unadopted_schema as unadopted_schema, private_unadopted_terminal as unadopted
     from forge_factory.afo.durable import canonical, digest
+    from forge_factory.afo.private_cancel_terminal import _read_receipt
+    from forge_factory.afo.private_native_cancellation import _read_history
 
     job = projection.reservation.job
     intent = history.last
@@ -2344,6 +2346,39 @@ def _exercise_cancel_terminal_projection(owner, fd, marker, projection, predeces
     assert before["afo_resource_ownership"][0][1] == job["job_id"] and after["afo_resource_ownership"][0][1] is None
     assert after["afo_resource_ownership"][0][2] == before["afo_resource_ownership"][0][2] + 1
     assert journal.read_bytes() == journal_before
+    # Exercise the historical receipt decoder against altered copies of the
+    # committed evidence. The enrolled queue and its guards stay untouched.
+    with closing(sqlite3.connect(":memory:")) as copied:
+        copied.row_factory = sqlite3.Row
+        copied.execute("CREATE TABLE afo_execution_evidence(job_id,kind,record,sha256)")
+        copied.executemany("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)", after["afo_execution_evidence"])
+        stored_history = _read_history(copied, queue.PRIVATE_CANCEL_VERSION)
+        assert stored_history == history and _read_receipt(copied, stored_history, job["job_id"]) == (receipt, digest(receipt))
+        for kind, field in (("NATIVE_TERMINAL", "terminal_proof_sha256"), ("QUIESCENCE", "native_terminal_sha256"),
+                            (schema.KIND, "cancel_history_sha256")):
+            copied.execute("SAVEPOINT corrupt_copy")
+            value = json.loads(copied.execute("SELECT record FROM afo_execution_evidence WHERE kind=?", (kind,)).fetchone()[0])
+            value[field] = "0" * 64
+            copied.execute("UPDATE afo_execution_evidence SET record=?,sha256=? WHERE kind=?", (canonical(value).decode(), digest(value), kind))
+            with pytest.raises(Refused, match=adopted.SETTLEMENT_HELD):
+                _read_receipt(copied, stored_history, job["job_id"])
+            copied.execute("ROLLBACK TO corrupt_copy")
+            copied.execute("RELEASE corrupt_copy")
+        # A self-consistent alternate cancellation history still differs from
+        # the settlement's committed history attachment.
+        original_intent = {**stored_history.last, "observed_state": "blocked" if stored_history.last["observed_state"] != "blocked" else "running"}
+        copied.execute("UPDATE afo_execution_evidence SET record=?,sha256=? WHERE kind=?",
+                       (canonical(original_intent).decode(), digest(original_intent), f"PRIVATE_PREPARED_NATIVE_CANCEL_INTENT:{original_intent['ordinal']}"))
+        for result in stored_history.results:
+            if result["ordinal"] == original_intent["ordinal"]:
+                changed_result = {**result, "intent_sha256": digest(original_intent)}
+                copied.execute("UPDATE afo_execution_evidence SET record=?,sha256=? WHERE kind=?",
+                               (canonical(changed_result).decode(), digest(changed_result), f"PRIVATE_PREPARED_NATIVE_CANCEL_RESULT:{result['ordinal']}"))
+        alternative = _read_history(copied, queue.PRIVATE_CANCEL_VERSION)
+        assert alternative != stored_history
+        with pytest.raises(Refused, match=adopted.SETTLEMENT_HELD):
+            _read_receipt(copied, alternative, job["job_id"])
+    assert _rows(owner) == after
 
 
 @pytest.mark.parametrize("status,reason,code", [("TERMINAL_OBSERVED", "NATIVE_TERMINAL_HELD", 0),
