@@ -27,6 +27,11 @@ BOOT = "12345678-1234-1234-1234-123456789abc"
 
 @pytest.fixture
 def job_fixture(tmp_path):
+    return build_job(tmp_path)
+
+
+def build_job(tmp_path, *, prepare=None):
+    """C2a.5b: prepare(root, doc, case, arm) may change doc in place and return ordered overrides."""
     root = private_dir(tmp_path, "work")
     doc = fixture_document(root)
     case = doc["cases"][0]
@@ -44,11 +49,12 @@ def job_fixture(tmp_path):
     source_path = source_dir / "grouped-source.json"
     arm["grouped_source_ref"] = {"path": str(source_path), "sha256": immutable_json(source_path, source)}
     doc["acceptance_policy_sha256"] = digest(quality)
+    overrides = prepare(root, doc, case, arm) if prepare else {}
     ref = write_manifest(root, doc)
     workspace = private_dir(root, "state/workorders/" + wo + "/workspace")
     binding = private_dir(workspace, ".forge-run") / "durable-binding.json"
-    origin = {"campaign_path": str(root / "campaign.json")}
-    control_ref = {"path": str(root / "control.json"), "sha256": digest("control")}
+    origin = overrides.get("origin") or {"campaign_path": str(root / "campaign.json")}
+    control_ref = overrides.get("control_ref") or {"path": str(root / "control.json"), "sha256": digest("control")}
     spec = {"schema": line_orders.ORDER_SCHEMA, "wo": wo, "profile": "cpu", "revision": arm["revision"],
             "phase": "SWE.3", "durable_control": control_ref}
     spec["digest"] = line_orders._digest(spec)
@@ -64,6 +70,7 @@ def job_fixture(tmp_path):
            "native_experiment_ref": ref, "policy_sha256": arm["policy_sha256"], "profile_sha256": doc["profile_sha256"],
            "product_role_trials": {doc["roles"][role]["model"]: arm["role_trials"][role] for role in doc["roles"]},
            "workspace": str(workspace), "binding": str(binding), "reserved_tokens": 40000}
+    job.update(overrides.get("job") or {})
     immutable_json(binding, {key: job[key] for key in ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")})
     fabro = {"base_url": "http://127.0.0.1:38080", "version": PRIVATE_TERMINAL_DIALECT, "pid": 42,
              "boot_id": BOOT, "start_ticks": "1", "uid": os.getuid(), "network_namespace": "net:[123]",
@@ -102,6 +109,7 @@ def job_fixture(tmp_path):
                 "approved_by": "fixture", "authorization_ref": arm["line_policy_authorization_id"],
                 "driver_class": "generic", "target": "fixture", "safety_scope": "fixture",
                 "model_profile": "cpu", "submitted_utc": at, "payload_digest": spec["digest"]}
+    envelope.update(overrides.get("envelope") or {})
     attempt_record = {"schema_version": "1.0", "order_id": order_id, "attempt_id": attempt, "attempt_seq": 1,
                       "state": "RUNNING", "workspace_ref": "workorder:" + wo, "factory_revision": arm["revision"],
                       "created_utc": at, "fabro_run_id": RUN, "evidence_refs": ["nonce:" + NONCE]}
@@ -120,8 +128,9 @@ def job_fixture(tmp_path):
     with store.tx() as c:
         c.execute("INSERT INTO afo_work_orders(order_id,tenant_scope,request_id,manifest_sha256,input_manifest_ref,envelope,"
                   "priority,state,created_utc,created_epoch,policy_sha256,authorization_id,fencing_epoch) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                  (order_id, "line-local", wo, envelope["manifest_sha256"], "fixture", json.dumps(envelope), "NORMAL", "RUNNING",
-                   at, 1, arm["policy_sha256"], arm["line_policy_authorization_id"], 1))
+                  (order_id, "line-local", wo, envelope["manifest_sha256"], envelope["input_manifest_ref"], json.dumps(envelope),
+                   "NORMAL", "RUNNING", at, 1, overrides.get("order_policy_sha256", arm["policy_sha256"]),
+                   arm["line_policy_authorization_id"], 1))
         c.execute("INSERT INTO afo_attempts(attempt_id,order_id,seq,state,record,created_utc) VALUES (?,?,?,?,?,?)",
                   (attempt, order_id, 1, "RUNNING", json.dumps(attempt_record), at))
         c.execute("INSERT INTO afo_commands_outbox(command_id,kind,idempotency_key,order_id,attempt_id,fencing_epoch,"
@@ -162,7 +171,7 @@ def _event(f, kind, value):
                   (f.job["job_id"], kind, canonical(value).decode(), digest(value)))
 
 
-def _request(f, index, *, role="author", kind="measured", pair=True):
+def _request(f, index, *, role="author", kind="measured", pair=True, sent_at=None):
     request = "structured-request-" + format(index, "032x")
     pin = f.doc["roles"][role]
     scope = {"manifest_sha256": f.job["native_experiment_ref"]["sha256"], "case_id": f.case["case_id"], "arm": "baseline",
@@ -207,7 +216,7 @@ def _request(f, index, *, role="author", kind="measured", pair=True):
               "created_at": utc_now(), "quiescence_ref": f.execution["quiescence_evidence_ref"],
               "provider_instance": f.provider, "provider_instance_sha256": f.provider_sha}
     if kind != "reserved":
-        ledger["sent_at"] = utc_now()
+        ledger["sent_at"] = sent_at or utc_now()
     if kind == "measured":
         ledger.update(input_tokens=12, output_tokens=4, cached_tokens=3, reported_tokens=16, charge=16)
     with f.store.tx() as c:

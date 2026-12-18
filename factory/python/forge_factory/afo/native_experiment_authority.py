@@ -135,16 +135,8 @@ def _collect(*, job, order, control, eff, document, case, name, line_paths):
             files[domain]["revoked.txt"] = _read(revoked, f"{domain}/revoked.txt")
         else:
             absent.append(domain)
-    scope_models = {"cpu", *(document["roles"][role]["model"] for role in native_experiment_manifest.ROLES)}
-    inputs = {"request": request, "job_request": job_request, "afo_sha256": eff.sha256, "afo_mode": eff.mode,
-              "control_sha256": digest(control), "document_sha256": digest(document),
-              "control_id": arm["line_control_authorization_id"], "manifest_id": arm["manifest_authorization_id"],
-              "line_id": arm["line_policy_authorization_id"], "role_trial_ids": trial_ids,
-              "role_trial_sha256": {role: arm["role_trials"][role]["sha256"]
-                                    for role in native_experiment_manifest.ROLES},
-              "deadline": arm["mission"]["limits"]["deadline"], "work_order": arm["work_order"],
-              "driver_class": request["driver_class"], "models": sorted(scope_models),
-              "order_policy_sha256": order["policy_sha256"], "order_authorization_id": order["authorization_id"]}
+    inputs = _inputs(request=request, job=job, order=order, eff_sha256=eff.sha256, eff_mode=eff.mode,
+                     control=control, document=document, arm=arm, trial_ids=trial_ids)
     receipt = {"schema": SCHEMA, "job_id": job["job_id"], "order_id": job["order_id"],
                "manifest_sha256": job["native_experiment_ref"]["sha256"], "case_id": case["case_id"],
                "repeat": case["repeat"], "arm": name, "work_order": arm["work_order"],
@@ -158,6 +150,20 @@ def _collect(*, job, order, control, eff, document, case, name, line_paths):
     return files, receipt, inputs
 
 
+def _inputs(*, request, job, order, eff_sha256, eff_mode, control, document, arm, trial_ids) -> dict:
+    """The 17 verify_staged inputs other than captured_utc (shared by seal and the C2a.5b observer)."""
+    scope_models = {"cpu", *(document["roles"][role]["model"] for role in native_experiment_manifest.ROLES)}
+    return {"request": request, "job_request": {**request, "model": job["model"]}, "afo_sha256": eff_sha256,
+            "afo_mode": eff_mode, "control_sha256": digest(control), "document_sha256": digest(document),
+            "control_id": arm["line_control_authorization_id"], "manifest_id": arm["manifest_authorization_id"],
+            "line_id": arm["line_policy_authorization_id"], "role_trial_ids": trial_ids,
+            "role_trial_sha256": {role: arm["role_trials"][role]["sha256"]
+                                  for role in native_experiment_manifest.ROLES},
+            "deadline": arm["mission"]["limits"]["deadline"], "work_order": arm["work_order"],
+            "driver_class": request["driver_class"], "models": sorted(scope_models),
+            "order_policy_sha256": order["policy_sha256"], "order_authorization_id": order["authorization_id"]}
+
+
 def _afo_policy_default() -> Path:
     from . import policy
 
@@ -168,7 +174,7 @@ def _time(value) -> float:
     return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
 
 
-def verify_staged(directory: Path, inputs: dict) -> None:
+def verify_staged(directory: Path, inputs: dict, *, roles=native_experiment_manifest.ROLES) -> None:
     """Re-verify every rule of section 1 from directory/afo and directory/line only (first failure wins)."""
     from . import authz, line_orders
     from ..common import canonical_json, load_yaml, sha256_bytes
@@ -205,7 +211,7 @@ def verify_staged(directory: Path, inputs: dict) -> None:
            and set(scope.get("models") or ()) == set(inputs["models"]), "AUTH:manifest:SCOPE")
     _check(inputs["deadline"] <= _time(manifest["expires_utc"]), "AUTH:manifest:DEADLINE")
 
-    for role in native_experiment_manifest.ROLES:
+    for role in roles:
         trial = find(f"role_trial:{role}", inputs["role_trial_ids"][role], inputs["request"])
         _check(trial.get("signed_runbook_ref") == "qualification-product-014:" + inputs["role_trial_sha256"][role],
                f"AUTH:role_trial:{role}:RUNBOOK")
@@ -310,3 +316,244 @@ def seal_job(store, job: dict, order: dict, control: dict, eff) -> dict:
     case, name = matches[0]
     return seal(root, job=job, order=order, control=control, eff=eff, document=document, case=case, name=name,
                 line_paths=line_paths, captured=captured)
+
+
+# C2a.5b: read-only historical authority observation (native-experiment-accounting.md, contract revision 3).
+OBSERVATION_SCHEMA = "forge-c/native-experiment-job-authority/1"
+RECEIPT_FIELDS = frozenset({"schema", "job_id", "order_id", "manifest_sha256", "case_id", "repeat", "arm", "work_order",
+                            "afo_policy_sha256", "afo_mode", "line_policy_sha256", "line_authorization_id",
+                            "control_sha256", "document_sha256", "request", "job_model", "grants", "files",
+                            "revocation_absent", "captured"})
+SIGNER_LINE = re.compile(r'(\S+)\s+(?:namespaces="[^"]*"\s+)?((?:ssh-|ecdsa-|sk-)\S+)\s+\S+(?:\s.*)?')
+SIGNER_TIME_OPTIONS = ("valid-after", "valid-before", "cert-authority")
+SENT_ROLE = re.compile(r"swe3-(author|inspector)")
+
+
+def _instant(value):
+    stamp = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if stamp.utcoffset() is None:
+        raise ValueError("naive timestamp")
+    return stamp
+
+
+def observe_job_authority(reader, root: Path, job_id: str, *, database_id: tuple[int, int]) -> dict:
+    """Verify the sealed authority of one CLOSED experimental job offline; classify current revocation."""
+    import sqlite3
+    import time
+
+    import jsonschema
+
+    from . import native_experiment_accounting as acc
+    from . import native_experiment_visit as visit
+    from . import native_request_provenance as provenance
+    from .queue import QueueError
+
+    try:
+        return _observe_authority(reader, Path(root), job_id, database_id, acc)
+    except QueueError as exc:
+        if exc.code in ("OBSERVATION_SNAPSHOT_BOUND_EXCEEDED", "OBSERVATION_SNAPSHOT_NOT_CURRENT"):
+            code = acc.BOUND
+        elif exc.code == "OBSERVATION_DATABASE_UNAVAILABLE":
+            code = acc.INCOMPLETE
+        else:
+            code = acc.INVALID
+        raise Refused(code) from None
+    except sqlite3.Error as exc:
+        error = getattr(exc, "sqlite_errorcode", None)
+        if error in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_TOOBIG) or time.monotonic() > reader.deadline:
+            code = acc.BOUND
+        elif error in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN):
+            code = acc.INCOMPLETE
+        else:
+            code = acc.INVALID
+        raise Refused(code) from None
+    except subprocess.TimeoutExpired:
+        raise Refused(acc.BOUND) from None
+    except Refused as exc:
+        if exc.code in (acc.INVALID, acc.INCOMPLETE, acc.BOUND, provenance.OBSERVATION_BUSY, visit.OBSERVATION_BOUND):
+            raise Refused(exc.code) from None
+        raise Refused(acc.INVALID) from None
+    except FileNotFoundError:
+        raise Refused(acc.INCOMPLETE) from None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError, yaml.YAMLError,
+            jsonschema.exceptions.ValidationError, jsonschema.exceptions.SchemaError):
+        raise Refused(acc.INVALID) from None
+
+
+def _observe_authority(reader, root, job_id, database_id, acc):
+    from ..common import state_dir
+    from . import authz, local_agent, product_role_trial
+    from .fault_observer import bound_json
+    from .private_prepared_launch import _Snapshot
+    from .queue import order_id_for
+
+    require = acc._require
+    INVALID, INCOMPLETE = acc.INVALID, acc.INCOMPLETE
+
+    def check():
+        acc._remaining(reader)
+
+    # 0. Roots.
+    require(state_dir().resolve() == (root / "state").resolve(), INVALID)
+    # 1. Projection, from the same reader.
+    projection = acc.observe_job_requests(reader, root, job_id, database_id=database_id)
+    require(projection["closure"] == "CLOSED", INCOMPLETE)
+    # 2. Original rows.
+    connection = reader.connect()
+    job = acc._decode(acc._row(connection, "SELECT record FROM afo_product_jobs WHERE job_id=?", (job_id,), check)["record"])
+    require(digest(job) == projection["job_sha256"])
+    order = acc._row(connection, "SELECT * FROM afo_work_orders WHERE order_id=?", (job["order_id"],), check)
+    envelope = acc._decode(order["envelope"], sealed=False)
+    ledger = acc._ledger(connection, job, check)
+    rows = {row["request_id"]: row for row in projection["requests"]}
+    require(set(ledger) == {request for request, row in rows.items() if row["ledger_sha256"] is not None})
+    require(all(digest(record) == rows[request]["ledger_sha256"] for request, record in ledger.items()))
+    require((order["manifest_sha256"], order["input_manifest_ref"]) == (envelope["manifest_sha256"],
+                                                                        envelope["input_manifest_ref"])
+            and order["authorization_id"] == envelope["authorization_ref"])
+    sends = []
+    for request in sorted(ledger):
+        value = ledger[request].get("sent_at")
+        if value is not None:
+            require(acc._timestamp(value))
+            sends.append((_instant(value), request, value))
+    sends.sort()
+    # 3. Custody of D.
+    directory = authority_directory(root, job)
+    snapshot = _Snapshot(root)
+    listings = {}
+    for path in (directory, directory / "afo", directory / "line"):
+        with snapshot.directory(path, code=INVALID) as fd:
+            listings[path] = tuple(sorted(os.listdir(fd)))
+        snapshot.directory_listings[path] = listings[path]
+    require(not any(name.startswith(".publish-") for listing in listings.values() for name in listing), INCOMPLETE)
+    raw = snapshot.read(directory / "authority.json", limit=MAX_BYTES, mode=0o400, code=INVALID)
+    receipt = acc._decode(raw)
+    require(listings[directory] == ("afo", "authority.json", "line"))
+    files = receipt["files"]
+    require(isinstance(files, dict) and all(isinstance(rel, str) and rel.count("/") == 1 for rel in files))
+    for domain in ("afo", "line"):
+        require(listings[directory / domain] == tuple(sorted(rel.split("/", 1)[1] for rel in files
+                                                             if rel.split("/", 1)[0] == domain)))
+    require(all(rel.split("/", 1)[0] in ("afo", "line") for rel in files))
+    contents = {}
+    for rel, sha in files.items():
+        contents[rel] = snapshot.read(directory / rel, limit=MAX_BYTES, mode=0o400, code=INVALID)
+        require(hashlib.sha256(contents[rel]).hexdigest() == sha)
+    # 4. Receipt shape.
+    captured = receipt["captured"]
+    require(set(receipt) == RECEIPT_FIELDS and receipt["schema"] == SCHEMA and isinstance(captured, dict)
+            and set(captured) == {"utc", "boot_id"} and acc._timestamp(captured["utc"]))
+    absent = receipt["revocation_absent"]
+    require(isinstance(absent, list) and all((domain in absent) == (f"{domain}/revoked.txt" not in files)
+                                             for domain in ("afo", "line")))
+    # 5. Receipt binding.
+    document = native_experiment_manifest.load(job["native_experiment_ref"], root)
+    matches = [(case, name, arm) for case in document["cases"] for name, arm in case["arms"].items()
+               if order_id_for("line-local", arm["work_order"]) == job["order_id"]]
+    require(len(matches) == 1)
+    case, name, arm = matches[0]
+    control = bound_json(job["line_role_authority_ref"])
+    trial_ids = {role: product_role_trial.resolve(arm["role_trials"][role])["authorization_ref"]
+                 for role in native_experiment_manifest.ROLES}
+    request = local_agent.request_for(order)
+    require((receipt["job_id"], receipt["order_id"], receipt["manifest_sha256"], receipt["case_id"], receipt["repeat"],
+             receipt["arm"], receipt["work_order"])
+            == (job_id, projection["order_id"], projection["manifest_sha256"], projection["case_id"], case["repeat"],
+                projection["arm"], arm["work_order"])
+            and (case["case_id"], name) == (projection["case_id"], projection["arm"]))
+    require(receipt["afo_policy_sha256"] == arm["policy_sha256"] and receipt["afo_mode"] in ("PILOT", "ACTIVE"))
+    require(receipt["line_policy_sha256"] == order["policy_sha256"])
+    require(receipt["line_authorization_id"] == order["authorization_id"] == arm["line_policy_authorization_id"])
+    require(receipt["control_sha256"] == digest(control) and receipt["document_sha256"] == digest(document))
+    require(receipt["request"] == request and receipt["job_model"] == job["model"])
+    plan = [("control", "afo", arm["line_control_authorization_id"]),
+            ("manifest", "afo", arm["manifest_authorization_id"]),
+            *((f"role_trial:{role}", "afo", trial_ids[role]) for role in native_experiment_manifest.ROLES),
+            ("line_policy", "line", arm["line_policy_authorization_id"])]
+    records = {}
+    expected = {}
+    for key, domain, aid in plan:
+        record_rel = f"{domain}/{aid}.json"
+        require(record_rel in contents)
+        records[key] = strict_json(contents[record_rel], MAX_BYTES)
+        require(isinstance(records[key], dict))
+        expected[key] = {"authorization_id": aid, "domain": domain, "record": record_rel,
+                         "signature": f"{domain}/{records[key]['signature_ref']}"}
+    require(receipt["grants"] == expected)
+    for domain in ("afo", "line"):
+        for line in contents[f"{domain}/allowed-signers"].decode("utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or SIGNER_LINE.fullmatch(line):
+                continue
+            require(not any(option in line for option in SIGNER_TIME_OPTIONS), INCOMPLETE)
+            require(False)
+    # 6. Historical verification at the seal instant and at each role's first and last sends.
+    inputs = _inputs(request=request, job=job, order=order, eff_sha256=receipt["afo_policy_sha256"],
+                     eff_mode=receipt["afo_mode"], control=control, document=document, arm=arm, trial_ids=trial_ids)
+    t0 = _instant(captured["utc"])
+    require(not sends or t0 <= sends[0][0])
+    by_role = {role: [] for role in native_experiment_manifest.ROLES}
+    for instant, request_id, value in sends:
+        row = rows[request_id]
+        match = SENT_ROLE.fullmatch(str(row["role"]))
+        require(match is not None and row["model"] == document["roles"][match.group(1)]["model"])
+        by_role[match.group(1)].append((instant, value))
+    calls = [(t0, captured["utc"], None)]
+    for role in native_experiment_manifest.ROLES:
+        if by_role[role]:
+            calls += [(*by_role[role][0], role), (*by_role[role][-1], role)]
+    valid_from = native_experiment_manifest._time(document["valid_from_utc"])
+    for instant, value, role in calls:
+        acc._remaining(reader)
+        require(valid_from <= instant.timestamp() < arm["mission"]["limits"]["deadline"])
+        if role is None:
+            verify_staged(directory, {**inputs, "captured_utc": value})
+        else:
+            verify_staged(directory, {**inputs, "captured_utc": value,
+                                      "job_request": {**inputs["request"], "model": document["roles"][role]["model"]}},
+                          roles=(role,))
+    # 7. Campaign commit.
+    approved = envelope["approved_by"]
+    prefix = "campaign-commit:"
+    require(isinstance(approved, str) and approved.startswith(prefix)
+            and re.fullmatch(r"[0-9a-f]{40}", approved[len(prefix):]) is not None)
+    commit = approved[len(prefix):]
+    campaign = Path(job["line_origin"]["campaign_path"])
+
+    def git(cwd, *args):
+        try:
+            return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True,
+                                  timeout=min(30, acc._remaining(reader)))
+        except FileNotFoundError:
+            raise Refused(INCOMPLETE) from None
+
+    result = git(campaign.parent, "rev-parse", "--show-toplevel")
+    require(result.returncode == 0, INCOMPLETE)
+    top = Path(result.stdout.decode("utf-8").strip())
+    rel = campaign.resolve().relative_to(top.resolve()).as_posix()
+    require(rel == envelope["input_manifest_ref"])
+    require(git(top, "cat-file", "-e", commit + "^{commit}").returncode == 0, INCOMPLETE)
+    result = git(top, "cat-file", "--filters", f"{commit}:{rel}")
+    require(result.returncode == 0 and len(result.stdout) <= MAX_BYTES)
+    require(hashlib.sha256(result.stdout).hexdigest() == envelope["manifest_sha256"])
+    result = git(top, "log", "-1", "--format=%H", commit, "--", rel)
+    require(result.returncode == 0 and result.stdout.decode("utf-8").strip() == commit)
+    # 8. Current revocation: classification only.
+    current = {"afo": authz.revoked_ids(Path(authz.AUTH_DIR) / "revoked.txt"),
+               "line": authz.revoked_ids(Path(job["line_origin"].get("auth_base") or authz.AUTH_DIR) / "revoked.txt")}
+    revoked = sorted({grant["authorization_id"] for grant in expected.values()
+                      if grant["authorization_id"] in current[grant["domain"]]})
+    # 9. Re-observation.
+    snapshot.recheck()
+    require(acc.database_identity(root) == database_id)
+    acc._remaining(reader)
+    return {"schema": OBSERVATION_SCHEMA, "job_id": job_id, "outcome": "VERIFIED", "projection": projection,
+            "authority_sha256": hashlib.sha256(raw).hexdigest(), "captured": captured,
+            "sends": {"count": len(sends), "first": sends[0][2] if sends else None,
+                      "last": sends[-1][2] if sends else None},
+            "campaign": {"commit": commit, "rel": rel, "sha256": envelope["manifest_sha256"]},
+            "grants": {key: {"authorization_id": expected[key]["authorization_id"],
+                             "issued_utc": records[key]["issued_utc"], "expires_utc": records[key]["expires_utc"]}
+                       for key in expected},
+            "revoked": revoked, "publication": "REVOKED" if revoked else "CURRENT"}
