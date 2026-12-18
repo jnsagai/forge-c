@@ -1295,3 +1295,154 @@ A fresh, independent Goldfish source review follows.
 | Detail codes, check order and the G3 file name were incomplete (Major) | Read order and ids in step 1, `[ID:…]` codes, an evaluation-order and detail table, and the G3 file named by the Line policy `authorization_ref` |
 | The G3 expiry test expired every grant (Major) | G3 expires at `now + 20 min`, the others at `now + 45 min`; exact `captured` values |
 | Nits: ID-mismatch fixture, the Line policy key, the G2 scope wording, fixture roots and `line_origin`, staging primitives, `verify_staged` input keys, `fullmatch`, `RESERVED` as a fence, read wording, `AttributeError`, crash recovery with the prepare claim and stale staging | All stated |
+
+## C2a.5b — Read-only historical authority observation (implementation-ready slice)
+
+### C2a.5b frozen implementation contract (revision 1)
+
+**Problem.** C2a.5a seals the exact signed authority that `bind_native` verified for an experimental job. It does not yet check that authority later. Without that check, three things stay unproven:
+- the C2a.2 projection joins its order by the Line grant id, but nothing binds `order["policy_sha256"]` to a verified Line policy;
+- nothing shows that every provider send happened while every grant was current;
+- nothing shows that the Line campaign the order was bound to was the owner-approved commit.
+
+The plan requires all three before an arm can be qualified. It also requires a check of *current* revocation before publication. That check classifies an arm as unqualified; it does not refuse the observation.
+
+**Entry point.** In `afo/native_experiment_authority.py`:
+
+```python
+def observe_job_authority(reader: ReadSnapshot, root: Path, projection: dict, *, database_id: tuple[int, int]) -> dict
+```
+
+The function is read-only:
+- no database write, no file write, no network call, no model call;
+- no repair, no lock acquisition beyond the `ReadSnapshot` it is given;
+- no live authority file is read, except the two current revocation lists in step 7.
+
+**Inputs.**
+- `projection` is the exact dict returned by `observe_job_requests` (C2a.2) for one job.
+- `reader`, `root` and `database_id` follow the C2a.2 rules exactly:
+  - `reader.path == _queue_path(root)`;
+  - the bounds are at most 200,000 rows, 256 MiB and 120 s;
+  - `database_identity(root) == database_id`, checked first and again last.
+
+**Algorithm.** The steps run in this order. The first failure wins.
+
+1. **Projection.**
+   - `projection["schema"]` must equal the C2a.2 `SCHEMA`, else INVALID.
+   - `projection["closure"]` must be `"CLOSED"`, else INCOMPLETE.
+2. **Original rows.** Under the reader, read:
+   - the job record (`afo_product_jobs`);
+   - the order row (`afo_work_orders`);
+   - the ledger rows, through the existing C2a.2 `_ledger(connection, job, check)`.
+
+   Each must match the projection, else INVALID:
+   - `digest(job) == projection["job_sha256"]`;
+   - `job["order_id"] == projection["order_id"]`;
+   - the ledger request ids equal exactly the projection rows whose `ledger_sha256` is not `None`;
+   - `digest(ledger[r]) == row["ledger_sha256"]` for each such row.
+3. **Receipt presence.** `D = authority_directory(root, job)`.
+   - If `D/authority.json` does not exist (`lstat` raises `FileNotFoundError`), there are two cases:
+     - the projection has `native_run_id is None` and every row has `effect == "NOT_SENT"`: return the `UNBOUND` result (see Result) and stop;
+     - otherwise: INVALID. A sent request must be backed by a sealed authority.
+4. **Static and exact file set.**
+   - `D`, `D/afo` and `D/line` must each be a directory, not a symlink, owned by `os.getuid()`, with mode 0700.
+   - The listing of `D` must be exactly `{"afo", "line", "authority.json"}`.
+   - The listings of `D/afo` and `D/line` must equal exactly the file names in the receipt's `files` keys for that domain.
+   - Each file, including `authority.json`, must:
+     - be a regular file and not a symlink (by `lstat`);
+     - be owned by `os.getuid()`;
+     - have `st_nlink == 1` and mode 0400;
+     - have size ≤ `MAX_BYTES`.
+
+   Any deviation is INVALID. The receipt is read by `strict_json` with `MAX_BYTES` before the listings are compared. Each file's SHA-256 must equal its `files` entry.
+5. **Receipt binding.** Load `document = native_experiment_manifest.load(job["native_experiment_ref"], root)`. Select `(case, name, arm)` exactly as in C2a.2 (one match by `order_id_for`). Then require all of the following, else INVALID:
+   - The receipt has exactly the C2a.5a §2 fields, and `schema == SCHEMA`.
+   - `(job_id, order_id, manifest_sha256, case_id, repeat, arm, work_order)` equal the projection and the manifest selection.
+   - `afo_policy_sha256 == arm["policy_sha256"]` and `afo_mode in ("PILOT", "ACTIVE")`.
+   - `line_policy_sha256 == order["policy_sha256"]`. **This is the Line policy SHA binding deferred by C2a.2.**
+   - `line_authorization_id == order["authorization_id"] == arm["line_policy_authorization_id"]`.
+   - `control_sha256 == digest(line_recovery_control.read(job["line_role_authority_ref"]))`.
+   - `document_sha256 == digest(document)`.
+   - `request == local_agent.request_for(order)` and `job_model == job["model"]`.
+   - The `grants` keys and ids equal those that C2a.5a's step 1 derives from the arm and the role trials. Each `record` is `<domain>/<id>.json`, and each `signature` names a file listed in `files`.
+6. **Historical verification at three instants.**
+   - Build `inputs` exactly as C2a.5a's `_collect` does, from `document`, `arm`, `control`, `order` and `job`. The only difference is `afo_sha256 = receipt["afo_policy_sha256"]` and `afo_mode = receipt["afo_mode"]`, both already bound by step 5.
+   - Let `sent` be the `sent_at` values of the ledger records of the projection rows with `effect in ("SENT_MEASURED", "SENT_UNKNOWN")`. Each must parse with `_timestamp`.
+   - Let `t0 = receipt["captured"]["utc"]`. Require `t0 <= min(sent)` when `sent` is non-empty, else INVALID. The seal precedes the submit intent, and every send follows it.
+   - Call `verify_staged(D, {**inputs, "captured_utc": t})` for `t` in `[t0]`, followed by `[min(sent), max(sent)]` when `sent` is non-empty. Any refusal is INVALID.
+
+   **Why three instants suffice.** Every rule `verify_staged` applies is either independent of time or a half-open interval: `issued_utc <= t < expires_utc` in `authz.verify` and in `line_orders.verify_grant`. The sealed bytes are immutable, so each grant's validity set is one interval. If the rules hold at `t0`, at the earliest send and at the latest send, they hold at every send between them.
+7. **Campaign commit.** From the order envelope, `approved_by` must be `"campaign-commit:" + c`, with `c` 40 lowercase hex characters. Let `(top, rel) = line_campaign._repo_rel(Path(job["line_origin"]["campaign_path"]))`. Require, else INVALID:
+   - `rel == envelope["input_manifest_ref"]`;
+   - `git -C top cat-file blob <c>:<rel>` exits 0, and the SHA-256 of its output equals `envelope["manifest_sha256"]`;
+   - `git -C top log -1 --format=%H <c> -- <rel>` prints exactly `c`. At use, the approval commit is the last commit that changed the file.
+
+   Each git call uses `timeout=30` and `capture_output=True`. Output is bounded to `MAX_BYTES`. A `TimeoutExpired` is BOUND; a missing `top` (`OSError`) is INCOMPLETE.
+8. **Current revocation (classification only).**
+   - Read the current revocation lists with `authz.revoked_ids(path)`:
+     - AFO: `authz.AUTH_DIR / "revoked.txt"`;
+     - Line: `<auth_base>/revoked.txt`, where `auth_base` is resolved as in C2a.5a's `seal_job` from `job["line_origin"]`.
+   - `revoked` is the sorted list of sealed grant ids found in their own domain's current list.
+   - `publication` is `"CURRENT"` if `revoked` is empty, else `"REVOKED"`.
+   - Expiry is not reapplied at publication: every grant is short-lived and expired by design.
+9. **Re-observation.** Re-check `database_identity(root) == database_id` and the reader bounds, else BOUND or INVALID as in C2a.2.
+
+**Result.**
+
+| Field | Value |
+| --- | --- |
+| `schema` | `forge-c/native-experiment-job-authority/1` |
+| `job_id` | the projection's |
+| `outcome` | `"VERIFIED"` or `"UNBOUND"` |
+| `authority_sha256` | SHA-256 of the `authority.json` bytes (`None` if `UNBOUND`) |
+| `captured` | the receipt's `captured` (`None` if `UNBOUND`) |
+| `sends` | `{"count", "first", "last"}` (`count` 0 with `None` times if no send) |
+| `campaign` | `{"commit", "rel", "sha256"}` (`None` if `UNBOUND`) |
+| `grants` | `{key: {"authorization_id", "issued_utc", "expires_utc"}}` from the sealed records (`{}` if `UNBOUND`) |
+| `revoked` | sorted list (`[]` if `UNBOUND`) |
+| `publication` | `"CURRENT"` or `"REVOKED"` (`"CURRENT"` if `UNBOUND`) |
+
+**Refusals.** These are the C2a.2 codes, `INVALID`, `INCOMPLETE` and `BOUND`, raised as `Refused(code)` with no detail. The mapping is:
+- the C2a.2 `QueueError` and `sqlite3.Error` mapping, unchanged;
+- `Refused(UNSEALED)` from `verify_staged` becomes INVALID;
+- any other `Refused` from manifest, control or receipt reads becomes INVALID;
+- `FileNotFoundError` after step 3 becomes INCOMPLETE;
+- `subprocess.TimeoutExpired` becomes BOUND;
+- `OSError`, `ValueError`, `KeyError`, `TypeError`, `AttributeError`, `RecursionError`, `OverflowError` and `yaml.YAMLError` become INVALID.
+
+**Code moved, not changed.** `seal`'s input construction moves into a helper, `_inputs(document, case, name, order, control, job, afo_sha256, afo_mode)`. `_collect` and `observe_job_authority` both call it. Its behaviour is unchanged, and the C2a.5a tests must still pass unmodified.
+
+**Tests.** A new `tests/test_native_experiment_job_authority.py` builds on the C2a.2 `job_fixture` and the C2a.5a fixture. The fixture replaces the C2a.2 placeholders with real inputs:
+- a real control document at `control_ref`;
+- a committed campaign file in a private git repository, with the envelope's `manifest_sha256`, `input_manifest_ref` and `approved_by` taken from it;
+- grants signed with an ephemeral key, under the fixture arm's ids;
+- an order row admitted with the Line policy SHA.
+
+It then seals the authority with `seal`, giving two ledger rows with `sent_at` at `captured + 1 min` and `captured + 5 min`.
+
+Tests:
+1. **VERIFIED.** The exact result fields, `publication == "CURRENT"`, and the database byte-identical before and after.
+2. **UNBOUND.** No receipt, no native run and all rows `NOT_SENT` give `UNBOUND`. With no receipt and a sent row, the result is INVALID.
+3. **Static checks.** Each of these is INVALID: mode 0644, a hard link, an extra file in `D/afo`, a missing listed file (INCOMPLETE), a symlinked `D/line`, and a changed byte.
+4. **Binding.** Each of these is INVALID: the order `policy_sha256` changed in the row; `authorization_id` changed; another control document; `job["model"]` changed (with `job_sha256` recomputed in the projection); a mismatched ledger digest; an extra ledger row.
+5. **Windows.**
+   - A send at `G3 expires_utc` (the boundary, excluded) is INVALID; one second before it, the result is VERIFIED.
+   - A send before `captured` is INVALID.
+   - A revocation list present in the sealed AFO copy, naming the manifest grant, is INVALID. This is made with a seal where `revoked.txt` names a grant that is not used, then a sealed copy edited with its receipt recomputed, which step 4 must refuse. The test shows that tampering cannot pass.
+6. **Campaign.** Each of these is INVALID: a wrong `approved_by` commit; an `input_manifest_ref` naming another file; a commit that is not the last one to change the file. Each git call is made through the fixture repository.
+7. **Publication.** After the seal, the current Line `revoked.txt` names G3: the result is `publication == "REVOKED"` and `revoked == ["AUTH-LINE-FIXTURE"]`, not a refusal.
+8. **Read-only.** A `sys.addaudithook` audit during the call records no `open` with write flags and no `subprocess.Popen` except the two `git` calls.
+
+**Procedure.** Use the C2a.3a qualification procedure with trial prefix `c2a5b-`:
+- the C2a.5a file set plus `test_native_experiment_job_authority.py`;
+- zero grouped skips;
+- `validate_design` and SDD-1.
+
+A fresh, independent Goldfish source review follows.
+
+**Not in this slice.**
+- Arm aggregation over jobs, including the other-job notes and the typed-refusal cross-check.
+- Timing.
+- The oracle.
+- The native handoff.
+- Publication of arm evidence.
