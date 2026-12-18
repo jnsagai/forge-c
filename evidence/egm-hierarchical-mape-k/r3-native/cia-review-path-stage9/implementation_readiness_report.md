@@ -26,3 +26,22 @@ The reviewer was a fresh `egm-implementation-readiness` reviewer with Read, Grep
 The reviewer confirmed the D2 claim against the code.
 
 Revision 1 resolves each finding. Its "Resolution of revision 0 findings" table maps every finding to its resolution.
+
+## Bounded re-audit of revision 1 (`b07b63e0`): HOLD
+
+A fresh readiness reviewer found 0 Blockers, 3 Majors and 6 Nits. All revision 0 findings were resolved, or partly resolved where the Majors below say so.
+
+**Majors**
+- **Major 1.** One heartbeat path could be shared across roles and lines, and paths were compared textually.
+- **Major 2.** V1 and V2 did not recreate the observed starvation, because in both the reviewable proposal was the oldest row.
+- **Major 3.** The deployed user configuration and the operator documentation were not covered. All three services validate the config at startup and would crash-loop on a rejected one.
+
+**Nits**
+- The legacy-visible differences were listed incompletely.
+- `REVIEW_BATCH` was named but does not exist in the code.
+- Where validation runs was not decided.
+- The type checks were not specified.
+- Test construction details were missing.
+- The static-check command does not test this change.
+
+Revision 2 resolves each finding. See "Resolution of the revision 1 re-audit" in the design. The re-audit allowance is used, so the independent source review of the implementation is the next gate.
