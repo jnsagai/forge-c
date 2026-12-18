@@ -655,17 +655,29 @@ For C2a.3b use the simpler existing native note path as immutable original evide
 
 ## C2a.4 — Read-only job task-note outcomes (implementation-ready slice)
 
-### C2a.4 frozen implementation contract (revision 1)
+### C2a.4 frozen implementation contract (revision 2)
 
-**Scope.** C2a.4 adds one read-only function, `observe_job_notes`. It joins the per-request rows of a C2a.2 job projection (`observe_job_requests`) to the experimental task notes of that job's prepared order, and gives every registered request a typed note outcome. The C2a.2 projection, its `accounting_complete` field and its tests are unchanged. Arm aggregation, oracle, timing and handoff remain later C2a slices.
+Revision 1 (`d3c51bf6`) was held by both Stage 9 reviewers. The resolution table at the end of this section lists every finding and its resolution. This revision is complete and supersedes revision 1.
+
+**Scope.** C2a.4 adds one read-only function, `observe_job_notes`. It joins the per-request rows of a closed C2a.2 job projection (`observe_job_requests`) to the task notes of that job's prepared order, and gives every request a typed note outcome. The C2a.2 projection, its `accounting_complete` field and its tests are unchanged.
+
+The later arm slice does the arm aggregation. It also cross-checks each note's typed refusal or transport outcome against the row's `refusal_code` and `effect`; this slice emits both, but does not compare them. Oracle, timing and handoff remain later C2a slices.
 
 **Amendment to C2a.3b §4 (receipt attribution).** A read-only inventory of every writer under `D/tasks` and `D/unverified-tasks` (2026-12-18, at `06554edb`) found receipts in native experimental orders that legitimately have no matching VALID note:
-- inspection subsets derived by `swe3_review.inspected_subset` (`tasks/<task>-resolved|retained|<check>/`);
-- combined specification receipts from `swe3_design.spec_operation` (`tasks/spec-<op>/`);
-- current-run drafts promoted by `_perform` without a new call, whose call's note reads `REVISE`;
-- conditionally, contract-identifier recovery by `swe3_design.recover_contract_identifiers` (`tasks/design-<op>/`).
 
-The C2a.3b receipt-attribution paragraph and its `RECEIPT_UNATTRIBUTED` and `RECEIPT_CONFLICT` reasons are therefore **withdrawn**. Receipts are not visit evidence. Arm acceptance comes only from the verified native handoff and the oracle (later C2a slices). The VALID note's `receipt_sha256` is reported for diagnosis only. The note-outcome table of C2a.3b §4 stands, with the precise rules below.
+- inspection subsets derived by `swe3_review.inspected_subset` (`swe3_review.py:164-177`), under `tasks/<task>-resolved|retained|<check>/`;
+- combined specification receipts from `swe3_design.spec_operation` (`swe3_design.py:4419-4428`), under `tasks/spec-<op>/`;
+- current-run drafts that `_perform` promotes without a new call (`swe3_tasks.py:302-319`) when a draft saved by an earlier call now passes verification. The note of that earlier call reads `REVISE`;
+- when the staged `detailed_design` stage runs with draft recovery, contract-identifier recovery by `swe3_design.recover_contract_identifiers` (`swe3_design.py:1306-1337`).
+
+Writers that copy receipts from a previous order (`swe3_tasks.py:295-296`, `swe3_checkpoint_import.py:263`, `swe3_phase.py:54,212`) are unreachable here, because `grouped_native_source.py:133-136` requires `order["previous"] is None`.
+
+The C2a.3b receipt-attribution paragraph, with its `RECEIPT_UNATTRIBUTED` and `RECEIPT_CONFLICT` reasons, is therefore **withdrawn**. Receipts are not visit evidence. Arm acceptance comes only from the verified native handoff and the oracle. The VALID note's `receipt_sha256` is reported for diagnosis only. The C2a.3b note-outcome rule is replaced by the exact rules of §5.
+
+**Measured production tree** (TIM order `WO-F014-SWE3-TIMM-20261211-24`, 2026-12-18 20:35Z):
+- `D`, `D/tasks` and all 4102 task directories are mode 2700, owned by the service user;
+- all 5651 files are mode 0600 with one link;
+- the only entries are `<key>.json` and `<key>.visit-<n>.json`.
 
 **File boundary.** Modify exactly:
 - `factory/python/forge_factory/afo/native_experiment_accounting.py`
@@ -683,136 +695,208 @@ NOTES_SCHEMA = "forge-c/native-experiment-job-notes/1"
 NOTE_NAME = re.compile(r"([0-9a-f]{64})\.visit-([1-9][0-9]{0,9})\.json")
 NOTE_RESULTS = ("VALID", "REVISE", "WAITING_FOR_GATEWAY")
 EXPERIMENTAL_NOTE_FIELDS = ("request_id", "native_job_id", "protected_visit", "native_registration_sha256")
+PRODUCT_JOB = re.compile(r"afo-product-[a-f0-9]{24}")
+NOTE_ENTRY_LIMIT = 200000
+NOTE_BYTE_LIMIT = 256 * 1024 * 1024
 
 
-def observe_job_notes(root: Path, work_order: str, projection: dict, *, max_entries: int = 200000,
-                      max_bytes: int = 256 * 1024 * 1024, timeout_s: float = 120) -> dict:
+def observe_job_notes(root: Path, work_order: str, projection: dict, *, max_entries: int = NOTE_ENTRY_LIMIT,
+                      max_bytes: int = NOTE_BYTE_LIMIT, timeout_s: float = 120) -> dict:
 ```
 
-It reads files only. It writes nothing, opens no database, and makes no model or network call.
+The function reads files only. It writes nothing, opens no database, and makes no model or network call. It calls the existing helpers through their modules:
+- `native_experiment_adapter._rework_dir`;
+- `fault_observer.read_bytes`;
+- `durable.strict_json`;
+- `private_prepared_launch._revision`.
 
-#### 2. Input checks (INVALID unless stated)
+Tests monkeypatch those module attributes.
 
-- `projection` is a dict with `projection["schema"] == SCHEMA`.
+#### 2. Input checks
+
+Every failed check is INVALID unless stated otherwise.
+
+- `root` is an absolute `Path` with `os.path.realpath(root) == str(root)`.
+- `projection` is a dict with `projection["schema"] == SCHEMA`, and `PRODUCT_JOB.fullmatch(projection["job_id"])` holds.
+- `projection["closure"] == "CLOSED"`. If it is not, raise **INCOMPLETE**: notes of a live job cannot be final.
 - `work_order` is a `str` with `work_order == Path(work_order).name`, `work_order not in ("", ".", "..")`, and `order_id_for("line-local", work_order) == projection["order_id"]`.
-- `max_entries` and `max_bytes` are positive `int`s. `timeout_s` is a finite number with `0 < timeout_s <= 120`.
-- `deadline = time.monotonic() + timeout_s`.
+- `max_entries` is an `int` (not `bool`) with `1 <= max_entries <= NOTE_ENTRY_LIMIT`.
+- `max_bytes` is an `int` (not `bool`) with `1 <= max_bytes <= NOTE_BYTE_LIMIT`.
+- `timeout_s` is an `int` or `float` (not `bool`), finite, with `0 < timeout_s <= 120`.
+
+Set `deadline = time.monotonic() + timeout_s`.
 
 #### 3. Bounded enumeration
 
-`D = root / "state/workorders" / work_order / "detailed-design"` and `T = D / "tasks"`. The directory and file checks reuse the existing C2a.3a helpers `native_experiment_adapter._rework_dir` and `_rework_read`:
-- a directory must be owner-owned, with no group or other write, not a symlink;
-- a file must be a regular, single-link, owner-owned file with no group or other write;
-- `_rework_read` parses with the same byte bound and checks the revision is stable across the read.
+Let `D = root / "state/workorders" / work_order / "detailed-design"` and `T = D / "tasks"`. Every directory listing uses `os.scandir`. Each entry yielded, including the task directories in `T`, adds 1 to `entries`. Exceeding `max_entries` raises **BOUND**. Before every listing and every file read, `time.monotonic() > deadline` raises **BOUND**.
 
-A setgid bit (production mode 2700) is accepted, as in C2a.3a.
+1. **No tree.** If `os.path.lexists(T)` is false, no notes exist.
+2. **Tree present.**
+   - Require `os.path.realpath(D) == str(D)`, then pass `D` and `T` through `_rework_dir`. That check requires an owner-owned directory, not a symlink, with no group or other write; a setgid bit is accepted.
+   - Each entry of `T` must be a task directory that passes `_rework_dir`. Any other entry is INVALID.
+   - Record the `_revision` of each checked directory.
+3. **Entries of a task directory `T/<task>`.**
+   - A name beginning with `.publish-` raises **INCOMPLETE**. An immutable publication is in progress or was interrupted, the same rule as C2a.1.
+   - A name matching `NOTE_NAME` is read as a note (§4).
+   - Every other name is counted and never read: receipts `<key>.json`, `<key>.partition.json` markers, and `tmp*` staging files of the replacing `save`.
 
-1. **Missing tree.** If `os.path.lexists(T)` is false, no notes exist. Every registered request is then `ABSENT`.
-2. **Directory checks.** Otherwise require `os.path.realpath(D) == str(D)` and pass `D` and `T` through `_rework_dir`.
-3. **Task directories.** Every entry of `os.listdir(T)` (sorted) must be a task directory that passes `_rework_dir`. Any other entry type is INVALID.
-4. **Task entries.** For every entry name `n` of each task directory (sorted):
-   - Count it. Exceeding `max_entries` raises `BOUND`.
-   - If `NOTE_NAME.fullmatch(n)`, read it with `_rework_read(path, LIMIT)`. The cumulative raw bytes may not exceed `max_bytes`; exceeding it raises `BOUND`.
-   - Every other name is counted and never read: receipts, drafts, partition markers, `tmp*` and `.publish-*` staging files.
-5. **Time.** `time.monotonic() > deadline`, checked before every directory listing and every read, raises `BOUND`.
+#### 4. Reading and classifying a note
 
-#### 4. Note classification
+**Reading `p = T/<task>/<n>`:**
+- Take `before = os.lstat(p)`. It must be a regular file, owner-owned, with one link, no group or other write, and `st_size <= LIMIT`; otherwise INVALID.
+- `before.st_size` is added to the byte total. Exceeding `max_bytes` raises **BOUND**, before the file is read.
+- Read `raw = fault_observer.read_bytes(p, LIMIT)`. A `Refused` or `OSError` from that call, or `_revision(os.lstat(p)) != _revision(before)` afterwards, means the file changed during the read: **INCOMPLETE**.
+- `v = strict_json(raw, LIMIT)`. A parse failure is INVALID.
 
-For a note value `v` read from `T/<task>/<n>`, where `n` matches `(key, attempt)`:
-- `v` is a dict with `v["task"] == <task>`, `v["key"] == key` and `v["attempt"] == int(attempt)` (type `int`). Otherwise the note is INVALID.
-- **Ordinary note:** none of `EXPERIMENTAL_NOTE_FIELDS` is present. It is counted in `ordinary_notes` and has no further role.
-- **Experimental note:** all of `EXPERIMENTAL_NOTE_FIELDS` are present, and:
+**Classifying `v`.** Let `n` match `NOTE_NAME` with groups `(key, attempt)`.
+- `v` must be a dict with `v["task"] == <task>`, `v["key"] == key` and `type(v["attempt"]) is int and v["attempt"] == int(attempt)`; otherwise INVALID.
+- If none of `EXPERIMENTAL_NOTE_FIELDS` is present, the note is an **ordinary note** and is **INVALID**. A grouped experimental order registers every CPU call through `prepare_sender` (C2a.3b §3), so an ordinary note there is a model call outside the experiment accounting.
+- If only some of `EXPERIMENTAL_NOTE_FIELDS` are present, the note is INVALID. This covers a pre-C2a.3b experimental note; historical formats are not reinterpreted.
+- An **experimental note** has all four fields, and must also satisfy every condition below; otherwise it is INVALID:
   - `request_id` matches `provenance.ID_PATTERNS["request_id"]`;
-  - `native_job_id` is a `str`;
+  - `PRODUCT_JOB.fullmatch(native_job_id)` holds;
   - `protected_visit` is an `int` with `1 <= protected_visit <= visit.MAX_VISIT`;
-  - `native_registration_sha256`, `packet` and `key` are 64-hex;
+  - `native_registration_sha256` and `packet` are 64-hex;
   - `role` and `model` are `str`;
   - `result` is in `NOTE_RESULTS`;
   - `receipt_sha256` is present exactly when `result == "VALID"`, and is then 64-hex.
-
-  A note with only some of `EXPERIMENTAL_NOTE_FIELDS` (including a pre-C2a.3b experimental note) is INVALID. Historical formats are not reinterpreted.
-
-**Notes of other jobs.** Experimental notes whose `native_job_id != projection["job_id"]` are counted in `other_job_notes` and otherwise ignored. They belong to other attempts of the same order, which the later arm aggregation joins with their own projections.
+- Two experimental notes with the same `request_id` anywhere under `T` are **CONFLICTING**, so INVALID.
 
 #### 5. Join and note outcomes
 
-Let `rows` be `projection["requests"]`, and let `notes(R)` be this job's experimental notes with `request_id == R`.
+Let `rows = projection["requests"]`, and let `note(R)` be the unique experimental note under `T` whose `request_id == R`, selected by `request_id` alone, whatever its `native_job_id`.
 
-1. **Pre-registration refusal** (`row["visit"] is None`): `notes(R)` must be empty, otherwise INVALID. `note_outcome` is `None`.
-2. **Registered request, no note:** `note_outcome = "ABSENT"`.
-3. **Registered request, exactly one note:** the note must satisfy all of:
-   - `native_job_id == projection["job_id"]`
-   - `protected_visit == row["visit"]`
-   - `key == row["task_key"]`
-   - `native_registration_sha256 == row["registration_sha256"]`
-   - `role == row["role"]`
-   - `model == row["model"]`
-   - `packet == row["packet_sha256"]`
+A row is **refused before sending** when it is either of these:
+- `row["visit"] is None`: a pre-registration refusal;
+- `row["refusal_code"] is not None and row["sender_receipt_sha256"] is None`: a registration that `visit.register` published and then refused. C2a.2 accepts that pairing, and no sender pin can exist (`native_experiment_accounting.py:567-571`). A `REQUEST_REFUSAL` row always carries a sender pin, so it is not in this class.
 
-   If so, `note_outcome = "NOTED"`. Otherwise the note is **CONFLICTING**, which this module reports, as for every contradiction, by raising `INVALID`.
-4. **Two or more notes for one request:** CONFLICTING, raising `INVALID`.
-5. **A note of this job whose `request_id` is not a row:** INVALID (`NOTE_FOR_UNREGISTERED_REQUEST`).
+For each row:
+1. **Refused before sending.** `note(R)` must not exist; if it does, the result is INVALID. `note_outcome` is `None`.
+2. **Otherwise, no note.** `note_outcome = "ABSENT"`.
+3. **Otherwise, a note exists.** It must satisfy all of the following:
+   - `native_job_id == projection["job_id"]`;
+   - `protected_visit == row["visit"]`;
+   - `key == row["task_key"]`;
+   - `native_registration_sha256 == row["registration_sha256"]`;
+   - `role == row["role"]`;
+   - `model == row["model"]`;
+   - `packet == row["packet_sha256"]`.
+
+   If it does, `note_outcome = "NOTED"`. If not, the note is **CONFLICTING**, so INVALID.
+
+**Unmatched notes.** An experimental note whose `request_id` matches no row:
+- is INVALID if its `native_job_id == projection["job_id"]`. The projection is closed, so the job registered no such request;
+- otherwise belongs to another attempt of the same order. It is listed in `other_job_notes` (§7), for the arm slice to verify against that job's own projection.
 
 #### 6. Re-observation and errors
 
 After the join:
-- list every directory again, and require the same sorted listings;
-- `os.lstat` every note read, and require the same `_revision`.
+- If `T` was absent, it must still be absent (`os.path.lexists(T)` is false).
+- Otherwise:
+  - every directory is listed again, and the sorted names must be identical;
+  - each directory's `_revision(os.lstat(dir))` must equal its recorded revision;
+  - each read note's `_revision(os.lstat(p))` must equal its read revision.
 
-Any difference raises `INCOMPLETE`. Errors map exactly as in `observe_job_requests`:
-- `Refused` codes `INVALID`, `INCOMPLETE` and `BOUND` pass through;
-- `FileNotFoundError` becomes `INCOMPLETE`;
-- `OSError`, `ValueError`, `KeyError`, `TypeError`, `AttributeError`, `RecursionError` and `OverflowError` become `INVALID`;
-- every other `Refused` code becomes `INVALID`.
+Any difference raises **INCOMPLETE**.
+
+The function wraps its body. Errors map in this order:
+1. A `Refused` with code `INVALID`, `INCOMPLETE` or `BOUND` passes through as `Refused(code)`.
+2. Any other `Refused` becomes `INVALID`. `Refused` is a `ValueError`, so this clause precedes the generic one.
+3. `FileNotFoundError` becomes `INCOMPLETE`.
+4. `OSError`, `ValueError`, `KeyError`, `TypeError`, `AttributeError`, `RecursionError` and `OverflowError` become `INVALID`.
+
+The C2a.3b reason names, and the INVALID causes named above, describe the cases. As in C2a.2, the function exposes only the fixed `Refused` code.
 
 #### 7. Output
 
 ```python
-{"schema": NOTES_SCHEMA, "job_id": projection["job_id"], "order_id": projection["order_id"], "work_order": work_order,
- "projection_sha256": digest(projection), "entries": <int>, "ordinary_notes": <int>, "other_job_notes": <int>,
- "notes": [{"request_id": R, "note_outcome": "NOTED" | "ABSENT" | None, "note_path": <path relative to D> | None,
-            "note_sha256": <sha256 of raw bytes> | None, "result": <v["result"]> | None,
-            "receipt_sha256": <v.get("receipt_sha256")> | None} for each row, in row order],
- "notes_complete": <every registered row NOTED>}
+{"schema": NOTES_SCHEMA, "job_id": projection["job_id"], "order_id": projection["order_id"],
+ "work_order": work_order, "projection_sha256": digest(projection), "entries": <int>, "note_bytes": <int>,
+ "notes": [{"request_id": R, "note_outcome": "NOTED" | "ABSENT" | None,
+            "note_path": <str path relative to D> | None, "note_sha256": <sha256 of the raw bytes> | None,
+            "result": v["result"] | None, "receipt_sha256": v.get("receipt_sha256"),
+            "refusal_code": v.get("refusal_code"), "transport_failure": v.get("transport_failure")}
+           for each row, in row order],
+ "other_job_notes": [{"native_job_id": J, "request_ids": <sorted list>} for each J, sorted by J],
+ "notes_complete": <every row that is not refused before sending is NOTED>}
 ```
 
-No note body, issue text, model text or prompt is copied.
+Fields that come from a note are `None` when there is no note. No note body, issue text, model text or prompt is copied.
 
 #### 8. Verification (`tests/test_native_experiment_accounting.py`)
 
-Add a helper `_note(f, request, *, task="fixture-task", attempt=1, **changes)`. It builds the experimental note that `_perform` would write for `request`, using the registered scope from `visit.lookup(f.directory, request)`:
-- `{"task", "role": scope["role"], "model": scope["model_id"], "attempt", "at", "key": scope["task_key"], "packet": scope["packet_sha256"], "result": "VALID", "request_id", "native_job_id": scope["job_id"], "protected_visit": scope["visit"], "native_registration_sha256": digest({"schema": visit.VISIT, "scope": scope}), "receipt_sha256": digest("receipt")}`;
-- updated with `changes`;
-- written with `swe3_tasks.save_note(..., True)` under `D/tasks/<task>/`, where `D = f.root / "state/workorders" / f.arm["work_order"] / "detailed-design"`, created with `private_dir`.
+**Helper.** Add `_note(f, request, *, task="fixture-task", attempt=1, name_attempt=None, drop=(), **changes)`:
+1. Let `scope = visit.lookup(f.directory, request)`. Build the note `_perform` writes:
+   ```python
+   {"task": task, "role": scope["role"], "model": scope["model_id"], "attempt": attempt, "at": utc_now(),
+    "key": scope["task_key"], "packet": scope["packet_sha256"], "result": "VALID", "request_id": request,
+    "native_job_id": scope["job_id"], "protected_visit": scope["visit"],
+    "native_registration_sha256": digest({"schema": visit.VISIT, "scope": scope}), "receipt_sha256": digest("receipt")}
+   ```
+2. Apply `changes`, then remove every key in `drop`.
+3. Create the directory with `private_dir(f.root, f"state/workorders/{f.arm['work_order']}/detailed-design/tasks/{task}")`. This makes every level 0700 regardless of umask.
+4. Write `<dir>/{note['key']}.visit-{name_attempt or attempt}.json` with `swe3_tasks.save_note(path, note, True)`, and return the path.
 
-Tests:
+`_notes(f, **kw)` calls `_observe(f)` and then `observe_job_notes(f.root, f.arm["work_order"], projection, **kw)`. The fixture's job must be closed. If the job is not closed, the test closes it with the existing `job_fixture` terminal and quiescence evidence used by `test_observe_empty_and_measured_complete`.
+
+**Tests.** Each INVALID case first shows that the unchanged baseline is `NOTED`.
 1. **Outcomes.**
-   - A measured request with a note gives `NOTED`.
-   - A refused-at-capture request with a `REVISE` note carrying no `receipt_sha256` gives `NOTED`.
-   - A registered request without a note gives `ABSENT`.
+   - These requests are `NOTED`:
+     - a measured request with a VALID note;
+     - an unmeasured request with a `REVISE` note (`drop=("receipt_sha256",)`, `result="REVISE"`);
+     - a request with a `WAITING_FOR_GATEWAY` note, also without `receipt_sha256`.
+   - A registered request without a note is `ABSENT`.
    - A pre-registration refusal gives `None`.
-   - `notes_complete` is false; after the missing note is added it is true.
+   - `notes_complete` is false. After the missing note is added, it is true.
    - An empty projection with no tree gives `notes == []` and `notes_complete` true.
-2. **Ignored files.**
-   - An ordinary note, a receipt `<key>.json`, a partition marker, a `tmpX` file, a `.publish-X` file and another job's note are counted and ignored (`ordinary_notes == 1`, `other_job_notes == 1`).
-   - Only notes are read: monkeypatch `_rework_read` to record paths.
-3. **INVALID, each isolated:**
-   - two notes for one request;
-   - a mismatch in each of `native_job_id`, `protected_visit`, `key`, `native_registration_sha256`, `role`, `model` and `packet` (parametrized; the `key` case keeps the file name consistent);
+2. **Ignored files.** A receipt `<key>.json`, a partition marker `<key>.partition.json` and a `tmpX` file are counted in `entries` and never read: `fault_observer.read_bytes` is patched to record paths.
+3. **Another job's note** carries a request id that is not in the projection. It appears in `other_job_notes` with its job id and does not affect `notes_complete`.
+4. **INVALID**, each case in isolation:
+   - two notes carrying one request id;
+   - another job's `native_job_id` on this job's request id;
+   - a mismatch in each of `protected_visit`, `key`, `native_registration_sha256`, `role`, `model` and `packet` (parametrized; for `key`, the file name follows the changed key);
    - a note for a pre-registration refusal;
    - a this-job note for an unregistered request id;
-   - a note missing one experimental field (parametrized over the four);
+   - a note missing one experimental field (parametrized over the four with `drop`);
+   - an ordinary note (all four dropped);
    - a VALID note without `receipt_sha256`;
-   - a note whose `attempt` disagrees with its name;
+   - a REVISE note with `receipt_sha256`;
+   - a note whose `attempt` disagrees with its name (`name_attempt=2`);
    - a regular file directly under `T`;
    - a group-writable task directory;
-   - a note replaced by a symlink.
-4. **BOUND:**
-   - `max_entries` one below the entry count;
-   - `max_bytes` one below the notes' total bytes;
-   - an expired `timeout_s` (monkeypatched clock).
-5. **INCOMPLETE:** a new note appears between enumeration and re-observation (monkeypatch `_rework_read` to add one after the first read).
-6. **Inputs:** a wrong `work_order` for the projection's `order_id` gives INVALID. A projection with a different `schema` gives INVALID.
+   - a note replaced by a symlink to an identical file.
+5. **BOUND:**
+   - `max_entries` set to the measured `entries` minus one;
+   - `max_bytes` set to the notes' total size minus one;
+   - an expired deadline, from a monkeypatched `time.monotonic` that returns the start value and then `start + 121`.
+6. **INCOMPLETE:**
+   - a `.publish-X` file in a task directory;
+   - a second hard link to a note, which is a staging leftover;
+   - a new note written into an already-listed task directory from a patched `fault_observer.read_bytes`;
+   - a projection whose `closure` is not `CLOSED`.
+7. **Input errors** give INVALID:
+   - a `work_order` that does not match the projection's `order_id`;
+   - a projection with another `schema`;
+   - `max_entries=True`;
+   - a relative `root`.
 
-**Procedure.** Use the C2a.3a qualification procedure with the same 8 test files (`test_native_experiment_accounting.py` is one of them), zero grouped skips, `validate_design` and SDD-1, and trial prefix `c2a4-`. A fresh, independent Goldfish source review follows.
+**Procedure.** Use the C2a.3a qualification procedure, trial prefix `c2a4-`:
+- the same 8 test files; `test_native_experiment_accounting.py` is one of them;
+- zero grouped skips;
+- `validate_design` and SDD-1.
 
+A fresh, independent Goldfish source review follows.
+
+#### Revision 1 Stage 9 findings and their resolution
+
+| Finding | Resolution |
+| --- | --- |
+| Other-job notes were dropped before the join, so the `native_job_id` check could never fail; this contradicted C2a.3b §4 (Blocker, both reviewers) | `note(R)` is selected by `request_id` alone. A job mismatch is CONFLICTING. Only unmatched request ids go to `other_job_notes` |
+| The `_note` helper could not drop fields, mismatch the attempt or avoid an umask-dependent mode (readiness Majors 1 and 4) | `drop`, `name_attempt`, and every level created by `private_dir` |
+| A live projection raced with new notes (Major, both) | `closure == "CLOSED"` is required; otherwise INCOMPLETE |
+| A registered request with a pre-registration refusal could never be noted (Major, both) | Classified as refused before sending; `note_outcome` is `None` |
+| Publication and concurrency transients were treated as INVALID (codebase Major) | `.publish-*`, a second link, and changes during a read are INCOMPLETE. A pre-read `lstat` classifies static violations as INVALID |
+| Ordinary notes could hide unregistered model calls (codebase Major) | Ordinary notes are INVALID in experimental orders |
+| An `other_job_notes` count alone cannot be verified (codebase Major) | The output lists job ids with their request ids; the job id pattern is required |
+| No typed-refusal cross-check (codebase Major) | Deferred explicitly to the arm slice; the note's `refusal_code` and `transport_failure` are emitted |
+| Nits: error-mapping order, reason visibility, patch targets, `scandir` counting and caps, `bool` inputs, size checked before read, drafts are not in `T`, previous-order fence, draft-promotion condition, root checks, re-observation of absence and directory revisions, missing test cases, ordinary-note `key` | All are stated in this revision |
