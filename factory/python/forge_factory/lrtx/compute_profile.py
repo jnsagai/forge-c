@@ -99,6 +99,20 @@ class LocalComputeRuntime(BaseModel):
     npu_device: Path = Path("/dev/accel/accel0")
 
 
+def require_cpu_runtime(runtime: LocalComputeRuntime) -> None:
+    build = runtime.builds.get("cpu")
+    if (build is None or not build.server.is_absolute() or any(not path.is_absolute() for path in build.library_dirs)
+            or set(runtime.weights) != set(REFERENCE_GGUF)):
+        raise ValueError("Invalid CPU runtime identity")
+    for role, weight in runtime.weights.items():
+        if weight.sha256 != REFERENCE_GGUF[role] or not weight.path.is_absolute():
+            raise ValueError("Invalid pinned CPU model")
+        for path, pin in ((weight.chat_template, weight.chat_template_sha256),
+                          (weight.mtp_head, weight.mtp_head_sha256)):
+            if bool(path) != bool(pin) or (path is not None and not path.is_absolute()):
+                raise ValueError("Invalid pinned CPU auxiliary input")
+
+
 def resolve(base: dict, data: dict) -> dict:
     settings = ComputeSettings.model_validate(data["managed_compute"])
     if data["id"] not in {"cpu", "npu-lab"} or (

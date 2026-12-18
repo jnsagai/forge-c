@@ -108,6 +108,8 @@ def _scope(s):
             or cfg.stack_root.resolve() != root
             or Path(os.environ.get("FORGE_STATE_DIR", "/")).resolve() != root / "state"):
         raise Refused("LINE_STACK_SCOPE_MISMATCH")
+    if s["profile"].get("id") == "cpu" and not cfg.gpu_lock.resolve().is_relative_to(root):
+        raise Refused("LINE_CPU_PRIVATE_RESOURCE_LOCK_REQUIRED")
     return cfg, root
 
 
@@ -229,6 +231,8 @@ def _bound(s):
                 or not time.time() < job["deadline_epoch"] or not authorized(row, current_policy, job["model"])):
             raise Refused("LINE_STACK_EFFECT_AUTHORITY_EXPIRED_OR_CHANGED")
 
+    if job["profile"] == "cpu":
+        effect_guard.cpu_runtime_ref = control["cpu_runtime_ref"]
     return cfg, store, job, execution, intent, _with_cleanup_records(effect_guard, store, job, execution, root)
 
 

@@ -486,7 +486,22 @@ def _pinned_process_ended(expected, current):
     )
 
 
+def _require_cpu_private_scope(s: dict) -> None:
+    if s["profile"].get("id") != "cpu":
+        return
+    from ..afo import line_stack_lifecycle
+    from ..afo.durable import Refused
+    from ..afo.line_launcher import OMNIVERSE2
+
+    if not managed_serving() or not line_stack_lifecycle.selected():
+        raise Refused("CPU_STACK_SIGNED_PRIVATE_RUNTIME_REQUIRED")
+    root = s["root"].resolve()
+    if lp._overlap(root, OMNIVERSE2.resolve()):
+        raise Refused("CPU_STACK_PRODUCTION_ROOT_OVERLAP")
+
+
 def start(s: dict, *, recovery=False) -> dict:
+    _require_cpu_private_scope(s)
     with stack_lock(s["root"]):
         return _locked_start(s, recovery=recovery)
 
@@ -708,6 +723,19 @@ def _start(s: dict, *, recovery=False, control_only=False) -> dict:
     if development.selected():
         require_current_fabro_settings(s)
     r, p, prof = s["root"], s["ports"], s["profile"]
+    cpu = prof.get("id") == "cpu"
+    if cpu:
+        from ..afo import line_stack_lifecycle
+        from ..afo.durable import Refused
+        from .compute_profile import ComputeSettings
+
+        _require_cpu_private_scope(s)
+        runtime_ref = getattr(_EFFECT_GUARD.get(), "cpu_runtime_ref", None)
+        if (not managed_serving() or not line_stack_lifecycle.selected() or control_only
+                or not runtime_ref or Path(runtime_ref["path"]) != r.resolve() / "run/compute-runtime.json"):
+            raise Refused("CPU_STACK_SIGNED_PRIVATE_RUNTIME_REQUIRED")
+        _managed_scope(s)
+        compute = ComputeSettings.model_validate(prof["managed_compute"])
     env = envmap(s)
     if not (r / "venv/bin/python").exists():
         raise RuntimeError("run `init` first")
@@ -742,7 +770,7 @@ def _start(s: dict, *, recovery=False, control_only=False) -> dict:
                 "setsid",
                 "unshare",
                 "--user",
-                "--map-root-user",
+                *(["--map-current-user", "--keep-caps"] if cpu else ["--map-root-user"]),
                 "--net",
                 "--fork",
                 "bash",
@@ -763,6 +791,7 @@ def _start(s: dict, *, recovery=False, control_only=False) -> dict:
     procs = {k: v for k, v in (rec.get("processes") or {}).items() if k not in retired}
     serving = rec.get("serving_instance")
     known_serving = serving is not None
+    new_serving = False
     if managed_serving() and not control_only:
         from ..afo.durable import Refused, digest, immutable_json
 
@@ -795,8 +824,8 @@ def _start(s: dict, *, recovery=False, control_only=False) -> dict:
                 parent_pid = pending["pid"]
             else:
                 guard()
-                provider_command = ["unshare", "--mount", "--pid", "--fork", "--mount-proc",
-                                    "--kill-child=SIGKILL", "sleep", "infinity"]
+                provider_command = ["unshare", *(["--user", "--map-current-user", "--keep-caps"] if cpu else []),
+                                    "--mount", "--pid", "--fork", "--mount-proc", "--kill-child=SIGKILL", "sleep", "infinity"]
                 development_view = None
                 development_handles = ()
                 from ..afo import owner_supervised_development as owner_development
@@ -834,6 +863,13 @@ def _start(s: dict, *, recovery=False, control_only=False) -> dict:
             immutable_json(r / "run/provider-instances" / (digest(serving) + ".json"), serving)
             rec["serving_instance"] = serving
             _save_services(r, {**rec, "processes": procs})
+            new_serving = True
+    if cpu and any(name in procs for name in ("ollama", "llama_server")):
+        raise Refused("CPU_STACK_FOREIGN_MODEL_PROCESS")
+    if cpu and not new_serving:
+        existing_gateway = procs.get("gateway") or {}
+        if not existing_gateway or not _alive(existing_gateway["pid"], "forge_factory.lrtx.compute_service"):
+            raise Refused("CPU_STACK_PROVIDER_REPLACEMENT_REFUSED")
     ollama_env = {
         **env,
         **prof["runtime"]["ollama"],
@@ -911,11 +947,22 @@ def _start(s: dict, *, recovery=False, control_only=False) -> dict:
     }
     if cb is not None:
         specs.pop("ollama", None)  # no local model server in the comparison line
+    if cpu:
+        specs.pop("ollama")
+        models = lp.role_models(prof)
+        gw_env["FORGE_GATEWAY_ROUTES"] = json.dumps({models[role]: f"http://127.0.0.1:{worker.port}"
+                                                    for role, worker in compute.workers.items()})
+        gw_env["FORGE_GATEWAY_SAMPLE_S"] = "0"
+        specs["gateway"] = ([env["FORGE_VENV"] + "/bin/python", "-m", "forge_factory.lrtx.compute_service",
+                             "--root", str(r), "--runtime", runtime_ref["path"], "--sha256", runtime_ref["sha256"]],
+                            gw_env, f"http://127.0.0.1:{p['gateway']}/health")
     for name, (argv, penv, health) in specs.items():
         if control_only and name != "fabro":
             continue
         old = procs.get(name)
-        if old and _alive(old["pid"], {"ollama": "ollama", "llama_server": "llama-server"}.get(name, argv[1])):
+        marker = ("forge_factory.lrtx.compute_service" if cpu and name == "gateway" else
+                  {"ollama": "ollama", "llama_server": "llama-server"}.get(name, argv[1]))
+        if old and _alive(old["pid"], marker):
             continue
         guard()
         if managed_serving() and name in ("ollama", "llama_server", "gateway"):
@@ -934,16 +981,23 @@ def _start(s: dict, *, recovery=False, control_only=False) -> dict:
                                "holder_pid": holder, "holder_identity": process_identity(holder),
                                "profile": prof["id"], "profile_sha256": prof["_sha256"], "root": str(r),
                                "netns": os.readlink(f"/proc/{holder}/ns/net"), "ports": p})
-        deadline = time.monotonic() + (5 if recovery else 60)
+        deadline = time.monotonic() + (len(compute.workers) * compute.load_deadline_s
+                                       if cpu and name == "gateway" else (5 if recovery else 60))
         while time.monotonic() < deadline and not _probe(holder, env, health):
             guard()
+            if cpu and proc.poll() is not None:
+                raise Refused("CPU_STACK_STARTUP_PROCESS_EXITED")
             time.sleep(1)
+        if cpu and not _probe(holder, env, health):
+            raise Refused("CPU_STACK_STARTUP_UNCONFIRMED")
         procs[name]["identity"] = _ns_identity(proc.pid, holder)  # CAPA-216
         if managed_serving():
             procs[name]["owner_view"] = provider.owner_view(proc.pid)
         if managed_serving() and serving is not None and name == "llama_server":
             procs[name]["worker"] = provider.capture_worker(serving, proc.pid, argv)
     health = {n: _probe(holder, env, v["health"]) for n, v in procs.items()}
+    if cpu and not health.get("gateway"):
+        raise Refused("CPU_STACK_STARTUP_UNCONFIRMED")
     if cb is not None:
         health["cloud_bridge"] = bridge_healthy(bridge_socket(r, prof))
     rec = {
@@ -1027,6 +1081,7 @@ def serve(s: dict, model: str, workspace: Path | None = None) -> dict:
     goes to the finalizer (fail closed, never a fallback to the other model). Every swap is recorded."""
     from ..afo import line_stack_lifecycle
 
+    _require_cpu_private_scope(s)
     if line_stack_lifecycle.selected():
         return line_stack_lifecycle.serve(s, model, workspace)
     if managed_serving():
@@ -1043,6 +1098,26 @@ def _serve_model(s: dict, model: str, workspace: Path | None = None, *, serving=
     guard = _guard_effect
     guard()
     prof, r, p = s["profile"], s["root"], s["ports"]
+    if prof.get("id") == "cpu":
+        from ..afo.durable import Refused
+        from . import provider_process as provider
+
+        if serving is None or model not in lp.role_models(prof).values():
+            raise Refused("CPU_STACK_MODEL_NOT_PINNED")
+        provider.require_live_instance(serving)
+        holder = _holder(s)
+        if holder is None:
+            raise Refused("CPU_STACK_NOT_RUNNING")
+        inside = os.readlink("/proc/self/ns/net") == os.readlink(f"/proc/{holder}/ns/net")
+        raw = _get(f"http://127.0.0.1:{p['gateway']}/v1/models", holder, envmap(s), inside)
+        try:
+            models = [item["id"] for item in json.loads(raw or "{}")["data"]]
+        except (ValueError, KeyError, TypeError) as exc:
+            raise Refused("CPU_STACK_MODEL_LIST_UNVERIFIED") from exc
+        if len(models) != 2 or set(models) != set(lp.role_models(prof).values()):
+            raise Refused("CPU_STACK_MODEL_LIST_UNVERIFIED")
+        guard()
+        return {"model_swap": "NOT_NEEDED", "model": model}
     cb = cloud_bridge(prof)
     if cb is not None:  # comparison line: both models are answered by the bridge; nothing is swapped on any GPU
         if model not in cb["models"]:
@@ -1199,6 +1274,7 @@ def _serve_model(s: dict, model: str, workspace: Path | None = None, *, serving=
 
 
 def stop(s: dict) -> dict:
+    _require_cpu_private_scope(s)
     with stack_lock(s["root"]):
         return _locked_stop(s)
 

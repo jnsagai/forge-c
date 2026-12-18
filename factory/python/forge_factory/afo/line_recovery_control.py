@@ -41,10 +41,24 @@ def read(ref):
     value = bound_json(ref)
     required = {"schema", "source_revision", "policy_sha256", "authorization_ref", "profile", "profile_sha256",
                 "operations_intent", "mission", "role_capabilities", "product_role_trial"}
-    optional = {"product_role_trials", "qualified_local_alternatives", "native_transport_ref"}
+    optional = {"product_role_trials", "qualified_local_alternatives", "native_transport_ref", "cpu_runtime_ref"}
     if (not isinstance(value, dict) or not required <= set(value) or set(value) - required - optional
             or value.get("schema") != SCHEMA):
         raise Refused("LINE_RECOVERY_CONTROL_INVALID")
+    runtime_ref = value.get("cpu_runtime_ref")
+    if value["profile"] == "cpu":
+        if (not isinstance(runtime_ref, dict) or set(runtime_ref) != {"path", "sha256"}
+                or not isinstance(runtime_ref["path"], str) or not Path(runtime_ref["path"]).is_absolute()
+                or not re.fullmatch(r"[0-9a-f]{64}", str(runtime_ref["sha256"]))):
+            raise Refused("LINE_CPU_RUNTIME_REFERENCE_REQUIRED")
+        from ..lrtx.compute_profile import LocalComputeRuntime, require_cpu_runtime
+
+        try:
+            require_cpu_runtime(LocalComputeRuntime.model_validate(bound_json(runtime_ref)))
+        except (ValueError, OSError, TypeError) as exc:
+            raise Refused("LINE_CPU_RUNTIME_REFERENCE_INVALID") from exc
+    elif runtime_ref is not None:
+        raise Refused("LINE_CPU_RUNTIME_REFERENCE_SCOPE_INVALID")
     if not isinstance(value["operations_intent"], str) or not Path(value["operations_intent"]).is_absolute():
         raise Refused("LINE_RECOVERY_OPERATIONS_INTENT_REQUIRED")
     mission = value["mission"]
@@ -92,6 +106,8 @@ def _configuration(ref, eff, *, request, actual):
         raise Refused("LINE_RECOVERY_CONTROL_BINDING_CHANGED")
     from . import owner_supervised_development as development
 
+    if value["profile"] == "cpu" and eff.mode not in ("PILOT", "ACTIVE"):
+        raise Refused("LINE_CPU_FINITE_AUTHORIZATION_REQUIRED")
     if eff.mode == development.MODE:
         development.control_authorized(ref, value, eff, request)
         return value

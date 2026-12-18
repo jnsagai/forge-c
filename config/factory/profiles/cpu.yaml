@@ -3,7 +3,7 @@ id: cpu
 version: 1
 status: OPT_IN_QUALIFICATION
 managed_compute:
-  default_root: /mnt/data/forge-c/compute-cpu
+  default_root: /mnt/data/forge-c-cpu-qualification
   gateway_port: 18080
   fabro_port: 38080
   context_tokens: 16384
