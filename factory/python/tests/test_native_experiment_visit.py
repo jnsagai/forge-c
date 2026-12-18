@@ -416,8 +416,15 @@ def test_observe_expires_between_record_reads(evidence_root, scope, monkeypatch,
             clock[0] = 2
         return value
 
+    original_leaf = provenance._read_leaf
+
+    def checked_leaf(path):
+        assert clock[0] == 0, "observer read a receipt after its deadline"
+        return original_leaf(path)
+
     monkeypatch.setattr(visit.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(visit, "_record", delayed)
+    monkeypatch.setattr(provenance, "_read_leaf", checked_leaf)
     _observe_refused(root, visit.OBSERVATION_BOUND, timeout_s=1)
 
 
