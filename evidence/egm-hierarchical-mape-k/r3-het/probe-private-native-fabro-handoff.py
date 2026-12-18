@@ -372,8 +372,9 @@ def rehearse_parked_intake(root, primary, peer, instance, data, *, witnessed_bef
         assert inventory.fresh() and not inventory.rows
     ended = {}
     if witnessed_before_send:
+        ended.update(observe_unstopped_pre_send_authority(root, request, journal))
         intent.set("STOPPED", actor="fixture", reason="inspect witnessed predecessor after STOP")
-        ended = observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 10)
+        ended.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 10))
     return {"schema": "forge-c/private-native-fabro-parked-intake-probe/1", "source_revision": native["factory_revision"],
             "input_receipt": native["input_receipt"], "order_id": expected_order, "state": "QUEUED",
             "scope": rows[0][2], "envelope_sha256": rows[0][3], "events": events, "changed_prepared_files": 0,
@@ -635,9 +636,65 @@ def rehearse_claim_journal(root, primary, peer, instance, data):
             "afo_attempts": 0, "afo_outbox": 0}
 
 
+def observe_unstopped_pre_send_authority(root, request, journal):
+    from forge_factory.afo import private_prepared_launch as prepared
+    from forge_factory.afo.private_pre_send_closure import FENCED, _project_closure, _read_predecessor, _sample_ended_authority
+
+    def observe():
+        with prepared._retained_historical_custody(root, REPO_ROOT, request) as custody:
+            revision = prepared._revision(os.fstat(custody.fd))
+            queue = Path(f"/proc/self/fd/{custody.owner.directory}") / "private-prepared.sqlite3"
+            with (prepared._private_connection(queue, revision[:2], readonly=True) as reader,
+                  prepared._retained_private_journal(custody.journal) as cre):
+                reader.execute("BEGIN")
+                version = custody.owner._check_queue(reader, custody.marker)
+                assert version == 10 and custody.control["mode"] == "RUNNING"
+                projection = _read_predecessor(custody, reader, cre, version)
+                authority = _sample_ended_authority(custody, projection, FIXTURE_WORKER_GRANT)
+                record, _ = _project_closure(custody, projection, authority)
+                custody.verify(revision)
+                return json.loads(record)
+
+    def expect_active_refusal():
+        try:
+            observe()
+        except Refused as exc:
+            assert exc.code == FENCED, exc.code
+        else:
+            raise AssertionError("active authority produced an ended closure")
+
+    cutoff = prepared._milliseconds_utc(json.loads((root / "intake/launch.json").read_bytes())["expires_epoch_ms"])
+    frontier = cutoff - timedelta(microseconds=1)
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frontier.astimezone(tz)
+
+    before_queue = sha256_file(root / "conductor/private-prepared.sqlite3")
+    before_cre = sha256_file(journal)
+    with patch.object(prepared, "datetime", FixtureClock):
+        expect_active_refusal()
+        frontier = cutoff
+        expired = observe()
+        assert expired["ended_cause"]["kind"] == "EXPIRED" and expired["ended_cause"]["product_deadline_epoch"] is None
+        assert expired["worker_authority"]["ref"] == FIXTURE_WORKER_GRANT
+        revocations = root / "authority/revoked.txt"
+        assert not revocations.exists()
+        revocations.write_text(FIXTURE_WORKER_GRANT + " # signed test worker\n")
+        try:
+            revoked = observe()
+            assert revoked["ended_cause"]["kind"] == "REVOKED"
+            assert revoked["ended_cause"]["revocations"] == {"worker": sha256_file(revocations)}
+        finally:
+            revocations.unlink()
+    assert sha256_file(root / "conductor/private-prepared.sqlite3") == before_queue and sha256_file(journal) == before_cre
+    return {"pre_send_prepared_cutoff_boundary": True, "pre_send_revocation_precedence": True}
+
+
 def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, expected_version, *, has_effect=False):
     from forge_factory.afo import private_prepared_launch as prepared
-    from forge_factory.afo.private_pre_send_closure import _read_predecessor
+    from forge_factory.afo.private_pre_send_closure import _project_closure, _read_predecessor, _sample_ended_authority
 
     protected = _historical_fingerprint(root, detail, journal, envelope)
     launch = root / "intake/launch.json"
@@ -654,6 +711,14 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
                 version = custody.owner._check_queue(reader, custody.marker)
                 assert version == expected_version
                 projection = _read_predecessor(custody, reader, cre, version)
+                authority = _sample_ended_authority(custody, projection, FIXTURE_WORKER_GRANT)
+                rechecked = _sample_ended_authority(custody, projection, FIXTURE_WORKER_GRANT, authority)
+                raw, projected_sha = _project_closure(custody, projection, rechecked)
+                prospective = json.loads(raw)
+                assert prospective["ended_cause"]["kind"] == "STOP" and prospective["worker_authority"] is None
+                assert prospective["ended_cause"] == authority.cause == rechecked.cause
+                assert prospective["attempt_scope_id"] == projection.attempt_id
+                assert digest(prospective) == projected_sha
         except RecoveryError as exc:
             assert has_effect and str(exc) == "PRIVATE_LAUNCH_HISTORY_CONFLICT", str(exc)
             observed = None
@@ -664,7 +729,8 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
             observed = {"claim": projection.claim is not None, "reservation": projection.reservation is not None,
                         "dispatch_intent": bool(projection.reservation and projection.reservation["intent_sha256"]),
                         "transfer": bool(projection.reservation and projection.reservation["send_fence_sha256"]),
-                        "binding": projection.binding["state"] if projection.binding else None}
+                        "binding": projection.binding["state"] if projection.binding else None,
+                        "stop_projection_sha256": projected_sha}
         custody.verify(revision)
     assert _historical_fingerprint(root, detail, journal, envelope) == protected
     return {"prepared_manifest_schema": sealed["schema"], "ended_predecessor_version": expected_version,

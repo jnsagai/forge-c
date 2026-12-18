@@ -7,8 +7,9 @@ import math
 import os
 import re
 import stat
+import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 import yaml
 
@@ -16,9 +17,12 @@ from ..common import sha256_bytes
 from ..reliability.recovery import SideEffectJournal
 from . import policy, private_prepared_launch as prepared, product_job
 from .durable import Refused, canonical, digest
+from .private_terminal_settlement import _ended_revocations, _expired_at
 from .queue import PRIVATE_INTAKE_SCOPE, PRIVATE_SEND_FENCE_VERSION, Store, order_id_for
 
 FENCED = "PRIVATE_PREPARED_SETTLEMENT_FENCED"
+_CLOSURE_SCHEMA = "forge-c/private-pre-send-closure/1"
+_CLOSURE_LIMIT = 256 * 1024
 _PREDECESSOR_VERSIONS = (prepared._PARKED_QUEUE_VERSION, prepared._CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION)
 _EVENT_COLUMNS = ("event_id", "occurred_utc", "type", "order_id", "attempt_id")
 
@@ -36,6 +40,15 @@ class _Predecessor:
     receipt_directory_id: tuple | None
     binding_revisions: tuple
     latest_original_epoch: float
+    product_deadline: float | None
+
+
+@dataclass(frozen=True)
+class _AuthoritySample:
+    cause: dict
+    worker_authority: dict | None
+    wall: datetime
+    monotonic_ns: int
 
 
 def _require(condition):
@@ -100,6 +113,83 @@ def _product_policy(custody, order):
               effective.get("budgets.max_model_tokens_per_order"))
     _require(all(type(value) is int and value > 0 for value in limits))
     return data, prepared._ProductAdmission(grant, effective.sha256, *limits)
+
+
+def _worker_authority(custody, ref):
+    from ..lrtx import swe3_preflight_cohort as cohort
+
+    identity = custody.owner.evidence
+    worker_root = identity.worker_output.parent
+    marker = custody.snapshot.read(worker_root / cohort.MARKER, code=FENCED)
+    enrollment = prepared._object(marker, prepared.LIMIT, FENCED)
+    manifest, _, issued_ms, _ = cohort.historical_scope({cohort.MARKER: marker}, identity.worker_manifest_sha256)
+    deadline, _, _ = prepared._check_worker_manifest(custody.snapshot, custody.manifest, custody.order,
+                                                     identity.detail, manifest)
+    raw = custody.snapshot.read(custody.owner.root / "authority/afo.yaml", code=FENCED)
+    try:
+        data = yaml.safe_load(raw)
+    except yaml.YAMLError as exc:
+        raise Refused(FENCED) from exc
+    history = enrollment["historical"]
+    _require(isinstance(ref, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:-]{1,127}", ref) is not None
+             and isinstance(data, dict) and not policy.schema_errors(data) and not policy.floor_violations(data)
+             and data["mode"] == "PILOT" and data["authorization_ref"] == ref
+             and digest(data) == manifest["afo_policy_sha256"]
+             and history["operations_lock"] == list(identity.operations_lock_id)
+             and history["worker_root_id"] == list(custody.snapshot.directories[worker_root])
+             and issued_ms < identity.deadline_epoch_ms <= deadline)
+    return {"ref": ref, "enrollment": enrollment, "policy": data}
+
+
+def _sample_ended_authority(custody, predecessor, worker_ref, previous=None):
+    """Freeze the first supported end cause and reject changes across writer boundaries."""
+    identity = custody.owner.evidence
+    control = custody.control
+    custody.snapshot.read(custody.owner.root / "authority/operations.json", code=prepared.AUTHORITY_CHANGED)
+    now, monotonic_ns = prepared.datetime.now(UTC), time.monotonic_ns()
+    _require(now.timestamp() >= predecessor.latest_original_epoch
+             and (previous is None or (now >= previous.wall and monotonic_ns >= previous.monotonic_ns)))
+    observed_at = previous.cause["observed_at"] if previous is not None else now.isoformat(timespec="microseconds")
+    cause = {"observed_at": observed_at, "control": control}
+    worker = None
+    if control["mode"] == "STOPPED" and control["epoch"] > identity.operations_epoch:
+        cause["kind"] = "STOP"
+    else:
+        _require((control["mode"], control["epoch"]) == ("RUNNING", identity.operations_epoch))
+        worker = _worker_authority(custody, worker_ref)
+        revoked = _ended_revocations(custody, {"product": {"ref": custody.owner.envelope["authorization_ref"]},
+                                              "worker": {"ref": worker["ref"]}})
+        if revoked:
+            cause.update(kind="REVOKED", revocations=revoked)
+        else:
+            cutoff = prepared._milliseconds_utc(identity.deadline_epoch_ms)
+            deadline = predecessor.product_deadline
+            observed = _utc_stamp(observed_at)
+            _require(observed >= cutoff or (deadline is not None and _expired_at(observed, cutoff, deadline)))
+            cause.update(kind="EXPIRED", prepared_cutoff_epoch_ms=identity.deadline_epoch_ms,
+                         product_deadline_epoch=deadline)
+    _require(previous is None or (cause == previous.cause and worker == previous.worker_authority))
+    return _AuthoritySample(cause, worker, now, monotonic_ns)
+
+
+def _project_closure(custody, predecessor, authority):
+    identity = custody.owner.evidence
+    order = predecessor.order
+    record = {
+        "schema": _CLOSURE_SCHEMA, "order_id": order["order_id"], "manifest_sha256": identity.manifest_sha256,
+        "envelope_sha256": digest(custody.owner.envelope), "predecessor_version": predecessor.version,
+        "order_version": order["version"], "order_sha256": digest(order), "operations_epoch": identity.operations_epoch,
+        "prior_events_sha256": predecessor.prior_events_sha256, "journal_id": list(identity.claim_custody.journal_id),
+        "attempt_scope_id": predecessor.attempt_id, "ended_cause": authority.cause,
+        "recorded_at": authority.wall.isoformat(timespec="microseconds"), "claim": predecessor.claim,
+        "reservation": predecessor.reservation, "product_policy": predecessor.product_policy,
+        "worker_authority": authority.worker_authority, "binding": predecessor.binding,
+        "receipt_directory_id": list(predecessor.receipt_directory_id) if predecessor.receipt_directory_id else None,
+    }
+    _require(_utc_stamp(record["recorded_at"]) >= _utc_stamp(authority.cause["observed_at"]))
+    raw = canonical(record)
+    _require(len(raw) <= _CLOSURE_LIMIT)
+    return raw, sha256_bytes(raw)
 
 
 def _require_empty(connection, *tables):
@@ -206,7 +296,7 @@ def _claimed_predecessor(connection, custody, version, order):
     owner_rows = connection.execute("SELECT * FROM afo_resource_ownership LIMIT 2").fetchall()
     if reserved is None:
         _require(not owner_rows)
-        return product_policy, claim, original, None, send, latest_epoch
+        return product_policy, claim, original, None, send, latest_epoch, None
     _require(len(owner_rows) == 1 and owner_rows[0]["resource"] == "inference")
     execution = claim._one(connection, "SELECT * FROM afo_execution_liveness")
     if intent is not None:
@@ -217,7 +307,7 @@ def _claimed_predecessor(connection, custody, version, order):
         "execution_sha256": digest(dict(execution)), "inference_sha256": digest(dict(owner_rows[0])),
         "intent_sha256": digest(intent) if intent is not None else None,
         "send_fence_sha256": digest(send.receipt) if send is not None else None,
-    }, send, max(latest_epoch, _utc_stamp(booking["reserved_utc"]).timestamp())
+    }, send, max(latest_epoch, _utc_stamp(booking["reserved_utc"]).timestamp()), _finite_epoch(booking["deadline_epoch"])
 
 
 def _read_predecessor(custody, connection, journal, version):
@@ -232,13 +322,14 @@ def _read_predecessor(custody, connection, journal, version):
     order = _matched_order(connection, owner.evidence, owner.envelope, version)
     aid = f"{order['order_id']}-a1"
     latest_epoch = _utc_stamp(order["created_utc"]).timestamp()
+    product_deadline = None
     product_policy = claim = original = reservation = send = None
     if version == prepared._PARKED_QUEUE_VERSION:
         _require_empty(connection, "afo_attempts", "afo_commands_outbox", "afo_execution_evidence",
                        "afo_missions", "afo_mission_orders", "afo_leases", "afo_resource_ownership",
                        "afo_execution_liveness", "afo_product_jobs", "afo_mission_executions")
     else:
-        product_policy, claim, original, reservation, send, latest_epoch = _claimed_predecessor(
+        product_policy, claim, original, reservation, send, latest_epoch, product_deadline = _claimed_predecessor(
             connection, custody, version, order,
         )
         _require(original["attempt_id"] == aid)
@@ -246,4 +337,4 @@ def _read_predecessor(custody, connection, journal, version):
     binding, receipt_id, binding_revisions = _retained_files(custody, send)
     SideEffectJournal.verify_private_pre_send_absent(journal, aid, original["nonce"] if original else None)
     return _Predecessor(version, order, aid, events_sha, product_policy, original, reservation, binding,
-                        receipt_id, binding_revisions, max(latest_epoch, last_event.timestamp()))
+                        receipt_id, binding_revisions, max(latest_epoch, last_event.timestamp()), product_deadline)
