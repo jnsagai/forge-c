@@ -3648,11 +3648,18 @@ print(json.dumps(result))
 
     active = invoke(at)
     assert active["status"] == "HELD" and active["observations"] == [], active
-    if settle:
+    writer_cause_controls = {}
+
+    def writer_refusal_before_read(checked, label):
         protected = _historical_fingerprint(root, detail, journal, envelope)
-        writer_active, active_trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=2)
-        assert writer_active["status"] == "SETTLEMENT_REQUIRED" and snapshot("writer-active") == before
-        assert _historical_fingerprint(root, detail, journal, envelope) == protected and active_trace["fabro_connections"] == 0
+        response, trace = _invoke_unadopted_writer(executable, root, envelope, checked, expected=2)
+        assert response["status"] == "SETTLEMENT_REQUIRED" and snapshot(f"writer-{label}") == before
+        assert _historical_fingerprint(root, detail, journal, envelope) == protected and trace["fabro_connections"] == 0
+        writer_cause_controls[label] = {"reply": response, "trace": trace}
+        return response
+
+    if settle:
+        writer_active = writer_refusal_before_read(at, "active")
     if case == "expired":
         booking = json.loads(before["afo_product_jobs"][0][1])
         epoch = datetime(1970, 1, 1, tzinfo=UTC)
@@ -3663,6 +3670,8 @@ print(json.dumps(result))
                      epoch + timedelta(milliseconds=json.loads((root / "authority/manifest.json").read_bytes())["expires_epoch_ms"]))
         at = cutoff
         assert invoke(at - timedelta(microseconds=1))["observations"] == []
+        if settle:
+            writer_refusal_before_read(at - timedelta(microseconds=1), "before-precise-expiry")
         cause = "EXPIRED"
     elif case.startswith("revoked-"):
         role = case.removeprefix("revoked-")
@@ -3670,6 +3679,8 @@ print(json.dumps(result))
         revocations.write_text("UNRELATED-REVOKED-FIXTURE\n")
         unrelated = invoke(at)
         assert unrelated["status"] == "HELD" and unrelated["observations"] == [], unrelated
+        if settle:
+            writer_refusal_before_read(at, "unrelated-revocation")
         revocations.write_text(witness[role]["ref"] + " # fixture authority ended\n")
         cause = "REVOKED"
     else:
@@ -3691,6 +3702,7 @@ print(json.dumps(result))
         result = rehearse_unadopted_writer(executable, root, envelope, detail, journal, at, before, snapshot, native, case, reply,
                                           binding, faults=writer_faults, receipt_control=writer_receipt)
         result["unadopted_writer_active_refusal"] = writer_active
+        result["unadopted_writer_cause_controls"] = writer_cause_controls
         return result, None, snapshot("after-unadopted-writer")
     if case == "success":
         receipt = detail / "stages/intake.json"
@@ -4015,10 +4027,12 @@ def rehearse_unadopted_writer(executable, root, envelope, detail, journal, at, b
     if faults == "lost-ack":
         lost, trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=93, fault="after-commit")
         assert lost is None
+        controls["after-commit"] = trace
         reply = _invoke_historical_settlement(executable, root, envelope)
     elif faults in ("ack-io", "ack-exception"):
         unknown, trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=2, fault=faults)
         assert unknown == {"status": "SETTLEMENT_REQUIRED", "reason": COMMIT_UNKNOWN} and trace["fault_reached"], (unknown, trace)
+        controls["committed-unknown"] = {"reply": unknown, "trace": trace}
         reply = _invoke_historical_settlement(executable, root, envelope)
     else:
         fault = "no-intake-event" if receipt_control == "no-intake-event" else "none"
