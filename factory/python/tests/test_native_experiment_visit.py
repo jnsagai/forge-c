@@ -51,14 +51,14 @@ def test_exact_visit_and_original_receipt_pins(evidence_root, scope, role, arm):
     assert visit.register(root, fields(scope, request_id=next_request()))["visit"] == 2
 
 
-@pytest.mark.parametrize("cut", ["slot", "index", "cursor-before", "cursor-after"])
+@pytest.mark.parametrize("cut", ["pending", "slot", "index", "cursor-before", "cursor-after"])
 def test_crash_recovers_only_the_next_original_visit(evidence_root, scope, cut, monkeypatch):
     root = evidence_root
     publish, write_cursor = visit.immutable_json, visit._write_cursor
 
     def interrupt_publish(path, value):
         result = publish(path, value)
-        if (cut == "slot" and value["schema"] == visit.VISIT) or (cut == "index" and value["schema"] == visit.INDEX):
+        if value["schema"] == {"pending": visit.PENDING, "slot": visit.VISIT, "index": visit.INDEX}.get(cut):
             raise OSError("fixture process interrupted after immutable publication")
         return result
 
@@ -99,6 +99,44 @@ def test_new_request_recovers_prior_unindexed_attempt_without_reusing_ordinal(ev
             visit.register(evidence_root, fields(scope))
     assert visit.register(evidence_root, fields(scope, request_id=next_request()))["visit"] == 2
     assert visit.lookup(evidence_root, scope["request_id"]) == scope
+
+
+def test_cross_task_duplicate_after_slot_interruption_cannot_rebind(evidence_root, scope, monkeypatch):
+    original = visit.immutable_json
+    with monkeypatch.context() as patch:
+        def interrupted(path, value):
+            result = original(path, value)
+            if value["schema"] == visit.VISIT:
+                raise OSError("fixture interrupted before index")
+            return result
+        patch.setattr(visit, "immutable_json", interrupted)
+        with pytest.raises(Refused):
+            visit.register(evidence_root, fields(scope))
+    with pytest.raises(Refused, match=visit.CONFLICT):
+        visit.register(evidence_root, fields(scope, task_key="f" * 64))
+    assert visit.lookup(evidence_root, scope["request_id"]) == scope
+    assert visit.register(evidence_root, fields(scope, task_key="f" * 64, request_id=next_request()))["visit"] == 1
+
+
+@pytest.mark.parametrize("ordinal", [True, 1.0])
+def test_pending_recovery_rejects_noninteger_index_without_advancing(evidence_root, scope, ordinal, monkeypatch):
+    original = visit.immutable_json
+    with monkeypatch.context() as patch:
+        def interrupted(path, value):
+            result = original(path, value)
+            if value["schema"] == visit.VISIT:
+                raise OSError("fixture interrupted before index")
+            return result
+        patch.setattr(visit, "immutable_json", interrupted)
+        with pytest.raises(Refused):
+            visit.register(evidence_root, fields(scope))
+    slot = {"schema": visit.VISIT, "scope": scope}
+    index = {**visit._index_for(slot), "visit": ordinal}
+    original(evidence_root / visit._index_name(scope["request_id"]), index)
+    with pytest.raises(Refused, match=visit.INVALID):
+        visit.register(evidence_root, fields(scope))
+    cursor = visit.strict_json((evidence_root / visit._cursor_name(scope["task_key"])).read_bytes())
+    assert cursor["last_visit"] == 0
 
 
 @pytest.mark.parametrize("change", ["role", "native_run_id", "native_instance_sha256", "task_key", "packet_sha256"])

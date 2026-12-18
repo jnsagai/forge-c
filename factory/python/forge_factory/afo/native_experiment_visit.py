@@ -16,6 +16,8 @@ VISIT = "forge-c/native-experiment-visit/1"
 INDEX = "forge-c/native-experiment-visit-index/1"
 CURSOR = "forge-c/native-experiment-cursor/1"
 PIN = "forge-c/native-experiment-receipt-pin/1"
+PENDING = "forge-c/native-experiment-pending-visit/1"
+PENDING_NAME = "pending-visit.json"
 INVALID = "NATIVE_EXPERIMENT_VISIT_INVALID"
 CONFLICT = "NATIVE_EXPERIMENT_VISIT_CONFLICT"
 INCOMPLETE = "NATIVE_EXPERIMENT_VISIT_INCOMPLETE"
@@ -87,11 +89,11 @@ def _index_for(slot):
 def _publish_index(directory, verify, slot):
     expected = _index_for(slot)
     name = _index_name(slot["scope"]["request_id"])
-    previous = _record(directory, name)
+    previous = _checked_index(directory, slot["scope"]["request_id"])
     if previous is None:
         verify()
         immutable_json(directory / name, expected)
-        previous = _record(directory, name)
+        previous = _checked_index(directory, slot["scope"]["request_id"])
     _require(previous == expected, CONFLICT)
     return expected
 
@@ -125,7 +127,7 @@ def _write_cursor(directory, verify, value):
         finally:
             os.close(descriptor)
         verify()
-        _require(_record(directory, path.name) == value, CONFLICT)
+        _require(canonical(_record(directory, path.name)) == canonical(value), CONFLICT)
     finally:
         Path(temporary).unlink(missing_ok=True)
 
@@ -169,14 +171,52 @@ def _advance(directory, root, verify, cursor, slot):
     return value
 
 
-def _recover(directory, root, verify, cursor):
-    next_visit = cursor["last_visit"] + 1
-    if next_visit > MAX_VISIT:
-        return cursor
-    slot = _slot(directory, root, cursor["task_key"], next_visit)
-    if next_visit < MAX_VISIT:
-        _require(_slot(directory, root, cursor["task_key"], next_visit + 1) is None, CONFLICT)
-    return _advance(directory, root, verify, cursor, slot) if slot is not None else cursor
+def _pending(directory, root):
+    value = _record(directory, PENDING_NAME)
+    if value is None:
+        return None
+    _require(value.keys() == {"schema", "registration"} and value["schema"] == PENDING)
+    slot = value["registration"]
+    _require(type(slot) is dict and slot.keys() == {"schema", "scope"} and slot["schema"] == VISIT)
+    _root_matches(root, _scope(slot["scope"]))
+    return slot
+
+
+def _recover_pending(directory, root, verify):
+    # A single job-wide marker binds the request ID before its per-task slot.
+    # Recover it before accepting a request for any task, even after restart.
+    slot = _pending(directory, root)
+    if slot is None:
+        return
+    scope = slot["scope"]
+    task_key, ordinal = scope["task_key"], scope["visit"]
+    cursor = _cursor(directory, root, task_key, verify)
+    current = cursor["last_visit"]
+    existing = _slot(directory, root, task_key, ordinal)
+    index = _checked_index(directory, scope["request_id"])
+    _require(index is None or index == _index_for(slot), CONFLICT)
+    if ordinal == current + 1:
+        _same_task(directory, root, cursor, scope)
+        if ordinal < MAX_VISIT:
+            _require(_slot(directory, root, task_key, ordinal + 1) is None, CONFLICT)
+        if existing is None:
+            _require(index is None, CONFLICT)
+            verify()
+            immutable_json(directory / _slot_name(task_key, ordinal), slot)
+            existing = _slot(directory, root, task_key, ordinal)
+        _require(existing == slot, CONFLICT)
+        _advance(directory, root, verify, cursor, slot)
+    else:
+        _require(ordinal == current and existing == slot and index == _index_for(slot)
+                 and cursor["last_registration_sha256"] == digest(slot), CONFLICT)
+    verify()
+    (directory / PENDING_NAME).unlink()
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    verify()
 
 
 def _lookup(directory, root, verify, request_id):
@@ -197,23 +237,26 @@ def register(root: Path, fields: dict) -> dict:
     _root_matches(root, proposed)
     task_key, request_id = proposed["task_key"], proposed["request_id"]
     with provenance._directory(root) as (directory, verify):
+        _recover_pending(directory, root, verify)
         index = _checked_index(directory, request_id)
         _require(index is None or index["task_key"] == task_key, CONFLICT)
-        cursor = _recover(directory, root, verify, _cursor(directory, root, task_key, verify, initialize=True))
-        if _checked_index(directory, request_id) is not None:
+        if index is not None:
             stored = _lookup(directory, root, verify, request_id)
             scope = stored["scope"]
             _require(scope == {**proposed, "visit": scope["visit"]}, CONFLICT)
             return scope
+        cursor = _cursor(directory, root, task_key, verify, initialize=True)
         ordinal = cursor["last_visit"] + 1
-        _require(ordinal <= MAX_VISIT, CONFLICT)
+        _require(ordinal <= MAX_VISIT and _slot(directory, root, task_key, ordinal) is None, CONFLICT)
+        if ordinal < MAX_VISIT:
+            _require(_slot(directory, root, task_key, ordinal + 1) is None, CONFLICT)
         scope = _scope({**proposed, "visit": ordinal})
         _same_task(directory, root, cursor, scope)
         slot = {"schema": VISIT, "scope": scope}
         verify()
-        immutable_json(directory / _slot_name(task_key, ordinal), slot)
-        _require(_slot(directory, root, task_key, ordinal) == slot, CONFLICT)
-        _advance(directory, root, verify, cursor, slot)
+        immutable_json(directory / PENDING_NAME, {"schema": PENDING, "registration": slot})
+        _require(_pending(directory, root) == slot, CONFLICT)
+        _recover_pending(directory, root, verify)
         return scope
 
 
