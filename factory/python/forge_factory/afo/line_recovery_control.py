@@ -193,6 +193,11 @@ def require_job_binding(job, control, *, store=None):
         raise Refused("LINE_GROUPED_SOURCE_CONTROL_CHANGED")
     if job.get("native_experiment_ref") != control.get("native_experiment_ref"):
         raise Refused("LINE_NATIVE_EXPERIMENT_CONTROL_CHANGED")
+    if control.get("native_experiment_ref") is not None:
+        from .operations import Intent
+
+        if Intent(control["operations_intent"]).read()["epoch"] != job.get("operations_epoch"):
+            raise Refused("LINE_NATIVE_EXPERIMENT_OPERATIONS_FENCED")
     if (job.get("mission_id") != control["mission"]["mission_id"] or job.get("profile") != control["profile"]
             or job.get("profile_sha256") != control["profile_sha256"]
             or job.get("factory_revision", {}).get("commit") != control["source_revision"]

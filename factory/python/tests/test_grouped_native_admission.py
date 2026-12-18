@@ -1,6 +1,8 @@
 """Model-free signed Line integration using an ephemeral fixture owner and real queue."""
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
 import secrets
 import subprocess
 import time
@@ -99,6 +101,26 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
         for row in document["cases"]:
             for item in row["arms"].values():
                 item["cpu_runtime_ref"] = runtime_ref
+        from forge_factory.lrtx.profile import load as load_profile
+        selected = load_profile("cpu")
+        for role in native.ROLES:
+            alias = document["roles"][role]["model"]
+            model = selected["models"]["allowed"][alias]
+            trial_authority = "AUTH-GROUPED-ROLE-" + role
+            identity = {"role": "swe3-" + role, "model_digest": model["digest"], "precision": model["quantization"],
+                        "reasoning": "none", "schema_mode": "json_schema", "adapter_revision": source_spec["revision"],
+                        "context_tokens": min(document["roles"][role]["context_tokens"], 32768),
+                        "sampling": {"temperature": 0}, "task_class": "PRODUCT_ROLE_EXPERIMENT"}
+            trial = {"schema": "forge-c/product-role-trial/1", "qualification_only": True,
+                     "order_ids": [order_id_for("line-local", wo)], "source_revision": source_spec["revision"],
+                     "profile": "cpu", "model": alias, "deadline_epoch": arm["mission"]["limits"]["deadline"],
+                     "roles": {identity["role"]: [identity]}, "authorization_ref": trial_authority}
+            trial_sha = digest(trial)
+            rel = f"afo/product-role-trials/{trial_sha}.json"
+            trial_path = private_dir(root, "state/afo/product-role-trials") / (trial_sha + ".json")
+            assert immutable_json(trial_path, trial) == trial_sha
+            arm["role_trials"][role] = {"path": rel, "sha256": trial_sha}
+            signed_grant(trial_authority, policy_sha, "qualification-product-014:" + trial_sha)
         native_ref = write_manifest(root, document)
         signed_grant(arm["manifest_authorization_id"], policy_sha, "sha256:" + digest(document))
     control = {**source_control, "schema": line_recovery_control.SCHEMA, "policy_sha256": policy_sha,
@@ -221,11 +243,153 @@ def test_signed_grouped_order_admission_uses_existing_line_and_mission(prepared,
                                                        if key != "native_experiment_ref"}, control, store=store)
         assert not line_recovery.valid_job({"native_experiment_ref": native_ref}, store)
         assert not line_recovery.valid_job({**job, "native_experiment_ref": {"path": "foreign", "sha256": "0"*64}}, store)
-    assert not (workspace / ".forge-run/durable-binding.json").exists()
+        exercise_model_free_runtime(cfg, spec, source, authority, signers, job, binding, payload["labels"],
+                                    store, cmd, workspace, monkeypatch)
+    assert (workspace / ".forge-run/durable-binding.json").exists() is experiment
 
     # Revocation of the fixture key's actual policy grant must refuse subsequent authorization.
     (authority / "revoked.txt").write_text(afo_ref + "\n")
     assert policy.load().mode == "OBSERVE_ONLY"
     with pytest.raises(Refused):
-        line_recovery_control.configuration(control_ref, eff, request={"order_id": wo, "model": "cpu"})
-    assert afo_grant.is_file() and not (workspace / ".forge-run/durable-binding.json").exists()
+        line_recovery_control.configuration(control_ref, eff, request={
+            "order_id": wo, "driver_class": source_spec["driver_class"], "model": "cpu"})
+    assert afo_grant.is_file() and ((workspace / ".forge-run/durable-binding.json").exists() is experiment)
+
+
+def exercise_model_free_runtime(cfg, spec, source, authority, signers, job, binding, labels,
+                                store, cmd, workspace, monkeypatch):
+    """Real signed product lifecycle with only external transport/provider effects substituted."""
+    # The separately measured Fabro transport is outside this deterministic
+    # fixture. No HTTP call can reach a real model or service.
+    monkeypatch.setattr(line_recovery_control, "require_native_transport", lambda *args, **kw: None)
+    worktree = Path(source["source_worktree"])
+    env = {**os.environ, **source["graph_render"]["variables"], **source["toml_render"]["variables"],
+           "FORGE_AFO_AUTH_DIR": str(authority), "FORGE_AFO_ALLOWED_SIGNERS": str(signers),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    script = """
+import io, json, os, sys
+from pathlib import Path
+from types import SimpleNamespace
+import urllib.request
+from forge_factory.afo import line_recovery_product as P, line_recovery_control as C, line_recovery as R
+from forge_factory.afo import product_job, request_admission, policy
+from forge_factory.afo.durable import Refused, canonical, digest
+from forge_factory.afo.execution_lifecycle import Executions
+from forge_factory.afo.line_liveness import ClaimUncertain
+from forge_factory.afo.private_prepared_launch import _Snapshot
+from forge_factory.afo.queue import Store, PRIVATE_INTAKE_SCOPE
+from forge_factory.common import state_dir
+from forge_factory.lrtx.profile import load as load_profile, role_models
+
+path, sha, mode = sys.argv[1:]
+payload = P.payload(path, sha)
+job_id = payload["job_id"]
+store = Store(state_dir() / "supervisor/line-queue.sqlite3", must_exist=True)
+job = P.registered(store, job_id)
+eff = policy.load()
+assert eff.mode == "PILOT"
+C.require_native_transport = lambda *a, **k: None
+def health(url, **kwargs):
+    assert url.endswith("/health"), "unexpected external HTTP call"
+    return io.BytesIO(canonical({"afo_queue_scope": "line-local", "factory_revision": {
+        "commit": job["factory_revision"]["commit"], "dirty": False}, "durable_native_header": True}))
+urllib.request.urlopen = health
+cli = {"example": str(Path(os.environ["FORGE_REPO_ROOT"]) / "examples" / P._job_for_payload(store, payload)[2]["example"]),
+       "detach": True, "provider": "ollama", "timeout_scale": 1, "swe3_through": "handoff",
+       "intake_only": False, "swe3_pilot_operation": []}
+native_id = "01NATIVEFIXTURE"
+def refused(action, expected):
+    try:
+        action()
+    except Refused as exc:
+        assert exc.code in expected, (exc.code, expected)
+    else:
+        raise AssertionError("Expected fixture refusal")
+def store_job(value):
+    with store.tx() as c:
+        c.execute("UPDATE afo_product_jobs SET record=? WHERE job_id=?", (canonical(value).decode(), job_id))
+
+if mode == "bind":
+    parameters = P.native_parameters(path, sha, payload["order"], native_cli=cli)
+    with _Snapshot(state_dir().parent).directory(Path(job["workspace"]) / ".forge-run") as fd:
+        product_job.install(Path(job["workspace"]), parameters["durable_binding"], run_directory_fd=fd)
+    parameters["before_native_launch"]()
+    job = P.registered(store, job_id)
+    assert job["native_experiment_ref"] == payload["native_experiment_ref"]
+    assert R.valid_job(job, store, runtime=True)
+    # This deterministic API fixture supplies the original native labels. No
+    # Fabro process or model is actually started.
+    observed = product_job.from_native(store, native_id,
+        client=SimpleNamespace(get_run=lambda _: {"labels": payload["labels"]}))
+    assert observed == {"job_id": job_id, "nonce": job["nonce"]}
+    assert Executions(store).get(job_id)["native_run_ids"] == [native_id]
+else:
+    # A separate interpreter reopens the original job, scope and mission.
+    assert R.valid_job(job, store, runtime=True)
+    assert product_job.from_native(store, native_id) == {"job_id": job_id, "nonce": job["nonce"]}
+    refused(lambda: product_job.from_native(store, "01FOREIGNFIXTURE",
+        client=SimpleNamespace(get_run=lambda _: {"labels": payload["labels"]})),
+        {"NATIVE_REQUEST_IDENTITY_UNCONFIRMED"})
+    try:
+        P.native_parameters(path, sha, payload["order"], native_cli=cli)
+    except ClaimUncertain:
+        pass
+    else:
+        raise AssertionError("Original native preparation could be repeated")
+    control = C.configuration(job["line_role_authority_ref"], eff,
+        request={"order_id": payload["order"]["wo"], "driver_class": "FIXTURE", "model": "cpu"})
+    refused(lambda: C.require_job_binding({**job, "operations_epoch": job["operations_epoch"] + 1}, control, store=store),
+        {"LINE_NATIVE_EXPERIMENT_OPERATIONS_FENCED"})
+    assert not R.valid_job({**job, "nonce": "foreign"}, store, runtime=True)
+    assert not R.valid_job({**job, "operations_epoch": job["operations_epoch"] + 1}, store, runtime=True)
+    ordinary = {**job, "execution_scope": PRIVATE_INTAKE_SCOPE}
+    try:
+        store_job(ordinary)
+        refused(lambda: product_job.require_model_access(store, job_id), {"PRIVATE_PREPARED_INFERENCE_REFUSED"})
+    finally:
+        store_job(job)
+    for index, (role, alias) in enumerate(role_models(load_profile("cpu")).items(), 1):
+        wire = {"model": alias, "messages": [], "temperature": 0, "reasoning_effort": "none",
+                "max_tokens": 64, "response_format": {"type": "json_schema"}}
+        measurement = {"sha256": digest(wire), "input_tokens": 8, "provider_instance_sha256": digest(None)}
+        wire_binding = {"job_id": job_id, "nonce": job["nonce"], "role": "swe3-" + role,
+                        "request_id": "structured-request-" + f"{index:032x}"}
+        refused(lambda: request_admission.reserve(store, {**wire_binding, "nonce": "foreign"}, wire, eff=eff,
+                                                  measurement=measurement), {"GENERATION_NONCE_MISMATCH"})
+        try:
+            changed = {key: value for key, value in job.items() if key != "native_experiment_ref"}
+            store_job(changed)
+            refused(lambda: request_admission.reserve(store, wire_binding, wire, eff=eff, measurement=measurement),
+                {"REQUEST_NOT_AUTHORIZED"})
+        finally:
+            store_job(job)
+        reserved = request_admission.reserve(store, wire_binding, wire, eff=eff, measurement=measurement)
+        assert reserved["state"] == "RESERVED" and reserved["replay"] is False
+        try:
+            store_job(changed)
+            refused(lambda: request_admission.start(store, reserved, wire),
+                {"REQUEST_AUTHORITY_CHANGED_BEFORE_PROVIDER_SEND"})
+        finally:
+            store_job(job)
+        assert request_admission.start(store, reserved, wire)["state"] == "SENT"
+        # Statically simulated completion. No request is handed to a provider.
+        request_admission.reconcile(store, wire_binding["request_id"],
+            {"prompt_tokens": 8, "completion_tokens": 2, "prompt_cache_hit_tokens": 0}, completed=True)
+print(json.dumps({"mode": mode, "model_calls": 0}))
+"""
+
+    def fixture_launch(order, config):
+        actual = line_recovery_product.validate_launch_order(order)
+        assert actual["native_experiment_ref"] == job["native_experiment_ref"]
+        assert actual["binding"] == binding
+        Executions(store).dispatch_intent(job["job_id"])
+        assert line_recovery_product.claim_for_launch(config, order)["job_id"] == job["job_id"]
+        for mode in ("bind", "restart"):
+            result = subprocess.run([str(cfg.python), "-B", "-c", script, order.durable_file, order.durable_sha256, mode],
+                                    cwd=worktree, env=env, text=True, capture_output=True, timeout=160)
+            assert result.returncode == 0, result.stderr[-3500:]
+        return {"outcome": "LAUNCHED", "fabro_run_id": "01NATIVEFIXTURE"}
+
+    invoke = line_recovery_product.launcher(store, cmd, spec, cfg=cfg, launch=fixture_launch)
+    result = invoke({"durable_binding": binding, "recovery_plan": None}, spec["wo"], labels)
+    assert result["fabro_run_id"] == "01NATIVEFIXTURE"
