@@ -198,6 +198,39 @@ def matching_rule(facts: dict) -> str | None:
     return None
 
 
+CONSENSUS_SCHEMA = "forge-c/native-experiment-consensus/1"
+CONSENSUS_ROW_LIMIT = 65536
+
+
+def validate_qualification_consensus(value, proposal_id, evidence_id):
+    """Verify the original isolated proposal and its two append-only AGREE receipts."""
+    if (type(value) is not dict or set(value) != {"schema", "proposal_sha256", "evidence_sha256",
+            "brief", "proposal", "reviews", "approval"} or value["schema"] != CONSENSUS_SCHEMA
+            or value["proposal_sha256"] != proposal_id or value["evidence_sha256"] != evidence_id
+            or type(proposal_id) is not str or type(evidence_id) is not str
+            or not SHA256.fullmatch(proposal_id) or not SHA256.fullmatch(evidence_id)):
+        raise ValueError("Invalid qualification consensus identity")
+    brief, proposal, reviews, approval = (value[key] for key in ("brief", "proposal", "reviews", "approval"))
+    if (any(type(record) is not dict for record in (brief, proposal, reviews, approval))
+            or digest(brief) != evidence_id or digest(proposal) != proposal_id
+            or proposal.get("evidence") != evidence_id
+            or brief.get("review_scope") != "ISOLATED_QUALIFICATION"
+            or proposal.get("scope") != brief["review_scope"] or set(reviews) != set(REVIEWERS)):
+        raise ValueError("Changed qualification proposal or evidence")
+    pins = {}
+    for role, review in reviews.items():
+        if (type(review) is not dict or set(review) != {"proposal", "evidence", "role", "decision", "reason",
+                "reviewer_state", "reviewer_heartbeat", "at", "sha256"} or review["proposal"] != proposal_id
+                or review["evidence"] != evidence_id or review["role"] != role or review["decision"] != "AGREE"
+                or review["sha256"] != digest({key: item for key, item in review.items() if key != "sha256"})):
+            raise ValueError("Changed qualification review")
+        pins[role] = review["sha256"]
+    if (set(approval) != {"proposal", "status", "reviews", "at"} or approval["proposal"] != proposal_id
+            or approval["status"] != "APPROVED_FOR_QUALIFICATION" or approval["reviews"] != pins):
+        raise ValueError("Changed qualification approval")
+    return value
+
+
 class Store:
     def __init__(self, path: Path):
         self.path = path
@@ -303,6 +336,46 @@ class Store:
                 db.execute("INSERT OR IGNORE INTO report_efficiency VALUES (?,?)",
                            (key, canonical_json(measurements).decode()))
         return key
+
+    def qualification_consensus(self, proposal_id: str, evidence_id: str) -> dict:
+        """Export the exact original reviews from one read-only SQLite snapshot."""
+        from ..afo.durable import strict_json
+
+        if not SHA256.fullmatch(proposal_id) or not SHA256.fullmatch(evidence_id):
+            raise ValueError("Invalid qualification consensus identifier")
+
+        def body(row):
+            if row is None or type(row["body"]) is not str:
+                raise ValueError("Missing or oversized qualification evidence")
+            result = strict_json(row["body"], CONSENSUS_ROW_LIMIT)
+            if type(result) is not dict or canonical_json(result).decode("utf-8") != row["body"]:
+                raise ValueError("Noncanonical qualification evidence")
+            return result
+
+        projection = "CASE WHEN length(CAST(body AS BLOB))<=? THEN body END AS body"
+        with self.connect() as db:
+            db.execute("BEGIN")
+            brief = db.execute(f"SELECT id,identity,{projection} FROM briefs WHERE id=?",
+                               (CONSENSUS_ROW_LIMIT, evidence_id)).fetchone()
+            proposal = db.execute(f"SELECT id,identity,{projection} FROM proposals WHERE id=?",
+                                  (CONSENSUS_ROW_LIMIT, proposal_id)).fetchone()
+            review_rows = db.execute(f"SELECT role,decision,{projection} FROM reviews WHERE proposal=? LIMIT 3",
+                                     (CONSENSUS_ROW_LIMIT, proposal_id)).fetchall()
+            approval = db.execute(f"SELECT proposal,{projection} FROM approved WHERE proposal=?",
+                                  (CONSENSUS_ROW_LIMIT, proposal_id)).fetchone()
+            brief_value, proposal_value = body(brief), body(proposal)
+            if (brief["identity"] != proposal["identity"] or brief_value.get("identity") != brief["identity"]
+                    or len(review_rows) != len(REVIEWERS)):
+                raise ValueError("Changed qualification relational binding")
+            reviews = {}
+            for row in review_rows:
+                review = body(row)
+                if review.get("role") != row["role"] or review.get("decision") != row["decision"]:
+                    raise ValueError("Changed qualification relational review")
+                reviews[row["role"]] = review
+            value = {"schema": CONSENSUS_SCHEMA, "proposal_sha256": proposal_id, "evidence_sha256": evidence_id,
+                     "brief": brief_value, "proposal": proposal_value, "reviews": reviews, "approval": body(approval)}
+        return validate_qualification_consensus(value, proposal_id, evidence_id)
 
     def report_efficiency(self, key: str, brief: dict) -> dict | None:
         if "efficiency_sha256" not in brief:
