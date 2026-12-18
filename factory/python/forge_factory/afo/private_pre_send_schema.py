@@ -1,5 +1,7 @@
 """SQLite guards for one terminal projection of an enrolled private order."""
 
+from ..common import canonical_json, sha256_bytes
+
 VERSION = 16
 KIND = "PRIVATE_PREPARED_PRE_SEND_CLOSURE"
 SCHEMA = "forge-c/private-pre-send-closure/1"
@@ -91,8 +93,14 @@ def _receipt_insert(scope):
                     AND NOT EXISTS (SELECT 1 FROM afo_attempts)
                     AND NOT EXISTS (SELECT 1 FROM afo_commands_outbox)
                 WHEN 11 THEN o.state='ADMITTED' AND o.version=3 AND {field("reservation.send_fence_sha256")} IS NULL
-                WHEN 12 THEN o.state='ADMITTED' AND o.version>=4
-                    AND json_type(NEW.record,'$.reservation.send_fence_sha256') IS 'text'
+                    AND NOT EXISTS (SELECT 1 FROM afo_private_send_fences)
+                WHEN 12 THEN o.state='ADMITTED' AND o.version>=4 AND EXISTS (
+                    SELECT 1 FROM afo_private_current_transfer f WHERE f.order_id=o.order_id AND f.order_version=o.version
+                    AND f.attempt_id={field("claim.attempt_id")} AND f.command_id={field("claim.command_id")}
+                    AND f.nonce={field("claim.nonce")} AND f.operations_epoch={field("operations_epoch")}
+                    AND f.scheduler_epoch={field("claim.scheduler_epoch")} AND f.claim_sha256={field("claim.claim_sha256")}
+                    AND f.job_id={field("reservation.job_id")} AND f.lease_epoch={field("reservation.lease_epoch")}
+                    AND f.sha256={field("reservation.send_fence_sha256")} AND f.intent_sha256={field("reservation.intent_sha256")})
                 ELSE 0 END
             AND (o.state='QUEUED' OR EXISTS (
                 SELECT 1 FROM afo_attempts t JOIN afo_commands_outbox c ON c.attempt_id=t.attempt_id
@@ -256,6 +264,9 @@ def migration(scope, outcome, producer):
             AND EXISTS (SELECT 1 FROM afo_lifecycle_events WHERE attempt_id={attempt} AND type='afo.attempt_failed')))
     """)
     sql += _guard("afo_private_order_parked_update", "afo_work_orders", "UPDATE", f"NOT {order}")
+    fail_payload_sha = sha256_bytes(canonical_json({"from": "DISPATCH_PENDING"}))
+    parked_payload_sha = sha256_bytes(canonical_json({"from": "QUEUED", "reason": outcome}))
+    claimed_payload_sha = sha256_bytes(canonical_json({"from": "ADMITTED", "reason": outcome}))
     event = _exact(f"""
         NEW.order_id=s.order_id AND NEW.occurred_utc=s.recorded_at AND NEW.forwarded=0
         AND (NEW.seq=-1 OR NEW.seq=(SELECT max(seq)+1 FROM afo_lifecycle_events))
@@ -269,18 +280,29 @@ def migration(scope, outcome, producer):
         AND json_type(NEW.record,'$.attempt_id') IS CASE WHEN NEW.attempt_id IS NULL THEN 'null' ELSE 'text' END
         AND json_extract(NEW.record,'$.attempt_id') IS NEW.attempt_id
         AND json_extract(NEW.record,'$.producer_id')='{producer}' AND json_extract(NEW.record,'$.severity')='INFO'
+        AND json_extract(NEW.record,'$.correlation_id')=NEW.order_id
+        AND json_extract(NEW.record,'$.schema_version')='1.0' AND json_extract(NEW.record,'$.privacy')='INTERNAL'
+        AND json_extract(NEW.record,'$.evidence_refs')='[]'
+        AND (SELECT COUNT(*) FROM json_each(NEW.record))=13
         AND ((NEW.type='afo.attempt_failed' AND NEW.attempt_id={attempt}
                 AND (SELECT COUNT(*) FROM afo_lifecycle_events)=6
                 AND EXISTS (SELECT 1 FROM afo_attempts WHERE attempt_id={attempt} AND state='FAILED')
+                AND json_extract(NEW.record,'$.payload_sha256')='{fail_payload_sha}'
                 AND json_extract(NEW.record,'$.payload')=json_object('from','DISPATCH_PENDING'))
           OR (NEW.type='afo.state_blocked' AND NEW.attempt_id IS NULL
                 AND (SELECT COUNT(*) FROM afo_lifecycle_events)=CASE WHEN s.claim IS NULL THEN 2 ELSE 7 END
                 AND EXISTS (SELECT 1 FROM afo_work_orders WHERE order_id=NEW.order_id AND state='BLOCKED')
+                AND json_extract(NEW.record,'$.payload_sha256')=
+                    CASE WHEN s.claim IS NULL THEN '{parked_payload_sha}' ELSE '{claimed_payload_sha}' END
                 AND json_extract(NEW.record,'$.payload')=json_object(
                     'from',CASE WHEN s.claim IS NULL THEN 'QUEUED' ELSE 'ADMITTED' END,'reason','{outcome}')))
     """)
     sql += _guard("pre_send_lifecycle_insert", "afo_lifecycle_events", "INSERT",
                   f"NOT (CASE WHEN json_valid(NEW.record) THEN {event} ELSE 0 END)")
+    sql += """CREATE TRIGGER pre_send_lifecycle_ordinal AFTER INSERT ON afo_lifecycle_events
+        WHEN NEW.seq != (SELECT COUNT(*) FROM afo_lifecycle_events)
+        BEGIN SELECT RAISE(ABORT, 'PRIVATE_PREPARED_SETTLEMENT_FENCED'); END;
+    """
     sql += _deny_all("afo_lifecycle_events", "UPDATE", "DELETE")
     for table in ("afo_work_orders", "afo_attempts", "afo_commands_outbox"):
         sql += _deny_all(table, "INSERT", "DELETE")

@@ -957,7 +957,7 @@ class Store:
             if through >= PRIVATE_ENDED_SETTLEMENT_VERSION:
                 migrations.append(_private_settlement_migration(ended=True))
             if through == private_pre_send_schema.VERSION:
-                if not reference:
+                if not reference or not c.in_transaction:
                     raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
                 migrations.append(private_pre_send_schema.migration(PRIVATE_INTAKE_SCOPE, PRIVATE_ENDED_OUTCOME,
                                                                      CONDUCTOR_EVENT_PRODUCER))

@@ -653,7 +653,8 @@ def observe_unstopped_pre_send_authority(root, request, journal):
                 assert version == 10 and custody.control["mode"] == "RUNNING"
                 projection = _read_predecessor(custody, reader, cre, version)
                 authority = _sample_ended_authority(custody, projection, FIXTURE_WORKER_GRANT)
-                record, _ = _project_closure(custody, projection, authority)
+                record, audit_sha = _project_closure(custody, projection, authority)
+                assert rehearse_pre_send_memory_projection(reader, record, audit_sha, booked=False)["rollback"]
                 custody.verify(revision)
                 return json.loads(record)
 
@@ -837,6 +838,7 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
 
 def rehearse_pre_send_memory_projection(original_reader, raw, sha, *, booked):
     from forge_factory.afo.private_pre_send_closure import FENCED, _commit_projection
+    from forge_factory.afo.mission_ledger import MissionLedger
     from forge_factory.afo.private_pre_send_schema import KIND, VERSION
 
     receipt = json.loads(raw)
@@ -848,6 +850,14 @@ def rehearse_pre_send_memory_projection(original_reader, raw, sha, *, booked):
         connection.execute("BEGIN EXCLUSIVE")
         Store._migrate(connection, through=VERSION)
         store = Store(Path("fixture-unused"), _prepared_connection=connection)
+        if receipt["predecessor_version"] == 12:
+            wrong_transfer = {**receipt, "reservation": {**receipt["reservation"], "send_fence_sha256": "0" * 64}}
+            try:
+                _commit_projection(store, connection, canonical(wrong_transfer), digest(wrong_transfer))
+            except sqlite3.IntegrityError as exc:
+                assert str(exc) == FENCED, exc
+            else:
+                raise AssertionError("a contradictory transfer digest satisfied the closure SQL")
         _commit_projection(store, connection, raw, sha)
         order = connection.execute("SELECT state,version FROM afo_work_orders").fetchone()
         assert tuple(order) == ("BLOCKED", receipt["order_version"] + 1)
@@ -867,6 +877,19 @@ def rehearse_pre_send_memory_projection(original_reader, raw, sha, *, booked):
             assert (execution["execution_liveness"], execution["resource_lease"], execution["task_outcome"]) == (
                 "NOT_STARTED", "RELEASED", "BLOCKED",
             )
+            booked_id = receipt["reservation"]["job_id"]
+            original_owner = dict(original_reader.execute("SELECT * FROM afo_resource_ownership").fetchone())
+            proof = json.loads(connection.execute("SELECT record FROM afo_execution_evidence"
+                                                 " WHERE job_id=? AND kind='QUIESCENCE'", (booked_id,)).fetchone()[0])
+            try:
+                MissionLedger(store)._release_inference_in(
+                    connection, booked_id, proof, original_owner=original_owner, pre_send=receipt,
+                )
+            except Refused as exc:
+                assert exc.code == FENCED, exc.code
+            else:
+                raise AssertionError("an already released inference slot was released again")
+            assert tuple(connection.execute("SELECT holder,epoch FROM afo_resource_ownership").fetchone()) == tuple(owner)
         else:
             assert owner is None
         try:
@@ -881,9 +904,9 @@ def rehearse_pre_send_memory_projection(original_reader, raw, sha, *, booked):
     return {"rollback": True, "booked_slot_released_once": booked, "duplicate_rejected": True}
 
 
-def observe_pre_send_binding_states(root, request, workspace, journal):
+def observe_pre_send_binding_states(root, request, workspace, journal, successor_us):
     from forge_factory.afo import private_prepared_launch as prepared
-    from forge_factory.afo.private_pre_send_closure import _read_predecessor
+    from forge_factory.afo.private_pre_send_closure import _project_closure, _read_predecessor, _sample_ended_authority
 
     database = root / "conductor/private-prepared.sqlite3"
     original = (sha256_file(database), sha256_file(journal))
@@ -899,6 +922,13 @@ def observe_pre_send_binding_states(root, request, workspace, journal):
     final = run_directory / "durable-binding.json"
     moved = run_directory / ".fixture-moved-binding"
     assert not any(path.exists() for path in (staged, final, moved))
+    frontier = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=successor_us)
+
+    class BindingClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return frontier.astimezone(tz)
+
     try:
         staged.write_bytes(raw)
         staged.chmod(0o400)
@@ -921,6 +951,10 @@ def observe_pre_send_binding_states(root, request, workspace, journal):
                     assert projection.binding == {"state": state, "id": [info.st_dev, info.st_ino],
                                                   "sha256": sha256_bytes(raw)}
                     projection.verify_files()
+                    with patch.object(prepared, "datetime", BindingClock):
+                        authority = _sample_ended_authority(custody, projection, FIXTURE_WORKER_GRANT)
+                        closure, closure_sha = _project_closure(custody, projection, authority)
+                    assert rehearse_pre_send_memory_projection(reader, closure, closure_sha, booked=True)["rollback"]
                     if state == "PUBLISHED":
                         final.rename(moved)
                         final.write_bytes(raw)
@@ -1318,7 +1352,7 @@ conductor.main()
                                                             booked=book_product, dispatched=dispatch_intent is not None,
                                                             successor_us=successor_us if send_fence else None))
         if send_fence:
-            native_evidence.update(observe_pre_send_binding_states(root, request, workspace, journal))
+            native_evidence.update(observe_pre_send_binding_states(root, request, workspace, journal, successor_us))
     elif native_send == "postcommit":
         native_evidence.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 12, has_effect=True))
     attempt, = committed["afo_attempts"]

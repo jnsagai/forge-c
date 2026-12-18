@@ -63,6 +63,9 @@ def test_pre_send_schema_reference_fences_lease_and_preserves_rollback(version):
         Store._migrate(connection, through=version)
         connection.execute("COMMIT")
         original = connection.serialize()
+        with pytest.raises(QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+            Store._migrate(connection, through=VERSION)
+        assert connection.serialize() == original
         connection.execute("BEGIN EXCLUSIVE")
         Store._migrate(connection, through=VERSION)
         assert connection.execute("SELECT COUNT(*) FROM afo_private_pre_send_closure").fetchone()[0] == 0
@@ -101,8 +104,19 @@ def test_pre_send_schema_reference_only_allows_the_parked_close_projection(repo,
                               terminal_reason=PRIVATE_ENDED_OUTCOME)
         values = ("order:" + oid, KIND, canonical(receipt).decode(), digest(receipt))
         connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)", values)
-        assert store._transition(connection, oid, "BLOCKED", PRIVATE_ENDED_OUTCOME, expect_version=2, event_at=stamp,
-                                 terminal_reason=PRIVATE_ENDED_OUTCOME)
+        connection.execute("UPDATE afo_work_orders SET state='BLOCKED',version=3,terminal_reason=?", (PRIVATE_ENDED_OUTCOME,))
+        payload = {"from": "QUEUED", "reason": PRIVATE_ENDED_OUTCOME}
+        event = store._event_record("state:BLOCKED", oid, None, payload, "INFO", 2, stamp)
+        with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
+            connection.execute(
+                "INSERT INTO afo_lifecycle_events (seq,event_id,occurred_utc,type,order_id,attempt_id,record)"
+                " VALUES (-1,?,?,?,?,NULL,?)", (event["event_id"], stamp, event["type"], oid, json.dumps(event)),
+            )
+        connection.execute("UPDATE sqlite_sequence SET seq=4 WHERE name='afo_lifecycle_events'")
+        with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
+            store._event(connection, "state:BLOCKED", oid, payload=payload, occurred_utc=stamp)
+        connection.execute("UPDATE sqlite_sequence SET seq=2 WHERE name='afo_lifecycle_events'")
+        store._event(connection, "state:BLOCKED", oid, payload=payload, occurred_utc=stamp)
         for statement, params in (
             ("INSERT OR REPLACE INTO afo_execution_evidence VALUES (?,?,?,?)", values),
             ("DELETE FROM afo_execution_evidence", ()),
