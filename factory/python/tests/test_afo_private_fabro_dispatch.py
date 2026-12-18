@@ -1884,6 +1884,30 @@ def test_terminal_intake_rejects_resealed_substitutions_of_any_bound_field(field
     assert prepared._intake_receipt_fields(altered, sha256_bytes(altered), "order", evidence) == (None, None)
 
 
+def test_unadopted_terminal_keeps_native_outcome_separate_from_intake_receipt():
+    from forge_factory.afo.durable import canonical, digest
+    from forge_factory.afo.private_unadopted_terminal import _terminal_receipt
+    from forge_factory.common import sha256_bytes
+    from forge_factory.fabro.private_observation import IntakeCompletion, NativeTerminal
+
+    expected = {"swe2": "approved"}
+    order = {"order_sha256": "a" * 64}
+    receipt = {"order": order["order_sha256"], "stage": "intake", "at": "2026-12-17T00:00:00+00:00",
+               "evidence": expected, "sha256": digest(expected)}
+    raw = canonical(receipt)
+    terminal = NativeTerminal("completed", IntakeCompletion(1, "b" * 64, sha256_bytes(raw)), 2, "c" * 64)
+    success = SimpleNamespace(native_state="succeeded", terminal=terminal)
+    assert _terminal_receipt(success, raw, order, expected) == (receipt["sha256"], receipt["at"])
+    for missing_or_mismatched in (None, b"{}"):
+        assert _terminal_receipt(success, missing_or_mismatched, order, expected) == (None, None)
+    failure = SimpleNamespace(native_state="failed", terminal=NativeTerminal("workflow_error"))
+    assert _terminal_receipt(failure, None, order, expected) == (None, None)
+    for state, partial in (("succeeded", NativeTerminal("completed")), ("failed", NativeTerminal("cancelled")),
+                           ("failed", terminal), ("running", None)):
+        with pytest.raises(Refused, match="PRIVATE_PREPARED_UNADOPTED_TERMINAL_HELD"):
+            _terminal_receipt(SimpleNamespace(native_state=state, terminal=partial), None, order, expected)
+
+
 @pytest.mark.parametrize("native_state", ("running", "succeeded"))
 def test_scoped_adoption_of_an_exact_observation_retains_execution_lease(launch_effect_fixture, native_state):
     with _adopted_fixture(launch_effect_fixture, native_state) as (owner, _, _, _, _, _, _):

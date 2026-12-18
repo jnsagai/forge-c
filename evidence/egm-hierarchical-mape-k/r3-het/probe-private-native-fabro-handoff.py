@@ -3517,7 +3517,7 @@ def read_native(*args, **kwargs):
 prepared._private_connection = read_connection
 reader.observe_run = read_native
 try:
-    with reader._retained_unadopted_terminal(Path(root), REPO_ROOT, Path(envelope), worker) as evidence:
+    with reader._retained_unadopted_terminal(Path(root), REPO_ROOT, json.loads(Path(envelope).read_bytes()), worker) as evidence:
         proof = evidence.observed
         result = {"status": "TERMINAL_OBSERVED", "state": proof.native_state, "reason": proof.terminal.reason,
                   "run": proof.run_id, "cause": evidence.ended.cause["kind"], "history_sha256": evidence.history_sha256,
@@ -3540,7 +3540,7 @@ print(json.dumps(result))
         reply = json.loads(result.stdout)
         assert _historical_fingerprint(root, detail, journal, envelope) == original
         assert snapshot("after-unadopted-terminal-read") == before
-        assert reply["read_connections"] > 0
+        assert reply["read_connections"] > 0, reply
         return reply
 
     active = invoke(at)
