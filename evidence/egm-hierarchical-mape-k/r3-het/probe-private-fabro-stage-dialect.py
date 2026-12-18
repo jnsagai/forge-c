@@ -16,7 +16,8 @@ from pathlib import Path
 import httpx
 
 from forge_factory.afo.durable import Refused
-from forge_factory.fabro.private_observation import ExpectedRun, capture_instance, observe_run, project_current_script_stage
+from forge_factory.fabro.private_observation import (ExpectedRun, capture_instance, observe_active_script_stage, observe_run,
+                                                    project_current_script_stage)
 from forge_factory.lrtx import provider_process
 
 
@@ -91,6 +92,15 @@ def must_refuse(events, run_id):
         raise AssertionError("An ineligible native event stream produced a current stage")
 
 
+def must_refuse_observation(instance, expected, token, run_id, reason):
+    try:
+        observe_active_script_stage(instance, expected, token=token, returned_id=run_id, node="marker", stage="marker@1")
+    except Refused as exc:
+        assert exc.code == reason
+    else:
+        raise AssertionError("An ineligible authenticated observation produced a current stage")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -121,15 +131,28 @@ def main():
         ancestry = [lineage(pid) for pid in marker_pids]
         graph_sha = hashlib.sha256(probe.GRAPH.encode()).hexdigest()
         reports = []
+        scopes = []
         for index, (server, api, work, run_id) in enumerate(zip(servers, apis, workspaces, run_ids, strict=True)):
             captured = capture_instance(server[0], server[1], server[3], binary, server[5]["version"])
             expected = ExpectedRun(probe.LABELS["forge"], probe.LABELS["afo_attempt"], probe.LABELS["afo_agent"],
                                    probe.LABELS["afo_nonce"], str(work), graph_sha)
+            scopes.append((captured, expected))
             observed = observe_run(captured, expected, token=server[2], returned_id=run_id)
             assert observed is not None and observed.native_state == "running"
             raw_active = stage_events(api, run_id)
             projection = project_current_script_stage(raw_active, run_id=run_id, node="marker", stage="marker@1")
             must_refuse(raw_active, run_ids[1-index])
+            authorized = []
+
+            def authorize():
+                authorized.append(True)
+
+            active_observation = observe_active_script_stage(captured, expected, token=server[2], returned_id=run_id,
+                                                             node="marker", stage="marker@1", authorize_read=authorize)
+            assert active_observation.run.instance == captured and active_observation.run.run_id == run_id
+            assert active_observation.run.native_state == "running" and active_observation.projection == projection
+            assert authorized == [True, True]
+            must_refuse_observation(captured, expected, server[2], run_ids[1-index], "PRIVATE_FABRO_RUN_MISMATCH")
             active = event_metadata(raw_active)
             assert any(row["event"] == "command.started" and row["stage_id"] == "marker@1" for row in active)
             assert not any(row["event"] == "command.completed" and row["stage_id"] == "marker@1" for row in active)
@@ -137,6 +160,8 @@ def main():
             assert servers[index][0].pid in pids and servers[1-index][0].pid not in pids
             reports.append({"version": captured.version, "run_id": run_id, "state": observed.native_state,
                             "events_while_active": active, "active_event_projection": projection, "peer_projection_refused": True,
+                            "authenticated_active_observation": True, "authority_checks": len(authorized),
+                            "authenticated_peer_refused": True,
                             "original_server_in_marker_ancestry": True,
                             "peer_server_in_marker_ancestry": False})
         ordinary = subprocess.Popen(["/usr/bin/sleep", "15"], cwd=workspaces[0])
@@ -148,7 +173,7 @@ def main():
             ordinary.wait(timeout=5)
         for work in workspaces:
             (work / "marker-release").touch()
-        for entry, api, run_id, report in zip(servers, apis, run_ids, reports, strict=True):
+        for entry, api, run_id, report, scope in zip(servers, apis, run_ids, reports, scopes, strict=True):
             def finished():
                 row = entry[4].get_run(run_id)
                 return row if row["lifecycle"]["status"]["kind"] in ("succeeded", "failed") else None
@@ -157,8 +182,10 @@ def main():
             assert terminal["lifecycle"]["status"]["kind"] == "succeeded" and not any(terminal["usage"]["tokens"].values())
             raw_terminal = stage_events(api, run_id)
             must_refuse(raw_terminal, run_id)
+            must_refuse_observation(scope[0], scope[1], entry[2], run_id, "PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN")
             report["terminal_events"] = event_metadata(raw_terminal)
             report["terminal_projection_refused"] = True
+            report["authenticated_terminal_refused"] = True
             report["tokens"] = terminal["usage"]["tokens"]
         try:
             connection, _ = provider.accept()

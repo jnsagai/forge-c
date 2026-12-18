@@ -127,6 +127,189 @@ def test_scoped_authority_is_rechecked_before_the_first_fabro_request(observer):
     assert not catalog.calls
 
 
+def script_fixture(catalog):
+    events = [{"seq": index, "run_id": "run-1", "event": kind,
+               "properties": {"resume": False} if kind == "run.start_requested" else {}}
+              for index, kind in enumerate(private.SCRIPT_STARTUP, 1)]
+    events.extend([{"seq": 8, "run_id": "run-1", "event": "stage.started", "node_id": "marker", "stage_id": "marker@1",
+                    "properties": {"attempt": 1, "graph_visit": 1, "max_attempts": 1}},
+                   {"seq": 9, "run_id": "run-1", "event": "command.started", "node_id": "marker", "stage_id": "marker@1",
+                    "properties": {"script": "fixture command"}}])
+    catalog.event_pages = {1: {"data": events[:5], "meta": {"has_more": True}},
+                           6: {"data": events[5:], "meta": {"has_more": False}},
+                           10: {"data": [], "meta": {"has_more": False}}}
+    return events
+
+
+def active_stage(observer, **overrides):
+    _, instance, expected, _ = observer
+    return private.observe_active_script_stage(instance, expected, **({"token": TOKEN, "returned_id": "run-1",
+                                                                      "node": "marker", "stage": "marker@1"} | overrides))
+
+
+def test_active_stage_uses_original_inventory_and_two_full_prefixes(observer):
+    catalog, instance, expected, checks = observer
+    events = script_fixture(catalog)
+    callbacks = []
+
+    def authorize():
+        callbacks.append(len(catalog.calls))
+
+    result = active_stage(observer, authorize_read=authorize)
+    assert isinstance(result, private.ObservedScriptStage)
+    assert result.run.instance == instance and result.run.native_state == "running" and result.run.terminal is None
+    assert result.run.graph_sha256 == expected.graph_sha256 and dict(result.run.labels) == catalog.labels
+    assert result.projection == private.project_current_script_stage(events, run_id="run-1", node="marker", stage="marker@1")
+    assert result.projection["stage_event_sha256"] == digest(events[-2])
+    assert result.projection["command_event_sha256"] == digest(events[-1])
+    assert catalog.event_cursors == [1, 6, 10, 1, 6, 10]
+    paths = [path for _, path in catalog.calls]
+    assert paths == (["/api/v1/system/info", "/api/v1/runs", "/api/v1/runs", "/api/v1/runs/run-1",
+                      "/api/v1/runs/run-1/graph/source"] + ["/api/v1/runs/run-1/events"] * 6 + ["/api/v1/runs/run-1"])
+    assert checks == [instance, instance] and callbacks == [0, len(paths)]
+
+
+@pytest.mark.parametrize("problem,reason", [("empty", "ACTIVE_STAGE_UNPROVEN"), ("extra", "ACTIVE_STAGE_UNPROVEN"),
+                                            ("duplicate_match", "ACTIVE_STAGE_UNPROVEN"), ("unrelated", "ACTIVE_STAGE_UNPROVEN"),
+                                            ("contradiction", "RUN_MISMATCH"), ("bad_labels", "LABELS_INVALID"),
+                                            ("terminal", "ACTIVE_STAGE_UNPROVEN"), ("bad_state", "RUN_STATE_INVALID"),
+                                            ("wrong_stage", "ACTIVE_STAGE_UNPROVEN"), ("wrong_version", "ACTIVE_STAGE_UNPROVEN"),
+                                            ("unsafe_id", "ACTIVE_STAGE_UNPROVEN"), ("missing_id", "ACTIVE_STAGE_UNPROVEN")])
+def test_active_stage_scope_inventory_and_state_refusals(observer, problem, reason):
+    catalog, instance, expected, _ = observer
+    script_fixture(catalog)
+    changes = {}
+    if problem == "empty":
+        catalog.rows = []
+    elif problem in ("extra", "duplicate_match"):
+        extra = catalog.row("other")
+        if problem == "extra":
+            extra["labels"] = {"forge": "other"}
+        catalog.rows.append(extra)
+    elif problem in ("unrelated", "contradiction"):
+        extra = catalog.row("other" if problem == "unrelated" else "run-1")
+        extra["labels"] = {"forge": "other"}
+        catalog.rows = [extra]
+    elif problem == "bad_labels":
+        catalog.rows[0]["labels"] = None
+    elif problem in ("terminal", "bad_state"):
+        catalog.detail["lifecycle"]["status"]["kind"] = "succeeded" if problem == "terminal" else "invalid"
+    elif problem == "wrong_stage":
+        changes.update(node="other", stage="other@1")
+    elif problem == "wrong_version":
+        instance = replace(instance, version="untested")
+    elif problem == "unsafe_id":
+        changes["returned_id"] = "../other"
+    else:
+        changes["returned_id"] = None
+    with pytest.raises(Refused, match=reason):
+        active_stage((catalog, instance, expected, []), **changes)
+    if problem in ("wrong_version", "unsafe_id", "missing_id"):
+        assert not catalog.calls
+
+
+@pytest.mark.parametrize("problem,reason", [("changed_prefix", "ACTIVE_STAGE_UNPROVEN"), ("contradictory_end", "EVENT_STREAM_UNPROVEN"),
+                                            ("gap", "EVENT_STREAM_UNPROVEN"), ("final_terminal", "ACTIVE_STAGE_UNPROVEN"),
+                                            ("final_bad_state", "RUN_STATE_INVALID"), ("final_identity", "RUN_MISMATCH")])
+def test_active_stage_revalidates_both_prefixes_and_final_detail(observer, monkeypatch, problem, reason):
+    catalog, _, _, _ = observer
+    events = script_fixture(catalog)
+    original = catalog.request
+
+    async def changed(request):
+        path = request.url.path
+        if path.endswith("/events") and len(catalog.event_cursors) >= 3:
+            if problem == "changed_prefix":
+                # The exact stage and command fields remain unchanged.
+                events[0]["properties"]["ignored"] = "changed earlier event"
+            elif problem == "contradictory_end":
+                catalog.event_pages[10] = {"data": [], "meta": {"has_more": True}}
+            elif problem == "gap":
+                events[1]["seq"] = 42
+        elif path == "/api/v1/runs/run-1" and len(catalog.event_cursors) >= 6:
+            if problem == "final_terminal":
+                catalog.detail["lifecycle"]["status"]["kind"] = "succeeded"
+            elif problem == "final_bad_state":
+                catalog.detail["lifecycle"]["status"]["kind"] = "invalid"
+            elif problem == "final_identity":
+                catalog.detail["source_directory"] = "/foreign"
+        return await original(request)
+
+    monkeypatch.setattr(catalog, "request", changed)
+    with pytest.raises(Refused, match=reason):
+        active_stage(observer)
+
+
+@pytest.mark.parametrize("when", ["first", "last"])
+@pytest.mark.parametrize("failure", ["return", "refused", "exception"])
+def test_active_authority_refusal_at_both_boundaries(observer, when, failure):
+    catalog, _, _, _ = observer
+    script_fixture(catalog)
+    calls = []
+
+    def authorize():
+        calls.append(len(catalog.calls))
+        if len(calls) != (1 if when == "first" else 2):
+            return None
+        if failure == "return":
+            return False
+        if failure == "refused":
+            raise Refused("FIXTURE_DENIAL", "fixture-private-detail")
+        raise RuntimeError("fixture-private-detail")
+
+    with pytest.raises(Refused, match="ACTIVE_STAGE_AUTHORITY_UNPROVEN") as exc:
+        active_stage(observer, authorize_read=authorize)
+    assert exc.value.detail == "" and exc.value.__suppress_context__
+    assert len(calls) == (1 if when == "first" else 2)
+    if when == "first":
+        assert not catalog.calls
+    else:
+        assert catalog.event_cursors == [1, 6, 10, 1, 6, 10]
+
+
+def test_active_stage_uses_original_freshness_and_shared_deadline(observer, monkeypatch):
+    catalog, _, _, _ = observer
+    script_fixture(catalog)
+    real_clock = time.clock_gettime
+    boot = real_clock(time.CLOCK_BOOTTIME)
+
+    def clock(clock_id):
+        if clock_id == time.CLOCK_BOOTTIME:
+            return boot + (6.1 if len(catalog.event_cursors) >= 3 else 0)
+        return real_clock(clock_id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(time, "clock_gettime", clock)
+        with pytest.raises(Refused, match="OBSERVATION_TIMEOUT"):
+            active_stage(observer)
+    assert catalog.event_cursors == [1, 6, 10]
+    script_fixture(catalog)
+    now = time.monotonic()
+    catalog.event_cursors.clear()
+
+    def callback():
+        if len(catalog.event_cursors) == 6:
+            monkeypatch.setattr(time, "monotonic", lambda: now + 1.1)
+
+    with pytest.raises(Refused, match="INVENTORY_STALE"):
+        active_stage(observer, authorize_read=callback)
+
+
+def test_active_stage_final_kernel_revalidation_is_required(observer, monkeypatch):
+    catalog, _, _, checks = observer
+    script_fixture(catalog)
+
+    def revalidate(instance):
+        checks.append(instance)
+        if len(checks) == 2:
+            raise Refused("PRIVATE_FABRO_INSTANCE_CHANGED")
+
+    monkeypatch.setattr(private, "_revalidate", revalidate)
+    with pytest.raises(Refused, match="INSTANCE_CHANGED"):
+        active_stage(observer)
+    assert len(checks) == 2 and catalog.event_cursors == [1, 6, 10, 1, 6, 10]
+
+
 @pytest.mark.parametrize("problem", ["commitment_missing", "extra_work_node", "duplicate_intake"])
 def test_complete_native_stream_with_unproven_intake(observer, problem):
     catalog, instance, expected, _ = observer

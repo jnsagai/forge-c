@@ -96,6 +96,12 @@ class ObservedRun:
     terminal: NativeTerminal | None = None
 
 
+@dataclass(frozen=True)
+class ObservedScriptStage:
+    run: ObservedRun
+    projection: dict
+
+
 def _file_id(info):
     return info.st_dev, info.st_ino
 
@@ -405,6 +411,30 @@ def _terminal_evidence(observer, detail, run_id, state, start, boot):
 
 def observe_run(instance, expected, *, token, returned_id=None, terminal_evidence=False, authorize_read=None):
     """Return exact read-only evidence, or None for a fresh view with no candidate."""
+    return _observe_run(instance, expected, token=token, returned_id=returned_id,
+                        terminal_evidence=terminal_evidence, authorize_read=authorize_read)
+
+
+def observe_active_script_stage(instance, expected, *, token, returned_id, node, stage, authorize_read=None):
+    """Observe an active first-visit script on the original authenticated single-run server."""
+    if (instance.version != PRIVATE_TERMINAL_DIALECT or type(returned_id) is not str or not RUN_ID.fullmatch(returned_id)
+            or type(node) is not str or not SCRIPT_NODE.fullmatch(node) or type(stage) is not str or stage != f"{node}@1"):
+        raise Refused("PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN")
+    return _observe_run(instance, expected, token=token, returned_id=returned_id, stage_scope=(node, stage),
+                        authorize_read=authorize_read)
+
+
+def _authorize_active_stage_read(authorize_read):
+    if authorize_read is None:
+        return
+    try:
+        if authorize_read() is not None:
+            raise ValueError("Invalid active stage authorization result")
+    except Exception:
+        raise Refused("PRIVATE_FABRO_ACTIVE_STAGE_AUTHORITY_UNPROVEN") from None
+
+
+def _observe_run(instance, expected, *, token, returned_id, terminal_evidence=False, authorize_read=None, stage_scope=None):
     if not isinstance(token, str) or not BEARER.fullmatch(token):
         raise Refused("PRIVATE_FABRO_CREDENTIAL_REQUIRED")
     if terminal_evidence and (instance.version != PRIVATE_TERMINAL_DIALECT or returned_id is None):
@@ -431,7 +461,9 @@ def observe_run(instance, expected, *, token, returned_id=None, terminal_evidenc
     result = None
     try:
         with FabroClient(instance.base_url, token=token, trust_env=False) as observer:
-            if authorize_read is not None:
+            if stage_scope is not None:
+                _authorize_active_stage_read(authorize_read)
+            elif authorize_read is not None:
                 authorize_read()
             info = _read_object(observer, "/api/v1/system/info", timeout_s=_remaining(start, boot), max_bytes=SYSTEM_BYTES)
             if (info.get("version") != instance.version or info.get("storage_engine") != "sqlite"
@@ -439,6 +471,8 @@ def observe_run(instance, expected, *, token, returned_id=None, terminal_evidenc
                 raise Refused("PRIVATE_FABRO_SERVER_INFO_MISMATCH")
             inventory = observer.run_inventory(include_archived=True, timeout_s=_remaining(start, boot),
                                                require_unique_fields=True)
+            if stage_scope is not None and len(inventory.rows) != 1:
+                raise Refused("PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN")
             candidates = []
             for row in inventory.rows:
                 row_labels = _labels(row)
@@ -448,6 +482,8 @@ def observe_run(instance, expected, *, token, returned_id=None, terminal_evidenc
                     raise Refused("PRIVATE_FABRO_RUN_MISMATCH")
             if len(candidates) > 1:
                 raise Refused("PRIVATE_FABRO_RUN_AMBIGUOUS")
+            if stage_scope is not None and not candidates:
+                raise Refused("PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN")
             if candidates:
                 row, = candidates
                 run_id = row["id"]
@@ -456,6 +492,8 @@ def observe_run(instance, expected, *, token, returned_id=None, terminal_evidenc
                 _exact_run(row, run_id, expected.workspace, labels)
                 detail = _read_object(observer, f"/api/v1/runs/{run_id}", timeout_s=_remaining(start, boot), max_bytes=DETAIL_BYTES)
                 state = _exact_run(detail, run_id, expected.workspace, labels)
+                if stage_scope is not None and state != "running":
+                    raise Refused("PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN")
                 graph = observer.bounded_get(f"/api/v1/runs/{run_id}/graph/source",
                                              timeout_s=_remaining(start, boot), max_bytes=GRAPH_BYTES)
                 graph_sha = hashlib.sha256(graph).hexdigest()
@@ -464,11 +502,25 @@ def observe_run(instance, expected, *, token, returned_id=None, terminal_evidenc
                 terminal = _terminal_evidence(observer, detail, run_id, state, start, boot) if terminal_evidence else None
                 result = ObservedRun(instance, run_id, state, expected.workspace, tuple(labels.items()), graph_sha,
                                      inventory.observed_monotonic, inventory.observed_boottime, terminal)
+                if stage_scope is not None:
+                    node, stage = stage_scope
+                    first = _read_terminal_events(observer, run_id, start, boot)
+                    projection = project_current_script_stage(first, run_id=run_id, node=node, stage=stage)
+                    second = _read_terminal_events(observer, run_id, start, boot)
+                    project_current_script_stage(second, run_id=run_id, node=node, stage=stage)
+                    if canonical(first) != canonical(second):
+                        raise Refused("PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN")
+                    final = _read_object(observer, f"/api/v1/runs/{run_id}", timeout_s=_remaining(start, boot), max_bytes=DETAIL_BYTES)
+                    if _exact_run(final, run_id, expected.workspace, labels) != "running":
+                        raise Refused("PRIVATE_FABRO_ACTIVE_STAGE_UNPROVEN")
+                    result = ObservedScriptStage(result, projection)
     except Refused:
         raise
     except (FabroUnavailable, httpx.HTTPError, OSError, TypeError, ValueError, KeyError):
         raise Refused("PRIVATE_FABRO_HTTP_OBSERVATION_UNAVAILABLE") from None
 
+    if stage_scope is not None:
+        _authorize_active_stage_read(authorize_read)
     _revalidate(instance)
     if not inventory.include_archived or not inventory.fresh():
         raise Refused("PRIVATE_FABRO_INVENTORY_STALE")
