@@ -7,6 +7,7 @@ import fcntl
 import hashlib
 import importlib.util
 import json
+import math
 import multiprocessing
 import os
 import re
@@ -116,14 +117,14 @@ def prepare_package(root, architecture, archive, plantuml, port):
 FIXTURE_WORKER_GRANT = "AUTH-PRIVATE-WORKER-FIXTURE"
 
 
-def enroll_fixture_worker(root, detail, worker, cohort, now, end, *, time_scoped_signer=False):
+def enroll_fixture_worker(root, detail, worker, cohort, now, end, *, time_scoped_signer=False, mode="PILOT"):
     directory = root / "authority"
     worker_policy = yaml.safe_load((REPO_ROOT / "config/factory/heterogeneous-preflight.yaml").read_bytes())
     worker_policy["enabled"] = True
     worker_policy_path = directory / "worker.yaml"
     worker_policy_path.write_text(yaml.safe_dump(worker_policy))
     settings = yaml.safe_load(policy.POLICY_PATH.read_bytes())
-    settings.update(mode="PILOT", authorization_ref=FIXTURE_WORKER_GRANT)
+    settings.update(mode=mode, authorization_ref=FIXTURE_WORKER_GRANT)
     policy_path = directory / "afo.yaml"
     policy_path.write_text(yaml.safe_dump(settings))
     cohort.update(afo_policy_sha256=sha256_bytes(canonical(settings)),
@@ -142,7 +143,7 @@ def enroll_fixture_worker(root, detail, worker, cohort, now, end, *, time_scoped
         principal += f'valid-after="{start}",valid-before="{expiry}" '.encode()
     signers.write_bytes(principal + key.with_suffix(".pub").read_bytes())
     ref = FIXTURE_WORKER_GRANT
-    grant = {"schema_version": "1.0", "authorization_id": ref, "approver": "fixture-worker", "mode": "PILOT",
+    grant = {"schema_version": "1.0", "authorization_id": ref, "approver": "fixture-worker", "mode": mode,
              "approval_evidence_ref": "fixture:joined-preflight-worker", "issued_utc": (now - timedelta(seconds=2)).isoformat(),
              "expires_utc": end.isoformat(), "allowed_actions": ["het_preflight_check"],
              "scope": {"order_ids": [cohort["work_order"]]}, "signature_ref": f"{ref}.sig",
@@ -160,7 +161,8 @@ def enroll_fixture_worker(root, detail, worker, cohort, now, end, *, time_scoped
 
 
 def signed_intake(root, detail, worker, intent, epoch, native, instance, plantuml, *,
-                  enroll_worker=False, claim_journal=None, cutoff_seconds=180, authority_witness=False, time_scoped_signer=False):
+                  enroll_worker=False, claim_journal=None, cutoff_seconds=180, authority_witness=False,
+                  time_scoped_signer=False, worker_mode="PILOT"):
     now = datetime.now(UTC)
     end = now + timedelta(seconds=cutoff_seconds + 120)
     cutoff = now + timedelta(seconds=cutoff_seconds)
@@ -179,7 +181,7 @@ def signed_intake(root, detail, worker, intent, epoch, native, instance, plantum
                             "jar": str(plantuml), "jar_sha256": sha256_file(plantuml)}}
     assert cohort.keys() == swe3_preflight_cohort.MANIFEST_FIELDS | {"resources", "toolchain"}
     if enroll_worker:
-        enroll_fixture_worker(root, detail, worker, cohort, now, end, time_scoped_signer=time_scoped_signer)
+        enroll_fixture_worker(root, detail, worker, cohort, now, end, time_scoped_signer=time_scoped_signer, mode=worker_mode)
     else:
         (root / "authority/manifest.json").write_bytes(canonical(cohort))
     grant_ref = "AUTH-PRIVATE-NATIVE-FIXTURE"
@@ -344,7 +346,7 @@ def rehearse_parked_intake(root, primary, peer, instance, data, *, witnessed_bef
     journal = initialize_claim_journal(root) if witnessed_before_send else None
     request, _, _, _, _ = signed_intake(root, detail, worker, intent, epoch, native, instance, jar,
                                        enroll_worker=witnessed_before_send, claim_journal=journal,
-                                       authority_witness=witnessed_before_send)
+                                       authority_witness=witnessed_before_send, worker_mode="ACTIVE")
     envelope = root / "operator-request.json"
     envelope.write_bytes(canonical(request))
     command = [sys.executable, "-B", "-X", f"pycache_prefix={root / 'empty-bytecode'}",
@@ -679,6 +681,7 @@ def observe_unstopped_pre_send_authority(root, request, journal):
         expired = observe()
         assert expired["ended_cause"]["kind"] == "EXPIRED" and expired["ended_cause"]["product_deadline_epoch"] is None
         assert expired["worker_authority"]["ref"] == FIXTURE_WORKER_GRANT
+        assert expired["worker_authority"]["policy"]["mode"] == "ACTIVE"
         revocations = root / "authority/revoked.txt"
         assert not revocations.exists()
         revocations.write_text(FIXTURE_WORKER_GRANT + " # signed test worker\n")
@@ -689,11 +692,12 @@ def observe_unstopped_pre_send_authority(root, request, journal):
         finally:
             revocations.unlink()
     assert sha256_file(root / "conductor/private-prepared.sqlite3") == before_queue and sha256_file(journal) == before_cre
-    return {"pre_send_prepared_cutoff_boundary": True, "pre_send_revocation_precedence": True}
+    return {"pre_send_prepared_cutoff_boundary": True, "pre_send_revocation_precedence": True,
+            "pre_send_historical_worker_mode": "ACTIVE"}
 
 
 def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, expected_version, *,
-                                    has_effect=False, booked=False, dispatched=False):
+                                    has_effect=False, booked=False, dispatched=False, successor_us=None):
     from forge_factory.afo import private_prepared_launch as prepared
     from forge_factory.afo.private_pre_send_closure import (FENCED, _project_closure, _read_predecessor,
                                                             _sample_ended_authority)
@@ -713,7 +717,9 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
                 version = custody.owner._check_queue(reader, custody.marker)
                 assert version == expected_version
                 projection = _read_predecessor(custody, reader, cre, version)
-                frontier = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=projection.latest_original_us - 1)
+                latest_us = projection.latest_original_us if successor_us is None else successor_us
+                assert projection.latest_original_us == latest_us
+                frontier = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=latest_us - 1)
 
                 class WitnessedClock(datetime):
                     @classmethod
@@ -734,10 +740,26 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
                 prospective = json.loads(raw)
                 assert prospective["ended_cause"]["kind"] == "STOP" and prospective["worker_authority"] is None
                 assert prospective["ended_cause"] == authority.cause == rechecked.cause
-                assert prospective["attempt_scope_id"] == projection.attempt_id
-                assert digest(prospective) == projected_sha and len(prospective) == 19
+                expected_fields = {
+                    "schema", "order_id", "manifest_sha256", "envelope_sha256", "predecessor_version",
+                    "order_version", "order_sha256", "operations_epoch", "prior_events_sha256", "journal_id",
+                    "attempt_scope_id", "ended_cause", "recorded_at", "claim", "reservation", "product_policy",
+                    "worker_authority", "binding", "receipt_directory_id",
+                }
+                assert digest(prospective) == projected_sha and prospective.keys() == expected_fields
                 current = reader.execute("SELECT * FROM afo_work_orders").fetchone()
                 assert prospective["order_sha256"] == digest(dict(current))
+                assert prospective["schema"] == "forge-c/private-pre-send-closure/1"
+                assert prospective["order_id"] == current["order_id"]
+                assert prospective["order_version"] == current["version"] and prospective["predecessor_version"] == version
+                assert prospective["attempt_scope_id"] == current["order_id"] + "-a1"
+                assert prospective["manifest_sha256"] == request["manifest_sha256"]
+                assert prospective["envelope_sha256"] == digest(request)
+                assert prospective["operations_epoch"] == sealed["operations"]["epoch"]
+                assert prospective["journal_id"] == [journal.stat().st_dev, journal.stat().st_ino]
+                stages = detail / "stages"
+                assert prospective["receipt_directory_id"] == ([stages.stat().st_dev, stages.stat().st_ino]
+                                                                  if stages.is_dir() else None)
                 lifecycle = reader.execute("SELECT seq,event_id,occurred_utc,type,order_id,attempt_id,record"
                                            " FROM afo_lifecycle_events ORDER BY seq")
                 assert prospective["prior_events_sha256"] == digest([dict(row) for row in lifecycle])
@@ -746,9 +768,22 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
                     assert (row is None) == (prospective["claim"] is None) == (version == 10)
                     if row is not None:
                         assert prospective["claim"][f"{label}_sha256"] == digest(dict(row))
+                        assert prospective["claim"][f"{label}_id"] == row[f"{label}_id"]
+                if prospective["claim"] is not None:
+                    accepted_claim = reader.execute("SELECT record,sha256 FROM afo_execution_evidence WHERE kind=?",
+                                                     (prepared.PRIVATE_CLAIM_KIND,)).fetchone()
+                    assert prospective["claim"]["claim_sha256"] == accepted_claim["sha256"]
+                    assert prospective["claim"]["nonce"] == json.loads(accepted_claim["record"])["nonce"]
+                    assert prospective["claim"]["scheduler_epoch"] == current["fencing_epoch"]
                 assert (prospective["reservation"] is not None) == booked
                 if booked:
                     reservation = prospective["reservation"]
+                    booked_job = reader.execute("SELECT job_id FROM afo_product_jobs").fetchone()[0]
+                    owner_epoch = reader.execute("SELECT epoch FROM afo_resource_ownership").fetchone()[0]
+                    original_execution = json.loads(reader.execute("SELECT record FROM afo_execution_liveness").fetchone()[0])
+                    assert (reservation["job_id"], reservation["lease_epoch"], reservation["execution_revision"]) == (
+                        booked_job, owner_epoch, original_execution["revision"],
+                    )
                     for label, table in (("execution", "afo_execution_liveness"), ("inference", "afo_resource_ownership")):
                         assert reservation[f"{label}_sha256"] == digest(dict(reader.execute(f"SELECT * FROM {table}").fetchone()))
                     intent = reader.execute("SELECT sha256 FROM afo_execution_evidence WHERE kind=?",
@@ -761,7 +796,6 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
                     assert (transfer is not None) == (version == 12)
                     assert reservation["send_fence_sha256"] == (transfer[0] if transfer else None)
                 assert prospective["binding"] is None
-                stages = detail / "stages"
                 if stages.is_dir():
                     stage_entry = stages / "unexpected.json"
                     stage_entry.write_bytes(b"{}")
@@ -797,6 +831,69 @@ def observe_ended_pre_send_baseline(root, request, envelope, detail, journal, ex
             "ended_same_source_custody_verified": True, "ended_cre_attempt_namespace_absent": not has_effect,
             "ended_predecessor_preserved": True, "ended_predecessor_projection": observed,
             "ended_stages_change_refused": not has_effect}
+
+
+def observe_pre_send_binding_states(root, request, workspace, journal):
+    from forge_factory.afo import private_prepared_launch as prepared
+    from forge_factory.afo.private_pre_send_closure import _read_predecessor
+
+    database = root / "conductor/private-prepared.sqlite3"
+    original = (sha256_file(database), sha256_file(journal))
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as reader:
+        job = json.loads(reader.execute("SELECT record FROM afo_product_jobs").fetchone()[0])
+    fields = ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")
+    raw = canonical({name: job[name] for name in fields})
+    run_directory = workspace / ".forge-run"
+    created_directory = not run_directory.exists()
+    if created_directory:
+        run_directory.mkdir(mode=0o700)
+    staged = run_directory / ".durable-binding.pending"
+    final = run_directory / "durable-binding.json"
+    moved = run_directory / ".fixture-moved-binding"
+    assert not any(path.exists() for path in (staged, final, moved))
+    try:
+        staged.write_bytes(raw)
+        staged.chmod(0o400)
+        for state in ("STAGED", "LINKED", "PUBLISHED"):
+            if state == "LINKED":
+                os.link(staged, final)
+            if state == "PUBLISHED":
+                staged.unlink()
+            name = final if final.exists() else staged
+            info = name.stat()
+            with prepared._retained_historical_custody(root, REPO_ROOT, request) as custody:
+                revision = prepared._revision(os.fstat(custody.fd))
+                queue = Path(f"/proc/self/fd/{custody.owner.directory}") / "private-prepared.sqlite3"
+                with (prepared._private_connection(queue, revision[:2], readonly=True) as reader,
+                      prepared._retained_private_journal(custody.journal) as cre):
+                    reader.execute("BEGIN")
+                    version = custody.owner._check_queue(reader, custody.marker)
+                    assert version == 12
+                    projection = _read_predecessor(custody, reader, cre, version)
+                    assert projection.binding == {"state": state, "id": [info.st_dev, info.st_ino],
+                                                  "sha256": sha256_bytes(raw)}
+                    projection.verify_files()
+                    if state == "PUBLISHED":
+                        final.rename(moved)
+                        final.write_bytes(raw)
+                        final.chmod(0o400)
+                        try:
+                            projection.verify_files()
+                        except Refused:
+                            pass
+                        else:
+                            raise AssertionError("an identical binding on a different inode was accepted")
+                        finally:
+                            moved.replace(final)
+                    custody.verify(revision)
+    finally:
+        for path in (staged, final, moved):
+            path.unlink(missing_ok=True)
+        if created_directory:
+            run_directory.rmdir()
+    assert (sha256_file(database), sha256_file(journal)) == original
+    return {"pre_send_binding_states_verified": ["STAGED", "LINKED", "PUBLISHED"],
+            "pre_send_binding_inode_replacement_refused": True}
 
 
 def rehearse_private_claim(root, primary, peer, instance, data, *, book_product=False, dispatch_intent=None,
@@ -1087,7 +1184,7 @@ conductor.main()
                              "intent_sha256": record[3], "intent_revision": 2,
                              "intent_execution_state": execution["execution_liveness"], "intent_late_refusals": late_refusals}
     if send_fence:
-        fence_evidence, last_snapshot = rehearse_send_fence(executable, root, envelope, last_snapshot, snapshot)
+        fence_evidence, last_snapshot, successor_us = rehearse_send_fence(executable, root, envelope, last_snapshot, snapshot)
         assert not Path(job["binding"]).exists() and not (detail / "stages/intake.json").exists()
     if cre_boundary:
         cre_evidence, last_snapshot = rehearse_cre_boundary(executable, root, envelope, journal, Path(job["binding"]),
@@ -1170,7 +1267,10 @@ conductor.main()
     assert snapshot("after-stop") == last_snapshot
     if witnessed_before_send:
         native_evidence.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 12 if send_fence else 11,
-                                                            booked=book_product, dispatched=dispatch_intent is not None))
+                                                            booked=book_product, dispatched=dispatch_intent is not None,
+                                                            successor_us=successor_us if send_fence else None))
+        if send_fence:
+            native_evidence.update(observe_pre_send_binding_states(root, request, workspace, journal))
     elif native_send == "postcommit":
         native_evidence.update(observe_ended_pre_send_baseline(root, request, envelope, detail, journal, 12, has_effect=True))
     attempt, = committed["afo_attempts"]
@@ -1290,7 +1390,10 @@ print(json.dumps(receipt))
     assert first["previous_scheduler_epoch"] == original[2] and digest(first) == row[3]
     assert invoke(next_holder, expires, 1) == busy
     assert snapshot("after-active-first-fence") == committed
-    successor = invoke(next_holder, first["scheduler_expires_epoch"], 0)
+    # An integer second is exactly representable in both the SQL REAL and the fixture clock.
+    successor_second = math.ceil(first["scheduler_expires_epoch"])
+    successor = invoke(next_holder, successor_second, 0)
+    assert successor["scheduler_heartbeat_epoch"] == successor_second
     complete = snapshot("successor-transfer")
     assert {name for name in committed if committed[name] != complete[name]} == {
         "afo_execution_evidence", "afo_leases", "afo_work_orders", "afo_commands_outbox",
@@ -1305,7 +1408,7 @@ print(json.dumps(receipt))
     assert snapshot("after-stale-sender") == complete
     return {"transfer_pre_commit_exit": 85, "transfer_post_commit_exit": 86, "transfer_replayed": True,
             "original_scheduler_epoch": original[2], "successor_scheduler_epoch": successor["scheduler_epoch"],
-            "successor_order_version": successor["order_version"], "successor_fence_sha256": digest(successor)}, complete
+            "successor_order_version": successor["order_version"], "successor_fence_sha256": digest(successor)}, complete, successor_second * 1_000_000
 
 
 def rehearse_cre_boundary(executable, root, envelope, journal, binding_path, detail, before, snapshot, mode):

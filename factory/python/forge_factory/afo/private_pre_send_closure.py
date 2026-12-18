@@ -18,13 +18,12 @@ from ..common import sha256_bytes
 from ..reliability.recovery import SideEffectJournal
 from . import policy, private_prepared_launch as prepared, product_job
 from .durable import Refused, canonical, digest
+from .private_pre_send_schema import MAX_BYTES as _CLOSURE_LIMIT, SCHEMA as _CLOSURE_SCHEMA
 from .private_terminal_settlement import _ended_revocations, _expired_at
 from .queue import (CONDUCTOR_EVENT_PRODUCER, PRIVATE_INTAKE_OWNER, PRIVATE_INTAKE_SCOPE, PRIVATE_SEND_FENCE_VERSION,
                     Store, order_id_for)
 
 FENCED = "PRIVATE_PREPARED_SETTLEMENT_FENCED"
-_CLOSURE_SCHEMA = "forge-c/private-pre-send-closure/1"
-_CLOSURE_LIMIT = 256 * 1024
 _PREDECESSOR_VERSIONS = (prepared._PARKED_QUEUE_VERSION, prepared._CLAIM_QUEUE_VERSION, PRIVATE_SEND_FENCE_VERSION)
 _EVENT_COLUMNS = ("event_id", "occurred_utc", "type", "order_id", "attempt_id")
 _UTC_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
@@ -219,7 +218,7 @@ def _require_empty(connection, *tables):
         _require(connection.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None)
 
 
-def _original_events(connection, order, claim, attempt_at, command_at):
+def _original_events(connection, order, claim, attempt_at, command_at, heartbeat_us, reserved_at):
     rows = prepared._lifecycle_events(connection)
     expected = [("submitted", None, {"request_id": order["request_id"]}),
                 ("state:QUEUED", None, {"from": "SUBMITTED", "reason": "intake checks passed"})]
@@ -244,9 +243,12 @@ def _original_events(connection, order, claim, attempt_at, command_at):
         _require(stamp >= max(previous, producer_times[ordinal]) and row["seq"] == ordinal + 1)
         if claim is not None and ordinal in (1, 2, 3):
             _require(stamp <= (admitted_at, attempt_at, command_at)[ordinal - 1])
+        if claim is not None and ordinal == 1:
+            _require(_microseconds(stamp) <= heartbeat_us)
         event = Store._event_record(kind, order["order_id"], attempt_id, payload, "INFO", ordinal, row["occurred_utc"])
         _require(all(row[field] == event[field] for field in _EVENT_COLUMNS) and row["record"] == json.dumps(event))
         previous = stamp
+    _require(reserved_at is None or reserved_at >= previous)
     return digest([dict(row) for row in rows]), previous
 
 
@@ -329,18 +331,24 @@ def _claimed_predecessor(connection, custody, version, order):
     owner_rows = connection.execute("SELECT * FROM afo_resource_ownership LIMIT 2").fetchall()
     if reserved is None:
         _require(not owner_rows)
-        return product_policy, claim, original, None, send, latest_us, None, attempt_at, command_at
+        return product_policy, claim, original, None, send, latest_us, None, (
+            attempt_at, command_at, heartbeat_us, None,
+        )
     _require(len(owner_rows) == 1 and owner_rows[0]["resource"] == "inference")
     execution = claim._one(connection, "SELECT * FROM afo_execution_liveness")
     if intent is not None:
         latest_us = max(latest_us, _microseconds(_utc_stamp(intent["recorded_at"])))
-    return product_policy, claim, original, {
+    reserved_at = _utc_stamp(booking["reserved_utc"])
+    reservation_record = {
         "job_id": reservation.job["job_id"], "lease_epoch": reserved["lease_epoch"],
         "execution_revision": 1 if intent is None else intent["intent_revision"],
         "execution_sha256": digest(dict(execution)), "inference_sha256": digest(dict(owner_rows[0])),
         "intent_sha256": digest(intent) if intent is not None else None,
         "send_fence_sha256": digest(send.receipt) if send is not None else None,
-    }, send, max(latest_us, _microseconds(_utc_stamp(booking["reserved_utc"]))), _finite_epoch(booking["deadline_epoch"]), attempt_at, command_at
+    }
+    return product_policy, claim, original, reservation_record, send, max(latest_us, _microseconds(reserved_at)), (
+        _finite_epoch(booking["deadline_epoch"])
+    ), (attempt_at, command_at, heartbeat_us, reserved_at)
 
 
 def _read_predecessor(custody, connection, journal, version):
@@ -360,18 +368,18 @@ def _read_predecessor(custody, connection, journal, version):
     aid = f"{order['order_id']}-a1"
     latest_us = _microseconds(_queue_stamp(order["created_utc"]))
     product_deadline = None
-    attempt_at = command_at = None
+    claim_times = (None, None, None, None)
     product_policy = claim = original = reservation = send = None
     if version == prepared._PARKED_QUEUE_VERSION:
         _require_empty(connection, "afo_attempts", "afo_commands_outbox", "afo_execution_evidence",
                        "afo_missions", "afo_mission_orders", "afo_leases", "afo_resource_ownership",
                        "afo_execution_liveness", "afo_product_jobs", "afo_mission_executions")
     else:
-        product_policy, claim, original, reservation, send, latest_us, product_deadline, attempt_at, command_at = _claimed_predecessor(
+        product_policy, claim, original, reservation, send, latest_us, product_deadline, claim_times = _claimed_predecessor(
             connection, custody, version, order,
         )
         _require(original["attempt_id"] == aid)
-    events_sha, last_event = _original_events(connection, order, claim, attempt_at, command_at)
+    events_sha, last_event = _original_events(connection, order, claim, *claim_times)
     file_state = _retained_files(custody, send)
     binding, receipt_id, _ = file_state
 

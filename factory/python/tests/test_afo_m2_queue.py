@@ -6,6 +6,7 @@ import multiprocessing as mp
 import sqlite3
 import subprocess
 import time
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -51,6 +52,73 @@ def test_store_migrates_with_wal_full_sync_and_private_file(repo):
     assert c.execute("PRAGMA journal_mode").fetchone()[0] == "wal" and c.execute("PRAGMA synchronous").fetchone()[0] == 2
     assert oct(s.path.stat().st_mode & 0o777) == "0o600"
     assert Store().schema_version() == len(MIGRATIONS)                        # re-open is a no-op migration
+
+
+@pytest.mark.parametrize("version", (10, 11, 12))
+def test_pre_send_schema_reference_fences_lease_and_preserves_rollback(version):
+    from forge_factory.afo.private_pre_send_schema import VERSION
+
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as connection:
+        connection.execute("BEGIN EXCLUSIVE")
+        Store._migrate(connection, through=version)
+        connection.execute("COMMIT")
+        original = connection.serialize()
+        connection.execute("BEGIN EXCLUSIVE")
+        Store._migrate(connection, through=VERSION)
+        assert connection.execute("SELECT COUNT(*) FROM afo_private_pre_send_closure").fetchone()[0] == 0
+        with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
+            connection.execute("INSERT INTO afo_leases VALUES ('scope','owner',1,5,1)")
+        connection.execute("ROLLBACK")
+        assert connection.serialize() == original
+
+
+def test_pre_send_schema_reference_only_allows_the_parked_close_projection(repo, tmp_path):
+    from forge_factory.afo.durable import canonical, digest
+    from forge_factory.afo.private_pre_send_schema import FIELDS, KIND, SCHEMA, VERSION
+    from forge_factory.afo.queue import CONDUCTOR_EVENT_PRODUCER, PRIVATE_ENDED_OUTCOME, PRIVATE_INTAKE_OWNER, order_id_for
+
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as connection:
+        connection.row_factory = sqlite3.Row
+        connection.execute("BEGIN EXCLUSIVE")
+        Store._migrate(connection, through=10)
+        store = Store(tmp_path / "unused.sqlite3", _prepared_connection=connection)
+        stamp = NOW.isoformat(timespec="microseconds")
+        connection.execute("INSERT INTO afo_control VALUES (?,?,?,?)", (PRIVATE_INTAKE_OWNER, "test", stamp,
+                                                                          CONDUCTOR_EVENT_PRODUCER))
+        envelope = _env(repo)
+        oid = order_id_for(envelope["tenant_scope"], envelope["request_id"])
+        store._submit_in(connection, envelope, oid, 1, private=True)
+        Store._migrate(connection, through=VERSION)
+        receipt = dict.fromkeys(FIELDS)
+        receipt.update(schema=SCHEMA, order_id=oid, manifest_sha256=envelope["manifest_sha256"],
+                       envelope_sha256=digest(envelope), predecessor_version=10, order_version=2,
+                       order_sha256=digest(dict(connection.execute("SELECT * FROM afo_work_orders").fetchone())),
+                       prior_events_sha256="b" * 64, journal_id=[1, 2], attempt_scope_id=oid + "-a1",
+                       recorded_at=stamp, operations_epoch=1,
+                       ended_cause={"kind": "STOP", "observed_at": stamp, "control": {"mode": "STOPPED", "epoch": 2}})
+        with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
+            store._transition(connection, oid, "BLOCKED", PRIVATE_ENDED_OUTCOME, expect_version=2, event_at=stamp,
+                              terminal_reason=PRIVATE_ENDED_OUTCOME)
+        values = ("order:" + oid, KIND, canonical(receipt).decode(), digest(receipt))
+        connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)", values)
+        assert store._transition(connection, oid, "BLOCKED", PRIVATE_ENDED_OUTCOME, expect_version=2, event_at=stamp,
+                                 terminal_reason=PRIVATE_ENDED_OUTCOME)
+        for statement, params in (
+            ("INSERT OR REPLACE INTO afo_execution_evidence VALUES (?,?,?,?)", values),
+            ("DELETE FROM afo_execution_evidence", ()),
+            ("UPDATE afo_lifecycle_events SET forwarded=1", ()),
+            ("UPDATE afo_work_orders SET version=4", ()),
+        ):
+            with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
+                connection.execute(statement, params)
+        assert [row[0] for row in connection.execute("SELECT type FROM afo_lifecycle_events ORDER BY seq")] == [
+            "afo.submitted", "afo.state_queued", "afo.state_blocked",
+        ]
+        assert connection.execute("SELECT COUNT(*) FROM afo_attempts").fetchone()[0] == 0
+
+    with closing(sqlite3.connect(tmp_path / "file.sqlite3")) as connection:
+        with pytest.raises(QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+            Store._migrate(connection, through=VERSION, _settlement_writer=VERSION)
 
 
 def test_intake_pins_the_manifest_is_idempotent_and_detects_conflicts(repo):

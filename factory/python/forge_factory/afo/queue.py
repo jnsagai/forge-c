@@ -28,7 +28,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ..common import canonical_json, sha256_bytes, state_dir, utc_now
-from . import contracts
+from . import contracts, private_pre_send_schema
 from .durable import MIGRATION as DURABLE_MIGRATION
 
 PRIORITY = {"LOW": 0, "NORMAL": 1, "HIGH": 2}
@@ -944,7 +944,7 @@ class Store:
     def _migrate(c, *, through: int | None = None, _settlement_writer=None) -> None:
         migrations = MIGRATIONS
         private_versions = (PRIVATE_SEND_FENCE_VERSION, PRIVATE_ADOPTION_VERSION,
-                            PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION)
+                            PRIVATE_SETTLEMENT_VERSION, PRIVATE_ENDED_SETTLEMENT_VERSION, private_pre_send_schema.VERSION)
         if type(through) is int and through in private_versions:
             migrations = [*MIGRATIONS, _prepared_claim_migration(extend_fence=True)]
             if through >= PRIVATE_ADOPTION_VERSION:
@@ -954,8 +954,13 @@ class Store:
                 if not reference and _settlement_writer != through:
                     raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
                 migrations.append(_private_settlement_migration())
-            if through == PRIVATE_ENDED_SETTLEMENT_VERSION:
+            if through >= PRIVATE_ENDED_SETTLEMENT_VERSION:
                 migrations.append(_private_settlement_migration(ended=True))
+            if through == private_pre_send_schema.VERSION:
+                if not reference:
+                    raise QueueError("PRIVATE_PREPARED_ROUTE_REQUIRED")
+                migrations.append(private_pre_send_schema.migration(PRIVATE_INTAKE_SCOPE, PRIVATE_ENDED_OUTCOME,
+                                                                     CONDUCTOR_EVENT_PRODUCER))
         if through is not None and (type(through) is not int or not 1 <= through <= len(migrations)):
             raise QueueError("AFO_SCHEMA_TARGET_INVALID")
         c.execute("CREATE TABLE IF NOT EXISTS afo_schema_version (version INTEGER NOT NULL, applied_utc TEXT NOT NULL)")
