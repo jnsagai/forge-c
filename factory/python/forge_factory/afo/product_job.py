@@ -241,12 +241,17 @@ def verify_private_binding(directory, binding):
 
 
 def _verify_private_record(directory, binding, final_name, stage_name):
+    info = _verified_private_record_info(directory, binding, final_name, stage_name)
+    return info.st_dev, info.st_ino
+
+
+def _verified_private_record_info(directory, binding, final_name, stage_name):
     raw = canonical(binding)
     found = _read_binding(directory, final_name, len(raw))
     if (found is None or found[1] != raw or found[0].st_nlink != 1 or stat.S_IMODE(found[0].st_mode) != 0o400
             or _read_binding(directory, stage_name, len(raw)) is not None):
         raise Refused(_BINDING_REFUSED)
-    return found[0].st_dev, found[0].st_ino
+    return found[0]
 
 
 def _install_private_binding(directory, binding):
@@ -261,6 +266,7 @@ def _install_private_record(directory, binding, final_name, stage_name, *, autho
     final = _read_binding(directory, final_name, len(raw))
     stage = _read_binding(directory, stage_name, len(raw))
     retained_inode = (final[0].st_dev, final[0].st_ino) if final is not None else None
+    replay_revision = _binding_revision(final[0]) if strict_stage and final is not None and stage is None else None
     if final is None:
         if stage is not None and stat.S_IMODE(stage[0].st_mode) == 0o600 and stage[0].st_nlink == 1:
             if strict_stage:
@@ -316,14 +322,17 @@ def _install_private_record(directory, binding, final_name, stage_name, *, autho
         os.unlink(stage_name, dir_fd=directory)
     os.fsync(directory)
     if strict_stage:
-        verified = _verify_private_record(directory, binding, final_name, stage_name)
-        if verified != retained_inode:
+        verified = _verified_private_record_info(directory, binding, final_name, stage_name)
+        if (verified.st_dev, verified.st_ino) != retained_inode:
+            raise Refused(_BINDING_REFUSED)
+        if replay_revision is not None and replay_revision != _binding_revision(verified):
             raise Refused(_BINDING_REFUSED)
         authorize()
-        verified = _verify_private_record(directory, binding, final_name, stage_name)
-        if verified != retained_inode:
+        acknowledged = _verified_private_record_info(directory, binding, final_name, stage_name)
+        if _binding_revision(acknowledged) != _binding_revision(verified):
             raise Refused(_BINDING_REFUSED)
-        return verified
+        _check_binding_name(directory, final_name, acknowledged)
+        return acknowledged.st_dev, acknowledged.st_ino
     return verify_private_binding(directory, binding)
 
 

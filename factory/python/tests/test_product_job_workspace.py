@@ -206,6 +206,28 @@ def test_same_body_inode_substitution_across_callback_refused(stage_receipt_dire
     assert original.stat().st_ino != target.stat().st_ino
 
 
+@pytest.mark.parametrize("replay", [False, True])
+def test_same_inode_revision_changed_during_final_authorization_refused(stage_receipt_directory, replay):
+    _, final, stage, record = stage_receipt_directory
+    if replay:
+        stage_retain(stage_receipt_directory)
+    callbacks = []
+    changed = []
+
+    def revise():
+        callbacks.append(True)
+        if final.exists() and not stage.exists() and (not replay or len(callbacks) == 2):
+            before = final.stat()
+            os.utime(final, ns=(before.st_atime_ns, before.st_mtime_ns + 1_000_000_000))
+            changed.append(before)
+
+    stage_refuse(stage_receipt_directory, revise)
+    assert len(changed) == 1
+    after = final.stat()
+    assert after.st_ino == changed[0].st_ino and after.st_mtime_ns != changed[0].st_mtime_ns
+    assert final.read_bytes() == canonical(record)
+
+
 @pytest.fixture
 def ordinary_product(admitted):
     import time

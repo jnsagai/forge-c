@@ -3454,7 +3454,10 @@ def rehearse_stage_adoption_projection(root, journal, adoption, adoption_sha, ad
                       "replayed": True, "stage_adoption_sha256": expected_sha}
 
     def fingerprint():
-        protected = {path: sha256_file(path) for path in (queue_path, journal, manifest_path, root / "authority/operations.json")}
+        protected = {}
+        for path in (queue_path, journal, manifest_path, root / "authority/operations.json"):
+            info = path.stat()
+            protected[path] = (info.st_dev, info.st_ino, sha256_file(path))
         entries = []
         for path in sorted(workspace.rglob("*")):
             info = path.lstat()
