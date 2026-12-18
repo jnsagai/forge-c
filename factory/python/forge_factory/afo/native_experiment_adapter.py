@@ -118,10 +118,10 @@ def _verify_rework_workspace(ws: Path, origin: Path, binding: dict, order_sha256
     """C2a.3a checks 1-7: a native rework candidate copied from the original registered workspace.
 
     Authority is the original binding already verified by `_workspace_job(origin)`; the copy is only compared."""
-    from .fault_observer import MAX_BYTES
-    from ..lrtx.swe2_acceptance import identity
-
     try:
+        from .fault_observer import MAX_BYTES
+        from ..lrtx.swe2_acceptance import identity
+
         # 1. Literal canonical paths.
         _require(origin.is_absolute() and os.path.realpath(origin) == str(origin))
         detail = origin.parent / "detailed-design"

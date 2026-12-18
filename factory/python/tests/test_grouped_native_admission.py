@@ -481,7 +481,7 @@ elif mode == "restart":
                        (scope["task_key"] + ".visit-1.json")).read_text())
     assert note["request_id"] == scope["request_id"] and note["refusal_code"] == "cost_cap"
     refused(lambda: visit.join(evidence, scope), {visit.INCOMPLETE})
-else:
+elif mode == "rework":
     # C2a.3a: native rework candidates copied from the original registered workspace by the real
     # write_stage/copy_candidate. Measured production candidate trees are owner-only (2700
     # directories, 0600 files); the umask reproduces that here.
@@ -670,6 +670,21 @@ else:
         case("p3-revision-" + spelled, lambda other=other: revision2.rename(other),
              lambda other=other: other.rename(revision2),
              lambda n, other=other: expect_prepare(n, other / "workspace", True))
+    elsewhere = detail / "revisions-other" / revision2.name
+
+    def move_revision():
+        elsewhere.parent.mkdir()
+        revision2.rename(elsewhere)
+
+    def return_revision():
+        elsewhere.rename(revision2)
+        elsewhere.parent.rmdir()
+
+    case("p3-outside-revisions", move_revision, return_revision,
+         lambda n: expect_prepare(n, elsewhere / "workspace", True))
+    renamed = revision2 / "candidate"
+    case("p3-not-named-workspace", lambda: work2.rename(renamed), lambda: renamed.rename(work2),
+         lambda n: expect_prepare(n, renamed, True))
     real = revision2.with_name("00002-real")
 
     def link_revision():
@@ -749,9 +764,11 @@ else:
 
     case("k3-recovery-workspace-moved", lambda: setattr(swe3_tasks.structured, "call", moved),
          lambda: setattr(swe3_tasks.structured, "call", call), lambda n: expect_capture(n, work2))
-    assert len(cases) == len(set(cases)) == 24, cases
+    assert len(cases) == len(set(cases)) == 26, cases
     print(json.dumps({"mode": mode, "cases": len(cases), "model_calls": 0}))
     sys.exit(0)
+else:
+    raise SystemExit("unknown fixture mode " + mode)
 print(json.dumps({"mode": mode, "model_calls": 0}))
 """
 
@@ -767,8 +784,8 @@ print(json.dumps({"mode": mode, "model_calls": 0}))
                                     timeout=2400 if mode == "rework" else 160)
             assert result.returncode == 0, result.stderr[-3500:]
             if mode == "rework":
-                # C2a.3a: two positive candidates, 20 prepare-stage and 4 capture-stage single mutations.
-                assert json.loads(result.stdout.strip().splitlines()[-1]) == {"mode": "rework", "cases": 24,
+                # C2a.3a: two positive candidates, 22 prepare-stage and 4 capture-stage single mutations.
+                assert json.loads(result.stdout.strip().splitlines()[-1]) == {"mode": "rework", "cases": 26,
                                                                             "model_calls": 0}
         return {"outcome": "LAUNCHED", "fabro_run_id": "01NATIVEFIXTURE"}
 
