@@ -366,7 +366,7 @@ class TaskRunner:
                 raise ValueError(f"SWE3_REPARTITION_REQUIRED:{task}:{budget}")
             note = {"task": task, "role": agent, "model": model, "attempt": first_visit + n, "at": utc_now(), "key": key}
             native_visit = None
-            if self.profile.get("id") == "cpu" and (self.ws / ".forge-run/durable-binding.json").is_file():
+            if getattr(self, "profile", {}).get("id") == "cpu" and (self.ws / ".forge-run/durable-binding.json").is_file():
                 import uuid
 
                 from ..afo import native_experiment_adapter
