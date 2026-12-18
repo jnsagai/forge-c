@@ -682,9 +682,9 @@ else:
 
     case("p4-symlinked-revision", link_revision, unlink_revision, lambda n: expect_prepare(n, work2, True))
     for label, directory in (("revision", revision2), ("stages", detail / "stages")):
-        mode = directory.stat().st_mode & 0o7777
-        case("p5-group-writable-" + label, lambda d=directory, m=mode: d.chmod(m | 0o020),
-             lambda d=directory, m=mode: d.chmod(m), lambda n: expect_prepare(n, work2, True))
+        directory_mode = directory.stat().st_mode & 0o7777
+        case("p5-group-writable-" + label, lambda d=directory, m=directory_mode: d.chmod(m | 0o020),
+             lambda d=directory, m=directory_mode: d.chmod(m), lambda n: expect_prepare(n, work2, True))
     state = json_of(progress_path)
     for label, raw in (("seal", canonical({**state, "seal": "0" * 64})),
                        ("order", sealed({**state, "order": "f" * 64})),
