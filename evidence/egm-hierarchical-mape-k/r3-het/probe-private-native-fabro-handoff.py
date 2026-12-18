@@ -1188,7 +1188,11 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
                 journal.write_bytes(saved)
             assert journal.read_bytes() == saved and fingerprint() == before
 
-        orphan = event_for(key + "|pending", key)
+        orphan = cre_events.build(
+            "cre.side_effect", key + "|pending",
+            {"op_class": "workorder_launch", "replay_class": "NON_REPLAYABLE", "state": "PENDING", "receipt_kind": "pending"},
+            policy_sha256=load_cre_policy().sha256, correlation_id=key, evidence_sha256="a" * 64,
+        )
         cre_mutation("orphan-original-audit", lambda connection: append_event(connection, orphan))
         if booked:
             mismatched = event_for("fixture-unrelated-event", "fixture-unrelated-event")
