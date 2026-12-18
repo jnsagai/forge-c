@@ -221,7 +221,7 @@ def _authenticated_unadopted_launch(source, custody, reader, journal, worker_ref
 
 
 @contextmanager
-def _observe_unadopted_terminal(custody, launch, revision, previous=None):
+def _observe_unadopted_terminal(custody, launch, revision, previous=None, *, expected_run_id=None):
     """Observe an exact terminal run and retain its provider proof through consumption."""
     with ExitStack() as stack:
         ended = _sample_ended(custody, launch.predecessor, launch.witness, launch.window, previous)
@@ -246,6 +246,10 @@ def _observe_unadopted_terminal(custody, launch, revision, previous=None):
 
         binding = launch.binding
         run_id = _run_hint(launch.history)
+        if expected_run_id is not None:
+            _require(isinstance(expected_run_id, str) and RUN_ID.fullmatch(expected_run_id)
+                     and (run_id is None or run_id == expected_run_id))
+            run_id = expected_run_id
         if run_id is None:
             verify_custody()
             discovered = observe_run(launch.evidence.instance, binding.expected, token=token, authorize_read=verify_custody)
@@ -506,7 +510,7 @@ def _commit_unadopted_projection(store, connection, receipt):
                                event_at=stamp, terminal_reason=PRIVATE_ENDED_OUTCOME))
 
 
-def _write_unadopted_settlement(source, custody, launch, journal, worker_ref, cause, revision, capture_commit):
+def _write_unadopted_settlement(source, custody, launch, journal, worker_ref, cause, revision, capture_commit, *, expected_run_id=None):
     owner = custody.owner
     writer = prepared._ParkedIntake(owner.root, owner.root_fd, owner.directory, launch.evidence, owner.envelope, 0, owner.recheck)
     receipt = sha = observation = None
@@ -537,7 +541,8 @@ def _write_unadopted_settlement(source, custody, launch, journal, worker_ref, ca
             _require(_same_predecessor(predecessor, launch.predecessor))
             custody.verify(revision)
             launch.verify_files()
-            observation = stack.enter_context(_observe_unadopted_terminal(custody, launch, revision, previous=cause))
+            observation = stack.enter_context(_observe_unadopted_terminal(custody, launch, revision, previous=cause,
+                                                                          expected_run_id=expected_run_id))
             native = observation.observed
             proof = _unadopted_proof(launch, native.terminal, native.native_state, native.run_id, custody.order)
             original_owner = dict(prepared._PreparedClaim._one(connection, "SELECT * FROM afo_resource_ownership"))

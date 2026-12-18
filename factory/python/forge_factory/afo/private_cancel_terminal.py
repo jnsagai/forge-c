@@ -253,9 +253,11 @@ def _write(source, custody, worker_ref, journal, scope, history, revision, mark_
     return adopted._settlement_result(receipt, sha, replayed=False)
 
 
-def finalize_cancel_terminal(source, custody, worker_ref, selected, revision, mark_committed, stack):
+def finalize_cancel_terminal(source, custody, worker_ref, selected, revision, mark_committed, stack, *, expected_run_id=None):
     if selected == schema.VERSION:
-        return replay_cancel_terminal(source, custody, worker_ref, revision)
+        result = replay_cancel_terminal(source, custody, worker_ref, revision)
+        _require(expected_run_id is None or result["run_id"] == expected_run_id)
+        return result
     _require(selected == cancel_schema.VERSION)
     _check_named_queue(custody, revision, allow_cold=True)
     journal = stack.enter_context(prepared._retained_private_journal(custody.journal))
@@ -263,6 +265,7 @@ def finalize_cancel_terminal(source, custody, worker_ref, selected, revision, ma
     with _read_selected_image(custody, revision) as (reader, version):
         _require(version == cancel_schema.VERSION)
         history = _read_history(reader, version)
+        _require(expected_run_id is None or history.last["run_id"] == expected_run_id)
         if cold is None:
             scope = _open_scope(stack, source, custody, worker_ref, journal, reader, version, history)
         else:

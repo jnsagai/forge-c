@@ -401,12 +401,12 @@ def _persist(scope, history, revision, verify_provider, *, token=None, candidate
         raise
 
 
-def request_ended_private_cancel(root, source, envelope, worker_grant):
+def request_ended_private_cancel(root, source, envelope, worker_grant, *, expected_selection=None):
     """Reserve, send at most once and acknowledge a scoped cancellation request."""
     history = _History((), (), ())
     spent = False
     try:
-        with prepared._retained_historical_custody(root, source, envelope) as custody, ExitStack() as stack:
+        with prepared._retained_historical_custody(root, source, envelope, expected_selection=expected_selection) as custody, ExitStack() as stack:
             journal = stack.enter_context(prepared._retained_private_journal(custody.journal))
             revision = prepared._revision(os.fstat(custody.fd))
             cold = _recover_cold(stack, source, custody, worker_grant, journal, revision)

@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from ..fabro.private_observation import _FAILURE_REASONS
+from ..fabro.private_observation import RUN_ID, _FAILURE_REASONS
 from . import private_cancel_terminal_schema as cancel_schema
 from .durable import Refused, canonical, digest
 from .execution_lifecycle import Executions
@@ -622,7 +622,7 @@ def _historical_readback(source, custody, reader, version, worker_grant):
         return _settlement_result(receipt, sha, replayed=True)
 
 
-def replay_ended_private_native(root, source, envelope, worker_grant):
+def replay_ended_private_native(root, source, envelope, worker_grant, *, expected_selection=None):
     """Acknowledge an existing settlement under retained historical custody."""
     from .private_prepared_launch import _retained_historical_custody, _retained_private_journal, _revision
     from .private_unadopted_terminal import _unadopted_readback
@@ -630,7 +630,7 @@ def replay_ended_private_native(root, source, envelope, worker_grant):
     from .private_cancel_schema import VERSION as CANCEL_VERSION
 
     try:
-        with _retained_historical_custody(root, source, envelope) as custody:
+        with _retained_historical_custody(root, source, envelope, expected_selection=expected_selection) as custody:
             revision = _revision(os.fstat(custody.fd))
             selected = select_ended_version(custody, revision)
             if selected == cancel_schema.VERSION:
@@ -844,9 +844,10 @@ def _write_ended_settlement(custody, launch, cause, queue_revision, mark_committ
     return receipt, sha
 
 
-def finalize_ended_private_native(root, source, envelope, worker_grant):
+def finalize_ended_private_native(root, source, envelope, worker_grant, *, expected_selection=None, expected_run_id=None):
     """Release the exact private slot after current launch authority ends."""
-    from .private_prepared_launch import COMMIT_UNKNOWN, _retained_historical_custody, _retained_private_journal, _revision
+    from .private_prepared_launch import (COMMIT_UNKNOWN, _QUEUE_NAME, _private_entry, _retained_historical_custody,
+                                          _retained_private_journal, _revision)
     from .private_unadopted_terminal import _prepare_unadopted_writer, _unadopted_readback, _write_unadopted_settlement
     from .private_cancel_terminal import finalize_cancel_terminal, select_ended_version
     from .private_cancel_schema import VERSION as CANCEL_VERSION
@@ -860,12 +861,17 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
         committed_revision = _revision(os.fstat(fd))
 
     try:
-        with _retained_historical_custody(root, source, envelope) as custody, ExitStack() as stack:
+        with _retained_historical_custody(root, source, envelope, expected_selection=expected_selection) as custody, ExitStack() as stack:
             owner, fd, marker = custody.owner, custody.fd, custody.marker
             revision = _revision(os.fstat(fd))
+            if expected_run_id is not None and (expected_selection is None or not isinstance(expected_run_id, str)
+                                                or not RUN_ID.fullmatch(expected_run_id)
+                                                or _private_entry(owner.directory, _QUEUE_NAME + "-journal") is not None):
+                raise Refused(SETTLEMENT_HELD)
             selected = select_ended_version(custody, revision)
             if selected in (CANCEL_VERSION, cancel_schema.VERSION):
-                return finalize_cancel_terminal(source, custody, worker_grant, selected, revision, mark_committed, stack)
+                return finalize_cancel_terminal(source, custody, worker_grant, selected, revision, mark_committed, stack,
+                                                expected_run_id=expected_run_id)
             cold = _recover_ended_cold(source, custody, worker_grant, stack)
             revision = _revision(os.fstat(fd))
             with _read_image(owner, fd, marker, allow_ended=True, allow_unadopted=True) as (reader, version):
@@ -873,6 +879,8 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
                     result = _historical_readback(source, custody, reader, version, worker_grant)
                 elif version == PRIVATE_ADOPTION_VERSION:
                     launch = stack.enter_context(_authenticated_historical_launch(source, custody, reader, worker_grant))
+                    if expected_run_id is not None and launch.projection.adoption["run_id"] != expected_run_id:
+                        raise Refused(SETTLEMENT_HELD)
                     cause = _select_ended_cause(custody, launch)
                 elif version == PRIVATE_UNADOPTED_SETTLEMENT_VERSION:
                     with _retained_private_journal(custody.journal) as journal:
@@ -884,9 +892,12 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
                     raise Refused(SETTLEMENT_HELD)
             custody.verify(revision)
             if version in (PRIVATE_ENDED_SETTLEMENT_VERSION, PRIVATE_UNADOPTED_SETTLEMENT_VERSION):
+                if expected_run_id is not None and result["run_id"] != expected_run_id:
+                    raise Refused(SETTLEMENT_HELD)
                 return result
             if version == PRIVATE_SEND_FENCE_VERSION:
-                receipt, sha = _write_unadopted_settlement(source, custody, launch, journal, worker_grant, cause, revision, mark_committed)
+                receipt, sha = _write_unadopted_settlement(source, custody, launch, journal, worker_grant, cause, revision, mark_committed,
+                                                          expected_run_id=expected_run_id)
                 expected_version = PRIVATE_UNADOPTED_SETTLEMENT_VERSION
             else:
                 receipt, sha = _write_ended_settlement(custody, launch, cause, revision, mark_committed)

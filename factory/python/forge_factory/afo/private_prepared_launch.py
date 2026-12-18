@@ -2490,8 +2490,38 @@ class _HistoricalCustody:
         self.verify_queue(queue_revision)
 
 
+@dataclass(frozen=True)
+class _PrivateStopSelection:
+    control_sha256: str
+    queue_revision: tuple
+    rollback_revision: tuple | None
+
+
+PRIVATE_STOP_SELECTION_CHANGED = "PRIVATE_STOP_SELECTION_CHANGED"
+
+
+def _private_stop_selection(custody):
+    """Capture only the scope already held by the private historical reader."""
+    owner = custody.owner
+    owner.recheck()
+    custody.verify_operations_lock()
+    custody.verify_journal()
+    owner._check_existing(custody.fd, custody.marker, 1, check_authority=False)
+    owner._sidecars(_QUEUE_NAME, allow_journal=True)
+    _require(_private_entry(owner.directory, _QUEUE_PENDING) is None, _QUEUE_CUSTODY)
+    rollback = _private_entry(owner.directory, _QUEUE_NAME + "-journal")
+    return _PrivateStopSelection(digest(custody.control), _revision(os.fstat(custody.fd)),
+                                 _revision(rollback) if rollback is not None else None)
+
+
+def _require_private_stop_selection(custody, expected):
+    _require(type(expected) is _PrivateStopSelection and custody.control["mode"] == "STOPPED"
+             and custody.control["epoch"] > custody.owner.evidence.operations_epoch
+             and _private_stop_selection(custody) == expected, PRIVATE_STOP_SELECTION_CHANGED)
+
+
 @contextmanager
-def _retained_historical_custody(root, source, envelope):
+def _retained_historical_custody(root, source, envelope, *, expected_selection=None):
     """Keep the original descriptors across the read or ended writer boundary."""
     root, source = Path(root), Path(source)
     _require(os.environ.get("FORGE_DURABLE_AUTONOMY") != "1" and root.anchor == "/" and root != Path("/")
@@ -2520,7 +2550,10 @@ def _retained_historical_custody(root, source, envelope):
 
         owner = _PrivateQueueCustody(root, root_fd, directory, identity, envelope, verify)
         fd, marker = stack.enter_context(owner._enrolled_queue())
-        yield _HistoricalCustody(owner, fd, marker, snapshot, journal, manifest, order, control, _revision(os.fstat(journal.fd)))
+        custody = _HistoricalCustody(owner, fd, marker, snapshot, journal, manifest, order, control, _revision(os.fstat(journal.fd)))
+        if expected_selection is not None:
+            _require_private_stop_selection(custody, expected_selection)
+        yield custody
 
 
 def _historical_grant_files(role):

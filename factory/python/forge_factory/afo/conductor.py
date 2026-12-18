@@ -255,14 +255,22 @@ def main(argv: list[str] | None = None) -> int:
     private_actions.add_argument("--finalize-ended-private-native", action="store_true")
     private_actions.add_argument("--cancel-ended-private-native", action="store_true")
     private_actions.add_argument("--close-ended-private-before-send", action="store_true")
+    private_actions.add_argument("--reconcile-private-stop", action="store_true")
     a = ap.parse_args(argv)
     private = (a.private_prepared_root, a.private_envelope, a.private_worker_grant)
     if (a.reserve_private_product or a.prepare_private_dispatch or a.dispatch_private_native or a.confirm_private_native
             or a.adopt_private_native or a.settle_private_native or a.settle_ended_private_native or a.finalize_ended_private_native
-            or a.close_ended_private_before_send or a.cancel_ended_private_native or any(value is not None for value in private)):
+            or a.close_ended_private_before_send or a.cancel_ended_private_native or a.reconcile_private_stop
+            or any(value is not None for value in private)):
         if not all(private) or a.max_cycles != 1:
             ap.error("Private claim requires the root, envelope, worker grant and --max-cycles 1")
         from ..common import REPO_ROOT
+        if a.reconcile_private_stop:
+            from .private_stop import exit_code, reconcile_envelope
+
+            result = reconcile_envelope(a.private_prepared_root, REPO_ROOT, a.private_envelope, a.private_worker_grant)
+            print(json.dumps(result, sort_keys=True))
+            return exit_code(result)
         from .durable import Refused
         from .private_prepared_launch import (_confirm_prepared_native, claim_prepared_launch, prepare_private_dispatch,
                                               read_prepared_envelope, reserve_prepared_product)

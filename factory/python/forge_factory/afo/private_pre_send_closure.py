@@ -778,13 +778,20 @@ def _acknowledge_closed(custody, revision, journal, reader, worker_ref, expected
             "closure_sha256": receipt_sha, "replayed": replayed}
 
 
-def close_ended_private_before_send(root, source, envelope, worker_ref):
+def close_ended_private_before_send(root, source, envelope, worker_ref, *, expected_selection=None):
     """Close an enrolled private order whose original CRE journal proves launch absence."""
     committed = False
     try:
-        with (prepared._retained_historical_custody(root, source, envelope) as custody,
+        with (prepared._retained_historical_custody(root, source, envelope, expected_selection=expected_selection) as custody,
               prepared._retained_private_journal(custody.journal) as journal):
             revision = prepared._revision(os.fstat(custody.fd))
+            if expected_selection is not None:
+                from .private_cancel_terminal import select_ended_version
+
+                if select_ended_version(custody, revision) == VERSION:
+                    with _read_queue(custody, revision) as (reader, version):
+                        _require(version == VERSION)
+                        return _acknowledge_closed(custody, revision, journal, reader, worker_ref, None, replayed=True)
             cold_predecessor, authority = _recover_cold_queue(custody, revision, journal, worker_ref)
             with _read_queue(custody, revision) as (reader, version):
                 if version == VERSION:
