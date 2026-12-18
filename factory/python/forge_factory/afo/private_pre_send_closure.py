@@ -45,6 +45,7 @@ class _QueuePredecessor:
     claim: dict | None
     reservation: dict | None
     latest_original_us: int
+    latest_recorded_utc_us: int
     product_deadline: float | None
     send: prepared._SendProjection | None = field(compare=False, repr=False)
 
@@ -599,8 +600,12 @@ def _read_queue_predecessor(custody, connection, version, *, before_send=None, a
         )
         _require(original["attempt_id"] == aid)
     events_sha, last_event = _original_events(connection, order, claim, *claim_times, before_send=before_send)
+    recorded_times = [last_event, _queue_stamp(order["created_utc"])]
+    recorded_times.extend(stamp for stamp in (claim_times[0], claim_times[1], claim_times[3]) if stamp is not None)
+    if send is not None:
+        recorded_times.append(_utc_stamp(send.intent["recorded_at"]))
     return _QueuePredecessor(version, order, aid, events_sha, product_policy, original, reservation,
-                             max(latest_us, _microseconds(last_event)), product_deadline, send)
+                             max(latest_us, _microseconds(last_event)), _microseconds(max(recorded_times)), product_deadline, send)
 
 
 def _read_predecessor(custody, connection, journal, version, *, before_send=None, archived=None, terminal_keys=()):

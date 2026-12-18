@@ -3581,8 +3581,27 @@ print(json.dumps(result))
         assert reply["state"] == native["native_state"] and reply["cause"] == cause, reply
         assert reply["observations"] == expected_reads, reply
         assert reply["receipt_sha256"] == native.get("native_stage_receipt"), reply
+    receipt_controls = {}
+    if case == "success":
+        receipt = detail / "stages/intake.json"
+        retained = receipt.with_suffix(".fixture-original")
+        receipt.rename(retained)
+        try:
+            for label, replacement in (("missing", None), ("mismatched", b"{}")):
+                if replacement is not None:
+                    receipt.write_bytes(replacement)
+                    receipt.chmod(0o400)
+                observation = invoke(at)
+                assert observation["status"] == "TERMINAL_OBSERVED" and observation["receipt_sha256"] is None, observation
+                assert observation["run"] == reply["run"] and observation["history_sha256"] == reply["history_sha256"]
+                receipt_controls[label] = observation
+                receipt.unlink(missing_ok=True)
+        finally:
+            receipt.unlink(missing_ok=True)
+            retained.rename(receipt)
     return {"unadopted_terminal_case": case, "unadopted_terminal_reader": reply,
-            "unadopted_active_refusal": active, "unadopted_predecessor_unchanged": True}
+            "unadopted_active_refusal": active, "unadopted_predecessor_unchanged": True,
+            "unadopted_receipt_controls": receipt_controls}
 
 
 def _invoke_historical_settlement(executable, root, envelope, *, expected=0, checked_at=0, fault="none", finalize=False):

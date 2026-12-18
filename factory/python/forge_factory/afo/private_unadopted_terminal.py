@@ -172,7 +172,9 @@ def _retained_unadopted_terminal(root, source, envelope, worker_ref):
                  and all(type(witness[key]) is type(value) and witness[key] == value
                          for key, value in prepared._witness_identity(evidence, projection).items()))
         projection.check_interval(witness_sample, window, require_live=True)
-        _require(_microseconds(witness_sample) >= predecessor.latest_original_us
+        # The sender compares the transferred heartbeat as a SQLite REAL in
+        # check_interval. The ISO timestamps retain their exact microseconds.
+        _require(_microseconds(witness_sample) >= predecessor.latest_recorded_utc_us
                  and witness_sample < prepared._milliseconds_utc(witness["deadline_epoch_ms"]))
         binding = replace(candidate, preparation=replace(candidate.preparation, authority_sha256=authority_sha))
         policy = prepared._pinned_cre_policy(Path(source), identity.source_revision)

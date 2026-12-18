@@ -1900,6 +1900,8 @@ def test_unadopted_terminal_keeps_native_outcome_separate_from_intake_receipt():
     assert _terminal_receipt(success, raw, order, expected) == (receipt["sha256"], receipt["at"])
     for missing_or_mismatched in (None, b"{}"):
         assert _terminal_receipt(success, missing_or_mismatched, order, expected) == (None, None)
+    invalid = NativeTerminal("completed", IntakeCompletion(1, "b" * 64, sha256_bytes(b"{}")), 2, "c" * 64)
+    assert _terminal_receipt(SimpleNamespace(native_state="succeeded", terminal=invalid), b"{}", order, expected) == (None, None)
     failure = SimpleNamespace(native_state="failed", terminal=NativeTerminal("workflow_error"))
     assert _terminal_receipt(failure, None, order, expected) == (None, None)
     for state, partial in (("succeeded", NativeTerminal("completed")), ("failed", NativeTerminal("cancelled")),
