@@ -66,30 +66,48 @@ def test_cpu_outer_owner_mapping_is_distinct_from_gpu_mapping():
         provider_process._outer_uid_map("cpu", 0)
 
 
-def test_cpu_worker_custody_refuses_same_body_receipt_replacement(tmp_path, monkeypatch):
+@pytest.mark.parametrize("change", ["receipt", "peer_exit", "source_indirection"])
+def test_cpu_worker_custody_refuses_changed_receipt_peer_or_input(tmp_path, monkeypatch, change):
     workers = W.ComputeWorkers(profile.load("cpu"), runtime(tmp_path), tmp_path, runtime_sha256="b" * 64)
     instance = {"fixture": "provider"}
     workers.instance = instance
     monkeypatch.setattr(workers, "_require_instance", lambda: instance)
-    role, alias = "author", REFERENCE_MODELS["author"]
-    worker = {"parent_pid": 1234, "worker": "fixture"}
-    workers.processes[role] = SimpleNamespace(pid=1234, returncode=None)
-    workers.commands[role] = ["fixture"]
     monkeypatch.setattr(W, "_identity", lambda _: {"fixture": "gateway"})
-    monkeypatch.setattr(W, "_observe_worker", lambda *a: worker)
+    monkeypatch.setattr(W, "_observe_worker", lambda pid, *a: {"parent_pid": pid, "worker": "fixture"})
     source = tmp_path / "fixture-file"
     source.write_bytes(b"fixture")
-    pin = workers._pinned(source, sha256_file(source))
-    record = {"gateway": {"fixture": "gateway"}, "worker": worker, "binary": pin, "model": pin, "auxiliary": []}
-    path = workers._receipt_path(record)
-    immutable_json(path, record)
-    workers.records[role] = record
-    workers.receipt_revisions[role] = W._revision(path)
-    assert workers.verify_current(alias) == record
-    replacement = path.with_suffix(".substitute")
-    immutable_json(replacement, record)
-    replacement.replace(path)
-    with pytest.raises(Refused, match="COMPUTE_WORKER_RECEIPT_CHANGED"):
+    source_link = tmp_path / "fixture-link"
+    source_link.symlink_to(source)
+    pin = workers._pinned(source_link, sha256_file(source))
+    for i, role in enumerate(REFERENCE_MODELS, 1234):
+        workers.processes[role] = SimpleNamespace(pid=i, returncode=None)
+        workers.commands[role] = ["fixture"]
+        record = {"gateway": {"fixture": "gateway"}, "worker": {"parent_pid": i, "worker": "fixture"},
+                  "instance_sha256": digest(instance), "runtime_sha256": workers.runtime_sha256,
+                  "binary": pin, "model": pin, "auxiliary": []}
+        path = workers._receipt_path(record)
+        immutable_json(path, record)
+        workers.records[role] = record
+        workers.receipt_revisions[role] = W._revision(path)
+    alias = REFERENCE_MODELS["author"]
+    assert workers.verify_current(alias) == workers.records["author"]
+    if change == "receipt":
+        record = workers.records["author"]
+        path = workers._receipt_path(record)
+        replacement = path.with_suffix(".substitute")
+        immutable_json(replacement, record)
+        replacement.replace(path)
+        code = "COMPUTE_WORKER_RECEIPT_CHANGED"
+    elif change == "peer_exit":
+        workers.processes["inspector"].returncode = 1
+        code = "COMPUTE_WORKER_NOT_WARM"
+    else:
+        substitute = tmp_path / "fixture-substitute"
+        substitute.write_bytes(b"fixture")
+        source_link.unlink()
+        source_link.symlink_to(substitute)
+        code = "COMPUTE_RUNTIME_FILE_PIN_CHANGED"
+    with pytest.raises(Refused, match=code):
         workers.verify_current(alias)
     assert workers.retirement_required
     with pytest.raises(Refused, match="COMPUTE_LIFETIME_RETIRED_OR_UNQUALIFIED"):
@@ -155,17 +173,37 @@ def cpu_protocol(request, monkeypatch, tmp_path):
     return request.getfixturevalue("protocol")
 
 
-@pytest.mark.parametrize("outcome", ["complete", "unknown", "missing_usage", "wrong_model", "oversized", "changed_worker", "absent_provider", "foreign_profile", "unsigned_job"])
+@pytest.mark.parametrize("outcome", ["complete", "unknown", "missing_usage", "wrong_model", "oversized", "changed_worker", "absent_provider", "foreign_profile", "unsigned_job", "foreign_runtime"])
 def test_managed_cpu_gateway_uses_existing_durable_request_ledger(cpu_protocol, monkeypatch, tmp_path, outcome):
     from forge_factory.afo import local_agent as L
 
     p = cpu_protocol
     job = ready(p, monkeypatch)
     selected = profile.load("cpu")
+    runtime_value = runtime(tmp_path)
+    runtime_path = tmp_path / "run/compute-runtime.json"
+    immutable_json(runtime_path, runtime_value.model_dump(mode="json"))
+    runtime_ref = {"path": str(runtime_path), "sha256": sha256_file(runtime_path)}
     job.update(model=REFERENCE_MODELS["author"], profile="local-fixture" if outcome == "foreign_profile" else "cpu",
                profile_sha256=selected["_sha256"])
     if outcome != "unsigned_job":
-        job["line_role_authority_ref"] = {"path": str(tmp_path / "fixture-control.json"), "sha256": "a" * 64}
+        authority_runtime = runtime_ref
+        if outcome == "foreign_runtime":
+            other = tmp_path / "other-runtime.json"
+            changed_runtime = runtime_value.model_dump(mode="json")
+            changed_runtime["builds"]["cpu"]["revision"] = "different-signed-build"
+            immutable_json(other, changed_runtime)
+            authority_runtime = {"path": str(other), "sha256": sha256_file(other)}
+        from test_da014_protocol import limits
+
+        control_value = {"schema": C.SCHEMA, "source_revision": "a" * 40, "policy_sha256": p.eff.sha256,
+                         "authorization_ref": "fixture-control", "profile": "cpu", "profile_sha256": selected["_sha256"],
+                         "operations_intent": str(tmp_path / "operator/intent.json"),
+                         "mission": {"mission_id": "mission-test", "lineage": "fixture-lineage", "limits": limits()},
+                         "role_capabilities": {}, "product_role_trial": None, "cpu_runtime_ref": authority_runtime}
+        control_path = tmp_path / "fixture-control.json"
+        immutable_json(control_path, control_value)
+        job["line_role_authority_ref"] = {"path": str(control_path), "sha256": sha256_file(control_path)}
     # The independent signed role decision is the explicit fixture seam. The real
     # request ledger, profile scope, reserve/start and reconciliation stay active.
     monkeypatch.setattr(L, "authorized_job", lambda *a, **kw: True)
@@ -182,9 +220,10 @@ def test_managed_cpu_gateway_uses_existing_durable_request_ledger(cpu_protocol, 
     Intent().set("RUNNING", actor="fixture", reason="Synthetic CPU request admission", initialize=True)
     instance = None if outcome == "absent_provider" else {
         "fixture": "private-provider", "profile": "cpu", "profile_sha256": selected["_sha256"],
+        "cpu_runtime_ref": runtime_ref,
     }
     monkeypatch.setattr(provider_recovery, "current_instance", lambda: instance)
-    workers = W.ComputeWorkers(profile.load("cpu"), runtime(tmp_path), tmp_path, runtime_sha256="b" * 64)
+    workers = W.ComputeWorkers(selected, runtime_value, tmp_path, runtime_sha256=runtime_ref["sha256"])
     monkeypatch.setenv("FORGE_GATEWAY_ROUTES", json.dumps(workers.routes))
     monkeypatch.setenv("FORGE_GATEWAY_REQUEST_MEASUREMENT", json.dumps({model: METHOD for model in workers.routes}))
     changed = False
@@ -235,7 +274,7 @@ def test_managed_cpu_gateway_uses_existing_durable_request_ledger(cpu_protocol, 
             response = await client.post("/v1/chat/completions", json=body)
             expected = 200 if outcome in ("complete", "missing_usage") else 502 if outcome == "unknown" else 400 if outcome == "oversized" else 429
             assert response.status_code == expected, response.text
-            if outcome in ("foreign_profile", "unsigned_job", "absent_provider"):
+            if outcome in ("foreign_profile", "unsigned_job", "absent_provider", "foreign_runtime"):
                 assert not calls
             if outcome == "unknown":
                 body["forge_execution"]["request_id"] = "cpu-two"
@@ -313,6 +352,9 @@ def test_cpu_current_owner_provider_namespace_and_gateway_entry(tmp_path):
                     stdout=provider_log, stderr=provider_log, start_new_session=True,
                 )
                 selected = profile.load("cpu")
+                runtime_path = tmp_path / "run/compute-runtime.json"
+                immutable_json(runtime_path, runtime(tmp_path).model_dump(mode="json"))
+                runtime_ref = {"path": str(runtime_path), "sha256": sha256_file(runtime_path)}
                 end = time.monotonic() + 5
                 while instance is None:
                     if parent.poll() is not None:
@@ -320,17 +362,17 @@ def test_cpu_current_owner_provider_namespace_and_gateway_entry(tmp_path):
                         pytest.fail((tmp_path / "provider.log").read_text())
                     try:
                         instance = provider_process.capture(tmp_path, profile="cpu", profile_sha256=selected["_sha256"],
-                                                            parent_pid=parent.pid, outer_pid=holder)
+                                                            parent_pid=parent.pid, outer_pid=holder, cpu_runtime_ref=runtime_ref)
                     except Refused:
                         if time.monotonic() >= end:
                             raise
                         time.sleep(0.02)
                 assert instance["outer_holder"]["owner_view"]["uid_map"] == [[os.getuid(), os.getuid(), 1]]
+                with pytest.raises(Refused, match="PROVIDER_CPU_RUNTIME_BINDING_INVALID"):
+                    provider_process.validate({**instance, "cpu_runtime_ref": {**runtime_ref, "path": str(tmp_path / "other.json")}})
                 provider_process.require_live_instance(instance)
                 immutable_json(tmp_path / "run/provider-instances" / (digest(instance) + ".json"), instance)
                 immutable_json(tmp_path / "run/services.json", {"serving_instance": instance})
-                runtime_path = tmp_path / "runtime.json"
-                immutable_json(runtime_path, runtime(tmp_path).model_dump(mode="json"))
                 env = dict(os.environ, FORGE_DURABLE_AUTONOMY="1", FORGE_OPERATIONS_PROFILE="cpu",
                            FORGE_OPERATIONS_INTENT=str(tmp_path / "intent.json"), FORGE_LRTX_ROOT=str(tmp_path))
                 env[selected["deployment"]["root_env"]] = str(tmp_path)
@@ -342,7 +384,7 @@ from forge_factory.lrtx import profile, compute_workers as W
 from forge_factory.lrtx.compute_profile import LocalComputeRuntime
 root=Path(sys.argv[1])
 runtime=LocalComputeRuntime.model_validate_json(Path(sys.argv[2]).read_bytes())
-workers=W.ComputeWorkers(profile.load('cpu'), runtime, root, runtime_sha256='b'*64)
+workers=W.ComputeWorkers(profile.load('cpu'), runtime, root, runtime_sha256=sys.argv[3])
 instance=workers._require_instance()
 assert instance['profile']=='cpu'
 binary=Path(shutil.which('sleep')).resolve()
@@ -367,7 +409,7 @@ finally:
         os.killpg(proc.pid,signal.SIGKILL)
     proc.wait(timeout=5)
 """
-                entry = stack._in_ns(holder, [sys.executable, "-B", "-c", code, str(tmp_path), str(runtime_path)],
+                entry = stack._in_ns(holder, [sys.executable, "-B", "-c", code, str(tmp_path), str(runtime_path), runtime_ref["sha256"]],
                                      env, tmp_path / "entry.log", tmp_path, serving=instance)
                 assert entry.wait(timeout=10) == 0, (tmp_path / "entry.log").read_text()
                 assert provider_process.stop(instance, fenced_effect=lambda effect: effect())
@@ -393,3 +435,30 @@ def test_cpu_signed_runtime_refuses_role_weight_substitution(control, tmp_path):
     c.cfg["cpu_runtime_ref"] = {"path": str(runtime_file), "sha256": sha256_file(runtime_file)}
     with pytest.raises(Refused, match="LINE_CPU_RUNTIME_REFERENCE_INVALID"):
         C.configuration(c.publish(c.cfg), c.eff)
+
+
+def test_cpu_worker_argv_uses_resolved_pinned_inputs(tmp_path, monkeypatch):
+    runtime_value = runtime(tmp_path)
+    binary = tmp_path / "actual-server"
+    binary.write_bytes(b"fixture")
+    runtime_value.builds["cpu"].server.symlink_to(binary)
+    weight = tmp_path / "actual-model.gguf"
+    weight.write_bytes(b"GGUFfixture")
+    runtime_value.weights["author"].path.symlink_to(weight)
+    template = tmp_path / "actual-template"
+    template.write_text("fixture")
+    link = tmp_path / "template-link"
+    link.symlink_to(template)
+    runtime_value.weights["author"].chat_template = link
+    runtime_value.weights["author"].chat_template_sha256 = "c" * 64
+    workers = W.ComputeWorkers(profile.load("cpu"), runtime_value, tmp_path, runtime_sha256="b" * 64)
+    def pinned(path, expected):
+        return {**W._revision(path.resolve()), "sha256": expected, "source_path": str(path)}
+    monkeypatch.setattr(workers, "_pinned", pinned)
+    command, _, evidence = workers._command("author")
+    argv = command[command.index("--") + 1:]
+    assert argv[0] == str(binary)
+    assert argv[argv.index("-m") + 1] == str(weight)
+    assert argv[argv.index("--chat-template-file") + 1] == str(template)
+    assert evidence["model"]["source_path"] == str(runtime_value.weights["author"].path)
+    assert evidence["auxiliary"][0]["source_path"] == str(link)

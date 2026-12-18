@@ -100,6 +100,7 @@ class ComputeWorkers:
         if not isinstance(runtime_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", runtime_sha256):
             raise WorkerUnavailable("COMPUTE_RUNTIME_REFERENCE_INVALID")
         self.runtime_sha256 = runtime_sha256
+        self.runtime_ref = {"path": str(self.root / "run/compute-runtime.json"), "sha256": runtime_sha256}
         self.settings = ComputeSettings.model_validate(selected["managed_compute"])
         self.models = profile.role_models(selected)
         if (selected["id"] != "cpu" or self.models != REFERENCE_MODELS
@@ -130,6 +131,7 @@ class ComputeWorkers:
         if (not instance or instance.get("profile") != self.profile["id"]
                 or instance.get("profile_sha256") != self.profile["_sha256"]
                 or instance.get("root") != str(self.root)
+                or instance.get("cpu_runtime_ref") != self.runtime_ref
                 or instance.get("schema") != "forge-c/managed-provider-instance/2"
                 or os.getuid() == 0 or os.geteuid() != os.getuid()
                 or instance.get("init", {}).get("uid") != os.getuid()
@@ -181,15 +183,17 @@ class ComputeWorkers:
             raise WorkerUnavailable("COMPUTE_CONTEXT_DOES_NOT_FIT")
 
     def _pinned(self, path: Path, expected: str) -> dict:
-        path = path.resolve(strict=True)
+        source = path
+        path = source.resolve(strict=True)
         if not path.is_file():
             raise WorkerUnavailable("COMPUTE_RUNTIME_FILE_INVALID")
-        record = {**_revision(path), "sha256": expected}
+        record = {**_revision(path), "sha256": expected, "source_path": str(source)}
         previous = self.input_pins.get(str(path))
         if previous is not None:
             if previous != record:
                 raise WorkerUnavailable("COMPUTE_RUNTIME_FILE_PIN_CHANGED")
-        elif sha256_file(path) != expected or _revision(path) != {key: val for key, val in record.items() if key != "sha256"}:
+        elif (sha256_file(path) != expected or source.resolve(strict=True) != path
+              or _revision(path) != {key: val for key, val in record.items() if key not in ("sha256", "source_path")}):
             raise WorkerUnavailable("COMPUTE_RUNTIME_FILE_PIN_MISMATCH")
         self.input_pins[str(path)] = record
         return record
@@ -202,16 +206,21 @@ class ComputeWorkers:
         weight = self.runtime.weights[role]
         binary_pin = self._pinned(build.server, build.sha256)
         model_pin = self._pinned(weight.path, weight.sha256)
-        with weight.path.open("rb") as raw:
+        with Path(model_pin["path"]).open("rb") as raw:
             if raw.read(4) != b"GGUF":
                 raise WorkerUnavailable("COMPUTE_GGUF_SIGNATURE_INVALID")
         auxiliary = []
-        for path, pin in ((weight.chat_template, weight.chat_template_sha256),
-                          (weight.mtp_head, weight.mtp_head_sha256)):
+        weight_paths = {"path": Path(model_pin["path"])}
+        for key in ("chat_template", "mtp_head"):
+            path, pin = getattr(weight, key), getattr(weight, key + "_sha256")
             if bool(path) != bool(pin):
                 raise WorkerUnavailable("COMPUTE_AUXILIARY_FILE_PIN_MISSING")
             if path and pin:
-                auxiliary.append(self._pinned(path, pin))
+                pinned = self._pinned(path, pin)
+                auxiliary.append(pinned)
+                weight_paths[key] = Path(pinned["path"])
+        weight = weight.model_copy(update=weight_paths)
+        build = build.model_copy(update={"server": Path(binary_pin["path"])})
         launch = [self.bwrap, "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev",
                   "--proc", "/proc", "--bind", str(self.root), str(self.root)]
         env = {"PATH": os.defpath, "HOME": str(self.root), "LC_ALL": "C.UTF-8", "OMP_NUM_THREADS": "1",
@@ -238,31 +247,39 @@ class ComputeWorkers:
     def _receipt_path(self, record: dict) -> Path:
         return self.root / "run/provider-workers" / (digest(record) + ".json")
 
+    def _verify_one(self, model: str, instance: dict) -> dict:
+        role = self.roles[model]
+        proc = self.processes.get(role)
+        record = self.records.get(role)
+        if not proc or proc.returncode is not None or not record:
+            raise WorkerUnavailable("COMPUTE_WORKER_NOT_WARM")
+        if record.get("instance_sha256") != digest(instance) or record.get("runtime_sha256") != self.runtime_sha256:
+            raise WorkerUnavailable("COMPUTE_WORKER_RECEIPT_CHANGED")
+        path = self._receipt_path(record)
+        info = path.stat()
+        if (path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o777 != 0o400 or info.st_nlink != 1
+                or _revision(path) != self.receipt_revisions.get(role) or info.st_size > 16384):
+            raise WorkerUnavailable("COMPUTE_WORKER_RECEIPT_CHANGED")
+        raw = path.read_bytes()
+        if (hashlib.sha256(raw).hexdigest() != digest(record) or strict_json(raw, 16384) != record
+                or _revision(path) != self.receipt_revisions[role]
+                or _identity(os.getpid()) != record["gateway"]
+                or _observe_worker(proc.pid, self.commands[role], record["binary"], instance) != record["worker"]):
+            raise WorkerUnavailable("COMPUTE_WORKER_RECEIPT_CHANGED")
+        for pin in (record["binary"], record["model"], *record["auxiliary"]):
+            actual = Path(pin["path"])
+            if (Path(pin["source_path"]).resolve(strict=True) != actual
+                    or _revision(actual) != {key: value for key, value in pin.items() if key not in ("sha256", "source_path")}):
+                raise WorkerUnavailable("COMPUTE_RUNTIME_FILE_PIN_CHANGED")
+        return record
+
     def verify_current(self, model: str) -> dict:
         try:
             if self.retirement_required or self.instance is None or model not in self.roles:
                 raise WorkerUnavailable("COMPUTE_LIFETIME_RETIRED_OR_UNQUALIFIED")
             instance = self._require_instance()
-            role = self.roles[model]
-            proc = self.processes.get(role)
-            record = self.records.get(role)
-            if not proc or proc.returncode is not None or not record:
-                raise WorkerUnavailable("COMPUTE_WORKER_NOT_WARM")
-            path = self._receipt_path(record)
-            info = path.stat()
-            if (path.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o777 != 0o400 or info.st_nlink != 1
-                    or _revision(path) != self.receipt_revisions.get(role) or info.st_size > 16384):
-                raise WorkerUnavailable("COMPUTE_WORKER_RECEIPT_CHANGED")
-            raw = path.read_bytes()
-            if (hashlib.sha256(raw).hexdigest() != digest(record) or strict_json(raw, 16384) != record
-                    or _revision(path) != self.receipt_revisions[role]
-                    or _identity(os.getpid()) != record["gateway"]
-                    or _observe_worker(proc.pid, self.commands[role], record["binary"], instance) != record["worker"]):
-                raise WorkerUnavailable("COMPUTE_WORKER_RECEIPT_CHANGED")
-            for pin in (record["binary"], record["model"], *record["auxiliary"]):
-                if _revision(Path(pin["path"])) != {key: value for key, value in pin.items() if key != "sha256"}:
-                    raise WorkerUnavailable("COMPUTE_RUNTIME_FILE_PIN_CHANGED")
-            return record
+            records = {alias: self._verify_one(alias, instance) for alias in self.models.values()}
+            return records[model]
         except (Refused, KeyError, OSError, ValueError) as exc:
             self.retirement_required = True
             if isinstance(exc, Refused):
@@ -271,9 +288,10 @@ class ComputeWorkers:
 
     async def require_current(self, model: str) -> dict:
         record = self.verify_current(model)
-        if not await self.served(model):
-            self.retirement_required = True
-            raise WorkerUnavailable("COMPUTE_SERVED_MODEL_CHANGED")
+        for alias in self.models.values():
+            if not await self.served(alias):
+                self.retirement_required = True
+                raise WorkerUnavailable("COMPUTE_SERVED_MODEL_CHANGED")
         if self.verify_current(model) != record:
             self.retirement_required = True
             raise WorkerUnavailable("COMPUTE_WORKER_RECEIPT_CHANGED")
@@ -311,7 +329,7 @@ class ComputeWorkers:
         immutable_json(path, record)
         self.receipt_revisions[role] = _revision(path)
         self.records[role] = record
-        await self.require_current(model)
+        self._verify_one(model, self._require_instance())
 
     async def stop(self, role: str) -> None:
         proc = self.processes.get(role)
@@ -372,6 +390,7 @@ class ComputeWorkers:
             try:
                 for alias in self.models.values():
                     await self._start_worker(alias)
+                await self.require_current(self.models["author"])
                 if (_meminfo().get("mem_available_mib") or 0) < self.settings.available_memory_floor_mib:
                     raise WorkerUnavailable("COMPUTE_DUAL_RESIDENCY_MEMORY_MARGIN_UNAVAILABLE")
                 yield

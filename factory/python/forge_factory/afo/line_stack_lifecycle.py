@@ -164,6 +164,10 @@ def _bound_agent(s, value):
         if fresh != job or not authorize(fresh, store):
             raise Refused("LINE_STACK_EFFECT_AUTHORITY_EXPIRED_OR_CHANGED")
 
+    if job["profile"] == "cpu":
+        from . import line_recovery_control as C
+
+        effect_guard.cpu_runtime_ref = C.read(job["line_role_authority_ref"])["cpu_runtime_ref"]
     return cfg, store, job, execution, Intent(intent_path), _with_cleanup_records(effect_guard, store, job,
                                                                                    execution, root)
 

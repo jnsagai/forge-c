@@ -11,14 +11,18 @@ from .durable import Refused
 from .mission_ledger import MissionLedger
 
 
-def _require_cpu_job(job, profile_sha256):
+def _require_cpu_job(job, profile_sha256, runtime_ref):
     control = job.get("line_role_authority_ref") if isinstance(job, dict) else None
     if (not isinstance(job, dict) or not profile_sha256 or job.get("profile") != "cpu" or job.get("profile_sha256") != profile_sha256
             or not isinstance(control, dict) or set(control) != {"path", "sha256"}):
         raise Refused("COMPUTE_DURABLE_JOB_SCOPE_MISMATCH")
+    from .line_recovery_control import read
+
+    if runtime_ref is None or read(control).get("cpu_runtime_ref") != runtime_ref:
+        raise Refused("COMPUTE_DURABLE_RUNTIME_SCOPE_MISMATCH")
 
 
-def require_binding_access(store, binding, *, cpu_profile_sha256=None):
+def require_binding_access(store, binding, *, cpu_profile_sha256=None, cpu_runtime_ref=None):
     from .product_job import _require_model_access_in
 
     if (
@@ -36,7 +40,7 @@ def require_binding_access(store, binding, *, cpu_profile_sha256=None):
             query = ("SELECT record FROM afo_product_jobs WHERE job_id=?" if job_id.startswith("afo-product-")
                      else "SELECT record FROM afo_local_agent_jobs WHERE job_id=?")
             row = c.execute(query, (job_id,)).fetchone()
-            _require_cpu_job(json.loads(row[0]) if row else {}, cpu_profile_sha256)
+            _require_cpu_job(json.loads(row[0]) if row else {}, cpu_profile_sha256, cpu_runtime_ref)
 
 
 def reserve(store, binding, body, *, eff=None, measurement=None):
@@ -102,7 +106,7 @@ def reserve(store, binding, body, *, eff=None, measurement=None):
 
     provider_instance = current_instance()
     if isinstance(provider_instance, dict) and provider_instance.get("profile") == "cpu":
-        _require_cpu_job(job, provider_instance.get("profile_sha256"))
+        _require_cpu_job(job, provider_instance.get("profile_sha256"), provider_instance.get("cpu_runtime_ref"))
     if measurement is not None and measured.get("provider_instance_sha256") != digest(provider_instance):
         raise Refused("NATIVE_MEASUREMENT_PROVIDER_CHANGED")
     caps = [body[k] for k in ("max_tokens", "max_completion_tokens") if body.get(k) is not None]
@@ -237,7 +241,7 @@ def start(store, rec, body):
 
         instance = current_instance()
         if isinstance(instance, dict) and instance.get("profile") == "cpu":
-            _require_cpu_job(job, instance.get("profile_sha256"))
+            _require_cpu_job(job, instance.get("profile_sha256"), instance.get("cpu_runtime_ref"))
         if instance is not None or rec.get("provider_instance") is not None:
             if digest(instance) != rec.get("provider_instance_sha256"):
                 return False
@@ -247,7 +251,8 @@ def start(store, rec, body):
             and time.time() < job["deadline_epoch"]
             and eff.sha256 == job["policy_sha256"]
             and digest(body) == rec["body_sha256"]
-            and (local_agent.authorized_job(order, eff, job) if line_product
+            and (local_agent.authorized_job(order, eff, job) if line_product or
+                 (isinstance(instance, dict) and instance.get("profile") == "cpu")
                  else local_agent.authorized(order, eff, job["model"]))
         )
 

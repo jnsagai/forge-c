@@ -669,7 +669,8 @@ def create_app(
 
         try:
             if managed_compute is not None:
-                durable.require_binding_access(store, binding, cpu_profile_sha256=managed_compute.profile["_sha256"])
+                durable.require_binding_access(store, binding, cpu_profile_sha256=managed_compute.profile["_sha256"],
+                                               cpu_runtime_ref=managed_compute.runtime_ref)
                 worker = await managed_compute.require_current(model)
             else:
                 durable.require_binding_access(store, binding)

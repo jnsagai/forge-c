@@ -797,6 +797,8 @@ def _start(s: dict, *, recovery=False, control_only=False) -> dict:
 
         if serving is not None:
             serving = serving_instance(s)
+            if cpu and serving.get("cpu_runtime_ref") != runtime_ref and not provider.quiet(serving):
+                raise Refused("CPU_STACK_RUNTIME_INSTANCE_CHANGED")
             if not provider.quiet(serving) and os.environ.get("FORGE_OWNER_DEVELOPMENT_RECORD"):
                 from ..afo.owner_supervised_development import require_compatible_provider
 
@@ -851,7 +853,8 @@ def _start(s: dict, *, recovery=False, control_only=False) -> dict:
             while True:
                 try:
                     serving = provider.capture(
-                        r, profile=prof["id"], profile_sha256=prof["_sha256"], parent_pid=parent_pid, outer_pid=holder
+                        r, profile=prof["id"], profile_sha256=prof["_sha256"], parent_pid=parent_pid, outer_pid=holder,
+                        **({"cpu_runtime_ref": runtime_ref} if cpu else {}),
                     )
                     break
                 except Refused:
@@ -1104,6 +1107,9 @@ def _serve_model(s: dict, model: str, workspace: Path | None = None, *, serving=
 
         if serving is None or model not in lp.role_models(prof).values():
             raise Refused("CPU_STACK_MODEL_NOT_PINNED")
+        runtime_ref = getattr(_EFFECT_GUARD.get(), "cpu_runtime_ref", None)
+        if runtime_ref is None or serving.get("cpu_runtime_ref") != runtime_ref:
+            raise Refused("CPU_STACK_RUNTIME_INSTANCE_CHANGED")
         provider.require_live_instance(serving)
         holder = _holder(s)
         if holder is None:
