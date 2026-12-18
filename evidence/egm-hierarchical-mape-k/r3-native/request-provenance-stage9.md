@@ -106,3 +106,45 @@ The first independent source review held the candidate on competing nonce refere
 The fresh independent source re-audit held the expanded candidate on two remaining original proof classifications: a surviving valid QUIESCENCE with missing NATIVE_TERMINAL must preserve known measured usage as UNPROVEN, and a LOCAL_LAUNCH_NOT_STARTED receipt must bind actual job, nonce, lease, failure and reference. Correction `d073776fb040c15edaae4f7f933db1f550ecb5a5` validates each available proof independently, compares both only when present, validates the historical local launch proof using the existing execution predicate and reference formula, and adds specific regressions. Independent review cleared that source logic but required a valid NOT_STARTED fixture with null quiescence reference and a truly isolated local source-copy mismatch test. Corrections `1c7e9cb287f73ccb49f74cdb32e82589e35d8a08` and `2678f25888d359bd1e21ef32b5272ea730ffa214` resolve both test findings. The targeted 12 terminal tests passed at `1c7e9cb2`, JUnit SHA-256 `433a13843e27372113c3bbdce23bdc88cfb1adf793f7dc7e04b4fa3b2958b838`. Fresh independent Goldfish confirmed the final isolated fixture delta PASS at `2678f258`.
 
 The final exact Omniverse2 isolated regression on `2678f25888d359bd1e21ef32b5272ea730ffa214` passed 151/151 accounting, visit and original request-provenance tests in 214.527 seconds, zero failures, errors or skips. JUnit `remote-handoff-final-terminal-check.xml` SHA-256 `9aa03e004b88f8ff1d8ff56a76ba90edd781bd5e9e8a223b162be5af79aaebef`; static 15/15. All qualification here is deterministic protected-record and read-only SQLite observation, with model calls and owner authority absent. It establishes original job request-accounting completeness within this scoped contract, not historical signed authority, actual model-bearing CPU generation, independent handoff acceptance, arm/seed/oracle/timing/CRE comparison or EXP-001 efficacy. The implementation and evidence were prepared in the separate handoff verification checkout; publication remains for the implementation owner after checking concurrent edits.
+
+## C2a.3a native rework origin authority
+
+**Scope.** A native rework candidate (`D/revisions/R/workspace`) now keeps the original registered workspace as its only execution authority. Its copied binding is compared byte for byte with the original and never identifies a job. The frozen [C2a.3a contract revision 3](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/native-experiment-accounting.md) records the design.
+
+**Review history.**
+- The Stage 9 readiness review of revision 1 held. The bounded re-audit of revision 2 (`993c2bcf`) also held: readiness found 1 Blocker, 6 Majors and 6 Nits; codebase found 4 Majors and 6 Nits. Most findings concerned the test contract.
+- Revision 3 (`4d154eec`) resolves every finding and is a complete superseding contract. The [Stage 9 report](c2a3a-stage9/implementation_readiness_report.md) records the findings and their resolutions.
+- Production measurements on Omniverse2 checked two contract assumptions. Real candidate trees are owner-only (2700 directories, 0600 single-link files). A real `stages/independent_review.json` is 645,609 bytes, so the reader uses `MAX_BYTES` for reading and parsing; the default 16 KiB parse limit would have refused it.
+
+**Implementation.** Commits `cccddd44`, `082c6fa2`, `455b9703` and `a0b186e6` change:
+- `TaskRunner.native_origin` and `_native_entry`;
+- the stage workspace that `swe3_rework.run` passes;
+- `prepare_sender`/`capture_sender` with `origin_ws`;
+- `_rework_read`, `_rework_dir` and `_verify_rework_workspace` (checks 1–7).
+
+`structured.call` is unchanged.
+
+**Tests.** The signed model-free grouped harness gains a `rework` mode that runs after `bind`/`restart` in a separate interpreter from the committed worktree. It:
+- builds candidates n = 1 (no state; the reviewed wrapper exceeds 16 KiB) and n = 2 (sealed state) with the real `write_stage`/`copy_candidate`;
+- passes Author and Inspector through the real TaskRunner, structured request bytes, both adapter roles, visit registry and mission ledger;
+- runs 26 single-mutation refusal cases, 22 at prepare and 4 at capture, each followed by a restored positive n = 2 run.
+
+`_native_entry` has a unit truth table: GPU work and unbound work never reach the adapter.
+
+**Independent review.**
+- A fresh Goldfish source review of `455b9703` held on one Major: the candidate path-shape guard had no isolated case.
+- `a0b186e6` adds `p3-outside-revisions` and `p3-not-named-workspace`. A fresh verification review found the Major RESOLVED with no new Blocker or Major.
+- Accepted residuals:
+  - P4 is also refused by check 2, and the `realpath` checks have no isolated case;
+  - K3 is also refused by check 4;
+  - a stale "24 cases" comment;
+  - a setup failure in the rename cases can mask its own error;
+  - no case covers a `revisions` directory outside `D`.
+
+**Qualification.**
+- The fixture's 8-request, 10-minute mission could not cover the rework mode (run `cccddd44` stopped with `MISSION_REQUESTS_EXHAUSTED` after both candidates and P1 passed). Its windows are 40/45 minutes with `max_requests` 128.
+- At `455b9703` the 8-file command passed 761/761 with zero skips in 1063.7 s. JUnit SHA-256 `33aa186e278c7a5823f8cd14a01f35ed3be14853b8c1094bce2b12e5bb01838d`.
+- The final exact Omniverse2 run on `a0b186e6b678ec9ee42a21083bc9591208fa1b2c` passed 761/761 tests in 1671.6 s with zero failures, errors or skips; the signed grouped experiment case took 1381.0 s. JUnit `remote-c2a3a-a0b186e6-20261218T182840Z.xml`, SHA-256 `94cfc2b96ab6ff4dd279b1c43eec384462d8458b1ee9f6d0e8c42de53e145830`. `validate_design` passed 15/15 and SDD-1 passed 14 requirements.
+- The CPU was pinned to cores 20–23, `CUDA_VISIBLE_DEVICES` was empty and model calls were 0.
+
+**Not established.** This qualifies deterministic, model-free rework origin authority within the scoped contract. It does not establish C2a.3b task-note outcomes, historical signed authority, arm/oracle/timing accounting, model-bearing CPU generation, or EXP-001 efficacy.
