@@ -267,6 +267,14 @@ def test_active_authority_refusal_at_both_boundaries(observer, when, failure):
         assert catalog.event_cursors == [1, 6, 10, 1, 6, 10]
 
 
+def test_noncallable_active_authority_refused_before_http(observer):
+    catalog, _, _, _ = observer
+    script_fixture(catalog)
+    with pytest.raises(Refused, match="ACTIVE_STAGE_AUTHORITY_UNPROVEN"):
+        active_stage(observer, authorize_read=False)
+    assert not catalog.calls
+
+
 def test_active_stage_uses_original_freshness_and_shared_deadline(observer, monkeypatch):
     catalog, _, _, _ = observer
     script_fixture(catalog)
@@ -284,12 +292,12 @@ def test_active_stage_uses_original_freshness_and_shared_deadline(observer, monk
             active_stage(observer)
     assert catalog.event_cursors == [1, 6, 10]
     script_fixture(catalog)
-    now = time.monotonic()
     catalog.event_cursors.clear()
 
     def callback():
         if len(catalog.event_cursors) == 6:
-            monkeypatch.setattr(time, "monotonic", lambda: now + 1.1)
+            final_clock = time.monotonic()
+            monkeypatch.setattr(time, "monotonic", lambda: final_clock + 1.1)
 
     with pytest.raises(Refused, match="INVENTORY_STALE"):
         active_stage(observer, authorize_read=callback)
