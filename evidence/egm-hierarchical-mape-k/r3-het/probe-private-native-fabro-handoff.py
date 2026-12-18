@@ -1023,6 +1023,10 @@ def rehearse_file_pre_send_closure(root, primary, peer, data, outcome, *, failur
 
     def fingerprint():
         scope = _historical_fingerprint(root, detail, journal, envelope)
+        for path in (queue, journal, worker / swe3_preflight_cohort.MARKER):
+            if path.exists():
+                info = path.stat()
+                scope[path] = (scope[path], info.st_dev, info.st_ino, info.st_mode, info.st_nlink)
         for path in (staged, final, detail / "stages", root / "authority/revoked.txt", root / "authority/product/revoked.txt",
                      root / "authority/afo.yaml", root / "authority/product/afo.yaml"):
             if path.exists():
@@ -1152,15 +1156,17 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
         assert fingerprint() == before
         enrollment = worker / swe3_preflight_cohort.MARKER
         saved = enrollment.read_bytes()
-        malformed = json.loads(saved)
-        malformed["historical"]["policy"] = 1
-        enrollment.write_bytes(canonical(malformed) + b"\n")
-        try:
-            current = fingerprint()
-            assert invoke("read-only", 2) == held
-            assert fingerprint() == current
-        finally:
-            enrollment.write_bytes(saved)
+        for field in ("policy", "operations_lock"):
+            malformed = json.loads(saved)
+            historical = malformed["historical"]
+            historical[field] = 1 if field == "policy" else [float(component) for component in historical[field]]
+            enrollment.write_bytes(canonical(malformed) + b"\n")
+            try:
+                current = fingerprint()
+                assert invoke("read-only", 2) == held
+                assert fingerprint() == current
+            finally:
+                enrollment.write_bytes(saved)
     elif authority.startswith("revoke"):
         assert invoke("read-only", 2) == held
         assert fingerprint() == before
@@ -1199,6 +1205,7 @@ raise SystemExit(conductor.main(["--private-prepared-root", root, "--private-env
     assert not rollback.exists()
     after = fingerprint()
     assert all(after[path] == sha for path, sha in before.items() if path != queue)
+    assert before[queue][1:] == after[queue][1:]
     assert invoke("old-reader", 2) == held
     assert fingerprint() == after
     rollback.write_bytes(bytes(1024))

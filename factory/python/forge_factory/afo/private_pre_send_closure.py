@@ -180,8 +180,8 @@ def _worker_authority(custody, ref, archived=None):
              and isinstance(data, dict) and not policy.schema_errors(data) and not policy.floor_violations(data)
              and data["mode"] in ("PILOT", "ACTIVE") and data["authorization_ref"] == ref
              and digest(data) == manifest["afo_policy_sha256"]
-             and history["operations_lock"] == list(identity.operations_lock_id)
-             and history["worker_root_id"] == list(custody.snapshot.directories[worker_root])
+             and canonical(history["operations_lock"]) == canonical(list(identity.operations_lock_id))
+             and canonical(history["worker_root_id"]) == canonical(list(custody.snapshot.directories[worker_root]))
              and issued_ms < identity.deadline_epoch_ms <= deadline)
     return {"ref": ref, "enrollment": enrollment, "policy": data}
 
