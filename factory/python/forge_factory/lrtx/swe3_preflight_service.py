@@ -327,7 +327,11 @@ def _bind(detail, output, authority, argv, launch):
         if historical := _observe_existing_binding(detail, output, argv, launch):
             return historical
     process = _observe(launch, argv)
-    with cohort._authorized(detail, output, authority, enrolling=False) as session, session.locked() as (now, issued):
+    # HELLO is visible before the worker releases its short commit lock.
+    # Finish the same bounded handshake while retaining the operations fence.
+    # All authority and process checks still run before BOUND is published.
+    with (cohort._authorized(detail, output, authority, enrolling=False) as session,
+          session.locked(wait_until=until) as (now, issued)):
         _future(launch)
         if session.manifest["schema"] not in cohort.SERVICE_MANIFEST_SCHEMAS or session.digest != launch["intent"]["cohort"]:
             raise Refused("PREFLIGHT_SERVICE_BINDING_CHANGED")

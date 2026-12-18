@@ -2,6 +2,7 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 
@@ -345,6 +346,44 @@ def test_hello_poll_does_not_compete_for_the_worker_commit_lock(managed):
     with service.progress._native(case.detail) as native, native.lock(blocking=False, single_link=True):
         outcome = service._bind(case.detail, case.output, case.authority, [], {})
     assert outcome == {"status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_HELLO_UNAVAILABLE"}
+
+
+def test_binding_waits_for_the_short_hello_commit_lock(managed, monkeypatch):
+    case = managed(absolute=True)
+    observed = service._observe
+    locked = threading.Event()
+    release = threading.Event()
+    finished = []
+
+    def competing_commit():
+        with service.progress._native(case.detail) as native, native.lock(single_link=True):
+            locked.set()
+            release.wait(.1)
+        finished.append(True)
+
+    def hello_then_contended(launch, argv):
+        proof = observed(launch, argv)
+        thread = threading.Thread(target=competing_commit)
+        thread.start()
+        assert locked.wait(1)
+        return proof
+
+    monkeypatch.setattr(service, "_observe", hello_then_contended)
+    try:
+        result = service.start_gated(case.detail, case.output, case.authority, lifetime_ms=10000)
+        assert result["status"] == "BOUND"
+        assert finished == [True]
+    finally:
+        release.set()
+
+
+def test_bounded_binding_lock_still_refuses_persistent_contention(managed):
+    case = managed()
+    with service.progress._native(case.detail) as owner, owner.lock(single_link=True):
+        with service.progress._native(case.detail) as contender:
+            with pytest.raises(service.progress.Unavailable):
+                with contender.lock(blocking=False, single_link=True, wait_until=time.monotonic() + .05):
+                    pytest.fail("contended commit lock was not held")
 
 
 def test_dispatch_refuses_revocation_after_claim_before_manager_send(managed, monkeypatch):

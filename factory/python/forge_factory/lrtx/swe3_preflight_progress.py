@@ -4,6 +4,7 @@ import fcntl
 import os
 import re
 import stat
+import time
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -216,7 +217,7 @@ class Progress:
     order: dict | None = None
 
     @contextmanager
-    def lock(self, name=PROGRESS_LOCK, *, blocking=True, single_link=False):
+    def lock(self, name=PROGRESS_LOCK, *, blocking=True, single_link=False, wait_until=None):
         if self.fd is None:
             yield
             return
@@ -225,10 +226,15 @@ class Progress:
         except (OSError, Unavailable) as exc:
             raise Unavailable() from exc
         with os.fdopen(guard, "rb+") as handle:
-            try:
-                fcntl.flock(handle, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
-            except BlockingIOError as exc:
-                raise Unavailable() from exc
+            while True:
+                try:
+                    flags = 0 if blocking and wait_until is None else fcntl.LOCK_NB
+                    fcntl.flock(handle, fcntl.LOCK_EX | flags)
+                    break
+                except BlockingIOError as exc:
+                    if wait_until is None or time.monotonic() >= wait_until:
+                        raise Unavailable() from exc
+                    time.sleep(min(.025, max(0, wait_until - time.monotonic())))
             yield
 
     def read(self, name):

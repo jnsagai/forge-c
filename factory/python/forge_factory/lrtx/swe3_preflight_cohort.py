@@ -207,8 +207,8 @@ class _AuthoritySession:
         return now_ms, issued_ms
 
     @contextmanager
-    def locked(self):
-        with self.native.lock(blocking=False, single_link=True):
+    def locked(self, *, wait_until=None):
+        with self.native.lock(blocking=False, single_link=True, wait_until=wait_until):
             yield self.verify_locked()
 
 
