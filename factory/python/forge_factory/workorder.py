@@ -1343,11 +1343,7 @@ def run(
     if before_native_launch is not None:
         before_native_launch()
     fabro_run_id = launch_run(ws, wo, toml, fab, labels)
-    # which Fabro server holds the run (local :32290 or the cloud benchmark :32291); no secrets, the token stays in
-    # that server's storage. The supervisor's external finalizer uses it to seal packages for runs on either server.
-    (ws / ".forge-run/fabro_server.json").write_text(
-        json.dumps({"url": os.environ.get("FORGE_FABRO_URL", ""), "storage": os.environ.get("FORGE_FABRO_STORAGE", "")})
-    )
+    _record_fabro_server(ws)
     emit("human", "INFO", f"{wo} started Fabro run {fabro_run_id}", correlation_id=wo, run_id=fabro_run_id)
     if detach:
         return {"work_order": wo, "fabro_run_id": fabro_run_id, "workspace": str(ws), "preflight": pre}
@@ -1355,6 +1351,42 @@ def run(
     pkg = ws / ".forge-run/package.json"
     package = json.loads(pkg.read_text()) if pkg.is_file() else finalize(ws, wo, fabro_run_id)  # external finalizer
     return {"work_order": wo, "fabro_run_id": fabro_run_id, "workspace": str(ws), "preflight": pre, "package": package}
+
+
+def _record_fabro_server(ws: Path):
+    """The supervisor's existing external-finalizer server identity, with no credentials."""
+    import os
+
+    (ws / ".forge-run/fabro_server.json").write_text(
+        json.dumps({"url": os.environ.get("FORGE_FABRO_URL", ""), "storage": os.environ.get("FORGE_FABRO_STORAGE", "")})
+    )
+
+
+def launch_prepared_grouped(ws, wo, *, durable_binding, labels, before_native_launch, refused_before_native):
+    """Submit the authenticated existing grouped workspace through the ordinary native launch."""
+    import os
+    from .afo.durable import Refused
+    from .afo.private_prepared_launch import _Snapshot
+    from .afo.product_job import install
+
+    ws = Path(ws)
+    try:
+        expected = state_dir() / "workorders" / wo / "workspace"
+        if ws != expected or ws.resolve() != expected:
+            raise Refused("LINE_GROUPED_SOURCE_WORKSPACE_CHANGED")
+        with _Snapshot(state_dir().parent).directory(ws / ".forge-run") as fd:
+            install(ws, durable_binding, run_directory_fd=fd)
+    except Exception as exc:
+        refused_before_native(getattr(exc, "code", type(exc).__name__))
+        if isinstance(exc, Refused):
+            raise
+        raise Refused("LINE_GROUPED_SOURCE_INSTALL_FAILED", type(exc).__name__) from exc
+    before_native_launch()
+    fab = os.environ.get("FORGE_FABRO_BIN") or shutil.which("fabro") or str(Path.home() / ".fabro/bin/fabro")
+    rid = launch_run(ws, wo, ws / ".forge-run/workflow.toml", fab, labels)
+    _record_fabro_server(ws)
+    emit("human", "INFO", f"{wo} started Fabro run {rid}", correlation_id=wo, run_id=rid)
+    return {"work_order": wo, "fabro_run_id": rid, "workspace": str(ws), "intake": {"status": "PREPARED_GROUPED"}}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1438,7 +1470,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--swe3-pilot-operation", action="append", default=[], help="explicit qualification-only operation")
     ap.add_argument("--swe3-through", default="handoff", help="last stage of a qualification-only order")
     a = ap.parse_args(argv)
-    if a.swe3_from:
+    durable_requested = a.durable_launch is not None or a.durable_launch_sha256 is not None
+    if a.swe3_from and not durable_requested:
         from .lrtx.swe3_order import launch
 
         if (a.purpose != "ASPICE_ONLY" or a.stop_after != "SWE.3" or not a.profile or a.resume_from or a.example
@@ -1448,9 +1481,10 @@ def main(argv: list[str] | None = None) -> int:
                      previous=a.swe3_previous)
         print(json.dumps({"work_order": a.wo, "fabro_run_id": rid, "phase": "SWE.3", "status": "ADMITTED"}))
         return 0
-    if not a.example or a.swe3_pilot_operation or a.swe3_previous or a.swe3_through != "handoff":
+    invalid_ordinary_args = not a.example or a.swe3_from or a.swe3_pilot_operation or a.swe3_previous or a.swe3_through != "handoff"
+    if not durable_requested and invalid_ordinary_args:
         ap.error("select an --example or supply an explicit --swe3-from order")
-    quality = json.loads(a.quality.read_text()) if a.quality else None
+    quality = carry_promotion = rework = None
     from .afo.durable import Refused
     from .afo.line_liveness import ClaimUncertain
     from .brownfield.delivery import DeliveryBlocked
@@ -1465,13 +1499,13 @@ def main(argv: list[str] | None = None) -> int:
         if refused_hook:
             refused_hook[0](stage)
 
-    try:
-        carry_promotion = None
+    def expected_order():
+        nonlocal quality, carry_promotion, rework
+        quality = json.loads(a.quality.read_text()) if a.quality else None
         if a.target_proof_carry_promotion is not None:
             from .workflow.unit_target_carry import promotion_reference
 
             carry_promotion = promotion_reference(a.target_proof_carry_promotion)
-        rework = None
         if any(x is not None for x in (a.rework_from, a.rework_inspection_sha256, a.rework_gates_sha256,
                                         a.rework_source_phase, a.rework_upstream_sha256)):
             from .rework_context import request
@@ -1481,47 +1515,61 @@ def main(argv: list[str] | None = None) -> int:
             if a.rework_source_phase is not None or a.rework_upstream_sha256 is not None:
                 value.update(source_phase=a.rework_source_phase, upstream_sha256=a.rework_upstream_sha256)
             rework = request(value, a.stop_after, a.resume_from)
+        expected = {"wo": a.wo, "model": a.model, "profile": a.profile, "purpose": a.purpose,
+                    "stop_after": a.stop_after, "resume_from": a.resume_from, "provided_from": a.provided_from,
+                    "resume_upto": a.resume_upto, "quality": quality}
+        if rework is not None:
+            expected["rework_context"] = rework
+        if a.retry_of:
+            expected["retry_of"] = a.retry_of
+        return expected
+
+    try:
         durable = {}
-        if a.durable_launch is not None or a.durable_launch_sha256 is not None:
+        if durable_requested:
             from .afo.line_recovery_product import native_parameters
 
-            expected = {"wo": a.wo, "model": a.model, "profile": a.profile, "purpose": a.purpose,
-                        "stop_after": a.stop_after, "resume_from": a.resume_from, "provided_from": a.provided_from,
-                        "resume_upto": a.resume_upto, "quality": quality}
-            if rework is not None:
-                expected["rework_context"] = rework
-            if a.retry_of:
-                expected["retry_of"] = a.retry_of
-            durable = native_parameters(a.durable_launch, a.durable_launch_sha256, expected)
+            durable = native_parameters(a.durable_launch, a.durable_launch_sha256, expected_order, native_cli=vars(a))
             hook = durable.pop("refused_before_native", None)
             if hook is not None:
                 refused_hook.append(hook)
-        res = run(
-            a.example.resolve(),
-            a.wo,
-            a.detach,
-            code_model=a.code_model,
-            model=a.model,
-            provider=a.provider,
-            resume=a.resume_from,
-            provided_from=a.provided_from,
-            **({"fresh_recovery_from": a.retry_of, "revalidate_author_tasks": True, "line_retry": True}
-               if a.retry_of else {}),
-            acp_authors=a.acp_authors,
-            acp_inspectors=a.acp_inspectors,
-            intake_only=a.intake_only,
-            timeout_scale=a.timeout_scale,
-            profile=a.profile,
-            resume_upto=a.resume_upto,
-            resume_max_attempts=a.resume_max_attempts,
-            resume_max_wall_seconds=a.resume_max_wall_seconds,
-            purpose=a.purpose,
-            stop_after=a.stop_after,
-            quality=quality,
-            **({"rework_context": rework} if rework is not None else {}),
-            **({"target_proof_carry_promotion": carry_promotion} if carry_promotion is not None else {}),
-            **durable,
-        )
+        else:
+            expected_order()
+        grouped_workspace = durable.pop("prepared_grouped_workspace", None)
+        if grouped_workspace is not None:
+            res = launch_prepared_grouped(grouped_workspace, a.wo, durable_binding=durable["durable_binding"],
+                                          labels=durable["labels"], before_native_launch=durable["before_native_launch"],
+                                          refused_before_native=pre_native)
+        else:
+            if invalid_ordinary_args:
+                pre_native("LINE_PRODUCT_NATIVE_ARGUMENTS_CHANGED")
+                raise Refused("LINE_PRODUCT_NATIVE_ARGUMENTS_CHANGED")
+            res = run(
+                a.example.resolve(),
+                a.wo,
+                a.detach,
+                code_model=a.code_model,
+                model=a.model,
+                provider=a.provider,
+                resume=a.resume_from,
+                provided_from=a.provided_from,
+                **({"fresh_recovery_from": a.retry_of, "revalidate_author_tasks": True, "line_retry": True}
+                   if a.retry_of else {}),
+                acp_authors=a.acp_authors,
+                acp_inspectors=a.acp_inspectors,
+                intake_only=a.intake_only,
+                timeout_scale=a.timeout_scale,
+                profile=a.profile,
+                resume_upto=a.resume_upto,
+                resume_max_attempts=a.resume_max_attempts,
+                resume_max_wall_seconds=a.resume_max_wall_seconds,
+                purpose=a.purpose,
+                stop_after=a.stop_after,
+                quality=quality,
+                **({"rework_context": rework} if rework is not None else {}),
+                **({"target_proof_carry_promotion": carry_promotion} if carry_promotion is not None else {}),
+                **durable,
+            )
     except CarryRefused as exc:
         pre_native("target_proof_carry")
         print(json.dumps({"work_order": a.wo, "status": "REFUSED", "stage": "target_proof_carry", "issues": [str(exc)]}))

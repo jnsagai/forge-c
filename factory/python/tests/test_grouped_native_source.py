@@ -162,3 +162,92 @@ def test_grouped_private_preparation_and_exact_source_mutations(prepared):
     finally:
         example.write_bytes(raw)
     assert grouped.verify(cfg, spec, control) == value
+
+
+def test_grouped_native_runtime_reopens_the_exact_prepared_worktree(prepared):
+    cfg, spec, workspace, control = prepared
+    value = grouped.verify(cfg, spec, control)
+    wt = Path(value["source_worktree"])
+    env = {**os.environ, **value["graph_render"]["variables"], **value["toml_render"]["variables"],
+           "FORGE_LINE_LAUNCH_DIR": str(cfg.launch_dir), "FORGE_LINE_REPO": str(cfg.repo),
+           "FORGE_LINE_STACK_ROOT": str(cfg.stack_root), "FORGE_LINE_RUNS_ROOT": str(cfg.runs_root),
+           "FORGE_LINE_GPU_LOCK": str(cfg.gpu_lock), "FORGE_LINE_PYTHON": str(cfg.python),
+           "FORGE_LINE_FABRO_PORT": str(cfg.fabro_host_port), "FORGE_LINE_INPUTS_CACHE": "",
+           "FORGE_LINE_REFERENCES": "", "FORGE_LINE_GUARD": "", "PYTHONDONTWRITEBYTECODE": "1"}
+    for key in ("FORGE_OWNER_DEVELOPMENT_RECORD", "FORGE_OWNER_DEVELOPMENT_SHA256", "FORGE_SWE3_INSPECTOR_OUTPUT_RECOVERY_URL"):
+        env.pop(key, None)
+    script = """
+import json, sys
+from forge_factory.afo.grouped_native_source import verify
+from forge_factory.afo.line_launcher import LineConfig
+result = verify(LineConfig.from_env(log=False), json.loads(sys.argv[1]), json.loads(sys.argv[2]), runtime=True, native_environment=True)
+print(json.dumps({'workspace': result['workspace'], 'author': result['author_model']}))
+"""
+    args = [str(cfg.python), "-B", "-c", script, json.dumps(spec), json.dumps(control)]
+    observed = subprocess.run(args, cwd=wt, env=env, text=True, capture_output=True, check=True, timeout=60)
+    assert json.loads(observed.stdout) == {"workspace": str(workspace), "author": spec["run_model"]}
+    changed = {**env, "FORGE_LRTX_GATEWAY_URL": "http://127.0.0.1:18099/v1"}
+    refused = subprocess.run(args, cwd=wt, env=changed, text=True, capture_output=True, timeout=60)
+    assert refused.returncode != 0 and grouped.CODE in refused.stderr and "native environment" in refused.stderr
+
+
+def test_grouped_role_context_rejects_changed_protected_source(prepared):
+    from forge_factory.afo import line_product_context as context
+    from forge_factory.afo.queue import order_id_for
+
+    cfg, spec, workspace, control = prepared
+    source = grouped.verify(cfg, spec, control)
+    selected = profile.load("cpu")
+    job = {"job_id": "afo-product-fixture", "nonce": "fixture", "order_id": order_id_for("line-local", spec["wo"]),
+           "workspace": str(workspace), "factory_revision": {"commit": spec["revision"]},
+           "profile": "cpu", "model": spec["run_model"], "grouped_source_ref": control["grouped_source_ref"]}
+    job["line_product_context"] = context.capture_grouped(
+        workspace, job, selected, source=source, phase="SWE.3")
+    result, _ = context.resolve(job)
+    roles = profile.role_models(selected)
+    assert result["role_models"] == {"swe3-author": [roles["author"]], "swe3-inspector": [roles["inspector"]]}
+    assert context.request_job(job, "swe3-inspector", roles["inspector"], None)["model"] == roles["inspector"]
+    with pytest.raises(Refused, match="REQUEST_MODEL_OR_ROLE_UNDECLARED"):
+        context.request_job(job, "swe3-author", roles["inspector"], None)
+    for path in (Path(job["line_product_context"]["path"]), Path(control["grouped_source_ref"]["path"]),
+                 workspace / ".forge-run/workflow.fabro"):
+        duplicate = path.with_name(path.name + ".link")
+        os.link(path, duplicate)
+        try:
+            with pytest.raises(Refused, match="LINE_PRODUCT_ROLE_SOURCE_CHANGED"):
+                context.resolve(job)
+        finally:
+            duplicate.unlink()
+    parent = workspace / ".forge-run"
+    renamed = workspace / ".forge-run-original"
+    parent.rename(renamed)
+    parent.symlink_to(renamed, target_is_directory=True)
+    try:
+        with pytest.raises(Refused):
+            context.resolve(job)
+    finally:
+        parent.unlink()
+        renamed.rename(parent)
+    assert context.resolve(job)[0] == result
+
+
+def test_grouped_launch_requires_canonical_order_and_origin(monkeypatch):
+    from forge_factory.afo import line_recovery, line_recovery_product, local_agent
+
+    spec = {"wo": "WO-GROUPED", "revision": "a" * 40, "run_model": "author", "profile": "cpu",
+            "purpose": "ASPICE_ONLY", "stop_after": "SWE.3", "resume_from": "WO-APPROVED",
+            "provided_from": None, "resume_upto": None, "quality": None, "quality_via": None}
+    order = line_recovery_product._order_for_spec(spec)
+    payload = {"order": order, "source_revision": spec["revision"]}
+    line_recovery_product._require_grouped_order(payload, spec, spec["revision"])
+    line_recovery_product._require_grouped_order(payload, {**spec, "revision": "a" * 7}, spec["revision"])
+    for key in order:
+        changed = {**payload, "order": {**order, key: "changed"}}
+        with pytest.raises(Refused, match="LINE_GROUPED_SOURCE_LAUNCH_ARGUMENTS_CHANGED"):
+            line_recovery_product._require_grouped_order(changed, spec, spec["revision"])
+    with pytest.raises(Refused, match="LINE_GROUPED_SOURCE_LAUNCH_ARGUMENTS_CHANGED"):
+        line_recovery_product._require_grouped_order({**payload, "source_revision": "b" * 40}, spec, spec["revision"])
+    job = {"model": "author", "grouped_source_ref": {"path": "/private/source.json", "sha256": "a" * 64}}
+    assert not line_recovery.valid_job(job)
+    monkeypatch.setattr(local_agent, "authorized", lambda *args: True)
+    assert not local_agent.authorized_job({}, None, job)

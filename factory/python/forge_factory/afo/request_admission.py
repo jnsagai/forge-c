@@ -93,7 +93,8 @@ def reserve(store, binding, body, *, eff=None, measurement=None):
             time.time() < job["deadline_epoch"]
             and eff.sha256 == job["policy_sha256"]
             and (product or local_agent.enabled(job["role"], eff))
-            and local_agent.authorized_job(order, eff, job)
+            and (local_agent.authorized_job(order, eff, job, runtime=True) if job.get("grouped_source_ref")
+                 else local_agent.authorized_job(order, eff, job))
         )
 
     measured = measurement if measurement is not None else measure_request(body)
@@ -251,7 +252,8 @@ def start(store, rec, body):
             and time.time() < job["deadline_epoch"]
             and eff.sha256 == job["policy_sha256"]
             and digest(body) == rec["body_sha256"]
-            and (local_agent.authorized_job(order, eff, job) if line_product or
+            and (local_agent.authorized_job(order, eff, job, runtime=True) if job.get("grouped_source_ref")
+                 else local_agent.authorized_job(order, eff, job) if line_product or
                  (isinstance(instance, dict) and instance.get("profile") == "cpu")
                  else local_agent.authorized(order, eff, job["model"]))
         )

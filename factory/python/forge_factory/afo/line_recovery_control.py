@@ -41,7 +41,7 @@ def read(ref):
     value = bound_json(ref)
     required = {"schema", "source_revision", "policy_sha256", "authorization_ref", "profile", "profile_sha256",
                 "operations_intent", "mission", "role_capabilities", "product_role_trial"}
-    optional = {"product_role_trials", "qualified_local_alternatives", "native_transport_ref", "cpu_runtime_ref"}
+    optional = {"product_role_trials", "qualified_local_alternatives", "native_transport_ref", "cpu_runtime_ref", "grouped_source_ref"}
     if (not isinstance(value, dict) or not required <= set(value) or set(value) - required - optional
             or value.get("schema") != SCHEMA):
         raise Refused("LINE_RECOVERY_CONTROL_INVALID")
@@ -59,6 +59,12 @@ def read(ref):
             raise Refused("LINE_CPU_RUNTIME_REFERENCE_INVALID") from exc
     elif runtime_ref is not None:
         raise Refused("LINE_CPU_RUNTIME_REFERENCE_SCOPE_INVALID")
+    if "grouped_source_ref" in value:
+        grouped = value["grouped_source_ref"]
+        if (value["profile"] != "cpu" or not isinstance(grouped, dict) or set(grouped) != {"path", "sha256"}
+                or not isinstance(grouped["path"], str) or not Path(grouped["path"]).is_absolute()
+                or not isinstance(grouped["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", grouped["sha256"])):
+            raise Refused("LINE_GROUPED_SOURCE_REFERENCE_INVALID")
     if not isinstance(value["operations_intent"], str) or not Path(value["operations_intent"]).is_absolute():
         raise Refused("LINE_RECOVERY_OPERATIONS_INTENT_REQUIRED")
     mission = value["mission"]
@@ -150,6 +156,8 @@ def require_job_binding(job, control, *, store=None):
     if (native.get("FORGE_OPERATIONS_INTENT") != control["operations_intent"]
             or native.get("FORGE_AFO_QUEUE_SCOPE") != "line-local"):
         raise Refused("LINE_ROLE_OPERATIONS_CONTEXT_MISMATCH")
+    if job.get("grouped_source_ref") != control.get("grouped_source_ref"):
+        raise Refused("LINE_GROUPED_SOURCE_CONTROL_CHANGED")
     if (job.get("mission_id") != control["mission"]["mission_id"] or job.get("profile") != control["profile"]
             or job.get("profile_sha256") != control["profile_sha256"]
             or job.get("factory_revision", {}).get("commit") != control["source_revision"]

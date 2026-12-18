@@ -189,6 +189,15 @@ def envmap(s: dict) -> dict[str, str]:
         ):
             if name in os.environ:
                 env[name] = os.environ[name]
+    if s["profile"]["id"] == "cpu":
+        # The grouped renderer and the native callback observe the actual private stack scope.
+        env.update(FORGE_LRTX_GATEWAY_URL=f"http://127.0.0.1:{p['gateway']}/v1",
+                   FORGE_LRTX_CONTEXT_TOKENS=str(s["profile"]["runtime"]["context_limit_tokens"]))
+        if os.environ.get("FORGE_OPERATIONS_INTENT"):
+            for name in ("FORGE_LINE_REPO", "FORGE_LINE_RUNS_ROOT", "FORGE_LINE_PYTHON", "FORGE_LINE_FABRO_BIN",
+                         "FORGE_LINE_INPUTS_CACHE", "FORGE_LINE_REFERENCES", "FORGE_LINE_GUARD"):
+                if name in os.environ:
+                    env[name] = os.environ[name]
     iso = r / "standards/iso26262-6-2018/part6.md"
     if iso.is_file():
         env["FORGE_ISO26262_6_2018_PATH"] = str(iso)

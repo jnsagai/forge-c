@@ -123,7 +123,7 @@ def link_mission(store, row, control, spec):
     return snapshot
 
 
-def manifest(store, cmd, worker, spec, eff):
+def manifest(store, cmd, worker, spec, eff, *, cfg=None):
     from .line_recovery_worker import bound_order
     from .local_agent import request_for
 
@@ -132,6 +132,13 @@ def manifest(store, cmd, worker, spec, eff):
     control = C.configuration(worker["control_ref"], eff, request=request_for(row))
     if spec["profile"] != control["profile"]:
         raise Refused("LINE_PRODUCT_PROFILE_CHANGED")
+    if control.get("grouped_source_ref") is not None:
+        from .grouped_native_source import verify
+        from .line_launcher import LineConfig
+
+        verify(cfg or LineConfig.from_env(), spec, control)
+    elif _prepared_grouped_present(spec):
+        raise Refused("LINE_GROUPED_SOURCE_REFERENCE_REQUIRED")
     link_mission(store, row, control, spec)
     recovery = spec.get("durable_recovery")
     plan = None
@@ -163,7 +170,15 @@ def manifest(store, cmd, worker, spec, eff):
         "line_role_authority_ref": worker["control_ref"],
         "line_origin": worker["line_origin"],
         "recovery_plan": plan,
+        **({"grouped_source_ref": control["grouped_source_ref"]} if control.get("grouped_source_ref") is not None else {}),
     }
+
+
+def _prepared_grouped_present(spec):
+    if spec.get("profile") != "cpu":
+        return False
+    parent = state_dir() / "workorders" / spec["wo"]
+    return any(path.exists() or path.is_symlink() for path in (parent / "detailed-design/order.json", parent / "grouped-source.json"))
 
 
 def launcher(store, cmd, spec, *, cfg=None, launch=None):
@@ -196,15 +211,8 @@ def launcher(store, cmd, spec, *, cfg=None, launch=None):
             "labels": labels,
             "source_revision": job["factory_revision"]["commit"],
             "recovery_plan": man.get("recovery_plan"),
-            "order": {
-                "wo": spec["wo"],
-                "model": spec["run_model"],
-                "profile": spec["profile"],
-                **{k: spec.get(k) for k in ("purpose", "stop_after", "resume_from", "provided_from", "resume_upto")},
-                "quality": spec.get("quality") if spec.get("quality_via") == "FLAG" else None,
-                **({"rework_context": spec["rework_context"]} if spec.get("rework_context") is not None else {}),
-                **({"retry_of": spec["retry_of"]} if spec.get("retry_of") else {}),  # CAPA-209
-            },
+            **({"grouped_source_ref": job["grouped_source_ref"]} if job.get("grouped_source_ref") is not None else {}),
+            "order": _order_for_spec(spec),
         }
         immutable_json(path, value)
         quality = None
@@ -288,7 +296,7 @@ def dispatch(store, cmd, worker, spec, eff, client, *, cfg=None, launch=None):
         store,
         launcher(store, cmd, spec, cfg=cfg, launch=launch),
         commands=[cmd],
-        manifest_loader=lambda row, payload: manifest(store, cmd, worker, spec, eff),
+        manifest_loader=lambda row, payload: manifest(store, cmd, worker, spec, eff, cfg=cfg),
         name_for=lambda row, attempt: spec["wo"],
         decide=lambda request: grant.permit("launch_workorder", request),
     )
@@ -386,10 +394,16 @@ def bind_native(store, jid):
         or execution["task_outcome"] != "ACTIVE"
     ):
         raise Refused("LINE_PRODUCT_NATIVE_ADMISSION_FENCED")
-    context = R.context(store, order["order_id"], job["attempt_id"], Path(job["workspace"]), job["line_origin"])
     profile = load_profile(job["profile"])
-    # The graph holds every phase; a resumed order acts only in its bound phase.
-    reference = capture(Path(job["workspace"]), job, profile, phase=context["phase"])
+    if job.get("grouped_source_ref") is not None:
+        from .line_product_context import capture_grouped
+
+        context, source = R.grouped_context(store, job, control, runtime=True, native_environment=True)
+        reference = capture_grouped(Path(job["workspace"]), job, profile, source=source, phase=context["phase"])
+    else:
+        context = R.context(store, order["order_id"], job["attempt_id"], Path(job["workspace"]), job["line_origin"])
+        # The graph holds every phase; a resumed order acts only in its bound phase.
+        reference = capture(Path(job["workspace"]), job, profile, phase=context["phase"])
     candidate = {**job, "line_context_sha256": digest(context), "line_product_context": reference}
     # Every actual role/model needs measured objective proof, or its separately
     # signed finite experiment. No semantic complexity is invented for a phase.
@@ -431,7 +445,9 @@ def bind_native(store, jid):
                 raise Refused("LINE_PRODUCT_NATIVE_CONTEXT_REBOUND")
         current.update({key: candidate[key] for key in ("line_context_sha256", "line_product_context")})
         c.execute("UPDATE afo_product_jobs SET record=? WHERE job_id=?", (canonical(current).decode(), jid))
-    if not local_agent.authorized_job(order, eff, current):
+    authorized = (local_agent.authorized_job(order, eff, current, runtime=True) if current.get("grouped_source_ref")
+                  else local_agent.authorized_job(order, eff, current))
+    if not authorized:
         raise Refused("LINE_PRODUCT_NATIVE_AUTHORITY_CHANGED")
     # Actual namespace gateway must advertise the same scope and startup source.
     import urllib.request
@@ -472,8 +488,15 @@ def payload(path, sha256):
     except OSError:
         raise Refused("LINE_PRODUCT_LAUNCH_PAYLOAD_UNAVAILABLE") from None
     required = {"schema", "command_id", "order", "job_id", "nonce", "binding", "labels", "recovery_plan", "source_revision"}
-    if not isinstance(value, dict) or set(value) != required or value.get("schema") != SCHEMA:
+    if (not isinstance(value, dict) or not required <= set(value) or set(value) - required - {"grouped_source_ref"}
+            or value.get("schema") != SCHEMA):
         raise Refused("LINE_PRODUCT_LAUNCH_PAYLOAD_INVALID")
+    if "grouped_source_ref" in value:
+        grouped = value["grouped_source_ref"]
+        if (not isinstance(grouped, dict) or set(grouped) != {"path", "sha256"}
+                or not isinstance(grouped["path"], str) or not Path(grouped["path"]).is_absolute()
+                or not isinstance(grouped["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", grouped["sha256"])):
+            raise Refused("LINE_PRODUCT_LAUNCH_PAYLOAD_INVALID")
     if (
         not isinstance(value["binding"], dict)
         or value["binding"].get("job_id") != value["job_id"]
@@ -483,6 +506,16 @@ def payload(path, sha256):
     ):
         raise Refused("LINE_PRODUCT_LAUNCH_BINDING_CHANGED")
     return value
+
+
+def _order_for_spec(spec):
+    return {
+        "wo": spec["wo"], "model": spec["run_model"], "profile": spec["profile"],
+        **{key: spec.get(key) for key in ("purpose", "stop_after", "resume_from", "provided_from", "resume_upto")},
+        "quality": spec.get("quality") if spec.get("quality_via") == "FLAG" else None,
+        **({"rework_context": spec["rework_context"]} if spec.get("rework_context") is not None else {}),
+        **({"retry_of": spec["retry_of"]} if spec.get("retry_of") else {}),
+    }
 
 
 def order_arguments(order):
@@ -512,6 +545,7 @@ def _job_for_payload(store, value):
     job = registered(store, value["job_id"])
     if (
         job["nonce"] != value["nonce"]
+        or job.get("grouped_source_ref") != value.get("grouped_source_ref")
         or job["factory_revision"]["commit"] != value["source_revision"]
         or value["binding"]
         != {
@@ -520,7 +554,7 @@ def _job_for_payload(store, value):
     ):
         raise Refused("LINE_PRODUCT_REGISTERED_BINDING_CHANGED")
     cmd, worker, spec, row = metadata(store, value["command_id"])
-    if value["order"].get("rework_context") != spec.get("rework_context"):
+    if value.get("grouped_source_ref") is None and value["order"].get("rework_context") != spec.get("rework_context"):
         raise Refused("LINE_PRODUCT_REWORK_CONTEXT_CHANGED")
     if (
         worker["mode"] != "PRODUCT"
@@ -531,6 +565,11 @@ def _job_for_payload(store, value):
         raise Refused("LINE_PRODUCT_COMMAND_BINDING_CHANGED")
     bound_order(store, worker)
     return job, row, spec
+
+
+def _require_grouped_order(value, spec, revision):
+    if value["order"] != _order_for_spec(spec) or value["source_revision"] != revision:
+        raise Refused("LINE_GROUPED_SOURCE_LAUNCH_ARGUMENTS_CHANGED")
 
 
 def claim_for_launch(cfg, order):
@@ -551,6 +590,17 @@ def claim_for_launch(cfg, order):
         eff = load()
         control = C.configuration(job["line_role_authority_ref"], eff, request=request_for(row))
         C.require_job_binding(job, control, store=store)
+        if job.get("grouped_source_ref") is not None:
+            from .grouped_native_source import verify
+
+            source = verify(cfg, spec, control)
+            _require_grouped_order(value, spec, source["factory_revision"])
+            if (job["workspace"] != source["workspace"] or order.example != spec["example"]
+                    or order.rev != source["factory_revision"] or order.timeout_scale not in (None, 1)
+                    or value["recovery_plan"] is not None):
+                raise Refused("LINE_GROUPED_SOURCE_LAUNCH_ARGUMENTS_CHANGED")
+        elif _prepared_grouped_present(spec):
+            raise Refused("LINE_GROUPED_SOURCE_REFERENCE_REQUIRED")
         C.require_native_transport(job, cfg=cfg, control=control)
         intent = Intent(control["operations_intent"]).read()
         if (
@@ -622,23 +672,67 @@ def record_pre_native_refusal(store, job, failure_type, *, executions=None):
                           {"job_id": job["job_id"], "nonce": job["nonce"], "failure_type": failure_type})
 
 
-def native_parameters(path, sha256, expected):
+def _grouped_cli(source, spec, cli):
+    if not isinstance(cli, dict) or cli.get("example") is None:
+        raise Refused("LINE_GROUPED_SOURCE_NATIVE_CLI_REQUIRED")
+    example = Path(source["source_worktree"]) / "examples" / spec["example"]
+    if (Path(cli["example"]).resolve() != example or cli.get("detach") is not True
+            or cli.get("provider") != "ollama" or cli.get("timeout_scale") != 1
+            or cli.get("swe3_through") != "handoff" or cli.get("intake_only") is not False
+            or cli.get("swe3_pilot_operation") != []
+            or any(cli.get(key) is not None for key in ("code_model", "acp_authors", "acp_inspectors", "resume_max_attempts",
+                                           "resume_max_wall_seconds", "target_proof_carry_promotion", "swe3_from", "swe3_previous",
+                                           "rework_from", "rework_inspection_sha256", "rework_gates_sha256",
+                                           "rework_source_phase", "rework_upstream_sha256", "retry_of"))):
+        raise Refused("LINE_GROUPED_SOURCE_NATIVE_CLI_CHANGED")
+
+
+def native_parameters(path, sha256, expected, *, native_cli=None):
     """The workorder CLI's only optional durable input; no model-supplied CLI kwargs."""
     from .queue import Store
 
     value = payload(path, sha256)
-    if value["order"] != expected:
-        raise Refused("LINE_PRODUCT_NATIVE_ARGUMENTS_CHANGED")
-    if expected.get("rework_context") is not None:
-        from ..rework_context import request
+    grouped = value.get("grouped_source_ref") is not None
+    if not grouped:
+        expected = expected() if callable(expected) else expected
+        if value["order"] != expected:
+            raise Refused("LINE_PRODUCT_NATIVE_ARGUMENTS_CHANGED")
+        if expected.get("rework_context") is not None:
+            from ..rework_context import request
 
-        try:
-            request(expected["rework_context"], expected.get("stop_after"), expected.get("resume_from"))
-        except ValueError:
-            raise Refused("LINE_PRODUCT_REWORK_CONTEXT_INVALID") from None
+            try:
+                request(expected["rework_context"], expected.get("stop_after"), expected.get("resume_from"))
+            except ValueError:
+                raise Refused("LINE_PRODUCT_REWORK_CONTEXT_INVALID") from None
     store = Store(state_dir() / "supervisor/line-queue.sqlite3", must_exist=True)
     job, row, spec = _job_for_payload(store, value)
     _native_prepare_claim(store, job)
+    source = None
+    if grouped:
+        from .grouped_native_source import verify
+        from .line_launcher import LineConfig
+        from .local_agent import request_for
+        from .policy import load
+
+        # Only the authenticated original job and fresh claim can record a proven pre-native refusal.
+        try:
+            if value["recovery_plan"] is not None:
+                raise Refused("LINE_PRODUCT_NATIVE_ARGUMENTS_CHANGED")
+            control = C.configuration(job["line_role_authority_ref"], load(), request=request_for(row))
+            C.require_job_binding(job, control, store=store)
+            source = verify(LineConfig.from_env(), spec, control, runtime=True, native_environment=True)
+            _require_grouped_order(value, spec, source["factory_revision"])
+            _grouped_cli(source, spec, native_cli)
+            expected = expected() if callable(expected) else expected
+            if value["order"] != expected:
+                raise Refused("LINE_PRODUCT_NATIVE_ARGUMENTS_CHANGED")
+            if source["workspace"] != job["workspace"]:
+                raise Refused("LINE_GROUPED_SOURCE_WORKSPACE_CHANGED")
+        except Exception as exc:
+            record_pre_native_refusal(store, job, getattr(exc, "code", type(exc).__name__))
+            if isinstance(exc, Refused):
+                raise
+            raise Refused("LINE_PRODUCT_NATIVE_ADMISSION_FAILED", type(exc).__name__) from exc
 
     def before_native():
         try:
@@ -655,6 +749,7 @@ def native_parameters(path, sha256, expected):
         "durable_binding": value["binding"],
         "labels": value["labels"],
         "before_native_launch": before_native,
+        **({"prepared_grouped_workspace": source["workspace"]} if source is not None else {}),
         # CAPA-237: the workorder CLI reports a refusal it raised before native submission (never passed to run())
         "refused_before_native": lambda stage: record_pre_native_refusal(store, job, stage),
     }
