@@ -2093,6 +2093,127 @@ def _adopted_fixture(launch_effect_fixture, native_state):
         yield owner, fd, marker, adopted, clock.now, journal, first
 
 
+@pytest.mark.parametrize("predecessor", (12, 13))
+@pytest.mark.parametrize("mode", ("acknowledged", "cap"))
+def test_cancel_schema_preserves_original_projection_and_spent_ordinals(launch_effect_fixture, predecessor, mode):
+    from forge_factory.afo import private_cancel_schema as schema
+    from forge_factory.afo.durable import canonical, digest
+    from forge_factory.afo.private_native_cancellation import _decision, _read_history
+
+    owner, clock, journal = launch_effect_fixture
+    with ExitStack() as stack:
+        if predecessor == 13:
+            owner, fd, marker, projection, at, journal, _ = stack.enter_context(_adopted_fixture(launch_effect_fixture, "running"))
+            binding_sha = projection.adoption["binding_sha256"]
+        else:
+            with _launch_effect(owner) as (binding, handoff):
+                handoff()
+            fd, marker = stack.enter_context(owner._enrolled_queue())
+            projection = prepared._read_live_send_fence(owner, fd, marker, require_live=False)
+            binding_sha = binding.sha256()
+            at = clock.now
+        before = _rows(owner)
+        journal_before = journal.read_bytes()
+        job = projection.reservation.job
+        captured = []
+
+        def append(connection, kind, value, *, rowid=None):
+            if rowid is None:
+                connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                                   (job["job_id"], kind, canonical(value).decode(), digest(value)))
+            else:
+                connection.execute("INSERT OR REPLACE INTO afo_execution_evidence(rowid,job_id,kind,record,sha256) VALUES (?,?,?,?,?)",
+                                   (rowid, job["job_id"], kind, canonical(value).decode(), digest(value)))
+
+        def intent(ordinal, previous=None):
+            reserved = at if previous is None else datetime.fromisoformat(previous["next_send_at"])
+            return {"schema": schema.INTENT_SCHEMA, "predecessor_version": predecessor,
+                    "order_id": job["order_id"], "job_id": job["job_id"], "attempt_id": job["attempt_id"],
+                    "nonce": job["nonce"], "lease_epoch": projection.binding["lease_epoch"], "send_fence_sha256": digest(projection.receipt),
+                    "binding_sha256": binding_sha, "authority_sha256": "1" * 64, "cre_history_sha256": "2" * 64,
+                    "instance_sha256": "3" * 64, "run_id": "native-exact", "ordinal": ordinal,
+                    "previous_intent_sha256": None if previous is None else digest(previous), "observed_state": "running",
+                    "ended_cause": {"kind": "STOP", "observed_at": reserved.isoformat(timespec="microseconds"),
+                                    "control": {"mode": "STOPPED", "epoch": job["operations_epoch"] + 1,
+                                                "control_id": "control-" + "4" * 64, "intent_request_sha256": "5" * 64,
+                                                "intent_path_sha256": "6" * 64}},
+                    "reserved_at": reserved.isoformat(timespec="microseconds"),
+                    "next_send_at": (reserved + timedelta(seconds=15 * 2 ** (ordinal - 1))).isoformat(timespec="microseconds")}
+
+        def result(value, status):
+            return {"schema": schema.RESULT_SCHEMA, "job_id": job["job_id"], "ordinal": value["ordinal"],
+                    "intent_sha256": digest(value), "outcome": "HTTP_RESPONSE", "http_status": status,
+                    "recorded_at": value["reserved_at"]}
+
+        def denied(connection, kind, value, *, rowid=None):
+            with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
+                append(connection, kind, value, rowid=rowid)
+
+        with closing(sqlite3.connect(owner.path)) as direct:
+            with pytest.raises(queue.QueueError, match="PRIVATE_PREPARED_ROUTE_REQUIRED"):
+                queue.Store._migrate(direct, through=schema.VERSION)
+
+        def transaction():
+            return owner._existing_transaction(fd, marker, adopting=True, settling=True, authorize_cancel=lambda: None,
+                                               before_commit=lambda c: None, authorize_commit=lambda: None,
+                                               sealed_queue_revision=prepared._revision(os.fstat(fd)),
+                                               capture_commit=lambda: captured.append(True))
+
+        with transaction() as (store, connection, version):
+            assert version == predecessor
+            store._migrate_private_cancel_in(connection)
+            first = intent(1)
+            kind = schema.INTENT_PREFIX + "1"
+            for alteration in ({"lease_epoch": first["lease_epoch"] + 1}, {"nonce": "0" * 32}, {"predecessor_version": 13 if predecessor == 12 else 12},
+                               {"previous_intent_sha256": "7" * 64}, {"next_send_at": first["reserved_at"]}, {"observed_state": "failed"}):
+                denied(connection, kind, {**first, **alteration})
+            original_rowid = connection.execute("SELECT rowid FROM afo_execution_evidence ORDER BY rowid LIMIT 1").fetchone()[0]
+            denied(connection, kind, first, rowid=original_rowid)
+            append(connection, kind, first)
+            denied(connection, kind, first)
+            denied(connection, schema.RESULT_PREFIX + "2", result(intent(2, first), 202))
+        assert captured == [True]
+
+        with transaction() as (_, connection, version):
+            assert version == schema.VERSION
+            second = intent(2, first)
+            denied(connection, schema.INTENT_PREFIX + "2", {**second, "run_id": "different"})
+            append(connection, schema.INTENT_PREFIX + "2", second)
+            denied(connection, schema.RESULT_PREFIX + "1", result(first, 202))
+            acknowledged = result(second, 202 if mode == "acknowledged" else 503)
+            append(connection, schema.RESULT_PREFIX + "2", acknowledged)
+            if mode == "acknowledged":
+                denied(connection, schema.INTENT_PREFIX + "3", intent(3, second))
+            else:
+                third = intent(3, second)
+                append(connection, schema.INTENT_PREFIX + "3", third)
+                denied(connection, schema.INTENT_PREFIX + "4", intent(4, third))
+            history = _read_history(connection, schema.VERSION)
+            assert history.intents[0] == first and history.results == (acknowledged,)
+            active = SimpleNamespace(run_id="native-exact", native_state="running")
+            terminal = SimpleNamespace(run_id="native-exact", native_state="failed")
+            if mode == "acknowledged":
+                acknowledged_at = datetime.fromisoformat(acknowledged["recorded_at"])
+                assert _decision(history, active, acknowledged_at + timedelta(seconds=15))["status"] == "CANCEL_ACKNOWLEDGED"
+                assert _decision(history, None, acknowledged_at + timedelta(seconds=599))["status"] == "CANCEL_ACKNOWLEDGED"
+                assert _decision(history, None, acknowledged_at + timedelta(seconds=600))["reason"] == "ACK_TIMEOUT"
+            else:
+                assert _decision(history, active, at + timedelta(minutes=10))["reason"] == "ATTEMPT_CAP"
+                assert _decision(history, None, at + timedelta(minutes=10))["reason"] == "ATTEMPT_CAP"
+            assert _decision(history, terminal, at + timedelta(minutes=10))["status"] == "TERMINAL_OBSERVED"
+            for statement in ("UPDATE afo_work_orders SET version=version+1", "UPDATE afo_attempts SET state='CANCELLED'",
+                              "UPDATE afo_resource_ownership SET holder=NULL", "DELETE FROM afo_execution_evidence",
+                              "UPDATE afo_execution_liveness SET record='{}'", "UPDATE afo_commands_outbox SET state='QUARANTINED'"):
+                with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
+                    connection.execute(statement)
+        assert captured == [True, True]
+        after = _rows(owner)
+        assert all(after[table] == rows for table, rows in before.items() if table not in ("afo_schema_version", "afo_execution_evidence"))
+        assert after["afo_schema_version"][:predecessor] == before["afo_schema_version"]
+        assert after["afo_execution_evidence"][:len(before["afo_execution_evidence"])] == before["afo_execution_evidence"]
+        assert journal.read_bytes() == journal_before
+
+
 @pytest.mark.parametrize("result, interruption", [
     ("healthy", None), ("unproven", None), ("failed", None), ("healthy", "revision-4"), ("healthy", "lease-release"),
 ])

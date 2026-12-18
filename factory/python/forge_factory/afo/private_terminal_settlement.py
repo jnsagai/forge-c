@@ -455,10 +455,12 @@ class _HistoricalLaunch:
     raw_receipt: bytes | None = field(repr=False)
     receipt_id: tuple[int, int] | None
     verify_files: Callable[[], None]
+    history_sha256: str | None = None
 
 
 @contextmanager
-def _authenticated_historical_launch(source, custody, reader, worker_grant, stored=None):
+def _authenticated_historical_launch(source, custody, reader, worker_grant, stored=None, *,
+                                     retained_journal=None, cancel_predecessor=None, terminal_keys=()):
     from ..reliability.recovery import SideEffectJournal
     from . import product_job
     from .private_prepared_launch import (
@@ -468,6 +470,10 @@ def _authenticated_historical_launch(source, custody, reader, worker_grant, stor
     )
 
     owner, fd, marker, snapshot, journal = custody.owner, custody.fd, custody.marker, custody.snapshot, custody.journal
+    cancellation = cancel_predecessor is not None
+    _require((cancellation and cancel_predecessor == PRIVATE_ADOPTION_VERSION and retained_journal is not None
+              and retained_journal.in_transaction and stored is None)
+             or (not cancellation and retained_journal is None and not terminal_keys), SETTLEMENT_HELD)
     identity = owner.evidence
     attempt = f"{identity.order_id}-a1"
     job = product_job._job_id(attempt)
@@ -500,24 +506,49 @@ def _authenticated_historical_launch(source, custody, reader, worker_grant, stor
             witness, authority_sha = SideEffectJournal.private_pending_authority(connection, candidate)
             binding = replace(candidate, preparation=replace(candidate.preparation, authority_sha256=authority_sha))
             _require(binding.sha256() == adoption["binding_sha256"], SETTLEMENT_HELD)
-            history = SideEffectJournal.private_confirmation_history(connection, binding, cre_policy)
+            if cancellation:
+                history = SideEffectJournal.verify_private_retained_history(connection, binding, cre_policy)
+            else:
+                history = SideEffectJournal.private_confirmation_history(connection, binding, cre_policy)
             _adoption_confirmation(adoption, history[-1], binding)
             evidence, window, observed_at = _verified_historical_grants(
                 identity, snapshot, owner.envelope, custody.manifest, custody.order, witness, worker_grant,
             )
             checked_owner = _PrivateQueueCustody(owner.root, owner.root_fd, owner.directory, evidence, owner.envelope, owner.recheck)
-            projection = _read_send_projection(checked_owner, fd, marker, reader, allow_adopted=True, settlement=stored)
+            if cancellation:
+                projection = _read_send_projection(checked_owner, fd, marker, reader, allow_adopted=True,
+                                                   cancel_predecessor=cancel_predecessor, terminal_keys=terminal_keys)
+            else:
+                projection = _read_send_projection(checked_owner, fd, marker, reader, allow_adopted=True, settlement=stored)
             _require(projection.adoption == adoption
                      and all(type(witness[key]) is type(value) and witness[key] == value
                              for key, value in _witness_identity(evidence, projection).items()), SETTLEMENT_HELD)
-            return checked_owner, projection, binding, witness, observed_at, window
+            return (checked_owner, projection, binding, witness, observed_at, window), digest(history) if cancellation else None
 
         def verify_files():
+            if cancellation:
+                verify_history()
             verify_product()
             verify_receipt()
+            if cancellation:
+                verify_history()
 
-        verified = _read_private_journal(journal, replay)
-        yield _HistoricalLaunch(*verified, raw, receipt_id, verify_files)
+        def verify_history():
+            custody.verify_journal()
+            _, _, binding, witness, _, _ = verified
+            expected_witness, expected_authority = SideEffectJournal.private_pending_authority(retained_journal, candidate)
+            _require(expected_witness == witness and expected_authority == binding.preparation.authority_sha256, SETTLEMENT_HELD)
+            current = SideEffectJournal.verify_private_retained_history(retained_journal, binding, cre_policy)
+            _require(digest(current) == history_sha, SETTLEMENT_HELD)
+            _adoption_confirmation(adoption, current[-1], binding)
+            custody.verify_journal()
+
+        if cancellation:
+            verified, history_sha = replay(retained_journal)
+            verify_history()
+        else:
+            verified, history_sha = _read_private_journal(journal, replay)
+        yield _HistoricalLaunch(*verified, raw, receipt_id, verify_files, history_sha)
 
 
 def _check_historical_ended_interval(launch, receipt):

@@ -253,12 +253,13 @@ def main(argv: list[str] | None = None) -> int:
     private_actions.add_argument("--settle-private-native", action="store_true")
     private_actions.add_argument("--settle-ended-private-native", action="store_true")
     private_actions.add_argument("--finalize-ended-private-native", action="store_true")
+    private_actions.add_argument("--cancel-ended-private-native", action="store_true")
     private_actions.add_argument("--close-ended-private-before-send", action="store_true")
     a = ap.parse_args(argv)
     private = (a.private_prepared_root, a.private_envelope, a.private_worker_grant)
     if (a.reserve_private_product or a.prepare_private_dispatch or a.dispatch_private_native or a.confirm_private_native
             or a.adopt_private_native or a.settle_private_native or a.settle_ended_private_native or a.finalize_ended_private_native
-            or a.close_ended_private_before_send or any(value is not None for value in private)):
+            or a.close_ended_private_before_send or a.cancel_ended_private_native or any(value is not None for value in private)):
         if not all(private) or a.max_cycles != 1:
             ap.error("Private claim requires the root, envelope, worker grant and --max-cycles 1")
         from ..common import REPO_ROOT
@@ -292,6 +293,10 @@ def main(argv: list[str] | None = None) -> int:
                 from .private_terminal_settlement import finalize_ended_private_native
 
                 action = finalize_ended_private_native
+            elif a.cancel_ended_private_native:
+                from .private_native_cancellation import request_ended_private_cancel
+
+                action = request_ended_private_cancel
             elif a.close_ended_private_before_send:
                 from .private_pre_send_closure import close_ended_private_before_send
 
@@ -305,7 +310,8 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"rejected": exc.code}))
             return 1
         print(json.dumps(result, sort_keys=True))
-        return 2 if result.get("status") == "SETTLEMENT_REQUIRED" else 0
+        return 2 if result.get("status") == "SETTLEMENT_REQUIRED" or (
+            a.cancel_ended_private_native and result.get("status") == "CANCEL_ATTENTION") else 0
     return Conductor(a.interval, a.max_cycles).run()
 
 
