@@ -12,6 +12,7 @@ import math
 import os
 from pathlib import Path
 import re
+import sqlite3
 import stat
 import time
 
@@ -66,16 +67,20 @@ def _decode(raw, *, sealed=True):
     return value
 
 
-def _sealed(snapshot, path, sha, *, limit=LIMIT, mode=0o400, ordinary_json=False):
+def _sealed(snapshot, path, sha, *, check, limit=LIMIT, mode=0o400, ordinary_json=False):
+    check()
     _require(_hex(sha))
     raw = snapshot.read(path, limit=limit, optional=True, mode=mode,
                         mode_mask=0 if ordinary_json else 0o077, code=INVALID)
     _require(raw is not None, INCOMPLETE)
     _require(hashlib.sha256(raw).hexdigest() == sha)
-    return _decode(raw, sealed=not ordinary_json)
+    value = _decode(raw, sealed=not ordinary_json)
+    check()
+    return value
 
 
-def _row(connection, query, parameters):
+def _row(connection, query, parameters, check):
+    check()
     row = connection.execute(query, parameters).fetchone()
     _require(row is not None, INCOMPLETE)
     return row
@@ -110,7 +115,8 @@ def _remaining(reader):
     return min(remaining, 120)
 
 
-def _evidence(connection, job_id, kind):
+def _evidence(connection, job_id, kind, check):
+    check()
     row = connection.execute("SELECT record,sha256 FROM afo_execution_evidence WHERE job_id=? AND kind=?",
                              (job_id, kind)).fetchone()
     if row is None:
@@ -120,8 +126,8 @@ def _evidence(connection, job_id, kind):
     return value
 
 
-def _product_context(connection, snapshot, root, job_id):
-    job = _decode(_row(connection, "SELECT record FROM afo_product_jobs WHERE job_id=?", (job_id,))["record"])
+def _product_context(connection, snapshot, root, job_id, check):
+    job = _decode(_row(connection, "SELECT record FROM afo_product_jobs WHERE job_id=?", (job_id,), check)["record"])
     _require(job["job_id"] == job_id == _job_id(job["attempt_id"]) and job["profile"] == "cpu"
              and job["work_class"] == "PRODUCT" and bool(job["line_origin"])
              and type(job["operations_epoch"]) is int and job["operations_epoch"] >= 0
@@ -129,7 +135,8 @@ def _product_context(connection, snapshot, root, job_id):
              and job["factory_revision"].get("dirty") is False
              and job.get("line_role_authority_ref") and job.get("grouped_source_ref"))
     ref = manifest.validate_ref(job["native_experiment_ref"])
-    document = _sealed(snapshot, root / "state" / ref["path"], ref["sha256"])
+    document = _sealed(snapshot, root / "state" / ref["path"], ref["sha256"], check=check)
+    check()
     _require(manifest.load(ref, root) == document)
     matches = [(case, name, arm) for case in document["cases"] for name, arm in case["arms"].items()
                if order_id_for("line-local", arm["work_order"]) == job["order_id"]]
@@ -146,24 +153,26 @@ def _product_context(connection, snapshot, root, job_id):
     workspace = root / "state/workorders" / work_order / "workspace"
     binding = workspace / ".forge-run/durable-binding.json"
     _require(job["workspace"] == str(workspace) and job["binding"] == str(binding))
+    check()
     raw = snapshot.read(binding, limit=16384, optional=True, mode=0o400, code=INVALID)
     _require(raw is not None, INCOMPLETE)
     _require(_decode(raw) == {key: job[key] for key in ("job_id", "nonce", "mission_id", "order_id",
                                                        "attempt_id", "operations_epoch")})
     source_path = workspace.parent / "grouped-source.json"
     _require(arm["grouped_source_ref"]["path"] == str(source_path))
-    source = _sealed(snapshot, source_path, arm["grouped_source_ref"]["sha256"])
+    source = _sealed(snapshot, source_path, arm["grouped_source_ref"]["sha256"], check=check)
+    check()
     _require(manifest._source_record(root, arm) == source and source["input_receipt"] == case["input_receipt"]
              and digest(source["quality"]) == document["acceptance_policy_sha256"]
              and _hex(source["order_sha256"]) and _hex(source["files"]["graph"]))
-    order = _row(connection, "SELECT * FROM afo_work_orders WHERE order_id=?", (job["order_id"],))
+    order = _row(connection, "SELECT * FROM afo_work_orders WHERE order_id=?", (job["order_id"],), check)
     envelope = _decode(order["envelope"], sealed=False)
     contracts.require("work-order", envelope)
     _require(order["launch_scope"] is None and (order["request_id"], order["tenant_scope"], order["policy_sha256"])
              == (work_order, "line-local", arm["policy_sha256"])
              and (envelope["request_id"], envelope["tenant_scope"], envelope["model_profile"], envelope["driver_class"])
              == (work_order, "line-local", "cpu", source["driver_class"]))
-    attempt = _row(connection, "SELECT * FROM afo_attempts WHERE attempt_id=?", (job["attempt_id"],))
+    attempt = _row(connection, "SELECT * FROM afo_attempts WHERE attempt_id=?", (job["attempt_id"],), check)
     attempt_record = _decode(attempt["record"], sealed=False)
     contracts.require("attempt", attempt_record)
     _require((attempt_record["attempt_id"], attempt_record["order_id"], attempt_record["attempt_seq"],
@@ -171,16 +180,18 @@ def _product_context(connection, snapshot, root, job_id):
              and attempt["order_id"] == job["order_id"] and job["attempt_id"] == job["order_id"] + "-a" + str(attempt["seq"])
              and attempt_record["factory_revision"] in (arm["revision"], "pending", "unknown"))
     _require(attempt["state"] != "PREPARED", INCOMPLETE)
-    _require(attempt_record["workspace_ref"] == "workorder:" + work_order
-             and attempt_record.get("evidence_refs", []).count("nonce:" + job["nonce"]) == 1)
-    outbox = _launch_command(connection, snapshot, root, job, arm, envelope)
-    mission = _row(connection, "SELECT * FROM afo_missions WHERE mission_id=?", (job["mission_id"],))
+    _require(attempt_record["workspace_ref"] == "workorder:" + work_order)
+    nonce_refs = [ref for ref in attempt_record.get("evidence_refs", []) if ref.startswith("nonce:")]
+    _require(bool(nonce_refs), INCOMPLETE)
+    _require(nonce_refs == ["nonce:" + job["nonce"]])
+    outbox = _launch_command(connection, snapshot, root, job, arm, envelope, check)
+    mission = _row(connection, "SELECT * FROM afo_missions WHERE mission_id=?", (job["mission_id"],), check)
     mission_record = _decode(mission["record"])
-    link = _row(connection, "SELECT mission_id FROM afo_mission_orders WHERE order_id=?", (job["order_id"],))
+    link = _row(connection, "SELECT mission_id FROM afo_mission_orders WHERE order_id=?", (job["order_id"],), check)
     _require(link["mission_id"] == job["mission_id"] and mission["lineage"] == arm["mission"]["lineage"]
              and all(mission_record[key] == arm["mission"][key] for key in ("mission_id", "lineage", "limits"))
              and mission_record["authorization_ref"] == arm["line_control_authorization_id"])
-    wrapper_row = _row(connection, "SELECT * FROM afo_mission_executions WHERE identity=?", (job_id,))
+    wrapper_row = _row(connection, "SELECT * FROM afo_mission_executions WHERE identity=?", (job_id,), check)
     wrapper = _decode(wrapper_row["record"])
     _require((wrapper_row["mission_id"], wrapper_row["kind"], wrapper["identity"], wrapper["kind"])
              == (job["mission_id"], "PRODUCT", job_id, "PRODUCT")
@@ -189,11 +200,17 @@ def _product_context(connection, snapshot, root, job_id):
     return job, document, case, name, arm, source, attempt_record, outbox, wrapper
 
 
-def _launch_command(connection, snapshot, root, job, arm, envelope):
+def _launch_command(connection, snapshot, root, job, arm, envelope, check):
     from . import line_orders, line_recovery, line_recovery_coordination
 
     key = "launch:" + job["attempt_id"]
-    command = _row(connection, "SELECT * FROM afo_commands_outbox WHERE kind='FABRO_LAUNCH' AND idempotency_key=?", (key,))
+    check()
+    commands = connection.execute("SELECT * FROM afo_commands_outbox WHERE kind='FABRO_LAUNCH' AND attempt_id=? LIMIT 2",
+                                  (job["attempt_id"],)).fetchall()
+    _require(bool(commands), INCOMPLETE)
+    _require(len(commands) == 1)
+    command = commands[0]
+    _require(command["idempotency_key"] == key)
     _require((command["order_id"], command["attempt_id"], command["command_id"])
              == (job["order_id"], job["attempt_id"], Store._command_id("FABRO_LAUNCH", key))
              and _integer(command["fencing_epoch"], 1))
@@ -212,7 +229,7 @@ def _launch_command(connection, snapshot, root, job, arm, envelope):
     spec_ref = worker["spec_ref"]
     path = root / "state/supervisor/line-orders" / (arm["work_order"] + ".json")
     _require(type(spec_ref) is dict and spec_ref.keys() == {"path", "sha256"} and spec_ref["path"] == str(path))
-    spec = _sealed(snapshot, path, spec_ref["sha256"], mode=None, ordinary_json=True)
+    spec = _sealed(snapshot, path, spec_ref["sha256"], check=check, mode=None, ordinary_json=True)
     _require(spec["schema"] == line_orders.ORDER_SCHEMA and spec["digest"] == line_orders._digest(spec)
              and spec["digest"] == envelope["payload_digest"] and spec["wo"] == arm["work_order"]
              and spec["profile"] == "cpu" and spec["revision"] == arm["revision"] and spec["phase"] == "SWE.3"
@@ -220,9 +237,9 @@ def _launch_command(connection, snapshot, root, job, arm, envelope):
     return command
 
 
-def _execution(reader, connection, job, attempt, outbox):
+def _execution(reader, connection, job, attempt, outbox, check):
     job_id = job["job_id"]
-    row = _row(connection, "SELECT * FROM afo_execution_liveness WHERE job_id=?", (job_id,))
+    row = _row(connection, "SELECT * FROM afo_execution_liveness WHERE job_id=?", (job_id,), check)
     execution = _decode(row["record"])
     validate("execution-lifecycle", execution)
     expected_id = "execution-" + digest([job["mission_id"], job_id, job["nonce"]])[:24]
@@ -242,8 +259,8 @@ def _execution(reader, connection, job, attempt, outbox):
     ack = outbox["ack_ref"]
     if outbox["state"] == "ACKED" or ack is not None:
         _require(attempt_run is not None and ack == "fabro_run:" + attempt_run)
-    terminal = _evidence(connection, job_id, "NATIVE_TERMINAL")
-    quiet = _evidence(connection, job_id, "QUIESCENCE")
+    terminal = _evidence(connection, job_id, "NATIVE_TERMINAL", check)
+    quiet = _evidence(connection, job_id, "QUIESCENCE", check)
     if terminal is not None and terminal.get("kind") == "AUTHORITATIVE_NATIVE_TERMINAL":
         native_ids, statuses = terminal["native_run_ids"], terminal["observations"]
         _require(type(native_ids) is list and bool(native_ids) and len(set(native_ids)) == len(native_ids)
@@ -251,12 +268,16 @@ def _execution(reader, connection, job, attempt, outbox):
                  and all(value in TERMINAL_NATIVE for value in statuses.values())
                  and terminal["evidence_ref"] == "native-terminals:" + digest(statuses))
     elif terminal is not None:
-        _require(terminal.get("kind") == "LOCAL_LAUNCH_NOT_STARTED" and not ids)
+        _require(terminal.get("kind") in ("LOCAL_LAUNCH_NOT_STARTED", "NOT_DISPATCHED") and not ids)
+        if terminal["kind"] == "NOT_DISPATCHED":
+            _require(terminal.get("evidence_ref") == "execution-intent:" + execution["execution_id"])
     if quiet is not None:
         _require(terminal is not None and terminal == quiet)
+    check()
     observed = Executions(reader).observed_terminal(job_id)
     if observed is not None:
         _require(observed == (execution, terminal))
+    check()
     owner = connection.execute("SELECT holder FROM afo_resource_ownership WHERE resource='inference'").fetchone()
     closed = (observed is not None and run_id is not None and attempt_run == run_id and outbox["state"] == "ACKED"
               and quiet is not None and execution["execution_liveness"] == "QUIESCENT"
@@ -266,10 +287,12 @@ def _execution(reader, connection, job, attempt, outbox):
     return execution, run_id, terminal, quiet, closed
 
 
-def _ledger(connection, job):
+def _ledger(connection, job, check):
+    check()
     rows = {}
     for row in connection.execute("SELECT request_id,mission_id,job_id,state,record FROM afo_request_ledger WHERE job_id=?",
                                   (job["job_id"],)):
+        check()
         record = _decode(row["record"])
         request = record["request_id"]
         _require(provenance._matches(provenance.ID_PATTERNS["request_id"], request)
@@ -293,6 +316,12 @@ def _validate_ledger(record):
     sent = record.get("sent_at")
     _require((sent is None or _timestamp(sent)) and (state != "SENT" or sent is not None)
              and (state != "RESERVED" or sent is None))
+    quiet_ref = record.get("quiescence_ref")
+    if state == "QUIESCENT":
+        _require(quiet_ref is not None, INCOMPLETE)
+        _require(type(quiet_ref) is str and 0 < len(quiet_ref) <= 200 and "\n" not in quiet_ref)
+    else:
+        _require(quiet_ref is None)
     actual = record["reported_tokens"]
     if actual is None:
         _require(all(record.get(key) is None for key in ("input_tokens", "output_tokens", "cached_tokens"))
@@ -305,12 +334,14 @@ def _validate_ledger(record):
                  and record["charge"] >= actual and (state != "QUIESCENT" or record["charge"] == actual))
 
 
-def _request_evidence(connection, job_id):
+def _request_evidence(connection, job_id, check):
+    check()
     evidence = {METADATA: {}, REFUSAL: {}, PRE_REFUSAL: {}}
     query = ("SELECT kind,record,sha256 FROM afo_execution_evidence WHERE job_id=? AND "
              "(kind LIKE 'REQUEST_METADATA:%' OR kind LIKE 'REQUEST_REFUSAL:%' OR "
              "kind LIKE 'NATIVE_EXPERIMENT_PRE_REGISTRATION_REFUSAL:%')")
     for row in connection.execute(query, (job_id,)):
+        check()
         record = _decode(row["record"])
         request = record["request_id"]
         _require(provenance._matches(provenance.ID_PATTERNS["request_id"], request) and row["sha256"] == digest(record))
@@ -322,7 +353,7 @@ def _request_evidence(connection, job_id):
     return evidence
 
 
-def _check_visits(inventory, job, document, case, name, arm, source, execution):
+def _check_visits(inventory, job, document, case, name, arm, source, execution, check):
     result = {}
     expected = {"manifest_sha256": job["native_experiment_ref"]["sha256"], "case_id": case["case_id"], "arm": name,
                 "order_id": job["order_id"], "native_order_id": arm["work_order"], "order_sha256": source["order_sha256"],
@@ -331,6 +362,7 @@ def _check_visits(inventory, job, document, case, name, arm, source, execution):
                 "graph_sha256": source["files"]["graph"]}
     _require(inventory["job_id"] == job["job_id"] and inventory["manifest_sha256"] == expected["manifest_sha256"])
     for row in inventory["visits"]:
+        check()
         scope = row["scope"]
         role = document["roles"][scope["role"].removeprefix("swe3-")]
         _require(all(scope[key] == value for key, value in expected.items())
@@ -377,9 +409,9 @@ def _check_measurement(value, scope, role, job, ledger, *, refusal):
     return m
 
 
-def _historical_provider(snapshot, root, job, arm, document, fabro, provider_sha):
+def _historical_provider(snapshot, root, job, arm, document, fabro, provider_sha, check):
     _require(_hex(provider_sha))
-    provider = _sealed(snapshot, root / "run/provider-instances" / (provider_sha + ".json"), provider_sha, limit=16384)
+    provider = _sealed(snapshot, root / "run/provider-instances" / (provider_sha + ".json"), provider_sha, check=check, limit=16384)
     provider_process.validate(provider)
     _require(provider["root"] == str(root) and provider["profile"] == "cpu"
              and provider["profile_sha256"] == document["profile_sha256"] and provider["cpu_runtime_ref"] == arm["cpu_runtime_ref"]
@@ -392,10 +424,10 @@ def _historical_provider(snapshot, root, job, arm, document, fabro, provider_sha
     return provider, native_sha
 
 
-def _check_worker(snapshot, root, arm, scope, role, m, workers):
+def _check_worker(snapshot, root, arm, scope, role, m, workers, check):
     sha = m["cpu_worker_receipt_sha256"]
     if sha not in workers:
-        workers[sha] = _sealed(snapshot, root / "run/provider-workers" / (sha + ".json"), sha, limit=16384)
+        workers[sha] = _sealed(snapshot, root / "run/provider-workers" / (sha + ".json"), sha, check=check, limit=16384)
     worker = workers[sha]
     _require(worker["schema"] == "forge-c/managed-cpu-worker/1" and worker["backend"] == "cpu"
              and worker["role"] == scope["role"].removeprefix("swe3-") and worker["alias"] == role["model"]
@@ -454,30 +486,38 @@ def observe_job_requests(reader: ReadSnapshot, root: Path, job_id: str, *, datab
                  and reader.remaining_rows <= 200000 and reader.remaining_bytes <= 256 * 1024 * 1024
                  and reader.timeout_s <= 120 and database_identity(root) == database_id
                  and type(job_id) is str and re.fullmatch(r"afo-product-[a-f0-9]{24}", job_id))
-        _remaining(reader)
+        def check():
+            _remaining(reader)
+
+        check()
         connection = reader.connect()
         snapshot = _Snapshot(root)
-        job, document, case, name, arm, source, attempt, outbox, wrapper = _product_context(connection, snapshot, root, job_id)
+        job, document, case, name, arm, source, attempt, outbox, wrapper = _product_context(connection, snapshot, root, job_id, check)
         _remaining(reader)
-        execution, native_id, terminal, quiet, closed = _execution(reader, connection, job, attempt, outbox)
+        execution, native_id, terminal, quiet, closed = _execution(reader, connection, job, attempt, outbox, check)
         directory = root / "state/afo/qualification-manifests" / (job["native_experiment_ref"]["sha256"] + "-evidence") / job_id
+        check()
         with snapshot.directory(directory, optional=True, code=INVALID) as fd:
             _require(fd is not None, INCOMPLETE)
         inventory = visit.observe(directory, timeout_s=_remaining(reader))
-        registrations = _check_visits(inventory, job, document, case, name, arm, source, execution)
-        ledgers = _ledger(connection, job)
-        events = _request_evidence(connection, job_id)
+        registrations = _check_visits(inventory, job, document, case, name, arm, source, execution, check)
+        ledgers = _ledger(connection, job, check)
+        events = _request_evidence(connection, job_id, check)
         _require(ledgers.keys() <= registrations.keys() and events[METADATA].keys() <= ledgers.keys()
                  and events[REFUSAL].keys() <= registrations.keys() and not events[REFUSAL].keys() & ledgers.keys()
                  and not events[PRE_REFUSAL].keys() & (ledgers.keys() | events[REFUSAL].keys() | events[METADATA].keys()))
+        check()
         holder = connection.execute("SELECT holder FROM afo_resource_ownership WHERE resource='generation'").fetchone()
         closed = bool(closed and (holder is None or holder["holder"] not in ledgers)
                       and all(row["state"] == "QUIESCENT" for row in ledgers.values()))
-        fabro_ref = job["native_fabro_instance_ref"]
+        if closed:
+            _require(all(row["quiescence_ref"] == quiet["evidence_ref"] for row in ledgers.values()))
+        fabro_ref = job.get("native_fabro_instance_ref")
+        _require(fabro_ref is not None, INCOMPLETE)
         _require(type(fabro_ref) is dict and fabro_ref.keys() == {"path", "sha256"} and _hex(fabro_ref["sha256"]))
         fabro_path = root / "run/fabro-instances" / (fabro_ref["sha256"] + ".json")
         _require(fabro_ref["path"] == str(fabro_path))
-        fabro = runtime._instance_record(_sealed(snapshot, fabro_path, fabro_ref["sha256"], limit=runtime.LIMIT))
+        fabro = runtime._instance_record(_sealed(snapshot, fabro_path, fabro_ref["sha256"], check=check, limit=runtime.LIMIT))
         _require(fabro.storage == str(root / "fabro/storage") and fabro.uid == os.getuid())
         providers = {}
         workers = {}
@@ -508,18 +548,20 @@ def observe_job_requests(reader: ReadSnapshot, root: Path, job_id: str, *, datab
                 continue
             scope = registration["scope"]
             role = document["roles"][scope["role"].removeprefix("swe3-")]
+            if ledger is not None:
+                _require(ledger["input_tokens_reserved"] + ledger["output_cap"] <= role["context_tokens"])
             measured = events[METADATA].get(request) or events[REFUSAL].get(request)
             if ledger is not None or measured is not None:
                 _require(all(registration[key] is not None for key in ("sender_receipt_sha256", "gateway_receipt_sha256", "body_sha256")))
             measurement = (_check_measurement(measured, scope, role, job, ledger, refusal=request in events[REFUSAL])
                            if measured is not None else None)
             if measurement is not None:
-                _check_worker(snapshot, root, arm, scope, role, measurement, workers)
+                _check_worker(snapshot, root, arm, scope, role, measurement, workers, check)
                 measurements[request] = measurement
             sha = ledger["provider_instance_sha256"] if ledger else measurement["provider_instance_sha256"] if measurement else None
             if sha is not None:
                 if sha not in providers:
-                    providers[sha] = _historical_provider(snapshot, root, job, arm, document, fabro, sha)
+                    providers[sha] = _historical_provider(snapshot, root, job, arm, document, fabro, sha, check)
                 provider, native_sha = providers[sha]
                 _require(scope["native_instance_sha256"] == native_sha
                          and (ledger is None or ledger["provider_instance"] == provider))
@@ -534,7 +576,9 @@ def observe_job_requests(reader: ReadSnapshot, root: Path, job_id: str, *, datab
         snapshot.recheck()
         current_inventory = visit.observe(directory, timeout_s=_remaining(reader))
         _require(digest(current_inventory) == digest(inventory), INCOMPLETE)
+        check()
         snapshot.recheck()
+        check()
         _require(database_identity(root) == database_id)
         _remaining(reader)
         reader.connect()
@@ -548,7 +592,21 @@ def observe_job_requests(reader: ReadSnapshot, root: Path, job_id: str, *, datab
                 "accounting_complete": closed and all(not row["reasons"] and row["effect"] in ("NOT_SENT", "SENT_MEASURED")
                                                        for row in projected), "requests": projected}
     except QueueError as exc:
-        code = BOUND if exc.code in ("OBSERVATION_SNAPSHOT_BOUND_EXCEEDED", "OBSERVATION_SNAPSHOT_NOT_CURRENT") else INVALID
+        if exc.code in ("OBSERVATION_SNAPSHOT_BOUND_EXCEEDED", "OBSERVATION_SNAPSHOT_NOT_CURRENT"):
+            code = BOUND
+        elif exc.code == "OBSERVATION_DATABASE_UNAVAILABLE":
+            code = INCOMPLETE
+        else:
+            code = INVALID
+        raise Refused(code) from None
+    except sqlite3.Error as exc:
+        error = getattr(exc, "sqlite_errorcode", None)
+        if error in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_TOOBIG) or time.monotonic() > reader.deadline:
+            code = BOUND
+        elif error in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN):
+            code = INCOMPLETE
+        else:
+            code = INVALID
         raise Refused(code) from None
     except Refused as exc:
         if exc.code in (INVALID, INCOMPLETE, BOUND, provenance.OBSERVATION_BUSY, visit.OBSERVATION_BOUND):
@@ -556,5 +614,5 @@ def observe_job_requests(reader: ReadSnapshot, root: Path, job_id: str, *, datab
         raise Refused(INCOMPLETE if exc.code == visit.INCOMPLETE else INVALID) from None
     except FileNotFoundError:
         raise Refused(INCOMPLETE) from None
-    except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         raise Refused(INVALID) from None

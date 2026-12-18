@@ -298,7 +298,8 @@ def test_changed_native_measurement_refused(job_fixture, change):
                                        "native_measured": False, "cpu_worker_receipt_sha256": "0"*64,
                                        "provider_instance_sha256": "0"*64, "wall_ms": True}[change]
     _event(f, accounting.METADATA + request, metadata)
-    with pytest.raises(Refused, match=accounting.INVALID):
+    expected = accounting.INCOMPLETE if change == "cpu_worker_receipt_sha256" else accounting.INVALID
+    with pytest.raises(Refused, match=expected):
         _observe(f)
 
 
