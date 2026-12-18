@@ -92,12 +92,21 @@ def enroll(root, process, base_url, storage, executable, version, *, network_nam
         _instance_record(record)
         directory = private_subdirectory(root, root / "run", "fabro-instances")
         snapshot = _Snapshot(root)
-        path = directory / (digest(record) + ".json")
-        with snapshot.directory(directory, code=CODE) as fd:
-            sha = immutable_json(Path(f"/proc/self/fd/{fd}") / path.name, record)
-        checked, observed = _record(snapshot, path, mode=0o400)
+        sha = digest(record)
+        path = directory / (sha + ".json")
+        # Never pass an unverified existing leaf into immutable_json's replay
+        # path. The protected stack lock owns creation of a new receipt.
+        prior = snapshot.read(path, limit=LIMIT, optional=True, mode=0o400, code=CODE)
+        if prior is not None:
+            _require(prior == canonical(record))
+            snapshot.recheck()
+        else:
+            with snapshot.directory(directory, code=CODE) as fd:
+                _require(immutable_json(Path(f"/proc/self/fd/{fd}") / path.name, record) == sha)
+        published = _Snapshot(root)
+        checked, observed = _record(published, path, mode=0o400)
         _require(checked == record and observed == sha)
-        snapshot.recheck()
+        published.recheck()
         return {"path": str(path), "sha256": sha}
     except Refused:
         raise
@@ -181,9 +190,19 @@ def _serving(root, services, observer):
     return instance
 
 
+def _private_token(root, instance):
+    snapshot = _Snapshot(root)
+    raw = snapshot.read(Path(instance.storage) / "server.env", limit=16384, mode=0o600, code=RUN_INVALID)
+    tokens = [line.split("=", 1)[1].strip() for line in raw.decode("utf-8").splitlines()
+              if line.startswith("FABRO_DEV_TOKEN=")]
+    _require(len(tokens) == 1 and fabro.BEARER.fullmatch(tokens[0]), RUN_INVALID)
+    snapshot.recheck()
+    return tokens[0]
+
+
 def observe_identity(store, job, root, observer):
     """Join original native run, Fabro process receipt and current CPU lifetime."""
-    from ..fabro.client import FabroClient, FabroUnavailable, load_token
+    from ..fabro.client import FabroClient, FabroUnavailable
     from . import native_request_provenance as provenance
 
     try:
@@ -195,8 +214,7 @@ def observe_identity(store, job, root, observer):
         serving = _serving(root, services, observer)
         # Reuse the existing private API; no port relay or host API identity may
         # substitute for the common native namespace observation subject.
-        token = load_token(instance.storage)
-        _require(isinstance(token, str) and bool(fabro.BEARER.fullmatch(token)), RUN_INVALID)
+        token = _private_token(root, instance)
         labels = {"afo_agent": job["job_id"], "afo_attempt": job["attempt_id"], "afo_nonce": job["nonce"]}
         with FabroClient(base_url=instance.base_url, token=token, timeout=3, trust_env=False) as client:
             info = fabro._read_object(client, "/api/v1/system/info", timeout_s=3, max_bytes=fabro.SYSTEM_BYTES)

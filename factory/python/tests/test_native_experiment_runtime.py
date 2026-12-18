@@ -34,6 +34,22 @@ def test_private_fabro_receipt_and_same_run_identity_from_both_observers(tmp_pat
         assert original.stat().st_mode & 0o777 == 0o400
         assert original.parent.stat().st_mode & 0o777 == 0o700
         assert native.enroll(root, process, base, storage, binary, info["version"], network_namespace=namespace) == ref
+        saved = original.read_bytes()
+        original.unlink()
+        target = root / "run/foreign-receipt.json"
+        target.write_bytes(b"fixture")
+        original.symlink_to(target)
+        with pytest.raises(Refused, match=native.CODE):
+            native.enroll(root, process, base, storage, binary, info["version"], network_namespace=namespace)
+        assert target.read_bytes() == b"fixture"
+        original.unlink()
+        original.write_bytes(b"x" * (native.LIMIT + 1))
+        original.chmod(0o400)
+        with pytest.raises(Refused, match=native.CODE):
+            native.enroll(root, process, base, storage, binary, info["version"], network_namespace=namespace)
+        original.unlink()
+        original.write_bytes(saved)
+        original.chmod(0o400)
         labels = probe.LABELS
         manifest = {"path": "afo/qualification-manifests/" + "a" * 64 + ".json", "sha256": "a" * 64}
         job = {"job_id": labels["afo_agent"], "nonce": labels["afo_nonce"], "attempt_id": labels["afo_attempt"],
@@ -63,6 +79,14 @@ def test_private_fabro_receipt_and_same_run_identity_from_both_observers(tmp_pat
 
         sender = native.observe_identity(None, job, root, provenance.SENDER)
         receiver = native.observe_identity(None, job, root, provenance.GATEWAY)
+        token_path = storage / "server.env"
+        saved_token = token_path.read_bytes()
+        try:
+            token_path.write_bytes(saved_token + b"FABRO_DEV_TOKEN=fixture-duplicate\n")
+            with pytest.raises(Refused, match=native.RUN_INVALID):
+                native.observe_identity(None, job, root, provenance.GATEWAY)
+        finally:
+            token_path.write_bytes(saved_token)
         assert sender == receiver and receiver["native_run_id"] == native_id
         from forge_factory.fabro.client import FabroClient
         with FabroClient(base, token=token, trust_env=False) as client:
