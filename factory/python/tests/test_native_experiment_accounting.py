@@ -776,11 +776,13 @@ def test_job_note_outcomes(job_fixture):
     rows = {row["request_id"]: row for row in _notes(f)["notes"]}
     assert [rows[r]["note_outcome"] for r in (g, h, k)] == [None, "ABSENT", "ABSENT"]
     _note(f, h, task="refused-task", result="REVISE", drop=("receipt_sha256",), refusal_code="CAPABILITY_LIMIT")
-    _note(f, k, task="capture-task", result="REVISE", drop=("receipt_sha256",), refusal_code="FIXTURE_CAPTURE")
+    _note(f, k, task="capture-task", result="REVISE", drop=("receipt_sha256",), refusal_code="FIXTURE_CAPTURE",
+          transport_failure="FIXTURE_TRANSPORT")
     report = _notes(f)
     rows = {row["request_id"]: row for row in report["notes"]}
     assert [rows[r]["note_outcome"] for r in (g, h, k)] == [None, "NOTED", "NOTED"]
-    assert rows[k]["refusal_code"] == "FIXTURE_CAPTURE" and report["notes_complete"] is True
+    assert rows[k]["refusal_code"] == "FIXTURE_CAPTURE" and rows[k]["transport_failure"] == "FIXTURE_TRANSPORT"
+    assert rows[h]["transport_failure"] is None and report["notes_complete"] is True
 
 
 def test_job_notes_ignore_non_note_files_and_list_other_jobs(job_fixture, monkeypatch):
@@ -812,7 +814,10 @@ def test_job_notes_ignore_non_note_files_and_list_other_jobs(job_fixture, monkey
 def test_job_notes_invalid(job_fixture, case):
     f = job_fixture
     a, _, _ = _request(f, 1)
-    assert _notes(f)["notes"][0]["note_outcome"] == "ABSENT"
+    b, _, _ = _request(f, 9)
+    _note(f, b, task="baseline-task")
+    baseline = {row["request_id"]: row["note_outcome"] for row in _notes(f)["notes"]}
+    assert baseline == {a: "ABSENT", b: "NOTED"}
     if case.startswith("drop_"):
         _note(f, a, drop=(case[5:],))
     elif case == "duplicate":
@@ -872,6 +877,8 @@ def test_job_notes_bounds(job_fixture, monkeypatch):
     a, _, _ = _request(f, 1)
     path = _note(f, a)
     report = _notes(f)
+    assert _notes(f, max_entries=report["entries"], max_bytes=report["note_bytes"])["notes_complete"] is True
+    assert report["note_bytes"] == path.stat().st_size
     _refused(accounting.BOUND, lambda: _notes(f, max_entries=report["entries"] - 1))
     _refused(accounting.BOUND, lambda: _notes(f, max_bytes=path.stat().st_size - 1))
     projection = _observe(f)
@@ -899,6 +906,7 @@ def test_job_notes_incomplete(job_fixture, monkeypatch, case):
             extra = path.parent / ("0" * 64 + ".json")
             if not extra.exists():
                 extra.write_text("{}")
+                extra.chmod(0o600)
             return raw
 
         monkeypatch.setattr(fault_observer, "read_bytes", read)

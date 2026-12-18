@@ -642,7 +642,7 @@ def observe_job_requests(reader: ReadSnapshot, root: Path, job_id: str, *, datab
         raise Refused(INVALID) from None
 
 
-# C2a.4: read-only job task-note outcomes (native-experiment-accounting.md, contract revision 2).
+# C2a.4: read-only job task-note outcomes (native-experiment-accounting.md, contract revision 3).
 NOTES_SCHEMA = "forge-c/native-experiment-job-notes/1"
 NOTE_NAME = re.compile(r"([0-9a-f]{64})\.visit-([1-9][0-9]{0,9})\.json")
 NOTE_RESULTS = ("VALID", "REVISE", "WAITING_FOR_GATEWAY")
@@ -784,6 +784,7 @@ def observe_job_notes(root: Path, work_order: str, projection: dict, *, max_entr
             _require(not os.path.lexists(tasks_root), INCOMPLETE)
         else:
             for directory, names in listings.items():
+                clock()
                 with os.scandir(directory) as scan:
                     _require(tuple(sorted(entry.name for entry in scan)) == names, INCOMPLETE)
             for directory, revision in directories.items():
