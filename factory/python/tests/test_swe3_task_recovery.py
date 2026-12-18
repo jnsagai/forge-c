@@ -1554,3 +1554,28 @@ def test_native_entry_without_the_attribute_matches_no_origin(tmp_path):
     runner = object.__new__(tasks.TaskRunner)
     runner.ws, runner.profile = tmp_path, {"id": "cpu"}
     assert not hasattr(runner, "native_origin") and runner._native_entry() == {}
+
+
+def test_c2a3b_last_note_attempt_reads_only_this_keys_order_local_notes(tmp_path):
+    assert tasks.last_note_attempt(tmp_path / "missing", "k") == 0
+    assert tasks.last_note_attempt(tmp_path, "k") == 0
+    for name in ("k.visit-1.json", "k.visit-3.json", "j.visit-9.json", "k.json", ".publish-x"):
+        (tmp_path / name).write_text("{}")
+    assert tasks.last_note_attempt(tmp_path, "k") == 3
+
+
+def test_c2a3b_experimental_notes_are_published_once_and_ordinary_notes_still_replace(tmp_path):
+    path = tmp_path / "notes" / "k.visit-1.json"
+    note = {"task": "t", "attempt": 1, "request_id": "r1"}
+    raw = tasks.canonical_json(note) + b"\n"
+    tasks.save_note(path, note, True)
+    status = path.stat()
+    assert path.read_bytes() == raw and status.st_mode & 0o777 == 0o600 and status.st_nlink == 1
+    assert not list(path.parent.glob(".publish-*"))
+    tasks.save_note(path, note, True)
+    assert path.read_bytes() == raw and path.stat().st_ino == status.st_ino
+    with pytest.raises(ValueError, match="IMMUTABLE_ARTIFACT_CHANGED"):
+        tasks.save_note(path, {**note, "request_id": "r2"}, True)
+    assert path.read_bytes() == raw and not list(path.parent.glob(".publish-*"))
+    tasks.save_note(path, {**note, "request_id": "r3"}, False)
+    assert tasks.read(path)["request_id"] == "r3"

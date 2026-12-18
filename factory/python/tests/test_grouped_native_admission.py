@@ -765,7 +765,60 @@ elif mode == "rework":
     case("k3-recovery-workspace-moved", lambda: setattr(swe3_tasks.structured, "call", moved),
          lambda: setattr(swe3_tasks.structured, "call", call), lambda n: expect_capture(n, work2))
     assert len(cases) == len(set(cases)) == 26, cases
-    print(json.dumps({"mode": mode, "cases": len(cases), "model_calls": 0}))
+    # C2a.3b: order-local experimental notes never replace an existing note.
+    notes_dir = detail / "tasks" / "notes-namespaces"
+    drafts_dir = detail / "unverified-tasks" / "notes-namespaces"
+    assert perform(origin, "notes-namespaces", runner_origin=None)["answer"] == {"answer": "fixture"}
+    first_scope = registrations[-1]["scope"]
+    key = first_scope["task_key"]
+    first_raw = (notes_dir / (key + ".visit-1.json")).read_bytes()
+    first_note = json.loads(first_raw)
+    assert first_raw == swe3_tasks.canonical_json(first_note) + chr(10).encode()
+    assert first_note["attempt"] == 1 and first_note["protected_visit"] == first_scope["visit"] == 1
+    assert first_note["native_job_id"] == job["job_id"] and first_note["request_id"] == first_scope["request_id"]
+    assert first_note["native_registration_sha256"] == digest({"schema": visit.VISIT, "scope": first_scope})
+    assert first_note["receipt_sha256"] == json.loads((notes_dir / (key + ".json")).read_text())["receipt_sha256"]
+    notes = 1
+
+    def reattempt():
+        (notes_dir / (key + ".json")).unlink()
+        (drafts_dir / (key + ".json")).unlink()
+
+    reattempt()
+    for number in (2, 3):
+        swe3_tasks.save(notes_dir / f"{key}.visit-{number}.json", {"task": "notes-namespaces", "attempt": number})
+    before = {number: (notes_dir / f"{key}.visit-{number}.json").read_bytes() for number in (1, 2, 3)}
+    assert perform(origin, "notes-namespaces", runner_origin=None)["answer"] == {"answer": "fixture"}
+    second_scope = registrations[-1]["scope"]
+    assert second_scope["task_key"] == key and second_scope["visit"] == 2
+    fourth = notes_dir / f"{key}.visit-4.json"
+    fourth_note = json.loads(fourth.read_bytes())
+    assert fourth_note["attempt"] == 4 and fourth_note["protected_visit"] == 2
+    assert fourth_note["request_id"] == second_scope["request_id"]
+    assert fourth.stat().st_mode & 0o777 == 0o600 and fourth.stat().st_nlink == 1
+    assert all((notes_dir / f"{key}.visit-{number}.json").read_bytes() == raw for number, raw in before.items())
+    notes += 1
+
+    reattempt()
+    numbering = swe3_tasks.last_note_attempt
+    swe3_tasks.last_note_attempt = lambda directory, task_key: 0
+    count = len(registrations)
+    try:
+        try:
+            perform(origin, "notes-namespaces", runner_origin=None)
+        except ValueError as exc:
+            assert "IMMUTABLE_ARTIFACT_CHANGED" in str(exc), str(exc)[:400]
+        else:
+            raise AssertionError("an experimental note replaced visit-1")
+    finally:
+        swe3_tasks.last_note_attempt = numbering
+    assert len(registrations) == count + 1
+    collided = registrations[-1]["scope"]["request_id"]
+    assert (notes_dir / (key + ".visit-1.json")).read_bytes() == first_raw
+    assert ledger_row(collided)
+    assert not any(collided.encode() in path.read_bytes() for path in notes_dir.iterdir() if path.is_file())
+    notes += 1
+    print(json.dumps({"mode": mode, "cases": len(cases), "notes": notes, "model_calls": 0}))
     sys.exit(0)
 else:
     raise SystemExit("unknown fixture mode " + mode)
@@ -786,7 +839,7 @@ print(json.dumps({"mode": mode, "model_calls": 0}))
             if mode == "rework":
                 # C2a.3a: two positive candidates, 22 prepare-stage and 4 capture-stage single mutations.
                 assert json.loads(result.stdout.strip().splitlines()[-1]) == {"mode": "rework", "cases": 26,
-                                                                            "model_calls": 0}
+                                                                            "notes": 3, "model_calls": 0}
         return {"outcome": "LAUNCHED", "fabro_run_id": "01NATIVEFIXTURE"}
 
     invoke = line_recovery_product.launcher(store, cmd, spec, cfg=cfg, launch=fixture_launch)

@@ -76,6 +76,20 @@ def save(path, value):
     write(path, value)
 
 
+def last_note_attempt(directory, key):
+    """The highest work-order-local note attempt of a task key in a note directory (0 when none)."""
+    return max((int(file.stem.rsplit("-", 1)[1]) for file in directory.glob(f"{key}.visit-[0-9]*.json")), default=0)
+
+
+def save_note(path, note, experimental):
+    """Persist a task note. An experimental note is published once and never replaced (C2a.3b)."""
+    if not experimental:
+        return save(path, note)
+    from ..afo.durable import immutable_bytes
+
+    immutable_bytes(path, canonical_json(note) + b"\n", 0o600)
+
+
 def checked_receipt(path, key, *, seal="receipt_sha256"):
     if not path.is_file() or path.is_symlink():
         return None
@@ -332,8 +346,7 @@ class TaskRunner:
         attempted_corrections = set()
         remaining = 1 if grant else 3
         n = 0
-        first_visit = max((int(file.stem.rsplit("-", 1)[1]) for file in path.parent.glob(f"{key}.visit-[0-9]*.json")),
-                          default=0) if batch or (recovery and recovery.scope) else 0
+        first_visit = last_note_attempt(path.parent, key) if batch or (recovery and recovery.scope) else 0
         authorization = (grant.get("request") or identity(grant)) if grant else None
         if batch and role == "author" and best_proposal and first_visit:
             last_visit = read(path.parent / f"{key}.visit-{first_visit}.json")
@@ -382,8 +395,8 @@ class TaskRunner:
             if entry is not None:
                 import uuid
 
-                from ..afo import native_experiment_adapter
-                from ..afo.durable import Refused
+                from ..afo import native_experiment_adapter, native_experiment_visit
+                from ..afo.durable import Refused, digest
 
                 request_id = "structured-request-" + uuid.uuid4().hex
                 try:
@@ -393,7 +406,11 @@ class TaskRunner:
                                                        "state": "REFUSED_BEFORE_REGISTRATION", "code": exc.code})
                     raise
                 if native_visit is not None:
-                    note.update(attempt=native_visit["scope"]["visit"], request_id=request_id)
+                    scope = native_visit["scope"]
+                    note.update(attempt=last_note_attempt(path.parent, key) + 1, request_id=request_id,
+                                native_job_id=scope["job_id"], protected_visit=scope["visit"],
+                                native_registration_sha256=digest({"schema": native_experiment_visit.VISIT,
+                                                                   "scope": scope}))
             save(self.run / "activity.json", {**note, "state": "IN_FLIGHT"})
             # The configured factory gateway enforces local GPU residency and single-request admission.
             url = self.gateway
@@ -423,7 +440,7 @@ class TaskRunner:
                 note.update(result="WAITING_FOR_GATEWAY", packet=p["input_hash"], wall_ms=ans.get("wall_ms"))
                 if role == "author" and best_proposal:
                     remember_retry(note)
-                save(path.parent / f"{key}.visit-{note['attempt']}.json", note)
+                save_note(path.parent / f"{key}.visit-{note['attempt']}.json", note, native_visit is not None)
                 save(self.run / "activity.json", {**note, "state": "WAITING_FOR_GATEWAY"})
                 time.sleep(10)
                 raise ContinueStage(identity(note))
@@ -498,7 +515,9 @@ class TaskRunner:
             )
             if checkpoint_retry:
                 remember_retry(note)
-            save(path.parent / f"{key}.visit-{note['attempt']}.json", note)
+            if native_visit is not None and not last_issues:
+                note["receipt_sha256"] = identity(body)
+            save_note(path.parent / f"{key}.visit-{note['attempt']}.json", note, native_visit is not None)
             if not last_issues:
                 record = {**body, "receipt_sha256": identity(body)}
                 save(path, record)
