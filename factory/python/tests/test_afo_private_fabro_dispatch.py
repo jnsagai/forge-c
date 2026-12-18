@@ -1910,10 +1910,10 @@ def test_unadopted_terminal_keeps_native_outcome_separate_from_intake_receipt():
             _terminal_receipt(SimpleNamespace(native_state=state, terminal=partial), None, order, expected)
 
 
-@pytest.mark.parametrize("interrupt", (False, True))
-def test_unadopted_settlement_projects_exact_rows_and_releases_once(launch_effect_fixture, monkeypatch, interrupt):
+@pytest.mark.parametrize("scenario", ("clean", "interrupted", "wrong-lease", "outbox-ack", "malformed-proof", "alternate-evidence"))
+def test_unadopted_settlement_projects_exact_rows_and_releases_once(launch_effect_fixture, monkeypatch, scenario):
     from forge_factory.afo import private_unadopted_schema as schema, private_unadopted_terminal as terminal
-    from forge_factory.afo.durable import digest
+    from forge_factory.afo.durable import canonical, digest
     from forge_factory.afo.mission_ledger import MissionLedger
 
     owner, clock, journal = launch_effect_fixture
@@ -1925,7 +1925,7 @@ def test_unadopted_settlement_projects_exact_rows_and_releases_once(launch_effec
 
     def interrupted(*args, **kwargs):
         release(*args, **kwargs)
-        if interrupt:
+        if scenario == "interrupted":
             raise RuntimeError("rehearsed interruption after owner release")
 
     monkeypatch.setattr(MissionLedger, "_release_private_owner_in", interrupted)
@@ -1982,10 +1982,24 @@ def test_unadopted_settlement_projects_exact_rows_and_releases_once(launch_effec
                            "predecessor_version": 12, "envelope_sha256": digest(owner.envelope), "journal_id": list(binding.journal_id),
                            "claim_sha256": projection.binding["claim_sha256"], "intent_sha256": digest(projection.intent)}
                 store._migrate_private_unadopted_in(connection)
+                if scenario == "wrong-lease":
+                    receipt["lease_epoch"] += 1
+                    receipt["terminal_proof"]["lease_epoch"] += 1
+                elif scenario == "outbox-ack":
+                    connection.execute("UPDATE afo_commands_outbox SET ack_ref=?", ("fabro_run:fixture",))
+                elif scenario == "malformed-proof":
+                    receipt["terminal_proof"].update(native_state="succeeded", native_reason="partial_success")
+                elif scenario == "alternate-evidence":
+                    connection.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                                       (job["job_id"], "NATIVE_TERMINAL", "{}", digest({})))
                 terminal._commit_unadopted_projection(store, connection, receipt)
 
-        if interrupt:
+        if scenario == "interrupted":
             with pytest.raises(RuntimeError, match="after owner release"):
+                execute()
+            assert _rows(owner) == before and not captured
+        elif scenario != "clean":
+            with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
                 execute()
             assert _rows(owner) == before and not captured
         else:
@@ -1999,6 +2013,37 @@ def test_unadopted_settlement_projects_exact_rows_and_releases_once(launch_effec
                 assert connection.execute("SELECT holder,epoch FROM afo_resource_ownership").fetchone()[:] == (None, receipt["lease_epoch"] + 1)
                 with pytest.raises(sqlite3.IntegrityError, match="PRIVATE_PREPARED_SETTLEMENT_FENCED"):
                     connection.execute("UPDATE afo_resource_ownership SET epoch=epoch+1")
+                connection.rollback()
+                stored, sha = terminal._read_unadopted_settlement(connection, job["job_id"])
+                restored = terminal._restore_unadopted_rows(connection, stored, sha)
+                for kind in ("hint", "confirmed"):
+                    wrong_history = SimpleNamespace(history=[{"kind": "pending"}, {"kind": kind, "run_id": "other-native"}])
+                    with pytest.raises(Refused, match=terminal.HELD):
+                        terminal._verify_settlement_body(SimpleNamespace(order={}), wrong_history, restored, stored, sha)
+                # Inject damaged data only in a synthetic copy. The actual
+                # enrolled database retains its immutable terminal guards.
+                for fault in ("foreign-final-row", "malformed-evidence", "alternate-evidence"):
+                    with closing(sqlite3.connect(":memory:")) as altered:
+                        connection.backup(altered)
+                        altered.row_factory = sqlite3.Row
+                        if fault == "foreign-final-row":
+                            altered.execute("DROP TRIGGER afo_private_execution_settle")
+                            record = json.loads(altered.execute("SELECT record FROM afo_execution_liveness").fetchone()[0])
+                            record["native_run_ids"] = ["foreign-native"]
+                            altered.execute("UPDATE afo_execution_liveness SET record=?", (canonical(record).decode(),))
+                            with pytest.raises(Refused, match=terminal.HELD):
+                                terminal._restore_unadopted_rows(altered, stored, sha)
+                        elif fault == "malformed-evidence":
+                            altered.execute("DROP TRIGGER afo_private_settlement_update")
+                            altered.execute("UPDATE afo_execution_evidence SET record=? WHERE kind=?", ("{}", schema.KIND))
+                            with pytest.raises(Refused, match=terminal.HELD):
+                                terminal._read_unadopted_settlement(altered, job["job_id"])
+                        else:
+                            altered.execute("DROP TRIGGER afo_private_settlement_insert")
+                            altered.execute("INSERT INTO afo_execution_evidence VALUES (?,?,?,?)",
+                                            ("foreign-job", "NATIVE_TERMINAL", "{}", digest({})))
+                            with pytest.raises(Refused, match=terminal.HELD):
+                                terminal._read_unadopted_settlement(altered, job["job_id"])
                 assert _rows(owner) == after
     assert journal.read_bytes() == cre_bytes
 

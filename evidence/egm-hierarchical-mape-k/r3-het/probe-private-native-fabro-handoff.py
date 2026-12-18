@@ -3832,7 +3832,7 @@ elif fault == "after-release":
         release(*args)
         exit_fixture(92)
     mission_ledger.MissionLedger._release_private_owner_in = interrupted
-elif fault in ("after-commit", "ack-io"):
+elif fault in ("after-commit", "ack-io", "ack-exception"):
     transaction = prepared._ParkedIntake._existing_transaction
     committed = False
     @contextmanager
@@ -3846,12 +3846,14 @@ elif fault in ("after-commit", "ack-io"):
         with transaction(owner, *args, capture_commit=capture, **kwargs) as result:
             yield result
     prepared._ParkedIntake._existing_transaction = interrupted
-    if fault == "ack-io":
+    if fault in ("ack-io", "ack-exception"):
         readback = writer._unadopted_readback
         def delayed(*args, **kwargs):
             if committed:
                 reached.append(fault)
-                raise OSError("fixture committed readback failure")
+                if fault == "ack-io":
+                    raise OSError("fixture committed readback failure")
+                raise AttributeError("fixture unexpected committed readback exception")
             return readback(*args, **kwargs)
         writer._unadopted_readback = delayed
 elif fault == "precommit-io":
@@ -3967,7 +3969,7 @@ def rehearse_unadopted_writer(executable, root, envelope, detail, journal, at, b
 
     if case == "expired":
         assert_hold("changed-ended-cause", fault="cause-changed")
-    if faults:
+    if faults == "lost-ack":
         assert case == "success" and binding is not None
         for fault in ("unavailable", "cancelled", "partial-success", "foreign-native-result", "clock-backward",
                       "control-changed", "journal-changed", "source-changed", "precommit-io"):
@@ -4014,8 +4016,8 @@ def rehearse_unadopted_writer(executable, root, envelope, detail, journal, at, b
         lost, trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=93, fault="after-commit")
         assert lost is None
         reply = _invoke_historical_settlement(executable, root, envelope)
-    elif faults == "ack-io":
-        unknown, trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=2, fault="ack-io")
+    elif faults in ("ack-io", "ack-exception"):
+        unknown, trace = _invoke_unadopted_writer(executable, root, envelope, at, expected=2, fault=faults)
         assert unknown == {"status": "SETTLEMENT_REQUIRED", "reason": COMMIT_UNKNOWN} and trace["fault_reached"], (unknown, trace)
         reply = _invoke_historical_settlement(executable, root, envelope)
     else:
@@ -4395,7 +4397,7 @@ def main():
     exercise.add_argument("--unadopted-settlement-proof", choices=("pending-empty", "live", "success", "failure", "hint",
                                                                    "confirmation", "expired", "revoked-product", "revoked-worker"))
     writer_controls = parser.add_mutually_exclusive_group()
-    writer_controls.add_argument("--unadopted-settlement-faults", choices=("lost-ack", "ack-io"))
+    writer_controls.add_argument("--unadopted-settlement-faults", choices=("lost-ack", "ack-io", "ack-exception"))
     writer_controls.add_argument("--unadopted-settlement-receipt", choices=("missing", "mismatched", "no-intake-event"))
     parser.add_argument("--pre-send-closure-faults", action="store_true")
     parser.add_argument("--pre-send-closure-authority", choices=("stop", "expire-prepared", "expire-booked",

@@ -845,10 +845,13 @@ def finalize_ended_private_native(root, source, envelope, worker_grant):
             if result != _settlement_result(receipt, sha, replayed=True):
                 raise Refused(SETTLEMENT_HELD)
             return _settlement_result(receipt, sha, replayed=False)
-    except (OSError, sqlite3.Error, KeyError, TypeError, ValueError, OverflowError, RuntimeError,
-            subprocess.SubprocessError, yaml.YAMLError) as exc:
-        reason = COMMIT_UNKNOWN if committed or getattr(exc, "code", None) == COMMIT_UNKNOWN else SETTLEMENT_HELD
-        return {"status": "SETTLEMENT_REQUIRED", "reason": reason}
+    except Exception as exc:
+        if committed or getattr(exc, "code", None) == COMMIT_UNKNOWN:
+            return {"status": "SETTLEMENT_REQUIRED", "reason": COMMIT_UNKNOWN}
+        if isinstance(exc, (OSError, sqlite3.Error, KeyError, TypeError, ValueError, OverflowError, RuntimeError,
+                            subprocess.SubprocessError, yaml.YAMLError)):
+            return {"status": "SETTLEMENT_REQUIRED", "reason": SETTLEMENT_HELD}
+        raise
 
 
 def settle_private_native(root, source, envelope, worker_grant):
