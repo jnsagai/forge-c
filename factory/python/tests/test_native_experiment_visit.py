@@ -1,4 +1,5 @@
 """Deterministic visit/pin crash and identity controls; no provider execution."""
+import hashlib
 from copy import deepcopy
 from concurrent.futures import ThreadPoolExecutor
 
@@ -214,3 +215,185 @@ def test_distinct_observed_wire_bytes_cannot_join(evidence_root, scope):
     visit.capture(evidence_root, scope, provenance.GATEWAY, raw + b" ", nonce=NONCE)
     with pytest.raises(Refused, match=provenance.RECEIPT_CONFLICT):
         visit.join(evidence_root, scope)
+
+
+def _snapshot(root):
+    return {path.name: (path.read_bytes(), path.stat().st_mode, path.stat().st_mtime_ns)
+            for path in root.iterdir()}
+
+
+def _observe_refused(root, code, **kwargs):
+    before = _snapshot(root)
+    with pytest.raises(Refused, match=code) as caught:
+        visit.observe(root, **kwargs)
+    assert caught.value.code == code and caught.value.detail == ""
+    assert _snapshot(root) == before
+
+
+def test_observe_complete_roster_with_joined_and_unsent_visits(evidence_root, scope):
+    root = evidence_root
+    first = visit.register(root, fields(scope))
+    second = visit.register(root, fields(scope, request_id=next_request()))
+    inspector = visit.register(root, fields(scope, task_key="f" * 64, role="swe3-inspector",
+                                            request_id="structured-request-" + "e" * 32))
+    sender, gateway = [visit.capture(root, first, observer, _wire(first), nonce=NONCE)
+                       for observer in (provenance.SENDER, provenance.GATEWAY)]
+    second_sender = visit.capture(root, second, provenance.SENDER, _wire(second), nonce=NONCE)
+    before = _snapshot(root)
+
+    def row(value, s, g, body):
+        slot = {"schema": visit.VISIT, "scope": value}
+        return {"scope": value, "registration_sha256": digest(slot), "index_sha256": digest(visit._index_for(slot)),
+                "sender_receipt_sha256": s, "gateway_receipt_sha256": g, "body_sha256": body}
+
+    assert visit.observe(root) == {
+        "schema": "forge-c/native-experiment-visit-inventory/1", "job_id": scope["job_id"],
+        "manifest_sha256": scope["manifest_sha256"],
+        "cursors": [{"task_key": item, "sha256": digest(visit.strict_json(
+            before[visit._cursor_name(item)][0]))} for item in (scope["task_key"], inspector["task_key"])],
+        "visits": [row(first, sender, gateway, hashlib.sha256(_wire(first)).hexdigest()),
+                   row(second, second_sender, None, None), row(inspector, None, None, None)]}
+    assert _snapshot(root) == before
+
+
+def test_observe_empty_and_zero_cursor(evidence_root, scope):
+    root = evidence_root
+    empty = visit.observe(root)
+    assert empty["visits"] == empty["cursors"] == []
+    with provenance._directory(root) as (directory, verify):
+        cursor = visit._cursor(directory, root, scope["task_key"], verify, initialize=True)
+    before = _snapshot(root)
+    assert visit.observe(root) == {**empty, "cursors": [{"task_key": scope["task_key"], "sha256": digest(cursor)}]}
+    assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize("cut", ["pending-visit.json", ".visit-cursor-abandoned", ".publish-abandoned"])
+def test_observe_retains_interrupted_publication(evidence_root, cut):
+    (evidence_root / cut).write_bytes(b"unfinished")
+    _observe_refused(evidence_root, visit.INCOMPLETE)
+
+
+@pytest.mark.parametrize("missing,code", [
+    ("cursor", visit.INCOMPLETE), ("earlier-slot", visit.INCOMPLETE), ("earlier-index", visit.INCOMPLETE),
+    ("last-slot", visit.CONFLICT), ("last-index", visit.CONFLICT)])
+def test_observe_missing_roster_leaf(evidence_root, scope, missing, code):
+    root = evidence_root
+    visit.register(root, fields(scope))
+    second = visit.register(root, fields(scope, request_id=next_request()))
+    leaves = {"cursor": visit._cursor_name(scope["task_key"]), "earlier-slot": visit._slot_name(scope["task_key"], 1),
+              "earlier-index": visit._index_name(scope["request_id"]), "last-slot": visit._slot_name(scope["task_key"], 2),
+              "last-index": visit._index_name(second["request_id"])}
+    (root / leaves[missing]).unlink()
+    _observe_refused(root, code)
+
+
+@pytest.mark.parametrize("changed", ["slot", "index", "cursor"])
+def test_observe_corrupt_roster_leaf(evidence_root, scope, changed):
+    root = evidence_root
+    visit.register(root, fields(scope))
+    names = {"slot": visit._slot_name(scope["task_key"], 1), "index": visit._index_name(scope["request_id"]),
+             "cursor": visit._cursor_name(scope["task_key"])}
+    _replace(root / names[changed], b"{}")
+    _observe_refused(root, visit.INVALID)
+
+
+def test_observe_extra_slot(evidence_root, scope):
+    visit.register(evidence_root, fields(scope))
+    extra = {**scope, "visit": 2, "request_id": next_request()}
+    visit.immutable_json(evidence_root / visit._slot_name(scope["task_key"], 2),
+                         {"schema": visit.VISIT, "scope": extra})
+    _observe_refused(evidence_root, visit.CONFLICT)
+
+
+def test_observe_duplicate_cross_task_request(evidence_root, scope):
+    root = evidence_root
+    visit.register(root, fields(scope))
+    second = visit.register(root, fields(scope, task_key="f" * 64, request_id=next_request()))
+    duplicate = {"schema": visit.VISIT, "scope": {**second, "request_id": scope["request_id"]}}
+    _replace(root / visit._slot_name(second["task_key"], 1), canonical(duplicate))
+    _replace(root / visit._index_name(scope["request_id"]), canonical(visit._index_for(duplicate)))
+    cursor_path = root / visit._cursor_name(second["task_key"])
+    cursor = visit.strict_json(cursor_path.read_bytes())
+    cursor["last_registration_sha256"] = digest(duplicate)
+    _replace(cursor_path, canonical(cursor))
+    _observe_refused(root, visit.CONFLICT)
+
+
+def test_observe_changed_same_task_scope(evidence_root, scope):
+    root = evidence_root
+    visit.register(root, fields(scope))
+    second = visit.register(root, fields(scope, request_id=next_request()))
+    changed = {"schema": visit.VISIT, "scope": {**second, "model_sha256": "f" * 64}}
+    _replace(root / visit._slot_name(scope["task_key"], 2), canonical(changed))
+    _replace(root / visit._index_name(second["request_id"]), canonical(visit._index_for(changed)))
+    cursor_path = root / visit._cursor_name(scope["task_key"])
+    cursor = visit.strict_json(cursor_path.read_bytes())
+    cursor["last_registration_sha256"] = digest(changed)
+    _replace(cursor_path, canonical(cursor))
+    _observe_refused(root, visit.CONFLICT)
+
+
+@pytest.mark.parametrize("missing", ["pin", "receipt"])
+def test_observe_missing_original_observer_component(evidence_root, scope, missing):
+    root = evidence_root
+    visit.register(root, fields(scope))
+    visit.capture(root, scope, provenance.SENDER, _wire(scope), nonce=NONCE)
+    leaf = (visit._pin_name(scope["request_id"], provenance.SENDER) if missing == "pin"
+            else provenance._name(scope, provenance.SENDER))
+    (root / leaf).unlink()
+    _observe_refused(root, visit.INCOMPLETE)
+
+
+@pytest.mark.parametrize("extra", ["arbitrary", "orphan-pin", "orphan-receipt", "orphan-index"])
+def test_observe_unexpected_inventory_leaf(evidence_root, scope, extra):
+    root = evidence_root
+    visit.register(root, fields(scope))
+    other = {**scope, "request_id": next_request()}
+    names = {"arbitrary": "unrecognized.json", "orphan-pin": visit._pin_name(next_request(), provenance.SENDER),
+             "orphan-receipt": provenance._name(other, provenance.GATEWAY),
+             "orphan-index": visit._index_name(next_request())}
+    visit.immutable_json(root / names[extra], {})
+    _observe_refused(root, visit.CONFLICT)
+
+
+@pytest.mark.parametrize("changed,code", [("pin", provenance.RECEIPT_INVALID), ("pair", provenance.RECEIPT_CONFLICT)])
+def test_observe_modified_original_receipt_pair(evidence_root, scope, changed, code):
+    root = evidence_root
+    visit.register(root, fields(scope))
+    visit.capture(root, scope, provenance.SENDER, _wire(scope), nonce=NONCE)
+    visit.capture(root, scope, provenance.GATEWAY,
+                  _wire(scope) + (b" " if changed == "pair" else b""), nonce=NONCE)
+    if changed == "pin":
+        path = root / visit._pin_name(scope["request_id"], provenance.SENDER)
+        pin = visit.strict_json(path.read_bytes())
+        pin["receipt_sha256"] = "0" * 64
+        _replace(path, canonical(pin))
+    _observe_refused(root, code)
+
+
+@pytest.mark.parametrize("params", [{"max_entries": 0}, {"max_entries": True}, {"max_entries": 200001},
+                                    {"timeout_s": float("inf")}, {"timeout_s": 0}, {"timeout_s": True},
+                                    {"timeout_s": 10**400}, {"timeout_s": float("nan")}])
+def test_observe_invalid_bounds(evidence_root, params):
+    _observe_refused(evidence_root, visit.INVALID, **params)
+
+
+def test_observe_entry_and_time_bound(evidence_root, scope, monkeypatch):
+    visit.register(evidence_root, fields(scope))
+    _observe_refused(evidence_root, visit.OBSERVATION_BOUND, max_entries=2)
+    clock = iter((0, 0, 2))
+    monkeypatch.setattr(visit.time, "monotonic", lambda: next(clock, 2))
+    _observe_refused(evidence_root, visit.OBSERVATION_BOUND, timeout_s=1)
+
+
+def test_observe_invalid_root(evidence_root):
+    root = evidence_root.parent / "foreign"
+    root.mkdir(mode=0o700)
+    _observe_refused(root, visit.INVALID)
+
+
+def test_observe_nonblocking_conflicting_writer_lock(evidence_root, scope):
+    visit.register(evidence_root, fields(scope))
+    with provenance._directory(evidence_root):
+        _observe_refused(evidence_root, provenance.OBSERVATION_BUSY)
+    assert len(visit.observe(evidence_root)["visits"]) == 1

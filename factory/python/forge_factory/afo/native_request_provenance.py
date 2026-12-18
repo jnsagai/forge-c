@@ -28,6 +28,7 @@ SCOPE_INVALID = "NATIVE_REQUEST_SCOPE_INVALID"
 BODY_INVALID = "NATIVE_REQUEST_BODY_INVALID"
 BINDING_MISMATCH = "NATIVE_REQUEST_BINDING_MISMATCH"
 CUSTODY_INVALID = "NATIVE_REQUEST_CUSTODY_INVALID"
+OBSERVATION_BUSY = "NATIVE_REQUEST_OBSERVATION_BUSY"
 RECEIPT_INVALID = "NATIVE_REQUEST_RECEIPT_INVALID"
 RECEIPT_CONFLICT = "NATIVE_REQUEST_RECEIPT_CONFLICT"
 PEER_MISSING = "NATIVE_REQUEST_PEER_MISSING"
@@ -119,7 +120,7 @@ def _identity(info):
 
 
 @contextmanager
-def _directory(root):
+def _directory(root, *, try_only=False):
     descriptor = None
     try:
         if not isinstance(root, Path) or not root.is_absolute() or root.resolve(strict=True) != root:
@@ -136,7 +137,13 @@ def _directory(root):
                     raise Refused(CUSTODY_INVALID)
 
         verify()
-        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        try:
+            operation = fcntl.LOCK_SH | fcntl.LOCK_NB if try_only else fcntl.LOCK_EX
+            fcntl.flock(descriptor, operation)
+        except BlockingIOError:
+            if try_only:
+                raise Refused(OBSERVATION_BUSY) from None
+            raise
         verify()
         yield Path(f"/proc/self/fd/{descriptor}"), verify
         verify()

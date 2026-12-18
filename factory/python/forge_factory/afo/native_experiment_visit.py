@@ -5,7 +5,10 @@ mission, role or acceptance authority.
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import re
+import time
 from pathlib import Path
 import tempfile
 
@@ -21,6 +24,7 @@ PENDING_NAME = "pending-visit.json"
 INVALID = "NATIVE_EXPERIMENT_VISIT_INVALID"
 CONFLICT = "NATIVE_EXPERIMENT_VISIT_CONFLICT"
 INCOMPLETE = "NATIVE_EXPERIMENT_VISIT_INCOMPLETE"
+OBSERVATION_BOUND = "NATIVE_EXPERIMENT_VISIT_OBSERVATION_BOUND"
 MAX_VISIT = 2147483647
 
 
@@ -312,3 +316,108 @@ def join(root: Path, scope: dict) -> dict:
         _require(all(pin is not None for pin in pins), INCOMPLETE)
         return provenance._join_locked(directory, verify, scope, sender_sha256=pins[0]["receipt_sha256"],
                                        gateway_sha256=pins[1]["receipt_sha256"])
+
+
+def _inventory_row(directory, verify, slot, names):
+    scope = slot["scope"]
+    request_id = scope["request_id"]
+    pins = {}
+    for observer in (provenance.SENDER, provenance.GATEWAY):
+        verify()
+        pin_name = _pin_name(request_id, observer)
+        receipt_name = provenance._name(scope, observer)
+        pin = _pin(directory, scope, observer, slot)
+        raw = provenance._read_leaf(directory / receipt_name)
+        _require((pin is None) == (raw is None), INCOMPLETE)
+        if pin is None:
+            pins[observer] = None
+            continue
+        receipt_sha = hashlib.sha256(raw).hexdigest()
+        receipt = provenance._receipt(raw, receipt_name)
+        _require(receipt_sha == pin["receipt_sha256"] and receipt["scope"] == scope
+                 and receipt["observer"] == observer, provenance.RECEIPT_INVALID)
+        pins[observer] = receipt_sha
+        names.update((pin_name, receipt_name))
+    body_sha = None
+    if all(pins.values()):
+        joined = provenance._join_locked(directory, verify, scope, sender_sha256=pins[provenance.SENDER],
+                                         gateway_sha256=pins[provenance.GATEWAY])
+        body_sha = joined["body_sha256"]
+    return {"scope": scope, "registration_sha256": digest(slot), "index_sha256": digest(_index_for(slot)),
+            "sender_receipt_sha256": pins[provenance.SENDER], "gateway_receipt_sha256": pins[provenance.GATEWAY],
+            "body_sha256": body_sha}
+
+
+def observe(root: Path, *, max_entries: int = 200000, timeout_s: float = 120) -> dict:
+    """Observe the complete protected visit roster without allocating or recovering it."""
+    _require(type(max_entries) is int and 1 <= max_entries <= 200000
+             and type(timeout_s) in (int, float) and 0 < timeout_s <= 120)
+    _require(isinstance(root, Path) and root.is_absolute()
+             and re.fullmatch(r"afo-product-[a-f0-9]{24}", root.name)
+             and re.fullmatch(r"[a-f0-9]{64}-evidence", root.parent.name)
+             and root.parent.parent.name == "qualification-manifests"
+             and root.parent.parent.parent.name == "afo" and root.parent.parent.parent.parent.name == "state")
+    deadline = time.monotonic() + timeout_s
+
+    def check_time():
+        _require(time.monotonic() <= deadline, OBSERVATION_BOUND)
+
+    with provenance._directory(root, try_only=True) as (directory, verify_directory):
+        def verify():
+            check_time()
+            verify_directory()
+
+        actual = set()
+        cursors = set()
+        slots = {}
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                check_time()
+                _require(len(actual) < max_entries, OBSERVATION_BOUND)
+                name = entry.name
+                actual.add(name)
+                _require(name != PENDING_NAME and not name.startswith((".visit-cursor-", ".publish-")), INCOMPLETE)
+                cursor = re.fullmatch(r"cursor-([a-f0-9]{64})\.json", name)
+                slot = re.fullmatch(r"visit-([a-f0-9]{64})-([1-9][0-9]{0,9})\.json", name)
+                if cursor:
+                    cursors.add(cursor[1])
+                elif slot:
+                    ordinal = int(slot[2])
+                    _require(ordinal <= MAX_VISIT, CONFLICT)
+                    slots.setdefault(slot[1], []).append(ordinal)
+
+        expected = set()
+        seen_requests = set()
+        cursor_rows = []
+        visits = []
+        _require(slots.keys() <= cursors, INCOMPLETE)
+        for task_key in sorted(cursors):
+            verify()
+            cursor = _cursor(directory, root, task_key, verify)
+            ordinals = sorted(slots.get(task_key, []))
+            _require(len(ordinals) >= cursor["last_visit"], INCOMPLETE)
+            _require(len(ordinals) == cursor["last_visit"], CONFLICT)
+            expected.add(_cursor_name(task_key))
+            cursor_rows.append({"task_key": task_key, "sha256": digest(cursor)})
+            prior = None
+            for ordinal, actual_ordinal in enumerate(ordinals, start=1):
+                verify()
+                _require(ordinal == actual_ordinal, INCOMPLETE)
+                slot = _slot(directory, root, task_key, ordinal)
+                _require(slot is not None, INCOMPLETE)
+                scope = slot["scope"]
+                static_scope = _static_scope(scope)
+                _require(prior is None or prior == static_scope, CONFLICT)
+                prior = static_scope
+                request_id = scope["request_id"]
+                _require(request_id not in seen_requests, CONFLICT)
+                seen_requests.add(request_id)
+                index = _checked_index(directory, request_id)
+                _require(index is not None, INCOMPLETE)
+                _require(index == _index_for(slot), CONFLICT)
+                expected.update((_slot_name(task_key, ordinal), _index_name(request_id)))
+                visits.append(_inventory_row(directory, verify, slot, expected))
+        _require(expected == actual, CONFLICT)
+        verify()
+        return {"schema": "forge-c/native-experiment-visit-inventory/1", "job_id": root.name,
+                "manifest_sha256": root.parent.name.removesuffix("-evidence"), "cursors": cursor_rows, "visits": visits}
