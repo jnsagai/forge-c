@@ -90,7 +90,6 @@ def _collect(*, job, order, control, eff, document, case, name, line_paths):
 
     arm = case["arms"][name]
     request = local_agent.request_for(order)
-    job_request = {**request, "model": job["model"]}
     files: dict[str, dict[str, bytes]] = {"afo": {}, "line": {}}
     absent = []
 
@@ -326,7 +325,7 @@ RECEIPT_FIELDS = frozenset({"schema", "job_id", "order_id", "manifest_sha256", "
                             "revocation_absent", "captured"})
 SIGNER_LINE = re.compile(r'(\S+)\s+(?:namespaces="[^"]*"\s+)?((?:ssh-|ecdsa-|sk-)\S+)\s+\S+(?:\s.*)?')
 SIGNER_TIME_OPTIONS = ("valid-after", "valid-before", "cert-authority")
-SENT_ROLE = re.compile(r"swe3-(author|inspector)")
+SENT_ROLE = re.compile("swe3-(" + "|".join(map(re.escape, native_experiment_manifest.ROLES)) + ")")
 
 
 def _instant(value):
@@ -418,6 +417,9 @@ def _observe_authority(reader, root, job_id, database_id, acc):
             require(acc._timestamp(value))
             sends.append((_instant(value), request, value))
     sends.sort()
+    # Ties keep the lowest request id for both ends (sorted ascending by instant, then request id).
+    def last_of(items):
+        return min((item for item in items if item[0] == items[-1][0]), key=lambda item: item[1])
     # 3. Custody of D.
     directory = authority_directory(root, job)
     snapshot = _Snapshot(root)
@@ -498,13 +500,13 @@ def _observe_authority(reader, root, job_id, database_id, acc):
         row = rows[request_id]
         match = SENT_ROLE.fullmatch(str(row["role"]))
         require(match is not None and row["model"] == document["roles"][match.group(1)]["model"])
-        by_role[match.group(1)].append((instant, value))
-    calls = [(t0, captured["utc"], None)]
+        by_role[match.group(1)].append((instant, request_id, value))
+    calls = [(t0, None, captured["utc"], None)]
     for role in native_experiment_manifest.ROLES:
         if by_role[role]:
-            calls += [(*by_role[role][0], role), (*by_role[role][-1], role)]
+            calls += [(*by_role[role][0], role), (*last_of(by_role[role]), role)]
     valid_from = native_experiment_manifest._time(document["valid_from_utc"])
-    for instant, value, role in calls:
+    for instant, _request_id, value, role in calls:
         acc._remaining(reader)
         require(valid_from <= instant.timestamp() < arm["mission"]["limits"]["deadline"])
         if role is None:
@@ -551,7 +553,7 @@ def _observe_authority(reader, root, job_id, database_id, acc):
     return {"schema": OBSERVATION_SCHEMA, "job_id": job_id, "outcome": "VERIFIED", "projection": projection,
             "authority_sha256": hashlib.sha256(raw).hexdigest(), "captured": captured,
             "sends": {"count": len(sends), "first": sends[0][2] if sends else None,
-                      "last": sends[-1][2] if sends else None},
+                      "last": last_of(sends)[2] if sends else None},
             "campaign": {"commit": commit, "rel": rel, "sha256": envelope["manifest_sha256"]},
             "grants": {key: {"authorization_id": expected[key]["authorization_id"],
                              "issued_utc": records[key]["issued_utc"], "expires_utc": records[key]["expires_utc"]}

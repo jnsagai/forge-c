@@ -80,6 +80,7 @@ def fx(tmp_path, monkeypatch):
             arm["role_trials"][role] = {"path": f"afo/product-role-trials/{sha}.json", "sha256": sha}
         arm["mission"]["limits"]["deadline"] = (t0 + timedelta(minutes=15)).timestamp()
         doc["expires_utc"] = (t0 + timedelta(minutes=30)).isoformat()
+        doc["valid_from_utc"] = (t0 - timedelta(minutes=1)).isoformat()  # independent of fixture build time
         control = {"authorization_ref": arm["line_control_authorization_id"], "fixture": "job-authority"}
         control_ref = {"path": str(root / "control.json"), "sha256": immutable_json(root / "control.json", control)}
         repo = tmp_path / "campaign"
@@ -119,9 +120,9 @@ def fx(tmp_path, monkeypatch):
     return f
 
 
-def sign(f, ref, policy_sha, runbook, *, expiry=None, base=None):
+def sign(f, ref, policy_sha, runbook, *, expiry=None, base=None, models=None):
     base = base or f.afo
-    models = sorted({"cpu", *(f.doc["roles"][role]["model"] for role in native.ROLES)})
+    models = models or sorted({"cpu", *(f.doc["roles"][role]["model"] for role in native.ROLES)})
     value = {"schema_version": "1.0", "authorization_id": ref, "approver": "fixture",
              "approval_evidence_ref": "fixture:c2a5b", "issued_utc": (f.t0 - timedelta(seconds=5)).isoformat(),
              "expires_utc": (expiry or f.t0 + timedelta(minutes=45)).isoformat(), "policy_sha256": policy_sha,
@@ -213,9 +214,15 @@ def test_verified_projects_exact_result_and_is_read_only(fx):
     assert {key: value["authorization_id"] for key, value in result["grants"].items()} == {
         "control": f.G1, "manifest": f.G2, "line_policy": f.G3,
         **{"role_trial:" + role: "AUTH-JOB-ROLE-" + role for role in native.ROLES}}
-    assert result["grants"]["line_policy"] == {"authorization_id": f.G3,
-                                               "issued_utc": (f.t0 - timedelta(seconds=5)).isoformat(),
-                                               "expires_utc": (f.t0 + timedelta(minutes=12)).isoformat()}
+    issued = (f.t0 - timedelta(seconds=5)).isoformat()
+    long = (f.t0 + timedelta(minutes=45)).isoformat()
+    assert result["grants"] == {
+        "control": {"authorization_id": f.G1, "issued_utc": issued, "expires_utc": long},
+        "manifest": {"authorization_id": f.G2, "issued_utc": issued, "expires_utc": long},
+        **{"role_trial:" + role: {"authorization_id": "AUTH-JOB-ROLE-" + role, "issued_utc": issued,
+                                  "expires_utc": long} for role in native.ROLES},
+        "line_policy": {"authorization_id": f.G3, "issued_utc": issued,
+                        "expires_utc": (f.t0 + timedelta(minutes=12)).isoformat()}}
     assert (result["revoked"], result["publication"]) == ([], "CURRENT")
 
 
@@ -390,3 +397,26 @@ def test_state_directory_must_be_under_the_root(fx, monkeypatch):
     seal(fx)
     monkeypatch.setenv("FORGE_STATE_DIR", str(fx.tmp / "elsewhere"))
     refused(fx, accounting.INVALID)
+
+
+@pytest.mark.parametrize("inspector_sends,outcome", [(False, "VERIFIED"), (True, "INVALID")])
+def test_control_grant_is_checked_under_the_sending_role_model(fx, inspector_sends, outcome):
+    # G1 covers the CPU request and the author only: valid at the seal, refused for an inspector send.
+    sign(fx, fx.G1, fx.arm["policy_sha256"], "line-recovery-014:" + digest(fx.control),
+         models=sorted({"cpu", fx.doc["roles"]["author"]["model"]}))
+    seal(fx)
+    _request(fx, 1, sent_at=_stamp(fx.t0 + timedelta(minutes=1)))
+    if inspector_sends:
+        _request(fx, 2, role="inspector", sent_at=_stamp(fx.t0 + timedelta(minutes=2)))
+        refused(fx, accounting.INVALID)
+    else:
+        assert observe(fx)["outcome"] == "VERIFIED"
+
+
+def test_tied_last_send_reports_the_lowest_request_id(fx):
+    seal(fx)
+    tie = _stamp(fx.t0 + timedelta(minutes=3))
+    first = _request(fx, 1, sent_at=_stamp(fx.t0 + timedelta(minutes=1)))[0]
+    later = sorted([_request(fx, 3, sent_at=tie)[0], _request(fx, 2, role="inspector", sent_at=tie)[0]])
+    assert first < later[0]
+    assert observe(fx)["sends"] == {"count": 3, "first": _stamp(fx.t0 + timedelta(minutes=1)), "last": tie}
