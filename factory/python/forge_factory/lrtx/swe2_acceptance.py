@@ -43,11 +43,15 @@ def identity(value):
     return sha256_bytes(canonical_json(value))
 
 
+def record_bytes(value):
+    return canonical_json(value) + b"\n"
+
+
 def write(path, value):
     with NamedTemporaryFile(dir=path.parent, delete=False) as staged:
         pending = Path(staged.name)
         try:
-            staged.write(canonical_json(value) + b"\n")
+            staged.write(record_bytes(value))
             staged.close()
             pending.replace(path)
         finally:

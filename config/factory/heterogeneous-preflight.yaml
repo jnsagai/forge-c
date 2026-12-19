@@ -1,0 +1,9 @@
+schema: forge-c/heterogeneous-preflight-policy/1
+enabled: false
+workers: 1
+reserved_cores: 4
+minimum_available_mib: 16384
+maximum_load_fraction: 0.75
+checks_per_cycle: 16
+deadline_seconds: 120
+maximum_failures: 3

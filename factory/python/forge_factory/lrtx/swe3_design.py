@@ -4515,7 +4515,7 @@ def state_inventory_issues(names, operations, functions):
             for name in sorted(set(names) & nonstates)]
 
 
-def render_diagram(text):
+def render_diagram(text, *, pinned_tool=None):
     """Render a single self-contained diagram under PlantUML's secure profile."""
     lines = text.strip().splitlines()
     if (
@@ -4527,6 +4527,15 @@ def render_diagram(text):
         or re.search(r"(?im)^\s*!|\[\[|<img:|%[a-z_]+\(", text)
     ):
         raise ValueError("SWE3_DIAGRAM_NEEDS_ONE_SELF_CONTAINED_VIEW")
+    if pinned_tool is not None:
+        command, descriptors = pinned_tool
+        run = subprocess.run([*command, "-failfast2", "-tsvg", "-pipe"], input=text.encode(),
+                             capture_output=True, pass_fds=descriptors, timeout=100)
+        if run.returncode:
+            raise ValueError("SWE3_PLANTUML_RENDER_FAILED:" + run.stderr.decode(errors="replace").strip()[-320:])
+        if b"<svg" not in run.stdout:
+            raise ValueError("SWE3_PLANTUML_NO_SVG")
+        return run.stdout
     jar = plantuml_jar()
     if jar is None:
         raise RuntimeError("PLANTUML_JAR_MISSING")

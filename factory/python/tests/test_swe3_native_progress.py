@@ -1,6 +1,9 @@
 import json
+import os
 import runpy
 import sqlite3
+import stat
+from pathlib import Path
 
 import pytest
 from forge_factory.common import REPO_ROOT
@@ -211,6 +214,29 @@ def test_external_gap_binds_both_native_events_and_preserves_partial_counts(tmp_
     change = {"native_event": fault, "step": "independent_review", "fabro_run_id": "R", "issue": "SWE3_NATIVE_WATCHDOG"}
     assert control["matches_failure"](root, change, gap["reason"], fault)
     assert not control["matches_failure"](root, change, gap["reason"], {**fault, "id": "other-run"})
+
+
+def test_legacy_watchdog_gap_and_blocked_status_are_synced(tmp_path, monkeypatch):
+    control = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))
+    prior = tmp_path / "WO-TEST"
+    root = prior / "detailed-design"
+    tasks.save(root / "order.json", {"work_order": prior.name, "input_receipt": "sealed"})
+    tasks.save(root / "status.json", {"work_order": prior.name, "state": "RUNNING", "stage": "independent_review"})
+    fault = {"run": "R", "step": "independent_review", "idle_seconds": 10, "id": "timeout", "at": "2026-01-01T00:00:00Z"}
+    synced = []
+    fsync = os.fsync
+
+    def observe(fd):
+        synced.append((os.fstat(fd).st_mode, os.readlink(f"/proc/self/fd/{fd}")))
+        fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", observe)
+    control["record_native_gap"](prior, fault)
+    monkeypatch.setattr(os, "fsync", fsync)
+    assert tasks.read(root / "status.json")["state"] == "BLOCKED"
+    files = [path for mode, path in synced if stat.S_ISREG(mode) and Path(path).parent == root]
+    assert len(files) == 2, synced
+    assert any(stat.S_ISDIR(mode) and path == str(root) for mode, path in synced)
 
 
 def test_native_stage_rejects_a_module_profile_substitution(tmp_path, monkeypatch):
