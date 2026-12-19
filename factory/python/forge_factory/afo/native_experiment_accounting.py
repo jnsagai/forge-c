@@ -16,6 +16,10 @@ import sqlite3
 import stat
 import time
 
+import jsonschema
+import yaml
+
+from ..common import state_dir
 from ..fabro.private_observation import RUN_ID
 from ..lrtx import provider_process
 from ..lrtx.request_measurement import MAX_REQUEST_BYTES, METHOD
@@ -25,7 +29,7 @@ from .durable import Refused, canonical, digest, strict_json, validate
 from .execution_lifecycle import Executions, TERMINAL_NATIVE
 from .private_prepared_launch import _Snapshot
 from .product_job import _job_id
-from .queue import QueueError, ReadSnapshot, Store, order_id_for
+from .queue import ATTEMPT_EDGES, QueueError, ReadSnapshot, Store, order_id_for
 
 INVALID = "NATIVE_EXPERIMENT_ACCOUNTING_INVALID"
 INCOMPLETE = "NATIVE_EXPERIMENT_ACCOUNTING_INCOMPLETE"
@@ -126,7 +130,7 @@ def _evidence(connection, job_id, kind, check):
     return value
 
 
-def _product_context(connection, snapshot, root, job_id, check):
+def _product_context(connection, snapshot, root, job_id, check, *, check_binding=True):
     job = _decode(_row(connection, "SELECT record FROM afo_product_jobs WHERE job_id=?", (job_id,), check)["record"])
     _require(job["job_id"] == job_id == _job_id(job["attempt_id"]) and job["profile"] == "cpu"
              and job["work_class"] == "PRODUCT" and bool(job["line_origin"])
@@ -153,11 +157,11 @@ def _product_context(connection, snapshot, root, job_id, check):
     workspace = root / "state/workorders" / work_order / "workspace"
     binding = workspace / ".forge-run/durable-binding.json"
     _require(job["workspace"] == str(workspace) and job["binding"] == str(binding))
-    check()
-    raw = snapshot.read(binding, limit=16384, optional=True, mode=0o400, code=INVALID)
-    _require(raw is not None, INCOMPLETE)
-    _require(_decode(raw) == {key: job[key] for key in ("job_id", "nonce", "mission_id", "order_id",
-                                                       "attempt_id", "operations_epoch")})
+    if check_binding:
+        check()
+        raw = snapshot.read(binding, limit=16384, optional=True, mode=0o400, code=INVALID)
+        _require(raw is not None, INCOMPLETE)
+        _require(_decode(raw) == {key: job[key] for key in BINDING_FIELDS})
     source_path = workspace.parent / "grouped-source.json"
     _require(arm["grouped_source_ref"]["path"] == str(source_path))
     source = _sealed(snapshot, source_path, arm["grouped_source_ref"]["sha256"], check=check)
@@ -238,7 +242,7 @@ def _launch_command(connection, snapshot, root, job, arm, envelope, check):
     return command
 
 
-def _execution(reader, connection, job, attempt, outbox, check):
+def _liveness(connection, job, check):
     job_id = job["job_id"]
     row = _row(connection, "SELECT * FROM afo_execution_liveness WHERE job_id=?", (job_id,), check)
     execution = _decode(row["record"])
@@ -247,6 +251,12 @@ def _execution(reader, connection, job, attempt, outbox, check):
     _require((row["execution_id"], row["mission_id"], execution["execution_id"], execution["job_id"],
               execution["mission_id"], execution["launch_nonce"])
              == (expected_id, job["mission_id"], expected_id, job_id, job["mission_id"], job["nonce"]))
+    return execution
+
+
+def _execution(reader, connection, job, attempt, outbox, check):
+    job_id = job["job_id"]
+    execution = _liveness(connection, job, check)
     ids = execution["native_run_ids"]
     _require(len(set(ids)) == len(ids) and all(RUN_ID.fullmatch(rid) for rid in ids))
     run_id = ids[0] if execution["identity_state"] == "CONFIRMED" and len(ids) == 1 else None
@@ -652,6 +662,24 @@ PRODUCT_JOB = re.compile(r"afo-product-[a-f0-9]{24}")
 NOTE_ENTRY_LIMIT = 200000
 NOTE_BYTE_LIMIT = 256 * 1024 * 1024
 
+# C2a.6: read-only arm request accounting aggregation (native-experiment-accounting.md, contract revision 3).
+ARM_SCHEMA = "forge-c/native-experiment-arm-requests/1"
+BINDING_FIELDS = ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")  # dispatch.py:206-208
+STRUCTURED_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_:-]{0,95}")  # the literal at lrtx/structured.py:555 and :628
+ROW_REASONS = ("MISSING_REQUEST_METADATA", "NATIVE_CLOSURE_UNPROVEN", "NATIVE_INSTANCE_UNPROVEN",
+               "PROVIDER_EFFECT_UNPROVEN", "PROVIDER_USAGE_UNKNOWN", "REQUEST_NOT_QUIESCENT")  # C2a.2 refinement 6
+ARM_INVALID_REASONS = ("BINDING_FOREIGN", "FOREIGN_MISSION_EXECUTION", "FOREIGN_REQUEST", "JOB_OBSERVATION_INVALID",
+                       "NOTE_EFFECT_CONFLICT", "NOTE_REFUSAL_CONFLICT", "NOTES_INVALID", "OTHER_JOB_NOTE_CONFLICT")
+ARM_INCOMPLETE_REASONS = ("ATTEMPT_NOT_TERMINAL", "AUTHORITY_UNVERIFIED", "JOB_LAUNCH_UNSETTLED", "JOB_NOT_DISPATCHED",
+                          "JOB_UNOBSERVED", "NO_PRODUCT_JOB", "NON_PRODUCT_MISSION_EXECUTION", "NOTE_ABSENT",
+                          "NOTES_UNOBSERVED", "ORDER_NOT_TERMINAL", "OTHER_JOB_NOTE_UNVERIFIED", "RECOVERY_ATTEMPT",
+                          *ROW_REASONS)
+ARM_LEVEL_REASONS = ("ATTEMPT_NOT_TERMINAL", "BINDING_FOREIGN", "FOREIGN_MISSION_EXECUTION", "FOREIGN_REQUEST",
+                     "NO_PRODUCT_JOB", "NON_PRODUCT_MISSION_EXECUTION", "ORDER_NOT_TERMINAL", "RECOVERY_ATTEMPT")
+MAPPED = (QueueError, sqlite3.Error, Refused, FileNotFoundError, OSError, ValueError, KeyError, TypeError, AttributeError,
+          RecursionError, OverflowError, yaml.YAMLError, jsonschema.exceptions.ValidationError,
+          jsonschema.exceptions.SchemaError)
+
 
 def _read_note(path, task, match, before):
     """Read one note whose pre-read lstat passed; a change during the read is INCOMPLETE, a bad note INVALID."""
@@ -806,3 +834,429 @@ def observe_job_notes(root: Path, work_order: str, projection: dict, *, max_entr
         raise Refused(INCOMPLETE) from None
     except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
         raise Refused(INVALID) from None
+
+
+# C2a.6: read-only arm request accounting aggregation (native-experiment-accounting.md, contract revision 3).
+def _refusal_code(exc, reader):
+    """Map one exception exactly as the C2a.2 chain, plus the YAML and JSON Schema types C2a.5b catches."""
+    if isinstance(exc, QueueError):
+        if exc.code in ("OBSERVATION_SNAPSHOT_BOUND_EXCEEDED", "OBSERVATION_SNAPSHOT_NOT_CURRENT"):
+            return BOUND
+        return INCOMPLETE if exc.code == "OBSERVATION_DATABASE_UNAVAILABLE" else INVALID
+    if isinstance(exc, sqlite3.Error):
+        error = getattr(exc, "sqlite_errorcode", None)
+        if error in (sqlite3.SQLITE_INTERRUPT, sqlite3.SQLITE_TOOBIG) or time.monotonic() > reader.deadline:
+            return BOUND
+        if error in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED, sqlite3.SQLITE_CANTOPEN):
+            return INCOMPLETE
+        return INVALID
+    if isinstance(exc, Refused):
+        if exc.code in (INVALID, INCOMPLETE, BOUND, provenance.OBSERVATION_BUSY, visit.OBSERVATION_BOUND):
+            return exc.code
+        return INCOMPLETE if exc.code == visit.INCOMPLETE else INVALID
+    if isinstance(exc, FileNotFoundError):
+        return INCOMPLETE
+    if isinstance(exc, MAPPED):
+        return INVALID
+    raise exc  # Any other exception type is not caught.
+
+
+def _not_started_job(reader, connection, snapshot, root, jid, *, is_owner, case_id, arm_name, check):
+    """Prove a local launch that made no provider request (C2a.6 step 7, checks 1-9)."""
+    from . import native_experiment_adapter as adapter
+
+    # 1. Every C2a.2 identity check; the binding only for its owner.
+    job, document, case, name, arm, source, attempt, outbox, wrapper = _product_context(
+        connection, snapshot, root, jid, check, check_binding=is_owner)
+    _require((case["case_id"], name) == (case_id, arm_name))
+    # 2.
+    execution = _liveness(connection, job, check)
+    # 3.
+    proof = _evidence(connection, jid, "LAUNCH_NOT_STARTED", check)
+    _require(proof is not None and proof["kind"] == "LOCAL_LAUNCH_NOT_STARTED")
+    _validate_terminal_proof(proof, execution)
+    # 4.
+    terminal = _evidence(connection, jid, "NATIVE_TERMINAL", check)
+    quiet = _evidence(connection, jid, "QUIESCENCE", check)
+    _require(all(value is None or value == proof for value in (terminal, quiet)))
+    _require(quiet is not None, INCOMPLETE)
+    # 5.
+    _require(_evidence(connection, jid, "PRODUCT_NATIVE_SUBMIT_INTENT", check) is None)
+    # 6.
+    _require(execution["execution_liveness"] == "NOT_STARTED" and execution["resource_lease"] == "RELEASED", INCOMPLETE)
+    check()
+    holder = connection.execute("SELECT holder FROM afo_resource_ownership WHERE resource='inference'").fetchone()
+    _require(holder is None or holder["holder"] != jid, INCOMPLETE)
+    # 7.
+    _require(attempt.get("fabro_run_id") is None and outbox["state"] != "ACKED" and outbox["ack_ref"] is None)
+    _require(attempt["state"] not in ("DISPATCH_PENDING", "UNKNOWN"), INCOMPLETE)
+    _require(attempt["state"] in ("FAILED", "CANCELLED"))
+    # 8.
+    _require(_ledger(connection, job, check) == {}
+             and all(not values for values in _request_evidence(connection, jid, check).values()))
+    # 9. An empty or absent evidence directory; step 11 rechecks both.
+    directory = adapter.evidence_directory(root, job)
+    check()
+    absent_directory = None
+    with snapshot.directory(directory, optional=True, code=INVALID) as fd:
+        if fd is not None:
+            names = tuple(sorted(os.listdir(fd)))
+            _require(names == ())
+            snapshot.directory_listings[directory] = names
+        else:
+            absent_directory = directory
+    return {"failure_type": proof["failure_type"], "execution_sha256": digest(execution), "proof_sha256": digest(proof),
+            "mission_reserved_tokens": wrapper["reserved_tokens"], "mission_charged_tokens": wrapper["charge"],
+            "absent_directory": absent_directory}
+
+
+def _cross_check(row, entry):
+    """Rules X0-X5: a NOTED entry's typed refusal and transport outcome against its request row (pure)."""
+    code, failure = entry["refusal_code"], entry["transport_failure"]
+    # X0: the only writers' types and grammar; a failure stops here.
+    if not ((code is None or (type(code) is str and STRUCTURED_CODE.fullmatch(code)))
+            and (failure is None or (type(failure) is str and failure.isidentifier()))):
+        return {"NOTE_REFUSAL_CONFLICT"}
+    reasons = set()
+    # X1
+    if (code is not None and failure is not None) or (entry["result"] == "VALID" and (code is not None or failure is not None)):
+        reasons.add("NOTE_REFUSAL_CONFLICT")
+    # X2
+    if code is None and failure is None and row["effect"] not in ("SENT_MEASURED", "SENT_UNKNOWN"):
+        reasons.add("NOTE_EFFECT_CONFLICT")
+    # X3
+    if code is not None and code.startswith("admission_") and not (
+            row["effect"] == "NOT_SENT" and row["ledger_sha256"] is None and row["gateway_receipt_sha256"] is None):
+        reasons.add("NOTE_EFFECT_CONFLICT")
+    # X4
+    if entry["result"] == "WAITING_FOR_GATEWAY" and code != "admission_wait_timeout":
+        reasons.add("NOTE_REFUSAL_CONFLICT")
+    # X5
+    if row["refusal_code"] is not None and row["sender_receipt_sha256"] is not None:
+        status = 400 if row["refusal_code"] in ("CAPABILITY_LIMIT", "COMPUTE_CONTEXT_DOES_NOT_FIT") else 429
+        allowed = {"HTTP_" + str(status), "HTTP_500"} | (
+            {row["refusal_code"]} if STRUCTURED_CODE.fullmatch(row["refusal_code"]) else set())
+        if not (entry["result"] == "REVISE" and (failure is not None or code in allowed)):
+            reasons.add("NOTE_REFUSAL_CONFLICT")
+    return reasons
+
+
+def _native_job(reader, root, jid, *, order_id, ref, case, name, work_order, database_id):
+    """Step 8 (and step 9 for a CLOSED projection) for the binding owner; returns the entry fields it sets."""
+    from . import native_experiment_authority as authority
+
+    out = {"job_class": None, "projection": None, "notes": None, "authority": None, "authority_state": None,
+           "reasons": set()}
+    _remaining(reader)
+    try:
+        result = authority.observe_job_authority(reader, root, jid, database_id=database_id)
+    except Refused as exc:
+        if exc.code == INVALID:
+            return {**out, "authority_state": "INVALID", "job_class": "INVALID", "reasons": {"JOB_OBSERVATION_INVALID"}}
+        if exc.code != INCOMPLETE:
+            raise
+        out["authority_state"] = "INCOMPLETE"
+        _remaining(reader)
+        try:
+            projection = observe_job_requests(reader, root, jid, database_id=database_id)
+        except Refused as inner:
+            if inner.code == INVALID:
+                return {**out, "job_class": "INVALID", "reasons": {"JOB_OBSERVATION_INVALID"}}
+            if inner.code == INCOMPLETE:
+                return {**out, "job_class": "UNOBSERVED", "reasons": {"JOB_UNOBSERVED"}}
+            raise
+        out["reasons"].add("AUTHORITY_UNVERIFIED")
+    else:
+        out.update(authority=result, authority_state="VERIFIED")
+        projection = result["projection"]
+    reasons = out["reasons"]
+    if ((projection["job_id"], projection["order_id"], projection["manifest_sha256"], projection["case_id"],
+         projection["arm"]) != (jid, order_id, ref["sha256"], case["case_id"], name)):
+        reasons.add("JOB_OBSERVATION_INVALID")
+        return {**out, "job_class": "INVALID"}
+    if projection["closure"] != "CLOSED":
+        reasons.add("NATIVE_CLOSURE_UNPROVEN")
+    for row in projection["requests"]:
+        reasons.update(row["reasons"])
+    out.update(job_class="OBSERVED", projection=projection)
+    if projection["closure"] != "CLOSED":
+        return out
+    # Step 9: notes, then the typed-refusal cross-check.
+    try:
+        notes = observe_job_notes(root, work_order, projection, max_entries=NOTE_ENTRY_LIMIT,
+                                  max_bytes=NOTE_BYTE_LIMIT, timeout_s=_remaining(reader))
+    except Refused as exc:
+        if exc.code == INVALID:
+            reasons.add("NOTES_INVALID")
+        elif exc.code == INCOMPLETE:
+            reasons.add("NOTES_UNOBSERVED")
+        else:
+            raise
+        return out
+    if [entry["request_id"] for entry in notes["notes"]] != [row["request_id"] for row in projection["requests"]]:
+        reasons.add("NOTES_INVALID")
+        return out
+    for row, entry in zip(projection["requests"], notes["notes"]):
+        if entry["note_outcome"] == "ABSENT":
+            reasons.add("NOTE_ABSENT")
+        elif entry["note_outcome"] == "NOTED":
+            reasons.update(_cross_check(row, entry))
+    out["notes"] = notes
+    return out
+
+
+def _role_totals(rows):
+    def count(predicate):
+        return sum(1 for row in rows if predicate(row))
+
+    measured = [row for row in rows if row["effect"] == "SENT_MEASURED"]
+    unknown = [row for row in rows if row["effect"] in ("SENT_UNKNOWN", "EFFECT_UNPROVEN")]
+    codes = {}
+    for row in rows:
+        if row["refusal_code"] is not None:
+            codes[row["refusal_code"]] = codes.get(row["refusal_code"], 0) + 1
+    sent_unknown = count(lambda row: row["effect"] == "SENT_UNKNOWN")
+    effect_unproven = count(lambda row: row["effect"] == "EFFECT_UNPROVEN")
+    return {"requests": len(rows), "not_sent": count(lambda row: row["effect"] == "NOT_SENT"),
+            "sent_measured": len(measured), "sent_unknown": sent_unknown, "effect_unproven": effect_unproven,
+            "input_tokens": sum(row["input_tokens"] for row in measured),
+            "output_tokens": sum(row["output_tokens"] for row in measured),
+            "reported_tokens": sum(row["reported_tokens"] for row in measured),
+            "cached_tokens": sum(row["cached_tokens"] for row in measured if row["cached_tokens"] is not None),
+            "cached_unreported": sum(1 for row in measured if row["cached_tokens"] is None),
+            "unknown_usage": sent_unknown + effect_unproven,
+            "unknown_charged_tokens": sum(row["charged_tokens"] for row in unknown if row["charged_tokens"] is not None),
+            "unknown_unbounded": count(lambda row: row["effect"] == "EFFECT_UNPROVEN" and row["charged_tokens"] is None),
+            "reserved_tokens": sum(row["reserved_tokens"] for row in rows if row["reserved_tokens"] is not None),
+            "charged_tokens": sum(row["charged_tokens"] for row in rows if row["charged_tokens"] is not None),
+            "refusals": sum(codes.values()), "refusal_codes": dict(sorted(codes.items())),
+            "pre_registration_refusals": count(lambda row: row["visit"] is None),
+            "notes_absent": count(lambda row: row["note_outcome"] == "ABSENT"),
+            "note_refusals": count(lambda row: row["note_refusal_code"] is not None),
+            "note_transport_failures": count(lambda row: row["note_transport_failure"] is not None)}
+
+
+def _combine(arm_reasons: set[str], entries: list[dict]) -> dict:
+    """Steps 10 and 12: depends only on its arguments and never mutates them."""
+    arm_reasons = set(arm_reasons)
+    entries = [{**entry, "reasons": set(entry["reasons"])} for entry in entries]
+    # 1. One projection.
+    _require(sum(entry["projection"] is not None for entry in entries) <= 1)
+    # 2. Other-job notes.
+    classes = {entry["job_id"]: entry["job_class"] for entry in entries}
+    for entry in entries:
+        if entry["notes"] is None:
+            continue
+        for other in entry["notes"]["other_job_notes"]:
+            entry["reasons"].add("OTHER_JOB_NOTE_UNVERIFIED" if classes.get(other["native_job_id"]) == "UNOBSERVED"
+                                 else "OTHER_JOB_NOTE_CONFLICT")
+    # 3. Per-request projections, totals and the digest.
+    requests = []
+    for entry in entries:
+        projection, notes = entry["projection"], entry["notes"]
+        if projection is None:
+            continue
+        for index, row in enumerate(projection["requests"]):
+            note = notes["notes"][index] if notes is not None else None
+            requests.append({**row, "job_id": entry["job_id"], "attempt_id": entry["attempt_id"],
+                             "note_outcome": note["note_outcome"] if note is not None else "UNOBSERVED",
+                             "note_sha256": note["note_sha256"] if note is not None else None,
+                             "note_result": note["result"] if note is not None else None,
+                             "note_refusal_code": note["refusal_code"] if note is not None else None,
+                             "note_transport_failure": note["transport_failure"] if note is not None else None})
+    requests.sort(key=lambda row: row["request_id"])
+    roles = {role: _role_totals([row for row in requests if row["role"] == "swe3-" + role])
+             for role in ("author", "inspector")}
+    total = {key: roles["author"][key] + roles["inspector"][key] for key in roles["author"] if key != "refusal_codes"}
+    codes = dict(roles["author"]["refusal_codes"])
+    for code, number in roles["inspector"]["refusal_codes"].items():
+        codes[code] = codes.get(code, 0) + number
+    total["refusal_codes"] = dict(sorted(codes.items()))
+    totals = {**roles, "all": {key: total[key] for key in roles["author"]}}
+    # 4. jobs.
+    jobs = []
+    for entry in entries:
+        projection, notes, authority, started = (entry["projection"], entry["notes"], entry["authority"],
+                                                 entry["not_started"])
+        jobs.append({
+            "job_id": entry["job_id"], "attempt_id": entry["attempt_id"], "job_class": entry["job_class"],
+            "binding_owner": entry["binding_owner"],
+            "closure": projection["closure"] if projection is not None else None,
+            "accounting_complete": projection["accounting_complete"] if projection is not None else None,
+            "projection_sha256": digest(projection) if projection is not None else None,
+            "notes_sha256": digest(notes) if notes is not None else None,
+            "authority": entry["authority_state"],
+            "authority_sha256": authority["authority_sha256"] if authority is not None else None,
+            "publication": authority["publication"] if authority is not None else None,
+            "revoked": authority["revoked"] if authority is not None else [],
+            "launch_failure_type": started["failure_type"] if started is not None else None,
+            "execution_sha256": (projection["execution_sha256"] if projection is not None
+                                 else started["execution_sha256"] if started is not None else None),
+            "not_started_proof_sha256": started["proof_sha256"] if started is not None else None,
+            **{key: (projection[key] if projection is not None else started[key] if started is not None else None)
+               for key in ("mission_reserved_tokens", "mission_charged_tokens")},
+            "reasons": sorted(entry["reasons"])})
+    revoked = sorted(set().union(*(job["revoked"] for job in jobs)))
+    publication = ("REVOKED" if revoked else
+                   "CURRENT" if any(entry["authority_state"] == "VERIFIED" for entry in entries) else None)
+    # 5. Reasons and outcome.
+    reasons = sorted(arm_reasons | set().union(*(entry["reasons"] for entry in entries)))
+    outcome = ("INVALID" if set(reasons) & set(ARM_INVALID_REASONS) else "INCOMPLETE" if reasons else "ELIGIBLE")
+    return {"jobs": jobs, "requests": requests, "requests_sha256": digest(requests), "totals": totals,
+            "revoked": revoked, "publication": publication, "reasons": reasons, "outcome": outcome}
+
+
+def observe_arm_requests(reader: ReadSnapshot, root: Path, manifest_ref: dict, work_order: str, *,
+                         database_id: tuple[int, int]) -> dict:
+    """Aggregate the request accounting of one native experiment arm (read-only; not qualification)."""
+    try:
+        return _observe_arm(reader, root, manifest_ref, work_order, database_id)
+    except MAPPED as exc:
+        raise Refused(_refusal_code(exc, reader)) from None
+
+
+def _observe_arm(reader, root, manifest_ref, work_order, database_id):
+    def check():
+        _remaining(reader)
+
+    # 0. Inputs.
+    _require(isinstance(reader, ReadSnapshot) and reader.path == _queue_path(root)
+             and reader.remaining_rows <= 200000 and reader.remaining_bytes <= 256 * 1024 * 1024
+             and reader.timeout_s <= 120 and database_identity(root) == database_id)
+    _require(state_dir().resolve() == (root / "state").resolve())
+    _require(type(work_order) is str)
+    ref = manifest.validate_ref(manifest_ref)
+    # 1. Manifest and arm.
+    document = manifest.load(ref, root)
+    arms = [(case, name, arm) for case in document["cases"] for name, arm in case["arms"].items()
+            if arm["work_order"] == work_order]
+    _require(len(arms) == 1)
+    case, name, arm = arms[0]
+    order_id = order_id_for("line-local", work_order)
+    mission_id = arm["mission"]["mission_id"]
+    # 2. Order and mission link.
+    connection = reader.connect()
+    order = _row(connection, "SELECT * FROM afo_work_orders WHERE order_id=?", (order_id,), check)
+    _require((order["request_id"], order["tenant_scope"], order["launch_scope"]) == (work_order, "line-local", None))
+    link = _row(connection, "SELECT mission_id FROM afo_mission_orders WHERE order_id=?", (order_id,), check)
+    _require(link["mission_id"] == mission_id)
+    # 3. Attempts and jobs.
+    arm_reasons = set()
+    check()
+    rows = connection.execute("SELECT attempt_id,seq,state,record FROM afo_attempts WHERE order_id=? ORDER BY seq",
+                              (order_id,)).fetchall()
+    attempts, jobs = [], []
+    for row in rows:
+        check()
+        record = _decode(row["record"], sealed=False)
+        contracts.require("attempt", record)
+        _require(row["attempt_id"] == order_id + "-a" + str(row["seq"])
+                 and (record["attempt_id"], record["order_id"], record["attempt_seq"], record["state"])
+                 == (row["attempt_id"], order_id, row["seq"], row["state"]))
+        recovery_plan_id = record.get("recovery_plan_id")
+        recovery = recovery_plan_id is not None
+        if recovery:
+            arm_reasons.add("RECOVERY_ATTEMPT")
+        jid = _job_id(row["attempt_id"])
+        found = connection.execute("SELECT record FROM afo_product_jobs WHERE job_id=?", (jid,)).fetchone()
+        if found is not None:
+            job = _decode(found["record"])
+            _require(job["job_id"] == jid and job["order_id"] == order_id and job["native_experiment_ref"] == ref)
+            jobs.append((row, recovery, jid, job))
+        attempts.append({"attempt_id": row["attempt_id"], "seq": row["seq"], "state": row["state"],
+                         "recovery_plan_id": recovery_plan_id, "job_id": jid if found is not None else None,
+                         "job_class": None})
+    # 4. Mission executions and mission ledger.
+    job_ids = {jid for _, _, jid, _ in jobs}
+    check()
+    executions = connection.execute("SELECT identity,kind FROM afo_mission_executions WHERE mission_id=?",
+                                    (mission_id,)).fetchall()
+    other = set()
+    for execution in executions:
+        if execution["kind"] == "PRODUCT":
+            if execution["identity"] not in job_ids:
+                arm_reasons.add("FOREIGN_MISSION_EXECUTION")
+        else:
+            arm_reasons.add("NON_PRODUCT_MISSION_EXECUTION")
+            other.add(execution["identity"])
+    check()
+    ledger_jobs = connection.execute("SELECT request_id,job_id FROM afo_request_ledger WHERE mission_id=?",
+                                     (mission_id,)).fetchall()
+    if any(row["job_id"] not in job_ids and row["job_id"] not in other for row in ledger_jobs):
+        arm_reasons.add("FOREIGN_REQUEST")
+    # 5. Terminality.
+    if order["state"] not in contracts.fsm()["order_terminal"]:
+        arm_reasons.add("ORDER_NOT_TERMINAL")
+    if any(row["state"] in ATTEMPT_EDGES for row in rows):
+        arm_reasons.add("ATTEMPT_NOT_TERMINAL")
+    if not jobs:
+        arm_reasons.add("NO_PRODUCT_JOB")
+    # 6. Binding owner.
+    owner, snapshot = None, None
+    if jobs:
+        snapshot = _Snapshot(root)
+        path = root / "state/workorders" / work_order / "workspace/.forge-run/durable-binding.json"
+        check()
+        raw = snapshot.read(path, limit=16384, optional=True, mode=0o400, code=INVALID)
+        if raw is not None:
+            binding = _decode(raw)
+            matches = [jid for _, _, jid, job in jobs
+                       if {key: job[key] for key in BINDING_FIELDS if key in job} == binding]
+            if matches:
+                owner = matches[0]
+            else:
+                arm_reasons.add("BINDING_FOREIGN")
+    # 7-9. Per-job class, native observation and notes.
+    entries = []
+    for row, recovery, jid, job in jobs:
+        check()
+        entry = {"job_id": jid, "attempt_id": row["attempt_id"], "job_class": None, "binding_owner": jid == owner,
+                 "projection": None, "notes": None, "authority": None, "authority_state": None, "not_started": None,
+                 "reasons": set()}
+        entries.append(entry)
+        if recovery:  # (a)
+            entry["job_class"] = "UNOBSERVED"
+            continue
+        try:
+            if _evidence(connection, jid, "LAUNCH_NOT_STARTED", check) is not None:  # (b)
+                entry["not_started"] = _not_started_job(reader, connection, snapshot, root, jid, is_owner=jid == owner,
+                                                        case_id=case["case_id"], arm_name=name, check=check)
+                entry["job_class"] = "NOT_STARTED"
+            elif jid == owner:  # (c)
+                entry.update(_native_job(reader, root, jid, order_id=order_id, ref=ref, case=case, name=name,
+                                         work_order=work_order, database_id=database_id))
+            else:
+                terminal = _evidence(connection, jid, "NATIVE_TERMINAL", check)
+                entry["job_class"] = "UNOBSERVED"
+                if terminal is not None and terminal["kind"] == "NOT_DISPATCHED":  # (d)
+                    entry["reasons"].add("JOB_NOT_DISPATCHED")
+                else:  # (e)
+                    entry["reasons"].add("JOB_LAUNCH_UNSETTLED")
+        except MAPPED as exc:
+            code = _refusal_code(exc, reader)
+            if code == INVALID:
+                entry.update(job_class="INVALID", reasons={"JOB_OBSERVATION_INVALID"})
+            elif code == INCOMPLETE:
+                entry.update(job_class="UNOBSERVED", reasons={"JOB_UNOBSERVED"})
+            else:
+                raise Refused(code) from None
+    classes = {entry["job_id"]: entry["job_class"] for entry in entries}
+    for attempt in attempts:
+        attempt["job_class"] = classes.get(attempt["job_id"])
+    # 10 and 12. Combination and outcome.
+    result = _combine(arm_reasons, entries)
+    # 11. Re-observation.
+    if snapshot is not None:
+        snapshot.recheck()
+    for entry in entries:
+        if entry["not_started"] is not None and entry["not_started"]["absent_directory"] is not None:
+            _require(not os.path.lexists(entry["not_started"]["absent_directory"]), INCOMPLETE)
+    _require(database_identity(root) == database_id)
+    _remaining(reader)
+    reader.connect()
+    noted = next((entry["notes"] for entry in entries if entry["notes"] is not None), None)
+    return {"schema": ARM_SCHEMA, "manifest_sha256": ref["sha256"], "case_id": case["case_id"], "repeat": case["repeat"],
+            "arm": name, "work_order": work_order, "order_id": order_id, "mission_id": mission_id,
+            "order_state": order["state"], "attempts": attempts, "binding_owner": owner,
+            "arm_reasons": sorted(arm_reasons), "note_entries": noted["entries"] if noted is not None else 0,
+            "note_bytes": noted["note_bytes"] if noted is not None else 0, **result}
