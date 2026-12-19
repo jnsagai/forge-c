@@ -1614,3 +1614,445 @@ A fresh, independent Goldfish source review follows.
 | Each send re-checks only its own role's G4, and G1 under that role's model (codebase Major) | Per-role verification at `first_R`/`last_R` with `roles=(R,)` and that role's `job_request`; `verify_staged` gains `roles`; test 6(d) |
 | Test 8(d) refused by C2a.2 first (readiness Major) | Repository renamed away; job and outbox unchanged |
 | Nits: test 5(b) not discriminating; fixture grant details; `args[0]` and bytecode; signer-line grammar; which `_time`; `git -C` wording; concurrent-change code; `--filters` network; file table; `SchemaError`; `sent_at` stamp gap | All stated |
+
+## C2a.6 — Read-only arm request accounting aggregation (implementation-ready slice)
+
+### C2a.6 frozen implementation contract (revision 1)
+
+Revision 1 is the first draft of this slice. It goes to independent Stage 9 readiness review. No earlier C2a.6 text exists. All `file:line` references are to the reviewed checkout (`egm-c2a3-review`, detached HEAD) and are relative to `factory/python/forge_factory/` unless stated otherwise.
+
+**Problem.** C2a.2, C2a.4 and C2a.5b each observe **one** product job. The parent design (C2a, lines 11 and 13) needs a per-arm view: every attempt and every registered product job of the arm's preallocated order, each logical request counted once, and one typed accounting outcome. Three frozen slices explicitly deferred this to "arm aggregation":
+- C2a.4 (line 664): the arm aggregation itself, and the cross-check of each note's typed refusal or transport outcome against the row's `refusal_code` and `effect`;
+- C2a.5b (line 1367): jobs refused before native submission, which have no CLOSED projection; (line 1465): reuse the C2a.5b `projection` "so the arm aggregator does not observe twice";
+- C2a.5b "Not in this slice" (line 1582): arm aggregation over jobs, jobs refused before submission, other-job notes and the typed-refusal cross-check.
+
+This slice delivers exactly that, and only for the accounting part of the arm outcome.
+
+#### Source discoveries that shape this slice
+
+Each discovery was checked in the code. Each one changes what a naive "loop over jobs and sum" would do.
+
+**D1. C2a.2 cannot project a job refused before native submission.** C2a.5b line 1367 says arm aggregation "handles it from C2a.2". The code does not allow that:
+- The real settlement of a local launch refusal is `dispatch._settle_local_refusal` (`afo/dispatch.py:238-251`). It moves the attempt to `FAILED` with no `fabro_run_id` (`:248`). C2a.2 `_execution` then raises INCOMPLETE, because a null `fabro_run_id` is accepted only for `DISPATCH_PENDING`, `UNKNOWN` or `CANCELLED` (`afo/native_experiment_accounting.py:256-257`).
+- C2a.2 also raises INCOMPLETE when the evidence directory is absent (`:525-526`) or `native_fabro_instance_ref` is absent (`:541`). Both are created only inside `bind_native` (`afo/line_recovery_product.py:422-426` and the `UPDATE` at `:463-472`). A job refused before `bind_native` has neither.
+- C2a.2 never returns `CLOSED` for a local not-started job: `closed` requires an observed native terminal and a confirmed run (`:280-284`).
+
+So the arm needs its own read-only proof that such a job made no provider request. This slice adds it (`_not_started_job`, step 7) by reusing C2a.2 helpers.
+
+**D2. At most one job per arm can produce a C2a.2 projection.** Every product job of the order uses the same workspace and binding path (`afo/product_job.py:24-33`, `:43-62`; C2a.2 checks `job["workspace"]` and `job["binding"]` at `afo/native_experiment_accounting.py:153-155`). The grouped launch installs the binding immutably (`workorder.py:1377-1378`, `afo/product_job.py:395-399`). A second attempt's install therefore fails, which calls `refused_before_native` (`workorder.py:1379-1380`) before `before_native_launch` (`:1384`). C2a.2 compares the on-disk binding to the job and raises **INVALID** on a mismatch (`afo/native_experiment_accounting.py:157-160`). Calling C2a.2 on a job that does not own the binding gives INVALID even when that job never ran. This slice therefore reads the binding once, identifies its owner, and never calls C2a.2 for a non-owner job.
+
+Consequence: the cross-job duplicate-request check and the other-job-note rule below are defence in depth. Through real C2a.2 outputs, at most one job carries requests. Test 19 exercises the duplicate check at unit level on `_combine`.
+
+**D3. C2a.5b embeds C2a.2.** `observe_job_authority` calls `observe_job_requests` with the same reader (`afo/native_experiment_authority.py:398`) and returns it as `projection` (`:553`). It raises INCOMPLETE for a projection that is not CLOSED (`:399`) and gives no other way to obtain that projection. This slice calls C2a.5b first and uses its `projection`. C2a.2 runs exactly once on the VERIFIED path and on the INVALID path. Only when C2a.5b refuses INCOMPLETE does this slice call C2a.2 a second time to retain the known cost (see open question Q1).
+
+**D4. Notes of other jobs.** C2a.4 lists a note whose `request_id` matches no row of the job, and whose `native_job_id` is another job, in `other_job_notes` (`afo/native_experiment_accounting.py:777-782`). It does not verify those notes. This slice verifies them against the named job's own C2a.4 output (step 10).
+
+**D5. What a note's `refusal_code` and `transport_failure` mean.** `structured.call` sets `refusal_code` only for a single `CALL_REFUSED:<code>` error whose code matches `[A-Za-z][A-Za-z0-9_:-]{0,95}` (`lrtx/structured.py:549-557`). It sets `transport_failure` only on `URLError`, `OSError` or `ValueError` (`:637-651`). `TaskRunner._perform` copies both fields onto the experimental note (`lrtx/swe3_tasks.py:432-435`). Every gateway HTTP error yields a `refusal_code`: either the response's `error.type` or `HTTP_<status>` (`lrtx/structured.py:623-631`). The gateway returns status 200 for a durable request only after `request_admission.start` (`llm_gateway.py:719`), which stamps `sent_at` (`afo/mission_ledger.py:373`). Gateway queue-admission refusals (`admission_<reason>`) happen before the receiver capture and the reservation (`llm_gateway.py:647-651`, before `:679` and `:700-702`). These facts ground the cross-check (step 9).
+
+#### Scope
+
+In scope:
+- enumerate the order's attempts, their registered product jobs, and the arm mission's executions and ledger rows;
+- per job, reuse C2a.5b, C2a.2 and C2a.4 as stated in step 8, or prove a local not-started launch;
+- cross-check note outcomes against request rows;
+- verify other-job notes;
+- refuse duplicate and foreign request IDs and foreign mission executions;
+- count each logical request once, aggregate per role, compute a digest of the sorted canonical per-request projections;
+- classify the accounting outcome `ELIGIBLE`, `INCOMPLETE` or `INVALID` with typed reasons.
+
+`ELIGIBLE` here means only that the arm's request accounting is complete and consistent. It is not qualification, not acceptance and not an eligible comparison.
+
+**Terms.**
+
+| Term | Meaning |
+| --- | --- |
+| arm | the one manifest arm whose `work_order` equals the input `work_order` |
+| order | `queue.order_id_for("line-local", work_order)` (`afo/queue.py:844-845`) |
+| attempt | an `afo_attempts` row of the order (`afo/queue.py:92-95`) |
+| job of an attempt | the `afo_product_jobs` row keyed `product_job._job_id(attempt_id)` (`afo/product_job.py:36-37`), if present |
+| binding owner | the job whose six binding fields equal the on-disk `workspace/.forge-run/durable-binding.json` (step 6) |
+| OBSERVED job | a job for which a C2a.2 projection was obtained |
+| NOT_STARTED job | a job with a verified local not-started proof (step 7) |
+| UNOBSERVED job | a job that is neither OBSERVED nor NOT_STARTED and is not INVALID |
+
+**Trust assumption.** Unchanged from C2a.2 and C2a.5b: the private root is owner-uid protected and its writers cooperate. The observer detects accidental change, crash leftovers, contradictory or partial evidence and concurrent change. It does not defend against a process running as the owner uid that rewrites the evidence consistently.
+
+#### Entry point
+
+In `afo/native_experiment_accounting.py`:
+
+```python
+ARM_SCHEMA = "forge-c/native-experiment-arm-requests/1"
+
+
+def observe_arm_requests(reader: ReadSnapshot, root: Path, manifest_ref: dict, work_order: str, *,
+                         database_id: tuple[int, int]) -> dict:
+```
+
+The function writes nothing. It makes no database write, file write, network call, model call, repair, allocation or lock beyond the given `ReadSnapshot` and the locks its callees already take. It reads and runs subprocesses only through:
+- `reader`;
+- `observe_job_authority` (C2a.5b), called at most once per arm (only for the binding owner, step 8). It runs 4 `git` calls and 7 `ssh-keygen` calls at the seal instant plus 6 for each role send instant, at most 31 (C2a.5b "Entry point" and step 6);
+- `observe_job_requests` (C2a.2) and `observe_job_notes` (C2a.4);
+- one `_Snapshot(root)` for the binding file and for the not-started evidence directory check;
+- `native_experiment_visit.observe` for a not-started job's evidence directory, if it exists;
+- `native_experiment_manifest.load` and `contracts.fsm()`.
+
+The parent design names `project_arm(root, manifest_ref, work_order, timing_ref)` (line 9). That outer entry is not built here. It will compose this function with the timing, handoff and oracle slices.
+
+#### Files
+
+| Mark | File | Change |
+| --- | --- | --- |
+| Modify | `forge_factory/afo/native_experiment_accounting.py` | Two behaviour-preserving refactors of C2a.2 helpers (below); new constants; `_not_started_job`, `_cross_check`, `_combine` and `observe_arm_requests` |
+| Create | `tests/test_native_experiment_arm_requests.py` | Fixture helpers and the tests below |
+| Modify | `specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/native-experiment-accounting.md` | This contract |
+| Modify | `specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/tasks.md` | HM-T06 status/evidence row only |
+| Create | `evidence/egm-hierarchical-mape-k/r3-native/c2a6-stage9/` | Readiness and source review reports |
+
+No other file changes. `native_experiment_authority.py`, `native_experiment_visit.py`, `queue.py`, the gateway, the adapter, `swe3_tasks.py` and every existing test file are unchanged.
+
+**Refactors of C2a.2 helpers (behaviour unchanged).** Both are pure extractions. Every existing C2a.2, C2a.4, C2a.5a and C2a.5b test must pass unmodified.
+1. `_product_context(connection, snapshot, root, job_id, check, *, binding=True)`. When `binding` is `True`, the function is exactly today's. When `False`, it skips only the binding read and comparison at `:156-160` (the `check()`, `snapshot.read(binding, ...)`, the INCOMPLETE on absence and the equality). The path equality at `:155` still runs. No existing caller passes the keyword.
+2. `_liveness(connection, job, check) -> dict` is extracted from `_execution` lines `:242-249`: read the `afo_execution_liveness` row with `_row`, `_decode` it, `validate("execution-lifecycle", ...)`, and require the derived execution id and identity tuple. `_execution` begins with `execution = _liveness(connection, job, check)` and is otherwise unchanged.
+
+**Constants** (module level, next to the C2a.4 constants at `:646-653`):
+
+```python
+ARM_SCHEMA = "forge-c/native-experiment-arm-requests/1"
+BINDING_FIELDS = ("job_id", "nonce", "mission_id", "order_id", "attempt_id", "operations_epoch")  # as :159-160
+STRUCTURED_CODE = re.compile(r"[A-Za-z][A-Za-z0-9_:-]{0,95}")  # the literal at lrtx/structured.py:555 and :628
+EFFECTS = ("NOT_SENT", "SENT_MEASURED", "SENT_UNKNOWN", "EFFECT_UNPROVEN")  # C2a.2 _project_row :476-487
+ROW_REASONS = ("MISSING_REQUEST_METADATA", "NATIVE_CLOSURE_UNPROVEN", "NATIVE_INSTANCE_UNPROVEN",
+               "PROVIDER_EFFECT_UNPROVEN", "PROVIDER_USAGE_UNKNOWN", "REQUEST_NOT_QUIESCENT")  # C2a.2 refinement 6
+ARM_INVALID_REASONS = ("BINDING_FOREIGN", "DUPLICATE_REQUEST_ID", "FOREIGN_MISSION_EXECUTION", "FOREIGN_REQUEST",
+                       "JOB_OBSERVATION_INVALID", "NOTE_EFFECT_CONFLICT", "NOTE_REFUSAL_CONFLICT", "NOTES_INVALID",
+                       "OTHER_JOB_NOTE_CONFLICT")
+ARM_INCOMPLETE_REASONS = ("ATTEMPT_NOT_TERMINAL", "AUTHORITY_UNVERIFIED", "JOB_LAUNCH_UNSETTLED", "JOB_UNOBSERVED",
+                          "NO_PRODUCT_JOB", "NON_PRODUCT_MISSION_EXECUTION", "NOTE_ABSENT", "NOTES_UNOBSERVED",
+                          "ORDER_NOT_TERMINAL", "OTHER_JOB_NOTE_UNVERIFIED", *ROW_REASONS)
+```
+
+#### Algorithm
+
+The steps run in this order. Steps 0–6 raise a fixed `Refused` on failure; from step 7 on, job-level and cross-job findings become typed reasons instead (see "Refusals"). `check()` means `_remaining(reader)` (`:112-115`).
+
+0. **Inputs.** Require, else INVALID:
+   - `isinstance(reader, ReadSnapshot) and reader.path == _queue_path(root) and reader.remaining_rows <= 200000 and reader.remaining_bytes <= 256 * 1024 * 1024 and reader.timeout_s <= 120 and database_identity(root) == database_id`, the same predicate as C2a.2 (`:510-512`);
+   - `state_dir().resolve() == (root / "state").resolve()`, as C2a.5b step 0 (`afo/native_experiment_authority.py:396`). Checking it here makes an environment mismatch an arm-level refusal and not a per-job INVALID;
+   - `type(work_order) is str`;
+   - `ref = native_experiment_manifest.validate_ref(manifest_ref)` (`afo/native_experiment_manifest.py:140-143`).
+1. **Manifest and arm.** `document = native_experiment_manifest.load(ref, root)` (`:146-150`). The arms are `[(case, name, arm) for case in document["cases"] for name, arm in case["arms"].items() if arm["work_order"] == work_order]`; exactly one, else INVALID. `validate_manifest` already makes `work_order` and `mission_id` unique across arms (`:113-116`). Let `order_id = order_id_for("line-local", work_order)` and `mission_id = arm["mission"]["mission_id"]`.
+2. **Order and mission link.** `connection = reader.connect()`.
+   - `order = _row(connection, "SELECT * FROM afo_work_orders WHERE order_id=?", (order_id,), check)`. Absent: INCOMPLETE (`_row`, `:82-86`): the arm was never submitted.
+   - Require `(order["request_id"], order["tenant_scope"], order["launch_scope"]) == (work_order, "line-local", None)`, else INVALID (as `:172`).
+   - `link = _row(connection, "SELECT mission_id FROM afo_mission_orders WHERE order_id=?", (order_id,), check)`. Absent: INCOMPLETE. `link["mission_id"] != mission_id`: INVALID.
+3. **Attempts and jobs.**
+   - `attempts = connection.execute("SELECT attempt_id,seq,state FROM afo_attempts WHERE order_id=? ORDER BY seq", (order_id,)).fetchall()`.
+   - For each row require `row["attempt_id"] == order_id + "-a" + str(row["seq"])`, the formula C2a.2 checks (`:181`); else INVALID.
+   - For each attempt, `jid = product_job._job_id(row["attempt_id"])` and `found = connection.execute("SELECT record FROM afo_product_jobs WHERE job_id=?", (jid,)).fetchone()`. If found, `job = _decode(found["record"])` and require `job["job_id"] == jid` and `job["order_id"] == order_id` and `job["native_experiment_ref"] == ref`, else INVALID.
+   - `jobs` is the ordered list of `(attempt row, jid, job)` for attempts with a job. An attempt with no job is reported with `job_id: None`. `product_job.prepare` registers the job, its mission execution and its liveness row in one transaction (`afo/product_job.py:161-177`), so an attempt refused before registration has no request evidence and no cost.
+4. **Mission executions and mission ledger.** With `job_ids = {jid for _, jid, _ in jobs}`:
+   - `executions = connection.execute("SELECT identity,kind FROM afo_mission_executions WHERE mission_id=?", (mission_id,)).fetchall()`;
+   - a `PRODUCT` identity not in `job_ids` adds `FOREIGN_MISSION_EXECUTION`;
+   - any other kind adds `NON_PRODUCT_MISSION_EXECUTION`. Recovery-planner and maintenance jobs are charged to the order's mission as `DIAGNOSIS` or `MAINTENANCE` (`afo/local_agent.py:350-355`), and their model tokens are outside product request accounting. Let `other = {identity for non-PRODUCT rows}`;
+   - `ledger_jobs = connection.execute("SELECT request_id,job_id FROM afo_request_ledger WHERE mission_id=?", (mission_id,)).fetchall()`. A row whose `job_id` is in neither `job_ids` nor `other` adds `FOREIGN_REQUEST`. Ledger rows of arm jobs are verified per job by C2a.2's `_ledger` and global lookup (`:315-329`, `:553-559`) or by `_not_started_job`.
+5. **Terminality.**
+   - `order["state"] not in contracts.fsm()["order_terminal"]` adds `ORDER_NOT_TERMINAL`. `contracts.fsm()` (`afo/contracts.py:51-52`) loads `specs/005-autonomous-factory-operations/contracts/queue-fsm.yaml`, whose `order_terminal` states (`:16-20`) have no allowed exit edges, and `Store._transition` enforces those edges (`afo/queue.py:1308`). A non-terminal order can still create attempts.
+   - Any attempt with `row["state"] in queue.ATTEMPT_EDGES` (`afo/queue.py:159-164`: `PREPARED`, `DISPATCH_PENDING`, `RUNNING`, `UNKNOWN`) adds `ATTEMPT_NOT_TERMINAL`.
+   - `jobs == []` adds `NO_PRODUCT_JOB`.
+6. **Binding owner.** `snapshot = _Snapshot(root)`. Let `path = root / "state/workorders" / work_order / "workspace/.forge-run/durable-binding.json"`. `raw = snapshot.read(path, limit=16384, optional=True, mode=0o400, code=INVALID)`, exactly the C2a.2 read (`:157`).
+   - `raw is None`: `owner = None`.
+   - Otherwise `binding = _decode(raw)`. The owner is the unique `jid` with `{key: job[key] for key in BINDING_FIELDS} == binding`. If none matches, `owner = None` and the reason `BINDING_FOREIGN` is added.
+7. **Per-job class.** For each job, in attempt order, after `check()`:
+   - **Not started.** If `connection.execute("SELECT 1 FROM afo_execution_evidence WHERE job_id=? AND kind='LAUNCH_NOT_STARTED'", (jid,)).fetchone()` is not `None`, call `_not_started_job(reader, connection, snapshot, root, jid, owner, check)` below.
+   - **Launch unsettled.** Else, if `jid != owner`: class UNOBSERVED, reason `JOB_LAUNCH_UNSETTLED`. No C2a.2, C2a.4 or C2a.5b call is made, because C2a.2 would refuse INVALID on the binding (D2) although the job never ran. Such a job is never eligible.
+   - **Native.** Else (`jid == owner`): step 8.
+
+   **`_not_started_job`.** It proves a local launch that made no provider request. Its body runs inside the C2a.2 except chain (`:619-643`, verbatim), so it raises only `INVALID`, `INCOMPLETE`, `BOUND`, `provenance.OBSERVATION_BUSY` or `visit.OBSERVATION_BOUND`. It requires, in order:
+   1. `job, document, case, name, arm, source, attempt, outbox, wrapper = _product_context(connection, snapshot, root, jid, check, binding=(jid == owner))`. This reuses every C2a.2 identity check of the job, manifest arm, grouped source, order, attempt record, launch command, mission and wrapper (`:130-201`), except the binding of a non-owner. The selected arm must be the step 1 arm (same `case["case_id"]` and `name`), else INVALID.
+   2. `execution = _liveness(connection, job, check)`.
+   3. `proof = _evidence(connection, jid, "LAUNCH_NOT_STARTED", check)` is not `None`, has `kind == "LOCAL_LAUNCH_NOT_STARTED"`, and passes `_validate_terminal_proof(proof, execution)` (`:289-313`). That call runs `Executions._check_not_dispatched` (`afo/execution_lifecycle.py:184-191`): `DISPATCH_INTENT_RECORDED`, no native run ids, identity `NONE` or `UNCONFIRMED`. Else INVALID.
+   4. `terminal = _evidence(..., "NATIVE_TERMINAL", ...)` and `quiet = _evidence(..., "QUIESCENCE", ...)` are each `None` or equal to `proof`, else INVALID (as `:266-273`). `quiet is None`: INCOMPLETE. `Executions._quiescent` saves `NATIVE_TERMINAL`, then writes the record, then saves `QUIESCENCE` and releases the lease (`afo/execution_lifecycle.py:463-489`), so an interrupted settlement has no `QUIESCENCE`.
+   5. `_evidence(..., "PRODUCT_NATIVE_SUBMIT_INTENT", ...) is None`, else INVALID. The launcher raises `LaunchNotStarted` only without a submit intent (`afo/line_recovery_product.py:249-282`), and `bind_native` records that intent last (`:493-499`).
+   6. `execution["execution_liveness"] == "NOT_STARTED"` and `execution["resource_lease"] == "RELEASED"`, else INCOMPLETE (`afo/execution_lifecycle.py:469-471`, `:489`). The `inference` ownership holder is not `jid` (as `:279`), else INCOMPLETE.
+   7. `attempt.get("fabro_run_id") is None`, `outbox["state"] != "ACKED"` and `outbox["ack_ref"] is None`, else INVALID. `attempt["state"] in ("DISPATCH_PENDING", "UNKNOWN")`: INCOMPLETE (settlement moves them to `FAILED`, `afo/dispatch.py:247-248`). `attempt["state"] not in ("FAILED", "CANCELLED")`: INVALID.
+   8. `_ledger(connection, job, check) == {}` and every dict of `_request_evidence(connection, jid, check)` is empty, else INVALID.
+   9. `directory = native_experiment_adapter.evidence_directory(root, job)` (`afo/native_experiment_adapter.py:25-27`). `with snapshot.directory(directory, optional=True, code=INVALID) as fd`: if `fd` is not `None`, `inventory = visit.observe(directory, timeout_s=_remaining(reader))` must have `cursors == []` and `visits == []`, else INVALID. `bind_native` creates the directory before it can refuse (`afo/line_recovery_product.py:424-426`), so an empty directory is legitimate.
+
+   It returns `{"failure_type": proof["failure_type"], "execution_sha256": digest(execution), "proof_sha256": digest(proof), "mission_reserved_tokens": wrapper["reserved_tokens"], "mission_charged_tokens": wrapper["charge"]}`.
+
+   Classification: a return gives class NOT_STARTED. `Refused(INVALID)` gives class INVALID and reason `JOB_OBSERVATION_INVALID`. `Refused(INCOMPLETE)` gives class UNOBSERVED and reason `JOB_UNOBSERVED`. Any other code propagates.
+8. **Native job.** For the binding owner without a not-started proof:
+
+   | Call | Result | Effect |
+   | --- | --- | --- |
+   | `authority = native_experiment_authority.observe_job_authority(reader, root, jid, database_id=database_id)` | VERIFIED | `projection = authority["projection"]` (CLOSED by `:399`). C2a.2 has run once |
+   | same | `Refused(INVALID)` | class INVALID, reason `JOB_OBSERVATION_INVALID`. No further call. The INVALID may come from C2a.2 inside C2a.5b; both are INVALID evidence |
+   | same | `Refused(INCOMPLETE)` | reason `AUTHORITY_UNVERIFIED` if the next call returns; then call `observe_job_requests(reader, root, jid, database_id=database_id)` |
+   | `observe_job_requests` (fallback only) | returns | `projection` is that dict (CLOSED or UNPROVEN). C2a.2 has run twice (Q1) |
+   | same | `Refused(INVALID)` | class INVALID, reason `JOB_OBSERVATION_INVALID` (and no `AUTHORITY_UNVERIFIED`) |
+   | same | `Refused(INCOMPLETE)` | class UNOBSERVED, reason `JOB_UNOBSERVED` (and no `AUTHORITY_UNVERIFIED`) |
+   | any | any other code | propagates (`BOUND`, `provenance.OBSERVATION_BUSY`, `visit.OBSERVATION_BOUND`) |
+
+   With a projection, the job is OBSERVED. Require `(projection["job_id"], projection["order_id"], projection["manifest_sha256"], projection["case_id"], projection["arm"]) == (jid, order_id, ref["sha256"], case["case_id"], name)`, else class INVALID and `JOB_OBSERVATION_INVALID`. If `projection["closure"] != "CLOSED"`, add `NATIVE_CLOSURE_UNPROVEN` (also for an empty request list). Add every reason of every projection row.
+9. **Notes, then the typed-refusal cross-check.** For an OBSERVED job with `projection["closure"] == "CLOSED"`:
+   - `budget_entries = NOTE_ENTRY_LIMIT - used_entries` and `budget_bytes = NOTE_BYTE_LIMIT - used_bytes`. Either below 1: BOUND (raise).
+   - `notes = observe_job_notes(root, work_order, projection, max_entries=budget_entries, max_bytes=budget_bytes, timeout_s=_remaining(reader))`. Then `used_entries += notes["entries"]` and `used_bytes += notes["note_bytes"]`. This keeps the C2a.4 limits of 200,000 entries and 256 MiB as one budget for the arm.
+   - `Refused(INVALID)`: reason `NOTES_INVALID`. `Refused(INCOMPLETE)`: reason `NOTES_UNOBSERVED`. `BOUND` propagates.
+   - `notes["notes"]` is in projection row order (`:751-776`). Require `[e["request_id"] for e in notes["notes"]] == [r["request_id"] for r in projection["requests"]]`, else `NOTES_INVALID`.
+   - A row with `note_outcome == "ABSENT"` adds `NOTE_ABSENT` (C2a.3b §4 arm effect, kept by C2a.4 §6). Its ledger cost is still counted.
+
+   The cross-check `_cross_check(row, entry)` applies to each pair whose `entry["note_outcome"] == "NOTED"`. Each rule names the code fact it relies on. A failed rule adds the reason in its last column.
+
+   | Rule | Requirement | Grounding | Reason |
+   | --- | --- | --- | --- |
+   | X1 | not both `entry["refusal_code"]` and `entry["transport_failure"]` set; and `entry["result"] == "VALID"` implies both are `None` | `structured.call` sets `transport_failure` only on the `CALL_FAILED` branch and `refusal_code` only for a single `CALL_REFUSED:` error (`lrtx/structured.py:549-557`, `:637-651`). Either error makes `last_issues` non-empty, hence `REVISE` (`lrtx/swe3_tasks.py:492`, `:509`) | `NOTE_REFUSAL_CONFLICT` |
+   | X2 | both `None` (the call received a 200 answer) implies `row["effect"] in ("SENT_MEASURED", "SENT_UNKNOWN")` | every non-200 gateway answer yields a `refusal_code` (`lrtx/structured.py:623-636`); a durable 200 follows `request_admission.start` (`llm_gateway.py:719`, `:748-750`), which stamps `sent_at` (`afo/mission_ledger.py:373`); C2a.2 maps a ledger row with `sent_at` to a `SENT_*` effect (`:476-481`) | `NOTE_EFFECT_CONFLICT` |
+   | X3 | `entry["refusal_code"]` starting with `"admission_"` implies `row["effect"] == "NOT_SENT"`, `row["ledger_sha256"] is None` and `row["gateway_receipt_sha256"] is None` | on the durable route (`llm_gateway.py:502-503`) the `admission_<reason>` answer (`:647-651`) precedes the receiver capture (`:679`, `afo/native_experiment_adapter.py:310`) and the reservation (`llm_gateway.py:700-702`) | `NOTE_EFFECT_CONFLICT` |
+   | X4 | `entry["result"] == "WAITING_FOR_GATEWAY"` implies `entry["refusal_code"] == "admission_wait_timeout"` | the only writer of that result (`lrtx/swe3_tasks.py:439-443`) | `NOTE_REFUSAL_CONFLICT` |
+   | X5 | for a measured-refusal row (`row["refusal_code"] is not None and row["sender_receipt_sha256"] is not None`, a `REQUEST_REFUSAL` row): `entry["result"] == "REVISE"`, and either `entry["transport_failure"] is not None` or `entry["refusal_code"] == (row["refusal_code"] if STRUCTURED_CODE.fullmatch(row["refusal_code"]) else "HTTP_429")` | the refusal is raised from `reserve` with the code it records (`afo/request_admission.py:135-150`); the gateway returns it as `error.type` with status 400 for `CAPABILITY_LIMIT`/`COMPUTE_CONTEXT_DOES_NOT_FIT`, else 429 (`llm_gateway.py:698-709`); a code outside `STRUCTURED_CODE` leaves `HTTP_<status>` (`lrtx/structured.py:624-631`). Neither 400 code falls outside the grammar, so the fallback is always `HTTP_429` | `NOTE_REFUSAL_CONFLICT` |
+
+   No other constraint is derived. In particular, a note `refusal_code` on a row whose `refusal_code` is `None` is expected (C2a.4 §6: capture refusals and WAITING_FOR_GATEWAY) and may come with any effect, because gateway refusals also occur after a send (`llm_gateway.py:753-768`). A note's `usage` field is never read: usage comes only from the ledger.
+
+   Rows that are refused before sending (C2a.4 §5) have `note_outcome is None`; C2a.4 already refuses a note for them (`:753-757`).
+10. **Combination** (`_combine(entries) -> dict`, a pure function of the per-job entries; see "Per-job entry"):
+    - **Duplicates.** A `request_id` that appears in the projections of two OBSERVED jobs adds `DUPLICATE_REQUEST_ID`. Within one projection, rows are unique by construction (`:550`).
+    - **Other-job notes.** For each OBSERVED job `A` with a notes result, for each `{"native_job_id": J, "request_ids": ids}` in its `other_job_notes`:
+
+      | Condition on `J` | Reason |
+      | --- | --- |
+      | `J` is not an arm job, or its class is NOT_STARTED or INVALID | `OTHER_JOB_NOTE_CONFLICT`. A not-started job registered no visit, so it cannot own a note |
+      | `J` has a notes result, and some id in `ids` is not a `NOTED` entry of `J`'s notes | `OTHER_JOB_NOTE_CONFLICT` |
+      | `J` has a notes result, and every id is a `NOTED` entry of `J` | none: `J`'s own C2a.4 call verified those notes |
+      | otherwise (`J` is OBSERVED without a notes result, or UNOBSERVED) | `OTHER_JOB_NOTE_UNVERIFIED` |
+    - **Per-request projections**, **totals** and the **digest**, below.
+11. **Re-observation.** `snapshot.recheck()`; `database_identity(root) == database_id`, else INVALID; `_remaining(reader)`; `reader.connect()`. Each callee rechecks its own inputs before it returns.
+12. **Outcome.** `reasons` is the sorted union of the arm-level and job-level reasons. `outcome = "INVALID" if set(reasons) & set(ARM_INVALID_REASONS) else "INCOMPLETE" if reasons else "ELIGIBLE"`. Every reason belongs to exactly one of the two tuples.
+
+**Per-job entry.** `_combine` receives, in attempt order, one dict per job:
+`{"job_id", "attempt_id", "job_class": "OBSERVED"|"NOT_STARTED"|"UNOBSERVED"|"INVALID", "projection": dict|None, "notes": dict|None, "authority": dict|None, "not_started": dict|None, "reasons": set}`.
+
+#### Per-request projection
+
+For every row of every OBSERVED job's projection, one dict:
+- every key of the C2a.2 row, unchanged (`:490-504`: `request_id`, `role`, `model`, `task_key`, `packet_sha256`, `visit`, `registration_sha256`, `sender_receipt_sha256`, `gateway_receipt_sha256`, `raw_body_sha256`, `ledger_sha256`, `metadata_sha256`, `refusal_sha256`, `measurement_sha256`, `sanitized_body_sha256`, `provider_instance_sha256`, `cpu_worker_receipt_sha256`, `refusal_code`, `ledger_state`, `effect`, `input_tokens`, `output_tokens`, `cached_tokens`, `reported_tokens`, `reserved_tokens`, `charged_tokens`, `reasons`);
+- plus seven keys:
+
+| Key | Value |
+| --- | --- |
+| `job_id` | the job |
+| `attempt_id` | the job's attempt |
+| `note_outcome` | C2a.4's `NOTED`, `ABSENT` or `None`; `"UNOBSERVED"` when the job has no notes result (not CLOSED, or C2a.4 refused) |
+| `note_sha256` | C2a.4 `note_sha256`, else `None` |
+| `note_result` | C2a.4 `result`, else `None` |
+| `note_refusal_code` | C2a.4 `refusal_code`, else `None` |
+| `note_transport_failure` | C2a.4 `transport_failure`, else `None` |
+
+`requests` is the list sorted by `(request_id, job_id)`. `requests_sha256 = digest(requests)` (`afo/durable.py:26-31`, canonical JSON). No raw body, message, nonce or note text is included. These are the fields the parent design lists for the request projection (line 19): request id, job/attempt, note outcome, role/model/packet, pair digests, admission measurement digest, provider effect, reported tokens and reserved/charged tokens.
+
+**Each logical request is counted once.** The request id is the logical identity:
+- C2a.2 already proves that each ledger row belongs to exactly one job (`:553-559`) and that metadata, refusal and pre-registration evidence are disjoint per request (`:531-533`);
+- step 10 refuses a request id in two jobs;
+- totals sum each projection row once;
+- the mission wrapper reservation (`mission_reserved_tokens`, `mission_charged_tokens`) is reported per job and never added to request totals, as C2a.2 requires (refinement 2, line 85) and as `MissionLedger._usage` does (`afo/mission_ledger.py:101-104`).
+
+#### Totals
+
+`totals` has keys `"author"`, `"inspector"` and `"all"`. A row belongs to role `R` when `row["role"] == "swe3-" + R`; C2a.2 guarantees one of the two roles (`:392`, `:566`). `"all"` is the key-wise sum of the two roles (for `refusal_codes`, the summed counts). Each value is:
+
+| Key | Definition over the role's rows |
+| --- | --- |
+| `requests` | count |
+| `not_sent`, `sent_measured`, `sent_unknown`, `effect_unproven` | count per `effect` |
+| `input_tokens`, `output_tokens`, `reported_tokens` | sum over `SENT_MEASURED` rows |
+| `cached_tokens` | sum of non-null `cached_tokens` over `SENT_MEASURED` rows (a subset of input, never added to it) |
+| `cached_unreported` | count of `SENT_MEASURED` rows with `cached_tokens is None` |
+| `unknown_usage` | `sent_unknown + effect_unproven` |
+| `unknown_charged_tokens` | sum of non-null `charged_tokens` over `SENT_UNKNOWN` and `EFFECT_UNPROVEN` rows: the charged upper bound of the unknown usage |
+| `unknown_unbounded` | count of `EFFECT_UNPROVEN` rows with `charged_tokens is None` (no ledger row, closure unproven) |
+| `reserved_tokens`, `charged_tokens` | sum of non-null values |
+| `refusals` | count with `refusal_code is not None` |
+| `refusal_codes` | `{code: count}` over those rows, keys sorted |
+| `pre_registration_refusals` | count with `visit is None` |
+| `notes_absent` | count with `note_outcome == "ABSENT"` |
+| `note_refusals`, `note_transport_failures` | count with a non-null `note_refusal_code`, `note_transport_failure` |
+
+Usage is never inferred from a context estimate, a note, a response length or a wrapper reservation.
+
+#### Result
+
+| Field | Value |
+| --- | --- |
+| `schema` | `ARM_SCHEMA` |
+| `manifest_sha256` | `ref["sha256"]` |
+| `case_id`, `repeat`, `arm`, `work_order` | from the step 1 selection |
+| `order_id`, `mission_id`, `order_state` | from step 2 |
+| `attempts` | `[{"attempt_id", "seq", "state", "job_id" (str or None), "job_class" (str or None)}]` in `seq` order |
+| `jobs` | in attempt order: `{"job_id", "attempt_id", "job_class", "binding_owner": bool, "closure": "CLOSED"/"UNPROVEN"/None, "accounting_complete": bool/None, "projection_sha256": digest/None, "notes_sha256": digest/None, "authority": "VERIFIED"/"INCOMPLETE"/"INVALID"/None, "authority_sha256": hex/None, "publication": "CURRENT"/"REVOKED"/None, "revoked": list, "launch_failure_type": str/None, "mission_reserved_tokens": int/None, "mission_charged_tokens": int/None, "reasons": sorted list}` |
+| `requests` | the sorted per-request projections |
+| `requests_sha256` | `digest(requests)` |
+| `totals` | as above |
+| `note_entries`, `note_bytes` | `used_entries`, `used_bytes` |
+| `revoked` | sorted union of the VERIFIED jobs' `revoked` |
+| `publication` | `"REVOKED"` if `revoked` is non-empty, `"CURRENT"` if some job is VERIFIED, else `None` |
+| `reasons` | sorted unique |
+| `outcome` | `ELIGIBLE`, `INCOMPLETE` or `INVALID` |
+
+`authority` is `"VERIFIED"` after C2a.5b returned, `"INCOMPLETE"` or `"INVALID"` after it refused, and `None` when it was not called. `authority_sha256` is C2a.5b's `authority_sha256`. Current revocation (`publication`) is reported but does not change the accounting `outcome`: C2a.5b classifies it as an input to publication, not to observation (C2a.5b step 8).
+
+#### Refusals and except clauses
+
+The function raises only `Refused(code)` with no detail. `code` is `INVALID`, `INCOMPLETE` or `BOUND` (`:30-32`), or the passed-through `provenance.OBSERVATION_BUSY` or `visit.OBSERVATION_BOUND`. It raises for:
+- steps 0–6 and 11 (inputs, manifest, order, link, attempts, job records, binding read, final custody);
+- any `BOUND`, busy or visit-bound code from a callee, the shared deadline, or the note budget. A bound breach never yields a partial result.
+
+From step 7 on, a callee's `INVALID` or `INCOMPLETE` becomes the typed reason stated above, and the function returns. The outer except clauses are those of C2a.2, in its order (`:619-643`):
+1. `QueueError`: the C2a.2 mapping;
+2. `sqlite3.Error`: the C2a.2 mapping;
+3. `Refused`: the five pass-through codes unchanged; `visit.INCOMPLETE` becomes INCOMPLETE; any other code INVALID. `Refused` subclasses `ValueError`, so this clause precedes clause 5;
+4. `FileNotFoundError`: INCOMPLETE;
+5. `OSError`, `ValueError`, `KeyError`, `TypeError`, `AttributeError`, `RecursionError`, `OverflowError`: INVALID.
+
+`_not_started_job` uses the same chain internally, so the per-job classification sees only the normalized codes.
+
+#### Bounds
+
+- **Database.** One `ReadSnapshot`, opened by the caller with at most 200,000 rows, 256 MiB and 120 s (`afo/queue.py:1746-1785`; the caller passes the smaller bounds). Every callee shares its row, byte and deadline budget, and C2a.2 re-checks the entry predicate (`:510-512`).
+- **Time.** `_remaining(reader)` runs before each job, each callee and each step 9 call. C2a.4 receives `timeout_s=_remaining(reader)`. C2a.5b's `git` calls are bounded by `min(30, _remaining(reader))` (`afo/native_experiment_authority.py:526-530`).
+- **Notes.** One arm-wide budget of `NOTE_ENTRY_LIMIT` entries and `NOTE_BYTE_LIMIT` bytes (`:652-653`), split across C2a.4 calls (step 9).
+- **Visit inventories.** Each C2a.2 call observes its directory twice with up to 200,000 entries each (`:527`, `:602`); `_not_started_job` observes at most once. This slice does not add an arm-wide visit entry cap (Q6). The shared deadline bounds the total.
+- **Output.** `requests` has one entry per projection row, so it is bounded by the database row budget.
+
+No native execution budget changes.
+
+#### Fixture (`tests/test_native_experiment_arm_requests.py`)
+
+Imports `fx`, `seal`, `sign`, `add_sends`, `_rewrite` and `_update` from `test_native_experiment_job_authority`, and `RUN`, `NONCE`, `_request`, `_event`, `_note`, `_registered`, `_scope`, `_set_attempt`, `_clear_proof`, `_observe` from `test_native_experiment_accounting`. No existing test file changes.
+
+- `settle(f, *, order="READY_FOR_OFFLINE_REVIEW", attempt="SUCCEEDED")`: sets the order row state; `_set_attempt(f, {**f.attempt_record, "state": attempt})`. `SUCCEEDED` is in the attempt contract enum (`specs/005-autonomous-factory-operations/contracts/attempt.schema.json`), and `local_agent.request_for` does not read the order state (`afo/local_agent.py:65-67`), so the seal stays valid.
+- `arm(f, **kw)`: `identity = accounting.database_identity(f.root)`; `with ReadSnapshot(f.store.path, max_rows=200000, max_bytes=256 * 1024 * 1024) as reader: return accounting.observe_arm_requests(reader, f.root, f.job["native_experiment_ref"], f.arm["work_order"], database_id=identity)`.
+- `job_event(f, jid, kind, value)`: as `_event`, for a given job id.
+- `add_attempt(f, *, seq=2, quiescence=True, attempt_state="FAILED", lease="RELEASED", submit=False, failure_type="PRIVATE_PRODUCT_BINDING_CUSTODY_CHANGED")` adds a second attempt whose launch was refused before native submission, as `dispatch._settle_local_refusal` leaves it:
+  - `attempt = f.job["order_id"] + f"-a{seq}"`, `jid = _job_id(attempt)`, nonce `"d" * 32`;
+  - the job record is `{**f.job, "job_id": jid, "nonce": ..., "attempt_id": attempt}` without `native_fabro_instance_ref`;
+  - the attempt record is `{**f.attempt_record, "attempt_id": attempt, "attempt_seq": seq, "state": attempt_state, "factory_revision": "pending", "fabro_run_id": None, "evidence_refs": ["nonce:" + nonce]}`;
+  - one `FABRO_LAUNCH` outbox row keyed `"launch:" + attempt`, state `QUARANTINED`, `ack_ref` `None`, payload `f.payload` with both `attempt_id` fields replaced;
+  - a `PRODUCT` mission wrapper equal to `f.job`'s with identity `jid`;
+  - a liveness record from `Executions._reserved_record(jid, mission, nonce, 1)` updated to `admission_state="DISPATCH_INTENT_RECORDED"`, `identity_state="NONE"`, `native_run_ids=[]`, `execution_liveness="NOT_STARTED"`, `resource_lease=lease`, `quiescence_evidence_ref=None`, and validated;
+  - a `LOCAL_LAUNCH_NOT_STARTED` proof with the `evidence_ref` formula of `Executions.not_dispatched` (`afo/execution_lifecycle.py:173-180`), saved as `LAUNCH_NOT_STARTED` and `NATIVE_TERMINAL`, and as `QUIESCENCE` when `quiescence`;
+  - a `PRODUCT_NATIVE_SUBMIT_INTENT` row `{"job_id", "nonce"}` when `submit`;
+  - the binding file is not touched, so job 1 stays the owner.
+  It returns `SimpleNamespace(job_id, attempt_id, job, execution, proof)`.
+- `spies(monkeypatch)` wraps `accounting.observe_job_requests`, `accounting.observe_job_notes` and `native_experiment_authority.observe_job_authority` and records the job id of each call. Module attributes are resolved at call time, and C2a.5b calls `acc.observe_job_requests` (`afo/native_experiment_authority.py:398`), so its inner call is recorded too.
+- The baseline arm is: `fx`, `seal(f)`, `add_sends(f)` (a measured author and a measured inspector request), one `_note` per request on distinct tasks, `settle(f)`. Each INVALID or INCOMPLETE test first shows that this baseline is `ELIGIBLE` with `reasons == []`.
+
+#### Tests
+
+Each test names the defect it catches. Without the named check, the asserted outcome or field differs.
+
+1. **Baseline aggregation is exact.** On the baseline arm: `outcome == "ELIGIBLE"`; `requests[i] == {**_observe(f)["requests"][i], "job_id": f.job["job_id"], "attempt_id": f.job["attempt_id"], "note_outcome": "NOTED", "note_sha256": <sha256 of the note bytes>, "note_result": "VALID", "note_refusal_code": None, "note_transport_failure": None}`; `requests_sha256 == digest(requests)`; `totals["author"]` has `input_tokens == 12`, `output_tokens == 4`, `cached_tokens == 3`, `reported_tokens == 16`, `charged_tokens == 16`, and likewise the inspector; `totals["all"]["reported_tokens"] == 32`; `jobs[0]` has `authority == "VERIFIED"`, `mission_charged_tokens == 40000`, `binding_owner` true; `publication == "CURRENT"`. *Catches:* a wrong field mapping, double counting, adding cached tokens to input, and adding the 40000-token wrapper into request totals.
+2. **Unknown usage keeps the charged upper bound.** Replace the inspector send with `_request(f, 2, role="inspector", kind="sent", ...)` (sent, no usage, charge 281). `totals["inspector"]` has `sent_unknown == 1`, `unknown_usage == 1`, `unknown_charged_tokens == 281`, `reported_tokens == 0`; reasons include `PROVIDER_USAGE_UNKNOWN`; outcome INCOMPLETE. *Catches:* treating unknown usage as zero, or dropping the charged bound.
+3. **Reserved but never sent.** `_request(f, 3, kind="reserved")` with a REVISE note carrying `refusal_code="REQUEST_START_FENCED"` and no `receipt_sha256`. The row is `NOT_SENT` with tokens 0 and `charged_tokens == 281`; outcome ELIGIBLE; `totals["author"]["charged_tokens"] == 16 + 281`. *Catches:* losing the reservation of a request that was never sent.
+4. **A second attempt refused before native submission.** Baseline plus `add_attempt(f)`. `outcome == "ELIGIBLE"`; `attempts` has two entries; `jobs[1]` has `job_class == "NOT_STARTED"`, `launch_failure_type == "PRIVATE_PRODUCT_BINDING_CUSTODY_CHANGED"`, `binding_owner` false, `mission_reserved_tokens == 40000`; `requests` unchanged from test 1. Spies: C2a.5b called once (job 1), C2a.2 called once (job 1, inside C2a.5b), C2a.4 called once (job 1); none for job 2. *Catches:* calling C2a.2 on the non-owner job, which refuses INVALID on the binding (D2); repeated observation of the VERIFIED job.
+5. **Not-started proof** (parametrized, each on test 4's arm):
+   - (a) `quiescence=False`: job 2 UNOBSERVED, `JOB_UNOBSERVED`, INCOMPLETE;
+   - (b) `submit=True`: `JOB_OBSERVATION_INVALID`, INVALID;
+   - (c) a ledger row for job 2 (canonical, arm mission): INVALID;
+   - (d) `lease="HELD"`: INCOMPLETE;
+   - (e) attempt record with `fabro_run_id = RUN`: INVALID;
+   - (f) `attempt_state="DISPATCH_PENDING"`: INCOMPLETE;
+   - (g) `visit.register` of a job 2 scope (`{**_scope(f, 9), "job_id": jid, "attempt_id": attempt}`) in job 2's evidence directory: INVALID;
+   - (h) `NATIVE_TERMINAL` with a different `failure_type` than `LAUNCH_NOT_STARTED`: INVALID;
+   - (i) the outbox row `ACKED` with `ack_ref = "fabro_run:" + RUN`: INVALID.
+
+   *Catches,* in order: an interrupted settlement taken as proof; a submit intent contradicting the proof; a request under a job claimed to have none; a held lease; a native run under a not-started proof; an unsettled attempt; a registered visit under a not-started job; a terminal copy differing from the proof; a native ACK.
+6. **Launch unsettled.** `add_attempt(f)` then delete its `LAUNCH_NOT_STARTED` row. Job 2 is UNOBSERVED with `JOB_LAUNCH_UNSETTLED`; outcome INCOMPLETE; the spies show no call for job 2. *Catches:* calling C2a.2 on a non-owner (INVALID instead of INCOMPLETE), or skipping an unsettled job.
+7. **Closure unproven keeps usage and skips notes.** Baseline, then `_clear_proof(f)`. Job 1: `authority == "INCOMPLETE"`, `closure == "UNPROVEN"`; reasons include `AUTHORITY_UNVERIFIED` and `NATIVE_CLOSURE_UNPROVEN`; every row has `note_outcome == "UNOBSERVED"`; `totals["all"]["reported_tokens"] == 32`; spies: C2a.2 called twice for job 1, C2a.4 not called. *Catches:* dropping the known cost of a non-CLOSED job, and calling C2a.4 on a non-CLOSED projection.
+8. **Authority incomplete with a CLOSED projection.** Baseline, then rename `f.repo` away (C2a.5b test 8(d)). `closure == "CLOSED"`; notes observed (`note_outcome == "NOTED"`); outcome INCOMPLETE with exactly `["AUTHORITY_UNVERIFIED"]`. *Catches:* treating an unverified authority as eligible.
+9. **Authority invalid.** Baseline, then the order row's `policy_sha256` set to `digest("other")` (C2a.5b test 5(a)). `JOB_OBSERVATION_INVALID`, INVALID; C2a.2 called exactly once (no fallback after INVALID). *Catches:* an INVALID authority masked by the fallback.
+10. **Absent note.** Baseline without the inspector note: `NOTE_ABSENT`, INCOMPLETE, and the inspector's 16 tokens are still in `totals`. *Catches:* crediting an arm with an unpublished outcome, or dropping its cost.
+11. **Notes invalid.** Baseline plus a second note carrying the author request id on another task (C2a.4 test 4, first case): `NOTES_INVALID`, INVALID. *Catches:* swallowing a C2a.4 refusal.
+12. **Typed-refusal cross-check** (parametrized; each starts from a row and note that pass, then changes one note field):
+
+    | Case | Row | Note | Expected |
+    | --- | --- | --- | --- |
+    | X1a | measured author | VALID with `refusal_code="CAPABILITY_LIMIT"` | `NOTE_REFUSAL_CONFLICT` |
+    | X1b | measured author | REVISE with both `refusal_code` and `transport_failure="TIMEOUT"`, no receipt | `NOTE_REFUSAL_CONFLICT` |
+    | X2 | `kind="reserved"` | REVISE with neither field, no receipt | `NOTE_EFFECT_CONFLICT` |
+    | X3 | measured author | REVISE with `refusal_code="admission_queue_full"`, no receipt | `NOTE_EFFECT_CONFLICT` |
+    | X3 control | `kind="unmeasured", pair=False` | REVISE with `refusal_code="admission_queue_full"` | ELIGIBLE |
+    | X4 | `kind="unmeasured", pair=False` | WAITING_FOR_GATEWAY with `refusal_code="admission_queue_full"` | `NOTE_REFUSAL_CONFLICT` |
+    | X4 control | same row | WAITING_FOR_GATEWAY with `refusal_code="admission_wait_timeout"` | ELIGIBLE |
+    | X5 | `kind="refused"` (code `CAPABILITY_LIMIT`) | REVISE with `refusal_code="OTHER_CODE"` | `NOTE_REFUSAL_CONFLICT` |
+    | X5 control a | same | REVISE with `refusal_code="CAPABILITY_LIMIT"` | ELIGIBLE |
+    | X5 control b | same | REVISE with `transport_failure="TIMEOUT"` and no `refusal_code` | ELIGIBLE |
+    | X5 fallback | `kind="refused"`, then the `REQUEST_REFUSAL` record rewritten with code `"9LIMIT.X"` (valid for C2a.2 `_code`, `:57-58`; not for `STRUCTURED_CODE`) | REVISE with `refusal_code="HTTP_429"` | ELIGIBLE; with `"9LIMIT.X"` in the note: `NOTE_REFUSAL_CONFLICT` |
+
+    *Catches:* each rule X1–X5 individually; the controls catch a rule that is stricter than the code.
+13. **A foreign job's note.** Baseline plus `_note(f, donor, task="foreign", request_id=<unregistered id>, native_job_id="afo-product-" + "0" * 24)`. C2a.4 lists it in `other_job_notes`; the arm reports `OTHER_JOB_NOTE_CONFLICT`, INVALID. *Catches:* the C2a.4 gap (D4); without step 10 the arm is ELIGIBLE.
+14. **A not-started job's note.** Test 4's arm plus such a note with `native_job_id` = job 2: `OTHER_JOB_NOTE_CONFLICT`, INVALID. *Catches:* a note attributed to a job that never ran.
+15. **An unverified other-job note.** Test 6's arm (job 2 unsettled) plus such a note for job 2: reasons include `OTHER_JOB_NOTE_UNVERIFIED`. *Catches:* silently accepting a note whose job could not be observed.
+16. **Foreign mission ledger row.** Baseline plus an `afo_request_ledger` row with the arm mission and `job_id = "afo-product-" + "1" * 24`: `FOREIGN_REQUEST`, INVALID. *Catches:* a request charged to the arm mission outside every arm job.
+17. **Mission executions.** (a) A `PRODUCT` execution with identity `"afo-product-" + "2" * 24` in the arm mission: `FOREIGN_MISSION_EXECUTION`, INVALID. (b) A `DIAGNOSIS` execution in the arm mission, plus a ledger row under that identity: `NON_PRODUCT_MISSION_EXECUTION`, INCOMPLETE, and not `FOREIGN_REQUEST`. *Catches:* foreign product cost; uncounted planner cost.
+18. **Terminality** (parametrized): order state `RUNNING` gives `ORDER_NOT_TERMINAL`; attempt 1 state `RUNNING` gives `ATTEMPT_NOT_TERMINAL`; both INCOMPLETE. *Catches:* aggregating an order that can still create attempts.
+19. **Duplicate request ids across jobs (unit).** `_combine` with two OBSERVED entries built from one real baseline projection and notes result, the second with every `job_id` replaced by a second arm job id: `DUPLICATE_REQUEST_ID`. *Catches:* counting one logical request twice. Through real C2a.2 this is unreachable (D2), so the check is tested at this level only.
+20. **Binding.** (a) The binding file rewritten (chmod, write, chmod 0400) to a job id outside the arm: `BINDING_FOREIGN`, INVALID, and job 1 is `JOB_LAUNCH_UNSETTLED`. (b) The binding file removed with no not-started proof: job 1 is `JOB_LAUNCH_UNSETTLED`. *Catches:* trusting an unowned binding; calling C2a.2 without an owner.
+21. **No product job.** On `fx` with `settle(f)` and no sends (so no ledger row names job 1), delete job 1's `afo_product_jobs`, `afo_mission_executions`, `afo_execution_liveness` and `afo_execution_evidence` rows: `attempts[0]["job_id"] is None`, `NO_PRODUCT_JOB`, INCOMPLETE. *Catches:* reporting an empty arm as complete.
+22. **Bounds.** (a) An expired deadline before the call, and (b) a spy on C2a.4 that advances `accounting.time.monotonic` past `reader.deadline`: both raise `BOUND` with no result. (c) The spy records `max_entries == NOTE_ENTRY_LIMIT`, `max_bytes == NOTE_BYTE_LIMIT` and `0 < timeout_s <= 120`. (d) `NOTE_ENTRY_LIMIT` patched to the measured `note_entries - 1`: BOUND. *Catches:* a partial result after a bound breach; a note budget that is not wired.
+23. **Read-only.** The C2a.5b audit-hook pattern (C2a.5b test 10) around one call on test 4's arm: no write-mode `open`, no `os.mkdir`, `os.rename`, `os.remove`, `os.rmdir`, `os.chmod` or `os.link`; `subprocess.Popen` events are exactly 4 `git` and 31 `ssh-keygen`; the database file is byte-identical before and after. *Catches:* any write, and extra subprocess calls from the not-started path.
+24. **Inputs** (each INVALID): an unknown `work_order`; a `manifest_ref` with another path; a `database_id` of `(0, 0)`; a reader opened with `max_rows=200001`; `FORGE_STATE_DIR` pointing elsewhere. Order row absent (fresh `work_order` of another manifest arm): INCOMPLETE. *Catches:* observing the wrong arm or store.
+25. **Revocation does not change accounting.** After the seal, the live Line `revoked.txt` names G3 (C2a.5b test 9): `outcome == "ELIGIBLE"`, `publication == "REVOKED"`, `revoked == [f.G3]`. *Catches:* conflating publication with accounting.
+26. **Pre-registration refusal.** Baseline plus `_request(f, 4, kind="pre")`: the row has `note_outcome is None`; `totals["author"]` has `pre_registration_refusals == 1`, `refusals == 1`, `refusal_codes == {"FIXTURE_REFUSAL": 1}`; outcome ELIGIBLE. *Catches:* demanding a note for a refusal that cannot have one, or losing the refusal count.
+
+#### Procedure
+
+Use the C2a.3a qualification procedure with trial prefix `c2a6-`:
+- the C2a.5b file set plus `test_native_experiment_arm_requests.py`. The existing C2a.2, C2a.4 and C2a.5b tests prove the two refactors are behaviour-preserving;
+- zero grouped skips;
+- `python3 tests/spec/validate_design.py` and SDD-1.
+
+A fresh, independent Goldfish source review follows.
+
+#### Not established by this slice
+
+- The oracle (`forge-c/native-experiment-oracle/1`) and oracle credit.
+- Timing: start/terminal receipts, boot id, elapsed seconds.
+- The native handoff (`swe3_disposition.verified_handoff`) and package verdict.
+- Publication of `forge-c/native-experiment-arm-evidence/1`, and retention of the per-request projections under the private qualification evidence directory.
+- Once-per-arm source and input proof: `native_experiment_manifest._arm_inputs` (`:340-358`) and `verify_source_proof` (`:269-305`), which C2a.2 refinement 1 assigns to the outer projector.
+- The C2b comparison and the C2c runner.
+- Accounting of non-product (`DIAGNOSIS`, `MAINTENANCE`) jobs in the arm mission. They make the arm INCOMPLETE; they are not counted.
+- A definition of task-level "retries" for C2b. This slice reports attempts, refusals and per-request outcomes only.
+- Any reconciliation, repair or settlement of an unsettled job.
+
+#### Open questions for Stage 9
+
+| Id | Question | Proposed answer |
+| --- | --- | --- |
+| Q1 | C2a.2 runs twice when C2a.5b refuses INCOMPLETE. Strict "exactly once" needs a `projection=` keyword on `observe_job_authority`, which changes frozen C2a.5b | Accept the second run: it happens only on the non-eligible path, on the same snapshot |
+| Q2 | This slice changes frozen C2a.2 code: the `binding` keyword on `_product_context` and the `_liveness` extraction | Both are behaviour-preserving; the unchanged C2a.2 tests are the evidence |
+| Q3 | A non-owner job without a not-started proof is INCOMPLETE (`JOB_LAUNCH_UNSETTLED`), not INVALID, even if it has native evidence | Never eligible either way. INVALID would need a C2a.2 projection, which the binding check forbids |
+| Q4 | A recovery planner run charged to the arm mission makes the arm INCOMPLETE permanently | Decided (implementation owner, quality first): any non-product execution charged to the arm mission is a confound of the controlled comparison, so the arm stays INCOMPLETE with its typed reason. No accounting of planner or maintenance jobs is added |
+| Q5 | X2 and X3 depend on gateway routing: 200 only after `start`, and `admission_` codes only before the receiver | The source reviewer confirms no other route answers a bound request (`llm_gateway.py:502-503`) |
+| Q6 | No arm-wide cap on visit-inventory entries; each C2a.2 call keeps its own 200,000 cap | The shared 120 s deadline bounds the total; an arm-wide cap would change C2a.2 |
+| Q7 | `queue-fsm.yaml` is marked `status: SPECIFICATION_ONLY` (`:2`), although `Store._transition` enforces its edges | Use it; the terminal states have no exits |
+| Q8 | Rules that are unreachable through real data (duplicate ids, a second note budget) are tested only at unit level or not at all | Keep them as defence in depth; test 19 covers duplicates |
+
+#### Readiness resolution: deferred items and where this slice resolves them
+
+| Deferred item | Source | Resolution |
+| --- | --- | --- |
+| Arm aggregation over all jobs and attempts | C2a.4 line 664; C2a.5b line 1582; parent line 11 | Steps 3–10 |
+| Typed-refusal and transport cross-check against `refusal_code` and `effect` | C2a.4 line 664 and §6 | Step 9, rules X1–X5, test 12 |
+| Jobs refused before native submission | C2a.5b line 1367 | D1; `_not_started_job`; tests 4–6 |
+| Do not observe twice; reuse the C2a.5b `projection` | C2a.5b line 1465 | Step 8; Q1 states the one exception |
+| Other-job notes | C2a.4 §5 and §7; C2a.5b line 1582 | D4; step 10; tests 13–15 |
+| `ABSENT` makes the arm INCOMPLETE, cost still counted; `CONFLICTING` makes it INVALID | C2a.3b §4, amended by C2a.4 §6 | `NOTE_ABSENT`; `NOTES_INVALID`; tests 10–11 |
+| No duplicate or foreign request ids | parent line 11 | Steps 4 and 10; tests 16, 17, 19 |
+| Count each logical durable request once; never sum wrapper and request reservations | parent line 13; C2a.2 refinement 2 | "Each logical request is counted once"; test 1 |
+| Unknown or ambiguous job never evidence of zero cost | parent line 11 | `JOB_UNOBSERVED`, `JOB_LAUNCH_UNSETTLED`, `NATIVE_CLOSURE_UNPROVEN`, `unknown_unbounded`; tests 6, 7 |
+| Unknown usage keeps the charged upper bound | parent line 15 | `unknown_charged_tokens`; test 2 |
+| Pre-registration refusals, with no provider send, count as attempts and refusals | parent line 13 | `pre_registration_refusals`, `refusals`; test 26 |
+| Digest of the sorted canonical per-request projections | parent line 19 | `requests_sha256`; test 1 |
+| Current revocation classifies, never refuses | C2a.5b step 8; parent line 9 | `publication`, `revoked`; test 25 |
+| Bound breach is explicit, never a partial eligible projection | parent line 13 | "Bounds", "Refusals"; test 22 |
