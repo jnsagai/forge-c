@@ -90,6 +90,17 @@ def het_record(env, sha, aid="WAIVED-EXP001-HET"):
                   scope={"order_ids": ["WO-W0-1"], "models": ["cpu"]}, signed_runbook_ref="het-preflight:" + "a" * 64)
 
 
+REPLAY = "EXP-001-REPLAY-1"
+REPLAY_REQ = {"order_id": REPLAY, "model": "cpu"}
+
+
+def replay_record(env, sha, aid="WAIVED-EXP001-REPLAY-1", models=("cpu",)):
+    """W0 rev 4: the EXP-001 request-replay grant shape (EXP-001 contract rev 3, section 6)."""
+    return record(env, sha, aid, allowed_actions=["cpu_request_replay"],
+                  scope={"order_ids": [REPLAY], "models": list(models), "service_actions": []},
+                  signed_runbook_ref="sha256:" + "c" * 64)
+
+
 def _write_record(path: Path, rec: dict) -> None:
     if path.exists():
         path.chmod(0o600)
@@ -150,6 +161,10 @@ def test_t1_waived_record_is_accepted_in_scope_without_a_signature(env, sig_spy)
     het = het_record(env, SHA_FIXTURE)
     put(env, het)
     assert check(env, het, "het_preflight_check", {"order_id": "WO-W0-1"}).code == "AUTH_OK_OWNER_WAIVER"
+    replay = replay_record(env, SHA_FIXTURE)
+    put(env, replay)
+    assert check(env, replay, "cpu_request_replay", REPLAY_REQ) == authz.AuthDecision(
+        True, "AUTH_OK_OWNER_WAIVER", W, "WAIVED-EXP001-REPLAY-1")  # W0 rev 4
     assert sig_spy == []
 
 
@@ -295,6 +310,18 @@ def test_t3_boundaries_are_accepted(env, over):
     assert check(env, rec).code == "AUTH_OK_OWNER_WAIVER"
 
 
+def test_t3_rev4_the_replay_action_is_waivable_and_unknown_actions_are_not(env):
+    replay = replay_record(env, SHA_FIXTURE)
+    assert authz.waiver_errors(replay) == []
+    both = record(env, SHA_FIXTURE, allowed_actions=["recover_workorder", "cpu_request_replay"])
+    assert authz.waiver_errors(both) == []
+    unknown = replay_record(env, SHA_FIXTURE)
+    unknown["allowed_actions"] = ["cpu_request_replay", "cpu_request_replay_all"]
+    assert authz.waiver_errors(unknown) == ["allowed_actions"]
+    put(env, unknown, waive=False)
+    assert (check(env, unknown).code, check(env, unknown).reason) == ("AUTH_WAIVER_SCOPE_INVALID", "allowed_actions")
+
+
 def test_t3_combined_rules_are_listed_in_order(env):
     rec = record(env, SHA_FIXTURE, allowed_actions=["submit_workorder", "operate_service"],
                  scope={"driver_classes": ["generic"], "models": ["cpu"]})
@@ -415,11 +442,26 @@ def test_t7_every_non_signature_check_still_applies(env):
     assert check(env, {**rec, "extra": 1}).code == "AUTH_SCHEMA_INVALID"
     assert check(env, rec, "het_preflight_check", {"order_id": "WO-W0-1"}).code == "AUTH_ACTION_NOT_ALLOWED"
     assert check(env, rec, "operate_service", REQ).code == "AUTH_ACTION_NOT_ALLOWED"
+    assert check(env, rec, "cpu_request_replay", REPLAY_REQ).code == "AUTH_ACTION_NOT_ALLOWED"  # W0 rev 4
     for change in ({"order_id": "WO-OTHER"}, {"model": "local-rtx-v2"}, {"driver_class": "other"}):
         assert check(env, rec, "launch_workorder", {**REQ, **change}).code == "AUTH_OUT_OF_SCOPE"
 
 
 # ------------------------------------------------------------------------------------------------------ T8
+def test_t8_rev4_replay_requests_need_the_replay_id_and_the_cpu_model(env):
+    replay = replay_record(env, SHA_FIXTURE)
+    put(env, replay)
+    d = check(env, replay, "cpu_request_replay", {"model": "cpu"})
+    assert (d.allow, d.code) == (False, UNSCOPED)  # row 13: the replay action is order-bound
+    assert check(env, replay, "cpu_request_replay", {**REPLAY_REQ, "model": QW}).code == "AUTH_OUT_OF_SCOPE"
+    aliased = replay_record(env, SHA_FIXTURE, "WAIVED-EXP001-REPLAY-ALIAS", models=("cpu", ORN, QW))
+    put(env, aliased)
+    for alias in (QW, ORN):  # row 15, although the alias is in scope.models
+        d = check(env, aliased, "cpu_request_replay", {**REPLAY_REQ, "model": alias})
+        assert (d.allow, d.code, d.reason) == (False, UNSCOPED, f"model={alias}")
+    assert check(env, aliased, "cpu_request_replay", REPLAY_REQ).code == "AUTH_OK_OWNER_WAIVER"
+
+
 def test_t8_request_rules_bind_orders_services_and_models(env):
     rec = record(env, SHA_FIXTURE)
     put(env, rec)

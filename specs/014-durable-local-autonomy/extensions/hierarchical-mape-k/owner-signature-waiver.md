@@ -1,6 +1,8 @@
 ## W0 — Owner signature waiver for EXP-001 grant records (implementation-ready slice)
 
-### W0 frozen implementation contract (revision 3, FINAL)
+### W0 frozen implementation contract (revision 3, FINAL; revision 4 delta applied)
+
+**Revision 4 (2026-12-19).** A delta defined by the EXP-001 request-replay contract (revision 3, FINAL, section 6, decision EXP-D12) and re-reviewed on its own: `cpu_request_replay` joins `WAIVABLE_ACTIONS` and `ORDER_BOUND_ACTIONS` (C1, S5), so truth-table row 13 requires its `order_id`; rows 13 and 15 gain the replay action in their examples; T1, T3, T7 and T8 gain replay cases; ADR-DA-028 lists the action. Nothing else changes.
 
 Revision 3 is FINAL under EGM: the bounded re-audits of revision 2 resolved every revision-1 finding and found no new Blocker in the codebase audit. Revision 3 folds the coordinator's decisions on the re-audit findings (readiness NB1, NM1; codebase N1–N3) and on the revision-2 additions into the body. "Resolutions (rev 2)" maps the revision-1 findings; "Resolutions (rev 3)" at the end maps the re-audit findings. This draft changes no code, no git state and no test. **Implementation waits until #59 has absorbed `main` containing #60** (P1).
 
@@ -67,7 +69,7 @@ Each was checked in the code.
 
 **S4. Runbooks.** EXP-001 and the private launch need five forms, each followed by 64 lowercase hex (`afo/durable.py:30-31`; **#60** `lrtx/heterogeneous_preflight.py:185-186`): `line-recovery-014:` (`afo/line_recovery_control.py:158`, `afo/native_experiment_authority.py:200`), `sha256:` (`afo/native_experiment_manifest.py:321`, `afo/native_experiment_authority.py:206`), `qualification-product-014:` (`afo/product_role_trial.py:124`, `afo/native_experiment_authority.py:215`), `private-fabro:` (`afo/private_prepared_launch.py:455`), `het-preflight:` (`afo/private_prepared_launch.py:2661`, **#60** `lrtx/swe3_preflight_cohort.py:147`). Excluded because they open authority outside EXP-001: `mission-capacity-amendment-014:` (`afo/mission_capacity.py:104`), `mission-deadline-extension-014:` (`afo/mission_deadline.py:96`), `qualification-014:` (`lrtx/role_capability.py:142`, `afo/qualification.py:317`, `:447`, `afo/protocol_faults.py:168`), `factory-revision:` (`afo/runtime.py:118`).
 
-**S5. Actions.** `submit_workorder`, `launch_workorder`, `recover_workorder`, `het_preflight_check` are the strings the EXP-001 and private paths request (rev 1 table unchanged). `operate_service` (`afo/operational_campaign.py:120`, `:139`; GPU canary and rollout), the AFO `WORK` actions `reconcile_run`, `finalize_blocked`, `dead_letter`, `notify` and the CRE actions (`afo/authority.py:20-22`) are never waivable.
+**S5. Actions.** `submit_workorder`, `launch_workorder`, `recover_workorder`, `het_preflight_check` are the strings the EXP-001 and private paths request (rev 1 table unchanged). `cpu_request_replay` (revision 4): the EXP-001 request-replay driver's per-send check; it creates no order, and `order_id` is the replay id. `operate_service` (`afo/operational_campaign.py:120`, `:139`; GPU canary and rollout), the AFO `WORK` actions `reconcile_run`, `finalize_blocked`, `dead_letter`, `notify` and the CRE actions (`afo/authority.py:20-22`) are never waivable.
 
 **S6. Line placement needs `line_stack_restart`** bound to order and profile (`afo/line_orders.py:1512-1513`, whole plan refused at `:1544-1547`; `afo/line_stack_lifecycle.py:215-218`, `:232-233`; `afo/line_recovery_product.py:660-665`; `afo/line_recovery_runtime.py:85`). `line_orphan_sweep` (`:1518-1519`) and `line_run_worktree_cleanup` (`:1817`) are not waivable.
 
@@ -144,7 +146,7 @@ No other file changes. Byte-identical: `lrtx/stack.py`, `workflow/builder.py`, `
 
 **Imports** (`:14-22`): add `hashlib`, `re`, `stat`; `timedelta` in the `datetime` import. (`functools` is no longer needed: no cache.)
 
-**Docstring** (`:1-11`), one paragraph: "ADR-DA-028: a record whose approver is `OWNER_WAIVER_2026-12-19` stands for the owner's recorded signature waiver, not a signature. It is read only from the ADR-DA-028 roots or a private staged copy, and accepted only for PILOT, exact order scope, the EXP-001 actions, the CPU model allowlist, the EXP-001 runbooks and at most 14 days, with `<id>.sig` holding the waiver body bound to this record. It decides `AUTH_OK_OWNER_WAIVER`. `sign` stays owner-only; `waive` is agent-runnable and writes no signature."
+**Docstring** (`:1-11`), one paragraph: "ADR-DA-028: a record whose approver is `OWNER_WAIVER_2026-12-19` stands for the owner's recorded signature waiver, not a signature. It is read only from the ADR-DA-028 roots or a private staged copy, and accepted only for PILOT, exact order scope, the EXP-001 actions (work-order actions, the het preflight and the CPU request replay), the CPU model allowlist, the EXP-001 runbooks and at most 14 days, with `<id>.sig` holding the waiver body bound to this record. It decides `AUTH_OK_OWNER_WAIVER`. `sign` stays owner-only; `waive` is agent-runnable and writes no signature."
 
 **Constants**, after `:31`:
 
@@ -165,8 +167,9 @@ WAIVER_ID_MAX = 124  # "<id>.sig" stays inside the 128-character file NAME of th
 WAIVER_LIMIT = 4096
 WAIVER_MAX_DAYS = 14
 WAIVER_MAX_ORDERS = 64
-WAIVABLE_ACTIONS = frozenset({"submit_workorder", "launch_workorder", "recover_workorder", "het_preflight_check"})
-ORDER_BOUND_ACTIONS = frozenset({"submit_workorder", "launch_workorder", "het_preflight_check"})
+WAIVABLE_ACTIONS = frozenset({"submit_workorder", "launch_workorder", "recover_workorder", "het_preflight_check",
+                              "cpu_request_replay"})
+ORDER_BOUND_ACTIONS = frozenset({"submit_workorder", "launch_workorder", "het_preflight_check", "cpu_request_replay"})
 WAIVABLE_SERVICE_ACTIONS = frozenset({"line_stack_restart"})
 # The CPU role-model aliases of config/factory/profiles/cpu.yaml (lrtx/compute_profile.py REFERENCE_MODELS; a test
 # pins the equality). An allowlist: every other model string is refused under a waiver.
@@ -520,9 +523,9 @@ Existing codes and their order are unchanged.
 | 5 | not waived | id starts with `WAIVED-` | `AUTH_WAIVER_ID_RESERVED` |
 | 6 | not waived | `ssh-keygen -Y verify` fails | `AUTH_SIGNATURE_INVALID` |
 | 7–12 | all | revoked; not current; policy, mode, action, scope (`:84-98`) | unchanged codes |
-| 13 | waived | order-bound action without `order_id` | `AUTH_WAIVER_REQUEST_UNSCOPED` |
+| 13 | waived | order-bound action (submit, launch, het preflight, CPU request replay) without `order_id` | `AUTH_WAIVER_REQUEST_UNSCOPED` |
 | 14 | waived | `service_action` present and (not in a non-empty list, or no `order_id`, or no `model`) | `AUTH_WAIVER_REQUEST_UNSCOPED` |
-| 15 | waived | request has a `model` other than `"cpu"` (in practice a role alias in `scope.models`), any action | `AUTH_WAIVER_REQUEST_UNSCOPED` |
+| 15 | waived | request has a `model` other than `"cpu"` (in practice a role alias in `scope.models`), any action, `cpu_request_replay` included | `AUTH_WAIVER_REQUEST_UNSCOPED` |
 | 16 | waived | otherwise | `AUTH_OK_OWNER_WAIVER` |
 | 17 | not waived | otherwise | `AUTH_OK` |
 
@@ -654,7 +657,7 @@ Each test names the defect it catches. **No fixture uses a fixed date**: every t
 - `check(rec, action=None, request=None, mode="PILOT", now=NOW, base=auth)` → `authz.verify(...)`.
 - `REQ = {"order_id": "WO-W0-1", "driver_class": "generic", "model": "cpu"}`.
 
-**T1. Accepted in scope.** `check(rec, "launch_workorder", REQ) == AuthDecision(True, "AUTH_OK_OWNER_WAIVER", W, "WAIVED-EXP001-T1")`; `check(rec).code` same; `("recover_workorder", {**REQ, "model": QW})` gives `AUTH_WAIVER_REQUEST_UNSCOPED` although `QW` is in `scope.models` (decision 13); a het record (`allowed_actions ["het_preflight_check"]`, `models ["cpu"]`, runbook `het-preflight:` + `"a"*64`) gives it for `("het_preflight_check", {"order_id": "WO-W0-1"})`; a spy on `authz.signature_valid` records zero calls. *Catches:* a waiver that still needs a signature or returns `AUTH_OK`.
+**T1. Accepted in scope.** `check(rec, "launch_workorder", REQ) == AuthDecision(True, "AUTH_OK_OWNER_WAIVER", W, "WAIVED-EXP001-T1")`; `check(rec).code` same; `("recover_workorder", {**REQ, "model": QW})` gives `AUTH_WAIVER_REQUEST_UNSCOPED` although `QW` is in `scope.models` (decision 13); a het record (`allowed_actions ["het_preflight_check"]`, `models ["cpu"]`, runbook `het-preflight:` + `"a"*64`) gives it for `("het_preflight_check", {"order_id": "WO-W0-1"})`; a spy on `authz.signature_valid` records zero calls. Revision 4: a replay record (`allowed_actions ["cpu_request_replay"]`, `order_ids ["EXP-001-REPLAY-1"]`, `models ["cpu"]`, `service_actions []`, runbook `sha256:` + 64 hex) gives it for `("cpu_request_replay", {"order_id": "EXP-001-REPLAY-1", "model": "cpu"})`. *Catches:* a waiver that still needs a signature or returns `AUTH_OK`.
 
 **T2. Waiver body and CLI write.** After `put(rec)`: the `.sig` equals `waiver_body(rec)`; it parses to exactly five keys with `record_sha256 == sha256(message(rec))`; it does not start with `b"-----BEGIN SSH SIGNATURE-----"`; mode `0o400`, `st_nlink == 1`; the directory holds exactly the `.json` and `.sig` (no `.publish-*` left). `waive` returns `{"waiver": str(path), "authorization_id": ..., "record_sha256": sha256(message(rec)), "waiver_sha256": sha256(body)}`; a second `waive` returns the same dict with bytes and `st_mtime_ns` unchanged. After the record is rewritten with a second order id, `waive` raises `WAIVE_TARGET_EXISTS` and the `.sig` is unchanged. With `durable.immutable_bytes` monkeypatched to raise `Refused("IMMUTABLE_ARTIFACT_CHANGED")` on a fresh record, `waive` raises `WAIVE_TARGET_EXISTS`. *Catches:* overwrite, partial writes, a body that looks like a signature.
 
@@ -691,7 +694,7 @@ Each test names the defect it catches. **No fixture uses a fixed date**: every t
 | aa | `scope.maintenance_window_ref: None` (present, null) | `maintenance_window_ref` |
 | ab | `aid = "WAIVED-" + "x"*118` (125 characters) | `authorization_id` |
 
-Boundaries accepted: exactly 14 days; exactly 64 order ids; `aid` of 124 characters; each of the five runbook forms with `"a"*64`; `models: ["cpu"]` alone; `models: ["cpu", ORN, QW]` (aliases in scope are accepted at record level; requests naming them are refused, T8). Combined b + e gives `reason == "allowed_actions,order_ids"`. *Catches:* each missing limit, off-by-one, a widened runbook pattern, any model outside the allowlist.
+Boundaries accepted: exactly 14 days; exactly 64 order ids; `aid` of 124 characters; each of the five runbook forms with `"a"*64`; `models: ["cpu"]` alone; `models: ["cpu", ORN, QW]` (aliases in scope are accepted at record level; requests naming them are refused, T8). Combined b + e gives `reason == "allowed_actions,order_ids"`. Revision 4: `allowed_actions` with `cpu_request_replay` passes `waiver_errors`; an unknown action still fails the `allowed_actions` rule. *Catches:* each missing limit, off-by-one, a widened runbook pattern, any model outside the allowlist.
 
 **T4. Forged or broken waiver body.** `AUTH_WAIVER_INVALID` for: (a) a body bound to another record; (b) the record edited after `waive`; (c) another `quote`; (d) schema `/2`; (e) no `.sig`; (f) 4097 bytes; (g) a real `ssh-keygen -Y sign` of `message(rec)`; (h) a symlink to a file holding the correct body; (i) a directory named `<id>.sig` — and `verify` returns, no exception escapes, and `find` and `policy.load` return normally; (j) a FIFO named `<id>.sig` — `verify` runs in a thread joined with a 5 s timeout and must have returned. A spy on `os.close` shows the descriptor closed in (i) and (j). *Catches:* digest not bound, symlink following, a directory or FIFO that raises or blocks, fd leaks.
 
@@ -699,9 +702,9 @@ Boundaries accepted: exactly 14 days; exactly 64 order ids; `aid` of 124 charact
 
 **T6. The real signature path is unchanged.** `signed(sha)` (valid now, actions submit/launch/recover, same scope as `record`) gives `AuthDecision(True, "AUTH_OK", "", "OWNER-T1")`; the `signature_valid` spy records one call. `tests/test_afo_m0_policy_authz.py` passes unmodified. *Catches:* a regression of the owner-signed path.
 
-**T7. Every non-signature check still applies.** From `put(rec)`: `revoked_utc` set after waiving: `AUTH_REVOKED`; id in `revoked.txt`: `AUTH_REVOKED`; `now` = issued − 1 s and `now` = expires: `AUTH_NOT_CURRENT`; `policy_sha256="0"*64` (waived): `AUTH_POLICY_MISMATCH`; extra field: `AUTH_SCHEMA_INVALID`; `("het_preflight_check", {"order_id": "WO-W0-1"})`: `AUTH_ACTION_NOT_ALLOWED`; `("operate_service", ...)`: `AUTH_ACTION_NOT_ALLOWED`; `REQ` with `WO-OTHER`, `local-rtx-v2` or driver `other`: `AUTH_OUT_OF_SCOPE`. *Catches:* a waiver path that skips later checks.
+**T7. Every non-signature check still applies.** From `put(rec)`: `revoked_utc` set after waiving: `AUTH_REVOKED`; id in `revoked.txt`: `AUTH_REVOKED`; `now` = issued − 1 s and `now` = expires: `AUTH_NOT_CURRENT`; `policy_sha256="0"*64` (waived): `AUTH_POLICY_MISMATCH`; extra field: `AUTH_SCHEMA_INVALID`; `("het_preflight_check", {"order_id": "WO-W0-1"})`: `AUTH_ACTION_NOT_ALLOWED`; `("operate_service", ...)`: `AUTH_ACTION_NOT_ALLOWED`; `("cpu_request_replay", …)` (revision 4): `AUTH_ACTION_NOT_ALLOWED`; `REQ` with `WO-OTHER`, `local-rtx-v2` or driver `other`: `AUTH_OUT_OF_SCOPE`. *Catches:* a waiver path that skips later checks.
 
-**T8. Request rules.** Waived record: `("launch_workorder", {"driver_class": "generic", "model": "cpu"})` and the same for submit, and `("het_preflight_check", {})` on the het record: `AUTH_WAIVER_REQUEST_UNSCOPED`; `("launch_workorder", {"model": "cpu"})` (the `qualification_intake.py:219` shape): same; `("recover_workorder", {})`: `AUTH_OK_OWNER_WAIVER`; `("recover_workorder", {"service_action": "line_run_worktree_cleanup"})`: `AUTH_OUT_OF_SCOPE`; launch with `line_stack_restart` and no model: UNSCOPED; with `scope.service_actions` absent, launch with `line_stack_restart`: UNSCOPED; `("launch_workorder", {**REQ, "model": QW})`, `("submit_workorder", {**REQ, "model": ORN})`, `("recover_workorder", {**REQ, "model": QW})` and `(None, {"model": ORN})`: UNSCOPED with `reason == "model=<alias>"`; `("recover_workorder", REQ)` (model `cpu`): `AUTH_OK_OWNER_WAIVER`. The same requests against `signed(sha)` give today's codes (`AUTH_OK` for the order-less launch and every alias request). *Catches:* order-less admission, a service action through an empty list, any alias request under a waiver.
+**T8. Request rules.** Waived record: `("launch_workorder", {"driver_class": "generic", "model": "cpu"})` and the same for submit, and `("het_preflight_check", {})` on the het record: `AUTH_WAIVER_REQUEST_UNSCOPED`; `("launch_workorder", {"model": "cpu"})` (the `qualification_intake.py:219` shape): same; `("recover_workorder", {})`: `AUTH_OK_OWNER_WAIVER`; `("recover_workorder", {"service_action": "line_run_worktree_cleanup"})`: `AUTH_OUT_OF_SCOPE`; launch with `line_stack_restart` and no model: UNSCOPED; with `scope.service_actions` absent, launch with `line_stack_restart`: UNSCOPED; `("launch_workorder", {**REQ, "model": QW})`, `("submit_workorder", {**REQ, "model": ORN})`, `("recover_workorder", {**REQ, "model": QW})` and `(None, {"model": ORN})`: UNSCOPED with `reason == "model=<alias>"`; `("recover_workorder", REQ)` (model `cpu`): `AUTH_OK_OWNER_WAIVER`. The same requests against `signed(sha)` give today's codes (`AUTH_OK` for the order-less launch and every alias request). Revision 4: `("cpu_request_replay", {"model": "cpu"})` gives UNSCOPED; with the alias models `QW` or `ORN` (on a replay record whose `scope.models` lists them), UNSCOPED with `reason == "model=<alias>"`. *Catches:* order-less admission, a service action through an empty list, any alias request under a waiver.
 
 **T9. Base allowlist.**
 - `authz.WAIVER_ROOTS` default equals `(Path("/mnt/data/forge-c-cpu-qualification"), Path("/mnt/data/forge-c-egm-qualification-20261218"))` and `WAIVER_STAGE_PREFIXES` equals the three literals (pins).

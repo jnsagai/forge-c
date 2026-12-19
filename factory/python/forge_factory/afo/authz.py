@@ -11,9 +11,9 @@ be added later without re-signing). An agent never holds the owner's private key
 
 ADR-DA-028: a record whose approver is `OWNER_WAIVER_2026-12-19` stands for the owner's recorded signature waiver, not
 a signature. It is read only from the ADR-DA-028 roots or a private staged copy, and accepted only for PILOT, exact
-order scope, the EXP-001 actions, the CPU model allowlist, the EXP-001 runbooks and at most 14 days, with `<id>.sig`
-holding the waiver body bound to this record. It decides `AUTH_OK_OWNER_WAIVER`. `sign` stays owner-only; `waive` is
-agent-runnable and writes no signature.
+order scope, the EXP-001 actions (work-order actions, the het preflight and the CPU request replay), the CPU model
+allowlist, the EXP-001 runbooks and at most 14 days, with `<id>.sig` holding the waiver body bound to this record. It
+decides `AUTH_OK_OWNER_WAIVER`. `sign` stays owner-only; `waive` is agent-runnable and writes no signature.
 """
 from __future__ import annotations
 
@@ -54,8 +54,11 @@ WAIVER_ID_MAX = 124  # "<id>.sig" stays inside the 128-character file NAME of th
 WAIVER_LIMIT = 4096
 WAIVER_MAX_DAYS = 14
 WAIVER_MAX_ORDERS = 64
-WAIVABLE_ACTIONS = frozenset({"submit_workorder", "launch_workorder", "recover_workorder", "het_preflight_check"})
-ORDER_BOUND_ACTIONS = frozenset({"submit_workorder", "launch_workorder", "het_preflight_check"})
+# W0 rev 4 (EXP-001 contract rev 3, section 6): cpu_request_replay is the EXP-001 request-replay driver's per-send
+# check; it creates no order, and its order_id is the replay id.
+WAIVABLE_ACTIONS = frozenset({"submit_workorder", "launch_workorder", "recover_workorder", "het_preflight_check",
+                              "cpu_request_replay"})
+ORDER_BOUND_ACTIONS = frozenset({"submit_workorder", "launch_workorder", "het_preflight_check", "cpu_request_replay"})
 WAIVABLE_SERVICE_ACTIONS = frozenset({"line_stack_restart"})
 # The CPU role-model aliases of config/factory/profiles/cpu.yaml (lrtx/compute_profile.py REFERENCE_MODELS; a test
 # pins the equality). An allowlist: every other model string is refused under a waiver.

@@ -1,6 +1,6 @@
 # ADR-DA-028: Owner signature waiver for EXP-001 grant records
 
-- **Status:** accepted, revision 3 (FINAL under EGM). Implemented on the PR #59 branch after it absorbed `main` containing PR #60 (combined checkout). The owner's quote is **CONFIRMED**: the coordinator checked it character for character against the owner's own message of 2026-12-19. Decision 4 becomes effective only after the P0 pre-deploy check passes; qualification evidence is in `evidence/egm-hierarchical-mape-k/w0/`.
+- **Status:** accepted, revision 3 (FINAL under EGM), with the revision-4 delta of the EXP-001 request-replay contract (section 6: the `cpu_request_replay` action). Implemented on the PR #59 branch after it absorbed `main` containing PR #60 (combined checkout). The owner's quote is **CONFIRMED**: the coordinator checked it character for character against the owner's own message of 2026-12-19. Decision 4 becomes effective only after the P0 pre-deploy check passes; qualification evidence is in `evidence/egm-hierarchical-mape-k/w0/`.
 - **Date:** 2026-12-19
 - **Decided by:** the owner (the waiver itself); the coordinator, holding delegated owner authority, for the limits in decisions 2–9 (2026-12-19; revision 3 decisions on the re-audits the same day).
 - **Context documents:** `specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/owner-signature-waiver.md` (W0 contract), `specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/native-experiment-accounting.md` (C2a), `specs/005-autonomous-factory-operations/contracts/authorization.schema.json`, `factory/python/forge_factory/afo/authz.py`, `factory/python/forge_factory/afo/policy.py`, `factory/python/forge_factory/onboarding/approval.py`
@@ -28,7 +28,7 @@
 
 3. **What a waived record may authorize (record limits).**
    - **Mode:** PILOT only. **Orders:** 1 to 64 enumerated ids. **Validity:** at most 14 days, timezone-aware.
-   - **Actions:** only `submit_workorder`, `launch_workorder`, `recover_workorder`, `het_preflight_check`.
+   - **Actions:** only `submit_workorder`, `launch_workorder`, `recover_workorder`, `het_preflight_check` and, since W0 revision 4, `cpu_request_replay`: the EXP-001 request-replay driver's per-send check (EXP-001 contract revision 3, section 6, decision EXP-D12). It creates no order; its `order_id` is the replay id, and it is order-bound like the order-creating actions.
    - **Service actions:** only `line_stack_restart`. **No `maintenance_window_ref`.**
    - **Models — an allowlist for `scope.models`:** `cpu`, `hf.co/ornith-ai/Ornith-1.5-35B-A3B-GGUF:Q8_0` and `qwen3.8:27b-q8_0` (the CPU role aliases, pinned by a test to `lrtx/compute_profile.py` `REFERENCE_MODELS`; they may appear in scope only because the native seal compares the scope set with `{cpu, *role models}`). The allowlist holds only while `config/factory/profiles/cpu.yaml` is a regular file describing CPU workers; if it is missing or changed, no model is waivable (fail closed). Every other string is refused, including `codex-claude`, `deepseek-*`, unknown names, `local-rtx-*` and `cloud-bridge-*`.
    - **Runbooks:** none, or `line-recovery-014`, `sha256`, `qualification-product-014`, `het-preflight` or `private-fabro`, each with a 64-hex digest.
