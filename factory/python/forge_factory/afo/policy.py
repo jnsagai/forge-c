@@ -83,7 +83,8 @@ def record(decision: dict) -> None:
         pass
 
 
-def load(path: Path | None = None, *, auth_base: Path | None = None, now=None, log: bool = False) -> Effective:
+def load(path: Path | None = None, *, auth_base: Path | None = None, allowed_signers: Path | None = None,
+         now=None, log: bool = False) -> Effective:
     from . import authz
 
     p = Path(path or os.environ.get("FORGE_AFO_POLICY") or POLICY_PATH)
@@ -115,6 +116,8 @@ def load(path: Path | None = None, *, auth_base: Path | None = None, now=None, l
             eff = Effective(req, req, sha, pol)
         else:
             kw = {"base": auth_base} if auth_base else {}
+            if allowed_signers is not None:
+                kw["allowed_signers"] = allowed_signers
             d = authz.find(req, sha, ref=pol.get("authorization_ref"), now=now, **kw)
             eff = Effective(req, req, sha, pol, [], d.authorization_id) if d.allow else \
                 Effective("OBSERVE_ONLY", req, sha, pol, [f"MODE_{req}_NOT_AUTHORIZED:{d.code}:{d.reason}"[:300]])

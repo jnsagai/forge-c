@@ -17,8 +17,8 @@ from ..common import REPO_ROOT, data_root, utc_now
 from .durable import immutable_json
 
 
-def call(args, check=False):
-    return subprocess.run(args, capture_output=True, text=True, timeout=10, check=check)
+def call(args, check=False, *, timeout=10, env=None):
+    return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=check, env=env)
 
 
 def show(unit):

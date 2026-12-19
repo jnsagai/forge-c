@@ -6,6 +6,46 @@ import pytest
 from forge_factory.lrtx import swe3_sources as sources
 
 
+@pytest.mark.parametrize("private,through", [(False, "intake"), (True, "intake"), (True, "handoff")])
+def test_native_intake_publishes_the_exact_receipt_commitment_only_for_private_intake(
+        tmp_path, monkeypatch, capsys, private, through):
+    from contextlib import nullcontext
+
+    from forge_factory.common import sha256_file
+    from forge_factory.lrtx import swe3_phase, swe3_runtime
+    from forge_factory.lrtx import swe3_order
+
+    order = {"through": through, "criteria_sha256": "criteria", "architecture": "architecture", "source": "source", "scope_count": 1,
+             "input_receipt": "approved-architecture", "order_sha256": "sealed-order", "pilot_operations": [],
+             "units": [{"id": "SWU-LL-01", "operations": [{"operation": "driver_start"}]}]}
+    bundle = {"files": {"software/ll/driver.c": "driver-digest"}, "handoff": {"receipt_sha256": order["input_receipt"],
+              "design": {"upstream_assumptions": []}, "open_findings": [], "source": {"order": "approved-requirements"}},
+              "requirements": {"SWR-001": {}}, "functions": {"driver_start": {}}, "units": order["units"]}
+    monkeypatch.setattr(swe3_phase.preflight, "stage_scope", lambda *_: nullcontext())
+    monkeypatch.setattr(swe3_order, "load_order", lambda _: order)
+    monkeypatch.setattr(swe3_order, "selected_units", lambda units, _: units)
+    monkeypatch.setattr(swe3_phase, "review_profile", lambda: {"sha256": "criteria"})
+    monkeypatch.setattr(swe3_phase, "open_sources", lambda *_: bundle)
+    monkeypatch.setattr(swe3_phase, "publish", lambda *_: None)
+    monkeypatch.setattr(swe3_runtime, "check_runtime", lambda: {"skills": {}, "checks": {}})
+
+    graph, _ = swe3_order.graph(tmp_path, "offline", through, private_preflight=private)
+    intake_node = next(line for line in graph.splitlines() if line.startswith("  intake ["))
+    marks_receipt = private and through == "intake"
+    assert ('output_schema="routing"' in intake_node) == marks_receipt
+    args = [str(tmp_path), "intake"]
+    if private:
+        args.append("--private-preflight")
+    assert swe3_phase.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    receipt = tmp_path / "stages/intake.json"
+    assert json.loads(receipt.read_bytes())["order"] == order["order_sha256"]
+    if marks_receipt:
+        assert result == {"context_updates": {"forge_swe3_intake_receipt_sha256": sha256_file(receipt)}}
+    else:
+        assert result == {"phase": "SWE.3", "stage": "intake", "state": "STAGE_COMPLETE"}
+
+
 def test_architectural_groups_conserve_operation_identity_and_synthetic_trace_is_rejected():
     rows = [
         {"component": "HAL_TIM", "element": "SC_TIM_10", "operation": op} for op in ["HAL_TIM_Base_DeInit", "HAL_TIM_Base_Init"]
