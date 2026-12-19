@@ -334,3 +334,51 @@ All of these and six Nits are resolved in `691d0b0a`, which the same reviewer [a
 - the native handoff;
 - model-bearing CPU generation;
 - EXP-001 efficacy.
+
+## C2a.5b read-only historical authority observation
+
+**Scope.** `native_experiment_authority.observe_job_authority(reader, root, job_id, *, database_id)` is a read-only function. It verifies, offline, the authority that C2a.5a sealed for one CLOSED experimental job. The frozen [C2a.5b contract revision 3](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/native-experiment-accounting.md) records the design.
+
+It runs these steps:
+- **Projection.** It derives the C2a.2 projection itself, with the same reader, and cross-checks the job record, the order row, the ledger rows and the order columns against it.
+- **Custody.** It keeps custody of the sealed directory through `_Snapshot`: 0700 directories from the root, single-link 0400 files, exact listings and a final recheck.
+- **Receipt binding.** It binds the receipt to the order. This includes the Line policy SHA that C2a.2 deferred, the control, the manifest, the role trials and the five grant entries.
+- **Historical verification.** It re-verifies the sealed copies with `verify_staged`, at the seal instant and at each role's first and last sends. At each instant it checks the set that send re-verified at use: G1 under the sending role's model, G2, G3 and that role's G4. Every rule involved is either time-independent or a half-open interval in time, so verifying at a role's first and last sends covers all of that role's sends.
+- **Campaign.** It checks the campaign approval commit with four byte-exact `git` calls.
+- **Revocation.** It classifies current revocation as `CURRENT` or `REVOKED` for publication.
+
+Refusals are the C2a.2 codes, `INVALID`, `INCOMPLETE` and `BOUND`. A sealed allowed-signers line with a time-validity option makes the history unverifiable offline, which is INCOMPLETE.
+
+**Review history.** The [Stage 9 report](c2a5b-stage9/implementation_readiness_report.md) records every finding and its resolution.
+- **Revision 1 (`112ee48f`).** Both reviewers held it, with 3 Blockers between them:
+  - the UNBOUND outcome was unreachable;
+  - the read-only test conflicted with the required subprocesses;
+  - the fixture could not be built.
+- **Revision 2 (`35392a54`).** The bounded re-audit held it. The main finding: each send re-checks only its own role's G4.
+- **Revision 3 (`4e51bbc1`).** It resolves all of these and proceeds under the bounded rule.
+
+**Implementation.**
+- Commit `e5d45096` adds `_inputs` (extracted from `_collect`, behaviour unchanged), the `roles` keyword on `verify_staged`, the observer, 30 tests, and the test-only `build_job`/`_request(sent_at=…)` refactor.
+- Commits `38ff7c2c` and `a6dbae10` resolve the source review.
+
+**Independent review.** A fresh Goldfish source review [accepted](c2a5b-stage9/source_review_report.md) `e5d45096` with 9 Nits. Six are fixed in `38ff7c2c`, including:
+- a new test of G1 under the sending role's model;
+- independence from the fixture clock;
+- the tie rule.
+
+A re-review held `38ff7c2c` because the new tie test passed on the old code. `a6dbae10` makes it discriminating: it was verified to fail against the `e5d45096` module. The reviewer accepted `a6dbae10` with no open finding.
+
+**Qualification.** The run used CPU cores 20–23, an empty `CUDA_VISIBLE_DEVICES`, and no model calls. The exact run on `a6dbae10bc703a176f907f81ff8e80ed17cdb815`:
+- the 11-file command passed 867/867 tests in 1840.6 s, with zero failures, errors or skips. It covers the C2a.5a file set plus `test_native_experiment_job_authority.py` (32 tests);
+- the signed grouped experiment case took 1093.0 s, with zero grouped skips;
+- JUnit `remote-c2a5b--a6dbae10-20261219T000431Z.xml`, SHA-256 `5df5754f06ad7a9765833c21bb66a4a1f97eb52f077bb2e88a1362e79472eae9`;
+- `validate_design` passed 15/15, and SDD-1 passed 14 requirements.
+
+**Not established.** This qualifies only the deterministic, model-free, per-job historical authority observation. It does not establish:
+- arm aggregation over jobs, including jobs refused before submission, other-job notes and the typed-refusal cross-check;
+- timing;
+- the oracle;
+- the native handoff;
+- arm evidence publication;
+- model-bearing CPU generation;
+- EXP-001 efficacy.
