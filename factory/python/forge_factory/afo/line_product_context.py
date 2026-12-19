@@ -12,10 +12,11 @@ import shlex
 from pathlib import Path
 
 from ..acp import _split_attrs, statements
-from ..common import sha256_file
-from .durable import Refused, immutable_json
+from ..common import sha256_bytes, sha256_file
+from .durable import Refused, digest, immutable_json
 
 SCHEMA = "forge-c/line-product-role-context/1"
+GROUPED_SCHEMA = "forge-c/grouped-line-product-role-context/1"
 
 
 def _attrs(raw):
@@ -127,15 +128,100 @@ def capture(workspace, job, profile, *, phase=None):
     return {"path": str(path), "sha256": sha256_file(path)}
 
 
+def _grouped_value(workspace, job, profile, source):
+    from ..lrtx.profile import role_models
+
+    ws = Path(workspace)
+    ref = job.get("grouped_source_ref")
+    routing = role_models(profile)
+    if (not ref or ref.get("path") != str(ws.parent / "grouped-source.json") or ref.get("sha256") != digest(source)
+            or source.get("workspace") != str(ws) or source.get("phase") != "SWE.3"
+            or source.get("factory_revision") != job["factory_revision"]["commit"]
+            or source.get("profile_sha256") != profile["_sha256"] or set(routing) != {"author", "inspector"}
+            or source.get("author_model") != routing["author"] or len(set(routing.values())) != 2
+            or any(model not in profile["models"]["allowed"] for model in routing.values())):
+        raise Refused("LINE_PRODUCT_GROUPED_SOURCE_CHANGED")
+    author, inspector = "swe3-author", "swe3-inspector"
+    roles = {author: [routing["author"]], inspector: [routing["inspector"]]}
+    # The protected full staged graph is already verified against the exact renderer.
+    # These are the model-bearing stages in swe3_phase.stage for its current staged version.
+    stages = {"decomposition": [author], "detailed_design": [author, inspector],
+              "independent_review": [inspector], "rework": [author, inspector]}
+    run = ws / ".forge-run"
+    paths = {"order": ws.parent / "detailed-design/order.json", "workspace_manifest": run / "manifest.json",
+             "graph": run / "workflow.fabro", "toml": run / "workflow.toml", "hook_binding": run / "binding.json"}
+    return {"schema": GROUPED_SCHEMA, "job_id": job["job_id"], "nonce": job["nonce"], "workspace": str(ws),
+            "source_revision": job["factory_revision"]["commit"], "profile_sha256": profile["_sha256"],
+            "grouped_source_ref": ref, "order_sha256": source["order_sha256"],
+            "sources": {**{name: {"path": str(path), "sha256": source["files"][name]} for name, path in paths.items()},
+                        "grouped_source": ref},
+            "nodes": {name: {"role_models": {role: roles[role] for role in stage_roles}, "native": False}
+                      for name, stage_roles in stages.items()}, "role_models": roles}
+
+
+def capture_grouped(workspace, job, profile, *, source, phase):
+    """Only the signed protected grouped source binder supplies this verified source."""
+    if phase != "SWE.3" or job.get("model") != source.get("author_model"):
+        raise Refused("LINE_PRODUCT_GROUPED_PHASE_OR_DEFAULT_CHANGED")
+    value = _grouped_value(workspace, job, profile, source)
+    path = Path(workspace) / ".forge-run/line-product-role-context.json"
+    immutable_json(path, value)
+    return {"path": str(path), "sha256": sha256_file(path)}
+
+
+def _resolve_grouped(job, profile, ref):
+    from ..common import data_root
+    from .durable import strict_json
+    from .fault_observer import MAX_BYTES
+    from .private_prepared_launch import _Snapshot
+    from .queue import order_id_for
+
+    code = "LINE_PRODUCT_ROLE_SOURCE_CHANGED"
+    root = data_root()
+    workspace = Path(job["workspace"])
+    work_order = workspace.parent.name
+    path = workspace / ".forge-run/line-product-role-context.json"
+    if (workspace != root / "state/workorders" / work_order / "workspace"
+            or not re.fullmatch(r"WO-[A-Za-z0-9][A-Za-z0-9-]{2,120}", work_order)
+            or order_id_for("line-local", work_order) != job["order_id"]
+            or not ref or ref.get("path") != str(path)):
+        raise Refused("LINE_PRODUCT_ROLE_CONTEXT_REQUIRED")
+    snapshot = _Snapshot(root)
+
+    def read(item, *, limit=MAX_BYTES, mode=None):
+        raw = snapshot.read(Path(item["path"]), limit=limit, mode=mode, code=code)
+        if sha256_bytes(raw) != item["sha256"]:
+            raise Refused(code)
+        return raw
+
+    value = strict_json(read(ref, mode=0o400), MAX_BYTES)
+    source_ref = job["grouped_source_ref"]
+    if source_ref.get("path") != str(workspace.parent / "grouped-source.json"):
+        raise Refused(code)
+    source = strict_json(read(source_ref, mode=0o400), MAX_BYTES)
+    if source.get("work_order") != work_order:
+        raise Refused(code)
+    expected = _grouped_value(workspace, job, profile, source)
+    if value != expected:
+        raise Refused("LINE_PRODUCT_GROUPED_CONTEXT_CHANGED")
+    for name, item in expected["sources"].items():
+        if name != "grouped_source":
+            read(item, limit=(512 if name == "graph" else 256) * 1024)
+    snapshot.recheck()
+    return value, profile
+
+
 def resolve(job):
     from ..lrtx.profile import load
     from .fault_observer import bound_json
 
     ref = job.get("line_product_context")
+    profile = load(job["profile"])
+    if job.get("grouped_source_ref"):
+        return _resolve_grouped(job, profile, ref)
     if not ref or Path(ref["path"]).resolve() != Path(job["workspace"]).resolve() / ".forge-run/line-product-role-context.json":
         raise Refused("LINE_PRODUCT_ROLE_CONTEXT_REQUIRED")
     value = bound_json(ref)
-    profile = load(job["profile"])
     if (
         value.get("schema") != SCHEMA
         or value.get("job_id") != job["job_id"]

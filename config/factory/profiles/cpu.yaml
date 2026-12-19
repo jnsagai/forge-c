@@ -1,0 +1,24 @@
+schema: forge-c/local-profile/1
+id: cpu
+version: 1
+status: OPT_IN_QUALIFICATION
+managed_compute:
+  default_root: /mnt/data/forge-c-cpu-qualification
+  gateway_port: 18080
+  fabro_port: 38080
+  context_tokens: 16384
+  prompt_cache_mib: 2048
+  context_checkpoints: 4
+  generation_threads: 8
+  prompt_threads: 16
+  logical_batch: 512
+  physical_batch: 128
+  load_deadline_s: 1200
+  queue_deadline_s: 1800
+  first_token_deadline_s: 900
+  idle_deadline_s: 180
+  job_deadline_s: 3600
+  available_memory_floor_mib: 16384
+  workers:
+    author: {backend: cpu, port: 18081, mtp_depth: 0}
+    inspector: {backend: cpu, port: 18082, mtp_depth: 0}

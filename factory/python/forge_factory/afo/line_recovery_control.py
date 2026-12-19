@@ -41,10 +41,36 @@ def read(ref):
     value = bound_json(ref)
     required = {"schema", "source_revision", "policy_sha256", "authorization_ref", "profile", "profile_sha256",
                 "operations_intent", "mission", "role_capabilities", "product_role_trial"}
-    optional = {"product_role_trials", "qualified_local_alternatives", "native_transport_ref"}
+    optional = {"product_role_trials", "qualified_local_alternatives", "native_transport_ref", "cpu_runtime_ref", "grouped_source_ref", "native_experiment_ref"}
     if (not isinstance(value, dict) or not required <= set(value) or set(value) - required - optional
             or value.get("schema") != SCHEMA):
         raise Refused("LINE_RECOVERY_CONTROL_INVALID")
+    runtime_ref = value.get("cpu_runtime_ref")
+    if value["profile"] == "cpu":
+        if (not isinstance(runtime_ref, dict) or set(runtime_ref) != {"path", "sha256"}
+                or not isinstance(runtime_ref["path"], str) or not Path(runtime_ref["path"]).is_absolute()
+                or not re.fullmatch(r"[0-9a-f]{64}", str(runtime_ref["sha256"]))):
+            raise Refused("LINE_CPU_RUNTIME_REFERENCE_REQUIRED")
+        from ..lrtx.compute_profile import LocalComputeRuntime, require_cpu_runtime
+
+        try:
+            require_cpu_runtime(LocalComputeRuntime.model_validate(bound_json(runtime_ref)))
+        except (ValueError, OSError, TypeError) as exc:
+            raise Refused("LINE_CPU_RUNTIME_REFERENCE_INVALID") from exc
+    elif runtime_ref is not None:
+        raise Refused("LINE_CPU_RUNTIME_REFERENCE_SCOPE_INVALID")
+    if "grouped_source_ref" in value:
+        grouped = value["grouped_source_ref"]
+        if (value["profile"] != "cpu" or not isinstance(grouped, dict) or set(grouped) != {"path", "sha256"}
+                or not isinstance(grouped["path"], str) or not Path(grouped["path"]).is_absolute()
+                or not isinstance(grouped["sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", grouped["sha256"])):
+            raise Refused("LINE_GROUPED_SOURCE_REFERENCE_INVALID")
+    if "native_experiment_ref" in value:
+        from .native_experiment_manifest import validate_ref
+
+        if value["profile"] != "cpu" or value.get("grouped_source_ref") is None:
+            raise Refused("LINE_NATIVE_EXPERIMENT_GROUPED_CPU_REQUIRED")
+        validate_ref(value["native_experiment_ref"])
     if not isinstance(value["operations_intent"], str) or not Path(value["operations_intent"]).is_absolute():
         raise Refused("LINE_RECOVERY_OPERATIONS_INTENT_REQUIRED")
     mission = value["mission"]
@@ -81,8 +107,6 @@ def controller_configuration(ref, eff, *, target_revision, request):
 
 
 def _configuration(ref, eff, *, request, actual):
-    from . import authz
-
     value = read(ref)
     if (actual.get("dirty") is not False or actual.get("commit") != value["source_revision"]
             or not re.fullmatch(r"[0-9a-f]{40}", str(value["source_revision"]))):
@@ -92,14 +116,45 @@ def _configuration(ref, eff, *, request, actual):
         raise Refused("LINE_RECOVERY_CONTROL_BINDING_CHANGED")
     from . import owner_supervised_development as development
 
+    if value["profile"] == "cpu" and eff.mode not in ("PILOT", "ACTIVE"):
+        raise Refused("LINE_CPU_FINITE_AUTHORIZATION_REQUIRED")
     if eff.mode == development.MODE:
         development.control_authorized(ref, value, eff, request)
         return value
-    decision = authz.find(eff.mode, eff.sha256 or "", ref=value["authorization_ref"],
-                          action="recover_workorder", request=request or {})
+    if value.get("native_experiment_ref") is not None:
+        from ..common import data_root
+        from . import native_experiment_manifest as native
+
+        root = data_root()
+        document = native.load(value["native_experiment_ref"], root)
+        native.select_control(document, value, eff, root, request)
+    else:
+        signed_control_grant(value, eff, request)
+    return value
+
+
+def signed_control_grant(value, eff, request):
+    """Verify the exact original finite grant and return the authenticated record."""
+    from . import authz
+    from .fault_observer import read_json
+
+    ref = value["authorization_ref"]
+    if not ref:
+        raise Refused("AUTH_NOT_REFERENCED")
+    if not isinstance(ref, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+", ref):
+        raise Refused("AUTH_ID_MISMATCH")
+    try:
+        grant = read_json(authz.AUTH_DIR / (ref + ".json"))
+    except FileNotFoundError:
+        raise Refused("AUTH_RECORD_MISSING") from None
+    except (OSError, ValueError, TypeError):
+        raise Refused("AUTH_NOT_JSON") from None
+    if not isinstance(grant, dict) or grant.get("authorization_id") != ref:
+        raise Refused("AUTH_ID_MISMATCH")
+    decision = authz.verify(grant, policy_sha256=eff.sha256 or "", mode=eff.mode,
+                            action="recover_workorder", request=request or {})
     if not decision.allow:
         raise Refused(decision.code)
-    grant = json.loads((authz.AUTH_DIR / (value["authorization_ref"] + ".json")).read_text())
     if grant.get("signed_runbook_ref") != "line-recovery-014:" + digest(value):
         raise Refused("LINE_RECOVERY_CONTROL_NOT_OWNER_SIGNED")
     try:
@@ -108,7 +163,7 @@ def _configuration(ref, eff, *, request, actual):
         raise Refused("LINE_RECOVERY_CONTROL_EXPIRY_INVALID") from None
     if not time.time() < value["mission"]["limits"]["deadline"] <= expiry:
         raise Refused("LINE_RECOVERY_MISSION_OUTSIDE_AUTHORITY")
-    return value
+    return grant
 
 
 def role_inputs(ref, eff):
@@ -134,6 +189,15 @@ def require_job_binding(job, control, *, store=None):
     if (native.get("FORGE_OPERATIONS_INTENT") != control["operations_intent"]
             or native.get("FORGE_AFO_QUEUE_SCOPE") != "line-local"):
         raise Refused("LINE_ROLE_OPERATIONS_CONTEXT_MISMATCH")
+    if job.get("grouped_source_ref") != control.get("grouped_source_ref"):
+        raise Refused("LINE_GROUPED_SOURCE_CONTROL_CHANGED")
+    if job.get("native_experiment_ref") != control.get("native_experiment_ref"):
+        raise Refused("LINE_NATIVE_EXPERIMENT_CONTROL_CHANGED")
+    if control.get("native_experiment_ref") is not None:
+        from .operations import Intent
+
+        if Intent(control["operations_intent"]).read()["epoch"] != job.get("operations_epoch"):
+            raise Refused("LINE_NATIVE_EXPERIMENT_OPERATIONS_FENCED")
     if (job.get("mission_id") != control["mission"]["mission_id"] or job.get("profile") != control["profile"]
             or job.get("profile_sha256") != control["profile_sha256"]
             or job.get("factory_revision", {}).get("commit") != control["source_revision"]

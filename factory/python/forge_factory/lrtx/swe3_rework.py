@@ -989,7 +989,10 @@ def run(ws, root, order, bundle, criteria, runner):
             baseline=state["baseline"],
         )
         effort, detail = copy_candidate(current_ws, root, state, number)
-        local = tasks.TaskRunner(effort, root, order["profile"], criteria["sha256"], runner.previous)
+        # C2a.3a: the stage runner's workspace is the original registered workspace; the copy is engineering only.
+        origin = getattr(runner, "ws", None)
+        local = tasks.TaskRunner(effort, root, order["profile"], criteria["sha256"], runner.previous,
+                                 **({"native_origin": origin} if origin is not None else {}))
         interfaces, permitted = inputs_for(current_ws, order, finding, bundle)
         repair_brief = item_repair_brief(finding, interfaces, criteria)
         joined_material = []

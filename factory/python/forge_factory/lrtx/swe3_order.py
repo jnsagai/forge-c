@@ -1,5 +1,6 @@
 """Admission and Fabro stage graph for the design-first vendor-recovery SWE.3 route."""
 
+import json
 import os
 import re
 import shlex
@@ -28,6 +29,29 @@ STAGES = (
 )
 
 STAGED_REVIEW_VERSION = 1
+WORKSPACE_INHERITED_FIELDS = (
+    "schema",
+    "target",
+    "driver",
+    "peripheral",
+    "layer",
+    "inputs",
+    "delivered",
+    "delivery",
+    "code_mode",
+    "scope",
+    "guideline",
+    "quality",
+    "quality_source",
+    "rules",
+    "budgets",
+    "unit_verification",
+    "trace_profile",
+    "vendor_code_recovery",
+    "historical_safety_scope",
+    "aspice_development",
+    "aspice_resume_contract_version",
+)
 
 
 def display_title(work_order, pilot, staged, *, module):
@@ -73,23 +97,45 @@ def selected_units(units, pilot):
 NATIVE_BATCH_STAGES = {"decomposition", "detailed_design", "specification", "independent_review", "rework"}
 
 
-def graph(order_dir, profile_id, through="handoff"):
+GRAPH_REQUIRED_ENV = ("PYTHONPATH", "FORGE_REPO_ROOT", "FORGE_LRTX_PROFILE")
+GRAPH_OPTIONAL_ENV = (
+    "FORGE_STATE_DIR",
+    "FORGE_DATA_ROOT",
+    "FORGE_LRTX_GATEWAY_URL",
+    "FORGE_LRTX_CONTEXT_TOKENS",
+    "FORGE_SWE3_INSPECTOR_OUTPUT_RECOVERY_URL",
+    "PATH",
+)
+
+
+def graph_render_context(profile_id):
+    variables = {"PYTHONPATH": str(REPO_ROOT / "factory/python"), "FORGE_REPO_ROOT": str(REPO_ROOT),
+                 "FORGE_LRTX_PROFILE": profile_id}
+    variables.update({key: os.environ[key] for key in GRAPH_OPTIONAL_ENV if os.environ.get(key)})
+    return {"python": sys.executable, "variables": variables}
+
+
+def graph(order_dir, profile_id, through="handoff", *, render_context=None):
     nodes, edges = {}, ["  start [shape=Mdiamond]", "  exit [shape=Msquare]"]
     prior = "start"
-    env = {"PYTHONPATH": str(REPO_ROOT / "factory/python"), "FORGE_REPO_ROOT": str(REPO_ROOT), "FORGE_LRTX_PROFILE": profile_id}
-    for key in (
-        "FORGE_STATE_DIR",
-        "FORGE_DATA_ROOT",
-        "FORGE_LRTX_GATEWAY_URL",
-        "FORGE_LRTX_CONTEXT_TOKENS",
-        "FORGE_SWE3_INSPECTOR_OUTPUT_RECOVERY_URL",
-        "PATH",
-    ):
-        if os.environ.get(key):
-            env[key] = os.environ[key]
+    context = graph_render_context(profile_id) if render_context is None else render_context
+    if render_context is not None and (not isinstance(context, dict) or set(context) != {"python", "variables"}
+            or not isinstance(context["python"], str) or not Path(context["python"]).is_absolute()
+            or not isinstance(context["variables"], dict)):
+        raise ValueError("SWE3_GRAPH_RENDER_CONTEXT_INVALID")
+    variables = context["variables"]
+    keys = GRAPH_REQUIRED_ENV + GRAPH_OPTIONAL_ENV
+    if render_context is not None and (not set(GRAPH_REQUIRED_ENV) <= set(variables) <= set(keys)
+            or any(not isinstance(value, str) or not value for value in variables.values())
+            or variables["FORGE_LRTX_PROFILE"] != profile_id
+            or not Path(variables["FORGE_REPO_ROOT"]).is_absolute()
+            or variables["PYTHONPATH"] != str(Path(variables["FORGE_REPO_ROOT"]) / "factory/python")):
+        raise ValueError("SWE3_GRAPH_RENDER_CONTEXT_INVALID")
+    # The canonical receipt serialization sorts keys; preserve the renderer's original ordering.
+    env = {key: variables[key] for key in keys if key in variables}
     prefix = " ".join(f"{key}={shlex.quote(value)}" for key, value in env.items())
     for name in STAGES[: STAGES.index(through) + 1]:
-        command = [sys.executable, "-Bm", "forge_factory.lrtx.swe3_phase", str(order_dir), name]
+        command = [context["python"], "-Bm", "forge_factory.lrtx.swe3_phase", str(order_dir), name]
         routing = ""
         if name in NATIVE_BATCH_STAGES:
             command.append("--native-batches")
@@ -112,16 +158,40 @@ def graph(order_dir, profile_id, through="handoff"):
     return "\n".join(["digraph swe3_vendor_design {", *edges, "}"]), nodes
 
 
-def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None, state=None):
+def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None, state=None,
+            graph_context=None, toml_context=None, source_snapshot=None):
+    from ..workorder import factory_revision
+
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,120}", wo) or through not in STAGES:
         raise ValueError("SWE3_INVALID_ORDER")
     if not pilot and through != "handoff":
         raise ValueError("SWE3_PRODUCT_ORDER_REQUIRES_ALL_STAGES")
     parent = state or (state_dir() / "workorders")
-    root, arch = parent / wo, Path(arch).resolve()
-    upstream = accepted_architecture(arch)
-    swe1 = arch.parent.parent / upstream["source"]["order"] / "workspace"
-    bundle = open_sources(arch, swe1)
+    root, arch = parent / wo, Path(arch)
+    read_bytes = source_snapshot.read_archive if source_snapshot is not None else None
+    if source_snapshot is not None:
+        from ..common import data_root
+
+        if (profile_id != "cpu" or pilot or previous or through != "handoff"
+                or source_snapshot.root != data_root() or arch.parent.parent != data_root() / "inputs"
+                or arch.name != "architecture" or arch.resolve(strict=True) != arch):
+            raise ValueError("SWE3_PRIVATE_PREPARATION_SOURCE_INVALID")
+        with source_snapshot.directory(arch):
+            pass
+    else:
+        arch = arch.resolve()
+    upstream = accepted_architecture(arch, read_bytes=read_bytes) if source_snapshot is not None else accepted_architecture(arch)
+    source_order = upstream["source"]["order"]
+    if source_snapshot is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{1,120}", source_order):
+        raise ValueError("SWE3_PRIVATE_PREPARATION_SOURCE_INVALID")
+    swe1 = arch.parent.parent / source_order / "workspace"
+    original_store = swe1.parent / "delivered"
+    if source_snapshot is not None:
+        with source_snapshot.directory(swe1), source_snapshot.directory(original_store):
+            pass
+        bundle = open_sources(arch, swe1, read_bytes=read_bytes, archive_files=source_snapshot.archive_files)
+    else:
+        bundle = open_sources(arch, swe1)
     prof = profile.load(profile_id)
     roles = profile.role_models(prof)
     if not prof.get("local_only") or not roles.get("author") or not roles.get("inspector") or len(set(roles.values())) != 2:
@@ -136,55 +206,47 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         po = load_order(previous)
         if po["input_receipt"] != upstream["receipt_sha256"] or po["profile_sha256"] != prof["_sha256"]:
             raise ValueError("SWE3_PREVIOUS_ORDER_DIFFERENT_INPUT")
-    root.mkdir(parents=True, exist_ok=False)
-    ws, output = root / "workspace", root / "detailed-design"
-    output.mkdir()
+    revision = {**factory_revision(require_observed=True), "basis": "recorded_at_prepare"}
     original = bundle["manifest"]
-    product_fields = (
-        "schema",
-        "target",
-        "driver",
-        "peripheral",
-        "layer",
-        "inputs",
-        "delivered",
-        "delivery",
-        "code_mode",
-        "scope",
-        "guideline",
-        "quality",
-        "quality_source",
-        "rules",
-        "budgets",
-        "unit_verification",
-        "trace_profile",
-        "vendor_code_recovery",
-        "historical_safety_scope",
-        "aspice_development",
-        "aspice_resume_contract_version",
-    )
+    local_profile = {"id": profile_id, "version": prof["version"], "config": prof["_path"],
+                     "config_sha256": prof["_sha256"]}
+    semantic = ((prof.get("safec") or {}).get("engine") or {}).get("semantic_profile")
+    if semantic == "register-io-0.2":
+        local_profile["semantic_profile"] = semantic
     man = {
-        **{k: original[k] for k in product_fields if k in original},
+        **{k: original[k] for k in WORKSPACE_INHERITED_FIELDS if k in original},
         "work_order": wo,
         "created_at": utc_now(),
+        "factory_revision": revision,
         "purpose": "ASPICE_ONLY",
         "phase_scope": {"stop_after": "SWE.3", "predecessor": upstream["work_order"]},
-        "local_profile": {"id": profile_id, "config_sha256": prof["_sha256"]},
+        "local_profile": local_profile,
         "swe3_design_first": {"input_receipt": upstream["receipt_sha256"], "qualification_only": bool(pilot)},
     }
     # Reuse the exact sealed inputs. Each product workspace owns its own copy of the delivered implementation.
     from .swe2_aligned import input_file
-
-    inputs = {path: input_file(swe1, path).read_bytes() for path in bundle["files"] if path != ".forge-run/manifest.json"}
     from .swe3_sources import manual_sections
-
-    inputs.update(manual_sections(inputs))
-    create_workspace(ws, inputs)
     from ..brownfield import DELIVERY_DIR
-    from ..common import sha256_file
+    from ..common import sha256_bytes
 
-    original_store = swe1.parent / "delivered"
-    sealed = read(original_store / "scope.json")
+    def input_bytes(path):
+        if source_snapshot is None:
+            return input_file(swe1, path).read_bytes()
+        raw = read_bytes(swe1 / path, optional=True)
+        return raw if raw is not None else read_bytes(original_store / "files" / path)
+
+    inputs = {path: input_bytes(path) for path in bundle["files"] if path != ".forge-run/manifest.json"}
+    if source_snapshot is not None and any(sha256_bytes(raw) != bundle["files"][path] for path, raw in inputs.items()):
+        raise ValueError("SWE3_PRIVATE_PREPARATION_SOURCE_CHANGED")
+    inputs.update(manual_sections(inputs))
+
+    def delivery_bytes(name):
+        path = original_store / name
+        return path.read_bytes() if source_snapshot is None else read_bytes(path)
+
+    scope_raw = delivery_bytes("scope.json")
+    intake_raw = delivery_bytes("intake.json")
+    sealed = json.loads(scope_raw)
     scope_by_name = {r["name"]: r for r in sealed["functions"]}
     if (
         len(scope_by_name) != len(sealed["functions"])
@@ -196,9 +258,15 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
     scope = {
         **sealed,
         "functions": [row for row in sealed["functions"] if row["name"] in active],
-        "source_scope_sha256": sha256_file(original_store / "scope.json"),
+        "source_scope_sha256": sha256_bytes(scope_raw),
         "qualified_subset": bool(pilot),
     }
+    if source_snapshot is not None:
+        source_snapshot.recheck()
+    root.mkdir(parents=True, exist_ok=False)
+    ws, output = root / "workspace", root / "detailed-design"
+    output.mkdir()
+    create_workspace(ws, inputs)
     local_store = root / "delivered"
     for row in bundle["delivery"]["files"]:
         target = local_store / "files" / row["path"]
@@ -209,7 +277,7 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
         **bundle["delivery"],
         "work_order": wo,
         "upstream_order": upstream["source"]["order"],
-        "source_intake_sha256": sha256_file(original_store / "intake.json"),
+        "source_intake_sha256": sha256_bytes(intake_raw),
     }
     for directory in (local_store, ws / DELIVERY_DIR):
         save(directory / "scope.json", scope)
@@ -250,21 +318,33 @@ def prepare(wo, arch, profile_id, *, pilot=(), through="handoff", previous=None,
     }
     if staged:
         body["staged_review_version"] = STAGED_REVIEW_VERSION
-    save(output / "order.json", {**body, "order_sha256": identity(body)})
-    save(output / "status.json", {"work_order": wo, "phase": "SWE.3", "stage": "intake", "state": "QUEUED", "at": utc_now()})
-    dot, nodes = graph(output, profile_id, through)
+    dot, nodes = graph(output, profile_id, through, **({"render_context": graph_context} if graph_context is not None else {}))
     toml = write_run(
         ws,
         dot,
         title,
         binding_for(wo, str(ws), nodes),
         model=roles["author"],
+        provider=prof["provider"],
+        **({"render_context": toml_context} if toml_context is not None else {}),
     )
+    if source_snapshot is not None:
+        source_snapshot.recheck()
+    save(output / "order.json", {**body, "order_sha256": identity(body)})
+    save(output / "status.json", {"work_order": wo, "phase": "SWE.3", "stage": "intake", "state": "QUEUED", "at": utc_now()})
     return ws, toml
 
 
-def load_order(root):
-    d = read(Path(root) / "order.json")
+def load_order(root, *, raw=None):
+    if raw is None:
+        d = read(Path(root) / "order.json")
+    else:
+        from ..afo.durable import strict_json
+        from ..afo.fault_observer import MAX_BYTES
+
+        d = strict_json(raw, MAX_BYTES)
+        if not isinstance(d, dict) or not {"work_order", "order_sha256"} <= set(d):
+            raise ValueError("SWE3_ADMISSION_CHANGED")
     if (
         identity({k: v for k, v in d.items() if k != "order_sha256"}) != d["order_sha256"]
         or Path(root).parent.name != d["work_order"]

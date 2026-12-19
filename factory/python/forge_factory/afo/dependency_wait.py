@@ -9,6 +9,10 @@ from .durable import Refused, canonical, digest
 from ..fabro.client import FabroUnavailable
 
 
+def probe_delay(failures: int, *, maximum: int = 600, minimum: int = 15) -> int:
+    return min(maximum, minimum * 2 ** min(failures, 12))
+
+
 def probe(store, scope, condition, observe, *, now=None, maximum=600, minimum=15):
     now = time.time() if now is None else now
     if minimum < 1 or maximum < minimum:
@@ -25,7 +29,7 @@ def probe(store, scope, condition, observe, *, now=None, maximum=600, minimum=15
         if old and now < old["next_probe"]:
             return {**rec, "due": False, "next_probe": old["next_probe"]}
         # Reserve the next probe before I/O; a crashed observer cannot cause a probe storm.
-        due = now + min(maximum, minimum * 2 ** min(rec["failures"], 12))
+        due = now + probe_delay(rec["failures"], maximum=maximum, minimum=minimum)
         c.execute(
             "INSERT INTO afo_dependency_waits VALUES (?,?,?,?) ON CONFLICT(wait_id) DO UPDATE SET next_probe=excluded.next_probe,record=excluded.record",
             (key, scope, due, canonical(rec).decode()),

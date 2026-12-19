@@ -147,6 +147,395 @@ def test_crash_after_side_effect_never_duplicates_a_non_replayable_action(env):
         j.perform("x", "op", "MAYBE", lambda k: None)
 
 
+@pytest.fixture
+def private_launch(env):
+    from forge_factory.fabro.private_observation import ExpectedRun, ObservedRun, PrivateFabroInstance
+
+    store = CREStore(env / "private-cre.sqlite3")
+    boot = R.Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    namespace = os.readlink("/proc/self/ns/net")
+    instance = PrivateFabroInstance("http://127.0.0.1:38001", "fixture", 10, boot, "1", os.getuid(), namespace,
+                                    "/fixture/fabro", "0" * 64, (1, 2), "/fixture/store", (1, 3), (1, 4), "5")
+    expected = ExpectedRun("WO-PRIVATE", "order_a1", "fixture-job", "nonce_1", "/fixture/workspace", "a" * 64)
+    identity = store.path.stat()
+    binding = R.PrivateLaunchBinding("afo-fixture", "b" * 64, 1, (2, 1), (identity.st_dev, identity.st_ino), (2, 2),
+                                     expected, instance)
+
+    def observe(run_id="r" * 128):
+        labels = (("forge", expected.work_order), ("afo_attempt", expected.attempt_id),
+                  ("afo_agent", expected.job_id), ("afo_nonce", expected.nonce))
+        return ObservedRun(instance, run_id, "succeeded", expected.workspace, labels, expected.graph_sha256,
+                           time.monotonic(), time.clock_gettime(time.CLOCK_BOOTTIME))
+
+    return store, R.SideEffectJournal(store, pol()), binding, observe
+
+
+def test_bound_launch_keeps_legacy_digest_and_names_preparation(private_launch):
+    from dataclasses import replace
+
+    _, _, binding, _ = private_launch
+    instance = replace(binding.instance, boot_id="fixture-boot", uid=1000, network_namespace="net:[1]")
+    legacy = replace(binding, instance=instance, journal_id=(3, 5))
+    prepared = replace(legacy, preparation=R.PrivateLaunchPreparation("c" * 64, (4, 6), "d" * 64))
+    assert legacy.sha256() == "700717d4ef9b05c867dd668d8b87d7a5b466fb19914e08518d5240f99733fd99"
+    assert prepared.sha256() == "fdce574ff7ab4c41c68d189f087aa1a6774ecb60048554ba6f888c4c0d9f15ea"
+    witnessed = replace(prepared, preparation=replace(prepared.preparation, authority_sha256="e" * 64))
+    assert witnessed.sha256() == "b6419779d6701410803b0d56848e9aa9a3e0ca9b50e63a8841c680e047d0eff0"
+
+
+def test_witnessed_pending_refuses_stripped_authority(private_launch):
+    from dataclasses import replace
+
+    store, _, legacy, _ = private_launch
+    prepared = replace(legacy, preparation=R.PrivateLaunchPreparation("c" * 64, (4, 6), "d" * 64))
+    witnessed = replace(prepared, preparation=replace(prepared.preparation, authority_sha256="e" * 64))
+    with store.conn() as c:
+        assert R.SideEffectJournal.begin_private_launch_in(c, prepared, lambda: None, pol())
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_HISTORY_CONFLICT"):
+            R.SideEffectJournal.private_pending_authority(c, witnessed)
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUTHORITY_INVALID"):
+            R.SideEffectJournal.begin_private_launch_in(c, witnessed, lambda: None, pol())
+
+
+def test_private_pending_verifier_requires_exact_canonical_audit(private_launch):
+    from dataclasses import replace
+
+    store, journal, binding, _ = private_launch
+    binding = replace(binding, preparation=R.PrivateLaunchPreparation("c" * 64, (4, 6), "d" * 64))
+    with store.conn() as c:
+        assert journal.begin_private_launch_in(c, binding, lambda: None, pol())
+        journal.verify_private_pending(c, binding, pol())
+        c.execute("DROP TRIGGER cre_events_no_update")
+        c.execute("UPDATE cre_events SET ts_utc='2025-01-01T00:00:00Z'")
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.verify_private_pending(c, binding, pol())
+
+
+@pytest.mark.parametrize("outcome", (None, "DONE", "FAILED", "REQUIRES_OFFLINE_ATTENTION"))
+def test_scoped_cre_confirmation_binds_run_to_audit_and_replays(private_launch, outcome):
+    store, journal, binding, observe = private_launch
+    with store.conn() as c:
+        assert journal.begin_private_launch_in(c, binding, lambda: None, pol())
+        if outcome:
+            assert journal.note_private_launch(c, binding, lambda: None, outcome, "r" * 128 if outcome == "DONE" else None)
+        assert journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
+        assert not journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
+        receipts = journal.private_confirmation_history(c, binding, pol())
+        assert len(receipts) == (3 if outcome else 2)
+        assert receipts[-1] == {"kind": "confirmed", "binding_sha256": binding.sha256(), "run_id": "r" * 128}
+        records = [json.loads(row[0]) for row in c.execute("SELECT record FROM cre_events")]
+        confirmed, = [event for event in records if event["payload"]["receipt_kind"] == "confirmed"]
+        assert confirmed["payload"]["confirmation_receipt_sha256"] == R.sha256_bytes(R.canonical_json(receipts[-1]))
+        assert confirmed["evidence_sha256"] == binding.sha256()
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_HISTORY_CONFLICT"):
+            journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe("other"))
+
+
+@pytest.mark.parametrize("orphan_type", ["predicted", "unexpected", "misindexed"])
+def test_scoped_cre_confirmation_refuses_orphan_audit(private_launch, orphan_type):
+    store, journal, binding, observe = private_launch
+    with store.conn() as c:
+        assert journal.begin_private_launch_in(c, binding, lambda: None, pol())
+        orphan = journal._private_event(binding, binding.sha256(), pol(), "confirmed", run_id="r" * 128)
+        if orphan_type != "predicted":
+            orphan["event_id"] = R.E.event_id("cre.side_effect", "unexpected-audit-id")
+        if orphan_type == "misindexed":
+            c.execute("INSERT INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
+                      (orphan["event_id"], "cre.policy_decision", orphan["ts_utc"], R.canonical_json(orphan).decode()))
+        else:
+            assert CREStore._insert_event(c, orphan)
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
+        assert c.execute("SELECT status FROM cre_side_effects").fetchall()[0][0] == "PENDING"
+
+
+def test_prelaunch_audit_absence_checks_other_nonces_for_same_attempt(private_launch):
+    from dataclasses import replace
+
+    store, journal, binding, _ = private_launch
+    with store.conn() as c:
+        journal.verify_private_launch_audit_absent(c, binding.expected.attempt_id, binding.expected.nonce)
+        other = replace(binding, expected=replace(binding.expected, nonce="different_nonce"))
+        orphan = journal._private_event(other, other.sha256(), pol(), "pending")
+        assert CREStore._insert_event(c, orphan)
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.verify_private_launch_audit_absent(c, binding.expected.attempt_id, binding.expected.nonce)
+
+
+def test_pre_send_reader_allows_unrelated_effect_and_audit_in_retained_snapshot(private_launch):
+    store, journal, unrelated, _ = private_launch
+    attempt = "afo-" + "1" * 16 + "-a1"
+    with store.conn() as c:
+        assert journal.begin_private_launch_in(c, unrelated, lambda: None, pol())
+        audit = R.E.build("cre.retry_decided", "unrelated-retry", {"allowed": False}, policy_sha256=pol().sha256,
+                          correlation_id=unrelated.key)
+        assert CREStore._insert_event(c, audit)
+        c.execute(
+            "INSERT INTO cre_side_effects(idem_key,op_class,replay_class,status,at,receipt) VALUES (?,?,?,?,?,?)",
+            ("unrelated-upload", "artifact_upload", "NON_REPLAYABLE", "PENDING", audit["ts_utc"], None),
+        )
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_BINDING_INVALID"):
+            journal.verify_private_pre_send_absent(c, attempt)
+        c.execute("BEGIN")
+        journal.verify_private_pre_send_absent(c, attempt)
+        journal.verify_private_pre_send_absent(c, attempt, "2" * 32)
+        assert c.execute("SELECT COUNT(*) FROM cre_side_effects").fetchone()[0] == 2
+        assert c.execute("SELECT COUNT(*) FROM cre_events").fetchone()[0] == 2
+
+
+@pytest.mark.parametrize("kind", R._PRIVATE_LAUNCH_STATES)
+def test_pre_send_reader_preserves_every_original_audit_id(private_launch, kind):
+    store, journal, _, _ = private_launch
+    attempt = "afo-" + "1" * 16 + "-a1"
+    nonce = "2" * 32
+    audit = R.E.build("cre.side_effect", "unrelated-upload", {
+        "op_class": "artifact_upload", "replay_class": "REPLAY_SAFE", "state": "DONE",
+    }, policy_sha256=pol().sha256, correlation_id="unrelated-upload")
+    audit["event_id"] = R.E.event_id("cre.side_effect", f"{R._PRIVATE_LAUNCH_PREFIX}{attempt}:{nonce}|{kind}")
+    with store.conn() as c:
+        assert CREStore._insert_event(c, audit)
+        c.execute("BEGIN")
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.verify_private_pre_send_absent(c, attempt, nonce)
+
+
+@pytest.mark.parametrize("scope", ["audit_without_nonce", "effect_alternate_nonce", "duplicate_audit", "oversized_audit"])
+def test_pre_send_reader_holds_effect_or_audit_ambiguity(private_launch, scope):
+    from dataclasses import replace
+
+    store, journal, unrelated, _ = private_launch
+    attempt = "afo-" + "1" * 16 + "-a1"
+    alternate = replace(unrelated, expected=replace(unrelated.expected, attempt_id=attempt, nonce="3" * 32))
+    with store.conn() as c:
+        if scope == "effect_alternate_nonce":
+            assert journal.begin_private_launch_in(c, alternate, lambda: None, pol())
+        elif scope == "audit_without_nonce":
+            assert CREStore._insert_event(c, journal._private_event(alternate, alternate.sha256(), pol(), "pending"))
+        else:
+            audit = journal._private_event(unrelated, unrelated.sha256(), pol(), "pending")
+            raw = R.canonical_json(audit).decode()
+            if scope == "duplicate_audit":
+                raw = '{"correlation_id":"private-scope-altered",' + raw[1:]
+            else:
+                raw += " " * R._PRE_SEND_AUDIT_BYTES
+            c.execute("INSERT INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
+                      (audit["event_id"], audit["type"], audit["ts_utc"], raw))
+        c.execute("BEGIN")
+        error = "PRIVATE_LAUNCH_HISTORY_CONFLICT" if scope == "effect_alternate_nonce" else "PRIVATE_LAUNCH_AUDIT_CONFLICT"
+        with pytest.raises(R.RecoveryError, match=error):
+            journal.verify_private_pre_send_absent(c, attempt, None if scope == "audit_without_nonce" else "2" * 32)
+
+
+def test_pre_send_reader_refuses_inventory_beyond_the_proof_limit(private_launch, monkeypatch):
+    store, journal, unrelated, _ = private_launch
+    monkeypatch.setattr(R, "_PRE_SEND_INVENTORY_LIMIT", 1)
+    with store.conn() as c:
+        for kind in ("pending", "unknown"):
+            assert CREStore._insert_event(c, journal._private_event(unrelated, unrelated.sha256(), pol(), kind))
+        c.execute("BEGIN")
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_INVENTORY_LIMIT"):
+            journal.verify_private_pre_send_absent(c, "afo-" + "1" * 16 + "-a1")
+
+
+def test_pre_send_reader_holds_private_audit_with_truncated_correlation(private_launch):
+    from dataclasses import replace
+
+    store, journal, unrelated, _ = private_launch
+    long_binding = replace(unrelated, expected=replace(unrelated.expected, nonce="3" * 128))
+    audit = journal._private_event(long_binding, long_binding.sha256(), pol(), "pending")
+    assert audit["correlation_id"] != long_binding.key
+    with store.conn() as c:
+        assert CREStore._insert_event(c, audit)
+        c.execute("BEGIN")
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.verify_private_pre_send_absent(c, "afo-" + "1" * 16 + "-a1")
+
+
+@pytest.mark.parametrize("oversize", ["effect_metadata", "effect_receipt", "audit_metadata"])
+def test_pre_send_reader_holds_oversized_sql_fields_even_when_unrelated(private_launch, oversize):
+    store, journal, _, _ = private_launch
+    attempt = "afo-" + "1" * 16 + "-a1"
+    large_metadata = "x" * (R._PRE_SEND_METADATA_BYTES + 1)
+    with store.conn() as c:
+        if oversize == "audit_metadata":
+            c.execute("INSERT INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
+                      (large_metadata, "cre.side_effect", "2026-01-01T00:00:00Z", "{}"))
+        else:
+            operation = large_metadata if oversize == "effect_metadata" else "artifact_upload"
+            receipt = "x" * (R._PENDING_RECEIPT_LIMIT + 1) if oversize == "effect_receipt" else None
+            c.execute("INSERT INTO cre_side_effects(idem_key,op_class,replay_class,status,at,receipt) VALUES (?,?,?,?,?,?)",
+                      ("unrelated-upload", operation, "NON_REPLAYABLE", "PENDING", "2026-01-01T00:00:00Z", receipt))
+        c.execute("BEGIN")
+        error = "PRIVATE_LAUNCH_AUDIT_CONFLICT" if oversize == "audit_metadata" else "PRIVATE_LAUNCH_HISTORY_CONFLICT"
+        with pytest.raises(R.RecoveryError, match=error):
+            journal.verify_private_pre_send_absent(c, attempt)
+
+
+@pytest.mark.parametrize("conflict", ("oversized_audit", "alternate_nonce", "unrelated_audit"))
+def test_retained_history_preflights_conflicts_before_incumbent_reader(private_launch, monkeypatch, conflict):
+    from dataclasses import replace
+
+    store, journal, binding, _ = private_launch
+    expected = replace(binding.expected, attempt_id="afo-" + "1" * 16 + "-a1", nonce="2" * 32)
+    original = replace(binding, expected=expected,
+                       preparation=R.PrivateLaunchPreparation("c" * 64, (4, 6), "d" * 64, "e" * 64))
+
+    def unexpected(*args):
+        pytest.fail("Conflicting retained history reached the incumbent reader")
+
+    monkeypatch.setattr(R.SideEffectJournal, "private_confirmation_history", unexpected)
+    with store.conn() as c:
+        alternate = replace(binding, expected=replace(expected, nonce="3" * 32))
+        if conflict == "oversized_audit":
+            c.execute("INSERT INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
+                      ("other", "cre.side_effect", "2026-01-01T00:00:00Z", " " * (R._PRE_SEND_AUDIT_BYTES + 1)))
+        elif conflict == "alternate_nonce":
+            assert journal.begin_private_launch_in(c, alternate, lambda: None, pol())
+        else:
+            assert CREStore._insert_event(c, journal._private_event(alternate, alternate.sha256(), pol(), "pending"))
+        c.execute("BEGIN")
+        error = "PRIVATE_LAUNCH_HISTORY_CONFLICT" if conflict == "alternate_nonce" else "PRIVATE_LAUNCH_AUDIT_CONFLICT"
+        with pytest.raises(R.RecoveryError, match=error):
+            journal.verify_private_retained_history(c, original, pol())
+
+
+def test_scoped_confirmation_refuses_stale_observation_and_corrupt_confirmed_audit(private_launch):
+    from dataclasses import replace
+
+    store, journal, binding, observe = private_launch
+    with store.conn() as c:
+        assert journal.begin_private_launch_in(c, binding, lambda: None, pol())
+        proof = observe()
+        stale = replace(proof, observed_boottime=proof.observed_boottime - 2)
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_OBSERVATION_STALE"):
+            journal.confirm_private_launch_in(c, binding, lambda: None, pol(), stale)
+        assert journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
+        c.execute("DROP TRIGGER cre_events_no_update")
+        c.execute("UPDATE cre_events SET ts_utc='2025-01-01T00:00:00Z' WHERE event_id=?",
+                  (R.E.event_id("cre.side_effect", f"{binding.key}|confirmed"),))
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.confirm_private_launch_in(c, binding, lambda: None, pol(), observe())
+
+
+def test_scoped_confirmation_obtains_exclusive_lock_before_checking_observation(private_launch):
+    import sqlite3
+
+    store, journal, binding, observe = private_launch
+    with store.conn() as writer:
+        assert writer.execute("PRAGMA journal_mode=DELETE").fetchone()[0] == "delete"
+        writer.execute("PRAGMA busy_timeout=0")
+        assert journal.begin_private_launch_in(writer, binding, lambda: None, pol())
+        with store.conn() as reader:
+            reader.execute("BEGIN")
+            assert reader.execute("SELECT COUNT(*) FROM cre_side_effects").fetchone()[0] == 1
+            with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+                journal.confirm_private_launch_in(
+                    writer, binding, lambda: pytest.fail("Confirmation started before exclusive custody"), pol(), observe(),
+                )
+            assert reader.execute("SELECT COUNT(*) FROM cre_side_effects").fetchone()[0] == 1
+            reader.execute("ROLLBACK")
+        assert journal.confirm_private_launch_in(writer, binding, lambda: None, pol(), observe())
+
+
+def test_private_launch_two_writers_commit_only_one_pending(private_launch):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+
+    store, journal, binding, observe = private_launch
+
+    def claim():
+        with store.conn() as c:
+            return journal.begin_private_launch(c, binding, lambda: None)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(lambda _: claim(), range(2))) == [False, True]
+    rebound = replace(binding, expected=replace(binding.expected, nonce="another"))
+    with store.conn() as c:
+        assert c.execute("SELECT COUNT(*) FROM cre_events").fetchone()[0] == 1
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_NONCE_CONFLICT"):
+            journal.begin_private_launch(c, rebound, lambda: None)
+    # An underscore in the first attempt is literal. This is a different attempt.
+    different = replace(binding, expected=replace(binding.expected, attempt_id="orderXa1"))
+    with store.conn() as c:
+        assert journal.begin_private_launch(c, different, lambda: None)
+
+
+@pytest.mark.parametrize("outcome", [None, "DONE", "FAILED", "REQUIRES_OFFLINE_ATTENTION"])
+def test_private_launch_confirms_exact_original_once_after_restart(private_launch, outcome):
+    from dataclasses import replace
+
+    store, journal, binding, observe = private_launch
+    with store.conn() as c:
+        assert journal.begin_private_launch(c, binding, lambda: None)
+        if outcome:
+            run_id = "r" * 128 if outcome == "DONE" else None
+            assert journal.note_private_launch(c, binding, lambda: None, outcome, run_id)
+            assert not journal.note_private_launch(c, binding, lambda: None, outcome, run_id)
+    restarted_store = CREStore(store.path)
+    restarted = R.SideEffectJournal(restarted_store, pol())
+    with restarted_store.conn() as c:
+        assert not restarted.begin_private_launch(c, binding, lambda: None)
+        wrong = replace(observe(), instance=replace(binding.instance, pid=11))
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_OBSERVATION_MISMATCH"):
+            restarted.confirm_private_launch(c, binding, lambda: None, wrong)
+        assert restarted.confirm_private_launch(c, binding, lambda: None, observe())
+        assert not restarted.confirm_private_launch(c, binding, lambda: None, observe())
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_HISTORY_CONFLICT"):
+            restarted.confirm_private_launch(c, binding, lambda: None, observe("other"))
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_BINDING_REQUIRED"):
+            restarted.perform(binding.key, "workorder_launch", "REPLAY_SAFE", lambda key: pytest.fail(key))
+        rows = [json.loads(row[0]) for row in c.execute("SELECT receipt FROM cre_side_effects ORDER BY seq")]
+        assert rows[0]["kind"] == "pending" and rows[-1]["kind"] == "confirmed"
+        assert rows[-1]["run_id"] == "r" * 128
+        assert rows[0]["binding_sha256"] == rows[-1]["binding_sha256"]
+        assert len(rows) == (3 if outcome else 2) == c.execute("SELECT COUNT(*) FROM cre_events").fetchone()[0]
+
+
+def test_private_launch_owner_or_audit_collision_rolls_back_both_rows(private_launch):
+    store, journal, binding, observe = private_launch
+    checks = iter([True, False])
+    with store.conn() as c:
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_OWNER_REFUSED"):
+            journal.begin_private_launch(c, binding, lambda: next(checks))
+        assert c.execute("SELECT COUNT(*) FROM cre_side_effects").fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM cre_events").fetchone()[0] == 0
+        c.execute("INSERT INTO cre_events(event_id,type,ts_utc,record) VALUES (?,?,?,?)",
+                  (R.E.event_id("cre.side_effect", f"{binding.key}|pending"), "cre.side_effect", R.utc_now(), "{}"))
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_AUDIT_CONFLICT"):
+            journal.begin_private_launch(c, binding, lambda: None)
+        assert c.execute("SELECT COUNT(*) FROM cre_side_effects").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("clock", ["observed_monotonic", "observed_boottime"])
+def test_private_launch_refuses_stale_or_future_observations_and_rechecks_at_commit(private_launch, clock, monkeypatch):
+    from dataclasses import replace
+
+    store, journal, binding, observe = private_launch
+    with store.conn() as c:
+        assert journal.begin_private_launch(c, binding, lambda: None)
+        for offset in (-5, 5):
+            proof = observe()
+            with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_OBSERVATION_STALE"):
+                journal.confirm_private_launch(c, binding, lambda: None,
+                                               replace(proof, **{clock: getattr(proof, clock) + offset}))
+        proof = observe()
+        checks = iter([0, 5])
+        real_monotonic = R.time.monotonic
+        real_boottime = R.time.clock_gettime
+
+        def recheck():
+            shift = next(checks)
+            if clock == "observed_monotonic":
+                monkeypatch.setattr(R.time, "monotonic", lambda: real_monotonic() + shift)
+            else:
+                monkeypatch.setattr(R.time, "clock_gettime", lambda value: real_boottime(value) + shift)
+
+        with pytest.raises(R.RecoveryError, match="PRIVATE_LAUNCH_OBSERVATION_STALE"):
+            journal.confirm_private_launch(c, binding, recheck, proof)
+        assert c.execute("SELECT COUNT(*) FROM cre_side_effects").fetchone()[0] == 1
+        assert c.execute("SELECT COUNT(*) FROM cre_events").fetchone()[0] == 1
+
+
 # ---- CRE-T015 / AT-012 -------------------------------------------------------------------------------------------
 class HealthyProbes:
     def all(self, db):

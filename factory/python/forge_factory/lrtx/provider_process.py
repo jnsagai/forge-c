@@ -77,7 +77,16 @@ def require_owner_view(pid: int, expected_uid: int, captured: dict) -> None:
         raise Refused("PROVIDER_OWNER_VIEW_UNPROVEN")
 
 
-def capture(root: Path, *, profile: str, profile_sha256: str, parent_pid: int, outer_pid: int | None = None) -> dict:
+def _outer_uid_map(profile: str, uid: int) -> list[list[int]]:
+    if profile == "cpu":
+        if uid == 0:
+            raise Refused("PROVIDER_CPU_OWNER_MUST_BE_UNPRIVILEGED")
+        return [[uid, uid, 1]]
+    return [[0, uid, 1]]
+
+
+def capture(root: Path, *, profile: str, profile_sha256: str, parent_pid: int, outer_pid: int | None = None,
+            cpu_runtime_ref=None) -> dict:
     """Discover the private namespace init directly below our pinned unshare process."""
     parent = identity(parent_pid)
     if not parent or parent.get("state") == "Z" or parent["uid"] != os.getuid():
@@ -125,7 +134,7 @@ def capture(root: Path, *, profile: str, profile_sha256: str, parent_pid: int, o
         net = os.readlink(f"/proc/{outer_pid}/ns/net")
         if (
             not outer or outer.get("state") == "Z" or outer["uid"] != init["uid"]
-            or view["uid_map"] != [[0, outer["uid"], 1]]
+            or view["uid_map"] != _outer_uid_map(profile, outer["uid"])
             or os.readlink(f"/proc/{pid}/ns/net") != net
             or identity(outer_pid) != outer
         ):
@@ -134,6 +143,9 @@ def capture(root: Path, *, profile: str, profile_sha256: str, parent_pid: int, o
             pid=outer_pid, identity={k: v for k, v in outer.items() if k != "state"},
             owner_view=view, net_namespace=net,
         ))
+    if profile == "cpu":
+        result["cpu_runtime_ref"] = cpu_runtime_ref
+        validate(result)
     return result
 
 
@@ -183,6 +195,16 @@ def validate(instance: dict) -> None:
         or init.get("boot_id") != parent.get("boot_id")
     ):
         raise Refused("MANAGED_PROVIDER_IDENTITY_INVALID")
+    runtime_ref = instance.get("cpu_runtime_ref")
+    if instance["profile"] == "cpu":
+        if (instance["schema"] != "forge-c/managed-provider-instance/2" or not isinstance(runtime_ref, dict)
+                or set(runtime_ref) != {"path", "sha256"}
+                or runtime_ref["path"] != str(Path(instance["root"]) / "run/compute-runtime.json")
+                or not isinstance(runtime_ref["sha256"], str)
+                or not re.fullmatch(r"[0-9a-f]{64}", runtime_ref["sha256"])):
+            raise Refused("PROVIDER_CPU_RUNTIME_BINDING_INVALID")
+    elif runtime_ref is not None:
+        raise Refused("PROVIDER_CPU_RUNTIME_BINDING_INVALID")
     if instance["schema"] == "forge-c/managed-provider-instance/2":
         outer = instance.get("outer_holder") or {}
         view = outer.get("owner_view") or {}
@@ -195,7 +217,7 @@ def validate(instance: dict) -> None:
             or type(rec.get("namespace_pid")) is not int or rec["namespace_pid"] < 1
             or not re.fullmatch(r"user:\[\d+\]", str(view.get("user_namespace")))
             or view.get("observer_user_namespace") != instance["observer_user_namespace"]
-            or view.get("observer_uid") != init["uid"] or view.get("uid_map") != [[0, init["uid"], 1]]
+            or view.get("observer_uid") != init["uid"] or view.get("uid_map") != _outer_uid_map(instance["profile"], init["uid"])
             or not re.fullmatch(r"net:\[\d+\]", str(outer.get("net_namespace")))
         ):
             raise Refused("PROVIDER_OUTER_HOLDER_BINDING_INVALID")
@@ -213,12 +235,14 @@ def require_instance_owner_view(instance: dict) -> None:
     actual = identity(outer["pid"])
     init = identity(instance["init_pid"])
     mapping = owner_view(os.getpid())["uid_map"]
+    expected_map = _outer_uid_map(instance["profile"], expected["uid"])
+    mapped_uid = expected_map[0][0]
     if (
         not actual or actual.get("state") == "Z" or not init or init.get("state") == "Z"
         or any(actual.get(k) != v for k, v in expected.items() if k != "uid")
-        or os.getuid() != 0 or actual["uid"] != 0 or init["uid"] != 0
+        or os.getuid() != mapped_uid or actual["uid"] != mapped_uid or init["uid"] != mapped_uid
         or mapping != outer["owner_view"]["uid_map"]
-        or mapping != [[0, expected["uid"], 1]]
+        or mapping != expected_map
         or os.readlink(f"/proc/{outer['pid']}/ns/user") != current_user
         or os.readlink(f"/proc/{outer['pid']}/ns/net") != outer["net_namespace"]
         or os.readlink("/proc/self/ns/net") != outer["net_namespace"]

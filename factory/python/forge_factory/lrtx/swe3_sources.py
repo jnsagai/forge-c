@@ -1,12 +1,13 @@
 """Reopen the sealed architecture and the exact delivered C and hardware authorities it accepted."""
 
+import json
 import re
 from collections import defaultdict
 from pathlib import Path
 
-from ..common import sha256_file
+from ..common import sha256_bytes, sha256_file
 from . import swe3_module
-from .swe2_acceptance import identity, read
+from .swe2_acceptance import archive_bytes, archive_text, identity
 from .swe2_aligned import input_file
 from .swe3_handoff import accepted_architecture, unit_inventory
 
@@ -75,17 +76,33 @@ def manual_sections(files):
     return derived
 
 
-def open_sources(architecture: Path, source: Path):
-    handoff = accepted_architecture(architecture)
+def open_sources(architecture: Path, source: Path, *, read_bytes=None, archive_files=None):
+    if (read_bytes is None) != (archive_files is None):
+        raise ValueError("SWE3_ARCHIVE_READER_INCOMPLETE")
+    handoff = accepted_architecture(architecture, read_bytes=read_bytes)
     source = Path(source)
+    delivery = source.parent / "delivered"
+
+    def source_bytes(relative):
+        path = Path(relative)
+        if path.is_absolute() or path.as_posix() != relative or ".." in path.parts or not path.parts:
+            raise ValueError(f"SWE3_UNSAFE_ARCHIVE_INPUT:{relative}")
+        raw = read_bytes(source / path, optional=True)
+        return raw if raw is not None else read_bytes(delivery / "files" / path)
+
+    def source_hash(relative):
+        if read_bytes is None:
+            return sha256_file(input_file(source, relative))
+        return sha256_bytes(source_bytes(relative))
+
     cut = handoff["source"]
-    manifest = read(source / ".forge-run/manifest.json")
+    manifest = json.loads(archive_bytes(source / ".forge-run/manifest.json", read_bytes=read_bytes))
     if manifest["work_order"] != cut["order"] or manifest["purpose"] != "ASPICE_ONLY":
         raise ValueError("SWE3_WRONG_SWE1_SOURCE")
     # These three fields are SWE.2 producer metadata added after its input hash was computed.
     previous = {k: v for k, v in cut.items() if k not in {"module", "execution_mode", "assumption_sources"}}
     files = {
-        path: sha256_file(input_file(source, path))
+        path: source_hash(path)
         for path in (".forge-run/manifest.json", cut["baseline_file"], cut["inspection_file"])
     }
     files.update(cut["artifact_sha256"])
@@ -93,36 +110,42 @@ def open_sources(architecture: Path, source: Path):
     if identity({"files": files, "handoff": previous}) != handoff["inputs"]:
         raise ValueError("SWE3_SOURCE_MANIFEST_CHANGED")
     for path, digest in files.items():
-        if sha256_file(input_file(source, path)) != digest:
+        if source_hash(path) != digest:
             raise ValueError(f"SWE3_FROZEN_INPUT_CHANGED:{path}")
-    delivery = source.parent / "delivered"
-    delivered = read(delivery / "intake.json")
+    delivered = json.loads(archive_bytes(delivery / "intake.json", read_bytes=read_bytes))
     if delivered["work_order"] != cut["order"] or delivered["status"] != "ACCEPTED":
         raise ValueError("SWE3_DELIVERY_NOT_ACCEPTED")
+    if read_bytes is not None:
+        manifest_files = {row["path"]: row["sha256"] for row in manifest["delivered"]}
+        delivered_files = {row["path"]: row["sha256"] for row in delivered["files"]}
+        if (len(manifest_files) != len(manifest["delivered"]) or len(delivered_files) != len(delivered["files"])
+                or manifest_files != delivered_files or archive_files(delivery / "files") != delivered_files.keys()):
+            raise ValueError("SWE3_DELIVERY_ARCHIVE_MISMATCH")
     for row in delivered["files"]:
         path = delivery / "files" / row["path"]
         if (
             row["sha256"] != files.get(row["path"])
             or path.is_symlink()
             or not path.resolve().is_relative_to((delivery / "files").resolve())
-            or sha256_file(path) != row["sha256"]
+            or (sha256_file(path) if read_bytes is None else sha256_bytes(read_bytes(path))) != row["sha256"]
         ):
             raise ValueError(f"SWE3_DELIVERY_CHANGED:{row['path']}")
     design = handoff["design"]
-    evidence = read(source / "inputs/vendor-recovery-evidence.json")["entries"]
+    evidence = json.loads(archive_bytes(source / "inputs/vendor-recovery-evidence.json", read_bytes=read_bytes))["entries"]
     catalog = {e["operation"]: e for e in evidence if e["kind"] == "vendor_code"}
     for e in evidence:
         if e["sha256"] != files.get(e["path"]):
             raise ValueError(f"SWE3_UNBOUND_REFERENCE:{e['path']}")
-    requirements = read(source / "workproducts/SWE.1/requirement_attributes.json")["requirements"]
+    requirements = json.loads(archive_bytes(source / "workproducts/SWE.1/requirement_attributes.json", read_bytes=read_bytes))["requirements"]
     req = {r["id"]: r for r in requirements}
     if set(req) != {x["requirement"] for x in design["allocation"]} or len(req) != len(requirements):
         raise ValueError("SWE3_REQUIREMENT_INVENTORY_MISMATCH")
-    dynamic = (architecture / "baselines" / handoff["baseline"] / "architecture_dynamic.puml").read_text()
+    dynamic = archive_text(architecture / "baselines" / handoff["baseline"] / "architecture_dynamic.puml", read_bytes=read_bytes)
     names = dict(re.findall(r"^group (SC_[A-Z0-9_]+) +(.+)$", dynamic, re.M))
     units = group_inventory(design, names)
     module = module_identity(units, cut.get("module"))
-    code_files = {rel: input_file(source, rel).read_text() for rel in {r["path"] for r in catalog.values()}}
+    code_files = {rel: (input_file(source, rel).read_text() if read_bytes is None else source_bytes(rel).decode("utf-8"))
+                  for rel in {r["path"] for r in catalog.values()}}
     functions = {}
     for unit in units:
         for row in unit["operations"]:

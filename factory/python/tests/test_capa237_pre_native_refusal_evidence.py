@@ -15,7 +15,7 @@ def cli(tmp_path, monkeypatch):
     seen = []
     from forge_factory.afo import line_recovery_product as P
 
-    monkeypatch.setattr(P, "native_parameters", lambda path, sha, expected: {
+    monkeypatch.setattr(P, "native_parameters", lambda path, sha, expected, **kwargs: {
         "recovery_plan": None, "durable_binding": {}, "labels": {}, "before_native_launch": lambda: None,
         "refused_before_native": seen.append})
     argv = ["--example", str(tmp_path), "--wo", "WO-T", "--resume-from", "WO-S", "--stop-after", "SWE.2",

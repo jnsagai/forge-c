@@ -64,6 +64,22 @@ def _set_cmd(store: Store, cid: str, state: str, ack: str | None = None, count: 
         )
 
 
+def _ordinary_launch_command(store: Store, candidate: dict) -> dict | None:
+    if candidate["kind"] != "FABRO_LAUNCH":
+        return None
+    with store.tx() as c:
+        command = c.execute(
+            "SELECT command.* FROM afo_commands_outbox command"
+            " JOIN afo_work_orders work ON work.order_id=command.order_id"
+            " JOIN afo_attempts attempt ON attempt.attempt_id=command.attempt_id AND attempt.order_id=work.order_id"
+            " WHERE command.command_id=? AND command.kind='FABRO_LAUNCH' AND work.launch_scope IS NULL",
+            (candidate["command_id"],),
+        ).fetchone()
+    if command is None or any(command[key] != candidate[key] for key in ("order_id", "attempt_id")):
+        return None
+    return dict(command)
+
+
 # -- launch (T028) --------------------------------------------------------------------------------------------------
 def dispatch_pending(store: Store, launcher, *, decide=None, now: float | None = None,
                      commands=None, manifest_loader=None, name_for=None) -> list[dict]:
@@ -72,8 +88,9 @@ def dispatch_pending(store: Store, launcher, *, decide=None, now: float | None =
 
     decide = decide or (lambda req: authority.decide("launch_workorder", req))
     out = []
-    for cmd in store.commands("PENDING") if commands is None else commands:
-        if cmd["kind"] != "FABRO_LAUNCH":
+    for candidate in store.commands("PENDING") if commands is None else commands:
+        cmd = _ordinary_launch_command(store, candidate)
+        if cmd is None or cmd["state"] != "PENDING":
             continue
         from .operations import Intent, configured
 
@@ -235,10 +252,13 @@ def _settle_local_refusal(store, cmd, job_id, failure_type):
 
 
 def adopt(store: Store, cmd: dict, run_id: str, revision: str = "unknown") -> None:
+    from .durable import Refused
+
+    cmd = _ordinary_launch_command(store, cmd)
+    if cmd is None:
+        raise Refused("ORDINARY_LAUNCH_COMMAND_REQUIRED")
     attempt = _attempt(store, cmd["attempt_id"])
     if attempt["state"] in ("SUCCEEDED", "FAILED", "CANCELLED"):
-        from .durable import Refused
-
         if attempt["record"].get("fabro_run_id") != run_id:
             raise Refused("TERMINAL_ATTEMPT_NATIVE_BINDING_CHANGED")
         _set_cmd(store, cmd["command_id"], "ACKED", ack=f"fabro_run:{run_id}")
@@ -275,8 +295,9 @@ def _nonce(att: dict) -> tuple[str | None, float]:
 def reconcile_inflight(store: Store, view, *, now: float | None = None, commands=None) -> list[dict]:
     now = now or time.time()
     out = []
-    for cmd in store.commands("IN_FLIGHT") + store.commands("UNKNOWN") if commands is None else commands:
-        if cmd["kind"] != "FABRO_LAUNCH":
+    for candidate in store.commands("IN_FLIGHT") + store.commands("UNKNOWN") if commands is None else commands:
+        cmd = _ordinary_launch_command(store, candidate)
+        if cmd is None or cmd["state"] not in ("IN_FLIGHT", "UNKNOWN"):
             continue
         if _durable_order(store, cmd["order_id"]):
             from .execution_lifecycle import Executions
@@ -343,8 +364,20 @@ def reconcile_running(store: Store, view, recover=None) -> list[dict]:
     """`recover(order, attempt)` handles a terminal run whose SWE phase failed (AFO M4) and returns True when it
     took the order; otherwise the order goes to VALIDATING (the package decides READY or BLOCKED)."""
     out = []
+    orders = store.orders(("RUNNING",))
+    ordinary = [order for order in orders if order["launch_scope"] is None]
+    if not ordinary:
+        if orders:
+            return out
+        with store.tx() as c:
+            private_only = c.execute(
+                "SELECT EXISTS (SELECT 1 FROM afo_work_orders WHERE launch_scope IS NOT NULL)"
+                " AND NOT EXISTS (SELECT 1 FROM afo_work_orders WHERE launch_scope IS NULL)"
+            ).fetchone()[0]
+        if private_only:
+            return out
     runs = view()
-    for order in store.orders(("RUNNING",)):
+    for order in ordinary:
         try:
             att = store.attempts(order["order_id"])[-1]
             rid = att["record"].get("fabro_run_id")
@@ -393,6 +426,8 @@ def enforce_deadlines(store: Store, eff, client=None, now: float | None = None) 
     now = time.time() if now is None else now
     out = []
     for order in store.orders(("ADMITTED", "RUNNING", "WAITING_RECOVERY", "VALIDATING", "WAITING_EXTERNAL_CHANGE")):
+        if order["launch_scope"] is not None:
+            continue
         durable = _durable_order(store, order["order_id"])
         if not durable and order["state"] != "RUNNING":
             continue  # retain inherited legacy lifecycle semantics
@@ -482,6 +517,8 @@ def validate(store: Store, workspace_of, *, deadline_s: float = 6 * 3600, now: f
     now = now or time.time()
     out = []
     for order in store.orders(("VALIDATING",)):
+        if order["launch_scope"] is not None:
+            continue
         try:
             att = store.attempts(order["order_id"])[-1]
             v = package_verdict(workspace_of(att) / ".forge-run/package.json")

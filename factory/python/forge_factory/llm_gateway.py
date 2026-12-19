@@ -300,6 +300,7 @@ def create_app(
     transport: httpx.AsyncBaseTransport | None = None,
     admission: Any = None,
     request_timeout_s: float | None = None,
+    managed_compute: Any = None,
 ) -> FastAPI:
     """`admission` (feature 010, lrtx.admission.Admission; from FORGE_GATEWAY_MAX_INFLIGHT when not given) turns on the
     single-request queue, cancellation and timing; without it the gateway behaves as before."""
@@ -318,7 +319,22 @@ def create_app(
         raise ValueError("GPU_RESIDENCY_REQUIRES_ADMISSION")
     sample_s = float(os.environ.get("FORGE_GATEWAY_SAMPLE_S", "0")) if adm is not None else 0.0
     lifespan = None
-    if sample_s > 0:  # feature 010: periodic resource samples (GPU power for energy integration)
+    if managed_compute is not None:
+        import contextlib
+
+        if (require_gpu or adm is None or adm.max_inflight != 1
+                or os.environ.get("FORGE_AFO_QUEUE_SCOPE") != "line-local"
+                or os.environ.get("FORGE_DURABLE_AUTONOMY") != "1"
+                or os.environ.get("FORGE_OPERATIONS_PROFILE") != "cpu"
+                or os.environ.get("FORGE_LRTX_PROFILE") != "cpu"):
+            raise ValueError("COMPUTE_DURABLE_GATEWAY_SCOPE_REQUIRED")
+
+        @contextlib.asynccontextmanager
+        async def lifespan(_app):
+            async with managed_compute.running():
+                yield
+
+    elif sample_s > 0:  # feature 010: periodic resource samples (GPU power for energy integration)
         import asyncio
         import contextlib
 
@@ -345,6 +361,8 @@ def create_app(
     # F014 (owner 2026-10-26: a runtime that serves parallel requests): a local profile may serve a model from its own
     # llama.cpp server with several request slots; that model's chat requests go there, every other model to Ollama
     routes = json.loads(os.environ.get("FORGE_GATEWAY_ROUTES") or "{}")
+    if managed_compute is not None and routes != managed_compute.routes:
+        raise ValueError("COMPUTE_GATEWAY_ROUTE_BINDING_CHANGED")
     if require_gpu and routes:
         raise ValueError("GPU_RESIDENCY_REQUIRES_OLLAMA")
     def route_client(u: str) -> httpx.AsyncClient:
@@ -353,7 +371,8 @@ def create_app(
         if u.startswith("unix:"):
             return httpx.AsyncClient(base_url="http://cloud-bridge", timeout=timeout,
                                      transport=httpx.AsyncHTTPTransport(uds=u[len("unix:"):]))
-        return httpx.AsyncClient(base_url=u.rstrip("/"), timeout=timeout, transport=transport)
+        return httpx.AsyncClient(base_url=u.rstrip("/"), timeout=timeout, transport=transport,
+                                 trust_env=managed_compute is None)
 
     routed = {m: route_client(u) for m, u in routes.items()}
     from .lrtx.request_measurement import METHOD as native_measurement_method
@@ -362,9 +381,16 @@ def create_app(
     if (not isinstance(measurement_policy, dict)
             or any(m not in routed or method != native_measurement_method for m, method in measurement_policy.items())):
         raise ValueError("GATEWAY_REQUEST_MEASUREMENT_INVALID")
+    if managed_compute is not None and set(measurement_policy) != set(managed_compute.routes):
+        raise ValueError("COMPUTE_GATEWAY_MEASUREMENT_REQUIRED")
 
     def cl(body: dict | None) -> httpx.AsyncClient:
-        return routed.get((body or {}).get("model"), client)
+        model = (body or {}).get("model")
+        if managed_compute is not None and model not in routed:
+            from .afo.durable import Refused
+
+            raise Refused("COMPUTE_MODEL_NOT_PINNED")
+        return routed.get(model, client)
 
     line_identity = {}
     if os.environ.get("FORGE_AFO_QUEUE_SCOPE"):
@@ -376,7 +402,13 @@ def create_app(
                          "durable_native_header": os.environ.get("FORGE_DURABLE_NATIVE_HEADER") == "1"}
 
     @app.get("/health")
-    async def health() -> dict:
+    async def health():
+        if managed_compute is not None:
+            workers = managed_compute.status()
+            ready = len(workers) == 2 and all(worker["ready"] for worker in workers.values())
+            return JSONResponse({"status": "ok" if ready else "blocked", "profile": "cpu",
+                                 "admission": adm.snapshot(), "workers": workers, **line_identity},
+                                status_code=200 if ready else 503)
         if adm is not None:
             return {"status": "ok", "upstream": upstream, "admission": adm.snapshot(), **line_identity}
         return {"status": "ok", "upstream": upstream, **line_identity}
@@ -401,8 +433,26 @@ def create_app(
     async def models() -> Response:
         if (r := refused(None)) is not None:
             return r
+        if managed_compute is not None:
+            from .afo.durable import Refused
+
+            try:
+                return JSONResponse({"object": "list", "data": [{"id": row["model"], "object": "model"}
+                                                               for row in managed_compute.identities()]})
+            except Refused as exc:
+                return JSONResponse({"error": {"type": exc.code}}, status_code=503)
         r = await client.get("/v1/models")
         return Response(r.content, status_code=r.status_code, media_type="application/json")
+
+    if managed_compute is not None:
+        @app.get("/api/tags")
+        async def managed_tags():
+            from .afo.durable import Refused
+
+            try:
+                return JSONResponse({"models": managed_compute.identities()})
+            except Refused as exc:
+                return JSONResponse({"error": {"type": exc.code}}, status_code=503)
 
     @app.post("/v1/chat/completions")
     @app.post("/chat/completions")
@@ -421,6 +471,7 @@ def create_app(
                 raise ValueError
         except ValueError:
             return JSONResponse({"error": {"message": "invalid JSON body"}}, status_code=400)
+        raw_body = await request.body() if managed_compute is not None else None
         binding = body.pop("forge_execution", None)
         native_id = request.headers.get("x-session-id")
         if binding is None and native_id and os.environ.get("FORGE_DURABLE_NATIVE_HEADER") == "1":
@@ -435,12 +486,21 @@ def create_app(
                 binding = {**from_native(Store(), native_id), "request_id": "native-request-" + uuid.uuid4().hex}
             except Refused as exc:
                 return JSONResponse({"error": {"type": exc.code}}, status_code=429)
+        if managed_compute is not None and binding is None:
+            return JSONResponse({"error": {"type": "COMPUTE_DURABLE_BINDING_REQUIRED"}}, status_code=429)
+        from .afo.durable import Refused
+
         try:
-            body = sanitize_request(body, role=binding.get("role") if isinstance(binding, dict) else None)
+            body = sanitize_request(body, role=binding.get("role") if isinstance(binding, dict) else None,
+                                    policy=managed_compute.reasoning if managed_compute is not None else None)
+            if managed_compute is not None:
+                body = managed_compute.prepare_body(body)
+        except Refused as exc:
+            return JSONResponse({"error": {"type": exc.code}}, status_code=400)
         except ValueError:
             return JSONResponse({"error": {"type": "invalid_role_reasoning_policy"}}, status_code=400)
         if binding is not None:
-            return await durable_request(request, binding, body, headers)
+            return await durable_request(request, binding, body, headers, raw_body)
         # Legacy calls retain their existing behavior, but cannot bypass a held durable native execution.
         from .afo.queue import Store, default_path
 
@@ -576,7 +636,7 @@ def create_app(
                 break
         return JSONResponse(data, status_code=r.status_code)
 
-    async def durable_request(request, binding, body, headers):
+    async def durable_request(request, binding, body, headers, raw_body=None):
         # A timed-out native stage can leave its provider request draining.
         # Serialize through the existing bounded queue before trying to reserve
         # the next request; otherwise the authoritative busy ledger makes its
@@ -589,27 +649,53 @@ def create_app(
                     code = "admission_" + ticket.refused
                     meter.refusal(body.get("model"), code)
                     return JSONResponse({"error": {"type": code}}, status_code=429)
-            return await durable_admitted(request, binding, body, headers)
+            return await durable_admitted(request, binding, body, headers, raw_body)
         finally:
             if ticket is not None and not ticket.refused:
                 adm.leave(ticket)
 
-    async def durable_admitted(request, binding, body, headers):
+    async def durable_admitted(request, binding, body, headers, raw_body=None):
         from .afo import request_admission as durable
         from .afo.durable import Refused
         from .afo.queue import Store
 
         store = Store()
+        worker = None
+        experiment_scope = None
+        model = body.get("model")
+
+        def require_same_worker():
+            if managed_compute is not None and managed_compute.verify_current(model) != worker:
+                managed_compute.finished(False)
+                raise Refused("COMPUTE_WORKER_RECEIPT_CHANGED")
+
         try:
-            if body.get("model") in measurement_policy:
+            if managed_compute is not None:
+                durable.require_binding_access(store, binding, cpu_profile_sha256=managed_compute.profile["_sha256"],
+                                               cpu_runtime_ref=managed_compute.runtime_ref)
+                import asyncio
+                from .afo import native_experiment_adapter
+
+                experiment_scope = await asyncio.to_thread(native_experiment_adapter.receive, store, binding, body, raw_body)
+                worker = await managed_compute.require_current(model)
+            else:
+                durable.require_binding_access(store, binding)
+            if model in measurement_policy:
                 from .afo.durable import digest
                 from .afo.provider_recovery import current_instance
                 from .lrtx.request_measurement import measure
 
-                provider = digest(current_instance())
+                instance = current_instance()
+                if managed_compute is not None and instance is None:
+                    raise Refused("COMPUTE_PROVIDER_INSTANCE_REQUIRED")
+                provider = digest(instance)
                 measured = await measure(cl(body), body)
                 if digest(current_instance()) != provider:
                     raise Refused("NATIVE_MEASUREMENT_PROVIDER_CHANGED")
+                if managed_compute is not None:
+                    require_same_worker()
+                    managed_compute.check_measurement(body, measured)
+                    measured["cpu_worker_receipt_sha256"] = digest(worker)
                 measured["provider_instance_sha256"] = provider
                 rec = durable.reserve(store, binding, body, measurement=measured)
             else:
@@ -618,15 +704,30 @@ def create_app(
             code = exc.code if isinstance(exc, Refused) else "INVALID_DURABLE_BINDING"
             meter.refusal(body.get("model"), code)
             # The same body is refused again, so this one is not a rate limit.
-            if code == "CAPABILITY_LIMIT":
+            if code in ("CAPABILITY_LIMIT", "COMPUTE_CONTEXT_DOES_NOT_FIT"):
                 return JSONResponse({"error": {"type": code, "message": code}}, status_code=400)
             return JSONResponse({"error": {"type": code}}, status_code=429)
         # No transparent retry: each new generation needs its own durable reservation.
         usage, completed, started = None, False, False
         try:
+            require_same_worker()
+            if experiment_scope is not None:
+                import asyncio
+                from .afo import native_experiment_adapter
+
+                await asyncio.to_thread(native_experiment_adapter.recheck_receiver, store, binding, body, experiment_scope)
             durable.start(store, rec, body)
             started = True
-            status, payload, usage, stripped, shape, timing = await _timed(body, headers, bool(body.get("stream")))
+            require_same_worker()
+            if managed_compute is not None:
+                import asyncio
+
+                async with asyncio.timeout(managed_compute.settings.job_deadline_s):
+                    status, payload, usage, stripped, shape, timing = await _timed(body, headers, bool(body.get("stream")))
+                if await managed_compute.require_current(model) != worker:
+                    raise Refused("COMPUTE_WORKER_RECEIPT_CHANGED")
+            else:
+                status, payload, usage, stripped, shape, timing = await _timed(body, headers, bool(body.get("stream")))
             # A complete provider response with a finish reason is generation quiescence; transport close is not.
             completed = status == 200 and shape.get("finish_reason") is not None
             meter.record(
@@ -661,7 +762,13 @@ def create_app(
                     break
             meter.outcome_unknown(body.get("model"), code)
             return JSONResponse({"error": {"type": code}}, status_code=502)
+        except TimeoutError:
+            code = "PROVIDER_REQUEST_DEADLINE_OUTCOME_UNKNOWN"
+            meter.outcome_unknown(body.get("model"), code)
+            return JSONResponse({"error": {"type": code}}, status_code=502)
         finally:
+            if managed_compute is not None and started:
+                managed_compute.finished(completed)
             durable.reconcile(store, rec["request_id"], usage, completed=completed or not started)
 
     async def admitted(request: Request, body: dict, headers: dict | None):
@@ -777,7 +884,8 @@ def create_app(
         usage, stripped, first, last, deltas = None, False, None, None, 0
         live = await tap.begin(body.get("model"), detect_role(body.get("messages") or []))
         try:
-            async for line in resp.aiter_lines():
+            lines_source = managed_compute.stream_lines(resp) if managed_compute is not None else resp.aiter_lines()
+            async for line in lines_source:
                 if line.startswith("data: ") and line[6:].strip() not in ("", "[DONE]"):
                     try:
                         chunk = json.loads(line[6:])

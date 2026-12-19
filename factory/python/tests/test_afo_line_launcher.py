@@ -678,3 +678,176 @@ def test_extra_string_is_parsed_strictly():
         LL.Order(wo="WO-F014-SWE1-A-1", rev="abc1234", example="../e", profile="p", model="m").validate()
     with pytest.raises(LL.LaunchError):
         LL.Order(wo="WO-F014-SWE1-A-1", rev="abc1234", example="e", profile="p", model="m", stop_after="SWE.9").validate()
+
+
+def test_cpu_profile_facts_read_both_profiles_from_exact_revision():
+    from forge_factory.lrtx import profile
+    from forge_factory.lrtx.compute_profile import REFERENCE_MODELS
+    from types import SimpleNamespace
+
+    paths = []
+
+    def read(name):
+        paths.append(name)
+        return (profile.PROFILE_DIR / Path(name).name).read_bytes()
+
+    facts = LL.profile_facts(SimpleNamespace(read=read, sha="a" * 40), "cpu")
+    assert paths == ["config/factory/profiles/cpu.yaml",
+                     f"config/factory/profiles/{profile.MANAGED_REFERENCE_PROFILE}.yaml"]
+    assert facts["managed_models"] == sorted(REFERENCE_MODELS.values())
+    assert facts["served"] == facts["managed_models"] and facts["smoke"] == []
+    assert facts["ports"]["gateway"] == 18080
+
+    def missing_reference(name):
+        return read(name) if name.endswith("/cpu.yaml") else None
+
+    with pytest.raises(LL.LaunchError, match="PROFILE_UNKNOWN"):
+        LL.profile_facts(SimpleNamespace(read=missing_reference, sha="a" * 40), "cpu")
+
+
+def test_cpu_line_checks_scope_before_creating_attempt_or_mutating_host(line, monkeypatch):
+    from forge_factory.lrtx.compute_profile import REFERENCE_MODELS
+
+    cfg = line["cfg"]
+    cpu = LL.Order(wo="WO-CPU-QUALIFICATION", rev=line["rev2"], example="0099c-x", profile="cpu",
+                   model=REFERENCE_MODELS["author"])
+    host = FakeHost()
+    result = LL.launch(cpu, cfg, host=host, procs=FakeProcs())
+    assert result["outcome"] == "CPU_LINE_SCOPE_INVALID" and result["transcript"] is None
+    assert host.calls == [] and not cfg.runs_root.exists() and not cfg.gpu_lock.exists()
+
+    cfg.gpu_lock = cfg.stack_root / "run/private-cpu.lock"
+    cfg.inputs_cache = cfg.launch_dir / "cache"
+    cfg.fabro_host_port = 38080
+    monkeypatch.setenv("FORGE_DATA_ROOT", str(cfg.stack_root))
+    monkeypatch.setenv("FORGE_STATE_DIR", str(cfg.stack_root / "state"))
+    LL._require_cpu_line_scope(cfg, cpu.profile, cpu.wo, dry_run=True)
+    with pytest.raises(LL.LaunchError, match="CPU_LINE_SCOPE_INVALID"):
+        LL._require_cpu_line_scope(cfg, cpu.profile, cpu.wo)  # unsigned model-bearing launch
+    cpu.durable_file = str(cfg.stack_root / "state/launch.json")
+    LL._require_cpu_line_scope(cfg, cpu.profile, cpu.wo, durable=True)
+    env = LL.run_env(cfg, cfg.repo, cpu.profile)
+    assert env["FORGE_LINE_GPU_LOCK"] == str(cfg.gpu_lock)
+    assert env["FORGE_LINE_STACK_ROOT"] == str(cfg.stack_root)
+    assert env["FORGE_LINE_FABRO_PORT"] == "38080"
+    assert env["FORGE_STATE_DIR"] == str(cfg.stack_root / "state")
+
+    production = line["tmp"] / "production"
+    production.mkdir()
+    monkeypatch.setattr(LL, "OMNIVERSE2", production)
+    cfg.runs_root.mkdir()
+    (cfg.runs_root / ".launch").symlink_to(production, target_is_directory=True)
+    with pytest.raises(LL.LaunchError, match="CPU_LINE_SCOPE_INVALID"):
+        LL._require_cpu_line_scope(cfg, cpu.profile, cpu.wo, durable=True)
+    assert not list(production.iterdir())
+
+
+def test_cpu_dual_resident_smoke_uses_gateway_and_refuses_missing_or_extra_role(line):
+    from types import SimpleNamespace
+    from forge_factory.lrtx.compute_profile import REFERENCE_MODELS
+
+    cfg = line["cfg"]
+    models = sorted(REFERENCE_MODELS.values())
+    facts = {"managed_models": models, "ports": {"gateway": 18080}}
+    recorded = []
+    att = SimpleNamespace(logdir=line["tmp"], step=lambda *args, **kw: recorded.append((args, kw)))
+    for observed in (models, models[:1], models + ["foreign"], models + models[:1]):
+        host = FakeHost(listed=lambda _: observed)
+        if observed == models:
+            LL._managed_models_smoke(att, host, facts, env={}, cwd=cfg.repo)
+        else:
+            with pytest.raises(LL.LaunchError, match="SMOKE_FAIL"):
+                LL._managed_models_smoke(att, host, facts, env={}, cwd=cfg.repo)
+        assert host.calls == [["exec", "--", "curl", "-s", "-m", "5", "http://127.0.0.1:18080/v1/models"]]
+    assert recorded[0] == (("smoke_models",), {"models": models, "provider": "managed-compute"})
+
+
+def test_cpu_cli_refusal_cannot_append_to_production_launch_log(line, monkeypatch, capsys):
+    from forge_factory.lrtx.compute_profile import REFERENCE_MODELS
+
+    production = line["F"]
+    production_log = production / "launch.log"
+    production_log.write_text("original production line log\n")
+    monkeypatch.setattr(LL, "OMNIVERSE2", production)
+    host = FakeHost()
+    args = ["launch", line["rev2"], "WO-CPU-QUALIFICATION", "0099c-x", "cpu",
+            "--launch-dir", str(production), "--json"]
+    assert LL.main(args, host=host, procs=FakeProcs()) == 2  # missing model
+    assert production_log.read_text() == "original production line log\n"
+    assert LL.main(args + ["--model", REFERENCE_MODELS["author"]], host=host, procs=FakeProcs()) == 3
+    assert production_log.read_text() == "original production line log\n"
+    result = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert result["outcome"] == "CPU_LINE_SCOPE_INVALID" and result["transcript"] is None
+    assert not host.calls and not line["cfg"].runs_root.exists()
+
+
+@pytest.mark.parametrize("relative", ["run/stack.lock", "state/supervisor/line-queue.sqlite3",
+                                     "fabro/storage/server.lock", "state/supervisor/line-product-launches",
+                                     "logs/gateway.log", "logs/api-bridge.log"])
+def test_cpu_scope_rejects_derived_stack_path_aliases(line, monkeypatch, relative):
+    cfg = line["cfg"]
+    cfg.gpu_lock = cfg.stack_root / "run/private-cpu.lock"
+    cfg.inputs_cache = cfg.launch_dir / "cache"
+    cfg.fabro_host_port = 38080
+    monkeypatch.setenv("FORGE_DATA_ROOT", str(cfg.stack_root))
+    monkeypatch.setenv("FORGE_STATE_DIR", str(cfg.stack_root / "state"))
+    foreign = line["tmp"] / "production"
+    foreign.mkdir()
+    monkeypatch.setattr(LL, "OMNIVERSE2", foreign)
+    path = cfg.stack_root / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        path.unlink()
+    path.symlink_to(foreign, target_is_directory=True)
+    with pytest.raises(LL.LaunchError, match="CPU_LINE_SCOPE_INVALID"):
+        LL._require_cpu_line_scope(cfg, "cpu", "WO-CPU-QUALIFICATION", durable=True)
+    assert not list(foreign.iterdir())
+
+
+def test_product_cpu_scope_refusal_precedes_payload_writes(line, monkeypatch):
+    from forge_factory.afo import line_recovery_product as product
+    from forge_factory.afo.local_agent import LaunchNotStarted
+
+    monkeypatch.setenv("FORGE_STATE_DIR", str(line["L"] / "state"))
+    monkeypatch.setenv("FORGE_DATA_ROOT", str(line["L"]))
+    job = {"job_id": "afo-product-fixture", "nonce": "n"}
+    monkeypatch.setattr(product, "registered", lambda *args: job)
+    invoked = []
+    start = product.launcher(None, {"command_id": "c"}, {"wo": "WO-CPU-QUALIFICATION", "profile": "cpu"},
+                             cfg=line["cfg"], launch=lambda *args: invoked.append(args))
+    with pytest.raises(LaunchNotStarted, match="CPU_LINE_SCOPE_INVALID"):
+        start({"durable_binding": {"job_id": job["job_id"]}}, "WO-CPU-QUALIFICATION", {})
+    assert not (line["L"] / "state/supervisor/line-product-launches").exists()
+    assert not invoked
+
+
+@pytest.mark.parametrize("destination", ["worktree-parent", "worktree-temp", "cache-parent", "cache-temp"])
+def test_private_cpu_provision_input_refuses_redirected_write_destinations(line, destination):
+    cfg = line["cfg"]
+    wt = cfg.runs_root / "WO-CPU-QUALIFICATION"
+    wt.mkdir(parents=True)
+    cache = cfg.launch_dir / "cache"
+    cache.mkdir()
+    source = line["tmp"] / "source.md"
+    source.write_bytes(RM)
+    foreign = line["tmp"] / "production"
+    foreign.mkdir()
+    sentinel = foreign / "sentinel"
+    sentinel.write_bytes(b"existing production data")
+    sha = hashlib.sha256(RM).hexdigest()
+    if destination == "worktree-parent":
+        (wt / "inputs").symlink_to(foreign, target_is_directory=True)
+    elif destination == "worktree-temp":
+        (wt / "inputs").mkdir()
+        (wt / "inputs/.copy.md.line-copy").symlink_to(sentinel)
+    elif destination == "cache-parent":
+        (cache / "sha256").symlink_to(foreign, target_is_directory=True)
+    else:
+        (cache / "sha256").mkdir()
+        (cache / "sha256" / f".{sha}.{os.getpid()}").hardlink_to(sentinel)
+    item = {"status": "COPY", "path": "inputs/copy.md", "from": str(source), "source": "reference", "sha256": sha}
+    with pytest.raises(LL.LaunchError, match="CPU_LINE_SCOPE_INVALID"):
+        LL.provision_inputs([item], wt, cache, private=True)
+    assert sentinel.read_bytes() == b"existing production data"
+    assert set(foreign.iterdir()) == {sentinel}
+    assert not (wt / "inputs/copy.md").exists()

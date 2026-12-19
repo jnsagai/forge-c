@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import nullcontext
 
 from ..common import utc_now
 from ..fabro.client import run_status
@@ -23,17 +24,35 @@ class Executions:
 
     def get(self, job_id: str) -> dict | None:
         with self.store.tx() as c:
-            row = c.execute("SELECT record FROM afo_execution_liveness WHERE job_id=?", (job_id,)).fetchone()
+            return self._get_in(c, job_id)
+
+    @staticmethod
+    def _get_in(c, job_id: str) -> dict | None:
+        row = c.execute("SELECT record FROM afo_execution_liveness WHERE job_id=?", (job_id,)).fetchone()
         return json.loads(row[0]) if row else None
 
     def reserve(self, job_id: str, mission_id: str, nonce: str) -> dict:
-        old = self.get(job_id)
-        if old:
+        with self.store.tx() as c:
+            return self._reserve_in(c, job_id, mission_id, nonce)
+
+    def _reserve_in(self, c, job_id: str, mission_id: str, nonce: str) -> dict:
+        old = self._get_in(c, job_id)
+        if old is not None:
             if old["mission_id"] != mission_id or old["launch_nonce"] != nonce:
                 raise Refused("EXECUTION_IDENTITY_REBOUND")
             return old
-        epoch = MissionLedger(self.store).acquire_inference(job_id, mission_id)
-        rec = {
+        epoch = MissionLedger(self.store)._acquire_inference_in(c, job_id, mission_id)
+        rec = self._reserved_record(job_id, mission_id, nonce, epoch)
+        validate("execution-lifecycle", rec)
+        c.execute(
+            "INSERT INTO afo_execution_liveness VALUES (?,?,?,?)",
+            (rec["execution_id"], job_id, mission_id, canonical(rec).decode()),
+        )
+        return rec
+
+    @staticmethod
+    def _reserved_record(job_id: str, mission_id: str, nonce: str, epoch: int) -> dict:
+        return {
             "schema_version": "1.0",
             "mission_id": mission_id,
             "job_id": job_id,
@@ -56,17 +75,16 @@ class Executions:
             "outcome_evidence_ref": None,
             "last_reconciled_at": None,
         }
-        validate("execution-lifecycle", rec)
-        with self.store.tx() as c:
-            c.execute(
-                "INSERT OR IGNORE INTO afo_execution_liveness VALUES (?,?,?,?)",
-                (rec["execution_id"], job_id, mission_id, canonical(rec).decode()),
-            )
-        return self.get(job_id)
 
-    def _write(self, rec: dict, expected_revision: int) -> dict:
+    def _write(self, rec: dict, expected_revision: int, *, connection=None, recorded_at=None) -> dict:
         validate("execution-lifecycle", rec)
-        with self.store.tx() as c:
+        if connection is None:
+            transaction = self.store.tx()
+        else:
+            if connection is not self.store._prepared_connection or not connection.in_transaction or recorded_at is None:
+                raise Refused("PRIVATE_PREPARED_ROUTE_REQUIRED")
+            transaction = nullcontext(connection)
+        with transaction as c:
             old = c.execute("SELECT record FROM afo_execution_liveness WHERE job_id=?", (rec["job_id"],)).fetchone()
             if not old or json.loads(old[0])["revision"] != expected_revision:
                 raise Refused("EXECUTION_FENCE_STALE")
@@ -132,23 +150,21 @@ class Executions:
                 not owner or owner["holder"] != rec["job_id"] or owner["epoch"] != rec["lease_epoch"]
             ):
                 raise Refused("EXECUTION_LEASE_FENCED")
-            rec = {**rec, "revision": expected_revision + 1, "last_reconciled_at": utc_now()}
+            rec = {**rec, "revision": expected_revision + 1,
+                   "last_reconciled_at": utc_now() if connection is None else recorded_at}
             c.execute("UPDATE afo_execution_liveness SET record=? WHERE job_id=?", (canonical(rec).decode(), rec["job_id"]))
         return rec
 
     def dispatch_intent(self, job_id: str) -> dict:
         rec = self.get(job_id)
+        return self._write(self._dispatch_intent_record(rec), rec["revision"])
+
+    @staticmethod
+    def _dispatch_intent_record(rec: dict) -> dict:
         if rec["admission_state"] != "RESERVED" or rec["authorization_state"] != "VALID" or rec["task_outcome"] != "ACTIVE":
             raise Refused("EXECUTION_NOT_DISPATCHABLE")
-        return self._write(
-            {
-                **rec,
-                "admission_state": "DISPATCH_INTENT_RECORDED",
-                "identity_state": "UNCONFIRMED",
-                "execution_liveness": "POSSIBLY_LIVE",
-            },
-            rec["revision"],
-        )
+        return {**rec, "admission_state": "DISPATCH_INTENT_RECORDED", "identity_state": "UNCONFIRMED",
+                "execution_liveness": "POSSIBLY_LIVE"}
 
     def not_dispatched(self, job_id: str, *, failure_type: str) -> dict:
         """Only the local launch boundary supplies this proof; native errors never do."""
@@ -179,16 +195,58 @@ class Executions:
         ids = sorted(set(rec["native_run_ids"]) | set(run_ids))
         if not ids or rec["admission_state"] == "RESERVED" or rec["resource_lease"] == "RELEASED":
             raise Refused("NATIVE_ADOPTION_WITHOUT_LIVE_INTENT")
-        return self._write(
-            {
-                **rec,
-                "native_run_ids": ids,
-                "admission_state": "NATIVE_ACCEPTED",
+        return self._write(self._native_accepted_record(rec, ids), rec["revision"])
+
+    @staticmethod
+    def _native_accepted_record(rec, ids):
+        return {**rec, "native_run_ids": ids, "admission_state": "NATIVE_ACCEPTED",
                 "identity_state": "CONFIRMED" if len(ids) == 1 else "AMBIGUOUS",
-                "execution_liveness": "LIVE" if len(ids) == 1 else "UNKNOWN",
-            },
-            rec["revision"],
-        )
+                "execution_liveness": "LIVE" if len(ids) == 1 else "UNKNOWN"}
+
+    def adopt_private_in(self, connection, original, binding, observed, recorded_at):
+        from ..reliability.recovery import _check_private_observation
+
+        _check_private_observation(binding, observed)
+        if (original["job_id"] != binding.expected.job_id or original["launch_nonce"] != binding.expected.nonce
+                or original["revision"] != 2 or original["admission_state"] != "DISPATCH_INTENT_RECORDED"
+                or original["resource_lease"] != "HELD" or original["native_run_ids"]):
+            raise Refused("PRIVATE_ADOPTION_EXECUTION_FENCED")
+        return self._write(self._native_accepted_record(original, [observed.run_id]), original["revision"],
+                           connection=connection, recorded_at=recorded_at)
+
+    def settle_private_in(self, connection, original, settlement, quiescence):
+        from .private_unadopted_schema import SCHEMA as UNADOPTED_SCHEMA
+        from . import private_cancel_terminal_schema as cancel_schema
+
+        proof = settlement["terminal_proof"]
+        unadopted = settlement["schema"] in (UNADOPTED_SCHEMA, cancel_schema.UNADOPTED_SCHEMA)
+        if settlement["schema"] in (cancel_schema.UNADOPTED_SCHEMA, cancel_schema.ADOPTED_SCHEMA):
+            if settlement.get("predecessor_version") != (12 if unadopted else 13):
+                raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
+        if unadopted:
+            expected = (2, [], "POSSIBLY_LIVE")
+            if (original["admission_state"] != "DISPATCH_INTENT_RECORDED" or original["identity_state"] != "UNCONFIRMED"
+                    or settlement["execution_revision"] != 2):
+                raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
+            identity = {"native_run_ids": [proof["run_id"]], "identity_state": "CONFIRMED"}
+        else:
+            expected = (3, [proof["run_id"]], "LIVE")
+            identity = {}
+        if (original["job_id"] != settlement["job_id"] or original["lease_epoch"] != settlement["lease_epoch"]
+                or original["launch_nonce"] != settlement["nonce"]
+                or (original["revision"], original["native_run_ids"], original["execution_liveness"]) != expected
+                or original["resource_lease"] != "HELD" or original["task_outcome"] != "ACTIVE"):
+            raise Refused("PRIVATE_PREPARED_SETTLEMENT_FENCED")
+        stamp = settlement["settled_at"]
+        quiet = self._write({**original, **identity, "execution_liveness": "QUIESCENT",
+                             "quiescence_evidence_ref": quiescence["evidence_ref"]}, original["revision"],
+                            connection=connection, recorded_at=stamp)
+        MissionLedger(self.store)._release_inference_in(connection, original["job_id"], quiescence,
+                                                        original_owner=settlement["inference"])
+        return self._write({**quiet, "resource_lease": "RELEASED", "task_outcome": "BLOCKED",
+                            "terminal_reason": settlement["reason"],
+                            "outcome_evidence_ref": "private-native-settlement:" + quiescence["settlement_sha256"]},
+                           quiet["revision"], connection=connection, recorded_at=stamp)
 
     def outcome(self, job_id: str, outcome: str, reason: str, evidence_ref: str | None = None) -> dict:
         rec = self.get(job_id)
@@ -227,7 +285,11 @@ class Executions:
         )
 
     def reconcile(self, job_id: str, client, *, cancel=False) -> dict:
-        rec = self.get(job_id)
+        from .product_job import _require_ordinary_reconcile_in
+
+        with self.store.tx() as c:
+            _require_ordinary_reconcile_in(c, job_id)
+            rec = self._get_in(c, job_id)
         if rec["resource_lease"] == "RELEASED":
             return rec
         proof = self._evidence(job_id, "QUIESCENCE")
@@ -346,7 +408,11 @@ class Executions:
 
     def observed_terminal(self, job_id):
         """Return the existing authoritative receipt only for the same confirmed native runs."""
-        rec = self.get(job_id)
+        from .product_job import _require_ordinary_reconcile_in
+
+        with self.store.tx() as c:
+            _require_ordinary_reconcile_in(c, job_id)
+            rec = self._get_in(c, job_id)
         proof = self._evidence(job_id, "NATIVE_TERMINAL")
         if not rec or not proof or rec["identity_state"] != "CONFIRMED":
             return None
@@ -381,7 +447,10 @@ class Executions:
         return value
 
     def _save_evidence(self, job_id, kind, value):
+        from .product_job import _require_ordinary_reconcile_in
+
         with self.store.tx() as c:
+            _require_ordinary_reconcile_in(c, job_id)
             old = c.execute("SELECT sha256 FROM afo_execution_evidence WHERE job_id=? AND kind=?", (job_id, kind)).fetchone()
             if kind in ("QUIESCENCE", "LAUNCH_NOT_STARTED") and old and old[0] != digest(value):
                 raise Refused("QUIESCENCE_EVIDENCE_REBOUND")

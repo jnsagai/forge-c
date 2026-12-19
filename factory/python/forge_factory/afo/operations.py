@@ -94,6 +94,29 @@ class Intent:
             if os.path.exists(tmp):
                 os.unlink(tmp)
 
+    def _write_private_projection(self, record, *, dir_fd, verify_preimage):
+        """Publish the prechecked derived private intent under its retained lock."""
+        import uuid
+
+        if self.path.name != "operations.json" or self.path.parent.name != "authority":
+            raise Refused("PRIVATE_STOP_PROJECTION_UNVERIFIED")
+        name = ".intent-" + uuid.uuid4().hex
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dir_fd)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                os.fchmod(stream.fileno(), 0o600)
+                stream.write(canonical(record))
+                stream.flush()
+                os.fsync(stream.fileno())
+            verify_preimage()
+            os.replace(name, self.path.name, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+            os.fsync(dir_fd)
+        finally:
+            try:
+                os.unlink(name, dir_fd=dir_fd)
+            except FileNotFoundError:
+                pass
+
     def set(self, mode, *, actor, reason, initialize=False, settle=None, apply=None, authentication=None, expected_epoch=None):
         if mode not in MODES or not actor or not reason.strip():
             raise Refused("AUTHENTICATED_INTENT_AND_REASON_REQUIRED")
