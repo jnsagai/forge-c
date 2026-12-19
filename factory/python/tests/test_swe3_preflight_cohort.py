@@ -33,7 +33,7 @@ def create_case(tmp_path, monkeypatch):
 
     def create(*, retained_bytes=20_000, native=False, grant_action="het_preflight_check", malformed_worker_policy=False,
                resources=None, elapsed_ms=5000, absolute=False, toolchain=None, attempts=1, checks=2,
-               render_archive=None, cycle_checks=3):
+               render_archive=None, cycle_checks=3, waived=False):
         replay = tmp_path / "private-replay"
         orders, auth_dir = replay / "orders", replay / "authority"
         root = replay / (MANAGED_ROOT_PREFIX + "1" * 32)
@@ -85,9 +85,11 @@ def create_case(tmp_path, monkeypatch):
                + f"checks_per_cycle: {cycle_checks}\ndeadline_seconds: 30\n".encode())
         if malformed_worker_policy:
             _write(worker_policy, b"workers: [\n")
-        ref = "AUTH-HET-FIXTURE"
+        ref = "WAIVED-AUTH-HET-FIXTURE" if waived else "AUTH-HET-FIXTURE"
         pol = yaml.safe_load(policy.POLICY_PATH.read_bytes())
         pol.update(mode="PILOT", authorization_ref=ref)
+        if waived:  # W0 (ADR-DA-028): a waived PILOT needs the mode-only gates off
+            pol["engineering"]["enable_recovery_planner"] = False
         afo_path = auth_dir / "afo.yaml"
         _write(afo_path, yaml.safe_dump(pol).encode())
         now = datetime.now(UTC)
@@ -112,9 +114,18 @@ def create_case(tmp_path, monkeypatch):
                  "expires_utc": expiry.isoformat(), "policy_sha256": identity(pol), "mode": "PILOT", "allowed_actions": [grant_action],
                  "scope": {"order_ids": [order["work_order"]]}, "signature_ref": f"{ref}.sig",
                  "signed_runbook_ref": "het-preflight:" + identity(manifest)}
+        if waived:
+            assert expiry - (now - timedelta(seconds=1)) <= timedelta(days=authz.WAIVER_MAX_DAYS)
+            grant.update(approver=authz.OWNER_WAIVER["id"], approval_evidence_ref=authz.OWNER_WAIVER["evidence_ref"],
+                         scope={"order_ids": [order["work_order"]], "models": ["cpu"]})
+            monkeypatch.setattr(authz, "WAIVER_ROOTS", (tmp_path,))
         grant_path = auth_dir / f"{ref}.json"
         _write(grant_path, canonical_json(grant))
-        authz.sign(grant_path, key).chmod(0o600)
+        if waived:
+            authz.waive(grant_path)
+            (auth_dir / f"{ref}.sig").chmod(0o600)  # the cohort's custody mode, as for the signed grant
+        else:
+            authz.sign(grant_path, key).chmod(0o600)
         effective = policy.load(afo_path, auth_base=auth_dir, allowed_signers=signers)
         assert effective.mode == "PILOT" and effective.authorization_id == ref
         return SimpleNamespace(detail=detail, output=output, root=root, intent=intent, manifest=manifest,

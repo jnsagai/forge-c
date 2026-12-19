@@ -1385,8 +1385,11 @@ class Placer:
         min_gb = float(policy.get("disk.min_free_gb", FLOOR["min_free_gb"]))
         placing_ok = free >= min_gb * GB
         gpu = self._gpu(plans)
+        # ADR-DA-028: under a waived Line grant an escalation is recorded, never sent and never persisted, so a later
+        # signed grant still raises it.
+        waived = getattr(grant, "code", None) == "AUTH_OK_OWNER_WAIVER"
         esc = Escalator(self.line, str(policy.get("escalation.github_repo") or "jnsagai/forge-c"),
-                        dry_run=not acting, now=now)
+                        dry_run=not acting or waived, now=now)
         if acting:
             actions += self._reconcile(plans, policy, grant, campaigns, now)
         if self.durable_control is not None:

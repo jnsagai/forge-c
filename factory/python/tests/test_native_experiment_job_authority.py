@@ -43,8 +43,21 @@ def _git(repo, *args):
                           check=True, capture_output=True, text=True).stdout.strip()
 
 
+WAIVABLE_KEYS = frozenset({"control", "manifest", "role_trial", "line_policy"})
+
+
 @pytest.fixture
 def fx(tmp_path, monkeypatch):
+    return build_fx(tmp_path, monkeypatch)
+
+
+def build_fx(tmp_path, monkeypatch, *, waived=frozenset()):
+    """The C2a.5b fixture. `waived` (a subset of WAIVABLE_KEYS) records those grants under the owner's signature
+    waiver (W0, ADR-DA-028) instead of signing them; with the empty set the fixture is unchanged."""
+    waived = frozenset(waived)
+    assert waived <= WAIVABLE_KEYS
+    if waived:
+        monkeypatch.setattr(authz, "WAIVER_ROOTS", (tmp_path,))
     t0 = datetime.now(timezone.utc).replace(microsecond=0)
     key = tmp_path / "fixture-key"
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(key)], check=True)
@@ -63,7 +76,13 @@ def fx(tmp_path, monkeypatch):
     def prepare(root, doc, case, arm):
         monkeypatch.setenv("FORGE_DATA_ROOT", str(root))
         monkeypatch.setenv("FORGE_STATE_DIR", str(root / "state"))
+        for key, field in (("control", "line_control_authorization_id"), ("manifest", "manifest_authorization_id"),
+                           ("line_policy", "line_policy_authorization_id")):
+            if key in waived:
+                arm[field] = authz.WAIVER_PREFIX + arm[field]
         raw = yaml.safe_load(policy.POLICY_PATH.read_bytes())
+        if "control" in waived:
+            raw["engineering"]["enable_recovery_planner"] = False  # the control grant is the AFO policy's grant
         raw.update(mode="PILOT", authorization_ref=arm["line_control_authorization_id"])
         afo_policy = afo / "afo.yaml"
         afo_policy.write_text(yaml.safe_dump(raw))
@@ -74,7 +93,7 @@ def fx(tmp_path, monkeypatch):
         line_policy = line / "line.yaml"
         line_policy.write_text(yaml.safe_dump(line_raw))
         for role in native.ROLES:
-            trial = {"schema": "forge-c/product-role-trial/1", "authorization_ref": "AUTH-JOB-ROLE-" + role, "role": role}
+            trial = {"schema": "forge-c/product-role-trial/1", "authorization_ref": trial_ref(role, waived), "role": role}
             sha = digest(trial)
             immutable_json(private_dir(root, "state/afo/product-role-trials") / (sha + ".json"), trial)
             arm["role_trials"][role] = {"path": f"afo/product-role-trials/{sha}.json", "sha256": sha}
@@ -109,15 +128,24 @@ def fx(tmp_path, monkeypatch):
     f.document = native.load(f.job["native_experiment_ref"], f.root)
     f.G1, f.G2, f.G3 = (f.arm["line_control_authorization_id"], f.arm["manifest_authorization_id"],
                         f.arm["line_policy_authorization_id"])
-    sign(f, f.G1, f.arm["policy_sha256"], "line-recovery-014:" + digest(f.control))
-    sign(f, f.G2, f.arm["policy_sha256"], "sha256:" + digest(f.document))
+    f.waived = waived
+
+    def grant(key):
+        return waive if key in waived else sign
+
+    grant("control")(f, f.G1, f.arm["policy_sha256"], "line-recovery-014:" + digest(f.control))
+    grant("manifest")(f, f.G2, f.arm["policy_sha256"], "sha256:" + digest(f.document))
     for role in native.ROLES:
-        sign(f, "AUTH-JOB-ROLE-" + role, f.arm["policy_sha256"],
-             "qualification-product-014:" + f.arm["role_trials"][role]["sha256"])
-    sign(f, f.G3, f.line_sha, None, expiry=t0 + timedelta(minutes=12), base=line)
+        grant("role_trial")(f, trial_ref(role, waived), f.arm["policy_sha256"],
+                            "qualification-product-014:" + f.arm["role_trials"][role]["sha256"])
+    grant("line_policy")(f, f.G3, f.line_sha, None, expiry=t0 + timedelta(minutes=12), base=line)
     f.eff = policy.load()
     assert f.eff.mode == "PILOT" and f.eff.sha256 == f.arm["policy_sha256"], f.eff.issues
     return f
+
+
+def trial_ref(role, waived=frozenset()):
+    return ("WAIVED-AUTH-JOB-ROLE-" if "role_trial" in waived else "AUTH-JOB-ROLE-") + role
 
 
 def sign(f, ref, policy_sha, runbook, *, expiry=None, base=None, models=None):
@@ -136,6 +164,26 @@ def sign(f, ref, policy_sha, runbook, *, expiry=None, base=None, models=None):
         (base / (ref + ".sig")).unlink(missing_ok=True)
     path.write_bytes(canonical_json(value))
     authz.sign(path, f.key)
+
+
+def waive(f, ref, policy_sha, runbook, *, expiry=None, base=None, models=None):
+    """`sign`'s record under the owner's signature waiver (W0): waiver principal and evidence, `authz.waive`."""
+    base = base or f.afo
+    models = models or sorted({"cpu", *(f.doc["roles"][role]["model"] for role in native.ROLES)})
+    value = {"schema_version": "1.0", "authorization_id": ref, "approver": authz.OWNER_WAIVER["id"],
+             "approval_evidence_ref": authz.OWNER_WAIVER["evidence_ref"],
+             "issued_utc": (f.t0 - timedelta(seconds=5)).isoformat(),
+             "expires_utc": (expiry or f.t0 + timedelta(minutes=45)).isoformat(), "policy_sha256": policy_sha,
+             "mode": "PILOT", "allowed_actions": ACTIONS,
+             "scope": {"order_ids": [f.arm["work_order"]], "driver_classes": ["generic"], "models": models,
+                       "service_actions": ["line_stack_restart"]},
+             "signature_ref": ref + ".sig", "signed_runbook_ref": runbook}
+    path = base / (ref + ".json")
+    if path.exists():
+        path.chmod(0o600)
+        (base / (ref + ".sig")).unlink(missing_ok=True)
+    path.write_bytes(canonical_json(value))
+    authz.waive(path)
 
 
 def seal(f, control=None):

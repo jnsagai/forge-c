@@ -214,12 +214,15 @@ def verify_staged(directory: Path, inputs: dict, *, roles=native_experiment_mani
         trial = find(f"role_trial:{role}", inputs["role_trial_ids"][role], inputs["request"])
         _check(trial.get("signed_runbook_ref") == "qualification-product-014:" + inputs["role_trial_sha256"][role],
                f"AUTH:role_trial:{role}:RUNBOOK")
+        _check(trial.get("approver") == control.get("approver"), f"AUTH:role_trial:{role}:APPROVER")
 
     grant = line_orders.verify_grant(line_policy, now=now.timestamp(), base=line,
                                      allowed_signers=line / "allowed-signers")
     _check(grant.allow, f"AUTH:line_policy:{grant.code}")
     _check(grant.authorization_id == inputs["line_id"] == inputs["order_authorization_id"],
            "AUTH:line_policy:LINE_ID_MISMATCH")
+    line_record = strict_json((line / f"{inputs['line_id']}.json").read_bytes(), MAX_BYTES)
+    _check(line_record.get("approver") == control.get("approver"), "AUTH:line_policy:APPROVER")
     permission = grant.permit(ACTION, inputs["request"])
     _check(permission.allow, f"AUTH:line_policy:{permission.code}")
 
