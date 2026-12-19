@@ -353,3 +353,156 @@ def test_recovery_scope_reconciles_renumbering_and_keeps_unproved_obligations_op
     assert result["counts"]["requirements"] == {"total": 8, "passed": 6}
     assert result["reconciliation"]["unproven"] == [keys[-1]]
     assert "FROZEN_INSPECTION_SCOPE_CHANGED" in result["holds"]
+
+
+@pytest.fixture
+def acceptance(campaign):
+    from forge_factory.afo.owner_supervised_development import PROFILE
+    from forge_factory.common import sha256_file
+    from forge_factory.inspection import process_acceptance as pa
+    from forge_factory.inspection import recovery_context
+
+    c = campaign
+    c.manifest.update(purpose="ASPICE_ONLY", aspice_development=True, vendor_code_recovery=True,
+                      swe1_level="functional", phase_scope={"stop_after": "SWE.1"}, local_profile={"id": PROFILE})
+    c.manifest["target"]["safety_allocation"] = "NOT_ASSESSED: engineering scope"
+    c.manifest[recovery_context.POLICY] = recovery_context.VERSION
+    body = {k: v for k, v in pa.binding(c.manifest).items() if k != "sha256"}
+    body["mandatory_checks"] = ["SWE1-07"]
+    c.manifest[pa.MARKER] = {**body, "sha256": partial.digest(body)}
+    write(c.ws / ".forge-run/manifest.json", c.manifest)
+    c.last.update(author_role="swe1-author", recorded_at="2000-01-02T00:00:00Z")
+    bl = c.st.latest_baseline("SWE.1")
+    bl["author_role"] = "swe1-author"
+    ids = [ref["swr"] for ref in c.refs]
+    attrs = c.ws / "workproducts/SWE.1/requirement_attributes.json"
+    write(attrs, {"requirements": [{"id": swr, "verification_method": "inspection"} for swr in ids]})
+    reqif = c.ws / "workproducts/SWE.1/software_requirements.reqif"
+    reqif.write_text('<REQ-IF><SPEC-OBJECT-TYPE IDENTIFIER="swr" LONG-NAME="Software Requirement"/>'
+                     + "".join(f'<SPEC-OBJECT LONG-NAME="{swr}"><TYPE><SPEC-OBJECT-TYPE-REF>swr'
+                               '</SPEC-OBJECT-TYPE-REF></TYPE></SPEC-OBJECT>' for swr in ids) + "</REQ-IF>")
+    trace = c.ws / "traceability/requirements_to_tests.csv"
+    trace.parent.mkdir()
+    trace.write_text("requirement_id,test_id,test_file\n" + "".join(f"{swr},,inspection\n" for swr in ids))
+    for name in body["required_artifacts"]:
+        artifact = c.ws / name
+        if not artifact.is_file():
+            write(artifact, {"signed_fixture": True})
+        bl["files"][name] = sha256_file(artifact)
+    sq_path = c.ws / pa.SET_REPORT
+    sq = partial.read(sq_path)
+    write(sq_path, {**sq, "unjudged": []})
+    with partial.database(create=True) as db:
+        db.execute("DELETE FROM policies WHERE wo = ?", (c.wo,))
+        db.execute("DELETE FROM actions WHERE wo = ?", (c.wo,))
+    c.st.budget_start = lambda: ""
+    return c
+
+
+def binding_lineage(acceptance, monkeypatch):
+    from forge_factory.inspection import recovery_lineage
+    inventory = {swe1_quality._tk(ref): [swe1_quality._tk(ref)] for ref in acceptance.refs}
+    monkeypatch.setattr(recovery_lineage, "read", lambda *_: {"baseline": acceptance.last["baseline_hash"],
+                        "first": "first", "sources": {"first": inventory}})
+
+
+@pytest.mark.parametrize("campaign", [True], indirect=True)
+@pytest.mark.parametrize("manual", [False, True])
+def test_versioned_acceptance_applies_manual_setting_before_handoff(acceptance, monkeypatch, manual):
+    from forge_factory.inspection import process_acceptance as pa
+
+    c = acceptance
+    binding_lineage(c, monkeypatch)
+    assert pa.snapshot(c.ws)["settings"]["manual_rework"] is False
+    assert pa.snapshot(c.ws)["status"] == "WAITING_FOR_LOOP_LIMIT"
+    if manual:
+        pa.configure(c.ws, {"revision": 0, "enabled": True, "manual_rework": True}, "floor")
+        with pytest.raises(partial.Conflict, match="Settings changed"):
+            pa.configure(c.ws, {"revision": 0, "enabled": True, "manual_rework": False}, "floor")
+    for _ in range(3):
+        gate._state(c.ws, "SWE.1", {"step": "author", "result": "FROZEN"})
+        gate._state(c.ws, "SWE.1", {"step": "inspect", "agent_status": "REWORK", "agent_ok": True,
+                                    "gate": {"reason": c.last["inspection_id"]}})
+    result = gate.partial_route(c.st, {**c.st.gate("SWE.1"), "decision": "BLOCKED", "reason": "stopped"},
+                                limit=3, stuck=(gate.swe1_progress.NO_PROGRESS,))
+    assert result["decision"] == "PARTIAL_INSPECTION_REVIEW"
+    gate._state(c.ws, "SWE.1", {"step": "route", "gate": result})
+    assert gate.step_advisory(c.st, "SWE.1") == int(manual)
+    assert pa.snapshot(c.ws)["status"] == (pa.MANUAL if manual else "PASS_WITH_OPEN_FINDINGS")
+    assert pa.is_manual_hold(c.ws) is manual
+    assert bool(partial.terminal_outcome(c.ws)) is not manual
+    from forge_factory.afo.line_launcher import phase_verdict
+    from forge_factory.afo.line_orders import Att, Planner
+
+    outcome = phase_verdict(c.ws, "SWE.1")["verdict"]
+    assert outcome == (pa.MANUAL if manual else pa.WITH_FINDINGS)
+    att = Att(c.wo, "SWE.1", 1, status="ENDED", verdict=outcome)
+    records = SimpleNamespace(phase_attempts=lambda _lineage, phase: [att] if phase == "SWE.1" else [])
+    planner = Planner([], records, SimpleNamespace(), None, 0)
+    for phases in (["SWE.1"], ["SWE.1", "SWE.2"]):
+        lineage = SimpleNamespace(status="ACTIVE", phases=phases, start=None, sha256="test")
+        plan = planner.walk(lineage)
+        planner.decide(plan, None)
+        assert plan.state == ("DONE" if not manual and len(phases) == 1 else "ON_HOLD")
+        assert not plan.order and not plan.chain
+    if manual:
+        from forge_factory.afo.line_conductor import classify_order
+        assert classify_order({"ws": c.ws, "phase": "SWE.1", "passed": [], "package": {}}, None, {}) is None
+    with pytest.raises(partial.Conflict, match="sealed"):
+        pa.configure(c.ws, {"revision": int(manual), "enabled": True, "manual_rework": not manual}, "floor")
+
+
+@pytest.mark.parametrize("campaign", [True], indirect=True)
+@pytest.mark.parametrize("problem", ["equal", "missing", "mandatory", "artifact", "input_uncertainty"])
+def test_versioned_acceptance_keeps_exhausted_run_held(acceptance, monkeypatch, problem):
+    from forge_factory.inspection import process_acceptance as pa
+
+    c = acceptance
+    binding_lineage(c, monkeypatch)
+    opts = {"threshold": 90, "enabled": True, "manual_rework": False, "revision": 0}
+    if problem == "missing":
+        c.verdicts.popitem()
+    elif problem == "mandatory":
+        c.last["items"]["SWE1-07"].update(verdict="FAIL", findings=["failed mandatory evidence check"])
+    elif problem == "artifact":
+        (c.ws / "safety/software_safety_requirements.md").unlink()
+    elif problem == "input_uncertainty":
+        c.finding["input_uncertainty"] = True
+    stop = {"completed": 3, "limit": 3, "reason_code": "NO_VERIFIED_PROGRESS",
+            "inspection_sha256": partial.digest(c.last)}
+    report = pa.assess(c.st, stop=stop, opts=opts)
+    if problem == "equal":
+        at_threshold = {**report["evidence"], "passed": 9, "total": 10}
+        assert pa.disposition(at_threshold, opts, stop) == ("HOLD", "SCORE_MUST_EXCEED_THRESHOLD")
+    else:
+        assert report["status"] == "HOLD"
+        assert report["evidence"]["holds"]
+
+
+@pytest.mark.parametrize("campaign", [True], indirect=True)
+def test_floor_controls_manual_rework_on_the_versioned_order(acceptance, monkeypatch):
+    binding_lineage(acceptance, monkeypatch)
+    with ThreadingHTTPServer(("127.0.0.1", 0), progress_api.Handler) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        path = f"/partial-inspection.json?line=local&order={acceptance.wo}"
+        headers = {"Content-Type": "application/json", "X-Forge-Control": "partial-inspection",
+                   "Origin": f"http://127.0.0.1:{server.server_port}"}
+        conn = HTTPConnection("127.0.0.1", server.server_port, timeout=4)
+        try:
+            conn.request("GET", path)
+            response = conn.getresponse()
+            assert response.status == 200
+            assert json.loads(response.read())["settings"]["manual_rework"] is False
+            for revision, manual in enumerate((True, False)):
+                body = {"action": "configure", "revision": revision, "manual_rework": manual, "enabled": True}
+                conn.request("POST", path, json.dumps(body), headers)
+                response = conn.getresponse()
+                assert response.status == 200
+                saved = json.loads(response.read())
+                assert saved["settings"]["manual_rework"] is manual
+                assert saved["settings"]["revision"] == revision + 1
+        finally:
+            conn.close()
+            server.shutdown()
+            thread.join()

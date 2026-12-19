@@ -1,0 +1,10 @@
+[Unit]
+Description=Measure captured Forge-C model efficiency every ten minutes
+
+[Timer]
+OnCalendar=*-*-* *:04/10:35
+AccuracySec=15s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

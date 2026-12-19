@@ -313,6 +313,9 @@ def create_app(
 
         admission = lrtx_admission.from_env()
     adm = admission
+    require_gpu = os.environ.get("FORGE_GATEWAY_REQUIRE_GPU") == "1"
+    if require_gpu and adm is None:
+        raise ValueError("GPU_RESIDENCY_REQUIRES_ADMISSION")
     sample_s = float(os.environ.get("FORGE_GATEWAY_SAMPLE_S", "0")) if adm is not None else 0.0
     lifespan = None
     if sample_s > 0:  # feature 010: periodic resource samples (GPU power for energy integration)
@@ -342,6 +345,8 @@ def create_app(
     # F014 (owner 2026-10-26: a runtime that serves parallel requests): a local profile may serve a model from its own
     # llama.cpp server with several request slots; that model's chat requests go there, every other model to Ollama
     routes = json.loads(os.environ.get("FORGE_GATEWAY_ROUTES") or "{}")
+    if require_gpu and routes:
+        raise ValueError("GPU_RESIDENCY_REQUIRES_OLLAMA")
     def route_client(u: str) -> httpx.AsyncClient:
         # owner 2026-11-02 (cloud comparison line): 'unix:<path>' reaches the cloud bridge through a socket file on the
         # shared filesystem; the profile's network namespace stays loopback-only
@@ -683,6 +688,14 @@ def create_app(
                 was_loaded = await asyncio.to_thread(la.loaded, ollama, model) if model else None
                 load = await asyncio.to_thread(la.preload, ollama, model) if was_loaded is False else None
             before = await asyncio.to_thread(la.resources, ollama)
+            if require_gpu:
+                models = before.get("residency", {}).get("loaded", [])
+                ready = any(m["name"] == model and type(m["size"]) is int and type(m["size_vram"]) is int
+                            and m["size_vram"] >= m["size"] > 0 for m in models)
+                if not ready:
+                    code = "MODEL_NOT_GPU_RESIDENT"
+                    meter.refusal(model, code)
+                    return JSONResponse({"error": {"type": code, "message": code}}, status_code=503)
             stream = bool(body.get("stream"))
             if stream:
                 body.setdefault("stream_options", {"include_usage": True})

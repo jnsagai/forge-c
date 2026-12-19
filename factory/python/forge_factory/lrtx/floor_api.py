@@ -928,8 +928,16 @@ def order(ws: Path, now: float | None = None) -> dict:
                               "rejected": 0, "blocked": None, "last": None, "calls": 0, "out_tokens": 0, "model_s": 0,
                               "carried": True, "last_author": None, "last_inspect": None, "last_route": None}
         phases = {ph: phases[ph] for ph in PHASES if ph in phases}
+    from ..inspection import native_process_acceptance, process_acceptance
+
+    for ph, row in phases.items():
+        if acceptance := native_process_acceptance.verified(ws, ph):
+            row["acceptance"] = acceptance["status"]
+            row["score"] = {key: acceptance["evidence"][key] for key in ("passed", "total")}
+    manual = next((ph for ph, row in phases.items() if row.get("acceptance") == process_acceptance.MANUAL), None)
+    with_findings = (phases.get(target) or {}).get("acceptance") == process_acceptance.WITH_FINDINGS
     if pkg is not None:
-        state = "DONE" if (phases.get(target) or {}).get("passed") else "STOPPED"
+        state = "DONE" if (phases.get(target) or {}).get("passed") or with_findings else "STOPPED"
     elif ended:
         state = "STOPPED"
     elif active or node:
@@ -938,7 +946,9 @@ def order(ws: Path, now: float | None = None) -> dict:
         newest = max([p["last"] or 0 for p in phases.values()] + [created or 0])
         state = "STOPPED" if now - newest > STALE_S else "RUNNING"
     note = None
-    if state == "STOPPED":
+    if state == "STOPPED" and manual:
+        note = f"{manual} is waiting for human rework"
+    elif state == "STOPPED":
         note = next((p["blocked"] for p in reversed(list(phases.values())) if p["blocked"]), None) or \
             (f"Fabro run ended ({life.replace(':', ', ')}) before its target phase" if ended else
              "the node stopped before the phase finished" if prog.get("stopped_visit") else "ended before its target phase")
@@ -947,6 +957,9 @@ def order(ws: Path, now: float | None = None) -> dict:
     elif state == "RUNNING" and node:
         note = f"{at} {node['cell']} cell: node {node['node']} ({node['model'] or 'deterministic'})" + \
             (f", {node['elapsed_s'] // 60} min in this node" if node.get("elapsed_s") else "")
+    elif state == "DONE" and with_findings:
+        score = phases[target]["score"]
+        note = f"{target} passed with findings · {score['passed']}/{score['total']} checks passed"
     elif state == "DONE":
         rw = sum(p["reworks"] for p in phases.values())
         note = "every phase at first inspection" if all(p["first_pass"] for p in phases.values() if p["inspections"]) \
@@ -1280,8 +1293,22 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
     now = now or time.time()
     start = shift_start(now, since)
     orders = []
+    from ..inspection.swe1_reassessment import floor_summary
+
     for w in glob.glob(str(state_root() / "workorders/*/workspace")):
         ws = Path(w)
+        grouped = ws.parent / "detailed-design"
+        if (grouped / "order.json").is_file():
+            from . import swe3_floor
+
+            try:
+                row = swe3_floor.view(grouped, start, focus)
+            except (OSError, ValueError, TypeError, KeyError):
+                row = {"wo": ws.parent.name, "state": "UNKNOWN", "note": "SWE.3 checkpoint unavailable",
+                       "phases": {}, "at": "SWE.3", "target": "SWE.3"}
+            if row:
+                orders.append(row)
+            continue
         # owner 2026-11-03 ("local is not in the floor monitor?"): a native-node order (HAL) writes no gate log and no
         # structured visit state until its first gate, so its launch (fabro_run_id) and tool progress count as activity
         marks = [ws / ".forge-run/gates/gate-log.jsonl", ws / ".forge-run/fabro_run_id",
@@ -1291,10 +1318,21 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
         if newest < start:
             continue
         try:
-            orders.append(order(ws, now))
+            row = order(ws, now)
+            if row["state"] == "STOPPED" and row["target"] == "SWE.1" and (summary := floor_summary(ws)):
+                row.update(state="DONE", note=summary)
+                row["phases"]["SWE.1"].update(passed=True, blocked=None)
+            orders.append(row)
         except Exception as exc:  # noqa: BLE001 - one unreadable order never hides the floor
             orders.append({"wo": ws.parent.name, "state": "UNKNOWN", "note": f"{type(exc).__name__}", "phases": {},
                            "at": "SWE.1", "target": "SWE.1"})
+    from . import swe2_acceptance
+
+    for run in (state_root() / "workorders").glob("*/architecture"):
+        if (run / swe2_acceptance.RECORD).is_file():
+            observed = swe2_acceptance.floor_order(run, start, focus)
+            if observed:
+                orders.append(observed)
     orders.sort(key=lambda o: o.get("created") or 0)
     sel = next((o for o in orders if focus and (o["wo"] == focus or o["wo"].endswith(focus))), None)
     scope = [sel] if sel else orders
@@ -1333,6 +1371,15 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
                       "running": [o["wo"].replace("WO-F014-", "") for o in running],
                       # owner 2026-11-09 ("I dont see the cells"): a just-launched order has no gate entry yet
                       "cells": _cells(ph, scope, now) if (here or running) and state != "out" else []})
+        if ph == "SWE.2" and state != "out":
+            # Show one order's actual SWE.2 steps, even when the shift has several orders.
+            aligned = next((row for row in reversed(running or here) if row.get("swe2_progress")), None)
+            if aligned:
+                halls[-1]["swe2_progress"] = aligned["swe2_progress"]
+        if ph == "SWE.3" and state != "out":
+            latest = next(iter(reversed(running or here)), None)
+            if latest and latest.get("swe3_cells"):
+                halls[-1]["cells"] = latest["swe3_cells"]
     done = [o for o in orders if o["state"] == "DONE"]
     model_s = sum(p["model_s"] for o in orders for p in o["phases"].values())
     out_tokens = sum(p["out_tokens"] for o in orders for p in o["phases"].values())
@@ -1374,12 +1421,28 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
     except Exception as exc:  # noqa: BLE001
         lane = {"available": False, "reason": f"OWNER_LANE_ERROR:{type(exc).__name__}"}
     from .maintenance_status import observe
+    from .floor_efficiency import observation
+    from .floor_production import observation as production_observation
 
     recovery = observe(os.environ.get("FORGE_FLOOR_MAINTENANCE_RECEIPT"))
+    active_orders = [row for row in orders if row["state"] == "RUNNING"]
+    kpi_order = sel or (active_orders[0] if len(active_orders) == 1 else None)
+    review_kpi = kpi_order.get("review_kpi") if kpi_order else None
+    if kpi_order and not review_kpi:
+        counts = kpi_order.get("requirements") or {}
+        if type(counts.get("created")) is int and type(counts.get("approved")) is int:
+            review_kpi = {"unit": "Requirements", "total": counts["created"], "approved": counts["approved"]}
+        else:
+            steps = (kpi_order.get("swe2_progress") or {}).get("cells", [])
+            totals = next((step.get("totals") for step in steps if step.get("id") == "independent_inspection"), None)
+            if totals and totals["total"]:
+                review_kpi = {"unit": "Architecture checks", "total": totals["total"], "reviewed": totals["judged"],
+                              "approved": totals["passed"]}
     return {"schema": "forge-c/factory-floor/1", "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)),
             "supervisor": sup,
             "monitor": monitor,
             "maintenance_recovery": recovery,
+            "factory_performance": production_observation(now),
             "owner_lane": lane,
             "cre": cre(),
             "deployer": _safe_deployer(deployer),
@@ -1390,7 +1453,9 @@ def floor(now: float | None = None, since: float | None = None, focus: str | Non
                      "fpy_by_hall": {h["id"]: [h["first_pass"], h["inspected"]] for h in halls if h["id"] in PHASES},
                      "reworks": sum(h["reworks"] for h in halls), "stopped": sum(1 for o in orders if o["state"] == "STOPPED"),
                      "model_hours": round(model_s / 3600, 1), "out_tokens": out_tokens, "line_tok_s": line,
-                     "station": resource_station},
+                     "station": resource_station,
+                     "review": review_kpi,
+                     "efficiency": observation(kpi_order["wo"] if kpi_order else None, now)},
             "halls": halls,
             "focus": None if sel is None else {
                 "wo": sel["wo"], "part": sel.get("part"), "target": sel.get("target"), "state": sel["state"],

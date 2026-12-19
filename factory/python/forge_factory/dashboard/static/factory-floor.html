@@ -56,6 +56,23 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .kpi .v { font-family: var(--display); font-size: 34px; font-weight: 700; line-height: 1.05; }
 .kpi .v small { font-size: 17px; color: var(--muted); font-weight: 600; }
 .kpi .n { font-size: 12px; color: var(--muted); }
+.factory-kpis { display: grid; gap: 7px; }
+.factory-kpis .kpi { min-width: 0; gap: 4px; padding-block: 9px; }
+.factory-kpis .v { font-size: clamp(24px, 2.4vw, 32px); }
+.factory-kpis .kpi-rows { display: grid; gap: 4px; }
+.factory-kpis .kpi-rows > div { display: grid; gap: 1px; }
+.factory-kpis .kpi-rows > div + div { border-top: 1px solid var(--line); padding-top: 4px; }
+.factory-kpis .n { overflow-wrap: anywhere; }
+.factory-metrics-detail { overflow-x: auto; }
+.factory-metrics-detail th, .factory-metrics-detail td { padding: 5px 8px; text-align: left; vertical-align: top; }
+.factory-metrics-detail th[scope="row"] { font-weight: 500; }
+.factory-metrics-detail h3 { margin-top: 12px; }
+.factory-trend { border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 9px 12px; }
+.factory-trend .factory-trend-controls { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: end; }
+.factory-trend label { display: grid; gap: 2px; min-width: 0; max-width: 100%; }
+.factory-trend select { max-width: 100%; }
+.factory-trend canvas { display: block; width: 100%; height: 170px; }
+.factory-trend canvas[hidden] { display: none; }
 /* Feature 019 (owner 2026-11-09): the driver ladder the line walks by itself */
 .ladder { list-style: none; margin: 4px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; }
 .ladder .step { border: 1px solid var(--line); border-left: 4px solid var(--idle); border-radius: 6px; padding: 8px 10px; display: grid; gap: 2px; background: var(--panel); min-width: 0; }
@@ -92,6 +109,12 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .hall .name { font-size: 12px; color: var(--muted); }
 .hall .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; font-size: 12px; }
 .hall .facts b { font-family: var(--mono); font-weight: 500; display: block; font-size: 15px; }
+.hall-progress { display: grid; gap: 4px; min-width: 0; }
+.hall-progress .reading { display: flex; justify-content: space-between; align-items: baseline; gap: 6px; }
+.hall-progress .reading strong { font-family: var(--mono); font-size: 14px; font-variant-numeric: tabular-nums; }
+.hall-progress .track { display: block; height: 4px; overflow: hidden; border-radius: 2px; background: var(--line); }
+.hall-progress .fill { display: block; height: 100%; background: var(--go); }
+.h-stopped .hall-progress .fill { background: var(--stop); }
 .hall .crates { display: flex; flex-wrap: wrap; gap: 4px; min-height: 18px; }
 .crate { font-family: var(--mono); font-size: 10px; padding: 1px 5px; border-radius: 3px; background: var(--safety); color: var(--safety-ink); }
 .crate.idle { background: var(--lamp-off); color: var(--muted); }
@@ -100,7 +123,8 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .picker { display: inline-flex; align-items: center; gap: 6px; }
 .picker select { font: inherit; font-size: 13px; padding: 3px 6px; border-radius: 4px; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink); max-width: 70vw; }
 .hall.h-history .facts b { color: var(--muted); }
-.hall.h-out { opacity: .45; background-image: repeating-linear-gradient(135deg, transparent 0 8px, color-mix(in srgb, var(--line) 60%, transparent) 8px 10px); }
+.hall.h-out { background-image: repeating-linear-gradient(135deg, transparent 0 8px, color-mix(in srgb, var(--line) 60%, transparent) 8px 10px); }
+.hall.h-out .code { color: var(--muted); }
 .conveyor { height: 10px; border-radius: 5px; background: var(--belt); margin: 0 3px;
   background-image: repeating-linear-gradient(90deg, transparent 0 6px, rgba(255,255,255,.18) 6px 9px); }
 .conveyor.moving { animation: belt 0.9s linear infinite; }
@@ -123,8 +147,8 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .hall-kpis { display: flex; flex-wrap: wrap; gap: 8px 22px; }
 .hall-kpis div { display: grid; }
 .hall-kpis b { font-family: var(--display); font-size: 24px; font-weight: 700; line-height: 1.1; }
-.cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(255px, 1fr)); gap: 12px; }
-.cell { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; display: grid; grid-template-rows: auto auto 1fr; overflow: hidden; }
+.cells { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 255px), 1fr)); gap: 12px; }
+.cell { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto 1fr; overflow: hidden; }
 .cell-head { display: flex; align-items: center; gap: 9px; padding: 9px 11px; border-bottom: 1px solid var(--line); background: var(--panel-2); }
 .cell-head .t { display: grid; min-width: 0; }
 .cell-head .t span { font-size: 11px; color: var(--muted); }
@@ -134,27 +158,29 @@ h3 { font-size: 17px; text-transform: uppercase; letter-spacing: .04em; }
 .s-stopped .state-tag { color: var(--stop); }
 .s-idle .state-tag, .s-waiting .state-tag { color: var(--muted); }
 .s-stopped .cell-head { background-image: repeating-linear-gradient(135deg, color-mix(in srgb, var(--stop) 22%, transparent) 0 10px, transparent 10px 20px); }
-.machine { display: grid; grid-template-columns: 112px 1fr; gap: 10px; padding: 10px 11px 4px; align-items: center; }
+.machine { display: grid; grid-template-columns: 112px minmax(0, 1fr); gap: 10px; padding: 10px 11px 4px; align-items: center; }
 .machine svg { width: 112px; height: 86px; display: block; }
 .readout { display: grid; gap: 6px; min-width: 0; }
-.job { font-size: 12px; }
+.job { font-size: 12px; overflow-wrap: anywhere; }
 .job b { font-family: var(--mono); font-weight: 500; }
 .cell-foot { padding: 6px 11px 11px; display: grid; gap: 8px; align-content: start; }
 .counters { display: flex; gap: 14px; font-size: 12px; color: var(--muted); }
 .counters b { font-family: var(--mono); color: var(--ink); font-weight: 500; }
 .tool-detail { list-style: none; margin: 6px 0 0; padding: 0; font-size: 12px; display: grid; gap: 4px; }
 .tool-detail .step { font-size: 11px; }
+.cell-foot details .tool-detail { max-height: 18rem; overflow: auto; overflow-wrap: anywhere; }
 .what { font-size: 12px; color: var(--muted); }
 .why { font-size: 12px; color: var(--stop); }
 
 /* progress counter */
-.prog { display: grid; gap: 3px; }
-.segs { display: grid; grid-template-columns: repeat(20, 1fr); gap: 2px; height: 12px; }
+.prog { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; }
+.segs { display: grid; grid-template-columns: repeat(20, minmax(0, 1fr)); gap: 2px; height: 12px; }
 .segs i { background: var(--lamp-off); border-radius: 1px; }
 .segs i.on { background: var(--go); }
 .s-rework .segs i.on { background: var(--warn); }
 .segs i.head { animation: pulse 1.2s ease-in-out infinite; background: var(--go); }
-.prog .row { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); }
+.prog .row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 6px; font-size: 11px; color: var(--muted); }
+.prog .row > span, .prog .step { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .prog .row b { color: var(--ink); font-family: var(--mono); font-weight: 500; }
 .bar-kind { font-size: 9px; text-transform: uppercase; letter-spacing: .08em; padding: 0 4px; border-radius: 2px; border: 1px solid currentColor; margin-right: 4px; }
 .bar-kind.measured { color: var(--go); }
@@ -227,7 +253,7 @@ tr:last-child td { border-bottom: 0; }
 .route span.no { border-color: var(--stop); color: var(--stop); }
 .note { font-size: 12px; color: var(--muted); max-width: 80ch; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
-@media (max-width: 560px) { .machine { grid-template-columns: 90px 1fr; } .machine svg { width: 90px; height: 70px; } h1 { font-size: 25px; } }
+@media (max-width: 560px) { .machine { grid-template-columns: 90px minmax(0, 1fr); } .machine svg { width: 90px; height: 70px; } h1 { font-size: 25px; } }
 .maintenance-log { margin: 0 0 12px; }
 .maintenance-log[hidden], .maintenance-log [hidden] { display: none; }
 .maintenance-log summary { cursor: pointer; font-weight: 650; }
@@ -498,6 +524,28 @@ details.more .log, details.more .issue-list { border: 0; }
     <a class="floor-chat" id="omniverse-chat-link" href="/chat?line=local">Chat with Omniverse ↗</a>
   </div>
   <div class="stale" id="stale" role="status" hidden></div>
+  <section class="factory-kpis" aria-labelledby="factory-performance-title">
+    <div class="floor-head"><h2 id="factory-performance-title">Factory performance</h2><span class="note" id="factory-performance-window"></span></div>
+    <div class="kpis" id="factory-performance-cards"></div>
+    <div class="factory-trend">
+      <div class="factory-trend-controls">
+        <label><span class="label">KPI trend</span><select id="factory-trend-metric" aria-label="KPI trend metric"></select></label>
+        <label><span class="label">History</span><select id="factory-trend-days" aria-label="KPI trend history">
+          <option value="1">Last day</option><option value="7" selected>Last 7 days</option><option value="30">Last 30 days</option>
+        </select></label>
+      </div>
+      <canvas id="factory-trend-chart" role="img" aria-label="Factory KPI trend"></canvas>
+      <p class="note" id="factory-trend-note">Reading KPI history…</p>
+    </div>
+    <details class="more" id="factory-performance-details" hidden>
+      <summary>All factory metrics</summary>
+      <div class="body factory-metrics-detail" id="factory-performance-metrics"></div>
+    </details>
+  </section>
+  <section class="factory-kpis" aria-labelledby="factory-kpis-title">
+    <div class="floor-head"><h2 id="factory-kpis-title">Order KPIs</h2><span class="note" id="factory-kpi-sample"></span></div>
+    <div class="kpis" id="factory-kpi-cards"></div>
+  </section>
   <div class="manager">
     <section class="manager-card" aria-labelledby="manager-work-title">
       <div class="manager-head"><h2 id="manager-work-title">Current work</h2><span id="manager-state" class="manager-state" role="status">Loading</span></div>
@@ -528,6 +576,7 @@ details.more .log, details.more .issue-list { border: 0; }
       <label>Minimum pass percentage <input name="threshold" type="number" min="85" max="100" step="1" required></label>
       <label><input name="enabled" type="checkbox"> Continue with gaps to SWE.2</label>
       <label><input name="automatic" type="checkbox"> Allow automatic editorial deferral after pilot review</label>
+      <label hidden><input name="manual_rework" type="checkbox"> Require human rework before handoff with open findings</label>
       <button type="submit">Save settings</button>
     </form>
     <ul aria-label="Open inspection findings"></ul>
@@ -730,9 +779,9 @@ function gauge(value, max, label, unit) {
       <circle cx="46" cy="50" r="4" fill="var(--ink)"/></svg>
     <div class="g-val">${value == null ? "—" : esc(value)} <span class="muted">${esc(unit)}</span></div><div class="g-lab">${esc(label)}</div></div>`;
 }
-function segs(done, total) {
+function segs(done, total, running = true) {
   const on = total ? Math.round(done / total * 20) : 0;
-  return `<div class="segs" aria-hidden="true">${Array.from({length: 20}, (_, i) => `<i class="${i < on ? "on" : i === on && done < total ? "head" : ""}"></i>`).join("")}</div>`;
+  return `<div class="segs" aria-hidden="true">${Array.from({length: 20}, (_, i) => `<i class="${i < on ? "on" : i === on && done < total && running ? "head" : ""}"></i>`).join("")}</div>`;
 }
 const mins = (s) => s == null ? "—" : s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`;
 function testsBar(t) {  // owner 2026-11-01: tests to run and tests already run, live while the tool runs
@@ -753,7 +802,7 @@ function barHtml(b, c) {
       <span><b>${done}</b> / ${b.steps.length} complete</span></div><div class="steps">${steps}</div></div>`;
   }
   if (b.kind === "measured") {
-    return `<div class="prog">${segs(b.done, b.total)}<div class="row"><span>${tag("measured")} <b>${b.done}</b> / ${b.total} ${esc(b.unit)}</span><span>${b.eta ? `ETA <b>${esc(clk(b.eta_at) || b.eta)}</b>${etaIn(b.eta_at)}` : ""}</span></div>${b.sub ? `<div class="row"><span class="steps"><span class="step now">${esc(b.sub)}</span></span></div>` : ""}</div>`;
+    return `<div class="prog">${segs(b.done, b.total, b.running)}<div class="row"><span>${tag("measured")} <b>${b.done}</b> / ${b.total} ${esc(b.unit)}</span><span>${b.eta ? `ETA <b>${esc(clk(b.eta_at) || b.eta)}</b>${etaIn(b.eta_at)}` : ""}</span></div>${b.sub ? `<div class="row"><span class="steps"><span class="step now">${esc(b.sub)}</span></span></div>` : ""}</div>`;
   }
   if (b.kind === "estimate") {
     const known = b.pct != null;
@@ -762,9 +811,9 @@ function barHtml(b, c) {
       <div class="row"><span>${tag("estimate")} ${known ? `<b>${mins(b.elapsed_s)}</b> of ~${mins(b.typical_s)} typical (${b.n} run${b.n === 1 ? "" : "s"})` : `<b>${mins(b.elapsed_s)}</b> in this node · no earlier run of it`}</span><span>${b.eta ? `ETA <b>${esc(clk(b.eta_at) || b.eta)}</b>${etaIn(b.eta_at)}${b.eta_basis === "longest" ? ' <span class="late">longest earlier run</span>' : ""}` : b.eta_basis === "past_longest" ? '<span class="late">longer than every earlier run</span>' : b.over ? '<span class="late">longer than usual</span>' : known ? `${b.pct}%` : ""}</span></div>${wp}</div>`;
   }
   if (b.kind === "step") {
-    const steps = [["checking", "checking"], [b.step === "rejected" || b.step === "rework" ? "rejected" : b.step === "stopped" ? "stopped" : "passed", b.step === "checking" ? "result" : b.step]];
+    const steps = [["checking", b.action || "checking"], [b.step === "rejected" || b.step === "rework" ? "rejected" : b.step === "stopped" ? "stopped" : "passed", b.step === "checking" ? "result" : b.step]];
     return `<div class="prog"><div class="steps">${steps.map(([cls, label], i) => `<span class="step ${i === 0 ? (b.step === "checking" ? "now" : "done") : (b.step === "checking" ? "" : cls)}">${esc(label)}</span>`).join('<span class="step-sep">▸</span>')}</div>
-      <div class="row"><span>${tag("measured")} ${b.step === "checking" ? "check running" : `last decision <b>${esc(b.decision || b.step)}</b>`}</span>${b.step === "checking" ? "" : nextEta(b)}</div></div>`;
+      <div class="row"><span>${tag("measured")} ${b.step === "checking" ? esc(b.activity || "check running") : `last decision <b>${esc(b.decision || b.step)}</b>`}</span>${b.step === "checking" ? "" : nextEta(b)}</div></div>`;
   }
   if (b.kind === "tools") {
     const cls = {passed: "passed", failed: "rejected", pending: ""};
@@ -780,9 +829,13 @@ function toolDetail(d) {
   const st = (t) => t.status === "PASS" ? "passed" : t.status ? "rejected" : "";
   return `<ul class="tool-detail">${d.map((t) => `<li><span class="step ${st(t)}">${esc(t.tool)}</span> <b>${t.runs}</b> run${t.runs === 1 ? "" : "s"}${t.failed ? `, <span class="late">${t.failed} not passed</span>` : ""}${t.tests ? ` · ${t.tests.done}/${t.tests.total} ${esc(t.tests.unit || "tests")}${t.tests.failed ? `, <span class="late">${t.tests.failed} failed</span>` : ""}` : ""}<br><span class="muted">${esc(t.status || "")}: ${esc(t.summary || "")}</span></li>`).join("")}</ul>`;
 }
+function cellEvidence(groups) {
+  return (groups || []).map(({id, label, rows}) => rows?.length ? `<details class="more" data-more="${esc(id)}"${FLOOR_OPEN[id] ? " open" : ""}>` +
+    `<summary>${esc(label)}</summary><div class="body"><ul class="tool-detail">${rows.map((row) => `<li><b>${esc(row.label)}</b><br>${esc(row.text)}</li>`).join("")}</ul></div></details>` : "").join("");
+}
 function cellCard(c) {
   const st = c.state === "ready" ? "idle" : c.state, p = c.progress, s = c.speed;
-  return `<article class="cell s-${st}" data-cell="${esc(c.id)}" tabindex="0" aria-label="${esc(c.name)}: ${STATE_TEXT[c.state] || c.state}">
+  return `<article class="cell s-${st}" data-cell="${esc(c.id)}" tabindex="0" aria-label="${esc(c.name)}: ${STATE_TEXT[c.state] || c.state}"${c.current ? ' aria-current="step"' : ""}>
     <div class="cell-head">${stack()}<div class="t"><h3>${esc(c.name)}</h3><span>${esc(c.tag)}</span></div><span class="state-tag">${STATE_TEXT[c.state] || esc(c.state)}</span></div>
     <div class="machine">${arm()}<div class="readout">
       ${c.job ? `<div class="job">${esc(c.job)}</div>` : `<div class="job muted">No job</div>`}
@@ -794,7 +847,222 @@ function cellCard(c) {
       ${toolDetail(c.detail)}
       ${c.why ? `<div class="why">${esc(c.why)}</div>` : ""}
       <div class="what">${esc(c.what)}</div>
+      ${cellEvidence(c.evidence)}
     </div></article>`;
+}
+let factoryPerformance, factoryPerformanceConnected = false;
+let factoryHistory, factoryHistoryRequest;
+const FACTORY_GROUPS = {
+  Production: ["K04", "K18", "K05", "K06"],
+  Quality: ["K02", "K03", "K07", "K08", "K09", "K10", "K11"],
+  Reliability: ["K01", "K16", "K17", "K19"],
+  Resources: ["K14", "K15"],
+  "Safety and verification": ["K12", "K13", "K20"]
+};
+const FACTORY_STATUS = {MEASURED: "Measured", ESTIMATED: "Estimated", UNKNOWN: "Evidence unavailable",
+  NOT_APPLICABLE: "No applicable sample", NOT_COMPUTABLE: "Not computable",
+  INSUFFICIENT_SAMPLE: "Small sample", INSUFFICIENT_BASELINE: "Baseline unavailable"};
+
+function factoryValue(value, unit) {
+  if (!Number.isFinite(value)) return "—";
+  if (unit === "ratio") return `${(value * 100).toFixed(1)}%`;
+  if (unit === "seconds") {
+    if (value >= 3600) return `${(value / 3600).toFixed(1)} h`;
+    return value >= 60 ? `${(value / 60).toFixed(1)} min` : `${value.toFixed(1)} s`;
+  }
+  const suffix = {bytes: " B", cycles: " cycles", tokens_per_package: " tokens/package"}[unit] || "";
+  return value.toLocaleString(undefined, {maximumFractionDigits: 2}) + suffix;
+}
+
+function renderFactoryPerformance(snapshot) {
+  const headline = $("#factory-performance-window"), detail = $("#factory-performance-details");
+  if (!snapshot) {
+    headline.textContent = "Factory measurements unavailable";
+    detail.hidden = true;
+    return;
+  }
+  const metrics = snapshot.metrics || [];
+  const find = (id, matching = {}) => metrics.find((row) => row.metric_id === id &&
+    Object.entries(matching).every(([key, value]) => row.filters?.[key] === value));
+  const observed = (row) => row ? `${FACTORY_STATUS[row.status] || row.status} · n=${row.sample_count}` : "Evidence unavailable";
+  const card = (name, value, note) => `<article class="kpi"><span class="label">${esc(name)}</span><div class="v">${esc(value)}</div><span class="n">${esc(note)}</span></article>`;
+  const metricCard = (name, row) => card(name, factoryValue(row?.value, row?.unit), observed(row));
+  const outputs = Object.entries(snapshot.phase_output || {});
+  const ready = find("K04", {status: "READY_FOR_OFFLINE_REVIEW"});
+  const blocked = find("K04", {status: "BLOCKED"});
+  const median = find("K05", {status: "READY_FOR_OFFLINE_REVIEW", quantile: "p50"});
+  headline.textContent = `${snapshot.scope} · Last ${snapshot.days} days · ${snapshot.end.replace("T", " ").slice(0, 16)} UTC`
+    + (!factoryPerformanceConnected || snapshot.stale ? " · Last recorded snapshot" : "")
+    + (snapshot.skipped_inputs ? ` · ${snapshot.skipped_inputs} unreadable inputs` : "");
+  const output = outputs.reduce((total, [, value]) => total + value, 0);
+  renderChanged($("#factory-performance-cards"), [
+    card("Review-ready packages", factoryValue(ready?.value, ready?.unit),
+      `${factoryValue(blocked?.value, blocked?.unit)} full packages blocked · ${observed(ready)}`),
+    card("Accepted phase handoffs", factoryValue(output, "count"), outputs.map(([phase, value]) => `${phase} · ${value}`).join(" / ")),
+    card("Open orders in ledger", factoryValue(find("K18")?.value, "count"),
+      Number.isInteger(snapshot.open_orders_older_than_seven_days) ?
+        `${snapshot.open_orders_older_than_seven_days.toLocaleString()} last admitted at least 7 days ago` :
+        "Admitted orders without a recorded terminal outcome"),
+    metricCard("First-pass package yield", find("K03")),
+    metricCard("Median package lead time", median),
+    metricCard("Autonomous recovery", find("K16")),
+  ].join(""));
+  const label = (row) => {
+    const filter = row.filters || {};
+    return [snapshot.names[row.metric_id] || row.metric_id, filter.phase, filter.measure,
+      filter.status === "READY_FOR_OFFLINE_REVIEW" ? "Review-ready" : filter.status === "BLOCKED" ? "Blocked" : null,
+      filter.quantile].filter(Boolean).join(" · ");
+  };
+  const table = (name, rows) => `<h3>${esc(name)}</h3><table class="rt"><thead><tr><th>Metric</th><th>Value</th><th>Evidence</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
+  const groups = Object.entries(FACTORY_GROUPS).map(([name, ids]) => table(name,
+    ids.flatMap(id=>metrics.filter(row=>row.metric_id===id)).map((row) => {
+      const ratio = row.numerator != null && row.denominator > 0 ? ` · ${row.numerator.toLocaleString()} / ${row.denominator.toLocaleString()}` : "";
+      return `<tr><th scope="row">${esc(label(row))}</th><td>${esc(factoryValue(row.value, row.unit))}</td><td>${esc(observed(row) + ratio + (row.explanation ? " · " + row.explanation : ""))}</td></tr>`;
+    })));
+  if (snapshot.recovery_samples) {
+    const times = snapshot.recovery_time;
+    groups.push(table("Recovery time", ["p50", "p95"].map(point =>
+      `<tr><th scope="row">${point}</th><td>${esc(factoryValue(times[point], "seconds"))}</td><td>n=${esc(snapshot.recovery_samples)}</td></tr>`)));
+  }
+  renderChanged($("#factory-performance-metrics"), groups.join(""));
+  detail.hidden = false;
+}
+
+async function loadFactoryPerformance() {
+  try {
+    const response = await fetch("factory-performance.json", {cache: "no-store", signal: AbortSignal.timeout(12000)});
+    if (!response.ok) throw new Error("Factory performance unavailable");
+    const snapshot = await response.json();
+    if (snapshot) factoryPerformance = snapshot;
+    factoryPerformanceConnected = Boolean(snapshot);
+  } catch {
+    factoryPerformanceConnected = false;
+  }
+  renderFactoryPerformance(factoryPerformance);
+}
+
+function drawFactoryHistory() {
+  const choice = $("#factory-trend-metric"), plot = $("#factory-trend-chart"), note = $("#factory-trend-note");
+  const series = factoryHistory?.series.find((item) => item.id === choice.value);
+  const stamps = (factoryHistory?.timestamps || []).map(Date.parse);
+  const samples = (series?.points || []).filter((point) => Number.isFinite(point?.value));
+  plot.hidden = !samples.length;
+  if (!samples.length) {
+    note.textContent = "No measured history for this KPI in the selected range.";
+    return;
+  }
+  const first = samples[0], newest = samples.at(-1), unit = series.unit;
+  const low = Math.min(0, ...samples.map((point) => point.value));
+  const high = Math.max(low + (unit === "ratio" ? 0.1 : 1), ...samples.map((point) => point.value));
+  const style = getComputedStyle(plot), rect = plot.getBoundingClientRect(), dpr = devicePixelRatio || 1;
+  const W = Math.max(280, rect.width), H = rect.height || 170, left = 64, right = W - 14, bottom = H - 24;
+  plot.width = W * dpr; plot.height = H * dpr;
+  const g = plot.getContext("2d");
+  g.scale(dpr, dpr);
+  const from = stamps[0], to = stamps.at(-1);
+  const x = (n) => to === from ? (left + right) / 2 : left + (right - left) * (n - from) / (to - from);
+  const y = (v) => bottom - (bottom - 14) * (v - low) / (high - low);
+  g.font = "11px system-ui"; g.fillStyle = style.getPropertyValue("--muted"); g.strokeStyle = style.getPropertyValue("--line");
+  for (let i = 0; i <= 3; i++) {
+    const v = low + (high - low) * i / 3;
+    g.beginPath(); g.moveTo(left, y(v)); g.lineTo(right, y(v)); g.stroke();
+    const axisValue = unit === "ratio" || unit === "seconds" ? factoryValue(v, unit) :
+      v.toLocaleString(undefined, {notation: "compact", maximumFractionDigits: 1});
+    g.fillText(axisValue, 2, y(v) + 4);
+  }
+  const tick = (v) => new Date(v).toISOString().slice(factoryHistory.days === 1 ? 11 : 5, factoryHistory.days === 1 ? 16 : 10);
+  g.fillText(tick(from), left, H - 6);
+  if (to !== from) {
+    g.textAlign = "right";
+    g.fillText(tick(to), right, H - 6);
+  }
+  g.strokeStyle = g.fillStyle = style.getPropertyValue("--safety"); g.lineWidth = 2;
+  g.beginPath();
+  let segment = false;
+  series.points.forEach((point, index) => {
+    if (!Number.isFinite(point?.value)) {segment = false; return;}
+    if (segment) g.lineTo(x(stamps[index]), y(point.value));
+    else g.moveTo(x(stamps[index]), y(point.value));
+    segment = true;
+  });
+  g.stroke();
+  series.points.forEach((point, index) => {
+    if (!Number.isFinite(point?.value)) return;
+    g.beginPath(); g.arc(x(stamps[index]), y(point.value), 2.5, 0, Math.PI * 2); g.fill();
+  });
+  note.textContent = `${factoryHistory.window_days}-day rolling measurements · ${samples.length} points · ${factoryValue(first.value, unit)} to ${factoryValue(newest.value, unit)} · Latest n=${newest.sample}`
+    + (factoryHistory.backfilled ? " · Includes recorded history" : "");
+  plot.setAttribute("aria-label", `${series.label}. ${note.textContent}`);
+}
+
+async function loadFactoryHistory() {
+  const span = $("#factory-trend-days"), choice = $("#factory-trend-metric"), note = $("#factory-trend-note");
+  const days = span.value;
+  factoryHistoryRequest?.abort();
+  const request = new AbortController();
+  factoryHistoryRequest = request;
+  try {
+    const response = await fetch(`factory-performance-history.json?days=${days}`, {
+      cache: "no-store", signal: AbortSignal.any([request.signal, AbortSignal.timeout(12000)])
+    });
+    if (!response.ok) throw new Error("Factory history unavailable");
+    const history = await response.json();
+    if (request.signal.aborted) return;
+    const previous = choice.value;
+    factoryHistory = history;
+    const available = history.series.filter((series) => series.points.some((point) => Number.isFinite(point?.value)));
+    renderChanged(choice, available.map((series) => `<option value="${esc(series.id)}">${esc(series.label)}</option>`).join(""));
+    choice.value = available.some((series) => series.id === previous) ? previous :
+      available.some((series) => series.id === "phase-handoffs") ? "phase-handoffs" : available[0]?.id || "";
+    drawFactoryHistory();
+  } catch {
+    if (!request.signal.aborted) note.textContent = "Factory history unavailable. The chart shows the last received sample if available.";
+  }
+}
+
+function renderFactoryKpis(d) {
+  const {review, efficiency} = d.kpis;
+  const count = (value) => Number.isInteger(value) ? value.toLocaleString() : "—";
+  const ratio = (total) => Number.isInteger(total) && total > 0 ? `<small> / ${count(total)}</small>` : "";
+  const card = (label, value, note) => `<article class="kpi"><span class="label">${esc(label)}</span><div class="v">${value}</div><span class="n">${esc(note)}</span></article>`;
+  const tiles = [];
+  if (review) {
+    if (Number.isInteger(review.reviewed)) {
+      tiles.push(card(`${review.unit} reviewed`, count(review.reviewed) + ratio(review.total), "Current order"));
+    }
+    tiles.push(card(`${review.unit} approved`, count(review.approved) + ratio(review.reviewed ?? review.total),
+      Number.isInteger(review.findings) ? `${count(review.findings)} recorded findings` : "Current order"));
+  } else {
+    tiles.push(card("Orders on the floor", count(d.kpis.on_floor), "Running on this line"));
+    tiles.push(card("Orders completed", count(d.kpis.completed) + ratio(d.kpis.orders), "This shift"));
+  }
+  const sample = $("#factory-kpi-sample");
+  const stale = !floorConnected || efficiency?.stale || d.monitor?.connection?.source_state === "STALE";
+  const time = (stamp) => Number.isFinite(Date.parse(stamp)) ? new Date(stamp).toISOString().slice(11, 16) : "";
+  const start = time(efficiency?.start), end = time(efficiency?.end);
+  sample.textContent = efficiency?.cohorts?.length ?
+    `${stale ? "Last recorded model sample" : "Model sample"} · ${start}–${end} UTC · ${count(efficiency.calls)} calls`
+    + (efficiency.invalid_captures ? ` · ${count(efficiency.invalid_captures)} unreadable records` : "") :
+    "No model efficiency sample for this view";
+  const stats = [
+    ["Tokens per validated task", "window_tokens_per_validated_task", (value) => count(Math.round(value)), "validated"],
+    ["Model time per validated task", "window_seconds_per_validated_task", (value) => `${value.toFixed(1)}<small> s</small>`, "validated"],
+    ["Tokens in returned calls", "rejected_output_token_percent_of_matched_usage", (value) => `${value.toFixed(1)}<small>%</small>`, "matched"],
+  ];
+  if (efficiency?.cohorts?.length) {
+    for (const [label, key, format, basis] of stats) {
+      const rows = efficiency.cohorts.map((cohort) => {
+        const role = /(^|-)author$/.test(cohort.role) ? "Author" :
+          /(^|-)inspector$/.test(cohort.role) ? "Inspector" : cohort.role;
+        const value = Number.isFinite(cohort[key]) ? format(cohort[key]) : "—";
+        const measured = basis === "validated" ? `${count(cohort.validated_tasks)} validated · ${count(cohort.captured_calls)} calls` :
+          `${count(cohort.retry_token_denominator_calls)} calls with measured tokens`;
+        return `<div><div class="v">${value}</div><span class="n">${esc(`${role} · ${modelShort(cohort.model)} · ${measured}`)}</span></div>`;
+      });
+      tiles.push(`<article class="kpi"><span class="label">${esc(label)}</span><div class="kpi-rows">${rows.join("")}</div></article>`);
+    }
+  }
+  renderChanged($("#factory-kpi-cards"), tiles.join(""));
 }
 function renderKpis(d) {
   const k = d.kpis;
@@ -879,12 +1147,76 @@ function stationTile(st) {
 function hallTally(tally, label, description) {
   return tally ? `<div title="${description}"><span class="label">${label}</span><b>${tally.approved ?? "—"}/${tally.created ?? "—"}</b></div>` : "";
 }
+function completedFraction(done, total) {
+  return Number.isFinite(done) && Number.isFinite(total) && done >= 0 && total > 0 ? Math.min(done / total, 1) : 0;
+}
+function measuredCellFraction(cell) {
+  const bar = cell?.bar;
+  if (cell?.state === "done" || ["passed", "complete"].includes(bar?.step)) return 1;
+  if (bar?.kind === "measured") return completedFraction(bar.done, bar.total);
+  if (bar?.steps?.length) return completedFraction(bar.steps.filter((step) => step.status === "passed").length, bar.steps.length);
+  return 0;
+}
+function hallMilestones(hall) {
+  if (hall.swe2_progress?.cells.length) {
+    return hall.swe2_progress.cells.filter((cell) => cell.id !== "rework").map((cell) =>
+      cell.state === "complete" || cell.state === "skipped" ? 1 : completedFraction(cell.totals?.judged, cell.totals?.total));
+  }
+  if (hall.cells.some((cell) => cell.id === "swe3-intake")) {
+    return hall.cells.filter((cell) => cell.id !== "swe3-rework" && cell.state !== "idle").map((cell) => {
+      if (cell.state === "done") return 1;
+      if (cell.id === "swe3-specification") {
+        // The individual USPEC total grows with authoring. Use the fixed unit-set inventory.
+        const sets = cell.counters?.find(([label]) => label === "Unit specification sets reviewed");
+        const counts = /^(\d+)\s*\/\s*(\d+)$/.exec(sets?.[1] ?? "");
+        return counts ? completedFraction(Number(counts[1]), Number(counts[2])) : 0;
+      }
+      return measuredCellFraction(cell);
+    });
+  }
+  const cells = new Map(hall.cells.map((cell) => [cell.id, cell]));
+  if (!cells.has("author")) return [];
+  const frozen = measuredCellFraction(cells.get("freeze"));
+  const gate = cells.get("gate")?.bar;
+  const judged = ["PASS", "REWORK"].includes(gate?.decision);
+  const steps = [frozen || measuredCellFraction(cells.get("author")), frozen,
+    judged ? 1 : measuredCellFraction(cells.get("inspector")), gate?.step === "passed" ? 1 : 0];
+  if (cells.has("tools")) steps.push(measuredCellFraction(cells.get("tools")));
+  return steps;
+}
+function hallProgress(hall, focus) {
+  if (hall.id === "SHIP" || hall.state === "out") return "";
+  let value = null;
+  let label = "Progress";
+  let detail = "Waiting for progress evidence";
+  if (focus || hall.running.length === 1) {
+    if (["done", "carried"].includes(hall.state)) value = 100;
+    else if (hall.state === "pending") value = 0;
+    else {
+      const steps = hallMilestones(hall);
+      if (steps.length) {
+        value = Math.min(99.9, 100 * steps.reduce((sum, step) => sum + step, 0) / steps.length);
+        detail = "Verified progress across equally weighted workflow milestones. Final acceptance completes the hall.";
+      }
+    }
+    if (value === 100) detail = hall.state === "carried" ? "Accepted evidence carried over from a previous order" : "Hall accepted for this order";
+    if (hall.state === "pending") detail = "The selected order has yet to reach this hall";
+  } else if (hall.entered > 0) {
+    label = "Orders passed";
+    value = Math.min(hall.passed === hall.entered ? 100 : 99.9, 100 * completedFraction(hall.passed, hall.entered));
+    detail = `${hall.passed} of ${hall.entered} orders passed this hall in the current shift`;
+  }
+  const percentage = value == null ? null : `${value.toFixed(1)}%`;
+  return `<span class="hall-progress" title="${esc(detail)}">
+    <span class="reading"><span class="label">${label}</span><strong>${percentage ?? "—"}</strong></span>
+    ${percentage == null ? "" : `<span class="track" aria-hidden="true"><span class="fill" style="width:${percentage}"></span></span>`}</span>`;
+}
 function renderHalls(d) {
   const HALL_STATE = {working: "working", history: "history", idle: "idle", out: "out", pending: "waiting", carried: "done",
     done: "done", stopped: "stopped"};
   const FOCUS_TEXT = {working: "in work now", done: "passed", stopped: "stopped here", pending: "not reached yet",
-    carried: "carried over (resumed)", out: "not in this order"};
-  const halls = visibleHalls(d), map = $("#halls");
+    carried: "accepted evidence reused", out: "not in this order"};
+  const halls = d.halls, map = $("#halls");
   map.style.setProperty("--visible-halls", Math.max(1, halls.length));
   map.classList.toggle("one-hall", halls.length === 1);
   renderChanged(map, halls.map((h, i) => {
@@ -895,24 +1227,62 @@ function renderHalls(d) {
     const belt = halls[i + 1] ? `<div class="conveyor${h.running.length ? " moving" : ""}" aria-hidden="true"></div>` : "";
     return `<div class="hall-slot"><div class="hall-face"><button type="button" class="hall s-${HALL_STATE[h.state] || h.state} h-${h.state}" data-hall="${h.id}" aria-pressed="${h.id === selected}" aria-controls="hall-detail">
       <span class="top"><span><span class="code">${h.id}</span> <span class="name">${esc(h.name)}</span></span>${stack(true)}</span>
-      <span class="facts">${facts}</span>
+      <span class="facts">${facts}</span>${hallProgress(h, d.focus)}
       </button><div class="crates">${crates}</div></div>${belt}</div>`;
   }).join(""));
 }
-function visibleHalls(d) {
-  return d.focus ? d.halls.filter((h) => h.state !== "out") : d.halls;
+function swe2Cells(view) {
+  const states = {complete: "done", working: "working", pending: "waiting", blocked: "stopped", skipped: "idle", waiting: "waiting"};
+  const scopes = {HAL_SPI: "HAL", LL_SPI: "LL", HAL_TIM: "HAL", LL_TIM: "LL", SHARED: "Shared design", whole_architecture: "Whole architecture"};
+  const actions = {intake: "Verify inputs", source_reconciliation: "Reconcile sources", architecture_authoring: "Draft design",
+    freeze: "Validate PlantUML", independent_inspection: "Inspect", rework: "Repair", acceptance_and_handoff: "Check acceptance"};
+  return view.cells.map((cell) => {
+    const key = `swe2-${view.order}-${cell.id}`;
+    const state = cell.state === "working" && cell.id === "rework" ? "rework" : states[cell.state] || "idle";
+    const current = cell.id === view.active;
+    const scope = scopes[cell.current_scope] || cell.current_scope;
+    const totals = cell.totals;
+    const assumptions = cell.assumption_progress;
+    const previous = cell.previous_baseline_score;
+    let bar = {kind: state === "waiting" ? "waiting" : "idle"};
+    if (totals?.total > 0) {
+      bar = {kind: "measured", done: totals.judged, total: totals.total, unit: "checks judged",
+        running: state === "working", sub: [
+          assumptions ? `${assumptions.judged}/${assumptions.total} inherited assumptions judged` : state === "working" ? scope : null,
+          previous ? `Previous baseline ${previous.passed}/${previous.total} passed` : null
+        ].filter(Boolean).join(" · ")};
+    } else if (["done", "stopped", "working", "rework"].includes(state)) {
+      bar = {kind: "step", action: actions[cell.id], activity: "Step in progress",
+        step: state === "done" ? "complete" : state === "stopped" ? "stopped" : "checking"};
+    }
+    const evidence = (cell.groups || []).map((group) => ({id: `${key}-${group.id}`,
+      label: `${scopes[group.id] || group.id} · ${group.total == null ? group.summary : `${group.judged}/${group.total} judged · ${group.passed} passed · ${group.reused} reused`}`,
+      rows: group.details}));
+    evidence.push({id: key, label: "Evidence", rows: cell.details});
+    const updated = cell.updated_at || (current ? view.updated_at : null);
+    const timestamps = [updated && `Updated ${stAgo(Date.parse(updated))}`,
+      current && view.last_verified_at && `Last verified progress ${stAgo(Date.parse(view.last_verified_at))}`];
+    const order = stOrder(view.order);
+    const summary = totals && cell.summary?.startsWith(`${totals.judged}/${totals.total} judged`) ? null : cell.summary;
+    return {id: key, name: cell.title, state, current, bar, evidence, tag: current && summary ? order : "",
+      job: summary || (current || totals?.judged ? order : null),
+      counters: totals ? [["Passed", totals.passed], ["Reused", totals.reused]] : [],
+      why: current && view.reason ? `${view.interrupted ? "Recovery required · " : ""}${view.reason}` : null,
+      what: timestamps.filter(Boolean).join(" · ")};
+  });
 }
 function renderHall(d) {
-  const h = visibleHalls(d).find((x) => x.id === selected);
+  const h = d.halls.find((x) => x.id === selected);
   if (!h) return;
   const artifacts = hallTally(h.artifacts, "Artifacts approved", "Current files in a passed inspection baseline / created files");
   const requirements = hallTally(h.requirements, "Requirements passed individually", "Individual passes / assembled requirements. The shift counts only the latest attempt in each retry chain.");
   const kpis = h.id === "SHIP" ? "" : `<div class="hall-kpis">${artifacts}${requirements}<div><span class="label">Entered</span><b>${h.entered}</b></div><div><span class="label">Passed</span><b>${h.passed}</b></div><div><span class="label">Rework cycles</span><b>${h.reworks}</b></div><div><span class="label">Stopped</span><b>${h.stopped}</b></div></div>`;
   const active = (c) => Number(c.state === "working" || c.state === "rework");
-  const cells = [...h.cells].sort((a, b) => active(b) - active(a));
+  const cells = (h.swe2_progress ? swe2Cells(h.swe2_progress) : [...h.cells]).sort((a, b) => active(b) - active(a));
   renderChanged($("#hall-detail"), `<div class="hall-detail-head"><div><h2>${h.id} · ${esc(h.name)}</h2></div>${kpis}</div>` +
     (cells.length ? `<div class="cells">${cells.map(cellCard).join("")}</div>` :
-      `<p class="note">${esc(h.note || "No orders have reached this hall in this shift.")}</p>`));
+      `<p class="note">${esc(h.note || (h.state === "out" ? "This hall is outside the selected order’s route." :
+        "No orders have reached this hall in this shift."))}</p>`));
 }
 function renderOrders(d) {
   $("#orders").innerHTML = d.orders.slice().reverse().map((o) => `<tr><td class="mono" data-l="Order">${esc(o.wo.replace("WO-F014-", ""))}</td><td data-l="Part">${esc((o.part || "").replace("STM32N6 ", ""))}</td>
@@ -1576,14 +1946,19 @@ function renderManagerActions(d, m) {
       ${evidenceButton("incident-evidence", "View incident and next action", i.issue_id)}</li>`);
   }
   const inspected = inspectionOrder(d);
-  const partial = m.live && partialObservation?.line === line &&
+  const partial = partialObservation?.line === line &&
     sameOrder(partialObservation.order, inspected) ? partialObservation.data : null;
   const windowEnd = Date.parse(partial?.review_window?.expires_at || "");
-  if (partial?.supported && partial.status === "REVIEW_REQUIRED" && windowEnd > Date.now()) {
+  if (m.live && partial?.supported && partial.status === "REVIEW_REQUIRED" && windowEnd > Date.now()) {
     decisions.push(`<li><strong>${esc(stOrder(inspected))} · Inspection decision</strong>
       <p>Review the open findings before the order can proceed. Closes ${esc(utcDate(partial.review_window.expires_at))}.</p>
       <p class="manager-evidence">Owner unassigned</p>
       ${evidenceButton("operator-settings", "Open inspection review")}</li>`);
+  }
+  if (partial?.status === "MANUAL_REWORK_REQUIRED") {
+    decisions.push(`<li><strong>${esc(stOrder(inspected))} · Human rework required</strong>
+      <p>Handoff is held. Use the open findings to prepare a revision for independent inspection.</p>
+      ${evidenceButton("operator-settings", "View findings and handoff setting")}</li>`);
   }
   const holds = m.live && lane.guardian?.fresh ? (lane.ladder?.steps || []).filter(capaWait) : [];
   const recovery = issues.filter(retryActive);
@@ -1698,13 +2073,19 @@ function disconnectedRuntime() {
 function render() {
   if (!DATA) return;
   keepFocus(() => {
-    const halls = visibleHalls(DATA);
+    const halls = DATA.halls;
     if (!halls.some((x) => x.id === selected)) {
       const h = (location.hash || "").slice(1).toUpperCase().replace("-", ".");
       selected = halls.some((x) => x.id === h) ? h : (halls.find((x) => x.running.length) ||
         halls.find((x) => x.id === DATA.focus?.at) || halls[0])?.id;
     }
     renderManager(DATA);
+    if (DATA.factory_performance) {
+      factoryPerformance = DATA.factory_performance;
+      factoryPerformanceConnected = DATA.monitor?.connection?.source_state !== "STALE";
+    }
+    renderFactoryPerformance(factoryPerformance);
+    renderFactoryKpis(DATA);
     renderRuntime(DATA);
     renderPicker(DATA); renderKpis(DATA); renderHalls(DATA); renderHall(DATA); renderOrders(DATA);
     try { renderSupervisor(DATA); } catch (err) { $("#sup-board").textContent = "The supervisor station could not be drawn (" + err.message + ")."; }
@@ -1715,11 +2096,12 @@ function render() {
 function renderPicker(d) {
   const sel = $("#focus");
   const opts = [["", "Whole shift"], ...d.orders.slice().reverse().sort((a, b) => (b.state === "RUNNING") - (a.state === "RUNNING"))
-    .map((o) => [shortOrder(o.wo), `Follow ${stOrder(o.wo)}`])];
+    .map((o) => [shortOrder(o.wo), o.target === "SWE.3" && o.part?.startsWith("TIM SWE.3 · ")
+      ? o.part : `Follow ${stOrder(o.wo)}`])];
   if (focus && !opts.some(([v]) => sameOrder(v, focus))) opts.push([shortOrder(focus), `Follow ${stOrder(focus)}`]);
   renderChanged(sel, opts.map(([v, name]) => `<option value="${esc(v)}">${esc(name)}</option>`).join(""));
   sel.value = shortOrder(focus);
-  $("#floor-note").textContent = d.focus ? "Order route · select a hall to see its cells" : "Whole shift · select a hall to see its cells";
+  $("#floor-note").textContent = d.focus ? "Selected order · select a hall to see its cells" : "Whole shift · select a hall to see its cells";
 }
 function setFocus(v) {
   focus = shortOrder(v);
@@ -1774,6 +2156,7 @@ async function load() {
     if (request.signal.aborted) return;
     floorConnected = false;
     disconnectedRuntime();
+    if (DATA) renderFactoryKpis(DATA);
     supPose("off", DATA ? "Showing the last recorded issues and history." : "");
     $("#sup-sub").textContent = "Supervisor feed unavailable";
     $("#stale").hidden = false;
@@ -1805,7 +2188,7 @@ document.addEventListener("click", (e) => {
     render();
   }
 });
-window.addEventListener("hashchange", () => { const h = location.hash.slice(1).toUpperCase().replace("-", "."); if (DATA && visibleHalls(DATA).some((x) => x.id === h)) { selected = h; render(); } });
+window.addEventListener("hashchange", () => { const h = location.hash.slice(1).toUpperCase().replace("-", "."); if (DATA && DATA.halls.some((x) => x.id === h)) { selected = h; render(); } });
 // owner 2026-11-02 ("why not in the very same port?"): one page, one tab per production line
 const LINE_NAMES = {hi: "Hackathon", local: "Omniverse2", cloud: "Cloud", demo: "Presentation"};
 function renderLines() {
@@ -1909,7 +2292,11 @@ async function start() {
   if (LINES.length >= 2 && !LINES.some((l) => l.id === line)) line = LINES[0].id;
   if (LINES.length < 2) line = "";
   renderLines();
-  renderLegend(); load(); setInterval(load, 5000); setInterval(tickEtas, 1000);
+  renderLegend(); load(); loadFactoryPerformance(); loadFactoryHistory(); setInterval(load, 5000); setInterval(tickEtas, 1000);
+  $("#factory-trend-days").addEventListener("change", loadFactoryHistory);
+  $("#factory-trend-metric").addEventListener("change", drawFactoryHistory);
+  addEventListener("resize", drawFactoryHistory);
+  setInterval(loadFactoryPerformance, 60000); setInterval(loadFactoryHistory, 60000);
   setInterval(updateMaintenanceLog, 4000);
 }
 start();

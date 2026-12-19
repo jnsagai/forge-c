@@ -70,6 +70,7 @@ def build(spec: dict, inv: dict, listed: list[dict], inputs: dict[str, bytes],
         if api["scope_class"] == "in":
             functions[api["file"]].append(api)
     supporting = supporting_definitions(rows, delivery, functions)
+    assertion_configuration = selected_no_op_assertion(spec, rows, delivery)
     for path, apis in functions.items():
         row = rows[path]
         data = delivery[path]
@@ -94,6 +95,9 @@ def build(spec: dict, inv: dict, listed: list[dict], inputs: dict[str, bytes],
             entries.append({**_entry(row, "vendor_code", f"{operation}:L{start}-L{end}",
                                      applicability, excerpt, path, operation),
                             **({"support": support} if support else {}),
+                            **({"assertion_configuration": assertion_configuration}
+                               if assertion_configuration and re.search(r"\bassert_param\s*\(", strip_comments(excerpt))
+                               else {}),
                             "definition": {"name": operation, "file": path, "line": matches[0].line,
                                            "kind": matches[0].kind}})
     return GI.render({"schema": SCHEMA, "entries": entries})
@@ -146,6 +150,64 @@ def support_references(code: str) -> set[str]:
     callbacks = re.findall(r"->Xfer\w*Callback\s*=\s*(\w+)\s*;", code)
     macros = re.findall(r"\b(__HAL_\w+_DISABLE)\s*\(", code)
     return set(callbacks + macros)
+
+
+def selected_no_op_assertion(spec, rows, delivery):
+    """Resolve the two sealed assertion variants against the delivered build options."""
+    build = spec.get("delivery", {}).get("build", {})
+    defines = build.get("defines")
+    if not isinstance(defines, list) or any(flag.partition("=")[0] in {"USE_FULL_ASSERT", "assert_param"} for flag in defines):
+        return None
+    found = []
+    for path, data in delivery.items():
+        if not path.endswith((".h", ".c")) or (b"assert_param" not in data and b"USE_FULL_ASSERT" not in data):
+            continue
+        row = rows.get(path)
+        if not row:
+            return None
+        if sha256_bytes(data) != row["sha256"]:
+            raise _gap("DELIVERY_IDENTITY", path)
+        raw = data.decode()
+        code = strip_comments(raw)
+        if re.search(r"(?m)^\s*#\s*(?:define\s+USE_FULL_ASSERT|undef\s+assert_param)\b", code):
+            return None
+        original_lines = raw.splitlines()
+        stack = []
+        for number, line in enumerate(code.splitlines(), 1):
+            directive = re.match(r"^\s*#\s*(ifdef|ifndef|if|else|elif|endif)\b(.*)$", line)
+            if directive:
+                kind, expression = directive[1], directive[2].strip()
+                if kind in {"if", "ifdef", "ifndef"}:
+                    stack.append((kind, expression, "then"))
+                elif stack and kind == "endif":
+                    stack.pop()
+                elif stack:
+                    stack[-1] = (*stack[-1][:2], kind)
+            if re.match(r"^\s*#\s*define\s+assert_param\b", line):
+                assertion_scope = [(kind, symbol, branch) for kind, symbol, branch in stack
+                                   if not (kind == "ifndef" and symbol.endswith("_H") and branch == "then")]
+                conditional = (assertion_scope[0][2] if len(assertion_scope) == 1
+                               and assertion_scope[0][:2] == ("ifdef", "USE_FULL_ASSERT") else None)
+                found.append((conditional, {"path": path, "locator": f"assert_param:L{number}-L{number}",
+                                            "sha256": row["sha256"], "text": original_lines[number - 1]}))
+    if len(found) != 2 or {branch for branch, _ in found} != {"then", "else"}:
+        return None
+    variants = dict(found)
+    enabled, selected = variants["then"], variants["else"]
+    if (enabled["path"] != selected["path"] or not re.search(r"\bassert_failed\s*\(", enabled["text"])
+            or not re.fullmatch(r"\s*#\s*define\s+assert_param\([^)]*\)\s+\(\(void\)0U?\)\s*", selected["text"])):
+        return None
+    return {"effect": "NO_OP", "selected_definition": selected,
+            "instruction": "The approved build does not evaluate the assertion predicate through this macro. "
+                           "Record an assertion-enabled effect only within its explicit build applicability."}
+
+
+def unqualified_input_assertion(statement, precondition=""):
+    subject, _, response = statement.partition(" shall ")
+    assertion = re.search(r"(?:^\s*assert|[,;]\s*asserting|\band\s+assert) on "
+                          r"(?:an? )?invalid (?:input|argument|parameter)\b", response, re.I)
+    scope = " ".join((subject, precondition or "", response))
+    return bool(assertion and not re.search(r"\b(?:USE_FULL_ASSERT|assert(?:ion)?[- ]enabled)\b", scope, re.I))
 
 
 def supporting_definitions(rows, delivery, functions):
@@ -237,6 +299,13 @@ def behavior_findings(r, entries):
             continue
         if (entry["input_id"], entry["locator"]) not in cited:
             out.append(("RECOVERY_API_TRACE", f"Trace the software interface {op} to {entry['input_id']} {entry['locator']}."))
+        elif ((configuration := entry.get("assertion_configuration", {})).get("effect") == "NO_OP"
+                and unqualified_input_assertion(r["statement"], r.get("precondition"))
+                and not re.search(r"\bassert_failed\s*\(", strip_comments(entry["text"]))):
+            selected = configuration["selected_definition"]
+            out.append(("RECOVERY_ASSERTION_BUILD_SCOPE", f"{selected['path']}#{selected['locator']} selects a no-op "
+                        "assertion in the approved build. State the actual caller constraint or the explicitly "
+                        "applicable assertion-enabled build. Record any authoritative divergence."))
         statement = r["statement"].lower()
         if op == "HAL_TIM_IC_Start_DMA" and "complet" in statement:
             effect = statement.partition(" shall ")[2]

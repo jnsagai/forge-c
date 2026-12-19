@@ -1,0 +1,56 @@
+version: 1
+modules:
+  tim:
+    assumption_guidance: Preserve inherited assumptions, including the accepted TIM dual register-access design.
+    architecture_only_authorities:
+      - operation_prefixes: [LL_TIM_CC_, LL_TIM_OC_]
+        sections: ["54.5.2", "54.5.8", "54.5.10"]
+    register_scope:
+      manual: inputs/RM0486-rev4-ch54-tim2-5.md
+      section: "54.5"
+      operation_prefixes: [HAL_TIM_, LL_TIM_]
+      heading_pattern: '(?m)^#{2,6}\s+54\.5\.\d+[^\n]*\bTIMx_(CCMR\d+)\b'
+      mention_pattern: '\b(?:TIMx_)?CCMR(\d{1,3})(?:\s*[-–]\s*(?:CCMR)?(\d{1,3}))?\b'
+      register_stem: CCMR
+      authority_label: RM0486 Rev4 chapter 54 register definitions for TIM2–TIM5
+    oracle_instances:
+      manual: inputs/RM0486-rev4-ch54-tim2-5.md
+      prefix: TIM
+      operation_prefixes: [HAL_TIM_, LL_TIM_]
+      valid_numbers: ["2", "3", "4", "5"]
+      scope_label: TIM2–TIM5
+      issue: SWE3_USPEC_ORACLE_TIMER_INSTANCE
+    unsupported_invocations:
+      HAL_TIM_Base_DeInit:
+        condition: 'htim(?:->Instance)? is NULL|htim->Instance addresses across the TrustZone secure/nonsecure domain boundary'
+        body_prefix: '\s*assert_param\(IS_TIM_INSTANCE\(htim->Instance\)\);\s*htim->\w+\s*='
+        normal_status: HAL_OK
+    sequence_checks:
+      HAL_TIM_Base_DeInit:
+        - description: set the handle state to BUSY
+          anchor: 'htim->State\s*=\s*HAL_TIM_STATE_BUSY\b'
+        - description: disable the timer when the channel gates allow it
+          anchor: '\b__HAL_TIM_DISABLE\b'
+        - description: invoke the selected MSP de-integration callback
+          anchor: '\b(?:htim->Base_MspDeInitCallback|HAL_TIM_Base_MspDeInit)\s*\('
+        - description: reset DMA burst state
+          anchor: 'htim->DMABurstState\s*=\s*HAL_DMA_BURST_STATE_RESET\b'
+        - description: reset the channel states
+          anchor: '\bTIM_CHANNEL_STATE_SET_ALL\s*\('
+        - description: reset the complementary channel states
+          anchor: '\bTIM_CHANNEL_N_STATE_SET_ALL\s*\('
+        - description: set the handle state to RESET
+          anchor: 'htim->State\s*=\s*HAL_TIM_STATE_RESET\b'
+        - description: release the handle lock
+          anchor: '\b__HAL_UNLOCK\b'
+    conformance:
+      LL_TIM_SetCounter:
+        case_prefix: TIM2_COUNTER
+        source_section: "54.5.12"
+        required_excerpt: The register holds the counter value.
+        required_conditions: [If UIFREMAP = 0, DITHEN = 0]
+        register: TIM_CNT
+        configuration: TIM2 UIFREMAP=0 DITHEN=0
+        instance: TIM2
+        mask: 0xFFFFFFFF
+        values: [0x1234ABCD, 0, 1, 0x55555555, 0xAAAAAAAA, 0xFFFFFFFF]

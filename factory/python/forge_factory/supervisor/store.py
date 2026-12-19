@@ -58,15 +58,18 @@ class TransitionError(ValueError):
 
 
 class IncidentStore:
-    def __init__(self, path: Path | None = None):
+    def __init__(self, path: Path | None = None, *, read_only: bool = False):
         self.path = path or state_dir() / "supervisor" / "incidents.sqlite3"
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self._conn() as c:
-            c.executescript(SCHEMA)
+        self.read_only = read_only
+        if not read_only:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self._conn() as c:
+                c.executescript(SCHEMA)
 
     @contextmanager
     def _conn(self):
-        c = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        location = self.path.resolve().as_uri() + "?mode=ro" if self.read_only else self.path
+        c = sqlite3.connect(location, uri=self.read_only, timeout=30, isolation_level=None)
         c.row_factory = sqlite3.Row
         c.execute("PRAGMA busy_timeout=30000")
         c.execute("PRAGMA synchronous=FULL")

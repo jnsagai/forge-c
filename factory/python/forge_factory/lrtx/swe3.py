@@ -17,11 +17,11 @@ Functions are assembled at the generator's marker. The factory tools then run wi
 compile on both profiles, the swe3_all checks and cppcheck. Their findings are mapped back to functions and repaired
 locally.
 
-Design ("author" visit, deterministic): the unit specifications are rendered from the validated spec items,
+Design ("author" visit): the unit specifications are rendered from the validated spec items,
 replacing the scaffold's TODO markers. The shared component constraints (budgets, initial-state invariants) are
 traced on the first unit's first item and listed in their own section. The detailed design is rendered from the
 interface, the spec items and the measured tool results (static analysis, size, stack), exactly as the tools
-reported them. The unchanged SWE.3 gate, the verify node and the inspector decide.
+reported them. A failed detailed-design render gets a scoped author repair before the freeze gate.
 """
 from __future__ import annotations
 
@@ -180,8 +180,11 @@ def code_packet(ws: Path, u: dict, model: str, findings=None, previous=None) -> 
              "U suffix, no implicit conversions. A cppcheck MISRA finding in this function is fixed in the code; only "
              "when a fix would contradict the requirement or the register contract, keep the code and answer "
              "coding_rule_justifications [{rule, rationale}] stating why the rule cannot be met here and why the "
-             "behaviour stays correct (judged by the inspector; never an approved deviation). code = the complete function definition preceded by exactly this "
-             f"Doxygen block: '/**', ' * @brief <one line>', ' * @unit {u['id']}', ' * @spec <spec ids>', ' */'. "
+             "behaviour stays correct (judged by the inspector; never an approved deviation). code = the complete "
+             f"function definition preceded by a Doxygen block with @brief, @unit {u['id']}, and @spec <spec ids>. "
+             "Add explicit Doxygen parameter directions when the approved interface specifies them. Use read-only "
+             "inputs and output-only parameters according to those contracts. Implement range, plausibility, "
+             "integrity and failure behavior only where supported by the approved unit inputs. "
              f"spec_items: the unit's specification items USPEC-LL-{u['n']:02d}-01, -02 ... (one per distinct "
              "behaviour), each with the behaviour the unit shall implement and the requirement ids it refines (traces, "
              f"only from: {', '.join(u['swrs']) or 'none'}). The @spec line lists exactly these ids." +
@@ -431,10 +434,68 @@ def _visit_code(ws: Path, model: str, budget: dict, findings: list[str]) -> dict
     return V.reply(ws, PHASE, "PASS", [], budget, artifacts=[str(_header(ws).relative_to(ws))])
 
 
-# ---- design (deterministic) -------------------------------------------------------------------------------------------
-def visit_design(ws: Path, model: str = "", **_k) -> dict:
-    """Render unit specifications and the detailed design from the validated code tasks and the measured tools; no
-    model call (the semantic content was authored and validated in the code tasks)."""
+# ---- design -----------------------------------------------------------------------------------------------------------
+DIAGRAM_PATCH = {"type": "object", "additionalProperties": False, "required": ["before", "after"],
+                 "properties": {"before": {"type": "string", "minLength": 1}, "after": {"type": "string"}}}
+
+
+def _render_unit_diagrams(ws: Path, model: str, budget: dict) -> list[str]:
+    from ..inspection.swtrace import DESIGN_DIR
+    from . import tools as T
+
+    root = ws / DESIGN_DIR
+    if not root.resolve().is_relative_to(ws.resolve()):
+        return [f"UNIT:DESIGN_OUTSIDE_SCOPE:{DESIGN_DIR}"]
+    for path in sorted(root.rglob("*.puml")):
+        rel = path.relative_to(ws).as_posix()
+        if path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+            return [f"UNIT:DESIGN_OUTSIDE_SCOPE:{rel}"]
+        args = {"path": rel, "check": "unit_plantuml"}
+
+        def verify(**extra):
+            return T.call(ws, "forge-docs-mcp", "validate_artifact", {**args, **extra}, "swe3-author", PHASE)
+
+        result = verify()
+        if result["status"] == "PASS":
+            continue
+        issues = result["issues"] or [result["summary"]]
+        if not model or result["status"] != "FAIL" or any(i.startswith(("PLANTUML_NOT_AVAILABLE",
+                "PLANTUML_RENDER_TIMEOUT", "SWE3_UNIT_DIAGRAM_CHANGED_DURING_RENDER")) for i in issues):
+            return [f"UNIT:DESIGN_RENDER_FAILED:{rel}:{i}" for i in issues]
+        draft = S.source(ws, rel)
+        text = draft["text"]
+        task = "diagram:" + path.relative_to(root).as_posix().replace("/", ":")
+
+        def build(findings, previous):
+            return S.packet(phase=PHASE, task=task, role="swe3-author", model=model,
+                            instructions=f"Repair this one PlantUML draft. Initial compiler diagnostics: {issues}",
+                            sources=[draft], criteria=["Replace one exact, uniquely occurring fragment in the original "
+                            "draft. Preserve behavior, unit IDs and trace links. Fix only syntax needed for rendering."],
+                            output_schema=DIAGRAM_PATCH, findings=findings, previous=previous)
+
+        def check(patch):
+            before, after = patch["before"], patch["after"]
+            if before == after or text.count(before) != 1:
+                return ["DIAGRAM_PATCH_ANCHOR: give an exact, unique fragment and a changed replacement"]
+            candidate = text.replace(before, after, 1)
+            verified = verify(candidate=candidate)
+            if verified["status"] != "PASS":
+                return verified["issues"] or [verified["summary"]]
+            return [] if verified["metrics"]["source_sha256"] == sha256_bytes(candidate.encode()) else [
+                "DIAGRAM_RENDER_SOURCE_HASH_MISMATCH"]
+
+        repair = V.run_task(ws, PHASE, task, build, check, budget)
+        if repair["status"] != "VALID":
+            return [f"UNIT:DESIGN_RENDER_FAILED:{rel}:{i}" for i in repair["errors"]]
+        if sha256_bytes(path.read_bytes()) != draft["sha256"]:
+            return [f"UNIT:DESIGN_DRAFT_CHANGED_DURING_REPAIR:{rel}"]
+        patch = repair["doc"]
+        V.write_scoped(ws, {rel: text.replace(patch["before"], patch["after"], 1)}, "swe3_author")
+    return []
+
+
+def visit_design(ws: Path, model: str = "", resume: bool = False, time_budget_s: float | None = None) -> dict:
+    """Render the validated specifications, then settle any diagram syntax failures before inspection."""
     from ..inspection.swtrace import UNITS_MD, component_constraints
     from ..inspection.swtrace import parse_units as _pu
     from . import tools as T
@@ -484,6 +545,9 @@ def visit_design(ws: Path, model: str = "", **_k) -> dict:
         res[op] = T.call(ws, "forge-build-mcp", op, args, "swe3-author", PHASE)
     res["cppcheck"] = T.call(ws, "forge-analysis-mcp", "cppcheck", {}, "swe3-author", PHASE)
     res["clang_analyze"] = T.call(ws, "forge-analysis-mcp", "clang_analyze", {}, "swe3-author", PHASE)
+    res["defensive_c"] = T.call(ws, "forge-docs-mcp", "validate_artifact",
+                                {"path": _header(ws).relative_to(ws).as_posix(), "check": "defensive_c"},
+                                "swe3-author", PHASE)
     i = _ident(ws)
     from ..layer import ll_instance
 
@@ -499,10 +563,12 @@ def visit_design(ws: Path, model: str = "", **_k) -> dict:
            f"{', '.join(u['swrs']) or '-'} |" for u in us]
     dd += ["", "## Static analysis and MISRA (subset)", "", "Results exactly as the tools reported them; MISRA compliance "
            "is not claimed."]
-    for k in ("cppcheck", "clang_analyze"):
+    for k in ("cppcheck", "clang_analyze", "defensive_c"):
         r = res[k]
         dd.append(f"- {k}: status {r['status']}; summary \"{r['summary']}\"; issues {r['issues']}; metrics "
                   f"{json.dumps(r.get('metrics') or {}, sort_keys=True)}")
+    if refs := res["defensive_c"].get("artifact_refs"):
+        dd += ["", "Defensive C evidence: " + ", ".join(refs)]
     _open, just = coding_rule_findings(ws, res["cppcheck"]["issues"], us) if res["cppcheck"]["status"] == "FAIL" \
         else ([], [])
     files[JUSTIFICATIONS] = json.dumps({"schema": "forge-c/coding-rule-justifications/1", "justified": just,
@@ -539,4 +605,12 @@ def visit_design(ws: Path, model: str = "", **_k) -> dict:
         if (open_ and not misra_allows(ws, len(open_))) or not res["cppcheck"]["issues"]:
             return V.reply(ws, PHASE, "FAILED", [f"cppcheck: {x}" for x in open_[:20]] or
                            [f"cppcheck: status {res['cppcheck']['status']}"], None, artifacts=sorted(files))
-    return V.reply(ws, PHASE, "PASS", [], None, artifacts=sorted(files))
+    from ..registry.agents import load_agents
+
+    role = next(a for a in load_agents()[0] if a.id == "swe3-author")
+    budget, _ = V.open_visit(ws, PHASE, resume, list, V.author_call_limit(ws, PHASE, role.max_turns, None), time_budget_s)
+    try:
+        failures = _render_unit_diagrams(ws, model, budget)
+    except V.Continue as c:
+        return V.reply(ws, PHASE, "CONTINUE", [f"time box used; the next node execution resumes at {c}"], budget)
+    return V.reply(ws, PHASE, "FAILED" if failures else "PASS", failures, budget, artifacts=sorted(files))

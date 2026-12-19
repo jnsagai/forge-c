@@ -47,6 +47,7 @@ Native Fabro tools (`shell`, `web_*`, sub-agents) are denied by the Forge policy
 2. Record one verdict per checklist item with evidence refs; any failed required item is a finding.
 3. If the baseline hash differs from the manifest, report BLOCKED (stale baseline).
 4. SWE3-07: HAL/LL guideline conformance is decided by the deterministic verification node report `verification/static/hal_guideline_conformance.json`; cite it.
+5. For the defensive C items, bind input ranges, plausibility, integrity and the required reaction to the approved unit contract. Use the `defensive_c` report only for covered direct pointer accesses. Review other paths with source and data-flow evidence, and cite any author justification.
 
 ## Brownfield work orders (feature 008)
 1. When `.forge-run/manifest.json` has a `delivery` block, the SWE.3 checklist is `v0.4-brownfield` (read `.forge-run/checklists/SWE.3.json`): SWE3-07..09 are decided by deterministic checks of the DELIVERED code (reports `verification/static/delivered_*.json`); a delivered-code finding recorded in `.forge-run/delivery/code_findings.json` is an owner finding (package gap), not a reason to fail the author in FROZEN mode.

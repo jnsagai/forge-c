@@ -16,7 +16,7 @@ import yaml
 from ..common import CONFIG_DIR, KPI_CONTRACTS_DIR, canonical_json, schema_errors, sha256_bytes
 from .sources import dedup_sort, event_set_digest
 
-ENGINE_VERSION = "kpi-engine-0.5.0"
+ENGINE_VERSION = "kpi-engine-0.5.1"
 PHASES = ["SWE.1", "SWE.2", "SWE.3", "SWE.4", "SWE.5", "SWE.6"]
 LOW_SAMPLE = 5
 
@@ -159,17 +159,16 @@ class Engine:
     def k03_k19q(self) -> tuple[dict, dict]:
         first = self.initial_inspections()
         closed = self.closed_orders()
-        rty_ok, q_ok, refs = 0, 0, []
+        rty_ok, refs = 0, []
         for oid, o in closed.items():
             fp = all(first.get((oid, p)) and first[(oid, p)]["payload"]["verdict"] == "PASS" for p in PHASES)
             gates_first = not any(e["order_id"] == oid and e["payload"].get("result") in ("REJECTED", "FAIL")
                                   for e in self.of("quality_gate.evaluated", src=self.all))
-            rty_ok += int(fp and gates_first)
-            q_ok += int(fp and gates_first and o["status"] == "READY_FOR_OFFLINE_REVIEW")
+            rty_ok += int(fp and gates_first and o["status"] == "READY_FOR_OFFLINE_REVIEW")
             refs.append(o["pkg_ref"])
         k03 = ratio("K03", rty_ok, len(closed), "ratio", refs, {"basis": "unique closed orders"},
                     expl="all six initial inspections and gates first try; BLOCKED orders fail")
-        q = {"num": q_ok, "den": len(closed), "refs": refs}
+        q = {"num": rty_ok, "den": len(closed), "refs": refs}
         return k03, q
 
     def k04(self) -> list[dict]:
@@ -284,7 +283,7 @@ class Engine:
                 rows.append(mv("K13", "NOT_APPLICABLE", None, "percent", 0, [], None, None, {"measure": measure}))
                 continue
             last = cov[-1]
-            v = last["payload"]["metrics"].get(key)
+            v = (last["payload"].get("metrics") or {}).get(key)
             rows.append(mv("K13", "MEASURED" if v is not None else "UNKNOWN", v, "percent", 1, [last["event_id"]], None,
                            None, {"measure": measure, "environment": "host"}, last["evidence_refs"],
                            "host LLVM instrumentation; not target evidence"))

@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..common import REPO_ROOT, canonical_json, data_root, load_yaml, sha256_bytes, state_dir
+from ..inspection import process_acceptance
 from . import line_campaign as LCMP
 from .line_verified_causes import FactoryRetryGate, Guard, latest_failure
 
@@ -723,7 +724,7 @@ def _events(atts: list[Att], sha: str) -> list[tuple]:
                 ev.append((t, "PASS", "PASS", "PASS"))
             elif a.verdict == "INFRA_UNAVAILABLE":
                 ev.append((t, _fp("INFRA_UNAVAILABLE", a.phase), "INFRA", "INFRA_UNAVAILABLE"))
-            else:
+            elif a.verdict == "NO":
                 ev.append((t, a.core["fingerprint"], a.core["class"], a.core["error_code"]))
     return sorted(ev, key=lambda e: e[0])
 
@@ -842,6 +843,13 @@ class Planner:
                 prev = a
                 P.gaps += quality_gaps(a, L)
                 continue
+            if a.status == "ENDED":
+                if a.verdict == process_acceptance.MANUAL:
+                    P.state, P.reason = "ON_HOLD", process_acceptance.MANUAL
+                elif a.verdict == process_acceptance.WITH_FINDINGS:
+                    # This receipt settles the scoped order. Chaining needs a qualified downstream profile.
+                    P.state, P.reason = (("DONE", process_acceptance.WITH_FINDINGS) if ph == phases[-1]
+                                         else ("ON_HOLD", "SCOPED_HANDOFF_NOT_QUALIFIED"))
             break
         else:
             P.current, P.state, P.reason = None, "DONE", "ALL_PHASES_PASSED"
@@ -887,7 +895,7 @@ class Planner:
 
     def decide(self, P: Plan, campaign: LCMP.Campaign) -> None:
         L = P.lineage
-        if P.state in ("DONE", "ESCALATED"):
+        if P.state in ("DONE", "ESCALATED", "ON_HOLD"):
             return
         if L.status == "ON_HOLD":
             P.state, P.reason = "ON_HOLD", "CAMPAIGN_ON_HOLD"
@@ -1776,7 +1784,8 @@ class Placer:
             if live and live["state"] in ("RUNNING", "DISPATCH_PENDING"):
                 if live["state"] == "DISPATCH_PENDING":
                     store.attempt_transition(live["attempt_id"], "RUNNING", fabro_run_id=a.rid)
-                store.attempt_transition(live["attempt_id"], "SUCCEEDED" if a.verdict == "PASS" else "FAILED",
+                accepted = a.verdict in {"PASS", process_acceptance.WITH_FINDINGS}
+                store.attempt_transition(live["attempt_id"], "SUCCEEDED" if accepted else "FAILED",
                                          exit_status=f"PHASE_VERDICT:{a.verdict}",
                                          terminal_package_status="READY_FOR_OFFLINE_REVIEW" if ready else "BLOCKED",
                                          finished_utc=_utc(now).replace("Z", "+00:00"))
@@ -1786,7 +1795,7 @@ class Placer:
                 store.transition(oid, "VALIDATING", reason)
                 store.transition(oid, "READY_FOR_OFFLINE_REVIEW", reason, terminal_reason=reason[:200])
             else:  # a phase-scoped order's package is BLOCKED (later phases are gaps); the phase verdict is the reason
-                if (a.verdict != "PASS" and self.durable_control is not None
+                if (a.verdict in {"NO", "INFRA_UNAVAILABLE"} and self.durable_control is not None
                         and (a.spec or {}).get("durable_control") == self.durable_control
                         and grant.permit("recover_workorder", {"order_id": a.wo,
                             "driver_class": row["envelope"].get("driver_class"),

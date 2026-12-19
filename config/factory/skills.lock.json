@@ -4,7 +4,7 @@
   "skills": {
     "fabric-repair": {
       "path": ".fabro/skills/fabric-repair/SKILL.md",
-      "sha256": "632b0c4897dc3d5007229356689a9250a272e3751efa6750f2ab42edd1670dbc"
+      "sha256": "f857f496bb42f385f78450c3a67e10699b9ad5b9980cf7d445a8f906829e81db"
     },
     "footprint-optimizer": {
       "path": ".fabro/skills/footprint-optimizer/SKILL.md",
@@ -20,7 +20,7 @@
     },
     "mcp-integrator": {
       "path": ".fabro/skills/mcp-integrator/SKILL.md",
-      "sha256": "d427c5283787e945f408c3e766a3ed627f5d2c76dbe029192e93c5e05762e31a"
+      "sha256": "dc27153abd9334b2edb118d671df4eb2d2f4908e6a6ae06d50c9a6b462f62b04"
     },
     "misra-auditor": {
       "path": ".fabro/skills/misra-auditor/SKILL.md",
@@ -52,11 +52,11 @@
     },
     "swe3-author": {
       "path": ".fabro/skills/swe3-author/SKILL.md",
-      "sha256": "30bb8d92220141064caf73298ef8b311851d7a05c86c294e0aae9a7664d50023"
+      "sha256": "ff3211c4094e6d364cc1e483f3d5cdf5ead2d131ac10172f4d917dca709dbe87"
     },
     "swe3-inspector": {
       "path": ".fabro/skills/swe3-inspector/SKILL.md",
-      "sha256": "688e4bc2434f2a4cb3fd7c6a4561bcdfab729beea3d77eadc39a0f742681519e"
+      "sha256": "6eab34085fe601bd547559d4eb9abb5d6ce1c96802d2bc08f46f968d88b98da8"
     },
     "swe4-author": {
       "path": ".fabro/skills/swe4-author/SKILL.md",

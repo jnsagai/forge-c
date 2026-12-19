@@ -321,7 +321,9 @@ def _basis(store):
 
 def pin_scope(store):
     opts = settings(store.workspace)
-    if opts["enabled"]:
+    from . import process_acceptance
+
+    if opts["enabled"] or process_acceptance.selected(store.workspace):
         from . import recovery_context
         if recovery_context.selected(manifest_for(store.workspace)):
             bl = store.latest_baseline(PHASE)
@@ -562,6 +564,10 @@ def terminal_outcome(ws):
     evidence = report.get("evidence") or {}
     limit = report.get("inspection_loop_limit") or {}
     current = Store(ws).latest_baseline(PHASE) or {}
+    from . import process_acceptance
+
+    if process_acceptance.selected(ws) and not process_acceptance.valid_receipt(ws, report):
+        return None
     if (report.get("mode") != "SWE1_TERMINAL" or report.get("status") != "ELIGIBLE"
             or not evidence.get("findings") or limit.get("inspection_sha256") != evidence.get("inspection_sha256")
             or limit.get("completed", 0) < limit.get("limit", 1) or limit.get("limit", 0) < 1

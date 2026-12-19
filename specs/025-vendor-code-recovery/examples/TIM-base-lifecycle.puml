@@ -1,0 +1,71 @@
+@startuml TIM-base-lifecycle-static
+title TIM base lifecycle · SWE.3 example
+allowmixing
+hide empty members
+
+component "HAL_TIM\nSWE.2 ownership reference" as HAL_TIM
+interface "Base timer lifecycle" as Lifecycle {
+  HAL_TIM_Base_Init(htim: TIM_HandleTypeDef*): HAL_StatusTypeDef
+  HAL_TIM_Base_DeInit(htim: TIM_HandleTypeDef*): HAL_StatusTypeDef
+}
+class "SWU-HAL-01\nBase timer lifecycle" as BaseLifecycle <<software unit>>
+class "TIM_HandleTypeDef" as Handle {
+  Instance
+  Init
+  Lock
+  State
+  DMABurstState
+  ChannelState
+}
+
+HAL_TIM *-- BaseLifecycle : owns
+BaseLifecycle ..|> Lifecycle : implements
+BaseLifecycle --> Handle : configures handle and instance
+
+note right of BaseLifecycle
+  Accepted architecture scenario SC_TIM_10
+  USPEC-HAL-01-01 / SWR-005 — READY state on successful Init
+  USPEC-HAL-01-02 / SWR-006 — HAL_ERROR for a null Init handle
+  USPEC-HAL-01-03 / SWR-007 — RESET state on successful DeInit
+
+  Delivered source
+  software/hal/stm32n6xx_hal_tim.c
+  HAL_TIM_Base_Init:L263-L326
+  HAL_TIM_Base_DeInit:L328-L369
+end note
+@enduml
+
+@startuml TIM-base-lifecycle-behavior
+title TIM base lifecycle · SWU-HAL-01 behavior
+actor Caller
+participant "SWU-HAL-01" as Unit
+participant "Timer handle and instance" as Handle
+participant "Platform callback" as Msp
+
+group Initialize · USPEC-HAL-01-01 and USPEC-HAL-01-02
+  Caller -> Unit : HAL_TIM_Base_Init(htim)
+  alt htim is NULL
+    Unit --> Caller : HAL_ERROR
+  else valid handle and configuration
+    opt State is RESET
+      Unit -> Handle : initialize Lock to HAL_UNLOCKED
+      Unit -> Msp : invoke selected Base_MspInit callback
+    end
+    Unit -> Handle : set State to BUSY
+    Unit -> Unit : TIM_Base_SetConfig(Instance, &Init)
+    Unit -> Handle : set DMA burst and channel states to READY
+    Unit -> Handle : set State to READY
+    Unit --> Caller : HAL_OK
+  end
+end
+
+group Deinitialize · USPEC-HAL-01-03
+  Caller -> Unit : HAL_TIM_Base_DeInit(initialized htim)
+  Unit -> Handle : set State to BUSY
+  Unit -> Handle : disable timer via __HAL_TIM_DISABLE(htim)
+  Unit -> Msp : invoke selected Base_MspDeInit callback
+  Unit -> Handle : reset DMA burst, channel and handle states
+  Unit -> Handle : __HAL_UNLOCK(htim)
+  Unit --> Caller : HAL_OK
+end
+@enduml

@@ -103,9 +103,23 @@ def guideline(ws: Path, m: dict) -> dict:
 # ---- SWE3-08 ---------------------------------------------------------------------------------------------------
 def _expected_mask(token: str, reg: str, field: str, rm: dict) -> tuple[str, int] | None:
     """('mask'|'pos', value) the RM gives for <PPP>_<REG>_<FIELD>[_Msk|_Pos|_<n>], None when the field is unknown."""
+    from ..inspection.regmap import field_positions
+
     fields = rm[reg]["fields"]
     kind = "pos" if token.endswith("_Pos") else "mask"
     f = re.sub(r"_(Msk|Pos)$", "", field)
+    discrete = rm[reg].get("discrete_fields", {})
+    if f in discrete:
+        positions = field_positions(rm[reg], f)
+        return (kind, min(positions) if kind == "pos" else sum(1 << position for position in positions))
+    base, _, digit = f.rpartition("_")
+    if base in discrete and digit.isdecimal():
+        positions = field_positions(rm[reg], base)
+        index = int(digit)
+        if index >= len(positions):
+            return None
+        position = positions[-1 - index]
+        return (kind, position if kind == "pos" else 1 << position)
     bit = None
     if f not in fields and re.fullmatch(r".+_\d+", f) and f.rsplit("_", 1)[0] in fields:  # one bit of a field: SYSSW_0
         f, bit = f.rsplit("_", 1)[0], int(f.rsplit("_", 1)[1])
@@ -141,7 +155,7 @@ def register_definitions(ws: Path, m: dict) -> dict:
     rm = rm_registers(ws)
     defs = _defs(ws, m)
     bodies = "\n".join(d.body for d in _reached([f["name"] for f in _scope(ws)], defs))
-    regs = sorted(set(re.findall(rf"\b{pfx}\s*->\s*([A-Z][A-Z0-9_]*)", bodies))  # LL: CRCx->CR; ST HAL: the
+    regs = sorted(set(re.findall(rf"\b{re.escape(pfx)}x?\s*->\s*([A-Z][A-Z0-9_]*)", bodies))  # LL: CRCx->CR; ST HAL: the
                   | set(re.findall(r"->\s*Instance\s*->\s*([A-Z][A-Z0-9_]*)", bodies)))  # handle, hcrc->Instance->CR
     tokens = sorted(set(re.findall(rf"\b({pfx}_[A-Z][A-Z0-9]*_[A-Za-z0-9_]+)\b", bodies)))
     findings, probes = [], []
@@ -244,6 +258,9 @@ def item(ws: Path, check: str) -> dict:
         major.append("REGISTER_PROBES_NOT_BUILT")
     if check == "delivered_register_definitions" and rep.get("build") == "NOT_RUN" and rep.get("probes"):
         major.append("REGISTER_PROBES_NOT_RUN")
+    if (check == "delivered_register_definitions" and rep.get("build") == "NOT_RUN"
+            and rep.get("registers") and not rep.get("probes")):
+        major.append("ACCESSED_REGISTER_HAS_NO_COMPILED_PROBE")
     if check == "delivered_implementation" and rep["fingerprint_issues"]:
         major += [f"DELIVERY:{i}" for i in rep["fingerprint_issues"]]
     if fixable:

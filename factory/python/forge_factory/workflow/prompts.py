@@ -719,7 +719,9 @@ def trace_step(kind: str) -> list[str]:
                 f"allocated to {swc} in the architecture diagram; every allocated SWR is traced by at least one item). "
                 "For EACH unit write_file workproducts/SWE.3/detailed_design/<unit id>.puml: a PlantUML activity "
                 "diagram between @startuml and @enduml whose title contains the unit id and which names every function "
-                "of the unit. The gate generates workproducts/SWE.3/unit_specifications/<unit>.reqif, runs Doxygen and "
+                "of the unit. Use forge-docs-mcp.validate_artifact with check=unit_plantuml on each diagram. Fix each "
+                "rendering failure in its draft and recheck internally before returning PASS. The gate generates "
+                "workproducts/SWE.3/unit_specifications/<unit>.reqif, runs Doxygen and "
                 "writes workproducts/SWE.3/traceability/matrix_2 and matrix_3.",
         "ut": "OWNER TRACE RULES: directly above each test function put '/** @test UT-00n @verifies USPEC-...-.. */' "
               "with the UT id its CHECKs print and the unit specification items (workproducts/SWE.3/unit_"
@@ -940,7 +942,8 @@ BROWNFIELD_SWE3 = [
     "{swc}; every allocated SWR traced by at least one item; resource budgets and initial-state invariants are "
     "component-level, not units). For EACH unit write_file workproducts/SWE.3/detailed_design/<unit id>.puml: a "
     "PlantUML activity diagram between @startuml and @enduml whose title contains the unit id and which names every "
-    "function of the unit.",
+    "function of the unit. Validate each diagram with forge-docs-mcp.validate_artifact check=unit_plantuml. "
+    "Keep any failed draft, repair its reported syntax and rerun the check internally before returning PASS.",
     "CODE TRACE MAP (the delivered code has no trace tags and must not be edited): write_file " + TRACE_MAP + " - "
     "the seed with every row's 'unit' and 'uspecs' filled: {\"schema\":\"forge-c/code-trace-map/0.1\",\"rows\":"
     "[{\"function\":\"<name>\",\"file\":\"<path>\",\"sha256\":\"<as in the seed>\",\"unit\":\"SWU-{x}-01\","

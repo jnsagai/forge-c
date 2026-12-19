@@ -21,6 +21,10 @@ LL_HEADER = "software/ll/stm32n6xx_ll_rcc.h"
 GUARD = "STM32N6XX_LL_RCC_H"
 FUNCTIONS_MARKER = "// LL_RCC access functions (SWE.3 LL author)"  # line comment: a dropped '*/' cannot hide code
 _BIT = re.compile(r"^\s*Bits?\s+(\d+)(?::(\d+))?\s+([A-Z][A-Z0-9_]*)(?:\[\d+(?::\d+)?\])?\s*:", re.M)
+_DISCRETE_BIT = re.compile(
+    r"^[ \t]*Bits[ \t]+(\d+(?::\d+)?(?:[ \t]*,[ \t]*\d+(?::\d+)?)+)[ \t]+"
+    r"([A-Z][A-Z0-9_]*)\[(\d+):(\d+)\][ \t]*:", re.M,
+)
 # feature 015: one line for all pins of a port, field y of width (msb-lsb+1)/pins (GPIO MODEy, BSy, BRy, AFSELy)
 _PIN = re.compile(r"^\s*Bits?\s+(\d+):(\d+)\s+([A-Z][A-Z0-9_]*?)y(?:\[\d+(?::\d+)?\])?\s*:.*?\(y\s*=\s*(\d+)\s+to\s+(\d+)\)",
                   re.M)
@@ -82,8 +86,27 @@ def parse_section(text: str, prefix: str = "RCC") -> dict | None:
         if width and width * n == msb - lsb + 1:
             for y in range(n):
                 fields.setdefault(f"{base}{y0 + y}", (lsb + (y + 1) * width - 1, lsb + y * width))
+    discrete_fields = {}
+    for physical, field, logical_high, logical_low in _DISCRETE_BIT.findall(text):
+        parts = [tuple(map(int, part.strip().split(":"))) for part in physical.split(",")]
+        width = int(logical_high) - int(logical_low) + 1
+        if field in fields or logical_low != "0" or not all(0 <= part[-1] <= part[0] <= 31 for part in parts):
+            continue
+        positions = tuple(bit for part in parts for bit in range(part[0], part[-1] - 1, -1))
+        if len(positions) == width and positions == tuple(sorted(set(positions), reverse=True)):
+            discrete_fields.setdefault(field, set()).add(positions)
+    discrete = {field: next(iter(matches)) for field, matches in discrete_fields.items() if len(matches) == 1}
     return {"name": name, "offset": int(off.group(1), 16),
-            "reset": reset.group(1).replace(" ", "") if reset else None, "fields": fields}
+            "reset": reset.group(1).replace(" ", "") if reset else None, "fields": fields,
+            **({"discrete_fields": discrete} if discrete else {})}
+
+
+def field_positions(register: dict, field: str) -> tuple[int, ...]:
+    """Return the documented physical positions, from the highest bit to the lowest."""
+    if field in register["fields"]:
+        msb, lsb = register["fields"][field]
+        return tuple(range(msb, lsb - 1, -1))
+    return register.get("discrete_fields", {}).get(field, ())
 
 
 def rm_registers(ws: Path) -> dict[str, dict]:

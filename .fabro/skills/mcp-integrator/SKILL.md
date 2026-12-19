@@ -42,6 +42,7 @@ Native Fabro tools (`shell`, `web_*`, sub-agents) are denied by the Forge policy
 ## Procedure
 1. Change MCP adapters only in an isolated worktree with contract tests.
 2. Never add shell passthrough, network access or protected-path writes to an adapter.
+3. Apply Constitution Principle XI to every factory change. Keep hardware and product facts in bound inputs. Verify module-facing behavior with the incident case and a case for a different module through the same interface. For infrastructure that consumes no module identity or product data, verify its shared interface. Report BLOCKED when the required evidence is missing.
 
 ## Constraints
 Use only declared MCP operations, persist full engineering evidence in files, and reference artifact IDs in your response. No extra explanations, no speculation, no verbose status narrative. Do not override deterministic gates or claim ASPICE/ASIL B compliance. Stop and report BLOCKED when the 5000000-token / 200-turn budget is near.

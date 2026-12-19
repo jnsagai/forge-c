@@ -340,3 +340,83 @@ The score counts PASS results across the pinned applicable phase checklist, set 
 Plant Floor shows the numerator, denominator, threshold, open findings and any recorded disposition. The gap record carries the owner, independent closure inspector, downstream impact and revalidation steps. The pilot stops after the authorized SWE.1 or SWE.2 phase and delivers a BLOCKED offline package with its gap register. Forge-C uses this percentage for routing. Automotive SPICE PA 1.1 ratings are separate process assessment results.
 
 The threshold decision uses the completed inspect-and-fix iterations of one work order after its ordinary in-run limit and any permitted progress extension. Infrastructure failure, an early stall, or a rejected author attempt without a completed inspection does not qualify the work order for a deviation. The final evidence must be current and the score must strictly exceed the configured threshold. A functional SWE.1-only order can record **PASS WITH OPEN FINDINGS** for approved editorial deviations and stop at SWE.1. Its offline package stays BLOCKED. The factory uses its existing repair path for held orders.
+
+## Automotive SPICE process acceptance with open findings
+
+Owner decision of 2026-12-05. The first implementation binds the functional SWE.1 vendor-recovery profile on the Omniverse line for new, SWE.1-scoped engineering orders. The existing partial inspection pilot continues to apply to its original orders. Live activation requires deployment approval.
+
+### Scope
+
+This rule shall apply across Automotive SPICE processes executed by Forge-C. Each process shall bind its required work products, applicable check inventory, independent review method, mandatory gates, score threshold, and existing rework and retry policy at intake. The same decision rule applies to every module. A process without these bindings shall remain on its existing acceptance route until the bindings are qualified.
+
+This policy governs engineering run disposition within the authorized route. Formal process assessment, safety approval, and product release retain their separate authority. Qualification campaigns may have their own acceptance criteria.
+
+### Evidence and scoring
+
+- The final work products shall form a complete, current, hash-verified baseline. Required traceability, evidence provenance, source applicability, and all mandatory evidence, integrity, product correctness, and safety controls shall satisfy the process profile. Mandatory controls shall be identified before the run.
+- Each applicable check shall have a valid result bound to that baseline. For SWE.1 this includes individual requirement inspection, set-quality checks, and phase checklist checks. A completed failed check stays in the denominator and earns no credit. Missing, stale, invalid, or unexamined evidence holds the process, even when the displayed score exceeds the threshold.
+- The denominator shall be the full pinned applicable inventory. Changes in applicability, requirement identity, or coverage shall be reconciled with independently verified lineage. A finding or failed check shall never be removed to improve the score.
+- With `passed` accepted checks and `total` applicable checks, eligibility requires `total > 0` and `100 × passed > threshold × total`. Use the exact counts before display rounding. The default threshold is 90%. An approved process profile may pin a different threshold.
+
+### Decision
+
+Apply the following rules in order to the latest process state.
+
+| Condition | Disposition |
+|---|---|
+| An infrastructure interruption or an invalid, missing, or incomplete inspection prevents a current verdict | Use the existing recovery and retry policy. Hold if the evidence cannot be completed. |
+| The current baseline passes all applicable checks and has no open findings | Record the ordinary process pass. |
+| The existing rework policy still permits a cycle based on independently verified progress or its configured retry allowance | Continue rework and independently inspect the resulting baseline. |
+| The rework policy ends the loop for lack of verified improvement or exhausts its authorized quality rework allowance after a complete inspection, all mandatory controls pass, the exact score exceeds the threshold, and every remaining finding can be carried forward | Record `PASS_WITH_OPEN_FINDINGS` with automatic progression unless the order requires human rework. |
+| The order qualifies for `PASS_WITH_OPEN_FINDINGS` and the operator has selected human rework | Record `MANUAL_REWORK_REQUIRED` and hold the handoff. The revised work goes through the normal authoring and independent inspection route. |
+| The rework loop ends with a score at or below threshold, a failed mandatory control, or a finding that prevents acceptance of the current process under its profile | Hold and record the reason. |
+
+Verified progress shall use the existing process comparator and preserve verified coverage and approvals across revisions. Crossing the score threshold during active rework shall never end the loop early. A finding may be substantive and still be carried forward when the independent evidence bounds its impact and the record assigns its disposition. The decision shall preserve the original inspection verdicts and findings.
+
+### Findings and handoff
+
+The decision receipt shall bind the order, process, policy version, baseline and inspection identities, scored inventory, exact counts, threshold, and the reason rework ended. The gap register shall retain each finding's stable identity, criterion, severity, evidence, affected work product, owner, required action, downstream impact, and independent closure or revalidation check.
+
+A downstream process shall receive the frozen artifacts and open findings where its route is authorized. It may use unaffected inputs. A finding that affects a downstream decision shall be resolved or independently dispositioned before the affected decision or work product can be accepted. The dashboard and offline package shall expose the engineering disposition, original inspection result, and gap register.
+
+The Plant Floor shall show a per-order **Require human rework before handoff with open findings** setting. It defaults off and may be changed through Operator settings until the acceptance decision is sealed. A manual hold shall survive restarts and shall require a new independently inspected baseline through a governed rework order. Ordinary clean passes require no manual rework. The decision receipt shall bind the setting and its revision.
+
+The first profile follows the order's SWE.1 stop boundary and publishes the acceptance receipt and offline work products. A later multi-process profile shall qualify its downstream dependency checks before accepting handoffs with open findings.
+
+### SWE.1 minimum and qualification reference
+
+For functional SWE.1, the minimum artifact set is the seven frozen work products verified on Omniverse2 TIM order `WO-F014-SWE1-TIMM-20261114-L52AM`.
+
+| Work product | Required evidence |
+|---|---|
+| Software requirements | Markdown and ReqIF tied to the same requirement inventory |
+| Requirement attributes | Structured attributes for every requirement |
+| Traceability | Requirements-to-tests traceability CSV with coverage reconciled to the inventory |
+| Governance | Markdown and JSON versions of the governance package |
+| Safety scope | The applicable safety requirements or the explicit safety-scope record for the authorized engineering lane |
+
+Use `BL-SWE.1-003` and `INS-SWE.1-003` from that order as the first qualification replay. The recorded result was 210 of 221 checks at 95.02% after three completed inspections. Verify that every original finding remains visible and that any hard hold is explicitly identified. Keep that historical decision and archive intact.
+
+Qualification shall also exercise an above-threshold result while verified progress continues, a score exactly at threshold, a missing verdict, a failed mandatory control, and a complete above-threshold baseline with only deferrable findings after rework stops. Expected dispositions are respectively rework, hold, hold, hold, and pass with findings.
+
+Qualification replay on a copy of L52AM reproduced all seven baseline artifact hashes, 210 of 221 checks passed, and 16 original IQ, set and phase finding records. The default produced `PASS_WITH_OPEN_FINDINGS`. Human rework produced `MANUAL_REWORK_REQUIRED`. Each replay preserved the native `FAIL` verdict and an offline `BLOCKED` package containing the applicable receipt and all findings.
+
+### Aligned SWE.2 pilot
+
+The isolated SPI vendor-recovery pilot binds the shared policy, its applicable check inventory and the frozen SWE.1 intake. A verified SWE.1 pass with findings retains its original verdict and full gap register. Each inherited finding is addressed by a provisional architecture assumption. Register the source finding ID, affected scope, rationale and source evidence, downstream impact, and revalidation condition. Use an overall architecture assumption with a conservative design boundary when the impact is unknown. The independent inspector judges every assumption. An inherited finding with a justified, inspected assumption does not hold SWE.2 acceptance or reduce its score. Missing or unsupported assumptions and failed mandatory SWE.2 evidence hold acceptance. The offline handoff retains the original findings, the frozen assumptions, and the inspector's verdicts. The pilot stops at SWE.2.
+
+The inspector can carry a documented finding on the decision record or communication record when the evidence bounds its downstream impact and shows it leaves behavior, coverage, interfaces and safety intact. Every ASIL B item and all other applicable checks remain mandatory. The threshold is strictly above 90% by default and is evaluated only after a recorded quality stop. Operator settings expose the per-order human rework switch.
+
+Under the configured state directory, place the output at `workorders/<order>/architecture` to show the aligned order on Plant Floor. An explicit `--previous <prior-order>/architecture` reuses a verified checkpoint from a separate order in the same line. A scope is reused only when its input, model evidence, inspector, and checklist still match the prior passing review. The interruption watcher records a recovery request when the registered worker is gone. Run the existing pilot entry point with `--watchdog-once --output <order>/architecture` to record that request and identify the verified checkpoint, when available. Relaunch uses a new order.
+
+TIM model authoring and downstream SWE.3 continuation require their respective qualified profiles.
+
+The [SWE.2 unit inspection checklist](../025-vendor-code-recovery/checklists/SWE.2-units.yaml) defines the stable review unit, check IDs, cited evidence and reuse conditions for each workflow step. It maps to the existing component and whole-architecture checklist. The aligned pilot currently persists and reuses inspections by scope. Persisting and resuming individual unit verdicts requires unit-level checkpoints.
+
+### Native SWE.2 through SWE.6
+
+New local ASPICE engineering orders pin each scheduled phase's checklist, required artifacts, and required tool passes. Native phase acceptance adds independent review of the phase report's presentation. This is the only finding type eligible for native SWE.2–SWE.6 carry-forward. The existing technical, tool, traceability, and safety checks are mandatory. The Plant Floor reports raw counts, and a phase scoring exactly 90% is held.
+
+When a complete inspection finds only editorial issues, the author addresses one cited excerpt and completes a checklist covering the correction, the change scope, and how the independent inspector can verify it. The next freeze uses the ordinary presence and tool gates. Existing technical rework routes continue to handle technical findings. Previously passed native inspection items may be reused from proven order lineage only if the original item passed, its entire input packet matches again, its frozen upstream and phase artifacts still match, and its original checklist and inspector configuration are unchanged.
+
+A native phase may continue to the next scheduled phase in the same engineering work order after an accepted editorial-only finding. A phase-scoped work order stops at its declared phase. Cross-order promotion still requires the existing admission and verified dependency rules. A manual hold and any accepted findings are recorded with their original inspection and carried to the offline review package. Live model, line scheduler and cross-order handoff qualification are separate from the model-free gate tests.

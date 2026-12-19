@@ -1,0 +1,222 @@
+# Inspector checklist for small, independently reviewable SWE.2 units.
+# Paths and check IDs resolve against the existing phase checklist.
+schema: forge-c/swe2-unit-checklist/1
+phase: SWE.2
+phase_checklist: SWE.2.yaml
+
+review:
+  instructions:
+    - Freeze or fingerprint the evidence for the unit before judging it. Use the independent SWE.2 inspector role.
+    - Record one verdict for each applicable check on a stable unit ID within its component or whole-architecture scope.
+    - Cite the exact work product element and the source or tool result that supports the verdict.
+    - Record the expected behavior, observed gap and a verifiable closure condition for each failed check.
+    - Keep technical, traceability and safety evidence mandatory wherever it applies under the phase checklist.
+  record_fields:
+    - unit_id
+    - unit_type
+    - stage
+    - scope
+    - check_id
+    - baseline_id
+    - evidence_refs
+    - evidence_and_dependency_digests
+    - checklist_version
+    - inspector_identity
+    - verdict
+  verdicts:
+    PASS: The current evidence satisfies the applicable check.
+    FAIL: Examined evidence shows a gap. Record the finding and its closure condition.
+    NOT_INSPECTED: A verdict could not be issued. Keep the unit pending and inspect it when evidence is available.
+    NOT_APPLICABLE: Cite the scope or applicability rule and its evidence. Apply the phase checklist's scoring policy.
+  reuse:
+    - Save the verdict when the unit review completes, with the original order, baseline and inspection references.
+    - Carry a prior PASS only when the stable unit identity, applicable checklist, inspector configuration, evidence and dependency fingerprints match.
+    - Reinspect changed units and dependent units. Changes to a shared contract reach all consumers of that contract.
+    - Preserve failed findings as repair history. Only current independent evidence can close a finding.
+    - Record each reused verdict's source and its binding to the new baseline. Recompute final acceptance for the new baseline.
+
+stages:
+  - id: intake
+    name: Verify the SWE.1 handoff
+    units:
+      - type: input_baseline
+        key: SWE.1 order and baseline ID
+        phase_checks: [SWE2-10, SWE2-25]
+        checks:
+          - id: U-IN-01
+            verify: The accepted SWE.1 baseline and independent verdict match the sealed artifacts. Retain the original acceptance receipt and open findings.
+            evidence: SWE.1 manifest, baseline hashes, inspector verdict and acceptance receipt when applicable
+          - id: U-IN-02
+            verify: The vendor delivery, authoritative documents, HAL guideline, target, variant and safety applicability match this work order.
+            evidence: Pinned input manifest, delivery hashes, device applicability and approved safety scope
+      - type: inherited_requirement
+        key: Stable SWE.1 requirement ID
+        phase_checks: [SWE2-01, SWE2-10, SWE2-22]
+        checks:
+          - id: U-IN-03
+            verify: The requirement text, stable ID, accepted content hash, source links and known findings match the handoff inventory.
+            evidence: Frozen requirement revision, source locators and inherited finding links
+
+  - id: source_reconciliation
+    name: Reconcile sources and register assumptions
+    units:
+      - type: requirement_api_mapping
+        key: Requirement ID, API and applicable variant
+        phase_checks: [SWE2-11, SWE2-12, SWE2-16, SWE2-17]
+        checks:
+          - id: U-SR-01
+            verify: The mapped API and its documented behavior satisfy the requirement for the selected target and variant. Verify the cited vendor function and applicable datasheet or reference manual.
+            evidence: Requirement ID, API signature, vendor locator and normative locator
+          - id: U-SR-02
+            verify: Any disagreement follows applicable normative behavior and has a linked deviation describing the expected and observed behavior, affected API and scoped SWE.3 follow-up.
+            evidence: Source comparison, deviation or defect ID, and affected architecture element
+      - type: inherited_assumption
+        key: Original SWE.1 finding ID
+        phase_checks: [SWE2-10, SWE2-11, SWE2-23, SWE2-25]
+        checks:
+          - id: U-SR-03
+            verify: The register preserves the finding and states what is assumed, the rationale and cited basis, affected scope, downstream impact, and when and how it will be revalidated.
+            evidence: Original SWE.1 finding, assumption record and affected architecture references
+          - id: U-SR-04
+            verify: The assumption is consistent with the pinned sources. Unknown impact has a conservative whole-architecture boundary, and any unverified behavior remains conditional.
+            evidence: Source or input limitation, design boundary and downstream revalidation condition
+        disposition: A justified and independently reviewed assumption allows SWE.2 to proceed while the original SWE.1 finding stays open.
+
+  - id: architecture_authoring
+    name: Review the architecture design units
+    units:
+      - type: component
+        key: SWC ID
+        phase_checks: [SWE2-01, SWE2-02, SWE2-04, SWE2-09, SWE2-13, SWE2-15, SWE2-16]
+        checks:
+          - id: U-AR-01
+            verify: The static PlantUML has one declared element for this SWC with clear responsibilities, boundaries, dependencies and requirement allocations. Verify the HAL and LL relationship against the delivery.
+            evidence: PlantUML element, requirement allocation and vendor dependency evidence
+          - id: U-AR-02
+            verify: Ownership of registers, clocks, resets, interrupts and other shared resources is explicit where applicable, including access and mutual exclusion responsibilities.
+            evidence: Component ownership annotations and applicable hardware-software interface references
+      - type: interface_contract
+        key: Interface ID and operation
+        phase_checks: [SWE2-03, SWE2-14, SWE2-15, SWE2-16, SWE2-17, SWE2-20]
+        checks:
+          - id: U-AR-03
+            verify: The provider and consumers agree on the signature, data, preconditions, results and failure behavior for each operation and variant. Both ends reference the same contract.
+            evidence: Interface ID, typed operation, endpoint model elements and source locator
+          - id: U-AR-04
+            verify: Applicable caller, task, ISR and DMA contexts agree on ownership, scheduling, reentrancy, synchronization and state constraints.
+            evidence: Context annotations, resource ownership and corresponding sequence interactions
+      - type: interaction_scenario
+        key: Scenario ID and covered operation
+        phase_checks: [SWE2-03, SWE2-04, SWE2-18, SWE2-19, SWE2-20]
+        checks:
+          - id: U-AR-05
+            verify: The sequence names the trigger, actors, lifelines, control and data flow, and observable result. Each message resolves to an interface operation.
+            evidence: Scenario ID, sequence messages, interface references and requirement links
+          - id: U-AR-06
+            verify: The scenario covers applicable error, timeout, cancellation, ISR and DMA completion conditions, with ownership and cleanup visible.
+            evidence: Alternative paths, expected results and relevant source clauses
+      - type: state_transition
+        key: State model ID and transition ID
+        phase_checks: [SWE2-04, SWE2-20, SWE2-21, SWE2-26]
+        checks:
+          - id: U-AR-07
+            verify: Source state, trigger, guard, action and destination state agree with the interface and sequence views. Check illegal transitions and recovery where applicable.
+            evidence: State transition, linked API or scenario and source or safety mechanism reference
+      - type: design_decision
+        key: Decision ID
+        phase_checks: [SWE2-04, SWE2-05, SWE2-06, SWE2-07, SWE2-17, SWE2-23, SWE2-24]
+        checks:
+          - id: U-AR-08
+            verify: The Markdown decision states the context, rationale, constraints and material alternatives, and links to the affected PlantUML elements and inputs.
+            evidence: Decision record, linked model elements and supporting source references
+          - id: U-AR-09
+            verify: Any execution time, CPU, RAM, stack or flash estimate identifies its scope, upper-bound method and assumptions. Use approved allocations for limits and keep estimates distinct from requirements.
+            evidence: Estimate calculation, assumptions and approved limit source if applicable
+
+  - id: freeze
+    name: Validate and freeze the model
+    units:
+      - type: diagram
+        key: PlantUML file and stable view ID
+        phase_checks: [SWE2-08, SWE2-18, SWE2-28]
+        checks:
+          - id: U-FR-01
+            verify: The editable PlantUML source compiles and renders using the pinned tool. The render and tool result belong to the exact source revision.
+            evidence: PlantUML source hash, tool version, render result and rendered file hash
+      - type: trace_link
+        key: Requirement ID, relationship and PlantUML element ID
+        phase_checks: [SWE2-01, SWE2-06, SWE2-09, SWE2-22]
+        checks:
+          - id: U-FR-02
+            verify: Both link endpoints resolve on the frozen inputs and model. The forward and reverse trace agree about the relationship and its applicability.
+            evidence: Requirement and element references, trace row and reverse lookup
+      - type: architecture_baseline
+        key: SWE.2 baseline ID
+        phase_checks: [SWE2-06, SWE2-08, SWE2-09, SWE2-10, SWE2-22, SWE2-28]
+        checks:
+          - id: U-FR-03
+            verify: The full in-scope requirement and API inventories reconcile with the allocation and scenario inventories. Check both directions for missing, stale or orphan references.
+            evidence: Pinned input inventory and coverage reconciliation
+          - id: U-FR-04
+            verify: The baseline binds the PlantUML, rendered views, contracts, assumptions, decision record, trace and verification results to one immutable revision.
+            evidence: Frozen manifest, artifact hashes and tool results
+
+  - id: independent_inspection
+    name: Record independent verdicts
+    units:
+      - type: scoped_check
+        key: Component or whole-architecture scope and phase check ID
+        phase_checks: [SWE2-01, SWE2-20, SWE2-22, SWE2-25, SWE2-27, SWE2-28]
+        checks:
+          - id: U-INSP-01
+            verify: Judge the applicable phase check against the current unit evidence. Record an independent verdict and concrete citations or an evidenced applicability decision.
+            evidence: Scope and check ID, exact cited evidence and independent inspector identity
+          - id: U-INSP-02
+            verify: At whole-architecture scope, verify cross-component coverage, interface agreement, shared resources and the applicable safety and interference controls even when each SWC has passed.
+            evidence: Whole-architecture verdicts, shared model elements and applicable safety evidence
+      - type: asil_b_practice
+        key: Scope and exact ASIL B practice ID
+        phase_checks: [SWE2-13, SWE2-20, SWE2-23, SWE2-25, SWE2-26, SWE2-27, SWE2-28]
+        checks:
+          - id: U-INSP-03
+            verify: Give every applicable practice its own verdict and exact source or model citation. For a justified alternative, independently judge whether it meets the same objective.
+            evidence: Practice ID, frozen citations, scope and alternative rationale and verdict when used
+      - type: assumption_verdict
+        key: Original SWE.1 finding ID and assumption ID
+        phase_checks: [SWE2-10, SWE2-23, SWE2-25, SWE2-28]
+        checks:
+          - id: U-INSP-04
+            verify: The reviewed assumption has a credible basis and a bounded or explicitly conditional effect. Verify that it does not supply missing proof of a mandatory control.
+            evidence: Frozen assumption, original finding, rationale, downstream limits and independent verdict
+
+  - id: rework
+    name: Close one finding and revalidate dependencies
+    units:
+      - type: finding_repair
+        key: Original finding ID
+        phase_checks: [SWE2-06, SWE2-22, SWE2-28]
+        checks:
+          - id: U-RW-01
+            verify: The author completed the repair checklist for this finding, including the expected correction, exact change, evidence and related checks. Compare the before and after evidence and preserve unrelated approved work.
+            evidence: Original finding, completed author checklist and scoped before-and-after diff
+          - id: U-RW-02
+            verify: Independent reinspection checks the original closure condition and affected dependencies. Record closure before advancing to the next finding. Credit progress only from verified closure without regression.
+            evidence: New baseline, affected unit verdicts and closure citation
+
+  - id: acceptance_and_handoff
+    name: Verify acceptance and downstream evidence
+    units:
+      - type: acceptance_decision
+        key: SWE.2 baseline ID and acceptance policy version
+        phase_checks: [SWE2-22, SWE2-25, SWE2-27, SWE2-28, SWE2-30]
+        checks:
+          - id: U-HO-01
+            verify: Reconcile all required units, applicability and current verdicts. For pass with findings, verify the recorded quality stop, a score strictly above the configured threshold, mandatory passes, eligible findings and operator setting.
+            evidence: Frozen inventory, exact counts, quality-stop evidence, disposition and operator setting
+      - type: handoff_record
+        key: SWE.2 baseline ID and receiving process
+        phase_checks: [SWE2-07, SWE2-12, SWE2-22, SWE2-29, SWE2-30]
+        checks:
+          - id: U-HO-02
+            verify: The handoff identifies the frozen architecture and includes the required artifacts, trace, verdicts, remaining findings, assumptions, downstream impacts and revalidation actions.
+            evidence: Versioned handoff manifest, artifact hashes, gap and assumption registers and receiving process
