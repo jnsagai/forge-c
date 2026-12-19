@@ -116,8 +116,10 @@ def record_native_gap(prior, fault):
         with preflight.transaction(detail) as progress:
             _record_native_gap(progress, prior, fault)
     except preflight.Unavailable as exc:
-        # The binding could not be verified or its commit lock was unavailable. Nothing was replaced.
-        # The gap and status writes are idempotent for the same event, so the next tick retries.
+        # The sealed binding could not be verified, or its commit lock file could not be opened.
+        # Nothing was replaced. transaction() waits for the commit lock, so contention never reaches here.
+        # Retrying does not clear this: every tick defers again until an operator repairs the binding
+        # (docs/omniverse2-heterogeneous-factory.md, "Native watchdog gaps and NATIVE_GAP_DEFERRED").
         note = {"status": NATIVE_GAP_DEFERRED, "reason": str(exc), "work_order": prior.name,
                 "step": fault.get("step"), "native_event": fault.get("id")}
         print(json.dumps(note, sort_keys=True), file=sys.stderr, flush=True)

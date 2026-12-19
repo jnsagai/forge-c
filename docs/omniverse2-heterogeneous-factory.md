@@ -26,25 +26,33 @@ These changes apply even while the lane policy is disabled, because the existing
 - **Lock owner.** The script locks `@CPU_WORKER_ROOT@/worker.lock` with `flock(2)`. If the lock is taken, the ordinary check exits 0 without output, as the outer `flock --conflict-exit-code 0` did before. `forge-model-log-kpis.service` still wraps its worker in `/usr/bin/flock --nonblock --conflict-exit-code 0` on the same file, with `UMask=0077`. Both use whole-file `flock(2)` without blocking, so each excludes the other and neither can deadlock. `test_paired_kpi_unit_and_preflight_exclude_each_other_on_worker_lock` checks this in both directions.
 - **Private roots only.** The worker root `@CPU_WORKER_ROOT@` must be a real directory owned by the service user and not group- or world-writable. An existing `worker.lock` must be a regular file with the same ownership and mode. Otherwise the ordinary check exits 2 with `Preflight directory is not private` or `Preflight worker lock is not a private regular file`. The output path may contain no symlink (`Linked preflight directory`, exit 2). Destinations under a `forge-het-managed-<32 hex>` root exit 2 with `PREFLIGHT_MANAGED_ROOT_REQUIRES_ADMISSION`. The lane form also requires private `preflight` and `attempts` directories. Paths containing `..` are refused.
 - **One-time recompute.** Cache keys and report identities bind the runtime fingerprint. The fingerprint now also covers `heterogeneous_preflight.py`, `swe3_diagrams.py` and `swe3_tasks.py`. The first cycle after deployment therefore rechecks every ready checkpoint once instead of reusing earlier cached checks.
-- **Runtime mismatch.** The unit runs a copied script against a separately deployed runtime. A script newer than its runtime exits 2 with `PREFLIGHT_RUNTIME_INCOMPATIBLE: <import error>` instead of a traceback, and the unit shows as failed.
+- **Runtime mismatch.** The unit runs a copied script against a separately deployed runtime. Any `ImportError` while the script loads its runtime exits 2 with `PREFLIGHT_RUNTIME_INCOMPATIBLE: <import error>` instead of a traceback, and the unit shows as failed. The cause is either a script newer than its runtime or a runtime environment that lacks a third-party Python package; the message names the missing name.
 
 ### Deployment order and rollback
 
+Two pairings must never run:
+
+- **Old template, new script.** Under the old outer `flock`, the new script's own lock attempt conflicts with its parent's lock. Every cycle then exits 0 without checking anything. This was confirmed on Omniverse2 with `/usr/bin/flock` and a child `flock(2)` on the same file.
+- **New template, old script.** The old script takes no lock of its own, so nothing keeps it from running beside `forge-model-log-kpis.service`.
+
+Between deploy steps 4 and 5 below, and between rollback steps 2 and 3, the installed files form one of these pairings. The timer therefore stays stopped from before the first file change until after the last template change and `daemon-reload`.
+
 Deploy in this order:
 
-1. The runtime: the `factory/python` tree at `@NATIVE_RUNTIME@`.
-2. The script copy at `@CPU_WORKER_ROOT@/swe3_cpu_preflight.py`.
-3. The rendered unit from the template. Run `systemctl --user daemon-reload` after it.
+1. Check that `@CPU_WORKER_ROOT@` and its `preflight` directory are mode 0700 and owned by the service user. Stop if they are not.
+2. Stop the timer: `systemctl --user stop forge-swe3-cpu-preflight.timer`. Wait until `systemctl --user is-active forge-swe3-cpu-preflight.service` reports `inactive` or `failed`; a running cycle of this oneshot unit reports `activating`.
+3. Deploy the runtime: the `factory/python` and `tools` trees at `@NATIVE_RUNTIME@`.
+4. Deploy the script copy at `@CPU_WORKER_ROOT@/swe3_cpu_preflight.py`. It must be byte-identical to `@NATIVE_RUNTIME@/tools/swe3_cpu_preflight.py` (see [When attached evidence projects](#when-attached-evidence-projects)).
+5. Install the rendered unit from the template, then run `systemctl --user daemon-reload`.
+6. Start the timer: `systemctl --user start forge-swe3-cpu-preflight.timer`.
 
-Before step 3, check that `@CPU_WORKER_ROOT@` and its `preflight` directory are mode 0700 and owned by the service user.
+Roll back in the reverse order, with the timer stopped throughout:
 
-Roll back in the reverse order:
-
-1. The template. Restore the previous `ExecStart`, which carries the `/usr/bin/flock --nonblock --conflict-exit-code 0 @CPU_WORKER_ROOT@/worker.lock` prefix.
-2. The script.
-3. The runtime.
-
-Never pair the old template with the new script. Under the outer `flock`, the new script's own lock attempt conflicts with its parent's lock. Every cycle then exits 0 without checking anything. This was confirmed on Omniverse2 with `/usr/bin/flock` and a child `flock(2)` on the same file.
+1. Stop the timer and wait for the service to go inactive, as in deploy step 2.
+2. Restore the template. Restore the previous `ExecStart`, which carries the `/usr/bin/flock --nonblock --conflict-exit-code 0 @CPU_WORKER_ROOT@/worker.lock` prefix. Run `systemctl --user daemon-reload`.
+3. Restore the script.
+4. Restore the runtime.
+5. Start the timer.
 
 The lane policy stays `enabled: false` throughout.
 
@@ -74,7 +82,7 @@ The hidden `--managed-wait` argument is the managed worker's own entry. It is va
 | Ordinary check | `PASS` or `FINDINGS`, printed with the row count and report digest. | 0 |
 | Ordinary check | Lock busy, or `--active-only` on a finished order. No output. | 0 |
 | Ordinary check | Path, namespace, runtime or input refusal. | 2 |
-| Lane cycle (JSON on stdout) | `DISABLED`, `RESOURCE_SAMPLE_UNAVAILABLE`, `MEMORY_HEADROOM`, `CPU_RESERVATION`, `CPU_PRESSURE`, `NO_ACTIVE_WORK`, `LEASE_BUSY`, `QUARANTINED`, `BACKLOG`, `PASS`, `FINDINGS`, `CANCELLED` | 0 |
+| Lane cycle (JSON on stdout) | `DISABLED`, `RESOURCE_SAMPLE_UNAVAILABLE`, `MEMORY_HEADROOM`, `CPU_RESERVATION`, `CPU_PRESSURE`, `NO_ACTIVE_WORK`, `LEASE_BUSY`, `QUARANTINED`, `NO_READY_CHECKPOINTS`, `BACKLOG`, `PASS`, `FINDINGS`, `CANCELLED` | 0 |
 | Lane cycle (JSON on stdout) | `FAILED`, `VERSION_CONFLICT`, `TIMED_OUT`, `FAILURE_LEDGER_INVALID` | 2 |
 | Reader command | The new reader state as JSON. | 0 |
 | Reader command | Refusal: wrong digest, unverifiable binding, or incomplete cleanup. | 2 |
@@ -101,12 +109,12 @@ A managed attempt settles as one of the following:
 
 `settle_gated` returns `UNRESOLVED` while termination or expiry is not yet proven. Every settled attempt, `STAGE_BUSY` included, counts against the signed `attempts`, `checks` and `elapsed_ms` limits.
 
-**`STAGE_BUSY`.** A live native stage holds `acceptance.lock` for its whole run. The managed worker needs that lock, without waiting, for its final consistent snapshot. When the lock is held:
+**`STAGE_BUSY`.** A live native stage holds `acceptance.lock` for its whole run. The managed worker needs that lock, without waiting, for its final consistent snapshot. The worker also settles `STAGE_BUSY` when a native publication holds the progress commit lock longer than the 1.5 s handoff at a fence during the checks. The reason names the lock:
 
-- The worker publishes `STAGE_BUSY` with reason `PREFLIGHT_NATIVE_STAGE_BUSY:acceptance.lock`.
-- It claims no report.
-- It keeps its cached checks.
-- It exits 0.
+- `PREFLIGHT_NATIVE_STAGE_BUSY:acceptance.lock`: a stage was running at the final snapshot, including a stage that started after the checks finished.
+- `PREFLIGHT_NATIVE_STAGE_BUSY:cpu-preflight-progress.lock`: a native publication held the commit lock past the handoff.
+
+In both cases the worker claims no report and exits 0. If the progress commit lock is still held past the handoff at the final result publication, the worker publishes no result and exits with an error, and the attempt settles `INTERRUPTED`. The result records `checked`, `cached` and `pending` as 0, but those counts describe the claimed report only. Checks that finished before the busy fence stay cached on disk under `OUTPUT/<order>/checks/`, and the next attempt reports them as `cached`.
 
 Settlement also needs `acceptance.lock`. While the stage runs, `settle_gated` raises `SWE3_PRIVATE_PROGRESS_UNAVAILABLE` (`Busy`); retry after the stage ends. The next attempt reuses the cached checks. The settlement chain has no refund step, so a busy attempt is not refunded. Plan the `attempts` limit to cover the stages expected during the cohort window.
 
@@ -116,13 +124,13 @@ The managed fences wait up to 1.5 s for the short progress commit lock. Native p
 
 The lane keeps a sealed ledger at `OUTPUT/last-failure.json` with three fields:
 
-- `input_version`: covers the order path, the policy values, and the name, inode, size and mtime of every stage file.
+- `input_version`: covers the `detailed-design` path, the policy values, and the name, inode, size and mtime of every stage file.
 - `failures`.
 - `attempt`.
 
-`FAILED` and `TIMED_OUT` increment `failures` for the same `input_version`. Once `failures` reaches `maximum_failures` (default 3, allowed 1–10), every cycle returns `QUARANTINED` and does no work. A new stage file, a changed policy or a successful cycle starts a new count. An unreadable ledger, or one with a bad seal, returns `FAILURE_LEDGER_INVALID` with exit 2.
+`FAILED` and `TIMED_OUT` increment `failures` for the same `input_version`. Once `failures` reaches `maximum_failures` (default 3, allowed 1–10), every cycle returns `QUARANTINED` and does no work. Before that point, any cycle that ends neither `FAILED` nor `TIMED_OUT` resets the count to 0. Once quarantined, no cycle runs, so only a changed `input_version` (a new, changed or removed stage file, or a changed policy) or removing the ledger resumes work. An unreadable ledger, or one with a bad seal, returns `FAILURE_LEDGER_INVALID` with exit 2.
 
-To clear a quarantine without changing inputs, stop the timer, inspect the last attempt under `OUTPUT/attempts/`, then remove `last-failure.json` explicitly.
+To clear a quarantine without changing inputs, inspect the failing attempt that the ledger's `attempt` field names, `OUTPUT/attempts/<attempt>.json`. Then remove the ledger while holding the worker lock, so that no cycle reads it at the same time: `flock --nonblock ROOT/worker.lock rm -- ROOT/preflight/last-failure.json`. A non-zero exit means a cycle holds the lock; retry later. No unit in this change runs the lane form. The existing timer runs only the ordinary check, which keeps no ledger.
 
 ### On-disk layout
 
@@ -150,7 +158,7 @@ Managed root `PARENT/forge-het-managed-<32 hex>/`:
 - Per-attempt `attempt-<n>-managed-{launch,worker,invocation,stop-request,stopped,result,settlement,selected}.json`.
 - Transient `.*.stage` files during commits.
 
-Each of `PARENT`, `orders`, the worker root and `preflight` must be mode exactly 0700 and owned by the service user.
+Each of `PARENT`, `orders`, `detailed-design`, the worker root and `preflight` must be mode exactly 0700 and owned by the service user. Progress writes in `detailed-design` go through a `.progress-<32 hex>` temporary file that is renamed into place. A crash between creation and rename can leave one behind. Such leftovers are never read; remove them only while no stage, worker or reader command runs on the order.
 
 ### Authority folder contract
 
@@ -182,6 +190,30 @@ To stop using CPU evidence on a bound order, detach its reader. The binding stay
 
 In both cases, run `--reader detach` to clear the attachment from `status.json` and from the older rows in `floor-progress.json`.
 
+### When attached evidence projects
+
+An attached report changes nothing in the native acceptance path. The stage shows it in `status.json` and `floor-progress.json` as a `cpu_preflight` summary of the report digest, the operation count and the finding count. `Progress.project` adds that summary for the current operation only when all five conditions hold. Otherwise it adds nothing, without an error.
+
+1. **Running specification step.** The order is bound, and `status.json` shows stage `specification`, state `RUNNING`, with the same unit and operation as the stage's candidate.
+2. **Current reader.** The reader state is enabled, and its generation equals the generation the stage read when it formed the candidate. An attach or detach during the step stops projection for that step.
+3. **One owner, one row.** Exactly one unit in the order owns the operation, and it is the candidate's unit. The attached report has exactly one `operation-specifications` row for the operation, and that row's input digest equals the candidate's checkpoint receipt.
+4. **Unchanged checkpoint.** The live `operation-specifications` checkpoint for the unit and operation still has the candidate's receipt digest.
+5. **Same runtime.** For an ordinary attached report, every runtime fingerprint in the report equals the fingerprint of the runtime the stage runs. When the report has a diagram row, the pinned PlantUML JAR must be present and its digest must equal the report's. A managed report gets the same runtime comparison each time it is presented, against the signed toolchain's JAR digest, together with its order and input receipt.
+
+Condition 5 sets a deployment precondition. The ordinary worker fingerprints its own file, `@CPU_WORKER_ROOT@/swe3_cpu_preflight.py`. The stage compares that fingerprint with `@NATIVE_RUNTIME@/tools/swe3_cpu_preflight.py`. The worker's script copy must therefore be byte-identical to the runtime's `tools/swe3_cpu_preflight.py`. If it differs, every report it writes can be attached, but none projects.
+
+Every runtime redeploy that changes a fingerprinted file stops all existing attachments from projecting. The fingerprinted files are `heterogeneous_preflight.py`, `swe3_design.py`, `swe3_diagrams.py`, `swe3_phase.py`, `swe3_sources.py`, `swe3_tasks.py` and `structured.py` under `factory/python/forge_factory/lrtx`, and the preflight script. The same applies to a changed PlantUML JAR for reports with diagrams. After such a redeploy, let the worker produce a new report on the new runtime, then attach it with `--reader attach --report SHA256` (or select it again with `select_gated` for a managed cohort).
+
+### Native watchdog gaps and `NATIVE_GAP_DEFERRED`
+
+When a native pilot or module run fails on a watchdog event, the qualification admission tick (`tools/swe3_qualification_admission.py`) writes `offline_gap.json` for the stalled step and moves a `RUNNING` status to `BLOCKED`. On a bound order it does this inside the progress transaction, which verifies the sealed binding and then waits for the progress commit lock. If the binding cannot be verified, or the commit lock file cannot be opened, the tick replaces nothing. It prints a `NATIVE_GAP_DEFERRED` JSON note on stderr and returns `NATIVE_GAP_DEFERRED`.
+
+This state is not transient. Lock contention never causes it, because the transaction waits for the lock. The same checks fail on every later tick, so the tick defers again each time and the gap stays unrecorded until an operator repairs the binding. Check, in this order:
+
+1. The mode and owner of `PARENT`, `orders`, `detailed-design`, the worker root and `preflight`: each must be 0700 and owned by the service user. Restoring them repairs the binding.
+2. `cpu-preflight-progress.lock` in `detailed-design`: it must exist as a regular file, not a symlink, owned by the service user with no group or other permission bits. If it was removed or replaced, recreate it as an empty file with mode 0600.
+3. `order.json`: its seal and its `preflight` binding must be intact, and the directories must be the same ones it records. A moved, copied or recreated directory has a new identity and cannot be repaired in place, because the identities are sealed in `order.json`. Prepare a new order for that work order instead.
+
 ### Platform assumptions
 
 - **Kernel and filesystem.** Linux only. The code uses `flock(2)`, directory file descriptors with `O_NOFOLLOW`, `/proc/self/fd`, `pidfd`, `memfd_create` with file seals (the PlantUML JAR), and `timer_create` on `CLOCK_REALTIME` and `CLOCK_BOOTTIME` through libc.
@@ -191,6 +223,8 @@ In both cases, run `--reader detach` to clear the attachment from `status.json` 
 - **KPI unit.** `/usr/bin/flock`.
 
 ### Native replay fixture on Omniverse2
+
+In this section, `B` is the qualification root that holds the fixtures. On Omniverse2 it is `/mnt/data/forge-c-egm-qualification-20261218`; on another host, set it to that host's root. The other paths are relative to `$B`.
 
 The original render fixture sealed loop10-only `architecture` and `source` paths, so on Omniverse2 the worker refuses it with `SWE3_NEEDS_SEALED_SWE2_ACCEPTANCE`. The relocated copy is `$B/scratch/composed-native-fixtures/render-omniverse2/HETEROGENEOUS-CPU-PREFLIGHT-R24-RENDER/detailed-design`, with order `bc7f17bf1a0c860c7ed753e985f7ac1e5e88dba7b310140b221eff9240ae0ffe`.
 
@@ -203,7 +237,7 @@ The relocation changes only:
 Every checkpoint's evidence body and the accepted input receipt `559391bf…1ddd` stay the same. The builder refuses if the Omniverse2 architecture resolves to a different receipt. The original fixture is unchanged. Build it with:
 
 ```bash
-B=/mnt/data/forge-c-egm-qualification-20261218
+B=<qualification root>   # /mnt/data/forge-c-egm-qualification-20261218 on Omniverse2
 OLD=$B/scratch/mode0700-tests/composed-native-fixtures/render/HETEROGENEOUS-CPU-PREFLIGHT-R24-RENDER/detailed-design
 ARCH=$B/scratch/grouped-fixture.c7J7Ds/inputs/WO-F014-SWE2-TIMM-20261211-19/architecture
 NEW=$B/scratch/composed-native-fixtures/render-omniverse2
@@ -242,6 +276,14 @@ Set `FORGE_HET_NATIVE_FIXTURE` to the printed directory. The managed fixtures al
 
 Run them with the qualification Python 3.12 environment and `FORGE_DATA_ROOT` set to the root that holds the pinned PlantUML JAR.
 
+These tests skip, and say why, when their prerequisites are missing:
+
+- The managed tests in `test_swe3_preflight_execution.py`, `test_swe3_preflight_selection.py` and `test_swe3_preflight_service.py` skip without a reachable systemd user manager. The execution tests also skip without `FORGE_HET_NATIVE_FIXTURE`.
+- The native tests in `test_heterogeneous_preflight.py` skip without `FORGE_HET_NATIVE_FIXTURE` or `FORGE_HET_NATIVE_REVIEW_FIXTURE`. The native cancellation rehearsal also skips without a user manager. `test_swe3_preflight_cohort.py` skips native order preparation without `FORGE_HET_NATIVE_REVIEW_FIXTURE`.
+- The KPI lock test skips without util-linux `flock`, and one `test_swe3_design_run.py` case skips without the pinned PlantUML renderer.
+
+A qualification run must report zero skips in these files. `FORGE_HET_NATIVE_REVIEW_ARCHITECTURE` does not cause a skip: without it, the review fixture's sealed architecture path is used, which fails on a host where that path does not exist. The `test_swe3_design_run.py` stage tests replace `stage_scope` with a no-op, so they do not exercise a bound order; the bound-order cases are in `test_heterogeneous_preflight.py`.
+
 ## Qualification history
 
 The subsections below record evidence in the order it was produced. Each test count and digest belongs to the source revision named in its paragraph, not to the current head.
@@ -252,7 +294,7 @@ The first scoped review tree passed 573 targeted tests and all 15 static design 
 
 Aggregate proof references:
 
-- HET-R0 test report: `76fb2db95072a394ede56a5da33fe3c28191ab4738c2084dd4f96fa6fa80b55a`. This is the private 576-test JUnit digest recorded in commit `46308a08`; an earlier copy in this document dropped three characters.
+- HET-R0 test report: `76fb2db95072a394ede56a5da33fe3c28191ab4738c2084dd4f96fa6fa80b55a`. This is the private 576-test JUnit digest. It is recorded in `docs/designs/forge-c-heterogeneous-qualification-evidence.md` (line 8) on PR #59's branch, `origin/experiment/self-optimize-m0-20261216`, for example at commit `df40ad20`; that file is not in this tree. An earlier copy in this document dropped three characters.
 - Deterministic replay report: `e91a3d62433e4f5884bea59173cc586267a228590fa78c2f8d25f3148981532b`.
 - Disable rehearsal: `48c7065bee9218d0fc727770d20818db0624daef143021f8a3d96affdfc7e406`.
 
@@ -376,7 +418,7 @@ Source `920998837731c576c6d9489e607523529ae0788c` passed 663 regression cases wi
 
 ### Absolute expiry of the private wait process
 
-The version 3 signed cohort anchors its UTC and boot-time limits at reservation and verifies the same zero-offset time domain at dispatch and binding. The worker installs two Linux one-shot timers before it takes its lease. The timers send `SIGKILL` to the worker process only. A PlantUML Java child is not signalled by them. The manager kills the unit's control group when the main process exits, and the renderer has its own 100-second subprocess timeout. While the manager is unavailable or the host is suspended, the child can outlive the cutoff. Settlement keeps the attempt reserved until the original cgroup drains. It records readback against the sealed cutoffs, and the controller observes both timer configurations on the verified main PID before writing the invocation receipt. Systemd retains the relative timeout and the existing process-group cleanup behavior. Earlier signed manifest formats remain supported.
+The version 3 signed cohort anchors its UTC and boot-time limits at reservation and verifies the same zero-offset time domain at dispatch and binding. The worker installs two Linux one-shot timers before it takes its lease. The timers send `SIGKILL` to the worker process only. A PlantUML Java child is not signalled by them. The manager kills the unit's control group when the main process exits, and the renderer has its own 100-second subprocess timeout. While the manager is unavailable or the host is suspended, the child can outlive the cutoff. Settlement keeps the attempt reserved until the original cgroup drains. The worker reads both timers back and records the readback against the sealed cutoffs, and the controller observes both timer configurations on the verified main PID before writing the invocation receipt. Systemd retains the relative timeout and the existing process-group cleanup behavior. Earlier signed manifest formats remain supported.
 
 The guest power and clock-step fixture qualifies the underlying kernel mechanism. The native managed-worker fixture checks that a stopped worker receives the timer signal before the manager runtime timeout, that the original invocation is retained and that its cgroup drains. Physical reaping may wait for host resume or manager recovery. Missing proof keeps the attempt reserved. The managed entry still performs zero checkpoint checks and produces no Inspector attachment. [Deadline contract and evidence](https://github.com/jnsagai/forge-c/pull/59)
 

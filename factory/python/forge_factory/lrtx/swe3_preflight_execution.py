@@ -334,14 +334,19 @@ def run(native, output, worker_fd, output_fd, launch, proof):
             store.mkdir(output / "attempts")
             store.write(output / "attempts" / f"{attempt_id}.json", {**body, "sha256": witness})
             result["attempt_sha256"] = witness
-        try:
-            _publish_result(store, native, output_fd, worker_fd, launch, result, report)
-        except progress.Busy as exc:
-            # Only a completed report needs the consistent snapshot. Claim nothing and record the busy stage.
-            if result["status"] not in evidence.COMPLETE or exc.lock_name != "acceptance.lock":
-                raise
-            _publish_result(store, native, output_fd, worker_fd, launch, _stage_busy(exc), None)
+        _publish_settled(store, native, output_fd, worker_fd, launch, result, report)
     return 0
+
+
+def _publish_settled(store, native, output_fd, worker_fd, launch, result, report):
+    try:
+        _publish_result(store, native, output_fd, worker_fd, launch, result, report)
+    except progress.Busy as exc:
+        # A native stage holds acceptance.lock. Only a completed report needs the consistent snapshot,
+        # so claim nothing and record the busy stage instead.
+        if result["status"] not in evidence.COMPLETE or exc.lock_name != "acceptance.lock":
+            raise
+        _publish_result(store, native, output_fd, worker_fd, launch, _stage_busy(exc), None)
 
 
 def _stage_busy(exc):

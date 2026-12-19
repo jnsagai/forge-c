@@ -27,8 +27,9 @@ except ImportError as missing:
     if __name__ != "__main__":
         raise
     # The service template runs a copied script against a separately deployed runtime.
-    # A script newer than its runtime must refuse visibly instead of failing with a traceback.
-    print(f"{RUNTIME_INCOMPATIBLE}: {missing}; deploy the matching factory runtime before this script",
+    # A script newer than its runtime, or a runtime missing a Python package, must refuse visibly.
+    print(f"{RUNTIME_INCOMPATIBLE}: {missing}; deploy the matching factory runtime and its Python packages "
+          "before this script",
           file=sys.stderr, flush=True)
     raise SystemExit(2) from None
 

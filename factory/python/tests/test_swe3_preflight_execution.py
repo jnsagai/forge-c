@@ -138,6 +138,35 @@ def test_live_native_stage_lock_settles_stage_busy_and_keeps_checks_for_retry(ex
     assert (latest["checked"], latest["cached"], latest["pending"]) == (5, 5, 0)
 
 
+@pytest.mark.parametrize(("status", "lock", "downgraded"), [
+    ("PASS", "acceptance.lock", True), ("FINDINGS", "acceptance.lock", True),
+    ("BACKLOG", "acceptance.lock", False), ("PASS", "cpu-preflight-progress.lock", False),
+])
+def test_completed_result_becomes_stage_busy_when_a_stage_starts_before_publication(monkeypatch, status, lock, downgraded):
+    from forge_factory.lrtx import swe3_preflight_progress as progress
+
+    published = []
+
+    def publish(store, native, output_fd, worker_fd, launch, result, report):
+        published.append((result, report))
+        if len(published) == 1:
+            raise progress.Busy(lock)
+
+    monkeypatch.setattr(execution, "_publish_result", publish)
+    result, report = {"status": status}, {"rows": []}
+    if not downgraded:
+        with pytest.raises(progress.Busy):
+            execution._publish_settled(None, None, 3, 4, {}, result, report)
+        assert published == [(result, report)]
+        return
+    execution._publish_settled(None, None, 3, 4, {}, result, report)
+    assert published[0] == (result, report)
+    busy, claimed = published[1]
+    assert claimed is None and len(published) == 2
+    assert (busy["status"], busy["reason"]) == ("STAGE_BUSY", "PREFLIGHT_NATIVE_STAGE_BUSY:acceptance.lock")
+    assert busy["evidence_sha256"] is None and busy["attempt_sha256"] is None
+
+
 def test_renderer_is_byte_equivalent_to_the_ordinary_renderer(executable):
     from forge_factory.lrtx.swe3_design import render_diagram
 
