@@ -949,16 +949,25 @@ def main(argv=None):
     args = cli.parse_args(argv)
     raw_order = args.order
     args.order = Path(raw_order)
+    entered = False
     try:
         if args.private_preflight and str(args.order) != raw_order:
             raise preflight.Unavailable()
         with preflight.stage_scope(args.order, args.private_preflight, lock), native_batch() if args.native_batches else nullcontext():
+            entered = True
             if args.private_preflight and args.stage == "intake":
                 result = stage(args.order, args.stage, bind_private_intake=True)
             else:
                 result = stage(args.order, args.stage)
     except preflight.Unavailable as exc:
         print(str(exc), file=sys.stderr, flush=True)
+        if entered:
+            # The stage owned its scope and then lost the binding. Show it as blocked when the binding allows a
+            # write. A refusal at entry leaves every progress file untouched; another stage may own them.
+            try:
+                _record_stage_failure(args.order, args.stage, exc)
+            except preflight.Unavailable:
+                pass
         return 2
     except ContinueStage as checkpoint:
         if not args.native_batches:

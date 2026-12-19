@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -14,7 +15,7 @@ import pytest
 from forge_factory.common import REPO_ROOT, sha256_file
 from forge_factory.lrtx import swe3_preflight_progress as progress, swe3_tasks as tasks
 from forge_factory.lrtx.heterogeneous_preflight import (
-    CycleTimeout, MANAGED_ROOT_PREFIX, ManagedOutput, Resources, WorkerBusy, inspection_evidence, lease, read_selection,
+    CycleTimeout, MANAGED_ROOT_PREFIX, ManagedOutput, Resources, WorkerBusy, lease, read_selection,
 )
 
 from test_swe3_preflight_selection import create_case, managed_selection
@@ -154,24 +155,24 @@ def test_fences_a_repeat_failure_until_inputs_change(lane, monkeypatch):
     assert worker.run_lane(detail, output, policy)["status"] == "PASS"
 
 
-def test_inspection_consumes_only_matching_sealed_evidence(lane):
-    worker, detail, output, policy, _, write = lane
-    result = worker.run_lane(detail, output, policy)
-    order = worker.load_order(detail)
-    operation = "LL_Serial_Reset"
-
-    def current():
-        return worker.phase.checkpoint(detail, order, f"SWU-LL-01-{operation}", "operation-specifications")
-
-    assert inspection_evidence(order["order_sha256"], {operation: current()}, output) == {
-        "report_sha256": result["evidence_sha256"], "operations": 1, "findings": 0,
-    }
-    approved_before = current()
-    write(operation, "Use the revised source.")
-    assert inspection_evidence(order["order_sha256"], {operation: current()}, output) is None
-    marker = output / order["order_sha256"] / "latest.json"
-    marker.write_text('{}', encoding="utf-8")
-    assert inspection_evidence(order["order_sha256"], {operation: approved_before}, output) is None
+def test_inspection_consumes_only_matching_sealed_evidence(bound_reader):
+    """The production reader attaches only the pinned report whose row matches the current checkpoint."""
+    case = bound_reader
+    approved = case.current()
+    assert case.worker.main(case.attach) == 0
+    assert case.projected(approved) == {"report_sha256": case.attach[-1], "operations": 1, "findings": 0}
+    revised = case.revise("Use the revised source.")
+    assert case.projected(revised) is None
+    assert case.projected(approved) is None
+    case.revise(approved)
+    assert case.projected(approved)["report_sha256"] == case.attach[-1]
+    case.marker.write_text("{}", encoding="utf-8")
+    assert case.worker.main(case.attach) == 2
+    assert case.projected(approved)["report_sha256"] == case.attach[-1]
+    state = case.detail / progress.STATE
+    pinned = tasks.read(state)
+    tasks.save(state, {**pinned, "pointer": {**pinned["pointer"], "receipt": "0" * 64}})
+    assert case.projected(approved) is None
 
 
 def test_offline_comparison_reports_identical_evidence_and_no_delivery_rate(lane, tmp_path, monkeypatch):
@@ -312,26 +313,92 @@ def test_ordinary_entry_point_and_paired_unit_share_worker_lease(lane, tmp_path,
     assert not output.exists()
 
 
-def test_preflight_selection_requires_exact_completion_witness(lane, tmp_path):
-    worker, detail, output, policy, _, write = lane
-    order = worker.load_order(detail)
-    order_sha256 = order["order_sha256"]
-    operation = "LL_Serial_Reset"
-    marker = output / order_sha256 / "latest.json"
+@pytest.mark.parametrize("missing", ["forge_factory.lrtx.heterogeneous_preflight",
+                                     "forge_factory.lrtx.swe3_preflight_progress"])
+def test_copied_script_refuses_an_older_runtime(tmp_path, missing):
+    """The unit runs a copied script against a separately deployed runtime without these modules."""
+    older = (
+        "import runpy, sys\n"
+        "class Older:\n"
+        "    def find_spec(self, name, path=None, target=None):\n"
+        f"        if name == {missing!r}:\n"
+        "            raise ModuleNotFoundError(f'No module named {name!r}', name=name)\n"
+        "sys.meta_path.insert(0, Older())\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+    )
+    detail = tmp_path / "orders" / "REPLAY" / "detailed-design"
+    detail.mkdir(parents=True)
+    output = tmp_path / "worker" / "preflight"
+    env = {**os.environ, "PYTHONPATH": str(REPO_ROOT / "factory/python")}
+    finished = subprocess.run([sys.executable, "-B", "-c", older, str(REPO_ROOT / "tools/swe3_cpu_preflight.py"),
+                               str(detail), str(output), "--jobs", "12", "--active-only"],
+                              env=env, capture_output=True, text=True, timeout=30)
+    assert finished.returncode == 2, finished.stderr
+    assert finished.stderr.startswith("PREFLIGHT_RUNTIME_INCOMPATIBLE: ") and missing.rsplit(".", 1)[1] in finished.stderr
+    assert "Traceback" not in finished.stderr and not finished.stdout
+    assert not output.parent.exists()
 
-    def current():
-        return {operation: worker.phase.checkpoint(detail, order, f"SWU-LL-01-{operation}", "operation-specifications")}
 
-    def lookup(specs=None):
-        return inspection_evidence(order_sha256, current() if specs is None else specs, output)
+def test_paired_kpi_unit_and_preflight_exclude_each_other_on_worker_lock(lane, tmp_path):
+    """The KPI unit keeps its outer flock while the preflight script takes the same lock itself."""
+    worker, detail, output, *_ = lane
+    template = REPO_ROOT / "deploy/systemd/afo/forge-model-log-kpis.service.in"
+    command = next(line.removeprefix("ExecStart=") for line in template.read_text().splitlines()
+                   if line.startswith("ExecStart="))
+    prefix = shlex.split(command)[:5]
+    assert prefix == ["/usr/bin/flock", "--nonblock", "--conflict-exit-code", "0", "@CPU_WORKER_ROOT@/worker.lock"]
+    assert "UMask=0077" in template.read_text().splitlines()
+    if not os.access(prefix[0], os.X_OK):
+        pytest.skip("Requires util-linux flock")
+    output.parent.mkdir(mode=0o700)
+    lock = str(output.parent / "worker.lock")
+    marker = tmp_path / "kpi-ran"
+    flock = [*prefix[:4], lock]
+    kpi = subprocess.run([*flock, sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"],
+                         capture_output=True, text=True, timeout=10, umask=0o077)
+    assert kpi.returncode == 0 and marker.exists()
+    marker.unlink()
+    with lease(output.parent / "worker.lock") as owned:
+        assert owned
+        kpi = subprocess.run([*flock, sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"],
+                             capture_output=True, text=True, timeout=10, umask=0o077)
+        assert kpi.returncode == 0 and not marker.exists()
+    holder = subprocess.Popen([*flock, sys.executable, "-c", "import sys; print('held', flush=True); sys.stdin.read()"],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, umask=0o077)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        with lease(output.parent / "worker.lock") as owned:
+            assert not owned
+        with pytest.raises(WorkerBusy):
+            worker.preflight(detail, output, 1)
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=10)
+    with lease(output.parent / "worker.lock") as owned:
+        assert owned
 
-    result = worker.run_lane(detail, output, policy)
+
+def test_preflight_selection_requires_exact_completion_witness(bound_reader, tmp_path):
+    """Exercise the completion witness through the production attach and progress publication path."""
+    case = bound_reader
+    worker, detail, output, policy, marker = case.worker, case.detail, case.output, case.policy, case.marker
+    order_sha256 = case.order_sha256
+    attach = case.attach
+    original = case.current()
+
+    def selected(receipt=None):
+        attachment = case.projected(case.current() if receipt is None else receipt)
+        return None if attachment is None else attachment["report_sha256"]
+
     baseline = worker.read_sealed(marker)
     assert baseline["schema"] == "forge-c/swe3-cpu-preflight-pointer/2"
     attempt_path = output / "attempts" / f"{baseline['attempt']}.json"
     attempt = worker.read_sealed(attempt_path)
     assert baseline["attempt_sha256"] == attempt["sha256"]
-    assert lookup()["report_sha256"] == result["evidence_sha256"]
+    assert worker.main(attach) == 0
+    assert selected() == attach[-1] == baseline["receipt"]
+    reader = (detail / progress.STATE).read_bytes()
     attempt_body = {key: value for key, value in attempt.items() if key != "sha256"}
     pointer_body = {key: value for key, value in baseline.items() if key != "sha256"}
 
@@ -344,19 +411,24 @@ def test_preflight_selection_requires_exact_completion_witness(lane, tmp_path):
         tasks.save(attempt_path, {**changed, "sha256": changed_seal})
         pointer = {**pointer_body, "attempt_sha256": changed_seal}
         tasks.save(marker, {**pointer, "sha256": tasks.identity(pointer)})
-        assert lookup() is None, fields
+        assert worker.main(attach) == 2, fields
+        assert (detail / progress.STATE).read_bytes() == reader
+        assert selected() is None, fields
     tasks.save(marker, baseline)
     attempt_path.unlink()
-    assert lookup() is None
+    assert worker.main(attach) == 2
+    assert selected() is None
     outside = tmp_path / "other-attempts"
     (output / "attempts").rename(outside)
     tasks.save(outside / attempt_path.name, attempt)
     (output / "attempts").symlink_to(outside, target_is_directory=True)
-    assert lookup() is None
+    assert worker.main(attach) == 2
+    assert selected() is None
     assert worker.run_lane(detail, output, policy)["status"] == "FAILED"
     assert len(list(outside.glob("*.json"))) == 1
     (output / "attempts").unlink()
     outside.rename(output / "attempts")
+    assert selected() == baseline["receipt"]
     checks = marker.parent / "checks"
     checks.rename(tmp_path / "other-checks")
     checks.symlink_to(tmp_path / "other-checks", target_is_directory=True)
@@ -367,14 +439,16 @@ def test_preflight_selection_requires_exact_completion_witness(lane, tmp_path):
     obsolete = {"schema": "forge-c/swe3-cpu-preflight-pointer/1", "order": order_sha256,
                 "receipt": baseline["receipt"], "input": baseline["input"]}
     tasks.save(marker, {**obsolete, "sha256": tasks.identity(obsolete)})
-    assert lookup() is None
+    assert worker.main(attach) == 2
+    assert (detail / progress.STATE).read_bytes() == reader
     tasks.save(marker, baseline)
 
-    original_specs = current()
-    write(operation, "Use the revised source.")
+    revised = case.revise("Use the revised source.")
     result = worker.run_lane(detail, output, policy)
-    assert result["status"] == "PASS" and lookup()["report_sha256"] == result["evidence_sha256"]
-    assert result["evidence_sha256"] != baseline["receipt"]
+    assert result["status"] == "PASS" and result["evidence_sha256"] != baseline["receipt"]
+    assert selected() is None
+    assert worker.main([*attach[:-1], result["evidence_sha256"]]) == 0
+    assert selected(revised) == result["evidence_sha256"]
     assert worker.read_sealed(attempt_path) == attempt
     new_pointer = worker.read_sealed(marker)
     assert read_selection(output, order_sha256)[0] == new_pointer
@@ -398,8 +472,12 @@ def test_preflight_selection_requires_exact_completion_witness(lane, tmp_path):
         tasks.save(new_report_path, {**incorrect, "sha256": tasks.identity(incorrect)})
         assert worker.run_lane(detail, output, policy)["status"] == "VERSION_CONFLICT"
         assert worker.read_sealed(marker) == baseline
+        assert selected(revised) is None
     tasks.save(new_report_path, recorded_report)
-    assert lookup(original_specs)["report_sha256"] == baseline["receipt"]
+    assert selected(revised) == result["evidence_sha256"]
+    case.revise(original)
+    assert worker.main(attach) == 0
+    assert selected(original) == baseline["receipt"]
 
 
 @pytest.fixture
@@ -430,6 +508,35 @@ def bound_lane(lane, tmp_path, monkeypatch):
     attach = [*cli, "attach", "--report", attempt["evidence_sha256"]]
     detach = [*cli, "detach"]
     return worker, detail, output, unit, operation, receipt, attach, detach
+
+
+@pytest.fixture
+def bound_reader(lane, bound_lane):
+    """A prepared order whose CPU evidence reaches progress only through the production reader."""
+    worker, detail, output, unit, operation, receipt, attach, detach = bound_lane
+    order = worker.load_order(detail)
+    scope, stage = f"{unit}-{operation}", "operation-specifications"
+    path = detail / "stages" / f"unit-{scope}-{stage}.json"
+
+    def current():
+        return worker.phase.checkpoint(detail, order, scope, stage)
+
+    def revise(statement):
+        evidence = statement if isinstance(statement, dict) else {
+            "answer": {"items": [{"statement": statement, "authority": "peripheral.h"}]}}
+        body = {"order": order["order_sha256"], "scope": scope, "step": stage, "evidence": evidence}
+        tasks.save(path, {**body, "sha256": tasks.identity(body)})
+        return current()
+
+    def projected(specification):
+        candidate = progress.candidate(detail, unit, operation, specification)
+        worker.phase.publish(detail, "specification", "RUNNING", unit=unit, operation=operation, cpu_candidate=candidate)
+        return tasks.read(detail / progress.STATUS).get("cpu_preflight")
+
+    assert current() == receipt
+    return SimpleNamespace(worker=worker, detail=detail, output=output, policy=lane[3], attach=attach, detach=detach,
+                           order_sha256=order["order_sha256"], marker=output / order["order_sha256"] / "latest.json",
+                           current=current, revise=revise, projected=projected)
 
 
 def test_bound_native_detach_recovers_incomplete_projection(bound_lane, monkeypatch):
@@ -502,6 +609,71 @@ def test_bound_native_detach_recovers_incomplete_projection(bound_lane, monkeypa
     assert worker.main(detach) == 0
 
 
+@pytest.mark.parametrize("state", ["BLOCKED", "RECOVERING", "QUEUED", "RUNNING"])
+def test_bound_watchdog_gap_matches_legacy_order(bound_lane, tmp_path, state):
+    worker, detail, *_ = bound_lane
+    control = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))
+    fault = {"run": "R", "step": "specification", "idle_seconds": 10, "id": "timeout", "at": "2026-01-01T00:00:00Z"}
+    legacy = tmp_path / "legacy" / "REPLAY" / "detailed-design"
+    tasks.save(legacy / "order.json", {"work_order": "REPLAY", "input_receipt": worker.load_order(detail)["input_receipt"]})
+    gaps = {}
+    for root in (legacy, detail):
+        worker.phase.publish(root, "specification", state, 7, 9)
+        before = tasks.read(root / progress.STATUS)
+        assert control["record_native_gap"](root.parent, fault) is None
+        gap = tasks.read(root / "offline_gap.json")
+        change = {"native_event": fault, "step": "specification", "fabro_run_id": "R", "issue": "SWE3_NATIVE_WATCHDOG"}
+        assert control["matches_failure"](root, change, gap["reason"], fault)
+        status = tasks.read(root / progress.STATUS)
+        if state == "RUNNING":
+            assert (status["state"], status["completed"], status["reason"]) == ("BLOCKED", 7, gap["reason"])
+        else:
+            assert status == before
+        gaps[root] = {key: value for key, value in gap.items() if key != "completed_stage_receipts"}
+    assert gaps[legacy] == gaps[detail]
+
+
+def test_bound_watchdog_defers_when_binding_is_unavailable(bound_lane, capsys):
+    worker, detail, *_ = bound_lane
+    control = runpy.run_path(str(REPO_ROOT / "tools/swe3_qualification_admission.py"))
+    fault = {"run": "R", "step": "specification", "idle_seconds": 10, "id": "timeout", "at": "2026-01-01T00:00:00Z"}
+    worker.phase.publish(detail, "specification", "RUNNING", 7, 9)
+    before = {name: (detail / name).read_bytes() for name in (progress.STATUS, progress.HISTORY)}
+    lock = detail / progress.PROGRESS_LOCK
+    lock.unlink()
+    lock.symlink_to(detail / "acceptance.lock")
+    for _ in range(2):
+        note = control["record_native_gap"](detail.parent, fault)
+        assert (note["status"], note["reason"], note["native_event"]) == (
+            "NATIVE_GAP_DEFERRED", "SWE3_PRIVATE_PROGRESS_UNAVAILABLE", "timeout")
+    assert capsys.readouterr().err.count("NATIVE_GAP_DEFERRED") == 2
+    assert not (detail / "offline_gap.json").exists()
+    assert {name: (detail / name).read_bytes() for name in before} == before
+    lock.unlink()
+    lock.touch(mode=0o600)
+    assert control["record_native_gap"](detail.parent, fault) is None
+    assert tasks.read(detail / "offline_gap.json")["native_event"] == fault
+    assert tasks.read(detail / progress.STATUS)["state"] == "BLOCKED"
+
+
+def test_bound_stage_records_blocked_when_binding_fails_after_entry(bound_lane, monkeypatch, capsys):
+    worker, detail, *_ = bound_lane
+    phase = worker.phase
+    phase.publish(detail, "specification", "RUNNING", 7, 9, unit="SWU-LL-01", operation="LL_Serial_Reset")
+
+    def lost_binding(*_args, **_kwargs):
+        raise progress.Unavailable()
+
+    monkeypatch.setattr(phase, "stage", lost_binding)
+    assert phase.main([str(detail), "detailed_design", "--private-preflight"]) == 2
+    assert "SWE3_PRIVATE_PROGRESS_UNAVAILABLE" in capsys.readouterr().err
+    status = tasks.read(detail / progress.STATUS)
+    assert (status["stage"], status["state"], status["completed"], status["error_type"]) == (
+        "specification", "BLOCKED", 7, "Unavailable")
+    assert tasks.read(detail / progress.HISTORY)["specification"]["state"] == "BLOCKED"
+    assert not (detail / "offline_gap.json").exists()
+
+
 def test_bound_native_reader_refuses_invalid_binding(bound_lane, tmp_path, monkeypatch, capsys):
     from forge_factory.lrtx import heterogeneous_preflight
 
@@ -540,7 +712,6 @@ def test_bound_native_reader_refuses_invalid_binding(bound_lane, tmp_path, monke
     output.rename(replacement)
     displaced.rename(output)
     witness.write_bytes(witness_payload)
-    monkeypatch.setenv("FORGE_SWE3_CPU_PREFLIGHT_DIR", str(output))
     regular = tmp_path / "ordinary" / "detailed-design"
     regular.mkdir(parents=True)
     phase.publish(regular, "specification", "RUNNING", unit=unit, operation=operation, cpu_candidate=candidate)
@@ -746,7 +917,8 @@ worker.run_lane(detail, output, policy)
     assert report["result"] in {"PASS", "FINDINGS"} and len(report["rows"]) == len(entries)
     assert not list((output / "attempts").glob("*.json"))
     assert not (location / "latest.json").exists()
-    assert inspection_evidence(order_sha256, specs, output) is None
+    with pytest.raises(FileNotFoundError):
+        read_selection(output, order_sha256)
 
     result = subprocess.run(
         [sys.executable, "-B", str(REPO_ROOT / "tools/swe3_cpu_preflight.py"), *args[:2], "--lane-policy", args[2]],
@@ -755,10 +927,10 @@ worker.run_lane(detail, output, policy)
     resumed = json.loads(result.stdout)
     assert resumed["status"] == report["result"] and resumed["cached"] == len(entries)
     assert resumed["model_calls"] == 0
-    assert inspection_evidence(order_sha256, specs, output) == {
-        "report_sha256": report["sha256"], "operations": len(specs),
-        "findings": sum(len(row["issues"]) for row in report["rows"] if row["kind"] == "operation-specifications"),
-    }
+    pointer, selected = read_selection(output, order_sha256)
+    assert pointer["receipt"] == selected["sha256"] == report["sha256"]
+    rows = [row for row in selected["rows"] if row["kind"] == "operation-specifications"]
+    assert {row["name"]: row["input"] for row in rows} == {name: tasks.identity(receipt) for name, receipt in specs.items()}
     assert {path: sha256_file(path) for path in original} == original
 
 

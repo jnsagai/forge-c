@@ -271,27 +271,3 @@ def _read_selection(location, attempts, order, pointer, *, include_attempt=False
         raise ValueError("Preflight report does not match the completed attempt")
     return (pointer, report, attempt) if include_attempt else (pointer, report)
 
-
-def inspection_evidence(order: str, specifications: dict, directory: Path | None = None) -> dict | None:
-    """Return exact deterministic evidence references for the inspection progress record."""
-    if directory is None:
-        configured = os.environ.get("FORGE_SWE3_CPU_PREFLIGHT_DIR")
-        if not configured:
-            return None
-        directory = Path(configured)
-    if not specifications:
-        return None
-    try:
-        _, report = read_selection(directory, order)
-        runtime = report.get("runtime")
-        if not isinstance(runtime, dict) or any(runtime.get(name) != expected for name, expected in runtime_fingerprints().items()):
-            return None
-        inputs = {op: identity(receipt) for op, receipt in specifications.items()}
-        matches = {row["name"]: row for row in report["rows"] if row["kind"] == "operation-specifications"
-                   and inputs.get(row["name"]) == row["input"]}
-        if not matches:
-            return None
-        return {"report_sha256": report["sha256"], "operations": len(matches),
-                "findings": sum(len(row["issues"]) for row in matches.values())}
-    except (OSError, KeyError, TypeError, ValueError, RuntimeError):
-        return None

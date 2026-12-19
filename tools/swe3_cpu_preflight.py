@@ -9,17 +9,28 @@ from contextlib import ExitStack
 from pathlib import Path
 from uuid import uuid4
 
-from forge_factory.afo.durable import immutable_json
-from forge_factory.common import sha256_bytes, sha256_file, utc_now
-from forge_factory.lrtx import structured, swe3_design as design, swe3_phase as phase, swe3_tasks as tasks
-from forge_factory.lrtx import swe3_preflight_progress as progress
-from forge_factory.lrtx.heterogeneous_preflight import (
-    ATTEMPT_SCHEMA, COMPLETE, POINTER_SCHEMA, REPORT_SCHEMA, CycleCancelled, CycleTimeout, ManagedOutput, Policy,
-    Resources, SnapshotChanged, WorkerBusy, admission, checkpoint, checkpoints, completion_matches, lease, read_sealed,
-    require_ordinary_namespace, require_ordinary_output, runtime_fingerprints, worker_directory,
-)
-from forge_factory.lrtx.swe3_order import load_order
-from forge_factory.reliability.parallel import ordered_map
+RUNTIME_INCOMPATIBLE = "PREFLIGHT_RUNTIME_INCOMPATIBLE"
+
+try:
+    from forge_factory.afo.durable import immutable_json
+    from forge_factory.common import sha256_bytes, sha256_file, utc_now
+    from forge_factory.lrtx import structured, swe3_design as design, swe3_phase as phase, swe3_tasks as tasks
+    from forge_factory.lrtx import swe3_preflight_progress as progress
+    from forge_factory.lrtx.heterogeneous_preflight import (
+        ATTEMPT_SCHEMA, COMPLETE, POINTER_SCHEMA, REPORT_SCHEMA, CycleCancelled, CycleTimeout, ManagedOutput, Policy,
+        Resources, SnapshotChanged, WorkerBusy, admission, checkpoint, checkpoints, completion_matches, lease, read_sealed,
+        require_ordinary_namespace, require_ordinary_output, runtime_fingerprints, worker_directory,
+    )
+    from forge_factory.lrtx.swe3_order import load_order
+    from forge_factory.reliability.parallel import ordered_map
+except ImportError as missing:
+    if __name__ != "__main__":
+        raise
+    # The service template runs a copied script against a separately deployed runtime.
+    # A script newer than its runtime must refuse visibly instead of failing with a traceback.
+    print(f"{RUNTIME_INCOMPATIBLE}: {missing}; deploy the matching factory runtime before this script",
+          file=sys.stderr, flush=True)
+    raise SystemExit(2) from None
 
 
 class ContractCheck:
