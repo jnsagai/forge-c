@@ -218,9 +218,28 @@ This state is not transient. Lock contention never causes it, because the transa
 
 - **Kernel and filesystem.** Linux only. The code uses `flock(2)`, directory file descriptors with `O_NOFOLLOW`, `/proc/self/fd`, `pidfd`, `memfd_create` with file seals (the PlantUML JAR), and `timer_create` on `CLOCK_REALTIME` and `CLOCK_BOOTTIME` through libc.
 - **Python.** Python 3.12, which needs `os.memfd_create`.
-- **Managed worker.** A reachable systemd user manager at `/run/user/<uid>/bus`, used through `/usr/bin/busctl`, and cgroup v2 under `/sys/fs/cgroup`. Each transient unit uses `KillMode=control-group`, `SendSIGKILL`, `RuntimeMaxSec` and `MemoryMax`. Placement is by CPU affinity, because the user cgroup on Omniverse2 does not delegate the `cpu` controller.
+- **Managed worker.** A reachable systemd user manager at `/run/user/<uid>/bus`, used through `/usr/bin/busctl`, and cgroup v2 under `/sys/fs/cgroup`. Each transient unit uses `KillMode=control-group`, `SendSIGKILL`, `RuntimeMaxSec` and `MemoryMax`. Placement is by CPU affinity, because the user cgroup on Omniverse2 does not delegate the `cpu` controller (see [Resource limits on Omniverse2](#resource-limits-on-omniverse2)).
 - **Renderer.** A Java runtime and the pinned PlantUML JAR.
 - **KPI unit.** `/usr/bin/flock`.
+
+### Resource limits on Omniverse2
+
+The systemd user manager on Omniverse2 delegates only the `memory` and `pids` controllers. `/sys/fs/cgroup/user.slice/user-<uid>.slice/user@<uid>.service/cgroup.controllers` and its `cgroup.subtree_control` both read `memory pids`. Units under the user manager therefore get no `cpu.*` or `io.*` cgroup files. This was checked read-only on 2026-12-19.
+
+What this means for the units this change touches:
+
+- **Enforced:** `MemoryHigh` and `MemoryMax`, on `forge-qualification.slice`, on `forge-swe3-cpu-preflight.service` and on each managed transient unit.
+- **Not enforced:** `CPUWeight`, `CPUQuota` and `IOWeight` on the slice and on the preflight service. systemd accepts and shows them, but without the controllers they have no effect.
+
+Enforcing them needs `Delegate=cpu io` (or `Delegate=yes`) on the system's `user@.service`, which is an owner and root action outside this change. Until then, CPU isolation comes only from what the code and the unit do themselves:
+
+- **Ordinary check (the existing timer unit):** `Nice=10` and `--jobs 12`. It has no core pinning and no load or memory admission.
+- **Lane cycle (`--lane-policy`):** admission refuses with `CPU_RESERVATION` when `workers` exceeds the process's CPU affinity or the host cores minus `reserved_cores`. It refuses with `CPU_PRESSURE` when the one-minute load average is at least the host cores times `maximum_load_fraction`, and with `MEMORY_HEADROOM` on low memory. It sets no affinity or nice value of its own. It inherits those of its caller.
+- **Managed worker:** core pinning to the signed `cpu_ids`, which the controller verifies with `sched_getaffinity` on the worker's PID. Also a load-average refusal (`PREFLIGHT_SERVICE_CPU_PRESSURE`), a memory reservation check and `MemoryMax` on the transient unit.
+
+None of these uses the kernel pressure-stall (PSI) files. The CPU guard is the one-minute load average. Nothing in this change limits disk I/O, so a heavy writer elsewhere on the host can still slow the worker's `fsync` calls.
+
+The slice and service values are not in conflict. `forge-qualification.slice` (CPUQuota 1600 %, MemoryHigh 64G, MemoryMax 84G) comes from `deploy/systemd/afo/forge-qualification.slice`, added on `main` by `52c0534a`. `forge-swe3-cpu-preflight.service` (CPUQuota 1200 %, MemoryHigh 48G, MemoryMax 68G) comes from its own template. On 2026-12-19, both installed units under `~/.config/systemd/user/` matched their tracked templates, and neither file had been modified since 2026-12-16. The installed service still carries the old outer `flock`, because this change has not been deployed. The tracked templates are authoritative. This change alters only the service's `ExecStart` and no limit value.
 
 ### Native replay fixture on Omniverse2
 
