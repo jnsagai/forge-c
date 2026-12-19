@@ -39,7 +39,7 @@ Between deploy steps 4 and 5 below, and between rollback steps 2 and 3, the inst
 
 Deploy in this order:
 
-1. Check that `@CPU_WORKER_ROOT@` and its `preflight` directory are mode 0700 and owned by the service user. Stop if they are not.
+1. Check that `@CPU_WORKER_ROOT@` and its `preflight` directory are mode 0700 and owned by the service user, and that an existing `@CPU_WORKER_ROOT@/worker.lock` is a regular file (not a symlink) owned by the service user with no group or other permission bits. Stop if they are not.
 2. Stop the timer: `systemctl --user stop forge-swe3-cpu-preflight.timer`. Wait until `systemctl --user is-active forge-swe3-cpu-preflight.service` reports `inactive` or `failed`; a running cycle of this oneshot unit reports `activating`.
 3. Deploy the runtime: the `factory/python` and `tools` trees at `@NATIVE_RUNTIME@`.
 4. Deploy the script copy at `@CPU_WORKER_ROOT@/swe3_cpu_preflight.py`. It must be byte-identical to `@NATIVE_RUNTIME@/tools/swe3_cpu_preflight.py` (see [When attached evidence projects](#when-attached-evidence-projects)).
@@ -93,7 +93,7 @@ For `swe3_phase --private-preflight`, a refusal at entry changes no progress fil
 Admission refusals mean the following:
 
 - `MEMORY_HEADROOM`: available memory, the lower of `MemAvailable` and the factory's own sample, is below `minimum_available_mib`.
-- `CPU_RESERVATION`: `workers` exceeds both the affinity core count and the host cores minus `reserved_cores`.
+- `CPU_RESERVATION`: `workers` exceeds either the affinity core count or the host cores minus `reserved_cores`.
 - `CPU_PRESSURE`: the one-minute load average is at least the host cores times `maximum_load_fraction`.
 
 A managed attempt settles as one of the following:
@@ -128,7 +128,7 @@ The lane keeps a sealed ledger at `OUTPUT/last-failure.json` with three fields:
 - `failures`.
 - `attempt`.
 
-`FAILED` and `TIMED_OUT` increment `failures` for the same `input_version`. Once `failures` reaches `maximum_failures` (default 3, allowed 1–10), every cycle returns `QUARANTINED` and does no work. Before that point, any cycle that ends neither `FAILED` nor `TIMED_OUT` resets the count to 0. Once quarantined, no cycle runs, so only a changed `input_version` (a new, changed or removed stage file, or a changed policy) or removing the ledger resumes work. An unreadable ledger, or one with a bad seal, returns `FAILURE_LEDGER_INVALID` with exit 2.
+`FAILED` and `TIMED_OUT` increment `failures` for the same `input_version`. Once `failures` reaches `maximum_failures` (default 3, allowed 1–10), every cycle returns `QUARANTINED` and does no work. Only cycles that read the ledger change it. Before quarantine, such a cycle resets the count to 0 unless it ends `FAILED` or `TIMED_OUT`. Cycles that return before the ledger is read neither reset nor increment it: the admission refusals (`DISABLED`, `RESOURCE_SAMPLE_UNAVAILABLE`, `MEMORY_HEADROOM`, `CPU_RESERVATION`, `CPU_PRESSURE`), `NO_ACTIVE_WORK`, `LEASE_BUSY`, and the early `FAILED` results for a managed output namespace or an invalid evidence path (`PREFLIGHT_EVIDENCE_PATH_INVALID`). Once quarantined, no cycle runs, so only a changed `input_version` (a new, changed or removed stage file, or a changed policy) or removing the ledger resumes work. An unreadable ledger, or one with a bad seal, returns `FAILURE_LEDGER_INVALID` with exit 2.
 
 To clear a quarantine without changing inputs, inspect the failing attempt that the ledger's `attempt` field names, `OUTPUT/attempts/<attempt>.json`. Then remove the ledger while holding the worker lock, so that no cycle reads it at the same time: `flock --nonblock ROOT/worker.lock rm -- ROOT/preflight/last-failure.json`. A non-zero exit means a cycle holds the lock; retry later. No unit in this change runs the lane form. The existing timer runs only the ordinary check, which keeps no ledger.
 
@@ -198,7 +198,7 @@ An attached report changes nothing in the native acceptance path. The stage show
 2. **Current reader.** The reader state is enabled, and its generation equals the generation the stage read when it formed the candidate. An attach or detach during the step stops projection for that step.
 3. **One owner, one row.** Exactly one unit in the order owns the operation, and it is the candidate's unit. The attached report has exactly one `operation-specifications` row for the operation, and that row's input digest equals the candidate's checkpoint receipt.
 4. **Unchanged checkpoint.** The live `operation-specifications` checkpoint for the unit and operation still has the candidate's receipt digest.
-5. **Same runtime.** For an ordinary attached report, every runtime fingerprint in the report equals the fingerprint of the runtime the stage runs. When the report has a diagram row, the pinned PlantUML JAR must be present and its digest must equal the report's. A managed report gets the same runtime comparison each time it is presented, against the signed toolchain's JAR digest, together with its order and input receipt.
+5. **Same runtime.** For an ordinary attached report, every runtime fingerprint in the report equals the fingerprint of the runtime the stage runs. When the report has a diagram row, the pinned PlantUML JAR must be present and its digest must equal the report's. A managed report gets the same runtime comparison each time it is presented, against the signed toolchain's JAR digest, together with its order and input receipt. Presentation also verifies the signed toolchain (`verify_toolchain`) on every call, whether or not the report has a diagram row, and requires the authority snapshot to be unchanged, the grant and the cohort manifest to be unexpired, and the operations epoch to be `RUNNING` at the manifest's epoch. Any failure there projects nothing.
 
 Condition 5 sets a deployment precondition. The ordinary worker fingerprints its own file, `@CPU_WORKER_ROOT@/swe3_cpu_preflight.py`. The stage compares that fingerprint with `@NATIVE_RUNTIME@/tools/swe3_cpu_preflight.py`. The worker's script copy must therefore be byte-identical to the runtime's `tools/swe3_cpu_preflight.py`. If it differs, every report it writes can be attached, but none projects.
 
@@ -206,13 +206,16 @@ Every runtime redeploy that changes a fingerprinted file stops all existing atta
 
 ### Native watchdog gaps and `NATIVE_GAP_DEFERRED`
 
-When a native pilot or module run fails on a watchdog event, the qualification admission tick (`tools/swe3_qualification_admission.py`) writes `offline_gap.json` for the stalled step and moves a `RUNNING` status to `BLOCKED`. On a bound order it does this inside the progress transaction, which verifies the sealed binding and then waits for the progress commit lock. If the binding cannot be verified, or the commit lock file cannot be opened, the tick replaces nothing. It prints a `NATIVE_GAP_DEFERRED` JSON note on stderr and returns `NATIVE_GAP_DEFERRED`.
+When a native pilot or module run fails on a watchdog event, the qualification admission tick (`tools/swe3_qualification_admission.py`) writes `offline_gap.json` for the stalled step and moves a `RUNNING` status to `BLOCKED`. On a bound order it does this inside the progress transaction, which verifies the sealed binding and then waits for the progress commit lock. If the binding cannot be verified, the commit lock file cannot be opened, or `status.json` cannot be read safely, the tick replaces nothing. It prints a `NATIVE_GAP_DEFERRED` JSON note on stderr and returns `NATIVE_GAP_DEFERRED`.
 
 This state is not transient. Lock contention never causes it, because the transaction waits for the lock. The same checks fail on every later tick, so the tick defers again each time and the gap stays unrecorded until an operator repairs the binding. Check, in this order:
 
-1. The mode and owner of `PARENT`, `orders`, `detailed-design`, the worker root and `preflight`: each must be 0700 and owned by the service user. Restoring them repairs the binding.
+1. The mode and owner of `PARENT`, `orders` and `detailed-design`: each must be 0700 and owned by the service user. The transaction checks only these three directories. Restoring them repairs the binding.
 2. `cpu-preflight-progress.lock` in `detailed-design`: it must exist as a regular file, not a symlink, owned by the service user with no group or other permission bits. If it was removed or replaced, recreate it as an empty file with mode 0600.
-3. `order.json`: its seal and its `preflight` binding must be intact, and the directories must be the same ones it records. A moved, copied or recreated directory has a new identity and cannot be repaired in place, because the identities are sealed in `order.json`. Prepare a new order for that work order instead.
+3. `order.json` and `status.json` in `detailed-design`: each must be a regular file, not a symlink, owned by the service user and not group- or world-writable. Restoring owner and mode repairs them.
+4. `order.json`: its seal and its `preflight` binding must be intact, and the directories must be the ones it records, at the paths it records. A directory moved by rename keeps its identity but fails the sealed path; moving it back repairs the binding. A copied or recreated directory has a new identity and cannot be repaired in place, because the identities are sealed in `order.json`. Prepare a new order for that work order instead.
+
+`floor-progress.json` has the same owner and mode requirement, but it is read only after the gap and the `BLOCKED` status are written. If that read fails, the tick still reports `NATIVE_GAP_DEFERRED`, but the gap and status are already in place, so the next tick finds nothing to record and does not defer again. Repair the file so later progress writes succeed.
 
 ### Platform assumptions
 
@@ -224,22 +227,22 @@ This state is not transient. Lock contention never causes it, because the transa
 
 ### Resource limits on Omniverse2
 
-The systemd user manager on Omniverse2 delegates only the `memory` and `pids` controllers. `/sys/fs/cgroup/user.slice/user-<uid>.slice/user@<uid>.service/cgroup.controllers` and its `cgroup.subtree_control` both read `memory pids`. Units under the user manager therefore get no `cpu.*` or `io.*` cgroup files. This was checked read-only on 2026-12-19.
+The systemd user manager on Omniverse2 delegates only the `memory` and `pids` controllers. `/sys/fs/cgroup/user.slice/user-<uid>.slice/user@<uid>.service/cgroup.controllers` and its `cgroup.subtree_control` both read `memory pids`. Units under the user manager therefore get no `cpu.weight`, `cpu.max` or `io.weight` files. This was checked read-only on 2026-12-19.
 
 What this means for the units this change touches:
 
-- **Enforced:** `MemoryHigh` and `MemoryMax`, on `forge-qualification.slice`, on `forge-swe3-cpu-preflight.service` and on each managed transient unit.
+- **Enforced:** `MemoryHigh` and `MemoryMax` on `forge-qualification.slice` and on `forge-swe3-cpu-preflight.service`. Each managed transient unit sets only `MemoryMax`, and it runs in `app.slice`, not in `forge-qualification.slice` (`swe3_preflight_systemd.start`), so the slice's limits do not cover it.
 - **Not enforced:** `CPUWeight`, `CPUQuota` and `IOWeight` on the slice and on the preflight service. systemd accepts and shows them, but without the controllers they have no effect.
 
 Enforcing them needs `Delegate=cpu io` (or `Delegate=yes`) on the system's `user@.service`, which is an owner and root action outside this change. Until then, CPU isolation comes only from what the code and the unit do themselves:
 
-- **Ordinary check (the existing timer unit):** `Nice=10` and `--jobs 12`. It has no core pinning and no load or memory admission.
+- **Ordinary check (the existing timer unit):** `Nice=10` and `--jobs 12`. It has no core pinning and no load or memory admission. Omniverse2 runs with `kernel.sched_autogroup_enabled = 1`, and a systemd service starts its own session and therefore its own autogroup. `Nice=10` then ranks only the threads inside that service's autogroup against each other. It does not lower the service's CPU share against other sessions on the host.
 - **Lane cycle (`--lane-policy`):** admission refuses with `CPU_RESERVATION` when `workers` exceeds the process's CPU affinity or the host cores minus `reserved_cores`. It refuses with `CPU_PRESSURE` when the one-minute load average is at least the host cores times `maximum_load_fraction`, and with `MEMORY_HEADROOM` on low memory. It sets no affinity or nice value of its own. It inherits those of its caller.
-- **Managed worker:** core pinning to the signed `cpu_ids`, which the controller verifies with `sched_getaffinity` on the worker's PID. Also a load-average refusal (`PREFLIGHT_SERVICE_CPU_PRESSURE`), a memory reservation check and `MemoryMax` on the transient unit.
+- **Managed worker:** core pinning to the signed `cpu_ids` through the transient unit's `CPUAffinity`, which the controller verifies with `sched_getaffinity` on the worker's PID. It refuses with `PREFLIGHT_SERVICE_CPU_RESERVATION` when the `cpu_ids` are not all in the controller's affinity, exceed `workers`, or leave fewer than `reserved_cores` free, and with `PREFLIGHT_SERVICE_CPU_PRESSURE` on load average. It also checks a memory reservation and sets `MemoryMax` on the transient unit.
 
 None of these uses the kernel pressure-stall (PSI) files. The CPU guard is the one-minute load average. Nothing in this change limits disk I/O, so a heavy writer elsewhere on the host can still slow the worker's `fsync` calls.
 
-The slice and service values are not in conflict. `forge-qualification.slice` (CPUQuota 1600 %, MemoryHigh 64G, MemoryMax 84G) comes from `deploy/systemd/afo/forge-qualification.slice`, added on `main` by `52c0534a`. `forge-swe3-cpu-preflight.service` (CPUQuota 1200 %, MemoryHigh 48G, MemoryMax 68G) comes from its own template. On 2026-12-19, both installed units under `~/.config/systemd/user/` matched their tracked templates, and neither file had been modified since 2026-12-16. The installed service still carries the old outer `flock`, because this change has not been deployed. The tracked templates are authoritative. This change alters only the service's `ExecStart` and no limit value.
+The slice and service values are not in conflict. `forge-qualification.slice` (CPUQuota 1600 %, MemoryHigh 64G, MemoryMax 84G) comes from `deploy/systemd/afo/forge-qualification.slice`, added on `main` by `52c0534a`. `forge-swe3-cpu-preflight.service` (CPUQuota 1200 %, MemoryHigh 48G, MemoryMax 68G) comes from its own template. On 2026-12-19 the installed slice matched `main`'s template exactly. The installed service matched `main`'s template except for the rendered `@...@` values in `ExecStart`, `Environment` and `ConditionPathIsDirectory`. It still carries `main`'s outer `flock`, because this change has not been deployed. Neither installed file had been modified since 2026-12-16. The tracked templates are authoritative. This change alters only the service's `ExecStart` and no limit value.
 
 ### Native replay fixture on Omniverse2
 

@@ -167,6 +167,28 @@ def test_completed_result_becomes_stage_busy_when_a_stage_starts_before_publicat
     assert busy["evidence_sha256"] is None and busy["attempt_sha256"] is None
 
 
+def test_busy_progress_lock_during_downgraded_publication_publishes_nothing_and_settles_interrupted(monkeypatch):
+    from forge_factory.lrtx import swe3_preflight_progress as progress
+
+    published = []
+
+    def publish(store, native, output_fd, worker_fd, launch, result, report):
+        published.append((result, report))
+        # The stage holds acceptance.lock, then a native publication holds the commit lock past the handoff.
+        raise progress.Busy("acceptance.lock" if len(published) == 1 else progress.PROGRESS_LOCK)
+
+    monkeypatch.setattr(execution, "_publish_result", publish)
+    result, report = {"status": "PASS"}, {"rows": []}
+    with pytest.raises(progress.Busy) as refused:
+        execution._publish_settled(None, None, 3, 4, {}, result, report)
+    assert refused.value.lock_name == progress.PROGRESS_LOCK == "cpu-preflight-progress.lock"
+    assert published[0] == (result, report) and len(published) == 2
+    assert published[1][0]["status"] == "STAGE_BUSY" and published[1][1] is None
+    # The worker exits with the exception and no RESULT record, so settlement classifies the attempt INTERRUPTED.
+    terminal = {"result": "exit-code", "exit_code": os.CLD_EXITED, "exit_status": 1}
+    assert execution._result_status(None, None, {}, None, terminal, False) == "INTERRUPTED"
+
+
 def test_renderer_is_byte_equivalent_to_the_ordinary_renderer(executable):
     from forge_factory.lrtx.swe3_design import render_diagram
 
