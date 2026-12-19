@@ -350,7 +350,8 @@ def test_hello_poll_does_not_compete_for_the_worker_commit_lock(managed):
     assert outcome == {"status": "UNRESOLVED", "reason": "PREFLIGHT_SERVICE_HELLO_UNAVAILABLE"}
 
 
-def test_binding_waits_for_the_short_hello_commit_lock(managed, monkeypatch):
+@pytest.mark.parametrize("observation_s", [0, service.HELLO_WAIT_S + .2])
+def test_binding_waits_for_the_short_hello_commit_lock(managed, monkeypatch, observation_s):
     case = managed(absolute=True)
     observed = service._observe
     locked = threading.Event()
@@ -377,6 +378,8 @@ def test_binding_waits_for_the_short_hello_commit_lock(managed, monkeypatch):
 
     def hello_then_contended(launch, argv):
         proof = observed(launch, argv)
+        # A slow manager observation must not consume the separate lock handoff interval.
+        time.sleep(observation_s)
         thread = threading.Thread(target=competing_commit)
         threads.append(thread)
         thread.start()

@@ -17,7 +17,10 @@ from test_swe3_preflight_cohort import create_case
 
 @pytest.fixture
 def executable(create_case, request):
-    service.manager.manager_identity()
+    try:
+        service.manager.manager_identity()
+    except (OSError, Refused, subprocess.SubprocessError):
+        pytest.skip("Requires an isolated systemd user manager")
     from swe3_cpu_preflight import design
 
     fixture = os.environ.get("FORGE_HET_NATIVE_FIXTURE")
@@ -92,6 +95,47 @@ def test_real_managed_checker_resumes_same_order_and_matches_offline_report(exec
     with pytest.raises(Refused, match="LIFETIME_EXHAUSTED|ATTEMPT_OR_CHECK_LIMIT"):
         service.start_gated(*args, lifetime_ms=6000)
     assert report["model_calls"] == 0
+
+
+@pytest.mark.parametrize("executable", [{"attempts": 3, "checks": 10, "elapsed_ms": 54000}], indirect=True)
+def test_live_native_stage_lock_settles_stage_busy_and_keeps_checks_for_retry(executable):
+    from forge_factory.lrtx import swe3_preflight_progress as progress
+
+    case = executable
+    args = case.detail, case.output, case.authority
+    assert service.start_gated(*args, lifetime_ms=18000)["status"] == "BOUND"
+    assert _settle(case)["settlement"]["status"] == "BACKLOG"
+    # The native stage scope holds acceptance.lock for the whole stage. Hold it the same way.
+    with progress._native(case.detail) as native, native.lock("acceptance.lock", single_link=True):
+        assert service.start_gated(*args, lifetime_ms=18000)["status"] == "BOUND"
+        intent = tasks.read(case.root / cohort.STATE)["open_attempt"]
+        result_path = case.root / cohort.control_name(intent, cohort.RESULT)
+        until = time.monotonic() + 15
+        while time.monotonic() < until and not result_path.is_file():
+            time.sleep(.05)
+        result = tasks.read(result_path)
+        refused = None
+        while time.monotonic() < until and refused is None:
+            try:
+                assert service.settle_gated(case.detail, case.output)["status"] == "UNRESOLVED"
+            except progress.Busy as exc:
+                refused = exc
+            time.sleep(.05)
+        assert refused is not None and refused.lock_name == "acceptance.lock"
+    assert (result["status"], result["reason"]) == ("STAGE_BUSY", "PREFLIGHT_NATIVE_STAGE_BUSY:acceptance.lock")
+    assert result["evidence_sha256"] is None and result["attempt_sha256"] is None
+    busy = _settle(case)
+    assert busy["settlement"]["status"] == "STAGE_BUSY" and busy["settlement"]["terminal"]["exit_status"] == 0
+    state = tasks.read(case.root / cohort.STATE)
+    assert (state["attempts_reserved"], state["open_attempt"]) == (2, None)
+    assert not list((case.output / intent["order"]).glob("[0-9a-f]*.json"))
+    assert len(list((case.output / intent["order"] / "checks").glob("*.json"))) == 5
+    assert service.start_gated(*args, lifetime_ms=18000)["status"] == "BOUND"
+    final = _settle(case)
+    assert final["settlement"]["status"] == "PASS", final
+    state = tasks.read(case.root / cohort.STATE)
+    latest = tasks.read(case.root / cohort.control_name(state["settled"][2]["intent"], cohort.RESULT))
+    assert (latest["checked"], latest["cached"], latest["pending"]) == (5, 5, 0)
 
 
 def test_renderer_is_byte_equivalent_to_the_ordinary_renderer(executable):

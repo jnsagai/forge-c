@@ -30,6 +30,14 @@ class Unavailable(ValueError):
         super().__init__("SWE3_PRIVATE_PROGRESS_UNAVAILABLE")
 
 
+class Busy(Unavailable):
+    """The binding was verified, but another holder owns the named lock. Callers may retry later."""
+
+    def __init__(self, name):
+        super().__init__()
+        self.lock_name = name
+
+
 def _require_absolute(path):
     if not path.is_absolute() or ".." in path.parts or path.anchor != "/":
         raise Unavailable()
@@ -230,17 +238,17 @@ class Progress:
             retry = False
             while True:
                 if retry and time.monotonic() >= wait_until:
-                    raise Unavailable()
+                    raise Busy(name)
                 try:
                     fcntl.flock(handle, fcntl.LOCK_EX | flags)
                 except BlockingIOError as exc:
                     if wait_until is None or time.monotonic() >= wait_until:
-                        raise Unavailable() from exc
+                        raise Busy(name) from exc
                     retry = True
                     time.sleep(min(.025, max(0, wait_until - time.monotonic())))
                     continue
                 if retry and time.monotonic() >= wait_until:
-                    raise Unavailable()
+                    raise Busy(name)
                 break
             yield
 

@@ -20,6 +20,12 @@ MAX_JAR_BYTES = 64 * 1024 * 1024
 F_ADD_SEALS = getattr(fcntl, "F_ADD_SEALS", 1033)
 F_GET_SEALS = getattr(fcntl, "F_GET_SEALS", 1034)
 IMMUTABLE_SEALS = 0x0001 | 0x0002 | 0x0004 | 0x0008
+# A live native stage holds acceptance.lock for its whole run. A worker that cannot take it for a final
+# consistent snapshot settles STAGE_BUSY: no report is claimed, retained checks stay cached for a later attempt,
+# and the reservation still charges the attempt against the signed limits.
+STAGE_BUSY = "STAGE_BUSY"
+# Native publications hold the progress commit lock only while they replace status and history.
+PROGRESS_HANDOFF_S = 1.5
 
 
 def _authority_identity(authority_fd, snapshot):
@@ -170,7 +176,7 @@ class Store:
         scope_record = launch["settings"]["execute_scope"]
         acceptance = native.lock("acceptance.lock", blocking=False, single_link=True) if consistent else nullcontext()
         with service._owner_fence(native.detail, self.output, launch) as (authority_fd, operations), acceptance, \
-                native.lock(blocking=False, single_link=True):
+                native.lock(blocking=False, single_link=True, wait_until=time.monotonic() + PROGRESS_HANDOFF_S):
             for name, value in self.snapshot.items():
                 if cohort._read(authority_fd, name, optional=name == "revoked.txt") != value:
                     raise Refused("PREFLIGHT_EXECUTION_AUTHORITY_CHANGED")
@@ -304,11 +310,14 @@ def run(native, output, worker_fd, output_fd, launch, proof):
     with _renderer(execute_scope["toolchain"]) as renderer:
         store = Store(native, output, worker_fd, output_fd, launch, proof, renderer, snapshot)
         started = time.monotonic()
+        report = None
         try:
             report = _preflight(native.detail, output, 1, checks_per_cycle=intent["checks"], boundary=store.boundary, store=store)
             result = {"status": report["result"], "reason": None, "checked": len(report["rows"]), "cached": report.get("cached_checks", 0),
                       "pending": report["pending_checks"], "evidence_sha256": report.get("sha256"),
                       "input_sha256": report.get("input"), "attempt_sha256": None}
+        except progress.Busy as exc:
+            result = _stage_busy(exc)
         except (evidence.SnapshotChanged, Refused, OSError, RuntimeError, ValueError) as exc:
             status = "VERSION_CONFLICT" if isinstance(exc, evidence.SnapshotChanged) else "FAILED"
             reason = exc.code if isinstance(exc, Refused) else type(exc).__name__
@@ -325,22 +334,39 @@ def run(native, output, worker_fd, output_fd, launch, proof):
             store.mkdir(output / "attempts")
             store.write(output / "attempts" / f"{attempt_id}.json", {**body, "sha256": witness})
             result["attempt_sha256"] = witness
-        with store.fence(consistent=True) as (records, bound):
-            if result["status"] in evidence.COMPLETE:
-                from swe3_cpu_preflight import checkpoints
-
-                current = [(kind, name, evidence.identity(receipt))
-                           for kind, _, name, receipt in checkpoints(native.detail, native.order)]
-                measured = [(row["kind"], row["name"], row["input"]) for row in report["rows"]]
-                if current != measured:
-                    raise evidence.SnapshotChanged("PREFLIGHT_ARTIFACT_VERSION_CHANGED")
-            body = {**result, "launch_sha256": launch["sha256"], "invocation_sha256": bound["sha256"], "order": intent["order"]}
-            control_bytes = len(service._record_bytes(service.RESULT, body))
-            if cohort.execution_room(records, output_fd, intent, intent["order"], control_bytes,
-                                     committing=service.RESULT) > launch["storage_limit"]:
-                raise Refused("PREFLIGHT_EXECUTION_STORAGE_EXHAUSTED")
-            service._publish(worker_fd, records, service.RESULT, body, launch["storage_limit"], intent)
+        try:
+            _publish_result(store, native, output_fd, worker_fd, launch, result, report)
+        except progress.Busy as exc:
+            # Only a completed report needs the consistent snapshot. Claim nothing and record the busy stage.
+            if result["status"] not in evidence.COMPLETE or exc.lock_name != "acceptance.lock":
+                raise
+            _publish_result(store, native, output_fd, worker_fd, launch, _stage_busy(exc), None)
     return 0
+
+
+def _stage_busy(exc):
+    return {"status": STAGE_BUSY, "reason": f"PREFLIGHT_NATIVE_STAGE_BUSY:{exc.lock_name}", "checked": 0, "cached": 0,
+            "pending": 0, "evidence_sha256": None, "input_sha256": None, "attempt_sha256": None}
+
+
+def _publish_result(store, native, output_fd, worker_fd, launch, result, report):
+    intent = launch["intent"]
+    complete = result["status"] in evidence.COMPLETE
+    with store.fence(consistent=complete) as (records, bound):
+        if complete:
+            from swe3_cpu_preflight import checkpoints
+
+            current = [(kind, name, evidence.identity(receipt))
+                       for kind, _, name, receipt in checkpoints(native.detail, native.order)]
+            measured = [(row["kind"], row["name"], row["input"]) for row in report["rows"]]
+            if current != measured:
+                raise evidence.SnapshotChanged("PREFLIGHT_ARTIFACT_VERSION_CHANGED")
+        body = {**result, "launch_sha256": launch["sha256"], "invocation_sha256": bound["sha256"], "order": intent["order"]}
+        control_bytes = len(service._record_bytes(service.RESULT, body))
+        if cohort.execution_room(records, output_fd, intent, intent["order"], control_bytes,
+                                 committing=service.RESULT) > launch["storage_limit"]:
+            raise Refused("PREFLIGHT_EXECUTION_STORAGE_EXHAUSTED")
+        service._publish(worker_fd, records, service.RESULT, body, launch["storage_limit"], intent)
 
 
 def _validated_state(records, native):
@@ -384,7 +410,7 @@ def _result_status(native, output_fd, intent, result, terminal, requested):
             or terminal.get("exit_code") != os.CLD_EXITED or terminal.get("exit_status") != 0):
         return "INTERRUPTED"
     if result["status"] not in evidence.COMPLETE:
-        if result["status"] not in {"NO_READY_CHECKPOINTS", "BACKLOG", "FAILED", "VERSION_CONFLICT"}:
+        if result["status"] not in {"NO_READY_CHECKPOINTS", "BACKLOG", "FAILED", "VERSION_CONFLICT", STAGE_BUSY}:
             raise Refused("PREFLIGHT_EXECUTION_RESULT_INVALID")
         return result["status"]
     if any(not isinstance(result[key], str) or not re.fullmatch(r"[a-f0-9]{64}", result[key])

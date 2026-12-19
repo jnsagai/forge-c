@@ -21,7 +21,10 @@ from test_swe3_preflight_execution import _settle
 
 @pytest.fixture
 def managed_selection(create_case):
-    service.manager.manager_identity()
+    try:
+        service.manager.manager_identity()
+    except (OSError, Refused, subprocess.SubprocessError):
+        pytest.skip("Requires an isolated systemd user manager")
     from swe3_cpu_preflight import design
 
     def prepare(*, checks=3, attempts=3, cycle=1, render_archive=None, toolchain_jar=None):

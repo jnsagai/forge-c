@@ -311,8 +311,14 @@ def start_gated(detail, output, authority, *, lifetime_ms):
     return _bind(detail, output, authority, argv, launch)
 
 
+HELLO_WAIT_S = 1.5
+LOCK_HANDOFF_S = 1.5
+BIND_LIMIT_S = 8.0
+
+
 def _bind(detail, output, authority, argv, launch):
-    until = time.monotonic() + 1.5
+    started = time.monotonic()
+    until = started + HELLO_WAIT_S
     while time.monotonic() < until:
         # The worker publishes hello by atomic replacement. Observe without taking its commit lock.
         with progress._native(detail) as native, native.worker_output(output) as (fd, _):
@@ -329,9 +335,11 @@ def _bind(detail, output, authority, argv, launch):
     process = _observe(launch, argv)
     # HELLO is visible before the worker releases its short commit lock.
     # Finish the same bounded handshake while retaining the operations fence.
+    # The handoff interval starts after the manager observation, within a fixed total bound.
     # All authority and process checks still run before BOUND is published.
+    handoff = min(time.monotonic() + LOCK_HANDOFF_S, started + BIND_LIMIT_S)
     with (cohort._authorized(detail, output, authority, enrolling=False) as session,
-          session.locked(wait_until=until) as (now, issued)):
+          session.locked(wait_until=handoff) as (now, issued)):
         _future(launch)
         if session.manifest["schema"] not in cohort.SERVICE_MANIFEST_SCHEMAS or session.digest != launch["intent"]["cohort"]:
             raise Refused("PREFLIGHT_SERVICE_BINDING_CHANGED")
