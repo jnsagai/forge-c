@@ -291,8 +291,9 @@ def test_maintainer_admission_pins_explicit_role_inputs_without_inventing_compet
     ref = {'path': str(path), 'sha256': digest(value)}
     monkeypatch.setattr(authz, 'AUTH_DIR', tmp_path)
     allowed = SimpleNamespace(allow=True, code='AUTH_OK')
-    monkeypatch.setattr(authz, 'find', lambda *a, **k: allowed)
+    monkeypatch.setattr(authz, 'verify', lambda *a, **k: allowed)
     (tmp_path / 'fixture-maintenance-control.json').write_text(json.dumps({
+        'authorization_id': 'fixture-maintenance-control',
         'signed_runbook_ref': 'line-recovery-014:' + digest(value), 'expires_utc': '2099-01-01T00:00:00Z'}))
     monkeypatch.setenv('FORGE_DURABLE_AUTONOMY', '1')
     job = C.L.prepare(store, store.order(oid), aid, C.ROLE, C.M.case_dir(case['proposal_id']) / 'case.json',

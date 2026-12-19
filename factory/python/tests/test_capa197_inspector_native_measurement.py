@@ -62,6 +62,8 @@ def test_gateway_reserves_the_inspector_request_with_its_native_count(tmp_path, 
         reserved.append(measurement)
         raise Refused("STOP_AFTER_RESERVE_FIXTURE")
 
+    # The gateway checks the stored binding before it measures (private-product-reservation.md item 6).
+    monkeypatch.setattr(request_admission, "require_binding_access", lambda *_a, **_k: seen.append("binding-access"))
     monkeypatch.setattr(request_admission, "reserve", reserve)
     request = inspector_body()
     request["forge_execution"] = {"job_id": "fixture", "nonce": "n", "request_id": "r", "role": "swe1-inspector"}
@@ -70,3 +72,4 @@ def test_gateway_reserves_the_inspector_request_with_its_native_count(tmp_path, 
     assert reserved and reserved[0]["native_measured"] is True and reserved[0]["method"] == M.METHOD
     assert reserved[0]["input_tokens"] + OUTPUT_CAP <= CONTEXT
     assert "/chat/completions" not in seen
+    assert seen[0] == "binding-access"  # binding access is checked before the native measurement

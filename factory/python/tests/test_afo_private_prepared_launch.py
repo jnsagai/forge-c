@@ -100,6 +100,26 @@ def test_manifest_requires_workspace_manifest_hash(contract, manifest):
     assert tuple(contract.iter_errors(manifest))
 
 
+def _private_launch_environment(monkeypatch, tmp_path):
+    """Set the process environment that `_environment` and `_checkout` require, so the result does not depend on the
+    caller's shell: trusted PATH entries only (no relative, missing or symlinked directories such as a merged-usr
+    `/bin`), bytecode off with an empty private cache prefix outside the checkout, `GIT_OPTIONAL_LOCKS=0` as the only
+    `GIT_*` variable, and PYTHONPATH naming this checkout. The checkout itself must still be clean."""
+    import os
+    import sys
+    from pathlib import Path
+
+    entries = [e for e in os.environ.get("PATH", "").split(os.pathsep)
+               if e and Path(e).is_absolute() and Path(e).is_dir() and Path(e).resolve() == Path(e)]
+    monkeypatch.setenv("PATH", os.pathsep.join(dict.fromkeys(entries)))
+    monkeypatch.setattr(sys, "dont_write_bytecode", True)
+    monkeypatch.setattr(sys, "pycache_prefix", str(tmp_path / "bytecode"))
+    for key in [k for k in os.environ if k.startswith("GIT_")] + ["PYTHONHOME", "PYTHONSTARTUP", "PYTHONUSERBASE"]:
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GIT_OPTIONAL_LOCKS", "0")
+    monkeypatch.setenv("PYTHONPATH", str(REPO_ROOT / "factory/python"))
+
+
 @pytest.fixture
 def native_package(tmp_path, monkeypatch):
     import os
@@ -161,6 +181,7 @@ def native_package(tmp_path, monkeypatch):
                            "FORGE_OPERATIONS_INTENT": str(authority / "operations.json"),
                            "FORGE_LRTX_GATEWAY_URL": denied}.items():
             monkeypatch.setenv(key, value)
+        _private_launch_environment(monkeypatch, tmp_path)
         intent = Intent()
         epoch = intent.set("RUNNING", actor="fixture", reason="isolated intake", initialize=True)["epoch"]
         lock = authority / "operations.lock"

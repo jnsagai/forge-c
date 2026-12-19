@@ -13,7 +13,8 @@ from forge_factory.lrtx import stack as ST
 
 
 def test_stack_lock_refuses_a_raced_start_and_stop(tmp_path, monkeypatch):
-    s = {"root": tmp_path / "root"}
+    # stack.settings() always carries the profile; start/stop check the CPU private scope from it first.
+    s = {"root": tmp_path / "root", "profile": {"id": "local-rtx-v1"}}
     (s["root"] / "run").mkdir(parents=True)  # an initialised root (init creates run/)
     called = []
     monkeypatch.setattr(ST, "_locked_start", lambda s, recovery=False: called.append("start") or {"ok": 1})
@@ -28,7 +29,7 @@ def test_stack_lock_refuses_a_raced_start_and_stop(tmp_path, monkeypatch):
     assert called == []
     assert ST.start(s) == {"ok": 1} and ST.stop(s) == {"stopped": []} and called == ["start", "stop"]
     # a root that was never initialised (or is moved aside) is not created by the lock: start refuses it as before
-    bare = {"root": tmp_path / "bare"}
+    bare = {"root": tmp_path / "bare", "profile": {"id": "local-rtx-v1"}}
     ST.start(bare)
     assert not bare["root"].exists() and called[-1] == "start"
 
