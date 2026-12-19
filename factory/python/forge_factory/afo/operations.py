@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import tempfile
 import time
@@ -48,16 +49,27 @@ class Intent:
         self.path = Path(location) if location else path()
 
     @contextmanager
-    def lock(self, *, blocking=True):
+    def lock(self, *, blocking=True, dir_fd=None, lock_identity=None):
         if type(blocking) is not bool:
             raise Refused("OPERATIONS_LOCK_SELECTION_INVALID")
-        parent = self.path.parent
-        if not parent.is_dir() or parent.stat().st_uid != os.getuid() or parent.stat().st_mode & 0o022:
-            raise Refused("OPERATIONS_DIRECTORY_NOT_PRIVATE_OR_OWNED")
         lock = self.path.with_suffix(".lock")
-        if lock.is_symlink() or self.path.is_symlink():
-            raise Refused("OPERATIONS_SYMLINK_DENIED")
-        fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        if dir_fd is None:
+            parent = self.path.parent
+            if not parent.is_dir() or parent.stat().st_uid != os.getuid() or parent.stat().st_mode & 0o022:
+                raise Refused("OPERATIONS_DIRECTORY_NOT_PRIVATE_OR_OWNED")
+            if lock.is_symlink() or self.path.is_symlink():
+                raise Refused("OPERATIONS_SYMLINK_DENIED")
+            fd = os.open(lock, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        else:
+            parent = os.fstat(dir_fd)
+            if parent.st_uid != os.getuid() or stat.S_IMODE(parent.st_mode) != 0o700:
+                raise Refused("OPERATIONS_DIRECTORY_NOT_PRIVATE_OR_OWNED")
+            fd = os.open(lock.name, os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                    or info.st_nlink != 1 or (info.st_dev, info.st_ino) != lock_identity):
+                os.close(fd)
+                raise Refused("OPERATIONS_LOCK_IDENTITY_CHANGED")
         with os.fdopen(fd, "r+") as stream:
             try:
                 fcntl.flock(stream, fcntl.LOCK_EX | (0 if blocking else fcntl.LOCK_NB))
@@ -65,12 +77,21 @@ class Intent:
                 raise Refused("OPERATIONS_INTENT_BUSY") from None
             yield
 
-    def read(self):
+    def read(self, *, dir_fd=None):
         try:
-            st = self.path.stat()
-            if self.path.is_symlink() or st.st_uid != os.getuid() or st.st_mode & 0o077:
-                raise Refused("OPERATIONS_RECORD_NOT_PRIVATE_OR_OWNED")
-            rec = strict_json(self.path.read_bytes(), 65536)
+            if dir_fd is None:
+                st = self.path.stat()
+                if self.path.is_symlink() or st.st_uid != os.getuid() or st.st_mode & 0o077:
+                    raise Refused("OPERATIONS_RECORD_NOT_PRIVATE_OR_OWNED")
+                raw = self.path.read_bytes()
+            else:
+                fd = os.open(self.path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
+                with os.fdopen(fd, "rb") as handle:
+                    st = os.fstat(handle.fileno())
+                    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077 or st.st_nlink != 1:
+                        raise Refused("OPERATIONS_RECORD_NOT_PRIVATE_OR_OWNED")
+                    raw = handle.read(65537)
+            rec = strict_json(raw, 65536)
             if rec["mode"] not in MODES or type(rec["epoch"]) is not int or rec["epoch"] < 1:
                 raise ValueError
             return rec

@@ -106,11 +106,50 @@ def native_watchdog(db, rid):
 
 
 def record_native_gap(prior, fault):
+    """Record a native watchdog gap. Return a typed deferral when the sealed progress binding is unavailable."""
+    from forge_factory.lrtx import swe3_preflight_progress as preflight
+
     detail = prior / "detailed-design"
+    if not fault:
+        return None
+    try:
+        with preflight.transaction(detail) as progress:
+            _record_native_gap(progress, prior, fault)
+    except preflight.Unavailable as exc:
+        # The sealed binding could not be verified, or its commit lock file could not be opened.
+        # Nothing was replaced. transaction() waits for the commit lock, so contention never reaches here.
+        # Retrying does not clear this: every tick defers again until an operator repairs the binding
+        # (docs/omniverse2-heterogeneous-factory.md, "Native watchdog gaps and NATIVE_GAP_DEFERRED").
+        note = {"status": NATIVE_GAP_DEFERRED, "reason": str(exc), "work_order": prior.name,
+                "step": fault.get("step"), "native_event": fault.get("id")}
+        print(json.dumps(note, sort_keys=True), file=sys.stderr, flush=True)
+        return note
+    return None
+
+
+NATIVE_GAP_DEFERRED = "NATIVE_GAP_DEFERRED"
+
+
+def _durable_replace(path, value):
+    with NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as out:
+        json.dump(value, out)
+        out.flush()
+        os.fsync(out.fileno())
+    os.replace(out.name, path)
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def _record_native_gap(progress, prior, fault):
+    # A bound order is read and written through the directory opened by its verified binding.
+    detail = progress.detail if progress.fd is None else Path(f"/proc/self/fd/{progress.fd}")
     gap = detail / "offline_gap.json"
-    if not fault or (detail / "offline_review.json").is_file() or not (detail / "status.json").is_file():
+    if (detail / "offline_review.json").is_file() or not (status := progress.read("status.json")):
         return
-    order, status = read(detail / "order.json"), read(detail / "status.json")
+    order = progress.order if progress.order is not None else read(detail / "order.json")
     if order["work_order"] != prior.name or status.get("work_order") != prior.name or status.get("stage") != fault["step"]:
         return
     reason = "SWE3_NATIVE_WATCHDOG:" + fault["step"] + ":" + str(fault["idle_seconds"])
@@ -125,11 +164,11 @@ def record_native_gap(prior, fault):
             "frozen_baselines": sorted(p.name for p in (detail / "baselines").glob("*") if (p / "baseline.json").is_file()),
         })
     if status.get("state") == "RUNNING":
-        with NamedTemporaryFile(mode="w", dir=detail, delete=False) as out:
-            json.dump({**status, "state": "BLOCKED", "reason": reason, "at": fault["at"]}, out)
-            out.flush()
-            os.fsync(out.fileno())
-        os.replace(out.name, detail / "status.json")
+        blocked = {**status, "state": "BLOCKED", "reason": reason, "at": fault["at"]}
+        if progress.fd is None:
+            _durable_replace(detail / "status.json", blocked)
+        else:
+            progress.write_status(blocked)
 
 
 def matches_failure(detail, change, reason, native=None):
@@ -515,7 +554,8 @@ def intake(lane, supervisor, product):
             return "AWAITING_NATIVE_MODULE" if module else "AWAITING_NATIVE_PILOT"
         if row[0] == "failed":
             native = native_watchdog(db, rid)
-            record_native_gap(prior, native)
+            if record_native_gap(prior, native):
+                return NATIVE_GAP_DEFERRED
         if module and row[0] == "succeeded":
             order, verdict = reviewed_handoff(checked_source(lane, request["source"]), prior)
             if not module_accepted(order, verdict):
