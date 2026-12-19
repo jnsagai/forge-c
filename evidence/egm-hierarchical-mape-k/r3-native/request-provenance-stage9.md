@@ -382,3 +382,44 @@ A re-review held `38ff7c2c` because the new tie test passed on the old code. `a6
 - arm evidence publication;
 - model-bearing CPU generation;
 - EXP-001 efficacy.
+
+## C2a.6 read-only arm request accounting aggregation
+
+**Scope.** `native_experiment_accounting.observe_arm_requests(reader, root, manifest_ref, work_order, *, database_id)` is read-only. It aggregates one experimental arm's request accounting across every registered product job of the arm's order, including jobs refused before native submission. The [frozen C2a.6 contract revision 3](../../../specs/014-durable-local-autonomy/extensions/hierarchical-mape-k/native-experiment-accounting.md) gives the full algorithm.
+
+**Design:**
+- **Jobs that never started** are proven from the existing settlement evidence: the `LOCAL_LAUNCH_NOT_STARTED` proof, quiescence, a released lease, no request evidence, and an empty evidence directory.
+- **The binding owner** is the only job observed through C2a.5b, C2a.2 and C2a.4; each order has a single immutable durable binding.
+- **Note refusals** are cross-checked against the request rows (X0–X5).
+- **Counting.** Each request is counted once. Per-role totals keep measured, unknown and charged usage separate.
+- **Outcome.** ELIGIBLE, INCOMPLETE or INVALID, with typed reasons at arm and job level.
+- **Quality-first policy choices:**
+  - recovery attempts, never-dispatched settlements and non-product executions keep an arm INCOMPLETE;
+  - foreign requests, foreign executions and a foreign binding make it INVALID.
+
+**Review history.** The [Stage 9 report](c2a6-stage9/implementation_readiness_report.md) records each revision:
+- revision 1 (`d956e611`): both reviewers held it, with 9 Majors;
+- revision 2 (`ba5093e4`): the bounded re-audit held it, with 4 Majors;
+- revision 3 (`7e83c391`): resolves all of them and proceeds under the bounded rule.
+
+**Implementation.**
+- `3f6c1dda` adds the slice, with two behaviour-preserving refactors of frozen C2a.2 code (`_liveness`, `check_binding`/`BINDING_FIELDS`).
+- `9b2dda52` closes the coverage gaps the [source review](c2a6-stage9/source_review_report.md) found, which accepted both commits.
+- The implementer's mutation check disabled 33 individual checks one at a time, and every one was caught by its test.
+
+**Qualification.** The run used CPU cores 20–23, an empty `CUDA_VISIBLE_DEVICES`, and no model calls. The exact run on `9b2dda5280cd19a147442cabb77c029c59325f7f`:
+- the 12-file command passed 973/973 tests in 3140.0 s, with zero failures, errors or skips. It covers the C2a.5b file set plus `test_native_experiment_arm_requests.py` (106 tests);
+- the signed grouped experiment case took 1230.2 s;
+- JUnit `remote-c2a6--9b2dda52-20261219T033517Z.xml`, SHA-256 `4fc630395cc0440a2a83e31070a5b369150afa1c15a864091d489ac71d06190e`;
+- `validate_design` passed 15/15, and SDD-1 passed 14 requirements.
+
+**Not established.** This slice does not establish:
+- the oracle, timing and native handoff;
+- arm evidence publication and retention;
+- the once-per-arm source proof;
+- the comparison and the runner;
+- accounting for non-product jobs;
+- model-bearing CPU generation;
+- EXP-001 efficacy.
+
+The mission wrapper charge/reservation test discrimination is carried to the next slice.
