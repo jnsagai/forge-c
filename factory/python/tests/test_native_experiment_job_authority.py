@@ -415,8 +415,10 @@ def test_control_grant_is_checked_under_the_sending_role_model(fx, inspector_sen
 
 def test_tied_last_send_reports_the_lowest_request_id(fx):
     seal(fx)
-    tie = _stamp(fx.t0 + timedelta(minutes=3))
+    # The same instant written two ways: only the lowest-request-id rule reports request 2's string.
+    instant = fx.t0 + timedelta(minutes=3)
     first = _request(fx, 1, sent_at=_stamp(fx.t0 + timedelta(minutes=1)))[0]
-    later = sorted([_request(fx, 3, sent_at=tie)[0], _request(fx, 2, role="inspector", sent_at=tie)[0]])
-    assert first < later[0]
-    assert observe(fx)["sends"] == {"count": 3, "first": _stamp(fx.t0 + timedelta(minutes=1)), "last": tie}
+    low = _request(fx, 2, role="inspector", sent_at=_stamp(instant))[0]
+    high = _request(fx, 3, sent_at=instant.isoformat())[0]
+    assert first < low < high and _stamp(instant) != instant.isoformat()
+    assert observe(fx)["sends"] == {"count": 3, "first": _stamp(fx.t0 + timedelta(minutes=1)), "last": _stamp(instant)}
