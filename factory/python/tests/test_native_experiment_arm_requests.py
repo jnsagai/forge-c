@@ -220,6 +220,32 @@ def evidence_dir(f, jid):
                        + "-evidence/" + jid)
 
 
+TOTAL_KEYS = ("requests", "not_sent", "sent_measured", "sent_unknown", "effect_unproven", "input_tokens", "output_tokens",
+              "reported_tokens", "cached_tokens", "cached_unreported", "unknown_usage", "unknown_charged_tokens",
+              "unknown_unbounded", "reserved_tokens", "charged_tokens", "refusals", "refusal_codes",
+              "pre_registration_refusals", "notes_absent", "note_refusals", "note_transport_failures")
+
+
+def role_totals(**values):
+    """A complete expected role total: every key not given is zero (or no refusal codes)."""
+    assert set(values) <= set(TOTAL_KEYS)
+    return {key: values.get(key, {} if key == "refusal_codes" else 0) for key in TOTAL_KEYS}
+
+
+def all_totals(author, inspector):
+    """The expected "all" totals, summed here independently of the implementation."""
+    codes = dict(author["refusal_codes"])
+    for code, number in inspector["refusal_codes"].items():
+        codes[code] = codes.get(code, 0) + number
+    return {key: dict(sorted(codes.items())) if key == "refusal_codes" else author[key] + inspector[key]
+            for key in TOTAL_KEYS}
+
+
+def authority_sha(f):
+    raw = (native_experiment_authority.authority_directory(f.root, f.job) / "authority.json").read_bytes()
+    return hashlib.sha256(raw).hexdigest()
+
+
 # Tests -----------------------------------------------------------------------------------------------------------
 
 def test_01_baseline_aggregation_is_exact(fx):
@@ -249,6 +275,20 @@ def test_01_baseline_aggregation_is_exact(fx):
         "baseline", f.arm["work_order"], "READY_FOR_OFFLINE_REVIEW")
     assert result["attempts"] == [{"attempt_id": f.job["attempt_id"], "seq": 1, "state": "SUCCEEDED",
                                    "recovery_plan_id": None, "job_id": f.job["job_id"], "job_class": "OBSERVED"}]
+    # Every remaining output field, from values computed outside the aggregator.
+    measured = role_totals(requests=1, sent_measured=1, input_tokens=12, output_tokens=4, reported_tokens=16,
+                           cached_tokens=3, reserved_tokens=281, charged_tokens=16)
+    assert result["totals"] == {"author": measured, "inspector": measured, "all": all_totals(measured, measured)}
+    notes = accounting.observe_job_notes(f.root, f.arm["work_order"], projection)
+    assert set(job) == {"job_id", "attempt_id", "job_class", "binding_owner", "closure", "accounting_complete",
+                        "projection_sha256", "notes_sha256", "authority", "authority_sha256", "publication", "revoked",
+                        "launch_failure_type", "execution_sha256", "not_started_proof_sha256",
+                        "mission_reserved_tokens", "mission_charged_tokens", "reasons"}
+    assert (job["accounting_complete"], job["execution_sha256"], job["notes_sha256"], job["authority_sha256"]) == (
+        True, projection["execution_sha256"], digest(notes), authority_sha(f))
+    assert (job["publication"], job["revoked"], job["launch_failure_type"], job["not_started_proof_sha256"],
+            job["reasons"]) == ("CURRENT", [], None, None, [])
+    assert (result["note_entries"], result["note_bytes"], result["revoked"]) == (notes["entries"], notes["note_bytes"], [])
 
 
 def test_02_unknown_usage_keeps_the_charged_upper_bound(fx):
@@ -288,6 +328,9 @@ def test_04_second_attempt_refused_before_native_submission(fx, monkeypatch):
             job["mission_reserved_tokens"]) == (second.job_id, "NOT_STARTED", "WORKORDER_LAUNCH_FAILED", False,
                                                 f.job["reserved_tokens"])
     assert job["not_started_proof_sha256"] == digest(second.proof) and job["authority"] is None
+    assert (job["execution_sha256"], job["mission_charged_tokens"], job["accounting_complete"], job["closure"],
+            job["notes_sha256"], job["authority_sha256"], job["publication"], job["revoked"]) == (
+        digest(second.execution), f.job["reserved_tokens"], None, None, None, None, None, [])
     assert result["requests"] == expected
     jid = f.job["job_id"]
     assert (calls.authority, calls.requests, calls.notes, calls.not_started) == ([jid], [jid], [jid], [second.job_id])
@@ -448,18 +491,21 @@ CROSS_CHECK = {
     "X5-control-b": ({"kind": "refused"}, {**REVISE, "transport_failure": "TIMEOUT"}, []),
     "X5-control-c": ({"kind": "refused"}, {**REVISE, "refusal_code": "HTTP_500"}, []),
     "X5-control-d": ({"kind": "refused"}, {**REVISE, "refusal_code": "HTTP_400"}, []),
+    "X5-result": ({"kind": "refused", "fallback": "admission_wait_timeout"},
+                  {**WAITING, "refusal_code": "admission_wait_timeout"},
+                  ["NOTE_EFFECT_CONFLICT", "NOTE_REFUSAL_CONFLICT"]),
     "X5-status": ({"kind": "refused"}, {**REVISE, "refusal_code": "HTTP_429"}, ["NOTE_REFUSAL_CONFLICT"]),
-    "X5-fallback": ({"kind": "refused", "fallback": True}, {**REVISE, "refusal_code": "HTTP_429"}, []),
-    "X5-fallback-code": ({"kind": "refused", "fallback": True}, {**REVISE, "refusal_code": "9LIMIT.X"},
+    "X5-fallback": ({"kind": "refused", "fallback": "9LIMIT.X"}, {**REVISE, "refusal_code": "HTTP_429"}, []),
+    "X5-fallback-code": ({"kind": "refused", "fallback": "9LIMIT.X"}, {**REVISE, "refusal_code": "9LIMIT.X"},
                          ["NOTE_REFUSAL_CONFLICT"]),
 }
 
 
-def _fallback_code(f, request):
+def _fallback_code(f, request, code):
     with f.store.tx() as c:
         row = c.execute("SELECT kind,record FROM afo_execution_evidence WHERE job_id=? AND kind LIKE ?",
                         (f.job["job_id"], accounting.REFUSAL + request + ":%")).fetchone()
-    record = {**json.loads(row["record"]), "code": "9LIMIT.X"}
+    record = {**json.loads(row["record"]), "code": code}
     _update(f, "UPDATE afo_execution_evidence SET record=?, sha256=? WHERE job_id=? AND kind=?",
             canonical(record).decode(), digest(record), f.job["job_id"], row["kind"])
 
@@ -470,17 +516,17 @@ def test_12_typed_refusal_cross_check(fx, case):
     eligible_baseline(f)
     row, note, reasons = CROSS_CHECK[case]
     row = dict(row)
-    fallback = row.pop("fallback", False)
+    fallback = row.pop("fallback", None)
     request = _request(f, 3, sent_at=_stamp(f.t0 + timedelta(seconds=120)), **row)[0]
     if fallback:
-        _fallback_code(f, request)
+        _fallback_code(f, request, fallback)
     note = dict(note)
     _note(f, request, task="case-task", drop=note.pop("drop", ()), **note)
     result = arm(f)
     projected = next(item for item in result["requests"] if item["request_id"] == request)
     assert projected["note_outcome"] == "NOTED" and projected["reasons"] == []
     if fallback:
-        assert projected["refusal_code"] == "9LIMIT.X"
+        assert projected["refusal_code"] == fallback
     assert_reasons(result, reasons, "INVALID" if reasons else "ELIGIBLE", [reasons])
 
 
@@ -746,7 +792,10 @@ def test_26_pre_registration_refusal(fx):
 def test_27_not_started_owner_with_an_empty_evidence_directory(fx, monkeypatch):
     f = fx
     seal(f)
-    owner_not_started(f)
+    proof = owner_not_started(f)
+    with f.store.tx() as c:
+        record = json.loads(c.execute("SELECT record FROM afo_execution_liveness WHERE job_id=?",
+                                      (f.job["job_id"],)).fetchone()["record"])
     settle(f, attempt="FAILED")
     assert f.directory.is_dir() and not any(f.directory.iterdir())
     assert json.loads(Path(f.job["binding"]).read_bytes())["job_id"] == f.job["job_id"]
@@ -757,6 +806,9 @@ def test_27_not_started_owner_with_an_empty_evidence_directory(fx, monkeypatch):
     assert (job["job_class"], job["binding_owner"], job["launch_failure_type"], job["authority"]) == (
         "NOT_STARTED", True, "WORKORDER_LAUNCH_FAILED", None)
     assert result["requests"] == [] and result["publication"] is None
+    assert (job["execution_sha256"], job["not_started_proof_sha256"]) == (digest(record), digest(proof))
+    empty = role_totals()
+    assert result["totals"] == {"author": empty, "inspector": empty, "all": empty}
     assert (calls.authority, calls.requests, calls.notes, calls.not_started) == ([], [], [], [f.job["job_id"]])
 
 
@@ -884,3 +936,147 @@ def test_31_evidence_directory_custody(fx, monkeypatch, present, code):
 
     monkeypatch.setattr(accounting, "_not_started_job", spy)
     refused(code, lambda: arm(f))
+
+
+# Review follow-up (source review of 3f6c1dda): isolating tests and exact output fields ------------------------
+
+def test_32_exact_totals_with_every_counter_used(fx):
+    f = fx
+    eligible_baseline(f)
+    r3 = _request(f, 3, kind="refused")[0]
+    _note(f, r3, task="r3-task", result="REVISE", drop=("receipt_sha256",), refusal_code="CAPABILITY_LIMIT")
+    r4 = _request(f, 4, role="inspector", kind="refused")[0]
+    _note(f, r4, task="r4-task", result="REVISE", drop=("receipt_sha256",), transport_failure="TIMEOUT")
+    r5 = _request(f, 5, kind="reserved")[0]
+    _note(f, r5, task="r5-task", result="REVISE", drop=("receipt_sha256",), refusal_code="REQUEST_START_FENCED")
+    r6, ledger, _ = _request(f, 6, role="inspector", sent_at=_stamp(f.t0 + timedelta(seconds=120)))
+    ledger = {key: value for key, value in ledger.items() if key != "cached_tokens"}  # usage without a cached count
+    _update(f, "UPDATE afo_request_ledger SET record=? WHERE request_id=?", canonical(ledger).decode(), r6)
+    _note(f, r6, task="r6-task")
+    _request(f, 7, kind="pre")
+    r8 = _request(f, 8, role="inspector", kind="unknown", sent_at=_stamp(f.t0 + timedelta(seconds=200)))[0]
+    _note(f, r8, task="r8-task")
+    result = arm(f)
+    assert_reasons(result, ["PROVIDER_USAGE_UNKNOWN"], "INCOMPLETE", [["PROVIDER_USAGE_UNKNOWN"]])
+    # author: r1 measured, r3 measured refusal, r5 reserved never sent, r7 pre-registration refusal
+    author = role_totals(requests=4, not_sent=3, sent_measured=1, input_tokens=12, output_tokens=4, reported_tokens=16,
+                         cached_tokens=3, reserved_tokens=281 + 281, charged_tokens=16 + 281, refusals=2,
+                         refusal_codes={"CAPABILITY_LIMIT": 1, "FIXTURE_REFUSAL": 1}, pre_registration_refusals=1,
+                         note_refusals=2)
+    # inspector: r2 measured, r4 measured refusal (transport note), r6 measured without cached, r8 sent unknown
+    inspector = role_totals(requests=4, not_sent=1, sent_measured=2, sent_unknown=1, input_tokens=24, output_tokens=8,
+                            reported_tokens=32, cached_tokens=3, cached_unreported=1, unknown_usage=1,
+                            unknown_charged_tokens=281, reserved_tokens=3 * 281, charged_tokens=16 + 16 + 281,
+                            refusals=1, refusal_codes={"CAPABILITY_LIMIT": 1}, note_transport_failures=1)
+    assert result["totals"] == {"author": author, "inspector": inspector, "all": all_totals(author, inspector)}
+    job = result["jobs"][0]
+    projection = _observe(f)
+    assert (job["accounting_complete"], job["closure"], job["execution_sha256"]) == (
+        False, "CLOSED", projection["execution_sha256"])
+    assert job["notes_sha256"] == digest(accounting.observe_job_notes(f.root, f.arm["work_order"], projection))
+    assert job["authority_sha256"] == authority_sha(f)
+
+
+def test_33_exact_totals_with_closure_unproven(fx):
+    f = fx
+    eligible_baseline(f)
+    r3 = _request(f, 3, kind="unmeasured", pair=False)[0]  # registered, no ledger: an unbounded unknown
+    r4 = _request(f, 4, kind="reserved")[0]  # reserved, never sent: bounded by its charge
+    _clear_proof(f)
+    result = arm(f)
+    rows = {row["request_id"]: row for row in result["requests"]}
+    assert (rows[r3]["effect"], rows[r3]["charged_tokens"], rows[r4]["effect"], rows[r4]["charged_tokens"]) == (
+        "EFFECT_UNPROVEN", None, "EFFECT_UNPROVEN", 281)
+    author = role_totals(requests=3, sent_measured=1, effect_unproven=2, input_tokens=12, output_tokens=4,
+                         reported_tokens=16, cached_tokens=3, unknown_usage=2, unknown_charged_tokens=281,
+                         unknown_unbounded=1, reserved_tokens=281 + 281, charged_tokens=16 + 281)
+    inspector = role_totals(requests=1, sent_measured=1, input_tokens=12, output_tokens=4, reported_tokens=16,
+                            cached_tokens=3, reserved_tokens=281, charged_tokens=16)
+    assert result["totals"] == {"author": author, "inspector": inspector, "all": all_totals(author, inspector)}
+    job = result["jobs"][0]
+    assert (job["accounting_complete"], job["closure"], job["notes_sha256"], job["authority_sha256"]) == (
+        False, "UNPROVEN", None, None)
+    assert job["execution_sha256"] == _observe(f)["execution_sha256"]
+    expected = sorted({"AUTHORITY_UNVERIFIED", "NATIVE_CLOSURE_UNPROVEN", "PROVIDER_EFFECT_UNPROVEN"})
+    assert_reasons(result, expected, "INCOMPLETE", [expected])
+
+
+def _inference_holder(f, second):
+    with f.store.tx() as c:
+        c.execute("INSERT OR REPLACE INTO afo_resource_ownership VALUES (?,?,?,?)",
+                  ("inference", second.job_id, 1, canonical({"resource": "inference", "holder": second.job_id}).decode()))
+
+
+def _second_command(f, second, state, ack):
+    _update(f, "UPDATE afo_commands_outbox SET state=?,ack_ref=? WHERE command_id=?", state, ack, second.command)
+
+
+SUBCHECKS = {
+    "control-eligible": ({}, None, "NOT_STARTED", [], "ELIGIBLE"),
+    "check6-inference-holder": ({}, _inference_holder, "UNOBSERVED", ["JOB_UNOBSERVED"], "INCOMPLETE"),
+    "check7-attempt-succeeded": ({"attempt_state": "SUCCEEDED"}, None, "INVALID", ["JOB_OBSERVATION_INVALID"],
+                                 "INVALID"),
+    "check7-outbox-acked-only": ({}, lambda f, s: _second_command(f, s, "ACKED", None), "INVALID",
+                                 ["JOB_OBSERVATION_INVALID"], "INVALID"),
+    "check7-ack-ref-only": ({}, lambda f, s: _second_command(f, s, "QUARANTINED", "fabro_run:" + RUN), "INVALID",
+                            ["JOB_OBSERVATION_INVALID"], "INVALID"),
+    "check8-request-evidence": ({}, lambda f, s: job_event(f, s.job_id, accounting.METADATA + UNREGISTERED,
+                                                           {"request_id": UNREGISTERED}),
+                                "INVALID", ["JOB_OBSERVATION_INVALID"], "INVALID"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(SUBCHECKS))
+def test_34_not_started_subchecks(fx, case):
+    f = fx
+    eligible_baseline(f)
+    options, change, job_class, reasons, outcome = SUBCHECKS[case]
+    second = add_attempt(f, **options)
+    if change is not None:
+        change(f, second)
+    result = arm(f)
+    assert (result["jobs"][1]["job_id"], result["jobs"][1]["job_class"]) == (second.job_id, job_class)
+    assert_reasons(result, reasons, outcome, [[], reasons])
+
+
+def test_35_not_started_case_and_arm_are_compared(fx):
+    f = fx
+    baseline(f)
+    second = add_attempt(f)
+    identity = accounting.database_identity(f.root)
+    with ReadSnapshot(f.store.path, max_rows=200000, max_bytes=256 * 1024 * 1024) as reader:
+        connection = reader.connect()
+
+        def call(case_id, arm_name):
+            return accounting._not_started_job(reader, connection, accounting._Snapshot(f.root), f.root, second.job_id,
+                                               is_owner=False, case_id=case_id, arm_name=arm_name,
+                                               check=lambda: accounting._remaining(reader))
+
+        assert call(f.case["case_id"], "baseline")["failure_type"] == "WORKORDER_LAUNCH_FAILED"
+        refused(accounting.INVALID, lambda: call(f.doc["cases"][1]["case_id"], "baseline"))
+        refused(accounting.INVALID, lambda: call(f.case["case_id"], "candidate"))
+    assert accounting.database_identity(f.root) == identity
+
+
+def test_36_x5_requires_a_revise_result():
+    # The row's own code is admission_wait_timeout, so the note code is in X5's allowed set and X4 passes;
+    # X3 sees no gateway capture on this synthetic row. Only X5's REVISE requirement can refuse the pair.
+    measured_refusal = {"refusal_code": "admission_wait_timeout", "sender_receipt_sha256": "1" * 64,
+                        "gateway_receipt_sha256": None, "ledger_sha256": None, "effect": "NOT_SENT"}
+    note = {"result": "WAITING_FOR_GATEWAY", "refusal_code": "admission_wait_timeout", "transport_failure": None}
+    assert accounting._cross_check(measured_refusal, note) == {"NOTE_REFUSAL_CONFLICT"}
+    assert accounting._cross_check(measured_refusal, {**note, "result": "REVISE"}) == set()
+
+
+def test_37_authority_result_must_be_verified(fx, monkeypatch):
+    f = fx
+    eligible_baseline(f)
+    original = native_experiment_authority.observe_job_authority
+    monkeypatch.setattr(native_experiment_authority, "observe_job_authority",
+                        lambda *args, **kwargs: {**original(*args, **kwargs), "outcome": "UNVERIFIED"})
+    result = arm(f)
+    job = result["jobs"][0]
+    assert (job["job_class"], job["authority"], job["authority_sha256"], job["projection_sha256"]) == (
+        "INVALID", "INVALID", None, None)
+    assert_reasons(result, ["JOB_OBSERVATION_INVALID"], "INVALID", [["JOB_OBSERVATION_INVALID"]])
+    assert result["requests"] == [] and result["publication"] is None

@@ -967,6 +967,8 @@ def _native_job(reader, root, jid, *, order_id, ref, case, name, work_order, dat
             raise
         out["reasons"].add("AUTHORITY_UNVERIFIED")
     else:
+        if result["outcome"] != "VERIFIED":  # C2a.5b returns only VERIFIED; anything else is INVALID evidence
+            return {**out, "authority_state": "INVALID", "job_class": "INVALID", "reasons": {"JOB_OBSERVATION_INVALID"}}
         out.update(authority=result, authority_state="VERIFIED")
         projection = result["projection"]
     reasons = out["reasons"]
