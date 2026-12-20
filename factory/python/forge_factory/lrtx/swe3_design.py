@@ -2384,6 +2384,93 @@ def bound_amendment_identifier_case(code, draft, issues):
     return bind_draft_uspec_identifiers(draft, bindings)
 
 
+def bound_amendment_source_aliases(operation, code, draft, issues):
+    """Reuse exact delivered callback guard and null-member assignment evidence in an amendment."""
+    rows = draft.get("items", ())
+    if not code or code.get("locator", "").partition(":")[0] != operation or len(rows) != 1 or not issues:
+        return None
+    row, = rows
+    aliases = set()
+    for issue in issues:
+        match = re.fullmatch(r"SWE3_VENDOR_IDENTIFIER:([A-Za-z_]\w*):use the exact sealed C or architecture identifier", issue)
+        if not match:
+            return None
+        aliases.add(match[1])
+    source = strip_comments(code["text"])
+    delivered = {symbol for excerpt in (code, *code.get("support", ()))
+                 for symbol in C_IDENTIFIER.findall(strip_comments(excerpt["text"]))}
+    if aliases & delivered:
+        return None
+    def exact_guard(selector):
+        name = re.escape(selector)
+        expression = rf"(?:{name}[ \t]*==[ \t]*1|\([ \t]*{name}[ \t]*==[ \t]*1[ \t]*\))"
+        pattern = rf"(?m)^[ \t]*#[ \t]*if[ \t]+{expression}[ \t]*$"
+        return pattern if len(re.findall(pattern, source)) == 1 else None
+
+    def positive_guard(condition, spelling):
+        # A macro can be defined as zero. Only the exact enabled predicate establishes this branch.
+        name = re.escape(spelling)
+        return (C_IDENTIFIER.findall(condition).count(spelling) == 1
+                and not re.search(r"\bor\b|\|\||\bunless\b", condition, re.I)
+                and re.search(rf"(?:^|\b(?:where|if|and)\s+|,\s*){name}\s*"
+                              r"(?:==\s*1|is\s+defined\s+as\s+1)\b(?:$|\s+and\b|,)",
+                              condition) is not None)
+
+    def oracle_guard(spelling):
+        if spelling not in C_IDENTIFIER.findall(row["oracle"]):
+            return True
+        name = re.escape(spelling)
+        return (C_IDENTIFIER.findall(row["oracle"]).count(spelling) == 1
+                and not re.search(r"\bor\b|\|\||\bunless\b|\bnot\b", row["oracle"], re.I)
+                and re.match(rf"In a build with {name}\s*(?:==\s*1|is\s+defined\s+as\s+1)"
+                             r"\s+(?:assert|observe|call|invoke)\b", row["oracle"]) is not None)
+
+    bindings = {alias: exact for alias, exact in operation_macro_bindings(source, issues).items()
+                if (re.fullmatch(r"USE_(?:HAL|LL)_[A-Z0-9_]+_REGISTER_CALLBACKS", exact)
+                    and exact_guard(exact) and positive_guard(row["condition"], alias)
+                    and alias not in C_IDENTIFIER.findall(row["response"]) and oracle_guard(alias))}
+    if remaining := aliases - bindings.keys():
+        names = platform_hook_names(operation)
+        if not names:
+            return None
+        selector, symbol, alias = names
+        if remaining != {alias}:
+            return None
+        guard = exact_guard(selector)
+        branch = re.search(guard + r"\n([^#]*)^[ \t]*#else\b", source) if guard else None
+        if not branch:
+            return None
+        assignments = re.findall(
+            rf"\bif\s*\(\s*([A-Za-z_]\w*)->([A-Za-z_]\w*Callback)\s*==\s*NULL\s*\)\s*\{{\s*"
+            rf"\1->\2\s*=\s*{re.escape(symbol)}\s*;\s*\}}\s*\1->\2\s*\(\s*\1\s*\)\s*;",
+            branch[1],
+        )
+        if len(assignments) != 1:
+            return None
+        handle, member = assignments[0]
+        field = f"{handle}->{member}"
+        condition = C_IDENTIFIER.sub(lambda token: bindings.get(token[0], token[0]), row["condition"])
+        oracle = C_IDENTIFIER.sub(lambda token: bindings.get(token[0], token[0]), row["oracle"])
+        if (not positive_guard(condition, selector)
+                or not re.search(rf"\band\s+{re.escape(field)}\s+is\s+NULL\s*\.?$", condition)
+                or not re.fullmatch(rf"assign\s+(?:the\s+weak\s+default\s+)?{re.escape(alias)}\s+to\s+"
+                                    rf"{re.escape(field)}(?:\s+before\s+invoking\s+it)?\.?", row["response"].strip())
+                or not re.fullmatch(rf"In a build with {re.escape(selector)}\s*==\s*1\s+assert that "
+                                    rf"{re.escape(field)}\s+becomes\s+{re.escape(alias)}"
+                                    rf"(?:\s+and that {re.escape(alias)}\s*\(\s*{re.escape(handle)}\s*\)\s+runs)?\.?",
+                                    oracle.strip())
+                or alias in C_IDENTIFIER.findall(row["condition"])):
+            return None
+        bindings[alias] = symbol
+    editable = {"condition", "response", "oracle"}
+    used = {name for field in editable for name in C_IDENTIFIER.findall(row[field])}
+    protected = {name for field, value in row.items() if field not in editable
+                 for name in C_IDENTIFIER.findall(json.dumps(value))}
+    if set(bindings) != aliases or not aliases <= used or aliases & protected:
+        return None
+    return bind_draft_uspec_identifiers(draft, bindings)
+
+
 def bound_amendment_clause_join(operation, code, draft, issues):
     """Repair the punctuation of a complex EARS amendment while preserving its predicates."""
     if not draft.get("items") or not issues or any(not issue.startswith("SWE3_USPEC_FORM:complex:") for issue in issues):
@@ -2571,8 +2658,8 @@ def bound_ranged_operation_authority(bundle, operation, code, draft, issues):
     return result if not authority_issues({"authority": result}, code) else None
 
 
-def bound_ranged_authority_case(operation, code, draft, issues):
-    """Restore the case of the owning identifier in an otherwise exact authority locator."""
+def bound_ranged_authority_case(operation, code, draft, issues, *, bundle=None):
+    """Restore an owning identifier's case or an unambiguous lost separator in an exact authority locator."""
     if not code or not (authority := draft.get("authority")) or len(issues) != 1:
         return None
     location = re.fullmatch(r"([A-Za-z_]\w*):L(\d+)-L(\d+)", code["locator"])
@@ -2581,7 +2668,9 @@ def bound_ranged_authority_case(operation, code, draft, issues):
         return None
     alias = cited["symbol"]
     path = Path(code["path"])
-    if (alias == operation or alias.casefold() != operation.casefold()
+    same_spelling = alias.casefold() == operation.casefold()
+    unique_separator_correction = bundle is not None and unambiguous_operation_spelling(bundle, operation, code, alias)
+    if (alias == operation or not (same_spelling or unique_separator_correction)
             or cited["file"] not in {path.name, path.as_posix()} or (cited["start"], cited["end"]) != location.group(2, 3)
             or any(source["locator"].partition(":")[0] == alias for source in code.get("support", ()))
             or issues != authority_issues(draft, code)):
@@ -3500,6 +3589,17 @@ def reference_repair_scope(row, issues, register_fields=()):
     return scope
 
 
+def amendment_reference_retry_fields(draft, issues):
+    """Lock a single amended obligation when only its authority/oracle citations need repair."""
+    rows = draft.get("items", ()) if isinstance(draft, dict) else ()
+    if len(rows) != 1:
+        return ()
+    scope = reference_repair_scope(rows[0], issues)
+    if scope and scope.keys() <= {"authority", "oracle"} and all(names is None for names in scope.values()):
+        return tasks.SingleItemRetryFields("items", tuple(sorted(scope)))
+    return ()
+
+
 def identifier_changes_only(original, proposed, allowed):
     before, after = (re.split(r"(\b[A-Za-z_]\w*\b)", field) for field in (original, proposed))
     return len(before) == len(after) and all(
@@ -3595,6 +3695,17 @@ def unsupported_assertion_variant(row, material):
                r"(?:,\s*assert_param expands to L\d+)?\s*\))")
     cited = re.fullmatch(r"the build defines USE_FULL_ASSERT\s*\(assert_param expands per L(\d+) to the evaluating form\)",
                          guard, re.I)
+    compiled_variant = re.fullmatch(
+        r"assert_param\s+is\s+compiled\s+as\s+the\s+USE_FULL_ASSERT\s+variant", guard, re.I,
+    )
+    if compiled_variant:
+        definitions = assertions.get("definition_conditions", {})
+        enabled = [entry for entry in code.get("support", ()) if entry["locator"].startswith("assert_param:")
+                   and ("ifdef", "USE_FULL_ASSERT", "then") in map(
+                       tuple, definitions.get(f"{entry['path']}#{entry['locator']}", ()))
+                   and re.search(r"\bassert_failed\s*\(", strip_comments(entry["text"]))]
+        if len(enabled) != 1:
+            return None
     if cited:
         definitions = assertions.get("definition_conditions", {})
         if not any(
@@ -3604,9 +3715,34 @@ def unsupported_assertion_variant(row, material):
             for entry in code.get("support", ())
         ):
             return None
-    elif not re.fullmatch(variant, guard, re.I):
+    elif not compiled_variant and not re.fullmatch(variant, guard, re.I):
         return None
     response = row["response"].strip().rstrip(".")
+    if compiled_variant:
+        # The unselected handler-only action is recorded as applicability. Never assert that the
+        # handler aborts in the approved build or absorb another supported action.
+        handler = re.fullmatch(
+            r"(?:call|invoke)\s+assert_failed\s*\(\s*__FILE__\s*,\s*__LINE__\s*\)"
+            r"(?:\s+and\s+abort\s+before\s+any\s+return)?", response, re.I,
+        )
+        oracle = re.fullmatch(
+            r"In an assertion-enabled build\s+call(?:\s+(?P<call>[A-Za-z_]\w*))?\s+with\s+"
+            r"(?:an invalid instance|an Instance not in the (?:CPU )?(?:secure-state|non-secure-state) "
+            r"(?P<predicate>[A-Za-z_]\w*) list)\s*;\s*"
+            r"assert\s+assert_failed\s*\(\s*__FILE__\s*,\s*__LINE__\s*\)\s+is called"
+            r"(?:\s+and the process aborts(?:,\s+so (?P<returned>[A-Za-z_]\w*) never returns)?)?\.?",
+            row["oracle"].strip(), re.I,
+        )
+        owner = re.fullmatch(r"([A-Za-z_]\w*):L\d+-L\d+", code.get("locator", ""))
+        if (not handler or not oracle
+                or (oracle["call"] and (not owner or oracle["call"] not in {owner[1], owner[1].rsplit("_", 1)[-1]}))
+                or (oracle["returned"] and oracle["returned"] != oracle["call"])
+                or (oracle["predicate"] and not re.search(
+                    rf"\bassert_param\s*\(\s*{re.escape(oracle['predicate'])}\s*\(",
+                    strip_comments(code["text"]),
+                ))):
+            return None
+        response = re.sub(r"\s+and\s+abort\s+before\s+any\s+return$", "", response, flags=re.I)
     clean = strip_comments(code["text"])
     if (not re.fullmatch(r"(?:invoke|call|execute|terminate via)\s+(?:the\s+)?assert_failed\b[^.;\n]*", response, re.I)
             or re.search(r"\b(?:and|or)\b", response, re.I)
@@ -4027,7 +4163,9 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
 
             retry = {}
             if isinstance(runner, tasks.TaskRunner):
-                retry["verified_retry"] = lambda draft, pending: bound_ranged_authority_case(op, mat.get("code"), draft, pending)
+                retry["verified_retry"] = lambda draft, pending: bound_ranged_authority_case(
+                    op, mat.get("code"), draft, pending, bundle=bundle,
+                )
             fix = runner.perform(
                 "author",
                 f"attribute-uspec-{op}-{index}",
@@ -4399,8 +4537,10 @@ def spec_operation(runner, bundle, unit, op, design, repair=None):
                     sources.append(tasks.source("approved-architecture-scenario", scenario))
                 retry = {}
                 if isinstance(runner, tasks.TaskRunner):
+                    retry["retry_fields"] = amendment_reference_retry_fields
                     retry["verified_retry"] = lambda draft, pending: (
                         bound_amendment_identifier_case(mat.get("code"), draft, pending)
+                        or bound_amendment_source_aliases(op, mat.get("code"), draft, pending)
                         or bound_amendment_clause_join(op, mat.get("code"), draft, pending)
                         or bound_amendment_invocation_event(op, mat.get("code"), draft, pending)
                     )

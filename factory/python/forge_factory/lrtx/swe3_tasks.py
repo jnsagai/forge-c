@@ -66,6 +66,52 @@ def array(item, minimum=0):
     return {"type": "array", "minItems": minimum, "items": item}
 
 
+@dataclass(frozen=True)
+class SingleItemRetryFields:
+    """A field projection within one existing item; the other item fields remain byte-for-byte unchanged."""
+    container: str
+    fields: tuple[str, ...]
+
+
+def scoped_retry_fields(previous, schema, affected):
+    if not affected:
+        return ()
+    if isinstance(affected, SingleItemRetryFields):
+        values = previous.get(affected.container) if isinstance(previous, dict) else None
+        container = schema["properties"].get(affected.container, {})
+        item = container.get("items", {})
+        if (container.get("type") == "array" and item.get("type") == "object"
+                and isinstance(values, list) and len(values) == 1 and isinstance(values[0], dict)
+                and affected.fields and len(set(affected.fields)) == len(affected.fields)
+                and set(affected.fields) < item.get("properties", {}).keys()
+                and set(affected.fields) <= values[0].keys()):
+            return affected
+        return ()
+    return affected if set(affected) < schema["properties"].keys() else ()
+
+
+def scoped_retry_schema(schema, fields):
+    if isinstance(fields, SingleItemRetryFields):
+        properties = schema["properties"][fields.container]["items"]["properties"]
+        selected = obj(**{name: properties[name] for name in fields.fields})
+        return obj(**{fields.container: {**array(selected, minimum=1), "maxItems": 1}})
+    return obj(**{field: schema["properties"][field] for field in fields})
+
+
+def merge_scoped_retry(previous, reply, fields):
+    if not isinstance(reply, dict):
+        return None
+    if isinstance(fields, SingleItemRetryFields):
+        if set(reply) != {fields.container}:
+            return None
+        items = reply[fields.container]
+        if (not isinstance(items, list) or len(items) != 1 or not isinstance(items[0], dict)
+                or set(items[0]) != set(fields.fields)):
+            return None
+        return {**previous, fields.container: [{**previous[fields.container][0], **items[0]}]}
+    return {**previous, **reply} if set(reply) == set(fields) else None
+
+
 def source(path, value):
     data = value if isinstance(value, str) else canonical_json(value).decode()
     return {"path": path, "sha256": sha256_bytes(data.encode()), "text": data}
@@ -230,8 +276,10 @@ class TaskRunner:
                 }}
                 correction_criteria.append("Confirm the verified correction by returning the supplied field values exactly.")
             elif fields:
-                reply_schema = obj(**{field: schema["properties"][field] for field in fields})
+                reply_schema = scoped_retry_schema(schema, fields)
                 task_instructions += " Return only the named fields in the response schema. The factory preserves the remaining fields."
+                if isinstance(fields, SingleItemRetryFields):
+                    task_instructions += " Correct the exact source references for the supplied item. Preserve its existing observation and meaning."
             return structured.packet(
                 phase=PHASE,
                 role=agent,
@@ -243,7 +291,7 @@ class TaskRunner:
                 output_schema=reply_schema,
                 previous=None if verified else previous,
                 findings=issues,
-                output_reserve=min(reserve, 1500) if verified or confirmation else reserve,
+                output_reserve=min(reserve, 1500) if verified or confirmation or isinstance(fields, SingleItemRetryFields) else reserve,
                 sources_first=role == "inspector",
                 **({"keep_fixed": {"findings": sorted(fixed)}} if correcting and fixed else {}),
             )
@@ -357,11 +405,11 @@ class TaskRunner:
                     if correction not in attempted_corrections:
                         verified = correction, answer
             if role == "author" and retry_fields and previous is not None and issues and not (grant and "answer" in grant):
-                affected = retry_fields(previous, issues)
-                if affected and set(affected) < schema["properties"].keys():
-                    fields = affected
+                fields = scoped_retry_fields(previous, schema, retry_fields(previous, issues))
             p = first if n == 1 and previous is None and not grant else packet(previous, issues, retained, fields, verified)
-            budget = p["accounting"]["estimated_prompt_tokens"] + (min(reserve, 1500) if verified or confirmation else reserve)
+            budget = p["accounting"]["estimated_prompt_tokens"] + (
+                min(reserve, 1500) if verified or confirmation or isinstance(fields, SingleItemRetryFields) else reserve
+            )
             if budget > self.context:
                 raise ValueError(f"SWE3_REPARTITION_REQUIRED:{task}:{budget}")
             note = {"task": task, "role": agent, "model": model, "attempt": first_visit + n, "at": utc_now(), "key": key}
@@ -399,10 +447,9 @@ class TaskRunner:
                 issues = ["OUTPUT_TRUNCATED_AT_RESERVE"]
             reply = ans.get("doc")
             if not issues and fields and not verified:
-                if not isinstance(reply, dict) or set(reply) != set(fields):
+                reply = merge_scoped_retry(previous, reply, fields)
+                if reply is None:
                     issues = ["SWE3_SCOPED_RETRY_FIELDS:provide exactly the affected fields"]
-                else:
-                    reply = {**previous, **reply}
             previous = reply
             confirmed = confirmation or (verified[0] if verified else None)
             if not issues and confirmed:
