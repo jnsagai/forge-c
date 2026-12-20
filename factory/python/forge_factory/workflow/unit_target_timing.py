@@ -141,7 +141,7 @@ def declaration(ws):
     seen = set()
     for case in cases:
         if (not isinstance(case, dict) or set(case) != {"ut", "uspec", "function", "word_count", "expected_status"}
-                or not re.fullmatch(r"UT-\d{3}", str(case.get("ut")))
+                or not re.fullmatch(r"UT-\d{3,}", str(case.get("ut")))
                 or case.get("ut") not in tasks or case["ut"] in seen or case.get("function") not in FUNCTIONS
                 or case["expected_status"] != "HAL_OK"):
             raise TimingError("TARGET_TIMING_CASE_INVALID")

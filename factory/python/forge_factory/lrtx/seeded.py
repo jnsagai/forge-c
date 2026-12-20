@@ -161,7 +161,7 @@ def vacuous_test(ws: Path) -> str:
     p = ws / unit_test(ws)
     t = p.read_text()
     if p.suffix == ".cpp":  # owner 2026-11-03: every check of the first GoogleTest TEST becomes always true
-        h = re.search(r"\bTEST\s*\(\s*\w+\s*,\s*(UT_\d{3})\s*\)\s*\{", t)
+        h = re.search(r"\bTEST\s*\(\s*\w+\s*,\s*(UT_\d{3,})\s*\)\s*\{", t)
         if not h:
             raise ValueError("NO_MUTATION_SITE:vacuous_test")
         end = re.search(r"\n\}", t[h.end():])

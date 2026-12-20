@@ -1175,6 +1175,11 @@ function hallMilestones(hall) {
     });
   }
   const cells = new Map(hall.cells.map((cell) => [cell.id, cell]));
+  if (hall.id === "SWE.4" && cells.has("swe4-prepare")) {
+    const stages = ["prepare", "strategy", "specification", "specification_review", "implementation",
+      "implementation_review", "execution", "static_verification", "coverage_closure", "final_verification"];
+    return stages.map((stage) => measuredCellFraction(cells.get(`swe4-${stage}`)));
+  }
   if (!cells.has("author")) return [];
   const frozen = measuredCellFraction(cells.get("freeze"));
   const gate = cells.get("gate")?.bar;

@@ -27,8 +27,8 @@ PLAN = "workproducts/SWE.4/unit_test_plan.json"
 PLAN_MD = "workproducts/SWE.4/unit_test_plan.md"
 TRACE = "traceability/requirements_to_tests.csv"
 SCHEMA = "forge-c/swe4-unit-test-plan/1"
-MAX_UT = 999  # UT-nnn: three digits (swtrace and the result parsers read exactly three)
-UT_RX = re.compile(r"^UT-(\d{3})$")
+# UT identifiers retain their three-digit minimum width and may grow beyond 999.
+UT_RX = re.compile(r"^UT-(\d{3,})$")
 
 
 class PlanError(ValueError):
@@ -100,9 +100,6 @@ def build(ws: Path) -> dict:
     tasks, n = [], first
     for u in units:
         for s in u["specs"]:
-            if n > MAX_UT:
-                raise PlanError(f"SWE4_UT_ID_SPACE_EXHAUSTED (first {first}, {sum(len(x['specs']) for x in units)} "
-                                "USPEC items)")
             oracle = [r for r in s["swrs"] if r not in constraints]
             try:
                 target = specification_operation(u, s)

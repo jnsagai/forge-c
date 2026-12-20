@@ -33,6 +33,7 @@ Read-only input manifest for SWE.4: frozen SWE.3 baseline (source hash), SWE.1 r
 - `forge-docs-mcp.validate_artifact`
 - `forge-analysis-mcp.cppcheck`
 - `forge-analysis-mcp.clang_analyze`
+- `forge-tests-mcp.compile_unit`
 - `forge-tests-mcp.run_unit`
 - `forge-tests-mcp.llvm_coverage`
 - `forge-evidence-mcp.report_defect`
@@ -58,3 +59,7 @@ Output only valid JSON matching `specs/002-self-healing-factory/contracts/agent-
 ```
 
 Allowed statuses: `PASS`, `REWORK`, `BLOCKED`, `FAILED`. Use <=120 characters per issue. All detailed engineering rationale belongs in version-controlled workproducts, not the chat/log. Report `BLOCKED` if required facts, permissions, budgets or evidence are missing.
+
+## Staged unit verification (Feature 027)
+
+For the explicit staged route, follow the versioned task schema and exact scope. Test specifications use typed steps and source-cited expected results. Independent specification approval precedes implementation; compile-only evidence and independent implementation approval precede execution. Do not execute omitted, rejected or revised tests before reapproval. Preserve the accepted SWE.3 baseline. Report unavailable target or coverage evidence explicitly.

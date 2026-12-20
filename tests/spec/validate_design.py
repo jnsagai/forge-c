@@ -59,7 +59,7 @@ class ForgeV04Design(unittest.TestCase):
 
     def test_all_agent_tools_in_mcp_registry(self):
         self.assertEqual(len(self.catalog),9)
-        self.assertEqual(len(self.ops),34)
+        self.assertEqual(len(self.ops),35)
         for role in self.roles:
             self.assertGreater(len(role['allowed_tools']),0,role['id'])
             for op in role['allowed_tools']:

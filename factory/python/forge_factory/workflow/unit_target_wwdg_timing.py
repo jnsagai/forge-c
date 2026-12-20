@@ -151,7 +151,7 @@ def required_rows(ws):
     for row in rows:
         bound = [(u, item) for u, item in specs if item["id"] == row.get("uspec")]
         if (
-            not re.fullmatch(r"UT-(?!000)\d{3}", str(row.get("ut")))
+            not re.fullmatch(r"UT-(?!0+$)\d{3,}", str(row.get("ut")))
             or len(bound) != 1
             or len([r for r in all_rows if r.get("ut") == row["ut"] or r.get("uspec") == row["uspec"]]) != 1
             or row.get("behaviour") != behaviour

@@ -879,8 +879,6 @@ def _closure(ws: Path, model: str, budget: dict, recs: list, rel: str):
                 tried[key] = CLOSURE_ROUNDS + 1
                 continue
             tried[key] = tried.get(key, 0) + 1
-            if nxt > P.MAX_UT:
-                return res or cov, filed, recs, ["SWE4_UT_ID_SPACE_EXHAUSTED"]
             c = _closure_case(ws, g, f"UT-{nxt:03d}")
             nxt += 1
             rec = V.run_task(ws, PHASE, f"test:{c['ut']}", lambda fi, pr, c=c: closure_packet(ws, c, model, fi, pr),
