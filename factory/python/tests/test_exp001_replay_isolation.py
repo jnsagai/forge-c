@@ -184,3 +184,14 @@ def test_stage_binding_refuses_an_unapproved_absolute_interpreter(tmp_path, monk
     monkeypatch.setattr(X, "interpreter_identity", lambda *a: pytest.fail("unapproved interpreter executed"))
     with pytest.raises(Refused, match="INTERPRETER_COMMAND_MISMATCH"):
         X.bind_replay_interpreters(tmp_path, "/unapproved/python", initial=True)
+
+def test_affinity_allows_only_a_vanished_nonroot_descendant(tmp_path):
+    proc = fake_proc(tmp_path, {10: "4-23"}, {10: [11]})
+    assert X.affinity_guard([10], proc) == [10]
+    # An expected root's disappearance remains a confinement violation.
+    with pytest.raises(Refused, match="CPU_CONFINEMENT_VIOLATED"):
+        X.affinity_guard([10, 11], proc)
+    # A live process directory without readable status must also be refused.
+    (proc / "11").mkdir()
+    with pytest.raises(Refused, match="CPU_CONFINEMENT_VIOLATED"):
+        X.affinity_guard([10], proc)

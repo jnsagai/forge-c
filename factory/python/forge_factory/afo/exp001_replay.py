@@ -1462,12 +1462,20 @@ def process_tree(proc: Path, pids: list[int]) -> list[int]:
 def affinity_guard(pids: list[int], proc: Path = Path("/proc")) -> list[int]:
     """EXP-D21: every process of the tree has exactly `Cpus_allowed_list: 4-23`."""
     tree = process_tree(proc, pids)
+    checked = []
     for pid in tree:
-        status = (proc / str(pid) / "status").read_text()
+        directory = proc / str(pid)
+        try:
+            status = (directory / "status").read_text()
+        except FileNotFoundError:
+            if pid not in pids and not directory.exists():
+                continue  # a transient descendant exited before this snapshot could examine it
+            raise Refused("CPU_CONFINEMENT_VIOLATED", f"{pid}:unavailable") from None
         match = re.search(r"(?m)^Cpus_allowed_list:\s*(\S+)$", status)
         if not match or match[1] != CPU_SET:
             raise Refused("CPU_CONFINEMENT_VIOLATED", f"{pid}:{match[1] if match else '?'}")
-    return tree
+        checked.append(pid)
+    return checked
 
 
 def nvidia_fd_guard(pids: list[int], proc: Path = Path("/proc")) -> None:
@@ -2469,7 +2477,8 @@ class Pacer:
         record = {"memory_events": self.guard.memory_events()}
         monitor = getattr(self.guard, "monitor", None)
         if monitor is not None:
-            base, recent = monitor()
+            # check() has already made the single authoritative production observation for this tick.
+            base, recent = getattr(monitor, "sample", ({}, {}))
             record["production"] = {"order": getattr(monitor, "order", None),
                                     "pause_reason": getattr(monitor, "pause_reason", None),
                                     "baselined_kinds": len(base),
@@ -2493,9 +2502,10 @@ class Pacer:
                 raise self.sample_error
             if self.last_sample is None or now - self.last_sample >= MONITOR_INTERVAL_S:
                 try:
+                    ready = self.ready()
                     self.sample()
                     self.last_sample = now
-                    return self.ready()
+                    return ready
                 except Exception as exc:
                     self.sample_error = exc
                     raise
@@ -2614,7 +2624,8 @@ def h9_shape_matches(item: dict, rendered: list[dict], unit: dict, operation: st
     return item == expected
 
 
-def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None, targets=(), fit=None) -> dict:
+def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None, targets=(), fit=None,
+            work=nullcontext) -> dict:
     """Rules 6-10 for one rule-1-5-eligible capture; the first that fails gives the code. `harness(revision_key,
     job)` runs the Rp harness (`rp` or `rv`); `fit(body, role)` measures a body on the running CPU worker and returns
     its native `measured_input` (rule 9 and the Inspector fit) or raises Refused."""
@@ -2627,59 +2638,65 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
         rebuilt = harness("rp", {**job, "kind": "rebuild_author"})
     except Refused as exc:
         return done("BUNDLE_UNREBUILDABLE", reason=exc.detail or exc.code)
-    if not r1_holds(rebuilt, capture):  # rule 6
-        return done("BUNDLE_UNREBUILDABLE", reason="R1")
-    out["r1_verified"] = True
-    reply = capture.get("reply") or {}
+    with work():
+        if not r1_holds(rebuilt, capture):  # rule 6
+            return done("BUNDLE_UNREBUILDABLE", reason="R1")
+        out["r1_verified"] = True
+        reply = capture.get("reply") or {}
     try:
         scored = harness("rp", {**job, "kind": "rebuild_author", "reply_text": reply.get("text", ""),
                                 "finish_reason": reply.get("finish_reason")})
     except Refused as exc:
         return done("BUNDLE_UNREBUILDABLE", reason=exc.detail or exc.code)
-    if scored.get("input_hash") != rebuilt["input_hash"] or not g_calibrated(scored, note):  # rule 7 (R6)
-        return done("BUNDLE_UNREBUILDABLE", reason="R6", g=scored.get("g"), issues=scored.get("issues"))
-    out["r6_verified"] = True
-    control = json.dumps(capture["request"]).encode()
-    try:  # rule 8 (R3)
-        span = instruction_span(control, row["op"], rebuilt["instructions"])
-    except Refused as exc:
-        return done("INSTRUCTION_SPAN_INVALID", reason=exc.detail or exc.code)
-    out.update(span_c=list(span), note_sha256=digest(note), rendered=scored.get("rendered", []),
-               answer_only_text_sha256=hashlib.sha256(reply.get("text", "").encode()).hexdigest())
-    if rv is None:
-        return done("INSTRUCTION_SPAN_INVALID", reason="R4_MISSING")
+    with work():
+        if scored.get("input_hash") != rebuilt["input_hash"] or not g_calibrated(scored, note):  # rule 7 (R6)
+            return done("BUNDLE_UNREBUILDABLE", reason="R6", g=scored.get("g"), issues=scored.get("issues"))
+        out["r6_verified"] = True
+        control = json.dumps(capture["request"]).encode()
+        try:  # rule 8 (R3)
+            span = instruction_span(control, row["op"], rebuilt["instructions"])
+        except Refused as exc:
+            return done("INSTRUCTION_SPAN_INVALID", reason=exc.detail or exc.code)
+        out.update(span_c=list(span), note_sha256=digest(note), rendered=scored.get("rendered", []),
+                   answer_only_text_sha256=hashlib.sha256(reply.get("text", "").encode()).hexdigest())
+        if rv is None:
+            return done("INSTRUCTION_SPAN_INVALID", reason="R4_MISSING")
     # R4 at Rv: the rebuilt variant packet equals the spliced control (wording-only).
     try:
         variant = harness("rv", {**job, "kind": "rebuild_author"})
-        spliced, span_v = variant_body(control, span, variant["instructions"])
+        with work():
+            spliced, span_v = variant_body(control, span, variant["instructions"])
     except Refused as exc:
         return done("INSTRUCTION_SPAN_INVALID", reason="R4:" + (exc.detail or exc.code))
-    if variant["body"].encode() != spliced:
-        return done("INSTRUCTION_SPAN_INVALID", reason="R4")
-    out.update(span_v=list(span_v), variant_body_sha256=hashlib.sha256(spliced).hexdigest())
-    if fit is None:
-        return done("M0_NOT_RUN", reason="FIT_NOT_MEASURED")
+    with work():
+        if variant["body"].encode() != spliced:
+            return done("INSTRUCTION_SPAN_INVALID", reason="R4")
+        out.update(span_v=list(span_v), variant_body_sha256=hashlib.sha256(spliced).hexdigest())
+        if fit is None:
+            return done("M0_NOT_RUN", reason="FIT_NOT_MEASURED")
     try:  # rule 9
         measured = fit(control, "author")
     except Refused as exc:
         return done("CONTEXT_DOES_NOT_FIT", reason=exc.detail or exc.code)
-    if measured + C_FLOOR > CONTEXT:
-        return done("CONTEXT_DOES_NOT_FIT", measured_input=measured)
-    out["measured_input"] = measured
-    candidates = list(targets)
-    if not candidates:  # rule 10
-        return done("INSPECTION_TARGET_ABSENT")
-    spec, at, name, target, item, target_sha256 = candidates[0]
-    if not h9_shape_matches(item, out["rendered"], job.get("unit"), row["op"]):
-        return done("INSPECTION_UNREBUILDABLE", reason="H9_SHAPE")
+    with work():
+        if measured + C_FLOOR > CONTEXT:
+            return done("CONTEXT_DOES_NOT_FIT", measured_input=measured)
+        out["measured_input"] = measured
+        candidates = list(targets)
+        if not candidates:  # rule 10
+            return done("INSPECTION_TARGET_ABSENT")
+        spec, at, name, target, item, target_sha256 = candidates[0]
+        if not h9_shape_matches(item, out["rendered"], job.get("unit"), row["op"]):
+            return done("INSPECTION_UNREBUILDABLE", reason="H9_SHAPE")
     try:
         rebuilt_i = harness("rp", {**job, "kind": "rebuild_inspector", "spec": spec, "item": item, "guided": True})
     except Refused as exc:
         return done("INSPECTION_UNREBUILDABLE", reason=exc.detail or exc.code)
-    if not r1_holds(rebuilt_i, target):
-        return done("INSPECTION_UNREBUILDABLE", reason="H9")
-    out["h9"] = {"spec": spec, "capture_sha256": target_sha256, "file": name, "at": at,
-                 "rendered_shape_sha256": digest(item)}
+    with work():
+        if not r1_holds(rebuilt_i, target):
+            return done("INSPECTION_UNREBUILDABLE", reason="H9")
+        out["h9"] = {"spec": spec, "capture_sha256": target_sha256, "file": name, "at": at,
+                     "rendered_shape_sha256": digest(item)}
     try:
         out["h9"]["measured_input"] = fit(json.dumps(target["request"]).encode(), "inspector")
     except Refused as exc:
@@ -2777,25 +2794,27 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
             job = {"order_dir": str(order_dir), "design_receipt": str(design_file), "unit": unit, "op": row["op"],
                    "workspace": str(root / "rp-ws" / order), "run": str(root / "rp-runs/m0" / row["capture_sha256"][:16])}
         item = m0_item(row, capture, note, harness=run, job=job, rv="rv" if "rv" in clones else None,
-                       targets=targets.get(row["op"], ()), fit=fit)
-        if first and require_preseal:
-            # EXP-D19 applies to the designated r24 control; another order's failed item is local.
-            if not item.get("r1_verified") or not item.get("r6_verified"):
-                record["preseal"] = {"code": "R1_PRESEAL_FAILED", "capture_sha256": row["capture_sha256"]}
-            else:
-                record["preseal_proof"] = {"capture_sha256": row["capture_sha256"],
-                                            "r1_verified": True, "r6_verified": True}
-        first = False
-        row["code"] = item["code"]
-        immutable_json(root / "m0" / order / f"{row['capture_sha256']}.json", item)
-        record["items"].append({"capture_sha256": row["capture_sha256"], "code": item["code"]})
-    if require_preseal and first:
-        record["preseal"] = {"code": "R1_PRESEAL_FAILED", "capture_sha256": None}
-    for row in rows:
-        record["codes"][row["code"]] = record["codes"].get(row["code"], 0) + 1
-    record["population"] = [{key: row[key] for key in ("capture_sha256", "file", "code")} for row in rows]
-    immutable_json(root / "m0" / f"{order}.json", record)
-    return record
+                       targets=targets.get(row["op"], ()), fit=fit, work=work)
+        with work():
+            if first and require_preseal:
+                # EXP-D19 applies to the designated r24 control; another order's failed item is local.
+                if not item.get("r1_verified") or not item.get("r6_verified"):
+                    record["preseal"] = {"code": "R1_PRESEAL_FAILED", "capture_sha256": row["capture_sha256"]}
+                else:
+                    record["preseal_proof"] = {"capture_sha256": row["capture_sha256"],
+                                                "r1_verified": True, "r6_verified": True}
+            first = False
+            row["code"] = item["code"]
+            immutable_json(root / "m0" / order / f"{row['capture_sha256']}.json", item)
+            record["items"].append({"capture_sha256": row["capture_sha256"], "code": item["code"]})
+    with work():
+        if require_preseal and first:
+            record["preseal"] = {"code": "R1_PRESEAL_FAILED", "capture_sha256": None}
+        for row in rows:
+            record["codes"][row["code"]] = record["codes"].get(row["code"], 0) + 1
+        record["population"] = [{key: row[key] for key in ("capture_sha256", "file", "code")} for row in rows]
+        immutable_json(root / "m0" / f"{order}.json", record)
+        return record
 
 
 def unit_cgroup(proc: Path = Path("/proc")) -> Path:
@@ -2872,24 +2891,28 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
     sampler = asyncio.create_task(periodic_samples(pacer, done))
     try:
         async with workers.running():
-            await start_lifetime(root, k, workers, workers.instance, guard)
-            with pacer.sampling_guard:
-                pacer.loading = False
-                pacer.work_inflight = False
-            await asyncio.to_thread(pacer.wait)
+            try:
+                await start_lifetime(root, k, workers, workers.instance, guard)
+                with pacer.sampling_guard:
+                    pacer.loading = False
+                    pacer.work_inflight = False
+                await asyncio.to_thread(pacer.wait)
 
-            def fit(body: bytes, role: str) -> int:
-                with pacer.work():
-                    cap = C_A_MIN if role == "author" else C_I
-                    _, measured, _ = asyncio.run_coroutine_threadsafe(transform(workers, clients, body, cap), loop).result()
-                    return measured["input_tokens"]
+                def fit(body: bytes, role: str) -> int:
+                    with pacer.work():
+                        cap = C_A_MIN if role == "author" else C_I
+                        _, measured, _ = asyncio.run_coroutine_threadsafe(transform(workers, clients, body, cap), loop).result()
+                        return measured["input_tokens"]
 
-            for order in config["orders"]:
-                variant = config["variants"][order]
-                await asyncio.to_thread(run_m0, root, order, lane=Path(config["lane"]), state=Path(config["state"]),
-                                        rp_py=config["rp_py"], variant_repo=Path(variant[0]),
-                                        variant_revision=variant[1], fit=fit, t0=t0, variant_record=variant_record,
-                                        require_preseal=order == preseal_order, work=pacer.work)
+                for order in config["orders"]:
+                    variant = config["variants"][order]
+                    await asyncio.to_thread(run_m0, root, order, lane=Path(config["lane"]), state=Path(config["state"]),
+                                            rp_py=config["rp_py"], variant_repo=Path(variant[0]),
+                                            variant_revision=variant[1], fit=fit, t0=t0, variant_record=variant_record,
+                                            require_preseal=order == preseal_order, work=pacer.work)
+            finally:
+                done.set()
+                await sampler  # worker PID inventory must stay live until the sampler has stopped
     finally:
         with pacer.sampling_guard:
             pacer.loading = False

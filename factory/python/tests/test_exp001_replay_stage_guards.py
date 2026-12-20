@@ -349,6 +349,9 @@ def test_m0_samples_while_workers_load_and_checks_before_rebuild(tmp_path, monke
             assert "sample-loading" in events
             events.append("load-end")
             yield
+            events.append("teardown-start")
+            await asyncio.sleep(.05)
+            events.append("teardown-end")
 
     class Guard:
         def __init__(self, root, **kwargs):
@@ -366,6 +369,7 @@ def test_m0_samples_while_workers_load_and_checks_before_rebuild(tmp_path, monke
             pass
 
         def check(self, *, confinement=True):
+            assert "teardown-start" not in events, "sampler checked a shutting-down worker"
             events.append("check-idle" if confinement else "sample-loading")
             return []
 
@@ -390,4 +394,5 @@ def test_m0_samples_while_workers_load_and_checks_before_rebuild(tmp_path, monke
         "orders": ["fixture-24"], "preseal_order": "fixture-24", "t0": "2026-01-01T00:00:00Z",
         "variants": {"fixture-24": ["/fixture", "a" * 40]}, "variant_record": "/fixture/record.json",
         "variant_record_sha256": "b" * 64, "variant_appendix": "/fixture/appendix.md", "rp_py": "/fixture/python"}))
-    assert events[-1] == "rebuild"
+    assert events.index("rebuild") < events.index("teardown-start")
+    assert events[-1] == "teardown-end"

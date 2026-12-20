@@ -726,3 +726,38 @@ def test_periodic_failure_is_latched_before_next_work_admission(tmp_path):
     with pytest.raises(X.RetireLifetime) as exc:
         pacer.ready()
     assert exc.value is failure
+
+def test_single_periodic_observation_latches_transient_incomplete_read(tmp_path):
+    proc, cgroup = _host(tmp_path)
+    guard = _guard(tmp_path, cgroup=cgroup, proc=proc)
+
+    class Monitor:
+        order = "WO-FIXTURE-27"
+        pause_reason = None
+        sample = ({}, {})
+        calls = 0
+
+        def __call__(self):
+            self.calls += 1
+            self.pause_reason = "PRODUCTION_MONITOR_INCOMPLETE" if self.calls == 1 else None
+            return self.sample
+
+    monitor = Monitor()
+    guard.monitor = monitor
+
+    def check():
+        monitor()
+        return [monitor.pause_reason] if monitor.pause_reason else []
+
+    guard.check = check
+    now = [0.]
+    pacer = X.Pacer(guard, clock=lambda: now[0])
+    assert pacer.tick() is False and monitor.calls == 1
+    assert pacer.paused_since == 0.
+    now[0] = 600
+    assert pacer.tick() is False and monitor.calls == 2
+    assert pacer.clear_since == 600.
+    now[0] = 2399
+    assert pacer.ready() is False
+    now[0] = 2400
+    assert pacer.ready() is True
