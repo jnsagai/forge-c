@@ -398,7 +398,11 @@ def _m0(tmp_path, **over):
     instructions = ("Specify HAL_FAKE_Op for the downstream unit-test author. Use typed clauses. "
                     "Write requirements in EARS form.")
     calls = []
-    item = {"operation": "HAL_FAKE_Op"}
+    rendered = {"statement": "The HAL_FAKE_Op function shall return.", "authority": "fixture",
+                "oracle": "returns", "requirements": []}
+    unit = {"id": "SWU-X", "operations": [{"operation": "HAL_FAKE_Op", "scenario": "fixture-scenario"}]}
+    item = {**rendered, "unit": unit["id"], "operation": "HAL_FAKE_Op", "scenario": "fixture-scenario",
+            "relation": "ARCHITECTURE_REFINEMENT", **over.get("shape", {})}
     target = {"input_hash": "9" * 64, "request": {"messages": [{"role": "user", "content": "inspect"}]}}
 
     def harness(key, job):
@@ -406,7 +410,7 @@ def _m0(tmp_path, **over):
         if job["kind"] == "rebuild_inspector":
             return {"input_hash": "9" * 64, "body": json.dumps(target["request"]), **over.get("inspector", {})}
         out = {"input_hash": capture["input_hash"], "body": body, "instructions": instructions,
-               "g": "VALID", "issues": [], "rendered": ["x"]}
+               "g": "VALID", "issues": [], "rendered": [rendered]}
         if key == "rv":
             variant = "Specify HAL_FAKE_Op precisely. Write requirements in EARS form."
             spliced, _ = X.variant_body(body.encode(), X.instruction_span(body.encode(), "HAL_FAKE_Op", instructions),
@@ -417,7 +421,7 @@ def _m0(tmp_path, **over):
     row = {"capture_sha256": "a" * 64, "file": "c.json", "op": "HAL_FAKE_Op"}
     note = {"result": "VALID", "issues": [], "packet": capture["input_hash"]}
     targets = over.get("targets", [("USPEC-X-1-1", "2026", "i.json", target, item, "b" * 64)])
-    out = X.m0_item(row, capture, note, harness=harness, job={}, rv="rv", targets=targets,
+    out = X.m0_item(row, capture, note, harness=harness, job={"unit": unit}, rv=over.get("rv_key", "rv"), targets=targets,
                     fit=over.get("fit", lambda body, role: 9000))
     return out, calls
 
@@ -426,7 +430,10 @@ def test_m0_item_eligible_runs_r1_r6_r3_r4_fit_and_h9(tmp_path):
     out, calls = _m0(tmp_path)
     assert out["code"] == "ELIGIBLE" and out["measured_input"] == 9000
     assert out["h9"] == {"spec": "USPEC-X-1-1", "capture_sha256": "b" * 64, "file": "i.json", "at": "2026",
-                         "measured_input": 9000}
+                         "measured_input": 9000, "rendered_shape_sha256": X.digest({
+                             "statement": "The HAL_FAKE_Op function shall return.", "authority": "fixture",
+                             "oracle": "returns", "requirements": [], "unit": "SWU-X",
+                             "operation": "HAL_FAKE_Op", "scenario": "fixture-scenario", "relation": "ARCHITECTURE_REFINEMENT"})}
     assert [c[:2] for c in calls] == [("rp", "rebuild_author"), ("rp", "rebuild_author"), ("rv", "rebuild_author"),
                                       ("rp", "rebuild_inspector")]
 
@@ -436,6 +443,10 @@ def test_m0_item_eligible_runs_r1_r6_r3_r4_fit_and_h9(tmp_path):
     ({"rp": {"g": "REVISE"}}, "BUNDLE_UNREBUILDABLE", "R6"),
     ({"rp": {"instructions": "not in the body"}}, "INSTRUCTION_SPAN_INVALID", None),
     ({"rv": {"body": "{}"}}, "INSTRUCTION_SPAN_INVALID", "R4"),
+    ({"rv_key": None}, "INSTRUCTION_SPAN_INVALID", "R4_MISSING"),
+    ({"fit": None}, "M0_NOT_RUN", "FIT_NOT_MEASURED"),
+    ({"shape": {"oracle": "different"}}, "INSPECTION_UNREBUILDABLE", "H9_SHAPE"),
+    ({"shape": {"unit": "SWU-OTHER"}}, "INSPECTION_UNREBUILDABLE", "H9_SHAPE"),
     ({"fit": lambda body, role: X.CONTEXT}, "CONTEXT_DOES_NOT_FIT", None),
     ({"targets": []}, "INSPECTION_TARGET_ABSENT", None),
     ({"inspector": {"input_hash": "0" * 64}}, "INSPECTION_UNREBUILDABLE", "H9"),
@@ -455,12 +466,13 @@ def test_m0_h9_targets_take_first_visit_inspector_captures_by_operation():
                            "request": {"messages": [{"role": "system", "content": "s"},
                                                     {"role": "user", "content": content}]}}).encode()
 
-    rows = [("a.json", capture("inspect-USPEC-LL-1-02-1", "Op", "2")),
-            ("b.json", capture("inspect-USPEC-LL-1-01-1", "Op", "3")),
-            ("c.json", capture("inspect-USPEC-LL-1-01-2", "Op", "1")),
-            ("d.json", capture("inspect-USPEC-LL-1-00-1", "Op", "1", " " + X.RETRY_MARKERS[0])),
-            ("e.json", None), ("f.json", b"[]")]
-    out = X.h9_targets(rows)
+    rows = [("a.json", capture("inspect-USPEC-LL-1-02-1", "Op", "2026-12-16T10:00:02Z")),
+            ("b.json", capture("inspect-USPEC-LL-1-01-1", "Op", "2026-12-16T10:00:03Z")),
+            ("c.json", capture("inspect-USPEC-LL-1-01-2", "Op", "2026-12-16T10:00:01Z")),
+            ("d.json", capture("inspect-USPEC-LL-1-00-1", "Op", "2026-12-16T10:00:01Z", " " + X.RETRY_MARKERS[0])),
+            ("e.json", None), ("f.json", b"[]"),
+            ("g.json", capture("inspect-USPEC-LL-1-00-1", "Op", "2026-12-16T10:00:05.001Z"))]
+    out = X.h9_targets(rows, "2026-12-16T10:00:05Z")
     assert [(spec, name) for spec, _, name, *_ in out["Op"]] == [("USPEC-LL-1-01", "b.json"),
                                                                  ("USPEC-LL-1-02", "a.json")]
     assert out["Op"][0][5] == hashlib.sha256(rows[1][1]).hexdigest()
@@ -473,7 +485,7 @@ def test_m0_run_records_a_chain_break_as_bundle_unrebuildable(tmp_path, monkeypa
     folder.mkdir(parents=True)
     (folder / "c.json").write_text(json.dumps(capture))
     immutable_json(state / "workorders/WO-1/detailed-design/tasks/propose-uspec-HAL_FAKE_Op/x.visit-1.json",
-                   {"packet": capture["input_hash"], "result": "VALID", "issues": []})
+                   {"packet": capture["input_hash"], "result": "VALID", "issues": [], "at": capture["at"]})
 
     def broken(order, *, lane, state):
         raise Refused("CHAIN_BROKEN", "no case")
@@ -481,7 +493,17 @@ def test_m0_run_records_a_chain_break_as_bundle_unrebuildable(tmp_path, monkeypa
     monkeypatch.setattr(X, "resolve_revision", broken)
     monkeypatch.setattr(X, "_read_production", lambda path, limit=X.MAX_RECORD: Path(path).read_bytes())
     root = tmp_path / "root"
-    out = X.run_m0(root, "WO-1", lane=tmp_path / "lane", state=state, rp_py=sys.executable)
+    out = X.run_m0(root, "WO-1", lane=tmp_path / "lane", state=state, rp_py=sys.executable, t0="2026-12-31T00:00:00Z")
     assert out["chain"]["code"] == "CHAIN_BROKEN" and out["codes"] == {"BUNDLE_UNREBUILDABLE": 1}
     assert json.loads((root / "m0/WO-1.json").read_bytes()) == out
     assert os.stat(root / "m0/WO-1.json").st_mode & 0o777 == 0o400
+
+def test_m0_stage_missing_t0_or_variant_refuses_before_loading(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail("worker construction precedes required replay bindings")
+
+    monkeypatch.setattr(X, "replay_workers", forbidden)
+    with pytest.raises(Refused, match="T0_INVALID"):
+        asyncio.run(X._m0_async(tmp_path, 1, {"orders": ["fixture"]}))
+    with pytest.raises(Refused, match="R4_VARIANT_MISSING"):
+        asyncio.run(X._m0_async(tmp_path, 1, {"orders": ["fixture"], "t0": "2026-01-01T00:00:00Z"}))

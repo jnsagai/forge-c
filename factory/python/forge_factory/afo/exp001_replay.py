@@ -25,6 +25,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime
 from fractions import Fraction
 from pathlib import Path
 
@@ -341,10 +342,36 @@ def user_content(request: dict) -> str:
     return messages[1]["content"]
 
 
+def utc_instant(value):
+    """Read an explicit UTC timestamp including fractional seconds, or return None for an unplaceable record."""
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z", value):
+        return None
+    try:
+        return datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError:
+        return None
+
+
+def required_cutoff(t0: str):
+    value = utc_instant(t0)
+    if value is None:
+        raise Refused("T0_INVALID")
+    return value
+
+
+def bounded_notes(notes: list[dict], cutoff) -> list[dict]:
+    return [note for note in notes if isinstance(note, dict)
+            and (at := utc_instant(note.get("at"))) is not None and at <= cutoff]
+
+
+def linked_notes(capture: dict, notes: list[dict]) -> list[dict]:
+    return [note for note in notes if note.get("packet") == capture.get("input_hash")
+            and note.get("result") in ("VALID", "REVISE")]
+
+
 def content_code(capture: dict, raw: bytes, notes: list[dict], seen: set[str]) -> str:
-    """Rules 1-5 in order; the first that fails gives the code. `seen` holds kept input hashes (rule 2)."""
-    linked = [note for note in notes if note.get("packet") == capture.get("input_hash")
-              and note.get("result") in ("VALID", "REVISE")]
+    """Rules 1-5 in order; the first that fails gives the code."""
+    linked = linked_notes(capture, notes)
     if len(linked) != 1:
         return "NOTE_UNLINKED"
     if capture["input_hash"] in seen:
@@ -379,6 +406,8 @@ def population(captures: list[tuple[str, bytes | None]], notes: dict[str, list[d
     """Captures are (file name, exact bytes or None when unreadable). The population is every `propose-uspec-*`
     Author capture with `at <= t0`. A capture that cannot be read or parsed, or a population capture without an
     `at` string, cannot be placed and is listed with `CAPTURE_UNREADABLE` (section 1: nothing excluded silently)."""
+    cutoff = required_cutoff(t0)
+    notes = {task: bounded_notes(rows, cutoff) for task, rows in notes.items()}
     rows, unreadable = [], []
     for name, raw in captures:
         try:
@@ -390,16 +419,17 @@ def population(captures: list[tuple[str, bytes | None]], notes: dict[str, list[d
             continue
         if not (capture.get("role") == "swe3-author" and str(capture.get("task", "")).startswith("propose-uspec-")):
             continue
-        if not isinstance(capture.get("at"), str):
+        at = utc_instant(capture.get("at"))
+        if at is None:
             unreadable.append((name, raw))
             continue
-        if capture["at"] <= t0:
-            rows.append((capture["at"], name, raw, capture))
+        if at <= cutoff:
+            rows.append((at, name, raw, capture))
     seen: set[str] = set()
     out = []
     for at, name, raw, capture in sorted(rows, key=lambda row: (row[0], row[1])):
         code = content_code(capture, raw, notes.get(capture["task"], []), seen)
-        out.append({"capture_sha256": hashlib.sha256(raw).hexdigest(), "file": name, "at": at,
+        out.append({"capture_sha256": hashlib.sha256(raw).hexdigest(), "file": name, "at": capture["at"],
                     "task": capture["task"], "op": capture["task"].removeprefix("propose-uspec-"),
                     "input_hash": capture.get("input_hash"), "code": code})
     for name, raw in sorted(unreadable, key=lambda row: row[0]):
@@ -547,7 +577,7 @@ def validate_seal(manifest: dict) -> None:
 
     need(isinstance(manifest, dict) and set(manifest) == SEAL_KEYS, "keys")
     need(manifest["schema"] == SAMPLE_SCHEMA, "schema")
-    need(isinstance(manifest["t0"], str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", manifest["t0"]), "t0")
+    need(utc_instant(manifest["t0"]) is not None, "t0")
     population = manifest["population"]
     need(isinstance(population, list) and population, "population")
     need(manifest["population_digest"] == digest(population), "population_digest")
@@ -2098,7 +2128,7 @@ async def dry_run(root: Path, *, authority=None, now=None) -> dict:
     control = json.dumps(capture["request"]).encode()
     op = capture["task"].removeprefix("propose-uspec-")
     instructions = user_content(capture["request"]).split("\n", 1)[1].split("\n\nSOURCE ")[0]
-    notes = {capture["task"]: [{"packet": capture["input_hash"], "result": "VALID"}]}
+    notes = {capture["task"]: [{"packet": capture["input_hash"], "result": "VALID", "at": capture["at"]}]}
     rows = population([("synthetic.json", raw)], notes, "2026-12-31T00:00:00Z")
     frozen, population_digest, seed = freeze([{**row, "stratum": stratum("WO-SYNTHETIC-1", "T1", False)}
                                               for row in rows])
@@ -2310,9 +2340,10 @@ class Pacer:
 M0_SCHEMA = "forge-c/exp001-replay-m0-item/1"
 
 
-def h9_targets(captures: list[tuple[str, bytes | None]]) -> dict[str, list[tuple[str, str, dict, dict]]]:
+def h9_targets(captures: list[tuple[str, bytes | None]], t0: str) -> dict[str, list[tuple[str, str, str, dict, dict, str]]]:
     """H9 target candidates by operation: first-visit `inspect-<spec>-1` Inspector captures without retry or
     recovery context, whose item block parses; sorted (spec, at, file name)."""
+    cutoff = required_cutoff(t0)
     by: dict = {}
     for name, raw in captures:
         if raw is None:
@@ -2322,6 +2353,9 @@ def h9_targets(captures: list[tuple[str, bytes | None]]) -> dict[str, list[tuple
         except (ValueError, UnicodeError):
             continue
         if not isinstance(doc, dict):
+            continue
+        at = utc_instant(doc.get("at"))
+        if at is None or at > cutoff:
             continue
         task = str(doc.get("task", ""))
         if doc.get("role") != "swe3-inspector" or not (task.startswith("inspect-USPEC-") and task.endswith("-1")):
@@ -2337,7 +2371,25 @@ def h9_targets(captures: list[tuple[str, bytes | None]]) -> dict[str, list[tuple
         if isinstance(item, dict) and isinstance(item.get("operation"), str):
             by.setdefault(item["operation"], []).append((spec, str(doc.get("at", "")), name, doc, item,
                                                           hashlib.sha256(raw).hexdigest()))
-    return {op: sorted(rows, key=lambda row: (row[0], row[1], row[2])) for op, rows in by.items()}
+    return {op: sorted(rows, key=lambda row: (row[0], utc_instant(row[1]), row[2])) for op, rows in by.items()}
+
+
+def h9_shape_matches(item: dict, rendered: list[dict], unit: dict, operation: str) -> bool:
+    """Compare the complete captured item to its production rendering and operation_items metadata."""
+    if (not isinstance(item, dict) or not isinstance(item.get("statement"), str) or not item["statement"]
+            or not isinstance(unit, dict) or not isinstance(unit.get("operations"), list)):
+        return False
+    operations = [row for row in unit["operations"] if isinstance(row, dict) and row.get("operation") == operation]
+    matching = [row for row in rendered if isinstance(row, dict) and row.get("statement") == item.get("statement")]
+    if len(operations) != 1 or len(matching) != 1 or not isinstance(unit.get("id"), str):
+        return False
+    row, op_row = matching[0], operations[0]
+    if (set(row) != {"statement", "authority", "oracle", "requirements"} or "scenario" not in op_row
+            or not isinstance(row["requirements"], list)):
+        return False
+    expected = {**row, "unit": unit["id"], "operation": operation, "scenario": op_row["scenario"],
+                "relation": "SWR_REFINEMENT" if row["requirements"] else "ARCHITECTURE_REFINEMENT"}
+    return item == expected
 
 
 def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None, targets=(), fit=None) -> dict:
@@ -2355,6 +2407,7 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
         return done("BUNDLE_UNREBUILDABLE", reason=exc.detail or exc.code)
     if not r1_holds(rebuilt, capture):  # rule 6
         return done("BUNDLE_UNREBUILDABLE", reason="R1")
+    out["r1_verified"] = True
     reply = capture.get("reply") or {}
     try:
         scored = harness("rp", {**job, "kind": "rebuild_author", "reply_text": reply.get("text", ""),
@@ -2363,6 +2416,7 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
         return done("BUNDLE_UNREBUILDABLE", reason=exc.detail or exc.code)
     if scored.get("input_hash") != rebuilt["input_hash"] or not g_calibrated(scored, note):  # rule 7 (R6)
         return done("BUNDLE_UNREBUILDABLE", reason="R6", g=scored.get("g"), issues=scored.get("issues"))
+    out["r6_verified"] = True
     control = json.dumps(capture["request"]).encode()
     try:  # rule 8 (R3)
         span = instruction_span(control, row["op"], rebuilt["instructions"])
@@ -2370,44 +2424,49 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
         return done("INSTRUCTION_SPAN_INVALID", reason=exc.detail or exc.code)
     out.update(span_c=list(span), note_sha256=digest(note), rendered=scored.get("rendered", []),
                answer_only_text_sha256=hashlib.sha256(reply.get("text", "").encode()).hexdigest())
-    if rv is not None:  # R4 at Rv: the rebuilt variant packet equals the spliced control (wording-only)
-        try:
-            variant = harness("rv", {**job, "kind": "rebuild_author"})
-            spliced, span_v = variant_body(control, span, variant["instructions"])
-        except Refused as exc:
-            return done("INSTRUCTION_SPAN_INVALID", reason="R4:" + (exc.detail or exc.code))
-        if variant["body"].encode() != spliced:
-            return done("INSTRUCTION_SPAN_INVALID", reason="R4")
-        out.update(span_v=list(span_v), variant_body_sha256=hashlib.sha256(spliced).hexdigest())
-    if fit is not None:  # rule 9
-        try:
-            measured = fit(control, "author")
-        except Refused as exc:
-            return done("CONTEXT_DOES_NOT_FIT", reason=exc.detail or exc.code)
-        if measured + C_FLOOR > CONTEXT:
-            return done("CONTEXT_DOES_NOT_FIT", measured_input=measured)
-        out["measured_input"] = measured
+    if rv is None:
+        return done("INSTRUCTION_SPAN_INVALID", reason="R4_MISSING")
+    # R4 at Rv: the rebuilt variant packet equals the spliced control (wording-only).
+    try:
+        variant = harness("rv", {**job, "kind": "rebuild_author"})
+        spliced, span_v = variant_body(control, span, variant["instructions"])
+    except Refused as exc:
+        return done("INSTRUCTION_SPAN_INVALID", reason="R4:" + (exc.detail or exc.code))
+    if variant["body"].encode() != spliced:
+        return done("INSTRUCTION_SPAN_INVALID", reason="R4")
+    out.update(span_v=list(span_v), variant_body_sha256=hashlib.sha256(spliced).hexdigest())
+    if fit is None:
+        return done("M0_NOT_RUN", reason="FIT_NOT_MEASURED")
+    try:  # rule 9
+        measured = fit(control, "author")
+    except Refused as exc:
+        return done("CONTEXT_DOES_NOT_FIT", reason=exc.detail or exc.code)
+    if measured + C_FLOOR > CONTEXT:
+        return done("CONTEXT_DOES_NOT_FIT", measured_input=measured)
+    out["measured_input"] = measured
     candidates = list(targets)
     if not candidates:  # rule 10
         return done("INSPECTION_TARGET_ABSENT")
     spec, at, name, target, item, target_sha256 = candidates[0]
+    if not h9_shape_matches(item, out["rendered"], job.get("unit"), row["op"]):
+        return done("INSPECTION_UNREBUILDABLE", reason="H9_SHAPE")
     try:
         rebuilt_i = harness("rp", {**job, "kind": "rebuild_inspector", "spec": spec, "item": item, "guided": True})
     except Refused as exc:
         return done("INSPECTION_UNREBUILDABLE", reason=exc.detail or exc.code)
     if not r1_holds(rebuilt_i, target):
         return done("INSPECTION_UNREBUILDABLE", reason="H9")
-    out["h9"] = {"spec": spec, "capture_sha256": target_sha256, "file": name, "at": at}
-    if fit is not None:
-        try:
-            out["h9"]["measured_input"] = fit(json.dumps(target["request"]).encode(), "inspector")
-        except Refused as exc:
-            return done("INSPECTION_UNREBUILDABLE", reason="fit:" + (exc.detail or exc.code))
+    out["h9"] = {"spec": spec, "capture_sha256": target_sha256, "file": name, "at": at,
+                 "rendered_shape_sha256": digest(item)}
+    try:
+        out["h9"]["measured_input"] = fit(json.dumps(target["request"]).encode(), "inspector")
+    except Refused as exc:
+        return done("INSPECTION_UNREBUILDABLE", reason="fit:" + (exc.detail or exc.code))
     return done("ELIGIBLE")
 
 
 def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, variant_repo: Path | None = None,
-           variant_revision: str | None = None, fit=None, t0: str = "9999-12-31T23:59:59Z", limit: int | None = None,
+           variant_revision: str | None = None, fit=None, t0: str, limit: int | None = None,
            harness=None) -> dict:
     """M0 for one order (section 1 rules 1-10, EXP-D28): resolve Rp, clone it (and Rv) into ROOT/rp, build the
     workspace stub, read the population (rules 1-5), run the pre-seal R1 check on the earliest eligible capture, then
@@ -2415,6 +2474,7 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
     `ROOT/m0/<order>.json` (codes for every population capture). Production is read through the bounded reader only;
     the harness may write only below ROOT. `fit` is required for rules 9/10's measurements on a real stage."""
     root = Path(root)
+    cutoff = required_cutoff(t0)
     try:
         chain = resolve_revision(order, lane=lane, state=state)
     except Refused as exc:
@@ -2423,9 +2483,9 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
     captures = read_captures(Path(state) / "model-exchanges/structured" / order / "SWE.3")
     notes: dict = {}
     for path in sorted((order_dir / "tasks").glob("propose-uspec-*/*.visit-*.json")):
-        notes.setdefault(path.parent.name, []).append(_read_json(path))
+        notes.setdefault(path.parent.name, []).extend(bounded_notes([_read_json(path)], cutoff))
     rows = population(captures, notes, t0)
-    record = {"order": order, "chain": {k: chain.get(k) for k in ("revision", "case", "source", "kind", "code", "detail")},
+    record = {"order": order, "t0": t0, "chain": {k: chain.get(k) for k in ("revision", "case", "source", "kind", "code", "detail")},
               "codes": {}, "items": []}
     if chain.get("code"):  # EXP-D28: any break in the chain gives BUNDLE_UNREBUILDABLE; never guess
         for row in rows:
@@ -2450,7 +2510,7 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
     workspace_stub(root, order, Path(state) / "workorders" / order / "workspace", Path(state) / "lrtx/capabilities")
     order_record = _read_json(order_dir / "order.json")
     by_capture = dict(captures)
-    targets = h9_targets(captures)
+    targets = h9_targets(captures, t0)
     count = [0]
 
     def run(key, job):
@@ -2465,11 +2525,14 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
     for row in rows:
         if row["code"] != "ELIGIBLE":
             continue
+        if record.get("preseal"):
+            row["code"] = "M0_NOT_RUN"
+            continue
         if limit is not None and len(record["items"]) >= limit:
             row["code"] = "M0_NOT_RUN"  # a bounded run (qualification only); never sealed
             continue
         capture = json.loads(by_capture[row["file"]])
-        note = next(n for n in notes[capture["task"]] if n.get("packet") == capture["input_hash"])
+        note, = linked_notes(capture, notes[capture["task"]])
         unit = next(u for u in order_record["units"] if any(r["operation"] == row["op"] for r in u["operations"]))
         contracts = _read_json(order_dir / "stages" / f"unit-{unit['id']}-contracts.json", 64 * 1024 * 1024)
         design_file = root / "m0/inputs" / order / f"design-{row['op']}.json"
@@ -2478,8 +2541,8 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
                "workspace": str(root / "rp-ws" / order), "run": str(root / "rp-runs/m0" / row["capture_sha256"][:16])}
         item = m0_item(row, capture, note, harness=run, job=job, rv="rv" if "rv" in clones else None,
                        targets=targets.get(row["op"], ()), fit=fit)
-        if first and item["code"] != "ELIGIBLE" and item.get("reason") in ("R1", "R6"):
-            # section 2 R1 step 7: the pre-seal check on the earliest eligible capture
+        if first and (not item.get("r1_verified") or not item.get("r6_verified")):
+            # section 2 R1 step 7: even a harness refusal leaves R1 unproved.
             record["preseal"] = {"code": "R1_PRESEAL_FAILED", "capture_sha256": row["capture_sha256"]}
         first = False
         row["code"] = item["code"]
@@ -2529,6 +2592,14 @@ def m0_stage(root: Path, lifetime: int | None) -> None:
 
 
 async def _m0_async(root: Path, k: int, config: dict) -> None:
+    t0 = config.get("t0")
+    if required_cutoff(t0) > required_cutoff(_utc()):
+        raise Refused("T0_IN_FUTURE")
+    for order in config["orders"]:
+        variant = config.get("variants", {}).get(order)
+        if (not isinstance(variant, list) or len(variant) != 2 or not isinstance(variant[0], str)
+                or not variant[0] or not isinstance(variant[1], str) or not re.fullmatch(r"[a-f0-9]{40}", variant[1])):
+            raise Refused("R4_VARIANT_MISSING", order)
     workers = replay_workers(root)
     clients = replay_clients(workers)
     order_dir = Path(config["state"]) / "workorders" / config["orders"][-1] / "detailed-design"
@@ -2550,7 +2621,7 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
             variant = config.get("variants", {}).get(order) or [None, None]
             await asyncio.to_thread(run_m0, root, order, lane=Path(config["lane"]), state=Path(config["state"]),
                                     rp_py=config["rp_py"], variant_repo=Path(variant[0]) if variant[0] else None,
-                                    variant_revision=variant[1], fit=fit, t0=config.get("t0", "9999-12-31T23:59:59Z"))
+                                    variant_revision=variant[1], fit=fit, t0=t0)
 
 
 STAGE_RUNNERS = {"m0": m0_stage}

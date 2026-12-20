@@ -23,8 +23,8 @@ def raw(value):
     return json.dumps(value).encode()
 
 
-def note(packet, result="VALID"):
-    return {"packet": packet, "result": result}
+def note(packet, result="VALID", at="2026-12-16T08:00:00Z"):
+    return {"packet": packet, "result": result, "at": at}
 
 
 def codes(rows):
@@ -175,3 +175,16 @@ def test_terciles_author_cap_and_deadline_check():
     with pytest.raises(Refused) as exc:
         X.deadline_check([0], [10 ** 9])
     assert float(exc.value.detail) == pytest.approx(X.C_I / 1.83, abs=1e-3)
+
+def test_fractional_cutoff_filters_late_notes_and_captures():
+    before = capture(at="2026-12-16T10:00:00.100Z", input_hash="a" * 64)
+    after = capture(at="2026-12-16T10:00:00.900Z", input_hash="b" * 64)
+    notes = {before["task"]: [note(before["input_hash"], at="2026-12-16T10:00:00.800Z"),
+                              note(after["input_hash"], at="2026-12-16T10:00:00.100Z")]}
+    rows = X.population([("before.json", raw(before)), ("after.json", raw(after))],
+                        notes, "2026-12-16T10:00:00.500Z")
+    assert [(row["file"], row["code"]) for row in rows] == [("before.json", "NOTE_UNLINKED")]
+    notes[before["task"]].append(note(before["input_hash"], at="2026-12-16T10:00:00.200Z"))
+    assert X.population([("before.json", raw(before))], notes, "2026-12-16T10:00:00.500Z")[0]["code"] == "ELIGIBLE"
+    with pytest.raises(Refused, match="T0_INVALID"):
+        X.population([], {}, "not-a-cutoff")

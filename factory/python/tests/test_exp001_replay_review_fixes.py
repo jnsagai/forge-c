@@ -207,7 +207,7 @@ def test_a6_unreadable_and_unparsable_captures_are_listed(tmp_path):
     captures = X.read_captures(folder)
     assert [name for name, _ in captures] == ["bad.json", "big.json", "fifo.json", "inspector.json", "link.json",
                                               "no-at.json", "ok.json"]
-    rows = X.population(captures, {ok["task"]: [{"packet": ok["input_hash"], "result": "VALID"}]},
+    rows = X.population(captures, {ok["task"]: [{"packet": ok["input_hash"], "result": "VALID", "at": ok["at"]}]},
                         "2026-12-31T00:00:00Z")
     codes = {row["file"]: row["code"] for row in rows}
     assert codes == {"ok.json": "ELIGIBLE", "bad.json": "CAPTURE_UNREADABLE", "no-at.json": "CAPTURE_UNREADABLE",
