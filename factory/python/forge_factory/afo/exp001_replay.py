@@ -885,21 +885,35 @@ def role_totals(ledger: Ledger, items: list[str], arm: str, role: str) -> dict:
 
 
 def authority_check(root: Path, manifest_sha256: str, *, now=None) -> dict:
-    """Section 6: policy.load, PILOT + AUTH_OK_OWNER_WAIVER, authz.verify of the named record, runbook digest."""
+    """Section 6, before the run and before every send: policy.load; PILOT + AUTH_OK_OWNER_WAIVER naming GRANT_ID;
+    the record read by `authz.find(..., ref=eff.authorization_id)` and verified for the replay action and request;
+    and the record's runbook digest equal to the digest of `ROOT/sample/manifest.json` on disk (read through
+    `read_seal`, which also checks its mode, link count and canonical bytes) and to the digest the stage holds."""
     from . import authz, policy
 
     base = root / "state/afo/authorizations"
     eff = policy.load(root / "state/afo/afo-policy.yaml", auth_base=base, now=now)
     if eff.mode != "PILOT" or eff.auth_code != "AUTH_OK_OWNER_WAIVER" or eff.authorization_id != GRANT_ID:
         raise StageStop("AUTHORITY_UNAVAILABLE")
-    record = _read_json(base / f"{GRANT_ID}.json", 64 * 1024)
-    decision = authz.verify(record, policy_sha256=eff.sha256, mode="PILOT", action=ACTION, request=dict(REQUEST),
-                            base=base, now=now)
-    if not (decision.allow and decision.code == "AUTH_OK_OWNER_WAIVER"):
+    kw = {"action": ACTION, "request": dict(REQUEST), "now": now}
+    found = authz.find("PILOT", eff.sha256, base=base, ref=eff.authorization_id, **kw)
+    try:
+        record = _read_json(base / f"{GRANT_ID}.json", 64 * 1024)
+    except Refused:
+        raise StageStop("AUTHORITY_UNAVAILABLE") from None
+    if not isinstance(record, dict) or record.get("authorization_id") != GRANT_ID:
         raise StageStop("AUTHORITY_UNAVAILABLE")
-    if record.get("signed_runbook_ref") != "sha256:" + manifest_sha256:
+    decision = authz.verify(record, policy_sha256=eff.sha256, mode="PILOT", base=base, **kw)
+    if not (found.allow and found.code == decision.code == "AUTH_OK_OWNER_WAIVER" and decision.allow):
+        raise StageStop("AUTHORITY_UNAVAILABLE")
+    try:
+        _, on_disk = read_seal(root)
+    except (Refused, OSError):
+        raise StageStop("AUTHORITY_RUNBOOK_MISMATCH") from None
+    if record.get("signed_runbook_ref") != "sha256:" + on_disk or on_disk != manifest_sha256:
         raise StageStop("AUTHORITY_RUNBOOK_MISMATCH")
-    return {"policy_sha256": eff.sha256, "authorization_id": GRANT_ID, "code": decision.code}
+    return {"policy_sha256": eff.sha256, "authorization_id": GRANT_ID, "code": decision.code,
+            "manifest_sha256": on_disk}
 
 
 @dataclass

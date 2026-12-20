@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from forge_factory.afo import exp001_replay as X
+from test_exp001_replay_authority import root  # noqa: F401 - the private waived-grant root fixture
 from test_exp001_replay_rebuild import rp  # noqa: F401 - the Rp harness fixture
 
 
@@ -143,3 +144,41 @@ def test_a4_harness_refuses_a_bundle_whose_module_rules_binding_differs(rp):
     assert "MODULE_RULES_CHANGED" in exc.value.detail
     (rp.order_dir / "order.json").write_text(json.dumps(order))
     assert X.r1_holds(rp.harness(2), RB.expected_request())
+
+
+# A5 (probe p9): the runbook digest is the digest of ROOT/sample/manifest.json on disk, on every check
+
+
+def test_a5_authority_reads_the_sealed_manifest_on_disk(root):  # noqa: F811
+    import pytest
+    import test_exp001_replay_authority as TA
+
+    TA.grant(root)
+    assert X.authority_check(root, TA.MANIFEST_SHA)["manifest_sha256"] == TA.MANIFEST_SHA
+    sealed = root / "sample/manifest.json"
+    original = sealed.read_bytes()
+
+    def refused():
+        with pytest.raises(X.StageStop) as exc:
+            X.authority_check(root, TA.MANIFEST_SHA)
+        return exc.value.code
+
+    # the manifest on disk replaced (record and caller still name the old digest)
+    sealed.chmod(0o600)
+    sealed.write_bytes(X.canonical({"schema": X.SAMPLE_SCHEMA, "fixture": "replaced"}))
+    sealed.chmod(0o400)
+    assert refused() == "AUTHORITY_RUNBOOK_MISMATCH"
+    # the right bytes, but writable: not a seal
+    sealed.chmod(0o600)
+    sealed.write_bytes(original)
+    assert refused() == "AUTHORITY_RUNBOOK_MISMATCH"
+    # absent
+    sealed.unlink()
+    assert refused() == "AUTHORITY_RUNBOOK_MISMATCH"
+    # restored: the check passes again; a caller holding another digest is refused although the record agrees
+    sealed.write_bytes(original)
+    sealed.chmod(0o400)
+    assert X.authority_check(root, TA.MANIFEST_SHA)["code"] == "AUTH_OK_OWNER_WAIVER"
+    with pytest.raises(X.StageStop) as exc:
+        X.authority_check(root, "d" * 64)
+    assert exc.value.code == "AUTHORITY_RUNBOOK_MISMATCH"

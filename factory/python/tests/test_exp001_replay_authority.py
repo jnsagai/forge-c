@@ -17,7 +17,8 @@ from forge_factory.common import canonical_json
 
 W = authz.OWNER_WAIVER["id"]
 ORN, QW = sorted(authz.WAIVABLE_ROLE_MODELS)
-MANIFEST_SHA = "c" * 64
+SEALED = {"schema": X.SAMPLE_SCHEMA, "fixture": "authority"}
+MANIFEST_SHA = hashlib.sha256(X.canonical(SEALED)).hexdigest()
 
 
 @pytest.fixture
@@ -30,6 +31,7 @@ def root(tmp_path, monkeypatch):
     monkeypatch.setattr(authz, "WAIVER_ROOTS", (tmp_path,))
     monkeypatch.setattr(authz, "REVOKED", base / "revoked.txt")
     monkeypatch.setenv("FORGE_STATE_DIR", str(tmp_path / "logs"))
+    assert X.seal(root, SEALED) == MANIFEST_SHA  # section 6 step 4 reads the sealed manifest on disk
     return root
 
 
@@ -72,7 +74,8 @@ def grant(root, manifest_sha=MANIFEST_SHA, *, now=None, **over):
 def test_the_waived_replay_record_authorizes_the_replay(root):
     grant(root)
     assert X.authority_check(root, MANIFEST_SHA) == {
-        "policy_sha256": write_policy(root), "authorization_id": X.GRANT_ID, "code": "AUTH_OK_OWNER_WAIVER"}
+        "policy_sha256": write_policy(root), "authorization_id": X.GRANT_ID, "code": "AUTH_OK_OWNER_WAIVER",
+        "manifest_sha256": MANIFEST_SHA}
 
 
 def test_the_replay_request_rules_of_w0_rev4(root):
@@ -123,6 +126,7 @@ def test_each_authority_failure_stops_before_any_send(root, monkeypatch):
 def test_dry_run_under_a_real_waived_grant_and_the_per_send_recheck(root, monkeypatch):
     """The deterministic qualification: one synthetic capture end to end; then a revocation before the second
     arm's send stops the stage with an authority refusal and no reservation."""
+    (root / "sample/manifest.json").unlink()  # the dry run seals its own manifest here
     out = asyncio.run(X.dry_run(root, authority=lambda: None))
     manifest_sha = out["manifest_sha256"]
     assert set(out["outcomes"]) == {"control", "variant"}
@@ -145,6 +149,9 @@ def test_dry_run_under_a_real_waived_grant_and_the_per_send_recheck(root, monkey
     for folder in (other, other / "state", other / "state/afo"):
         folder.chmod(0o700)
     grant(other, manifest_sha=manifest_sha)
+    (other / "sample").mkdir(mode=0o700)
+    (other / "sample/manifest.json").write_bytes((root / "sample/manifest.json").read_bytes())
+    (other / "sample/manifest.json").chmod(0o400)
     calls = []
 
     def authority():
