@@ -16,6 +16,21 @@ from forge_factory.afo.durable import Refused, digest
 REPO = Path(__file__).resolve().parents[3]
 
 
+@pytest.fixture(autouse=True)
+def stage_a_enabled(monkeypatch):
+    """B1: the launcher refuses stages the driver gate refuses; these tests launch a stage enabled for the test."""
+    from forge_factory.afo import exp001_replay as X
+
+    monkeypatch.setattr(X, "ENABLED_STAGES", frozenset({"stage-a"}))
+
+
+def commit_empty(code):
+    from test_exp001_replay_rebuild import GIT_ENV
+
+    subprocess.run(["git", "-C", str(code), "commit", "-q", "--allow-empty", "-m", "R_code fixture"], env=GIT_ENV,
+                   check=True)
+
+
 def private_root(tmp_path):
     base = tmp_path / "base"
     root = base / "exp001-replay"
@@ -29,6 +44,7 @@ def clean_clone(tmp_path):
     code.mkdir()
     env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1"}
     subprocess.run(["git", "init", "-q", str(code)], env=env, check=True)
+    commit_empty(code)
     return code
 
 
@@ -44,7 +60,8 @@ def test_preconditions(tmp_path):
     (root / "run").mkdir()
     (root / "run/compute-runtime.json").write_bytes(b'{"r": 1}')
     (root / "run/compute-runtime.json").chmod(0o400)
-    assert L.preconditions(root, code, **kw)["runtime_sha256"] == digest_bytes(b'{"r": 1}')
+    checked = L.preconditions(root, code, **kw)
+    assert checked["runtime_sha256"] == digest_bytes(b'{"r": 1}') and len(checked["code_commit"]) == 40
     for case, code_ in (({"production": base}, "REPLAY_ROOT_PRODUCTION_OVERLAP"),
                         ({"base": tmp_path / "elsewhere"}, "REPLAY_ROOT_OUTSIDE_BASE")):
         with pytest.raises(Refused) as exc:
@@ -178,6 +195,7 @@ def prepared(root):
         code.mkdir()
         subprocess.run(["git", "init", "-q", str(code)], env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent",
                                                                "GIT_CONFIG_NOSYSTEM": "1"}, check=True)
+        commit_empty(code)
     source = root.parent / "compute-runtime.json"
     source.write_bytes(RUNTIME)
     copy = root / "run/compute-runtime.json"

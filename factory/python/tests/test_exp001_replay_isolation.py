@@ -118,5 +118,12 @@ def test_dry_run_cli_and_disabled_stages(tmp_path, capsys, monkeypatch):
     with pytest.raises(SystemExit, match="DRY_RUN_ROOT_NOT_EMPTY"):
         X.main(["dry-run", "--root", str(root)])
     for stage in ("m0", "seal", "stage-a", "stage-b", "result"):
+        stage_root = tmp_path / stage
+        (stage_root / "run").mkdir(parents=True)
+        from forge_factory.afo.durable import immutable_json
+
+        immutable_json(stage_root / "run/code.json", {"commit": "a" * 40})
+        calls = []
         with pytest.raises(SystemExit, match=f"EXP001_STAGE_NOT_ENABLED:{stage}"):
-            X.main([stage, "--root", str(tmp_path / stage)])
+            X.main([stage, "--root", str(stage_root)], checkout=lambda source, commit, calls=calls: calls.append(commit))
+        assert calls == ["a" * 40]  # the checkout ran first (B3), then the gate refused (B1)

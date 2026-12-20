@@ -6,6 +6,7 @@ import json
 
 from forge_factory.afo import exp001_replay as X
 from test_exp001_replay_authority import root  # noqa: F401 - the private waived-grant root fixture
+from test_exp001_replay_launcher import stage_a_enabled  # noqa: F401 - autouse: the launcher tests launch stage-a
 from test_exp001_replay_rebuild import rp  # noqa: F401 - the Rp harness fixture
 
 

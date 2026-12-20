@@ -11,6 +11,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import time
@@ -48,6 +49,11 @@ def preconditions(root: Path, code: Path, *, base: Path = QUALIFICATION_BASE, pr
                             env={"PATH": "/usr/bin:/bin", "GIT_OPTIONAL_LOCKS": "0"}, capture_output=True, timeout=60)
     if status.returncode != 0 or status.stdout:
         raise Refused("REPLAY_CODE_NOT_CLEAN")
+    head = subprocess.run(["git", "rev-parse", "--verify", "HEAD^{commit}"], cwd=code,
+                          env={"PATH": "/usr/bin:/bin", "GIT_OPTIONAL_LOCKS": "0"}, capture_output=True, timeout=60)
+    commit = head.stdout.decode().strip()
+    if head.returncode != 0 or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise Refused("REPLAY_CODE_NOT_CLEAN", "no commit")
     copy = root / "run/compute-runtime.json"
     try:
         copied, original = copy.read_bytes(), runtime_source.read_bytes()
@@ -55,7 +61,7 @@ def preconditions(root: Path, code: Path, *, base: Path = QUALIFICATION_BASE, pr
         raise Refused("REPLAY_RUNTIME_COPY_MISSING") from None
     if copied != original or stat.S_IMODE(os.lstat(copy).st_mode) != 0o400:
         raise Refused("REPLAY_RUNTIME_COPY_MISSING")
-    return {"runtime_sha256": hashlib.sha256(copied).hexdigest()}
+    return {"runtime_sha256": hashlib.sha256(copied).hexdigest(), "code_commit": commit}
 
 
 def environment(root: Path, code: Path, profile: dict) -> dict:
@@ -218,11 +224,17 @@ def launch(root: Path, code: Path, stage: str, profile: dict, *, prim: Primitive
     """Steps 1-7 under an exclusive launcher lock: preconditions (step 1, which gives the runtime digest), the
     replay profile keys, holders, capture, driver lifetimes, retirement and restart. At most `lifetimes` lifetimes
     per stage, counted across relaunches."""
+    from .exp001_replay import stage_gate
+
+    stage_gate(stage)  # B1: the launcher refuses every stage the driver gate refuses, before anything starts
     for word in FORBIDDEN_ARGV:
         if any(word in part for part in [*driver_argv(root, stage, 1, python), *PROVIDER_HOLDER_ARGV]):
             raise Refused("REPLAY_FORBIDDEN_PROCESS")
-    runtime_sha256 = preconditions(root, code, base=base, production=production,
-                                   runtime_source=runtime_source)["runtime_sha256"]
+    checked = preconditions(root, code, base=base, production=production,
+                                   runtime_source=runtime_source)
+    runtime_sha256 = checked["runtime_sha256"]
+    # B3: R_code for the driver's `_checkout`; the same commit for every lifetime of this root
+    immutable_json(root / "run/code.json", {"commit": checked["code_commit"]})
     managed = profile.get("managed_compute") or {}
     if any(managed.get(key) != value for key, value in PROFILE_KEYS.items()):
         raise Refused("REPLAY_PROFILE_KEYS_INVALID")

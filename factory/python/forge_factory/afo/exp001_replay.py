@@ -78,6 +78,32 @@ DESIGN_PATH = "factory/python/forge_factory/lrtx/swe3_design.py"
 BASE_RECORDS_ACCEPTED = True
 
 
+# B1: the model-using stages. None is enabled: the driver gate and the launcher refuse every stage not listed in
+# ENABLED_STAGES (enabling one is a separate, reviewed change).
+MODEL_STAGES = ("m0", "seal", "stage-a", "stage-b", "result")
+ENABLED_STAGES: frozenset = frozenset()
+# B2: set while a real stage runs in this process; injected test hooks are then refused.
+_STAGE_ACTIVE = False
+
+
+def stage_gate(stage: str) -> None:
+    if stage not in ENABLED_STAGES:
+        raise Refused("EXP001_STAGE_NOT_ENABLED", stage)
+
+
+def driver_checkout(root: Path, checkout=None) -> str:
+    """B3 (section 5.1 step 6): the driver's first action, `private_prepared_launch._checkout(REPO_ROOT, R_code)`,
+    with R_code the commit the launcher recorded from the clean `ROOT/code` clone (`run/code.json`, mode 0400)."""
+    from . import private_prepared_launch as ppl
+
+    record = _read_json(Path(root) / "run/code.json", 64 * 1024)
+    commit = record.get("commit") if isinstance(record, dict) else None
+    if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise Refused("REPLAY_CODE_RECORD_INVALID")
+    (checkout or ppl._checkout)(ppl.REPO_ROOT, commit)
+    return commit
+
+
 class StageStop(Exception):
     """The stage stops (authority loss, a second confinement violation); the ledger keeps every record."""
 
@@ -118,8 +144,9 @@ def _read_production(path, limit: int = MAX_RECORD) -> bytes:
 
 
 def _read_json(path, limit: int = MAX_RECORD):
+    raw = _read_production(path, limit)  # its refusal keeps its own code (Refused is a ValueError)
     try:
-        return json.loads(_read_production(path, limit))
+        return json.loads(raw)
     except (ValueError, UnicodeError):
         raise Refused("PRODUCTION_RECORD_NOT_JSON", Path(path).name) from None
 
@@ -965,6 +992,15 @@ class SendContext:
     post: object = None
     deadline_s: float = JOB_DEADLINE_S
     calls: list = field(default_factory=list)
+    guard: object = None
+
+    def __post_init__(self):
+        # B2: `authority`, `post` and `measure` are test and dry-run hooks; a real stage cannot inject them, and it
+        # must run the pre-send guards (B4).
+        if _STAGE_ACTIVE and (self.authority is not None or self.post is not None or self.measure is not None):
+            raise Refused("REPLAY_INJECTION_REFUSED")
+        if _STAGE_ACTIVE and self.guard is None:
+            raise Refused("REPLAY_GUARD_REQUIRED")
 
 
 def replay_body(workers, body: bytes, cap: int | None, *, overrides: bool = True) -> tuple[dict, dict]:
@@ -1722,7 +1758,7 @@ def dry_run_root(root: Path, *, production: Path = PRODUCTION_ROOT) -> Path:
     return resolved
 
 
-def main(argv=None) -> int:
+def main(argv=None, *, checkout=None) -> int:
     cli = argparse.ArgumentParser(prog="exp001_replay", description=__doc__.splitlines()[0])
     cli.add_argument("stage", choices=("dry-run", "chain", "m0", "seal", "stage-a", "stage-b", "result"))
     cli.add_argument("--root", type=Path, required=True)
@@ -1753,9 +1789,18 @@ def main(argv=None) -> int:
                 out.append({"order": order, "code": exc.code, "detail": exc.detail})
         print(json.dumps(out, sort_keys=True))
         return 0
-    # The model-using stages need the qualified W0 rev 4, the CRE replay-profile change and the launcher (procedure
-    # steps 2-3); they refuse until those exist. Nothing here sends a request.
-    raise SystemExit(f"EXP001_STAGE_NOT_ENABLED:{args.stage}")
+    # A model-using stage: the checkout comes first (B3), then the gate (B1). No stage is enabled, so nothing here
+    # reads production or sends a request.
+    global _STAGE_ACTIVE
+    _STAGE_ACTIVE = True
+    try:
+        driver_checkout(args.root.resolve(), checkout)
+        stage_gate(args.stage)
+    except Refused as exc:
+        raise SystemExit(f"{exc.code}:{args.stage}") from None
+    finally:
+        _STAGE_ACTIVE = False
+    raise SystemExit(f"EXP001_STAGE_NOT_ENABLED:{args.stage}")  # unreachable while ENABLED_STAGES is empty
 
 
 if __name__ == "__main__":
