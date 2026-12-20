@@ -644,3 +644,85 @@ def test_periodic_sampler_records_without_a_send(monkeypatch):
         assert pacer.calls >= 2 and pacer.sample_error is None
 
     asyncio.run(drive())
+
+def test_periodic_pressure_latches_quiet_period_without_a_send(tmp_path):
+    proc, cgroup = _host(tmp_path)
+    guard = _guard(tmp_path, cgroup=cgroup, proc=proc)
+    now = [0.0]
+    pressure = [False]
+    guard.check = lambda: ["MEMORY_PRESSURE"] if pressure[0] else []
+    pacer = X.Pacer(guard, clock=lambda: now[0])
+    assert pacer.tick() is True
+    pressure[0] = True
+    now[0] = 600
+    assert pacer.tick() is False
+    pressure[0] = False
+    now[0] = 700
+    assert pacer.ready() is False
+    now[0] = 2499
+    assert pacer.ready() is False
+    now[0] = 2500
+    assert pacer.ready() is True
+
+
+def test_rebaseline_waits_for_inflight_work_and_relaunched_lifetime(tmp_path):
+    from datetime import UTC, datetime, timedelta
+
+    lane, state = tmp_path / "lane", tmp_path / "state"
+    now = [datetime(2026, 12, 20, 12, tzinfo=UTC)]
+    idle = [False]
+    mon = X.CurrentProductionMonitor(lane, state, now=lambda: now[0], idle=lambda: idle[0], initial=False)
+
+    def publish(n):
+        order = f"WO-FIXTURE-{n}"
+        directory = state / "workorders" / order / "detailed-design"
+        immutable_json(lane / "worker/commands" / f"{n:03}.json", {"work_order": order})
+        immutable_json(directory / "status.json", {"work_order": order, "state": "RUNNING"})
+        return directory
+
+    publish(28)
+    assert mon() == ({}, {}) and mon.waiting_since is None
+    now[0] += timedelta(hours=2)
+    assert mon() == ({}, {}) and mon.waiting_since is None
+    idle[0] = True
+    assert mon() == ({}, {}) and mon.waiting_since == now[0]
+    now[0] += timedelta(hours=1, minutes=59)
+    assert mon() == ({}, {}) and mon.pause_reason == "PRODUCTION_SUCCESSOR_REBASELINE"
+    publish(29)
+    assert mon() == ({}, {}) and mon.waiting_since == now[0]
+
+
+def test_monitor_unreadable_note_and_malformed_native_status_pause(tmp_path):
+    from datetime import UTC, datetime
+
+    lane, state = tmp_path / "lane", tmp_path / "state"
+    order = "WO-FIXTURE-27"
+    dir_ = state / "workorders" / order / "detailed-design"
+    immutable_json(lane / "worker/commands/001.json", {"work_order": order})
+    status = dir_ / "status.json"
+    immutable_json(status, {"work_order": order, "state": "RUNNING"})
+    note = dir_ / "tasks/t1/x.visit-1.json"
+    note.parent.mkdir(parents=True)
+    note.write_text("invalid json")
+    mon = X.CurrentProductionMonitor(lane, state, now=lambda: datetime(2026, 12, 20, 12, tzinfo=UTC))
+    assert mon() == ({}, {}) and mon.pause_reason == "PRODUCTION_MONITOR_INCOMPLETE"
+    status.chmod(0o600)
+    status.write_text(json.dumps({"work_order": order, "state": []}))
+    assert mon() == ({}, {}) and mon.pause_reason == "PRODUCTION_ORDER_UNAVAILABLE"
+
+
+def test_periodic_failure_is_latched_before_next_work_admission(tmp_path):
+    proc, cgroup = _host(tmp_path)
+    pacer = X.Pacer(_guard(tmp_path, cgroup=cgroup, proc=proc))
+    failure = X.RetireLifetime("CPU_CONFINEMENT_VIOLATED")
+
+    def fail():
+        raise failure
+
+    pacer.sample = fail
+    with pytest.raises(X.RetireLifetime) as exc:
+        pacer.tick()
+    assert exc.value is failure
+    with pytest.raises(X.RetireLifetime) as exc:
+        pacer.ready()
+    assert exc.value is failure

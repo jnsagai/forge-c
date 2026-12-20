@@ -25,6 +25,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from fractions import Fraction
@@ -1611,9 +1612,10 @@ class PreSendGuard:
         if self.events is None:
             self.events = self.memory_events()
 
-    def check(self) -> list[str]:
-        """Before a send: confinement (raises), then the pause reasons ([] means send)."""
-        self.confinement()
+    def check(self, *, confinement: bool = True) -> list[str]:
+        """Check pacing causes; defer process-tree confinement only while model workers are being created."""
+        if confinement:
+            self.confinement()
         events = self.memory_events()
         before = self.events if self.events is not None else events
         base, recent = self.monitor() if self.monitor else ({}, {})
@@ -2308,9 +2310,11 @@ def production_monitor(order_dir: Path, start: str, *, window_s: int = 7200, now
                     continue
                 note = json.loads(_read_production(path))
             except (OSError, Refused, ValueError):
-                continue
+                raise Refused("PRODUCTION_MONITOR_INCOMPLETE", path.name) from None
             at = utc_instant(note.get("at")) if isinstance(note, dict) else None
-            if at is not None and since <= at <= upper:
+            if at is None:
+                raise Refused("PRODUCTION_MONITOR_INCOMPLETE", path.name)
+            if since <= at <= upper:
                 out.append(note)
         return sorted(out, key=lambda note: utc_instant(note["at"]))
 
@@ -2340,6 +2344,8 @@ class CurrentProductionMonitor:
     reader: object = None
     sample: tuple = field(default_factory=lambda: ({}, {}))
     initial: bool = True
+    collecting_baseline: bool = False
+    idle: object = field(default_factory=lambda: (lambda: True))
 
     def active_order(self):
         # The native worker's command order is authoritative; never choose a capture's historical order.
@@ -2353,7 +2359,7 @@ class CurrentProductionMonitor:
                 return None
             directory = self.state / "workorders" / order / "detailed-design"
             status = _read_json(directory / "status.json")
-            if (status.get("work_order") != order or status.get("state") not in {"RUNNING", "STAGE_COMPLETE"}
+            if (status.get("work_order") != order or status.get("state") not in ("RUNNING", "STAGE_COMPLETE")
                     or (directory / "offline_review.json").exists() or (directory / "offline_gap.json").exists()):
                 return None
             return order, directory
@@ -2367,27 +2373,43 @@ class CurrentProductionMonitor:
             self.initial = False
             self.pause_reason = "PRODUCTION_ORDER_UNAVAILABLE"
             self.order = self.reader = self.sample_at = self.waiting_since = None
+            self.collecting_baseline = True
             self.sample = ({}, {})
             return self.sample
         order, directory = active
         if order != self.order:
             self.order, self.reader, self.sample_at = order, None, None
             self.sample = ({}, {})
-            self.waiting_since = None if self.initial else now
-            self.initial = False
-        if self.waiting_since is not None and (now - self.waiting_since).total_seconds() < self.window_s:
-            self.pause_reason = "PRODUCTION_SUCCESSOR_REBASELINE"
-            return self.sample
-        if self.reader is None:
-            self.reader = production_monitor(directory, now.isoformat().replace("+00:00", "Z"),
-                                             window_s=self.window_s, now=self.now)
+            self.collecting_baseline = not self.initial
             self.waiting_since = None
-        if self.sample_at is None or (now - self.sample_at).total_seconds() >= MONITOR_INTERVAL_S:
-            self.sample = self.reader()
-            self.sample_at = now
+            self.initial = False
+        if self.collecting_baseline:
+            if not self.idle():
+                self.waiting_since = None
+            elif self.waiting_since is None:
+                self.waiting_since = now
+            if (self.waiting_since is None
+                    or (now - self.waiting_since).total_seconds() < self.window_s):
+                self.pause_reason = "PRODUCTION_SUCCESSOR_REBASELINE"
+                return self.sample
+            self.collecting_baseline = False
+        try:
+            if self.reader is None:
+                self.reader = production_monitor(directory, now.isoformat().replace("+00:00", "Z"),
+                                                 window_s=self.window_s, now=self.now)
+                self.waiting_since = None
+            if self.sample_at is None or (now - self.sample_at).total_seconds() >= MONITOR_INTERVAL_S:
+                self.sample = self.reader()
+                self.sample_at = now
+        except Refused:
+            self.sample_at = None
+            self.sample = ({}, {})
+            self.pause_reason = "PRODUCTION_MONITOR_INCOMPLETE"
+            return self.sample
         if not self.sample[0]:
             self.reader = self.sample_at = None
-            self.waiting_since = now
+            self.collecting_baseline = True
+            self.waiting_since = now if self.idle() else None
             self.pause_reason = "PRODUCTION_BASELINE_UNAVAILABLE"
         else:
             self.pause_reason = None
@@ -2407,6 +2429,8 @@ class Pacer:
     last_sample: float | None = None
     sampling_guard: object = field(default_factory=threading.RLock, repr=False)
     sample_error: Exception | None = None
+    work_inflight: bool = False
+    loading: bool = False
 
     def sample(self) -> None:
         record = {"memory_events": self.guard.memory_events()}
@@ -2429,18 +2453,26 @@ class Pacer:
                 record["cpu_stat"] = None
         self.guard._record("sample", record)
 
-    def tick(self) -> None:
+    def tick(self) -> bool | None:
         with self.sampling_guard:
             now = self.clock()
+            if self.sample_error is not None:
+                raise self.sample_error
             if self.last_sample is None or now - self.last_sample >= MONITOR_INTERVAL_S:
-                self.sample()
-                self.last_sample = now
+                try:
+                    self.sample()
+                    self.last_sample = now
+                    return self.ready()
+                except Exception as exc:
+                    self.sample_error = exc
+                    raise
+            return None
 
     def ready(self) -> bool:
         with self.sampling_guard:
             if self.sample_error is not None:
-                raise StageStop("PRODUCTION_MONITOR_FAILED")
-            reasons = self.guard.check()
+                raise self.sample_error
+            reasons = self.guard.check(confinement=False) if self.loading else self.guard.check()
             now = self.clock()
             if reasons:
                 self.paused_since = self.paused_since if self.paused_since is not None else now
@@ -2455,10 +2487,25 @@ class Pacer:
             return True
 
     def wait(self) -> None:
-        self.tick()
-        while not self.ready():
+        sampled = self.tick()
+        while not (self.ready() if sampled is None else sampled):
             self.sleep(MONITOR_INTERVAL_S)
-            self.tick()
+            sampled = self.tick()
+
+    @contextmanager
+    def work(self):
+        """One bounded replay activity. No successor baseline begins until it has quiesced."""
+        while True:
+            self.wait()
+            with self.sampling_guard:
+                if self.ready():
+                    self.work_inflight = True
+                    break
+        try:
+            yield
+        finally:
+            with self.sampling_guard:
+                self.work_inflight = False
 
 
 async def periodic_samples(pacer: Pacer, done: asyncio.Event) -> None:
@@ -2609,67 +2656,73 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
 
 def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, variant_repo: Path | None = None,
            variant_revision: str | None = None, fit=None, t0: str, limit: int | None = None,
-           harness=None, variant_record: dict | None = None, require_preseal: bool = False) -> dict:
+           harness=None, variant_record: dict | None = None, require_preseal: bool = False,
+           work=None) -> dict:
     """M0 for one order (section 1 rules 1-10, EXP-D28): resolve Rp, clone it (and Rv) into ROOT/rp, build the
     workspace stub, read the population (rules 1-5), run the pre-seal R1 check on the earliest eligible capture, then
     rules 6-10 per capture. Writes `ROOT/m0/<order>/<capture_sha256>.json` per eligible-by-content capture and
     `ROOT/m0/<order>.json` (codes for every population capture). Production is read through the bounded reader only;
     the harness may write only below ROOT. `fit` is required for rules 9/10's measurements on a real stage."""
-    root = Path(root)
-    cutoff = required_cutoff(t0)
-    try:
-        chain = resolve_revision(order, lane=lane, state=state)
-    except Refused as exc:
-        chain = {"code": exc.code, "detail": exc.detail}
-    if not chain.get("code"):
-        if variant_record is None or variant_repo is None or variant_revision is None:
-            raise Refused("R4_VARIANT_MISSING", order)
-        verify_variant_binding(variant_record, order, variant_repo, chain["revision"], variant_revision)
-    order_dir = Path(state) / "workorders" / order / "detailed-design"
-    captures = read_captures(Path(state) / "model-exchanges/structured" / order / "SWE.3")
-    notes: dict = {}
-    for path in sorted((order_dir / "tasks").glob("propose-uspec-*/*.visit-*.json")):
-        notes.setdefault(path.parent.name, []).extend(bounded_notes([_read_json(path)], cutoff))
-    rows = population(captures, notes, t0)
-    record = {"order": order, "t0": t0, "chain": {k: chain.get(k) for k in ("revision", "case", "source", "kind", "code", "detail")},
-              "codes": {}, "items": []}
-    if chain.get("code"):  # EXP-D28: any break in the chain gives BUNDLE_UNREBUILDABLE; never guess
-        if require_preseal:
-            earliest = next((row for row in rows if row["code"] == "ELIGIBLE"), None)
-            record["preseal"] = {"code": "R1_PRESEAL_FAILED",
-                                 "capture_sha256": earliest["capture_sha256"] if earliest else None}
-        for row in rows:
-            row["code"] = row["code"] if row["code"] != "ELIGIBLE" else "BUNDLE_UNREBUILDABLE"
-        for row in rows:
-            record["codes"][row["code"]] = record["codes"].get(row["code"], 0) + 1
-        record["population"] = [{key: row[key] for key in ("capture_sha256", "file", "code")} for row in rows]
-        immutable_json(root / "m0" / f"{order}.json", record)
-        return record
-    clones = {}
-    git = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
-    for key, source, revision in (("rp", Path(chain["repo"]), chain["revision"]),
-                                  ("rv", variant_repo, variant_revision)):
-        if source is None:
-            continue
-        target = root / "rp" / revision[:12]
-        if not target.exists():
-            subprocess.run(["git", "clone", "-q", "--no-local", "--no-checkout", str(source), str(target)], env=git,
-                           check=True, timeout=600)
-            subprocess.run(["git", "checkout", "-q", "--detach", revision], cwd=target, env=git, check=True, timeout=600)
-        clones[key] = (target, revision)
-    workspace_stub(root, order, Path(state) / "workorders" / order / "workspace", Path(state) / "lrtx/capabilities")
-    order_record = _read_json(order_dir / "order.json")
-    by_capture = dict(captures)
-    targets = h9_targets(captures, t0)
-    count = [0]
+    if _STAGE_ACTIVE and (work is None or harness is not None):
+        raise Refused("REPLAY_INJECTION_REFUSED", "m0_work")
+    work = work or nullcontext
+    with work():
+        root = Path(root)
+        cutoff = required_cutoff(t0)
+        try:
+            chain = resolve_revision(order, lane=lane, state=state)
+        except Refused as exc:
+            chain = {"code": exc.code, "detail": exc.detail}
+        if not chain.get("code"):
+            if variant_record is None or variant_repo is None or variant_revision is None:
+                raise Refused("R4_VARIANT_MISSING", order)
+            verify_variant_binding(variant_record, order, variant_repo, chain["revision"], variant_revision)
+        order_dir = Path(state) / "workorders" / order / "detailed-design"
+        captures = read_captures(Path(state) / "model-exchanges/structured" / order / "SWE.3")
+        notes: dict = {}
+        for path in sorted((order_dir / "tasks").glob("propose-uspec-*/*.visit-*.json")):
+            notes.setdefault(path.parent.name, []).extend(bounded_notes([_read_json(path)], cutoff))
+        rows = population(captures, notes, t0)
+        record = {"order": order, "t0": t0, "chain": {k: chain.get(k) for k in ("revision", "case", "source", "kind", "code", "detail")},
+                  "codes": {}, "items": []}
+        if chain.get("code"):  # EXP-D28: any break in the chain gives BUNDLE_UNREBUILDABLE; never guess
+            if require_preseal:
+                earliest = next((row for row in rows if row["code"] == "ELIGIBLE"), None)
+                record["preseal"] = {"code": "R1_PRESEAL_FAILED",
+                                     "capture_sha256": earliest["capture_sha256"] if earliest else None}
+            for row in rows:
+                row["code"] = row["code"] if row["code"] != "ELIGIBLE" else "BUNDLE_UNREBUILDABLE"
+            for row in rows:
+                record["codes"][row["code"]] = record["codes"].get(row["code"], 0) + 1
+            record["population"] = [{key: row[key] for key in ("capture_sha256", "file", "code")} for row in rows]
+            immutable_json(root / "m0" / f"{order}.json", record)
+            return record
+        clones = {}
+        git = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
+        for key, source, revision in (("rp", Path(chain["repo"]), chain["revision"]),
+                                      ("rv", variant_repo, variant_revision)):
+            if source is None:
+                continue
+            target = root / "rp" / revision[:12]
+            if not target.exists():
+                subprocess.run(["git", "clone", "-q", "--no-local", "--no-checkout", str(source), str(target)], env=git,
+                               check=True, timeout=600)
+                subprocess.run(["git", "checkout", "-q", "--detach", revision], cwd=target, env=git, check=True, timeout=600)
+            clones[key] = (target, revision)
+        workspace_stub(root, order, Path(state) / "workorders" / order / "workspace", Path(state) / "lrtx/capabilities")
+        order_record = _read_json(order_dir / "order.json")
+        by_capture = dict(captures)
+        targets = h9_targets(captures, t0)
+        count = [0]
 
     def run(key, job):
         count[0] += 1
         job = {**job, "run": f"{job['run']}/h{count[0]}"}  # one fresh run folder per harness call
         clone, revision = clones[key]
-        return (harness or run_harness)(rp_py, clone, revision, job, pycache=root / f"pycache/m0-{count[0]}",
-                                        state=root / "rp-state", protected=[str(lane), str(state)],
-                                        writable=[str(root)])
+        with work():
+            return (harness or run_harness)(rp_py, clone, revision, job, pycache=root / f"pycache/m0-{count[0]}",
+                                            state=root / "rp-state", protected=[str(lane), str(state)],
+                                            writable=[str(root)])
 
     first = True
     for row in rows:
@@ -2681,14 +2734,15 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
         if limit is not None and len(record["items"]) >= limit:
             row["code"] = "M0_NOT_RUN"  # a bounded run (qualification only); never sealed
             continue
-        capture = json.loads(by_capture[row["file"]])
-        note, = linked_notes(capture, notes[capture["task"]])
-        unit = next(u for u in order_record["units"] if any(r["operation"] == row["op"] for r in u["operations"]))
-        contracts = _read_json(order_dir / "stages" / f"unit-{unit['id']}-contracts.json", 64 * 1024 * 1024)
-        design_file = root / "m0/inputs" / order / f"design-{row['op']}.json"
-        immutable_json(design_file, contracts["evidence"][row["op"]])
-        job = {"order_dir": str(order_dir), "design_receipt": str(design_file), "unit": unit, "op": row["op"],
-               "workspace": str(root / "rp-ws" / order), "run": str(root / "rp-runs/m0" / row["capture_sha256"][:16])}
+        with work():
+            capture = json.loads(by_capture[row["file"]])
+            note, = linked_notes(capture, notes[capture["task"]])
+            unit = next(u for u in order_record["units"] if any(r["operation"] == row["op"] for r in u["operations"]))
+            contracts = _read_json(order_dir / "stages" / f"unit-{unit['id']}-contracts.json", 64 * 1024 * 1024)
+            design_file = root / "m0/inputs" / order / f"design-{row['op']}.json"
+            immutable_json(design_file, contracts["evidence"][row["op"]])
+            job = {"order_dir": str(order_dir), "design_receipt": str(design_file), "unit": unit, "op": row["op"],
+                   "workspace": str(root / "rp-ws" / order), "run": str(root / "rp-runs/m0" / row["capture_sha256"][:16])}
         item = m0_item(row, capture, note, harness=run, job=job, rv="rv" if "rv" in clones else None,
                        targets=targets.get(row["op"], ()), fit=fit)
         if first and require_preseal:
@@ -2765,37 +2819,49 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
                                              Path(config["variant_appendix"]))
     workers = replay_workers(root)
     clients = replay_clients(workers)
-    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]))
+    # A retired/relaunched lifetime has no proof that its predecessor's idle window remained uninterrupted.
+    monitor = CurrentProductionMonitor(Path(config["lane"]), Path(config["state"]), initial=k == 1)
     guard = PreSendGuard(root, pids=lambda: [os.getpid(), *(proc.pid for proc in workers.processes.values())],
                          cgroup=unit_cgroup(), monitor=monitor)
     pacer = Pacer(guard)
+    monitor.idle = lambda: not pacer.work_inflight
     loop = asyncio.get_running_loop()
     guard.pre_start()
     await asyncio.to_thread(pacer.wait)
     guard.pre_start()  # a wait or rebaseline may have lasted long enough to change available memory
-    async with workers.running():
-        await start_lifetime(root, k, workers, workers.instance, guard)
+    done = asyncio.Event()
+    with pacer.sampling_guard:
+        pacer.loading = True
+        pacer.work_inflight = True
+    sampler = asyncio.create_task(periodic_samples(pacer, done))
+    try:
+        async with workers.running():
+            await start_lifetime(root, k, workers, workers.instance, guard)
+            with pacer.sampling_guard:
+                pacer.loading = False
+                pacer.work_inflight = False
+            await asyncio.to_thread(pacer.wait)
 
-        def fit(body: bytes, role: str) -> int:
-            pacer.wait()
-            cap = C_A_MIN if role == "author" else C_I
-            _, measured, _ = asyncio.run_coroutine_threadsafe(transform(workers, clients, body, cap), loop).result()
-            return measured["input_tokens"]
+            def fit(body: bytes, role: str) -> int:
+                with pacer.work():
+                    cap = C_A_MIN if role == "author" else C_I
+                    _, measured, _ = asyncio.run_coroutine_threadsafe(transform(workers, clients, body, cap), loop).result()
+                    return measured["input_tokens"]
 
-        done = asyncio.Event()
-        sampler = asyncio.create_task(periodic_samples(pacer, done))
-        try:
             for order in config["orders"]:
                 variant = config["variants"][order]
                 await asyncio.to_thread(run_m0, root, order, lane=Path(config["lane"]), state=Path(config["state"]),
                                         rp_py=config["rp_py"], variant_repo=Path(variant[0]),
                                         variant_revision=variant[1], fit=fit, t0=t0, variant_record=variant_record,
-                                        require_preseal=order == preseal_order)
-        finally:
-            done.set()
-            await sampler
-        if pacer.sample_error is not None:
-            raise StageStop("PRODUCTION_MONITOR_FAILED")
+                                        require_preseal=order == preseal_order, work=pacer.work)
+    finally:
+        with pacer.sampling_guard:
+            pacer.loading = False
+            pacer.work_inflight = False
+        done.set()
+        await sampler
+    if pacer.sample_error is not None:
+        raise pacer.sample_error
 
 
 STAGE_RUNNERS = {"m0": m0_stage}

@@ -327,3 +327,65 @@ def test_post_load_guard_does_not_require_memory_for_a_second_load(tmp_path):
     (guard.cgroup / "memory.events").write_text("low 0\nhigh 1\nmax 0\noom 0\noom_kill 0\n")
     guard.start()
     assert guard.check() == ["MEMORY_HIGH_EVENTS"]
+
+def test_m0_samples_while_workers_load_and_checks_before_rebuild(tmp_path, monkeypatch):
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    events = []
+
+    class Workers:
+        processes = {}
+        instance = {}
+
+        @asynccontextmanager
+        async def running(self):
+            events.append("load-start")
+            for _ in range(50):
+                if "sample-loading" in events:
+                    break
+                await asyncio.sleep(.01)
+            assert "sample-loading" in events
+            events.append("load-end")
+            yield
+
+    class Guard:
+        def __init__(self, root, **kwargs):
+            self.monitor = None
+            self.proc = tmp_path
+            self.cgroup = None
+
+        def pre_start(self):
+            events.append("preflight")
+
+        def memory_events(self):
+            return {"high": 0, "max": 0}
+
+        def _record(self, kind, value):
+            pass
+
+        def check(self, *, confinement=True):
+            events.append("check-idle" if confinement else "sample-loading")
+            return []
+
+    async def lifetime(*args):
+        events.append("post-load")
+
+    def rebuild(*args, **kwargs):
+        assert events.index("sample-loading") < events.index("load-end") < events.index("post-load")
+        assert "check-idle" in events[events.index("post-load"):]
+        events.append("rebuild")
+
+    monkeypatch.setattr(X, "MONITOR_INTERVAL_S", .01)
+    monkeypatch.setattr(X, "replay_workers", lambda root: Workers())
+    monkeypatch.setattr(X, "replay_clients", lambda workers: None)
+    monkeypatch.setattr(X, "approved_variant_record", lambda *args: {})
+    monkeypatch.setattr(X, "unit_cgroup", lambda: tmp_path)
+    monkeypatch.setattr(X, "PreSendGuard", Guard)
+    monkeypatch.setattr(X, "start_lifetime", lifetime)
+    monkeypatch.setattr(X, "run_m0", rebuild)
+    asyncio.run(X._m0_async(tmp_path, 1, {"state": str(tmp_path), "lane": str(tmp_path),
+        "orders": ["fixture-24"], "preseal_order": "fixture-24", "t0": "2026-01-01T00:00:00Z",
+        "variants": {"fixture-24": ["/fixture", "a" * 40]}, "variant_record": "/fixture/record.json",
+        "variant_record_sha256": "b" * 64, "variant_appendix": "/fixture/appendix.md", "rp_py": "/fixture/python"}))
+    assert events[-1] == "rebuild"
