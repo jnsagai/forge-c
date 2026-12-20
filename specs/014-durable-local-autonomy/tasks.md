@@ -218,3 +218,7 @@ fixture or external first-candidate simulation cannot close native DF-M1.
 
 - [X] **DA-T054a [US11]** Implement the Plant Floor threshold, pinned evidence score, independent impact review, bounded operator review window and SWE.2 boundary. Model-free evidence: `factory/python/tests/test_partial_inspection.py`, legacy advisory and Floor relay regression tests, and Fabro workflow validation.
 - [ ] **DA-T054b [US11]** Qualify a compatible Omniverse driver order end to end with the local inspector and operator reviewing its exact findings. Record the offline package and the SWE.2 boundary outcome.
+
+## Same-order recovery before successor admission (owner 2026-12-20)
+
+- [ ] Qualify the existing Supervisor/Maintainer routing for an exact live recovery request, through the supported native same-order dispatcher, and verify the accepted completion receipt. Link LCAPA-517, existing correction CAPAs, recurrence evidence and the acceptance cases in continuous-operation.md. Apply across supported SWE phase adapters and at least two software module shapes. Preserve source/quality/authority boundaries and existing successor fallback.
