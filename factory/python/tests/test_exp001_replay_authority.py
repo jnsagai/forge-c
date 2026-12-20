@@ -17,7 +17,7 @@ from forge_factory.common import canonical_json
 
 W = authz.OWNER_WAIVER["id"]
 ORN, QW = sorted(authz.WAIVABLE_ROLE_MODELS)
-SEALED = {"schema": X.SAMPLE_SCHEMA, "fixture": "authority"}
+SEALED = {"schema": X.SAMPLE_SCHEMA, "dry_run": True, "fixture": "authority"}  # B6: fixture seals are dry runs
 MANIFEST_SHA = hashlib.sha256(X.canonical(SEALED)).hexdigest()
 
 

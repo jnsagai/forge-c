@@ -312,3 +312,86 @@ def launch(root: Path, code: Path, stage: str, profile: dict, *, prim: Primitive
             raise Refused("REPLAY_STACK_CHANGED")
         fcntl.flock(lock, fcntl.LOCK_UN)
         os.close(lock)
+
+
+def probe(root: Path, code: Path, profile: dict, *, prim: Primitives | None = None, python: str = DRIVER_PY,
+          base: Path = QUALIFICATION_BASE, production: Path = PRODUCTION_ROOT,
+          runtime_source: Path = RUNTIME_SOURCE) -> dict:
+    """B7 (section 8.8 host integration, model-free part): step 1 (preconditions and `run/code.json`), step 2 (the
+    environment), step 3 (the outer holder in a private network namespace), then the driver's `probe` stage in that
+    holder: `_checkout(REPO_ROOT, R_code)` and its own `Cpus_allowed_list`. No provider holder, capture or worker
+    starts (the worker part is NOT_RUN: no tiny pinned GGUF is qualified), so `stage_gate` is not involved. The
+    holder is stopped before returning. A probe root is used once."""
+    for word in FORBIDDEN_ARGV:
+        if any(word in part for part in driver_argv(root, "probe", 1, python)):
+            raise Refused("REPLAY_FORBIDDEN_PROCESS")
+    checked = preconditions(root, code, base=base, production=production, runtime_source=runtime_source)
+    if (root / "run/lifetimes").exists() or (root / "run/probe").exists():
+        raise Refused("REPLAY_PROBE_ROOT_USED")
+    immutable_json(root / "run/code.json", {"commit": checked["code_commit"]})
+    managed = profile.get("managed_compute") or {}
+    if any(managed.get(key) != value for key, value in PROFILE_KEYS.items()):
+        raise Refused("REPLAY_PROFILE_KEYS_INVALID")
+    prim = prim or Primitives()
+    env = environment(root, code, profile)
+    lock = os.open(root / "run/launcher.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    before = stack_sha256()
+    outer = None
+    try:
+        stale = root / "run/holder.pid"
+        stale.unlink(missing_ok=True)
+        outer = prim.popen(outer_holder_argv(root), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, env=env)
+        holder = private_holder(_wait_pid(stale), prim)
+        (root / "pycache/driver-1").mkdir(parents=True, exist_ok=False)
+        driver = prim.in_ns(holder, driver_argv(root, "probe", 1, python), env, root / "logs/replay-driver.log", root)
+        status = driver.wait()
+        path = root / "run/probe/1.json"
+        record = json.loads(path.read_bytes()) if status == 0 and path.is_file() else None
+        return {"state": "COMPLETE" if record else "INCOMPLETE", "driver_status": status, "probe": record,
+                "holder_netns": prim.netns(holder), "launcher_netns": prim.netns("self"),
+                "code_commit": checked["code_commit"], "workers": "NOT_RUN"}
+    finally:
+        if outer is not None and hasattr(outer, "pid"):
+            import signal
+
+            try:
+                os.killpg(outer.pid, signal.SIGTERM)  # `setsid`: the holder's own process group
+            except ProcessLookupError:
+                pass
+            outer.wait(timeout=10)
+        if stack_sha256() != before:
+            raise Refused("REPLAY_STACK_CHANGED")
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        os.close(lock)
+
+
+def main(argv=None) -> int:
+    """`probe --root R --code C`: the B7 host probe, with the replay profile patched from the clone's cpu.yaml and
+    published at `R/run/profile.yaml`. Only `probe` has a command line; the model stages are launched by `launch`."""
+    import argparse
+
+    import yaml
+
+    cli = argparse.ArgumentParser(prog="exp001_replay_launcher")
+    cli.add_argument("command", choices=("probe",))
+    cli.add_argument("--root", type=Path, required=True)
+    cli.add_argument("--code", type=Path, required=True)
+    args = cli.parse_args(argv)
+    root, code = args.root.resolve(), args.code.resolve()
+    text = profile_patch((code / "config/factory/profiles/cpu.yaml").read_text(), root)
+    from .durable import immutable_bytes
+
+    immutable_bytes(root / "run/profile.yaml", text.encode())
+    profile = {**yaml.safe_load(text), "_sha256": hashlib.sha256(text.encode()).hexdigest()}
+    try:
+        out = probe(root, code, profile)
+    except Refused as exc:
+        raise SystemExit(f"{exc.code}:probe") from None
+    print(json.dumps(out, sort_keys=True))
+    return 0 if out["state"] == "COMPLETE" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

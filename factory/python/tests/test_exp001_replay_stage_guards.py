@@ -202,6 +202,39 @@ def test_b4_send_runs_the_guard_first(tmp_path):
     assert send(good, tmp_path / "g/root")["state"] == "QUIESCENT" and authority == [1]
 
 
+def test_send_refuses_a_final_measurement_of_another_body(tmp_path):
+    """Review extra: `send` checks `measured["sha256"] == digest(transformed)` as `transform` does."""
+    import asyncio
+
+    from forge_factory.lrtx.compute_profile import REFERENCE_MODELS
+
+    body = json.dumps(X.synthetic_capture()["request"]).encode()
+    posts = []
+
+    def send(root, measure):
+        async def post(client, route, body_, deadline):
+            posts.append(body_)
+            return 200, {"choices": [{"message": {"content": "{}"}, "finish_reason": "stop"}]}
+
+        ctx = X.SendContext(root=root, workers=X.FakeWorkers(dict(REFERENCE_MODELS)), client=None,
+                            manifest_sha256="0" * 64, lifetime=1, current_instance=lambda: {"i": 1},
+                            measure=measure, authority=lambda: None, post=post)
+        return asyncio.run(X.send(ctx, item="i", arm="control", role="author", body=body, cap=X.C_A_MIN, n=1,
+                                  retry_of=None))
+
+    honest = X.fake_measure()
+    calls = []
+
+    async def stale(client, body_):
+        calls.append(body_)
+        out = await honest(client, body_)
+        return {**out, "sha256": "0" * 64} if len(calls) == 2 else out
+
+    assert send(tmp_path / "a", stale) == {"state": "REFUSED", "code": "RECONSTRUCTION_FAILED"}
+    assert posts == [] and not list((tmp_path / "a/ledger").rglob("*RESERVED*"))
+    assert send(tmp_path / "b", honest)["state"] == "QUIESCENT" and len(posts) == 1
+
+
 # --- B5 -------------------------------------------------------------------------------------------------------
 
 

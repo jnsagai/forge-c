@@ -36,9 +36,33 @@ def test_newcombe_all_concordant_at_rate_one_gives_the_attainable_bounds(n, boun
 def test_newcombe_phi_and_marginal_zero():
     out = X.newcombe(10, 2, 5, 7)
     assert out["delta"] == pytest.approx(3 / 24)
-    assert out["phi"] == pytest.approx((10 * 7 - 2 * 5) / math.sqrt(12 * 12 * 15 * 9))
+    # method 10: the continuity-corrected numerator max(ad - bc - n/2, 0) when ad > bc
+    assert out["phi"] == pytest.approx((10 * 7 - 2 * 5 - 24 / 2) / math.sqrt(12 * 12 * 15 * 9))
     assert out["lower"] < out["delta"] < out["upper"]
     assert X.newcombe(0, 0, 0, 24)["phi"] == 0  # a marginal total of 0
+    assert X.newcombe(1, 0, 0, 1)["phi"] == 0  # ad - bc - n/2 = 0
+    assert X.newcombe(0, 3, 4, 0)["phi"] == pytest.approx(-12 / math.sqrt(3 * 4 * 4 * 3))  # ad < bc: uncorrected
+
+
+# Newcombe, Statist. Med. 17:2635-2650 (1998), Table III, method 10, as (e, f, g, h) -> 95% limits for
+# (e + f)/n - (e + g)/n. In this module Delta = (c - b)/n, so e, f, g, h are a, c, b, d. The paper prints 4
+# decimals; for (1, 97, 1, 1) it prints 0.8736 for method 10 but 0.8737 for method 8, which this formula makes
+# identical there (ad < bc); the exact value is 0.873672. Hence the 1e-4 tolerance.
+NEWCOMBE_TABLE_III = [
+    ((36, 12, 2, 0), (0.0569, 0.3404)), ((20, 12, 2, 16), (0.0562, 0.3292)), ((18, 12, 2, 18), (0.0562, 0.3290)),
+    ((36, 14, 0, 0), (0.1528, 0.4167)), ((35, 14, 0, 1), (0.1461, 0.4175)), ((18, 14, 0, 18), (0.1441, 0.3963)),
+    ((2, 97, 1, 0), (0.8721, 0.9854)), ((1, 97, 1, 1), (0.8736, 0.9850)), ((0, 29, 1, 0), (0.6666, 0.9882)),
+    ((2, 98, 0, 0), (0.9178, 0.9945)), ((1, 98, 0, 1), (0.9171, 0.9916)), ((0, 30, 0, 0), (0.8395, 1.0)),
+    ((54, 0, 0, 0), (-0.0664, 0.0664)),
+]
+
+
+@pytest.mark.parametrize("cells,limits", NEWCOMBE_TABLE_III)
+def test_newcombe_method_10_matches_the_published_table(cells, limits):
+    e, f, g, h = cells
+    out = X.newcombe(e, g, f, h)
+    assert out["delta"] == pytest.approx((f - g) / sum(cells))
+    assert (out["lower"], out["upper"]) == pytest.approx(limits, abs=1e-4)
 
 
 def et(mean, lower, upper, n=24):

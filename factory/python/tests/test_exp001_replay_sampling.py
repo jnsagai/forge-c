@@ -137,7 +137,7 @@ def test_hamilton_ties_are_broken_by_stratum_key_and_caps_hold():
 
 
 def test_seal_is_immutable_and_a_digest_mismatch_is_refused(tmp_path):
-    manifest = {"schema": X.SAMPLE_SCHEMA, "t0": "2026-12-19T00:00:00Z", "items": {"i": {"span": [1, 2]}}}
+    manifest = {"schema": X.SAMPLE_SCHEMA, "dry_run": True, "t0": "2026-12-19T00:00:00Z", "items": {"i": {"span": [1, 2]}}}
     sealed = X.seal(tmp_path, manifest)
     path = tmp_path / "sample/manifest.json"
     info = os.lstat(path)

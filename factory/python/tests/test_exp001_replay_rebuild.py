@@ -265,7 +265,8 @@ def _parse_json(text):
 
 
 def validate(doc, schema, path="$"):
-    return [] if isinstance(doc, dict) and "items" in doc else ["SCHEMA:items missing"]
+    missing = [key for key in schema.get("required", ["items"]) if not isinstance(doc, dict) or key not in doc]
+    return ["SCHEMA:" + key + " missing" for key in missing]
 ''',
     "factory/python/forge_factory/lrtx/swe3_tasks.py": '''import hashlib, json
 from pathlib import Path
@@ -337,7 +338,32 @@ def accepted_architecture(run):
 
 
 def review_profile():
-    return {"sha256": "c" * 64}
+    return {"sha256": "c" * 64, "uspec_quality": {"individual": [{"id": f"IQ-{n:02d}"} for n in range(1, 13)]}}
+''',
+    "factory/python/forge_factory/lrtx/swe3_review.py": '''import json
+
+
+def inspect_operation_items(runner, unit, op, operation, items, bundle, profile, *, guided):
+    checks = [row["id"] for row in profile["uspec_quality"]["individual"]]
+    verdicts = {}
+    for spec, item in items.items():
+        def verify(doc):
+            errors = [] if sorted(doc) == checks else ["SWE3_REVIEW_CHECKS:all twelve"]
+            for key, row in doc.items():
+                if row.get("status") == "FINDING" and not row.get("action"):
+                    errors.append("SWE3_REVIEW_FINDING_INCOMPLETE:" + key)
+            return errors
+
+        schema = {"type": "object", "required": checks}
+        text = "Inspect " + spec + " against " + ",".join(checks) + "."
+        sources = [json.dumps(item, sort_keys=True) + "\\n" + json.dumps(operation, sort_keys=True)]
+        if guided:  # a retained-receipt probe: no receipts in an empty run, nothing sent
+            runner.perform("inspector", "inspect-" + spec + "-1", text, sources, schema, verify,
+                           receipt_only=True)
+        if item.get("targeted"):
+            runner.perform("inspector", "inspect-" + spec + "-92", text, sources, schema, verify)
+        verdicts[spec] = runner.perform("inspector", "inspect-" + spec + "-1", text, sources, schema, verify)
+    return verdicts
 ''',
     "factory/python/forge_factory/lrtx/swe3_sources.py": '''from pathlib import Path
 

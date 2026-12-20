@@ -523,10 +523,86 @@ def deadline_check(inspector_inputs: list[int], gpu_inspector_completions: list[
     return record
 
 
+SEAL_KEYS = {"schema", "t0", "population", "population_digest", "nonce", "nonce_derivation", "cut_points", "A6",
+             "B24", "B32", "stage_a_reduced", "extras", "variant_record", "variant_record_sha256", "items",
+             "gpu_transform", "C_A", "C_I", "constants", "simulation_seed", "deadline"}
+SEAL_ITEM_KEYS = {"Rp", "Rv", "capture_sha256", "note_sha256", "control", "variant", "h9", "arm_first"}
+SEAL_ARM_KEYS = {"body_b64", "body_sha256", "span", "measured_input", "max_tokens", "transformed_sha256"}
+SEAL_CONSTANTS = {"delta_ni": DELTA_NI, "ln_better": LN_BETTER, "ln_worse": LN_WORSE, "alpha": ALPHA,
+                  "context": CONTEXT, "c_floor": C_FLOOR, "inspector_reserve": INSPECTOR_RESERVE,
+                  "max_lifetimes": MAX_LIFETIMES}
+NONCE_DERIVATION = "sha256(b'forge-c/exp001-replay-nonce/1\\x00' + bytes.fromhex(population_digest))"
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_HEX40 = re.compile(r"[0-9a-f]{40}")
+
+
+def validate_seal(manifest: dict) -> None:
+    """B6: the section 1 Seal fields, all present and consistent, or SAMPLE_SEAL_INVALID:<field>. A dry-run
+    manifest (`dry_run: true`) is exempt and is refused by `read_seal` while a real stage runs."""
+    import base64
+
+    def need(ok, what):
+        if not ok:
+            raise Refused("SAMPLE_SEAL_INVALID", what)
+
+    need(isinstance(manifest, dict) and set(manifest) == SEAL_KEYS, "keys")
+    need(manifest["schema"] == SAMPLE_SCHEMA, "schema")
+    need(isinstance(manifest["t0"], str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", manifest["t0"]), "t0")
+    population = manifest["population"]
+    need(isinstance(population, list) and population, "population")
+    need(manifest["population_digest"] == digest(population), "population_digest")
+    need(manifest["nonce"] == nonce(manifest["population_digest"]).hex()
+         and manifest["nonce_derivation"] == NONCE_DERIVATION, "nonce")
+    seed = bytes.fromhex(manifest["nonce"])
+    eligible = {row["capture_sha256"] for row in population if row.get("code") == "ELIGIBLE"}
+    need(isinstance(manifest["cut_points"], dict) and manifest["cut_points"], "cut_points")
+    a6, b24, b32 = manifest["A6"], manifest["B24"], manifest["B32"]
+    need(all(isinstance(x, list) and len(set(x)) == len(x) for x in (a6, b24, b32)), "sets")
+    need(len(b24) == B_SIZE and b32[:B_SIZE] == b24 and not set(a6) & set(b32), "B24/B32/A6")
+    need(manifest["extras"] == len(b32) - B_SIZE and 0 <= manifest["extras"] <= EXTRA_SIZE, "extras")
+    need(manifest["stage_a_reduced"] is (len(a6) < A_MIN) and len(a6) <= A_SIZE, "stage_a_reduced")
+    need(isinstance(manifest["variant_record"], dict)
+         and manifest["variant_record_sha256"] == digest(manifest["variant_record"]), "variant_record")
+    items = manifest["items"]
+    need(isinstance(items, dict) and set(items) == set(a6) | set(b32), "items")
+    for key, item in items.items():
+        need(isinstance(item, dict) and set(item) == SEAL_ITEM_KEYS, "item " + key)
+        need(item["capture_sha256"] == key and key in eligible and _HEX64.fullmatch(item["note_sha256"] or ""),
+             "capture " + key)
+        need(all(_HEX40.fullmatch(item[r] or "") for r in ("Rp", "Rv")) and item["Rp"] != item["Rv"], "Rp/Rv " + key)
+        need(item["arm_first"] == arm_first(seed, item["capture_sha256"]), "arm_first " + key)
+        need(isinstance(item["h9"], dict) and _HEX64.fullmatch(item["h9"].get("capture_sha256") or "")
+             and isinstance(item["h9"].get("spec"), str) and item["h9"]["spec"], "h9 " + key)
+        for arm in ("control", "variant"):
+            value = item[arm]
+            need(isinstance(value, dict) and set(value) == SEAL_ARM_KEYS, f"{arm} {key}")
+            try:
+                body = base64.b64decode(value["body_b64"], validate=True)
+            except (ValueError, TypeError):
+                body = None
+            need(body is not None and hashlib.sha256(body).hexdigest() == value["body_sha256"], f"{arm} body {key}")
+            span = value["span"]
+            need(isinstance(span, list) and len(span) == 2 and all(type(v) is int for v in span)
+                 and 0 <= span[0] < span[1] <= len(body), f"{arm} span {key}")
+            need(type(value["measured_input"]) is int and type(value["max_tokens"]) is int
+                 and value["measured_input"] + C_FLOOR <= CONTEXT and _HEX64.fullmatch(value["transformed_sha256"]),
+                 f"{arm} transform {key}")
+        need(item["control"]["max_tokens"] == item["variant"]["max_tokens"], "max_tokens " + key)
+    need(isinstance(manifest["gpu_transform"], dict) and manifest["gpu_transform"], "gpu_transform")
+    need(type(manifest["C_A"]) is int and manifest["C_A"] >= C_A_MIN and manifest["C_I"] == C_I, "caps")
+    need(manifest["constants"] == SEAL_CONSTANTS, "constants")
+    need(type(manifest["simulation_seed"]) is int, "simulation_seed")
+    deadline = manifest["deadline"]
+    need(isinstance(deadline, dict) and deadline.get("ok") is True, "deadline")
+
+
 def seal(root: Path, manifest: dict) -> str:
-    """Publish the sample manifest once (mode 0400, nlink 1); returns the sha256 of its bytes."""
+    """Publish the sample manifest once (mode 0400, nlink 1) after `validate_seal`; returns the sha256 of its
+    bytes. Only a dry-run manifest skips the field check."""
     if manifest.get("schema") != SAMPLE_SCHEMA:
         raise Refused("SAMPLE_SCHEMA_INVALID")
+    if manifest.get("dry_run") is not True:
+        validate_seal(manifest)
     path = root / "sample/manifest.json"
     sealed = immutable_json(path, manifest)
     return sealed
@@ -544,7 +620,50 @@ def read_seal(root: Path, expected_sha256: str | None = None) -> tuple[dict, str
     manifest = json.loads(raw)
     if canonical(manifest) != raw or manifest.get("schema") != SAMPLE_SCHEMA:
         raise Refused("SAMPLE_SEAL_CHANGED", "bytes")
+    if _STAGE_ACTIVE and manifest.get("dry_run"):
+        raise Refused("SAMPLE_SEAL_CHANGED", "dry run")
     return manifest, sealed
+
+
+def workspace_stub(root: Path, order: str, production_ws: Path, capabilities: Path | None = None) -> dict:
+    """B6, EXP-D19: the private workspace stub `ROOT/rp-ws/<order>` and the seeded `ROOT/rp-state` capability
+    records. The manifest is the production `.forge-run/manifest.json` with exactly two edits (`evaluation_holdout:
+    true` added, `recovery_plan` removed); `safety_scope.json` is copied when present; every capability record is
+    copied. Every source is read through the bounded reader; every copy is published immutable; the record lists
+    each source path and SHA-256 and the stub's own SHA-256 (M0)."""
+    from .durable import immutable_bytes
+
+    source = Path(production_ws) / ".forge-run/manifest.json"
+    raw = _read_production(source, MAX_RECORD)
+    try:
+        manifest = json.loads(raw)
+    except (ValueError, UnicodeError):
+        raise Refused("STUB_MANIFEST_INVALID") from None
+    if not isinstance(manifest, dict) or "local_profile" not in manifest:
+        raise Refused("STUB_MANIFEST_INVALID", "local_profile")
+    if "development_execution" in manifest:
+        # the development_demonstration inputs are not copied (E16: absent on r23/r24); fail closed
+        raise Refused("STUB_DEVELOPMENT_EXECUTION_UNSUPPORTED")
+    stub = {key: value for key, value in manifest.items() if key != "recovery_plan"}
+    stub["evaluation_holdout"] = True
+    target = Path(root) / "rp-ws" / order / ".forge-run"
+    sources = [{"path": str(source), "sha256": hashlib.sha256(raw).hexdigest()}]
+    written = {str(target / "manifest.json"): immutable_json(target / "manifest.json", stub)}
+    scope = Path(production_ws) / ".forge-run/safety_scope.json"
+    if os.path.lexists(scope):
+        data = _read_production(scope, MAX_RECORD)
+        sources.append({"path": str(scope), "sha256": hashlib.sha256(data).hexdigest()})
+        written[str(target / "safety_scope.json")] = immutable_bytes(target / "safety_scope.json", data)
+    if capabilities is not None and os.path.lexists(capabilities):
+        for path in sorted(Path(capabilities).iterdir()):
+            data = _read_production(path, MAX_RECORD)
+            sources.append({"path": str(path), "sha256": hashlib.sha256(data).hexdigest()})
+            copy = Path(root) / "rp-state/lrtx/capabilities" / path.name
+            written[str(copy)] = immutable_bytes(copy, data)
+    record = {"order": order, "sources": sources, "stub": written,
+              "edits": {"evaluation_holdout": True, "recovery_plan_removed": "recovery_plan" in manifest}}
+    immutable_json(Path(root) / "rp-ws" / f"{order}.stub.json", record)
+    return record
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1075,6 +1194,9 @@ async def send(ctx: SendContext, *, item: str, arm: str, role: str, body: bytes,
         ctx.calls.append("measure")
         if digest(ctx.current_instance()) != d1:
             return refuse("NATIVE_MEASUREMENT_PROVIDER_CHANGED")
+        if measured.get("sha256") != digest(transformed):
+            # the final measurement must be of the body sent, as in `transform` (R5)
+            return refuse("RECONSTRUCTION_FAILED")
         if role == "inspector" and not inspector_fits(measured["input_tokens"]):
             return refuse("INSPECTOR_CONTEXT_DOES_NOT_FIT")
         if sealed_sha256 is not None and digest(transformed) != sealed_sha256:
@@ -1452,7 +1574,9 @@ def wilson(x: int, n: int) -> tuple[float, float]:
 
 
 def newcombe(a: int, b: int, c: int, d: int) -> dict:
-    """Newcombe method 10 for Delta = p_variant - p_control = (c - b) / n; phi = 0 when a marginal is 0."""
+    """Newcombe (1998) method 10 for Delta = p_variant - p_control = (c - b) / n: Wilson marginals and the
+    continuity-corrected phi, whose numerator is max(ad - bc - n/2, 0) when ad > bc (the paper's e h > f g);
+    phi = 0 when a marginal is 0. Golden values: the paper's Table III (test_exp001_replay_decision)."""
     n = a + b + c + d
     if n == 0:
         raise Refused("TOO_FEW_PAIRS")
@@ -1460,7 +1584,8 @@ def newcombe(a: int, b: int, c: int, d: int) -> dict:
     l1, u1 = wilson(a + b, n)
     l2, u2 = wilson(a + c, n)
     marginals = ((a + b), (c + d), (a + c), (b + d))
-    phi = 0.0 if 0 in marginals else (a * d - b * c) / math.sqrt(math.prod(marginals))
+    numerator = max(a * d - b * c - n / 2, 0) if a * d > b * c else a * d - b * c
+    phi = 0.0 if 0 in marginals else numerator / math.sqrt(math.prod(marginals))
     delta = p2 - p1
     lower = delta - math.sqrt(max(0.0, (p2 - l2) ** 2 - 2 * phi * (p2 - l2) * (u1 - p1) + (u1 - p1) ** 2))
     upper = delta + math.sqrt(max(0.0, (u2 - p2) ** 2 - 2 * phi * (u2 - p2) * (p1 - l1) + (p1 - l1) ** 2))
@@ -1675,7 +1800,77 @@ def rebuild_author(job):
     return out
 
 
-print(json.dumps({"rebuild_author": rebuild_author}[job["kind"]](job)))
+def _load_order(job):
+    from forge_factory.lrtx import swe3_module
+    from forge_factory.lrtx.swe3_handoff import accepted_architecture, review_profile
+    from forge_factory.lrtx.swe3_order import load_order
+    from forge_factory.lrtx.swe3_sources import open_sources
+
+    order = load_order(Path(job["order_dir"]))
+    arch = Path(order["architecture"])
+    upstream = accepted_architecture(arch)
+    bundle = open_sources(arch, arch.parent.parent / upstream["source"]["order"] / "workspace")
+    assert swe3_module.binding(bundle) == order["module_rules_sha256"], "MODULE_RULES_CHANGED"
+    profile = review_profile()
+    assert profile["sha256"] == order["criteria_sha256"], "CRITERIA_CHANGED"
+    return order, bundle, profile
+
+
+def rebuild_inspector(job):
+    """B6, the I harness (section 3, plan F7): the first-batch Inspector packet for one rendered item, built by
+    Rp's own `inspect_operation_items` -> `inspect_specification` -> `inspect` with an empty run directory (no
+    receipts, so every guided `receipt_only` probe finds nothing and the targeted reviews never run). The first
+    non-receipt `perform` must be `inspect-<spec>-1`; its packet and `verify` are captured, then the harness aborts.
+    With `reply_text`, the reply is scored: `_parse_json`, `validate`, the length check, then `verify`."""
+    from forge_factory.lrtx import structured, swe3_review, swe3_tasks
+
+    order, bundle, profile = _load_order(job)
+    operation = json.loads(Path(job["operation"]).read_bytes())
+    runner = swe3_tasks.TaskRunner(Path(job["workspace"]), Path(job["run"]), order["profile"], order["criteria_sha256"])
+    seen = {}
+    original = runner.perform
+
+    def perform(role, task, instructions, sources, schema, verify, **kw):
+        if not kw.get("receipt_only") and "task" not in seen:
+            seen.update(task=task, verify=verify)
+        return original(role, task, instructions, sources, schema, verify, **kw)
+
+    def recorder(p, **kw):
+        seen.update(p=p, kw=kw)
+        raise _Captured()
+
+    runner.perform = perform
+    structured.call = recorder
+    try:
+        swe3_review.inspect_operation_items(runner, job["unit"], job["op"], operation, {job["spec"]: job["item"]},
+                                            bundle, profile, guided=job["guided"])
+    except _Captured:
+        pass
+    _tracked_only()
+    assert seen.get("task") == "inspect-" + job["spec"] + "-1" and "p" in seen, "INSPECTION_TASK_UNEXPECTED"
+    p, kw = seen["p"], seen["kw"]
+    body = structured.request_body(p, kw.get("temperature"), kw.get("schema_mode", "json_schema"))
+    body["stream"] = False
+    body.pop("stream_options", None)
+    out = {"input_hash": p["input_hash"], "body": json.dumps(body), "task": seen["task"],
+           "temperature": kw.get("temperature"), "schema_mode": kw.get("schema_mode", "json_schema")}
+    if "reply_text" in job:
+        doc, note = structured._parse_json(job["reply_text"])
+        errors = [note] if doc is None else structured.validate(doc, p["output_schema"])
+        out["parse_ok"] = doc is not None and not errors
+        if out["parse_ok"]:
+            try:
+                errors = list(seen["verify"](doc))
+            except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                errors = ["SWE3_REVIEW_VERIFY_RAISED:" + type(exc).__name__]
+        out["verify_errors"] = [e.partition(":")[0] for e in errors[:16]] if out["parse_ok"] else []
+        out["rows"] = list(doc.values()) if isinstance(doc, dict) else []
+        out["finish_reason"] = job.get("finish_reason")
+        _tracked_only()
+    return out
+
+
+print(json.dumps({"rebuild_author": rebuild_author, "rebuild_inspector": rebuild_inspector}[job["kind"]](job)))
 '''
 
 
@@ -1884,9 +2079,25 @@ def dry_run_root(root: Path, *, production: Path = PRODUCTION_ROOT) -> Path:
     return resolved
 
 
+def probe(root: Path, lifetime: int | None, checkout=None) -> dict:
+    """B7 (section 8.8, host integration): the model-free `probe` stage. It is not a model stage and is not gated:
+    it reads no production record, starts no worker and sends nothing. Inside the launcher's instance it runs the
+    driver's first action, `_checkout(REPO_ROOT, R_code)` (B3), then records its own `Cpus_allowed_list` (EXP-D21)
+    and network namespace in `ROOT/run/probe/<lifetime>.json` (mode 0400)."""
+    commit = driver_checkout(root, checkout)
+    status = Path("/proc/self/status").read_text()
+    cpus = next((line.split(":", 1)[1].strip() for line in status.splitlines()
+                 if line.startswith("Cpus_allowed_list:")), None)
+    record = {"commit": commit, "cpus_allowed_list": cpus, "netns": os.readlink("/proc/self/ns/net"),
+              "pid": os.getpid(), "python": sys.executable, "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
+              "workers": "NOT_RUN"}
+    immutable_json(root / "run/probe" / f"{lifetime or 1}.json", record)
+    return record
+
+
 def main(argv=None, *, checkout=None) -> int:
     cli = argparse.ArgumentParser(prog="exp001_replay", description=__doc__.splitlines()[0])
-    cli.add_argument("stage", choices=("dry-run", "chain", "m0", "seal", "stage-a", "stage-b", "result"))
+    cli.add_argument("stage", choices=("dry-run", "chain", "probe", "m0", "seal", "stage-a", "stage-b", "result"))
     cli.add_argument("--root", type=Path, required=True)
     cli.add_argument("--order", action="append", default=[])
     cli.add_argument("--lane", type=Path)
@@ -1914,6 +2125,13 @@ def main(argv=None, *, checkout=None) -> int:
             except Refused as exc:
                 out.append({"order": order, "code": exc.code, "detail": exc.detail})
         print(json.dumps(out, sort_keys=True))
+        return 0
+    if args.stage == "probe":
+        try:
+            record = probe(args.root.resolve(), args.lifetime, checkout)
+        except Refused as exc:
+            raise SystemExit(f"{exc.code}:probe") from None
+        print(json.dumps(record, sort_keys=True))
         return 0
     # A model-using stage: the checkout comes first (B3), then the gate (B1). No stage is enabled, so nothing here
     # reads production or sends a request.
