@@ -3608,6 +3608,17 @@ def unsupported_assertion_variant(row, material):
                r"(?:,\s*assert_param expands to L\d+)?\s*\))")
     cited = re.fullmatch(r"the build defines USE_FULL_ASSERT\s*\(assert_param expands per L(\d+) to the evaluating form\)",
                          guard, re.I)
+    compiled_variant = re.fullmatch(
+        r"assert_param\s+is\s+compiled\s+as\s+the\s+USE_FULL_ASSERT\s+variant", guard, re.I,
+    )
+    if compiled_variant:
+        definitions = assertions.get("definition_conditions", {})
+        enabled = [entry for entry in code.get("support", ()) if entry["locator"].startswith("assert_param:")
+                   and ("ifdef", "USE_FULL_ASSERT", "then") in map(
+                       tuple, definitions.get(f"{entry['path']}#{entry['locator']}", ()))
+                   and re.search(r"\bassert_failed\s*\(", strip_comments(entry["text"]))]
+        if len(enabled) != 1:
+            return None
     if cited:
         definitions = assertions.get("definition_conditions", {})
         if not any(
@@ -3617,9 +3628,34 @@ def unsupported_assertion_variant(row, material):
             for entry in code.get("support", ())
         ):
             return None
-    elif not re.fullmatch(variant, guard, re.I):
+    elif not compiled_variant and not re.fullmatch(variant, guard, re.I):
         return None
     response = row["response"].strip().rstrip(".")
+    if compiled_variant:
+        # The unselected handler-only action is recorded as applicability. Never assert that the
+        # handler aborts in the approved build or absorb another supported action.
+        handler = re.fullmatch(
+            r"(?:call|invoke)\s+assert_failed\s*\(\s*__FILE__\s*,\s*__LINE__\s*\)"
+            r"(?:\s+and\s+abort\s+before\s+any\s+return)?", response, re.I,
+        )
+        oracle = re.fullmatch(
+            r"In an assertion-enabled build\s+call(?:\s+(?P<call>[A-Za-z_]\w*))?\s+with\s+"
+            r"(?:an invalid instance|an Instance not in the (?:CPU )?(?:secure-state|non-secure-state) "
+            r"(?P<predicate>[A-Za-z_]\w*) list)\s*;\s*"
+            r"assert\s+assert_failed\s*\(\s*__FILE__\s*,\s*__LINE__\s*\)\s+is called"
+            r"(?:\s+and the process aborts(?:,\s+so (?P<returned>[A-Za-z_]\w*) never returns)?)?\.?",
+            row["oracle"].strip(), re.I,
+        )
+        owner = re.fullmatch(r"([A-Za-z_]\w*):L\d+-L\d+", code.get("locator", ""))
+        if (not handler or not oracle
+                or (oracle["call"] and (not owner or oracle["call"] not in {owner[1], owner[1].rsplit("_", 1)[-1]}))
+                or (oracle["returned"] and oracle["returned"] != oracle["call"])
+                or (oracle["predicate"] and not re.search(
+                    rf"\bassert_param\s*\(\s*{re.escape(oracle['predicate'])}\s*\(",
+                    strip_comments(code["text"]),
+                ))):
+            return None
+        response = re.sub(r"\s+and\s+abort\s+before\s+any\s+return$", "", response, flags=re.I)
     clean = strip_comments(code["text"])
     if (not re.fullmatch(r"(?:invoke|call|execute|terminate via)\s+(?:the\s+)?assert_failed\b[^.;\n]*", response, re.I)
             or re.search(r"\b(?:and|or)\b", response, re.I)
