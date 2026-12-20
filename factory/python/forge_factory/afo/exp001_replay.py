@@ -1108,6 +1108,24 @@ async def send(ctx: SendContext, *, item: str, arm: str, role: str, body: bytes,
         workers.finished(completed)
 
 
+async def record_lifetime(root: Path, k: int, workers, instance: dict) -> dict:
+    """Section 4 Lifetimes, completed by the driver once its workers run: the launcher's record of lifetime `k`
+    (`ROOT/run/lifetimes/<k>.json`) plus the digest of every worker receipt, published once as
+    `ROOT/ledger/lifetimes/<k>.json`. More than MAX_LIFETIMES lifetimes make the stage INCOMPLETE (EXP-D16)."""
+    if not 1 <= k <= MAX_LIFETIMES:
+        raise StageStop("LIFETIMES_EXHAUSTED")
+    launched = _read_json(root / "run/lifetimes" / f"{k}.json", 64 * 1024)
+    if not isinstance(launched, dict) or launched.get("k") != k \
+            or launched.get("provider_instance_sha256") != digest(instance):
+        raise Refused("LIFETIME_INSTANCE_CHANGED")
+    receipts = {model: digest(await workers.require_current(model)) for model in sorted(workers.routes)}
+    if not receipts:
+        raise Refused("LIFETIME_RECEIPTS_MISSING")
+    record = {**launched, "worker_receipts": receipts}
+    immutable_json(root / "ledger/lifetimes" / f"{k}.json", record)
+    return record
+
+
 async def _post(client, route: str, body: dict, deadline_s: float):
     response = await client.post(route + "/v1/chat/completions", json=body)
     try:
@@ -1668,6 +1686,7 @@ def main(argv=None) -> int:
     cli.add_argument("--order", action="append", default=[])
     cli.add_argument("--lane", type=Path)
     cli.add_argument("--state", type=Path)
+    cli.add_argument("--lifetime", type=int)
     args = cli.parse_args(argv)
     if args.stage == "dry-run":
         root = args.root.resolve()

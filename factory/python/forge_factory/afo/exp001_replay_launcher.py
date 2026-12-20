@@ -88,7 +88,7 @@ PROVIDER_HOLDER_ARGV = ["unshare", "--user", "--map-current-user", "--keep-caps"
 def driver_argv(root: Path, stage: str, lifetime: int, python: str = DRIVER_PY) -> list[str]:
     """Step 6 (EXP-D20): no `-I`; `-s -B` and an empty pycache prefix outside the code tree, per lifetime."""
     return [python, "-s", "-B", "-X", f"pycache_prefix={root}/pycache/driver-{lifetime}", "-m",
-            "forge_factory.afo.exp001_replay", stage, "--root", str(root)]
+            "forge_factory.afo.exp001_replay", stage, "--root", str(root), "--lifetime", str(lifetime)]
 
 
 def unit_argv(stage: str, env: dict, launcher: list[str]) -> list[str]:
@@ -128,9 +128,12 @@ def stack_sha256() -> str:
     return hashlib.sha256(STACK_PATH.read_bytes()).hexdigest()
 
 
-def lifetime_record(k: int, instance: dict, receipts: dict, *, previous: dict | None = None, quiet: dict | None = None,
+def lifetime_record(k: int, instance: dict, *, previous: dict | None = None, quiet: dict | None = None,
                     cause: str | None = None) -> dict:
-    record = {"k": k, "provider_instance_sha256": digest(instance), "worker_receipts": receipts,
+    """The launcher's half of a lifetime (`ROOT/run/lifetimes/<k>.json`). The workers start inside the driver, so
+    the driver completes the contract record `ROOT/ledger/lifetimes/<k>.json` with the worker receipt digests
+    (`exp001_replay.record_lifetime`)."""
+    record = {"k": k, "provider_instance_sha256": digest(instance),
               "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     if k > 1:
         if previous is None or quiet is None or not cause:
@@ -150,6 +153,8 @@ class Primitives:
     stop: object = None
     process_identity: object = None
     serving_instance: object = None
+    alive: object = None
+    netns: object = None
 
     def __post_init__(self):
         from ..lrtx import provider_process, stack
@@ -161,10 +166,22 @@ class Primitives:
         self.stop = self.stop or provider_process.stop
         self.process_identity = self.process_identity or stack.process_identity
         self.serving_instance = self.serving_instance or (lambda: stack.serving_instance(stack.settings("cpu")))
+        self.alive = self.alive or stack._alive
+        self.netns = self.netns or _netns
 
 
-def _wait_pid(path: Path, seconds: float = 5.0) -> int:
-    deadline = time.monotonic() + seconds
+def _netns(pid) -> str | None:
+    try:
+        return os.readlink(f"/proc/{pid}/ns/net")
+    except OSError:
+        return None
+
+
+HOLDER_WAIT_S = 5.0
+
+
+def _wait_pid(path: Path, seconds: float | None = None) -> int:
+    deadline = time.monotonic() + (HOLDER_WAIT_S if seconds is None else seconds)
     while time.monotonic() < deadline:
         try:
             return int(path.read_text().strip())
@@ -173,12 +190,42 @@ def _wait_pid(path: Path, seconds: float = 5.0) -> int:
     raise Refused("REPLAY_HOLDER_NOT_STARTED")
 
 
-def launch(root: Path, code: Path, stage: str, profile: dict, *, runtime_sha256: str, prim: Primitives | None = None,
-           lifetimes: int = 8, python: str = DRIVER_PY) -> dict:
-    """Steps 3-7 under an exclusive launcher lock: holders, capture, driver lifetimes, retirement and restart."""
+def private_holder(pid: int, prim: Primitives, seconds: float | None = None) -> int:
+    """The outer holder is a live `sleep infinity` in a network namespace that is not ours. `stack._nsenter` adds no
+    `-n` for a pid in our own netns, so without this check a stale or foreign pid would run the provider holder in
+    the host network namespace without an error."""
+    deadline = time.monotonic() + (HOLDER_WAIT_S if seconds is None else seconds)
+    while not prim.alive(pid, "sleep infinity"):  # bash writes its pid, then execs sleep
+        if time.monotonic() >= deadline:
+            raise Refused("REPLAY_HOLDER_NOT_PRIVATE", "not a holder")
+        time.sleep(0.05)
+    theirs, ours = prim.netns(pid), prim.netns("self")
+    if not theirs or not ours or theirs == ours:
+        raise Refused("REPLAY_HOLDER_NOT_PRIVATE", "network namespace")
+    return pid
+
+
+def next_lifetime(root: Path) -> int:
+    """Lifetimes are numbered across launcher invocations: the next k follows every launch and ledger record."""
+    taken = [int(path.stem) for folder in (root / "run/lifetimes", root / "ledger/lifetimes")
+             if folder.is_dir() for path in folder.glob("*.json") if path.stem.isdigit()]
+    return 1 + max(taken, default=0)
+
+
+def launch(root: Path, code: Path, stage: str, profile: dict, *, prim: Primitives | None = None,
+           lifetimes: int = 8, python: str = DRIVER_PY, base: Path = QUALIFICATION_BASE,
+           production: Path = PRODUCTION_ROOT, runtime_source: Path = RUNTIME_SOURCE) -> dict:
+    """Steps 1-7 under an exclusive launcher lock: preconditions (step 1, which gives the runtime digest), the
+    replay profile keys, holders, capture, driver lifetimes, retirement and restart. At most `lifetimes` lifetimes
+    per stage, counted across relaunches."""
     for word in FORBIDDEN_ARGV:
         if any(word in part for part in [*driver_argv(root, stage, 1, python), *PROVIDER_HOLDER_ARGV]):
             raise Refused("REPLAY_FORBIDDEN_PROCESS")
+    runtime_sha256 = preconditions(root, code, base=base, production=production,
+                                   runtime_source=runtime_source)["runtime_sha256"]
+    managed = profile.get("managed_compute") or {}
+    if any(managed.get(key) != value for key, value in PROFILE_KEYS.items()):
+        raise Refused("REPLAY_PROFILE_KEYS_INVALID")
     prim = prim or Primitives()
     env = environment(root, code, profile)
     (root / "run").mkdir(mode=0o700, exist_ok=True)
@@ -192,13 +239,24 @@ def launch(root: Path, code: Path, stage: str, profile: dict, *, runtime_sha256:
             prior = json.loads(services.read_bytes())
             pid = (prior.get("holder") or {}).get("pid")
             if pid and prior.get("holder_identity") and prim.process_identity(pid) == prior["holder_identity"]:
-                holder = pid
+                holder = private_holder(pid, prim, seconds=0)
         if holder is None:
+            stale = root / "run/holder.pid"
+            stale.unlink(missing_ok=True)  # a leftover pid must never be read as the new holder's
             prim.popen(outer_holder_argv(root), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL, env=env)
-            holder = _wait_pid(root / "run/holder.pid")
+            holder = private_holder(_wait_pid(stale), prim)
+        first = next_lifetime(root)
         history, previous, quiet, cause = [], None, None, None
-        for k in range(1, lifetimes + 1):
+        if first > 1:
+            # A relaunch: the previous lifetime's instance must be proven quiet before a new one starts.
+            prior = json.loads((root / "run/lifetimes" / f"{first - 1}.json").read_bytes())
+            previous = json.loads((root / "run/provider-instances" /
+                                   f"{prior['provider_instance_sha256']}.json").read_bytes())
+            quiet, cause = prim.stop(previous, fenced_effect=lambda: None), "RELAUNCHED"
+            if not quiet:
+                return {"state": "INCOMPLETE", "lifetimes": history, "reason": "QUIET_PROOF_MISSING"}
+        for k in range(first, lifetimes + 1):
             proc = prim.in_ns(holder, PROVIDER_HOLDER_ARGV, env, root / "logs/provider-holder.log", root)
             serving_holder = {"pid": proc.pid, "identity": prim.ns_identity(proc.pid, holder)}
             prim.save_services(root, {"holder": {"pid": holder}, "holder_identity": prim.process_identity(holder),
@@ -220,8 +278,8 @@ def launch(root: Path, code: Path, stage: str, profile: dict, *, runtime_sha256:
                                       "serving_instance": instance, "serving_holder": serving_holder, "processes": {}})
             if prim.serving_instance() != instance:
                 raise Refused("REPLAY_SERVING_INSTANCE_MISMATCH")
-            record = lifetime_record(k, instance, {}, previous=previous, quiet=quiet, cause=cause)
-            immutable_json(root / "ledger/lifetimes" / f"{k}.json", record)
+            record = lifetime_record(k, instance, previous=previous, quiet=quiet, cause=cause)
+            immutable_json(root / "run/lifetimes" / f"{k}.json", record)
             history.append(record)
             pycache = root / f"pycache/driver-{k}"
             pycache.mkdir(parents=True, exist_ok=False)

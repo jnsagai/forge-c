@@ -132,7 +132,7 @@ def test_a3_c4_breaks_on_a_contradicting_base_record_and_lists_skipped_records(t
 # A4: R1 step 1 checks the module-rules binding of the bundle Rp opens
 
 
-def test_a4_harness_refuses_a_bundle_whose_module_rules_binding_differs(rp):
+def test_a4_harness_refuses_a_bundle_whose_module_rules_binding_differs(rp):  # noqa: F811
     import pytest
     import test_exp001_replay_rebuild as RB
     from forge_factory.afo.durable import Refused
@@ -254,3 +254,148 @@ def test_a7_each_authority_refusal_is_recorded(tmp_path, monkeypatch):
     # authority refusals neither count as pre-send resends nor block the first send
     assert X.next_send(ledger, "i", "control", "author", 1) == {"action": "SEND", "n": 1, "retry_of": None}
     assert X.resume(ledger, "i", "control", "author", 1) == []
+
+
+# A8 (probe p7): launch() enforces its preconditions and the replay profile keys
+
+
+def _launch(root, fake, **kw):  # noqa: F811
+    import test_exp001_replay_launcher as TL
+    from forge_factory.afo import exp001_replay_launcher as L
+
+    return L.launch(root, root.parent / "code", "stage-a", kw.pop("profile", TL.cpu_profile(root)), prim=fake.prim(),
+                    python="/py", **{**TL.prepared(root), **kw})
+
+
+def test_a8_launch_runs_the_preconditions_and_derives_the_runtime_digest(tmp_path):
+    import hashlib
+
+    import pytest
+    import test_exp001_replay_launcher as TL
+    from forge_factory.afo.durable import Refused
+
+    def refused(root, fake=None, **kw):
+        fake = fake or TL.Fake(root)
+        with pytest.raises(Refused) as exc:
+            _launch(root, fake, **kw)
+        assert fake.steps == []  # nothing started
+        return exc.value.code
+
+    _, root = TL.private_root(tmp_path / "a")  # noqa: F811
+    assert refused(root, base=tmp_path / "elsewhere") == "REPLAY_ROOT_OUTSIDE_BASE"
+    assert refused(root, production=root.parent) == "REPLAY_ROOT_PRODUCTION_OVERLAP"
+    (root / "run/compute-runtime.json").chmod(0o600)
+    (root / "run/compute-runtime.json").write_bytes(b"{}")
+    assert refused(root) == "REPLAY_RUNTIME_COPY_MISSING"
+    _, root = TL.private_root(tmp_path / "b")
+    TL.prepared(root)
+    (root.parent / "code/dirty").write_text("x")
+    assert refused(root) == "REPLAY_CODE_NOT_CLEAN"
+    _, root = TL.private_root(tmp_path / "c")
+    for key, value in (("context_tokens", 65536), ("job_deadline_s", 3600)):
+        profile = TL.cpu_profile(root)
+        profile["managed_compute"][key] = value
+        assert refused(root, profile=profile) == "REPLAY_PROFILE_KEYS_INVALID"
+    fake = TL.Fake(root)
+    seen = []
+    original = fake.capture
+
+    def capture(root_, **kw):
+        seen.append(kw["cpu_runtime_ref"]["sha256"])
+        return original(root_, **kw)
+
+    fake.capture = capture
+    assert _launch(root, fake)["state"] == "COMPLETE"
+    assert seen == [hashlib.sha256(TL.RUNTIME).hexdigest()]
+
+
+# A9 (probe p6): a stale holder pid is never used; the holder must be a private-netns `sleep infinity`
+
+
+def test_a9_stale_holder_pid_is_removed_and_a_host_netns_holder_is_refused(tmp_path, monkeypatch):
+    import pytest
+    import test_exp001_replay_launcher as TL
+    from forge_factory.afo import exp001_replay_launcher as L
+    from forge_factory.afo.durable import Refused
+
+    monkeypatch.setattr(L, "HOLDER_WAIT_S", 0.3)
+    _, root = TL.private_root(tmp_path / "a")  # noqa: F811
+    TL.prepared(root)
+    (root / "run/holder.pid").write_text("1\n")
+    fake = TL.Fake(root)
+    fake.popen = lambda argv, **kw: fake.steps.append("outer_holder")  # the new holder never writes its pid
+    with pytest.raises(Refused) as exc:
+        _launch(root, fake)
+    assert exc.value.code == "REPLAY_HOLDER_NOT_STARTED" and not (root / "run/holder.pid").exists()
+    assert "provider_holder" not in fake.steps
+    # a holder that shares our network namespace (or is not a holder) is refused before anything enters it
+    for netns, alive, detail in (("net:[1]", True, "network namespace"), ("net:[2]", False, "not a holder")):
+        _, root = TL.private_root(tmp_path / detail.replace(" ", "-"))
+        fake = TL.Fake(root)
+        fake.netns = lambda pid, netns=netns: "net:[1]" if pid == "self" else netns
+        fake.alive = lambda pid, marker, alive=alive: alive
+        with pytest.raises(Refused) as exc:
+            _launch(root, fake)
+        assert (exc.value.code, exc.value.detail) == ("REPLAY_HOLDER_NOT_PRIVATE", detail)
+        assert fake.steps == ["outer_holder"]
+    # a reused holder (identity match) in our own netns is refused too
+    _, root = TL.private_root(tmp_path / "reuse")
+    (root / "services.json").write_text(json.dumps({"holder": {"pid": 4242}, "holder_identity": {"pid": 4242,
+                                                                                                   "start": 1}}))
+    fake = TL.Fake(root)
+    fake.netns = lambda pid: "net:[1]"
+    with pytest.raises(Refused) as exc:
+        _launch(root, fake)
+    assert exc.value.code == "REPLAY_HOLDER_NOT_PRIVATE" and fake.steps == []
+
+
+# A10: lifetimes continue from earlier launches; the driver's lifetime record carries the worker receipt digests
+
+
+def test_a10_lifetimes_are_numbered_across_relaunches(tmp_path):
+    import test_exp001_replay_launcher as TL
+    from forge_factory.afo.durable import digest
+
+    _, root = TL.private_root(tmp_path)  # noqa: F811
+    first = TL.Fake(root, driver_status=(1,))
+    assert _launch(root, first)["driver_status"] == 1
+    relaunch = TL.Fake(root, driver_status=(0,))
+    relaunch.instances = 1
+    out = _launch(root, relaunch)
+    assert out["state"] == "COMPLETE" and [record["k"] for record in out["lifetimes"]] == [2]
+    second = json.loads((root / "run/lifetimes/2.json").read_bytes())
+    assert second["retirement_cause"] == "RELAUNCHED" and second["quiet"] == {"quiet": True}
+    assert second["previous_instance_sha256"] == json.loads((root / "run/lifetimes/1.json").read_bytes())[
+        "provider_instance_sha256"]
+    assert relaunch.steps.index("stop") < relaunch.steps.index("provider_holder")
+    assert digest(relaunch.current) == second["provider_instance_sha256"]
+    # no quiet proof for the previous instance: no new lifetime
+    blocked = TL.Fake(root, quiet=False)
+    assert _launch(root, blocked)["reason"] == "QUIET_PROOF_MISSING" and "provider_holder" not in blocked.steps
+    # the stage's lifetime budget counts every launch
+    _, root2 = TL.private_root(tmp_path / "b")
+    assert _launch(root2, TL.Fake(root2, driver_status=(75, 75)), lifetimes=2)["reason"] == "LIFETIMES_EXHAUSTED"
+    assert _launch(root2, TL.Fake(root2), lifetimes=2) == {"state": "INCOMPLETE", "lifetimes": [],
+                                                            "reason": "LIFETIMES_EXHAUSTED"}
+
+
+def test_a10_driver_completes_the_lifetime_with_worker_receipt_digests(tmp_path):
+    import asyncio
+
+    import pytest
+    from forge_factory.afo import exp001_replay_launcher as L
+    from forge_factory.afo.durable import Refused, digest, immutable_json
+    from forge_factory.lrtx.compute_profile import REFERENCE_MODELS
+
+    instance = {"instance": "fixture"}
+    immutable_json(tmp_path / "run/lifetimes/1.json", L.lifetime_record(1, instance))
+    workers = X.FakeWorkers(dict(REFERENCE_MODELS))
+    record = asyncio.run(X.record_lifetime(tmp_path, 1, workers, instance))
+    assert record["worker_receipts"] == {model: digest(workers.receipt) for model in sorted(workers.routes)}
+    assert record["worker_receipts"] and json.loads((tmp_path / "ledger/lifetimes/1.json").read_bytes()) == record
+    with pytest.raises(Refused) as exc:
+        asyncio.run(X.record_lifetime(tmp_path, 1, workers, {"instance": "other"}))
+    assert exc.value.code == "LIFETIME_INSTANCE_CHANGED"
+    with pytest.raises(X.StageStop) as stop:
+        asyncio.run(X.record_lifetime(tmp_path, X.MAX_LIFETIMES + 1, workers, instance))
+    assert stop.value.code == "LIFETIMES_EXHAUSTED"

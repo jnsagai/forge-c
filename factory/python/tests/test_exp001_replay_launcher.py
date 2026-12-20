@@ -69,7 +69,7 @@ def digest_bytes(data):
 
 
 def cpu_profile(root):
-    return {"_sha256": "p" * 64, "managed_compute": {"default_root": str(root)}, "deployment": {}}
+    return {"_sha256": "p" * 64, "managed_compute": {"default_root": str(root), **L.PROFILE_KEYS}, "deployment": {}}
 
 
 def test_environment_is_explicit(tmp_path):
@@ -116,6 +116,12 @@ class Fake:
         self.holder_alive, self.quiet, self.capture_failures, self.instances = holder_alive, quiet, capture_failures, 0
         self.saved = []
 
+    def alive(self, pid, marker):
+        return marker == "sleep infinity"
+
+    def netns(self, pid):
+        return "net:[1]" if pid == "self" else "net:[2]"
+
     def popen(self, argv, **kw):
         self.steps.append("outer_holder")
         assert kw["env"]["HOME"] == str(self.root) and "--net" in argv
@@ -158,12 +164,33 @@ class Fake:
     def prim(self):
         return L.Primitives(popen=self.popen, in_ns=self.in_ns, ns_identity=self.ns_identity,
                             save_services=self.save_services, capture=self.capture, stop=self.stop,
-                            process_identity=self.process_identity, serving_instance=self.serving_instance)
+                            process_identity=self.process_identity, serving_instance=self.serving_instance,
+                            alive=self.alive, netns=self.netns)
+
+
+RUNTIME = b'{"runtime": "fixture"}'
+
+
+def prepared(root):
+    """Step 1 holds: a clean code clone beside the root, the runtime source and its 0400 copy in the root."""
+    code = root.parent / "code"
+    if not code.exists():
+        code.mkdir()
+        subprocess.run(["git", "init", "-q", str(code)], env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent",
+                                                               "GIT_CONFIG_NOSYSTEM": "1"}, check=True)
+    source = root.parent / "compute-runtime.json"
+    source.write_bytes(RUNTIME)
+    copy = root / "run/compute-runtime.json"
+    if not copy.exists():
+        copy.parent.mkdir(mode=0o700, exist_ok=True)
+        copy.write_bytes(RUNTIME)
+        copy.chmod(0o400)
+    return {"base": root.parent, "production": root.parent.parent / "production", "runtime_source": source}
 
 
 def launch(root, fake, **kw):
-    return L.launch(root, root.parent / "code", "stage-a", cpu_profile(root), runtime_sha256="r" * 64,
-                    prim=fake.prim(), python="/py", **kw)
+    return L.launch(root, root.parent / "code", "stage-a", cpu_profile(root), prim=fake.prim(), python="/py",
+                    **{**prepared(root), **kw})
 
 
 def test_step_order_and_one_complete_lifetime(tmp_path):
@@ -173,7 +200,7 @@ def test_step_order_and_one_complete_lifetime(tmp_path):
     assert out["state"] == "COMPLETE" and len(out["lifetimes"]) == 1
     assert fake.steps == ["outer_holder", "provider_holder", "save_services", "capture", "save_services", "driver"]
     assert fake.saved[1]["serving_instance"] == fake.current
-    assert json.loads((root / "ledger/lifetimes/1.json").read_bytes())["provider_instance_sha256"] == digest(fake.current)
+    assert json.loads((root / "run/lifetimes/1.json").read_bytes())["provider_instance_sha256"] == digest(fake.current)
     assert (root / "run/provider-instances" / f"{digest(fake.current)}.json").is_file()
     assert (root / "pycache/driver-1").is_dir()
 
@@ -183,7 +210,7 @@ def test_retired_lifetime_restarts_with_a_quiet_proof(tmp_path):
     fake = Fake(root, driver_status=(75, 0))
     out = launch(root, fake)
     assert out["state"] == "COMPLETE" and [r["k"] for r in out["lifetimes"]] == [1, 2]
-    second = json.loads((root / "ledger/lifetimes/2.json").read_bytes())
+    second = json.loads((root / "run/lifetimes/2.json").read_bytes())
     assert second["quiet"] == {"quiet": True} and second["retirement_cause"] == "RETIRED"
     assert second["previous_instance_sha256"] == digest({"instance": 1, "parent": 5002})
     assert fake.steps.count("stop") == 1 and fake.steps.count("outer_holder") == 1
@@ -192,7 +219,7 @@ def test_retired_lifetime_restarts_with_a_quiet_proof(tmp_path):
 def test_no_restart_without_quiet_and_other_driver_failures(tmp_path):
     _, root = private_root(tmp_path)
     assert launch(root, Fake(root, driver_status=(75,), quiet=False)) == {
-        "state": "INCOMPLETE", "lifetimes": [json.loads((root / "ledger/lifetimes/1.json").read_bytes())],
+        "state": "INCOMPLETE", "lifetimes": [json.loads((root / "run/lifetimes/1.json").read_bytes())],
         "reason": "QUIET_PROOF_MISSING"}
     _, root2 = private_root(tmp_path / "b")
     out = launch(root2, Fake(root2, driver_status=(1,)))
@@ -201,7 +228,7 @@ def test_no_restart_without_quiet_and_other_driver_failures(tmp_path):
     out = launch(root3, Fake(root3, driver_status=(75, 75)), lifetimes=2)
     assert out["reason"] == "LIFETIMES_EXHAUSTED"
     with pytest.raises(Refused) as exc:
-        L.lifetime_record(2, {"i": 2}, {})
+        L.lifetime_record(2, {"i": 2})
     assert exc.value.code == "REPLAY_LIFETIME_PROOF_REQUIRED"
 
 
