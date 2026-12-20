@@ -3872,7 +3872,7 @@ reproducers:
     candidates.
 - id: RPR-525
   script: rpr525_amendment_source_alias.py
-  sha256: ae22c15970b7ceba55414ceb245def444db71a9e68c837f4c33d9b02b78e86e4
+  sha256: 18e46e00882c74d42711d9a3510a0b843484ce257e41abfd2f743dfd053db357
   symptom_signature: SOURCE_ALIAS_AMENDMENT_ROUTING
   observed_in: Native SWE.3 scoped recovery qualification, December 2026
   baseline_revision: 6d36e3c85e585db8cd66669a1b0a692699431ab2
@@ -3887,7 +3887,7 @@ reproducers:
     and independent validation.
 - id: RPR-526
   script: rpr526_nested_amendment_reference_retry.py
-  sha256: 135c5c6e6f0b00dc306147b37b61766866da3c6dbea00aa763d6b46081db8640
+  sha256: 2fd8ae4c33dc1f61a6d6441b1929972df69b4e5c5a792716f6caa5652e410a13
   symptom_signature: REFERENCE_ONLY_AMENDMENT_RETRY_SCOPE
   observed_in: Native SWE.3 scoped recovery qualification, December 2026
   baseline_revision: d70db2c83a3c89a179604a12616c008157c4fe0e
@@ -3904,7 +3904,7 @@ reproducers:
     original verifier.
 - id: RPR-527
   script: rpr527_explicit_unselected_assertion.py
-  sha256: 956ce36c43f132a846d06c8753e8ff3eb79006b2707ecafdcdcacb1369101e75
+  sha256: 254844f1aabd3b232c56de990547d50f09b5084ee4c7e6b16830e254d518a89d
   symptom_signature: UNSELECTED_ASSERTION_VARIANT_AMENDMENT
   observed_in: Native SWE.3 scoped recovery qualification, December 2026
   baseline_revision: e7b5b83b875c0086de57966e7ded0e04813dc96c

@@ -51,4 +51,3 @@ if not all(results):
     print("SYMPTOM_PRESENT:REFERENCE_ONLY_AMENDMENT_RETRY_SCOPE")
     raise SystemExit(1)
 print("SYMPTOM_ABSENT")
-

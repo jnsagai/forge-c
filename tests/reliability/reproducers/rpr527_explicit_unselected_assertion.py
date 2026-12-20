@@ -44,4 +44,3 @@ if not ok:
     print("SYMPTOM_PRESENT:UNSELECTED_ASSERTION_VARIANT_AMENDMENT")
     raise SystemExit(1)
 print("SYMPTOM_ABSENT")
-

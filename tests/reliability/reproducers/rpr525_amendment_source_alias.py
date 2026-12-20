@@ -49,4 +49,3 @@ if not ok:
     print("SYMPTOM_PRESENT:SOURCE_ALIAS_AMENDMENT_ROUTING")
     raise SystemExit(1)
 print("SYMPTOM_ABSENT")
-
