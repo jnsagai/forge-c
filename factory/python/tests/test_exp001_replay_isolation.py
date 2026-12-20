@@ -106,7 +106,11 @@ def test_interpreter_identity_refuses_a_venv_that_imports_forge_factory(tmp_path
     assert exc.value.code == "VENV_FORGE_FACTORY_INSTALLED"
 
 
-def test_dry_run_cli_and_disabled_stages(tmp_path, capsys):
+def test_dry_run_cli_and_disabled_stages(tmp_path, capsys, monkeypatch):
+    from forge_factory.afo import authz
+
+    tmp_path.chmod(0o700)
+    monkeypatch.setattr(authz, "WAIVER_ROOTS", (tmp_path,))  # the dry-run root must be below a W0 waiver root
     root = tmp_path / "dry"
     assert X.main(["dry-run", "--root", str(root)]) == 0
     out = json.loads(capsys.readouterr().out)

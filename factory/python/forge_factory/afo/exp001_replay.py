@@ -1695,6 +1695,33 @@ async def dry_run(root: Path, *, authority=None, now=None) -> dict:
 # CLI
 
 
+PRODUCTION_ROOT = Path("/mnt/data/forge-c")
+
+
+def dry_run_root(root: Path, *, production: Path = PRODUCTION_ROOT) -> Path:
+    """A dry run writes only below a root inside a W0 waiver root (`authz.WAIVER_ROOTS`) that passes
+    `waiver_root_private`, and never inside or around the production tree, so a mistyped path cannot create files
+    in production state. Returns the resolved root."""
+    from ..lrtx.profile import _overlap
+    from . import authz
+
+    root = Path(root)
+    if not root.is_absolute():
+        raise Refused("DRY_RUN_ROOT_OUTSIDE_WAIVER_ROOTS", "relative")
+    owner = next((Path(w) for w in authz.WAIVER_ROOTS if root.is_relative_to(w) and root != Path(w)), None)
+    if owner is None:
+        raise Refused("DRY_RUN_ROOT_OUTSIDE_WAIVER_ROOTS")
+    real = authz.waiver_root_private(owner)
+    if real is None:
+        raise Refused("DRY_RUN_ROOT_NOT_PRIVATE")
+    resolved = root.resolve()
+    if not resolved.is_relative_to(real) or resolved == real:
+        raise Refused("DRY_RUN_ROOT_OUTSIDE_WAIVER_ROOTS", "resolved")
+    if _overlap(root, production) or _overlap(resolved, production.resolve()):
+        raise Refused("DRY_RUN_ROOT_PRODUCTION_OVERLAP")
+    return resolved
+
+
 def main(argv=None) -> int:
     cli = argparse.ArgumentParser(prog="exp001_replay", description=__doc__.splitlines()[0])
     cli.add_argument("stage", choices=("dry-run", "chain", "m0", "seal", "stage-a", "stage-b", "result"))
@@ -1705,7 +1732,10 @@ def main(argv=None) -> int:
     cli.add_argument("--lifetime", type=int)
     args = cli.parse_args(argv)
     if args.stage == "dry-run":
-        root = args.root.resolve()
+        try:
+            root = dry_run_root(args.root)
+        except Refused as exc:
+            raise SystemExit(exc.code) from None
         if root.exists() and any(root.iterdir()):
             raise SystemExit("DRY_RUN_ROOT_NOT_EMPTY")
         root.mkdir(mode=0o700, parents=True, exist_ok=True)

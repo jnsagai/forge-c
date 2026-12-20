@@ -453,3 +453,41 @@ def test_a11_a_client_for_another_route_or_deadline_is_refused_before_any_send(t
     assert send(wrong) == {"state": "REFUSED", "code": "REPLAY_CLIENT_ROUTE_MISMATCH"}
     assert send(X.replay_clients(workers), deadline_s=60, n=2) == {"state": "REFUSED",
                                                                   "code": "REPLAY_DEADLINE_MISMATCH"}
+
+
+# A12: `dry-run --root` only below a private W0 waiver root, never in or around the production tree
+
+
+def test_a12_dry_run_root_is_confined(tmp_path, monkeypatch):
+    import os
+
+    import pytest
+    from forge_factory.afo import authz
+
+    waiver = tmp_path / "waiver"
+    waiver.mkdir(mode=0o700)
+    production = tmp_path / "production"
+    (production / "lrtx/state").mkdir(parents=True)
+    monkeypatch.setattr(authz, "WAIVER_ROOTS", (waiver, tmp_path / "missing"))
+    monkeypatch.setattr(X, "PRODUCTION_ROOT", production)
+
+    def refused(path):
+        with pytest.raises(SystemExit) as exc:
+            X.main(["dry-run", "--root", str(path)])
+        return str(exc.value)
+
+    assert refused(production / "lrtx/state/dry") == "DRY_RUN_ROOT_OUTSIDE_WAIVER_ROOTS"
+    assert not (production / "lrtx/state/dry").exists()
+    assert refused(tmp_path / "elsewhere") == "DRY_RUN_ROOT_OUTSIDE_WAIVER_ROOTS"
+    assert refused(waiver) == "DRY_RUN_ROOT_OUTSIDE_WAIVER_ROOTS"  # the waiver root itself
+    assert refused(tmp_path / "missing/dry") == "DRY_RUN_ROOT_NOT_PRIVATE"
+    os.symlink(production / "lrtx/state", waiver / "link")
+    assert refused(waiver / "link/dry") == "DRY_RUN_ROOT_OUTSIDE_WAIVER_ROOTS"  # escapes through a symlink
+    assert not (production / "lrtx/state/dry").exists()
+    with pytest.raises(X.Refused) as exc:
+        X.dry_run_root(waiver / "dry", production=waiver)
+    assert exc.value.code == "DRY_RUN_ROOT_PRODUCTION_OVERLAP"
+    waiver.chmod(0o750)
+    assert refused(waiver / "dry") == "DRY_RUN_ROOT_NOT_PRIVATE"
+    waiver.chmod(0o700)
+    assert X.main(["dry-run", "--root", str(waiver / "dry")]) == 0
