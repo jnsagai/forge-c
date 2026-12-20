@@ -27,11 +27,11 @@ import threading
 import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from fractions import Fraction
 from pathlib import Path
 
-from .durable import Refused, canonical, digest, immutable_json
+from .durable import Refused, canonical, digest, immutable_bytes, immutable_json
 
 # Identity and pre-registered constants (EXP-D4, EXP-D5, EXP-D6a, EXP-D16, EXP-D18, EXP-D21, EXP-D24).
 SAMPLE_SCHEMA = "forge-c/exp001-replay-sample/1"
@@ -119,7 +119,7 @@ class StageStop(Exception):
 # Bounded production reader (section 9, test 10)
 
 
-def _read_production(path, limit: int = MAX_RECORD) -> bytes:
+def _read_production(path, limit: int = MAX_RECORD, *, immutable: bool = False) -> bytes:
     """Read one regular file without following a final symlink, blocking on a FIFO, or reading past `limit`."""
     flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
     try:
@@ -130,6 +130,8 @@ def _read_production(path, limit: int = MAX_RECORD) -> bytes:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
             raise Refused("PRODUCTION_READ_REFUSED", "not a regular file")
+        if immutable and (stat.S_IMODE(info.st_mode) != 0o400 or info.st_nlink != 1):
+            raise Refused("POPULATION_OBJECT_CHANGED", Path(path).name)
         if info.st_size > limit:
             raise Refused("PRODUCTION_READ_TOO_LARGE", Path(path).name)
         chunks, total = [], 0
@@ -402,6 +404,196 @@ def read_captures(folder: Path) -> list[tuple[str, bytes | None]]:
         except Refused:
             out.append((path.name, None))
     return out
+
+
+def read_frozen_record(path: Path, limit: int) -> dict:
+    raw = _read_production(path, limit, immutable=True)
+    try:
+        value = json.loads(raw)
+    except (ValueError, UnicodeError):
+        raise Refused("POPULATION_FREEZE_BINDING_CHANGED") from None
+    if not isinstance(value, dict) or canonical(value) != raw:
+        raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+    body = {key: item for key, item in value.items() if key != "seal"}
+    if digest(body) != value.get("seal"):
+        raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+    return value
+
+
+def read_frozen_manifest(root: Path, *, verify_objects: bool = True) -> dict:
+    folder = Path(root) / "frozen-inputs"
+    manifest = read_frozen_record(folder / "manifest.json", 64 * 1024 * 1024)
+    attempt = read_frozen_record(folder / "attempt.json", MAX_RECORD)
+    if (manifest.get("schema") != "forge-c/exp001-population-freeze/1"
+            or attempt.get("schema") != "forge-c/exp001-population-attempt/1"
+            or manifest.get("attempt_seal") != attempt["seal"]
+            or any(manifest.get(key) != value for key, value in attempt.items() if key not in ("schema", "seal"))
+            or set(manifest.get("entries", {})) != set(manifest.get("orders", []))):
+        raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+    if verify_objects:
+        frozen_object(root, manifest["status_sha256"])
+        for entries in manifest["entries"].values():
+            if set(entries) != {"captures", "notes", "inspection_receipts"}:
+                raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+            for kind, rows in entries.items():
+                for row in rows:
+                    if kind == "captures" and row.get("sha256") is None:
+                        continue
+                    frozen_object(root, row["sha256"])
+    return manifest
+
+
+def require_p0_before_cutoff(record: dict, cutoff: datetime) -> None:
+    approval = record.get("approval", {}).get("date")
+    revision = record.get("rv_recipe", {}).get("author_and_committer_date")
+    try:
+        # A date-only approval can establish precedence only if its entire UTC day preceded T0.
+        date_only = isinstance(approval, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", approval)
+        if date_only:
+            approved_before = datetime.fromisoformat(approval).replace(tzinfo=timezone.utc) + timedelta(days=1)
+        else:
+            approved_before = datetime.fromisoformat(approval)
+        revision_at = datetime.fromisoformat(revision)
+        if approved_before.tzinfo is None or revision_at.tzinfo is None:
+            raise ValueError("unbound time")
+    except (TypeError, ValueError):
+        raise Refused("P0_PREREGISTRATION_TIME_INVALID") from None
+    if approved_before > cutoff or (approved_before == cutoff and not date_only) or revision_at >= cutoff:
+        raise Refused("P0_PREREGISTRATION_AFTER_CUTOFF")
+
+
+def population_cutoff(state: Path, preseal_order: str, started: datetime,
+                      configured_t0: str | None = None):
+    status_path = Path(state) / "workorders" / preseal_order / "detailed-design/status.json"
+    status_raw = _read_production(status_path)
+    status = json.loads(status_raw)
+    if status.get("work_order") != preseal_order:
+        raise Refused("POPULATION_CUTOFF_ORDER_CHANGED")
+    from ..inspection.process_acceptance import WITH_FINDINGS
+    terminal = status.get("state") in ("BLOCKED", "PASS", WITH_FINDINGS, "QUALIFICATION_COMPLETE", "FAILED", "CANCELLED", "STOPPED")
+    cutoff = required_cutoff(status.get("at")) if terminal else started
+    if not terminal and status.get("state") not in ("QUEUED", "RUNNING", "STAGE_COMPLETE", "RECOVERING"):
+        raise Refused("POPULATION_CUTOFF_STATE_INVALID")
+    if cutoff > started or (configured_t0 is not None and required_cutoff(configured_t0) != cutoff):
+        raise Refused("POPULATION_CUTOFF_MISMATCH")
+    return status_raw, terminal, cutoff
+
+
+def freeze_population_inputs(root: Path, orders: list[str], state: Path, preseal_order: str,
+                             variant_sha256: str, *, configured_t0: str | None = None,
+                             variant_record: dict | None = None, now=None) -> dict:
+    """Freeze private exact capture, note and inspection-receipt bytes once, at the authoritative cutoff."""
+    folder = Path(root) / "frozen-inputs"
+    target = folder / "manifest.json"
+    attempt_path = folder / "attempt.json"
+    if _STAGE_ACTIVE and (now is not None or variant_record is None):
+        raise Refused("REPLAY_INJECTION_REFUSED", "population_freeze")
+    if (preseal_order not in orders or len(set(orders)) != len(orders)
+            or any(not re.fullmatch(r"WO-[A-Z0-9-]+-\d+", order) for order in orders)
+            or not re.fullmatch(r"[a-f0-9]{64}", variant_sha256)):
+        raise Refused("POPULATION_ORDERS_INVALID")
+    if target.exists() or target.is_symlink():
+        previous = read_frozen_manifest(root, verify_objects=False)
+        if (previous.get("orders") != orders or previous.get("preseal_order") != preseal_order
+                or previous.get("variant_record_sha256") != variant_sha256
+                or (configured_t0 is not None and required_cutoff(configured_t0) != required_cutoff(previous.get("t0")))):
+            raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+        if variant_record is not None:
+            require_p0_before_cutoff(variant_record, required_cutoff(previous["t0"]))
+        verified = read_frozen_manifest(root)
+        if verified["seal"] != previous["seal"]:
+            raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+        return verified
+    if attempt_path.exists() or attempt_path.is_symlink() or (folder / "objects").exists():
+        raise Refused("POPULATION_FREEZE_INCOMPLETE")
+    started = now or datetime.now(timezone.utc)
+    status_raw, terminal, cutoff = population_cutoff(state, preseal_order, started, configured_t0)
+    if variant_record is not None:
+        require_p0_before_cutoff(variant_record, cutoff)
+    t0 = cutoff.isoformat().replace("+00:00", "Z")
+
+    attempt = {"schema": "forge-c/exp001-population-attempt/1", "orders": orders, "preseal_order": preseal_order,
+               "t0": t0, "freeze_started": started.isoformat().replace("+00:00", "Z"),
+               "t0_source": "TERMINAL_ORDER" if terminal else "SEALING_START",
+               "status_sha256": hashlib.sha256(status_raw).hexdigest(), "variant_record_sha256": variant_sha256}
+    attempt["seal"] = digest(attempt)
+    immutable_json(attempt_path, attempt)
+
+    def keep(raw):
+        sha = hashlib.sha256(raw).hexdigest()
+        immutable_bytes(folder / "objects" / sha, raw)
+        return sha
+
+    def cutoff_record(raw, *, strict=False):
+        try:
+            value = json.loads(raw)
+        except (ValueError, UnicodeError):
+            if strict:
+                raise Refused("POPULATION_EVIDENCE_UNREADABLE") from None
+            return None
+        instant = utc_instant(value.get("at")) if isinstance(value, dict) else None
+        if instant is None and strict:
+            raise Refused("POPULATION_EVIDENCE_UNREADABLE")
+        return instant
+
+    keep(status_raw)
+    entries = {}
+    for order in orders:
+        captures, notes, receipts = [], [], []
+        capdir = Path(state) / "model-exchanges/structured" / order / "SWE.3"
+        detail = Path(state) / "workorders" / order / "detailed-design"
+        for name, raw in read_captures(capdir):
+            instant = cutoff_record(raw) if raw is not None else None
+            if instant is not None and instant > cutoff:
+                continue
+            captures.append({"file": name, "sha256": keep(raw) if raw is not None else None})
+        for path in sorted((detail / "tasks").glob("propose-uspec-*/*.visit-*.json")):
+            raw = _read_production(path)
+            if cutoff_record(raw, strict=True) <= cutoff:
+                notes.append({"task": path.parent.name, "file": path.name, "sha256": keep(raw)})
+        for path in sorted((detail / "tasks").glob("inspect-USPEC-*/*.json")):
+            if not re.fullmatch(r"[a-f0-9]{64}", path.stem):
+                continue
+            raw = _read_production(path)
+            if cutoff_record(raw, strict=True) > cutoff:
+                continue
+            value = json.loads(raw)
+            body = {key: value for key, value in value.items() if key != "receipt_sha256"}
+            from ..lrtx.swe3_tasks import identity
+            if (value.get("receipt_sha256") != identity(body) or value.get("key") != path.stem
+                    or value.get("task") != path.parent.name or value.get("role") != "swe3-inspector"):
+                raise Refused("POPULATION_INSPECTION_RECEIPT_INVALID", path.name)
+            receipts.append({"task": path.parent.name, "file": path.name, "sha256": keep(raw)})
+        entries[order] = {"captures": captures, "notes": notes, "inspection_receipts": receipts}
+    result = {key: value for key, value in attempt.items() if key not in ("schema", "seal")}
+    result.update(schema="forge-c/exp001-population-freeze/1", attempt_seal=attempt["seal"], entries=entries)
+    result["seal"] = digest(result)
+    immutable_json(target, result)
+    return result
+
+
+def frozen_object(root: Path, sha: str) -> bytes:
+    if not re.fullmatch(r"[a-f0-9]{64}", sha):
+        raise Refused("POPULATION_OBJECT_ID_INVALID")
+    raw = _read_production(Path(root) / "frozen-inputs/objects" / sha, MAX_CAPTURE, immutable=True)
+    if hashlib.sha256(raw).hexdigest() != sha:
+        raise Refused("POPULATION_OBJECT_CHANGED", sha)
+    return raw
+
+
+def frozen_order_inputs(root: Path, order: str, t0: str, expected_seal: str):
+    manifest = read_frozen_manifest(root, verify_objects=False)
+    if (manifest["seal"] != expected_seal or order not in manifest["entries"]
+            or required_cutoff(manifest.get("t0")) != required_cutoff(t0)):
+        raise Refused("POPULATION_FREEZE_BINDING_CHANGED")
+    entries = manifest["entries"][order]
+    captures = [(row["file"], frozen_object(root, row["sha256"]) if row["sha256"] else None)
+                for row in entries["captures"]]
+    notes = {}
+    for row in entries["notes"]:
+        notes.setdefault(row["task"], []).append(json.loads(frozen_object(root, row["sha256"])))
+    return captures, notes
+
 
 
 def population(captures: list[tuple[str, bytes | None]], notes: dict[str, list[dict]], t0: str) -> list[dict]:
@@ -858,7 +1050,8 @@ def approved_variant_record(path: Path, expected_sha256: str, appendix: Path) ->
     return record
 
 
-def verify_variant_binding(record: dict, order: str, repo: Path, baseline: str, candidate: str) -> dict:
+def verify_variant_binding(record: dict, order: str, repo: Path, baseline: str, candidate: str,
+                           *, cutoff: datetime | None = None) -> dict:
     """Verify the actual Git pair against the pre-approved P0 treatment before opening its harness."""
     suffix = re.search(r"-(\d+)$", order)
     label = "r" + suffix[1] if suffix else None
@@ -869,6 +1062,16 @@ def verify_variant_binding(record: dict, order: str, repo: Path, baseline: str, 
     if (bound.get("rp") != baseline or bound.get("rv") != candidate
             or bound.get("rp_assignment_equals_reference") is not True):
         raise Refused("R4_VARIANT_BINDING_INVALID", order)
+    if cutoff is not None:
+        require_p0_before_cutoff(record, cutoff)
+        recipe_at = datetime.fromisoformat(record["rv_recipe"]["author_and_committer_date"])
+        try:
+            actual_dates = [datetime.fromisoformat(value) for value in
+                            _git(repo, "show", "-s", "--format=%aI%n%cI", candidate).decode().splitlines()]
+        except (ValueError, UnicodeError):
+            raise Refused("R4_VARIANT_COMMIT_TIME_INVALID", order) from None
+        if actual_dates != [recipe_at, recipe_at]:
+            raise Refused("R4_VARIANT_COMMIT_TIME_MISMATCH", order)
     document = verify_variant(repo, baseline, candidate)
     if (document["cases"][0]["arms"] != bound.get("arms")
             or document["roles"] != bound.get("skills") or document["treatment"] != bound.get("treatment")
@@ -2708,7 +2911,7 @@ def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None
 def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, variant_repo: Path | None = None,
            variant_revision: str | None = None, fit=None, t0: str, limit: int | None = None,
            harness=None, variant_record: dict | None = None, require_preseal: bool = False,
-           work=None) -> dict:
+           work=None, frozen_seal: str | None = None) -> dict:
     """M0 for one order (section 1 rules 1-10, EXP-D28): resolve Rp, clone it (and Rv) into ROOT/rp, build the
     workspace stub, read the population (rules 1-5), run the pre-seal R1 check on the earliest eligible capture, then
     rules 6-10 per capture. Writes `ROOT/m0/<order>/<capture_sha256>.json` per eligible-by-content capture and
@@ -2727,15 +2930,21 @@ def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, varia
         if not chain.get("code"):
             if variant_record is None or variant_repo is None or variant_revision is None:
                 raise Refused("R4_VARIANT_MISSING", order)
-            verify_variant_binding(variant_record, order, variant_repo, chain["revision"], variant_revision)
+            verify_variant_binding(variant_record, order, variant_repo, chain["revision"], variant_revision,
+                                   cutoff=cutoff if _STAGE_ACTIVE else None)
         order_dir = Path(state) / "workorders" / order / "detailed-design"
-        captures = read_captures(Path(state) / "model-exchanges/structured" / order / "SWE.3")
-        notes: dict = {}
-        for path in sorted((order_dir / "tasks").glob("propose-uspec-*/*.visit-*.json")):
-            notes.setdefault(path.parent.name, []).extend(bounded_notes([_read_json(path)], cutoff))
+        if _STAGE_ACTIVE:
+            captures, notes = frozen_order_inputs(root, order, t0, frozen_seal)
+        else:
+            captures = read_captures(Path(state) / "model-exchanges/structured" / order / "SWE.3")
+            notes: dict = {}
+            for path in sorted((order_dir / "tasks").glob("propose-uspec-*/*.visit-*.json")):
+                notes.setdefault(path.parent.name, []).extend(bounded_notes([_read_json(path)], cutoff))
         rows = population(captures, notes, t0)
         record = {"order": order, "t0": t0, "chain": {k: chain.get(k) for k in ("revision", "case", "source", "kind", "code", "detail")},
                   "codes": {}, "items": []}
+        if _STAGE_ACTIVE:
+            record["population_freeze_seal"] = frozen_seal
         if chain.get("code"):  # EXP-D28: any break in the chain gives BUNDLE_UNREBUILDABLE; never guess
             if require_preseal:
                 earliest = next((row for row in rows if row["code"] == "ELIGIBLE"), None)
@@ -2856,7 +3065,7 @@ def m0_stage(root: Path, lifetime: int | None) -> None:
 
 async def _m0_async(root: Path, k: int, config: dict) -> None:
     t0 = config.get("t0")
-    if required_cutoff(t0) > datetime.now(timezone.utc):
+    if (t0 is not None or not _STAGE_ACTIVE) and required_cutoff(t0) > datetime.now(timezone.utc):
         raise Refused("T0_IN_FUTURE")
     for order in config["orders"]:
         variant = config.get("variants", {}).get(order)
@@ -2870,6 +3079,14 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
         raise Refused("R4_VARIANT_APPROVAL_INVALID")
     variant_record = approved_variant_record(Path(config["variant_record"]), config["variant_record_sha256"],
                                              Path(config["variant_appendix"]))
+    if _STAGE_ACTIVE:
+        if not re.fullmatch(r"WO-[A-Z0-9-]+-\d+", preseal_order):
+            raise Refused("POPULATION_ORDERS_INVALID")
+        if (root / "frozen-inputs/manifest.json").exists():
+            cutoff = required_cutoff(read_frozen_manifest(root, verify_objects=False)["t0"])
+        else:
+            _, _, cutoff = population_cutoff(Path(config["state"]), preseal_order, datetime.now(timezone.utc))
+        require_p0_before_cutoff(variant_record, cutoff)
     interpreters = bind_replay_interpreters(root, config["rp_py"], initial=k == 1)
     immutable_json(root / "run/interpreter-lifetimes" / f"{k}.json",
                    {"lifetime": k, "interpreters_sha256": digest(interpreters)})
@@ -2884,13 +3101,32 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
     loop = asyncio.get_running_loop()
     guard.pre_start()
     await asyncio.to_thread(pacer.wait)
-    guard.pre_start()  # a wait or rebaseline may have lasted long enough to change available memory
     done = asyncio.Event()
-    with pacer.sampling_guard:
-        pacer.loading = True
-        pacer.work_inflight = True
     sampler = asyncio.create_task(periodic_samples(pacer, done))
+    frozen_seal = None
     try:
+        if _STAGE_ACTIVE:
+            def freeze_at_idle():
+                with pacer.work():
+                    for order in config["orders"]:
+                        try:
+                            chain = resolve_revision(order, lane=Path(config["lane"]), state=Path(config["state"]))
+                        except Refused:
+                            continue  # M0 records a broken chain as BUNDLE_UNREBUILDABLE.
+                        if not chain.get("code"):
+                            variant = config["variants"][order]
+                            verify_variant_binding(variant_record, order, Path(variant[0]), chain["revision"],
+                                                   variant[1], cutoff=cutoff)
+                    return freeze_population_inputs(root, config["orders"], Path(config["state"]), preseal_order,
+                                                    config["variant_record_sha256"], configured_t0=t0,
+                                                    variant_record=variant_record)
+            frozen = await asyncio.to_thread(freeze_at_idle)
+            t0, frozen_seal = frozen["t0"], frozen["seal"]
+            await asyncio.to_thread(pacer.wait)
+        guard.pre_start()  # a wait or rebaseline may have lasted long enough to change available memory
+        with pacer.sampling_guard:
+            pacer.loading = True
+            pacer.work_inflight = True
         async with workers.running():
             try:
                 await start_lifetime(root, k, workers, workers.instance, guard)
@@ -2910,7 +3146,8 @@ async def _m0_async(root: Path, k: int, config: dict) -> None:
                     await asyncio.to_thread(run_m0, root, order, lane=Path(config["lane"]), state=Path(config["state"]),
                                             rp_py=config["rp_py"], variant_repo=Path(variant[0]),
                                             variant_revision=variant[1], fit=fit, t0=t0, variant_record=variant_record,
-                                            require_preseal=order == preseal_order, work=pacer.work)
+                                            require_preseal=order == preseal_order, work=pacer.work,
+                                            frozen_seal=frozen_seal)
             finally:
                 done.set()
                 await sampler  # worker PID inventory must stay live until the sampler has stopped

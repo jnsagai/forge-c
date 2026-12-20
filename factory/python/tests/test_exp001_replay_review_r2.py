@@ -532,7 +532,7 @@ def test_m0_preseal_refusal_stops_only_designated_control(tmp_path, monkeypatch,
     for rev in (rep, variant):
         (root / "rp" / rev[:12]).mkdir(parents=True)
     monkeypatch.setattr(X, "resolve_revision", lambda *args, **kwargs: {"repo": str(tmp_path), "revision": rep})
-    monkeypatch.setattr(X, "verify_variant_binding", lambda *args: {})
+    monkeypatch.setattr(X, "verify_variant_binding", lambda *args, **kwargs: {})
     monkeypatch.setattr(X, "workspace_stub", lambda *args: None)
     calls = []
 
@@ -574,6 +574,17 @@ def test_m0_checks_variant_before_reading_population(tmp_path, monkeypatch):
               "candidate_assignment_sha256": verified["treatment"]["candidate_assignment_sha256"],
               "baseline_assignment_sha256": verified["treatment"]["baseline_assignment_sha256"]}
     assert X.verify_variant_binding(record, "WO-FIXTURE-24", repo, baseline, candidate) == verified
+    from datetime import datetime, timedelta
+    dates = X._git(repo, "show", "-s", "--format=%aI%n%cI", candidate).decode().splitlines()
+    when = datetime.fromisoformat(dates[0])
+    assert datetime.fromisoformat(dates[1]) == when
+    record["rv_recipe"] = {"author_and_committer_date": when.isoformat()}
+    record["approval"] = {"date": (when - timedelta(seconds=1)).isoformat()}
+    cutoff = when + timedelta(seconds=1)
+    assert X.verify_variant_binding(record, "WO-FIXTURE-24", repo, baseline, candidate, cutoff=cutoff) == verified
+    record["rv_recipe"]["author_and_committer_date"] = (when - timedelta(seconds=2)).isoformat()
+    with pytest.raises(Refused, match="R4_VARIANT_COMMIT_TIME_MISMATCH"):
+        X.verify_variant_binding(record, "WO-FIXTURE-24", repo, baseline, candidate, cutoff=cutoff)
     bad = RB.commit_tree(repo, {"unrelated.txt": "extra change"}, "forbidden unrelated change")
     # Even if the P0 record is edited to name the bad commit, the actual Git delta must fail form verification.
     record["rp"][0]["rv"] = bad
