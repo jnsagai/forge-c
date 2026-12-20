@@ -218,3 +218,39 @@ def test_a6_unreadable_and_unparsable_captures_are_listed(tmp_path):
     frozen, population_digest, _ = X.freeze(rows)
     assert len(frozen) == 6 and {row.get("file") for row in frozen if row["capture_sha256"] is None} == {
         "big.json", "link.json", "fifo.json"}
+
+
+# A7 (probe p8): every authority refusal is recorded under its own key, with visit None
+
+
+def test_a7_each_authority_refusal_is_recorded(tmp_path, monkeypatch):
+    import asyncio
+
+    import pytest
+
+    ledger = X.Ledger(tmp_path)
+    stamps = iter(["2026-12-20T00:00:00Z", "2026-12-20T00:00:01Z", "2026-12-20T00:00:02Z"])
+    monkeypatch.setattr(X, "_utc", lambda: next(stamps))
+
+    def stop():
+        raise X.StageStop("AUTHORITY_UNAVAILABLE")
+
+    ctx = X.SendContext(root=tmp_path, workers=None, client=None, manifest_sha256="0" * 64, lifetime=1,
+                        current_instance=lambda: {}, authority=stop)
+    for n in (1, 2, 3):
+        with pytest.raises(X.StageStop) as exc:
+            asyncio.run(X.send(ctx, item="i", arm="control", role="author", body=b"{}", cap=1, n=n, retry_of=None))
+        assert exc.value.code == "AUTHORITY_UNAVAILABLE"
+    names = sorted(path.name for path in tmp_path.rglob("*.REFUSED.json"))
+    assert names == ["author-auth-1.REFUSED.json", "author-auth-2.REFUSED.json", "author-auth-3.REFUSED.json"]
+    files = ledger.files("i", "control", "author")
+    assert set(files) == {"auth-1", "auth-2", "auth-3"}
+    for key, value in files.items():
+        record = json.loads(value["REFUSED"].read_bytes())
+        X.check_refusal(record, value)
+        assert record["n"] is None and X.role_row(key, value)["visit"] is None
+    totals = X.role_totals(ledger, ["i"], "control", "author")
+    assert totals["pre_registration_refusals"] == 3
+    # authority refusals neither count as pre-send resends nor block the first send
+    assert X.next_send(ledger, "i", "control", "author", 1) == {"action": "SEND", "n": 1, "retry_of": None}
+    assert X.resume(ledger, "i", "control", "author", 1) == []

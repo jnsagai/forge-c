@@ -758,9 +758,20 @@ class Ledger:
     def write(self, item, arm, role, n, state, record) -> Path:
         if state not in LEDGER_STATES:
             raise Refused("LEDGER_STATE_INVALID")
-        path = self.path(item, arm, role, n if n is not None else "auth", state)
-        immutable_json(path, record)
-        return path
+        if n is not None:
+            path = self.path(item, arm, role, n, state)
+            immutable_json(path, record)
+            return path
+        # An authority refusal comes before any reservation and has no `n` (visit None): each one gets its own
+        # key `auth-<k>`, so a later refusal (after a resume, or another send) is recorded, never lost.
+        taken = [key for key in self.files(item, arm, role) if isinstance(key, str)]
+        k = 1 + max((int(key.removeprefix("auth-")) for key in taken), default=0)
+        while True:
+            path = self.path(item, arm, role, f"auth-{k}", state)
+            if not path.exists():
+                immutable_json(path, record)
+                return path
+            k += 1
 
     def files(self, item, arm, role) -> dict[int | str, dict[str, Path]]:
         folder = self.root / "ledger" / item / arm
@@ -770,9 +781,9 @@ class Ledger:
         for path in sorted(folder.iterdir()):
             if path.name.startswith(".publish-"):
                 raise Refused("LEDGER_INCOMPLETE", path.name)
-            match = re.fullmatch(rf"{role}-(\d+|auth)\.({'|'.join(LEDGER_STATES)})\.json", path.name)
+            match = re.fullmatch(rf"{role}-(\d+|auth-\d+)\.({'|'.join(LEDGER_STATES)})\.json", path.name)
             if match:
-                key = match[1] if match[1] == "auth" else int(match[1])
+                key = match[1] if match[1].startswith("auth-") else int(match[1])
                 out.setdefault(key, {})[match[2]] = path
         return out
 
@@ -827,7 +838,7 @@ def resume(ledger: Ledger, item, arm, role, lifetime) -> list[str]:
     """RESERVED without SENT gets `.REFUSED` (RESUMED_BEFORE_SEND); SENT without a terminal file gets `.UNKNOWN`."""
     written = []
     for n, files in ledger.files(item, arm, role).items():
-        if n == "auth" or any(state in files for state in ("QUIESCENT", "UNKNOWN", "REFUSED")):
+        if isinstance(n, str) or any(state in files for state in ("QUIESCENT", "UNKNOWN", "REFUSED")):
             continue
         if "SENT" in files:
             sent = json.loads(files["SENT"].read_bytes())
@@ -847,7 +858,7 @@ def next_send(ledger: Ledger, item, arm, role, lifetime) -> dict:
     """The resend rules: at most 2 pre-send resends, 1 UNKNOWN resend on a new lifetime; a completed answer is
     never resampled; a scoring refusal (EXP-D24) ends the arm and role. Returns {"action": "DONE"|"SEND"|"UNSCORED"|
     "WAIT_NEW_LIFETIME"|"NOT_ACCEPTED"|"RECONSTRUCTION_FAILED", ...}."""
-    files = {n: value for n, value in ledger.files(item, arm, role).items() if n != "auth"}
+    files = {n: value for n, value in ledger.files(item, arm, role).items() if isinstance(n, int)}
     if any("QUIESCENT" in value for value in files.values()):
         return {"action": "DONE"}
     unknown = [n for n, value in files.items() if "UNKNOWN" in value]
@@ -875,7 +886,7 @@ def role_row(n, files: dict[str, Path]) -> dict:
     reserved = load.get("RESERVED")
     row = {"refusal_code": None, "input_tokens": None, "output_tokens": None, "reported_tokens": None,
            "cached_tokens": None, "reserved_tokens": reserved["reserved_tokens"] if reserved else None,
-           "charged_tokens": None, "visit": None if n == "auth" else n, "note_outcome": "NOT_APPLICABLE",
+           "charged_tokens": None, "visit": None if isinstance(n, str) else n, "note_outcome": "NOT_APPLICABLE",
            "note_refusal_code": None, "note_transport_failure": None}
     if "QUIESCENT" in load:
         done = load["QUIESCENT"]
@@ -897,7 +908,7 @@ def role_totals(ledger: Ledger, items: list[str], arm: str, role: str) -> dict:
 
     rows = []
     for item in items:
-        for n, files in sorted(ledger.files(item, arm, role).items(), key=lambda kv: (kv[0] == "auth", str(kv[0]))):
+        for n, files in sorted(ledger.files(item, arm, role).items(), key=lambda kv: (isinstance(kv[0], str), str(kv[0]))):
             for state, path in files.items():
                 validate_record(state, json.loads(path.read_bytes()), files)
             rows.append(role_row(n, files))
