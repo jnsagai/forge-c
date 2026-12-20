@@ -1,7 +1,9 @@
 """EXP-001 driver review B7 (2026-12-20): the launcher's model-free `probe` (section 8.8). With fakes: the step
 order, no provider holder, capture or worker, the holder stopped, a probe root used once. On the host (opt-in,
 `FORGE_EXP001_HOST_INTEGRATION=1`): a real user unit, `taskset 4-23`, a real loopback-only network namespace, and
-the driver's real `_checkout(REPO_ROOT, R_code)` from a clean clone; the worker part is NOT_RUN."""
+the driver's real `_checkout(REPO_ROOT, R_code)` from a clean clone. The worker part (review r2) runs when
+`FORGE_EXP001_PROBE_GGUF=<path>:<sha256>` names a tiny pinned GGUF: one CPU worker in the holder's network namespace,
+`4-23`, no `/dev/nvidia*` descriptor, one 8-token completion, stopped."""
 from __future__ import annotations
 
 import json
@@ -79,6 +81,7 @@ def test_b7_driver_probe_runs_the_checkout_and_records_its_affinity(tmp_path):
 # --- host integration (opt-in) ---------------------------------------------------------------------------------
 
 HOST = os.environ.get("FORGE_EXP001_HOST_INTEGRATION") == "1"
+PROBE_GGUF = os.environ.get("FORGE_EXP001_PROBE_GGUF", "")
 
 
 @pytest.mark.skipif(not HOST, reason="host integration: set FORGE_EXP001_HOST_INTEGRATION=1 on the factory host")
@@ -105,6 +108,9 @@ def test_b7_host_probe_in_a_real_instance():
            "GIT_OPTIONAL_LOCKS": "0", "PYTHONPATH": str(code / "factory/python")}
     launcher = [L.DRIVER_PY, "-s", "-B", "-m", "forge_factory.afo.exp001_replay_launcher", "probe",
                 "--root", str(root), "--code", str(code)]
+    if PROBE_GGUF:
+        gguf, sha = PROBE_GGUF.rsplit(":", 1)
+        launcher += ["--worker-gguf", gguf, "--worker-sha256", sha]
     argv = L.unit_argv(f"probe-{stamp.lower()}", env, launcher)
     argv[2:2] = ["--wait", "--collect", "--pipe", "--quiet"]
     done = subprocess.run(argv, capture_output=True, text=True, timeout=600, stdin=subprocess.DEVNULL)
@@ -115,7 +121,16 @@ def test_b7_host_probe_in_a_real_instance():
     probe = out["probe"]
     assert probe["commit"] == commit and probe["cpus_allowed_list"] == "4-23"
     assert probe["netns"] == out["holder_netns"] != out["launcher_netns"]
-    assert probe["cuda_visible_devices"] == "-1" and probe["workers"] == "NOT_RUN"
+    assert probe["cuda_visible_devices"] == "-1"
+    if not PROBE_GGUF:
+        assert probe["workers"] == "NOT_RUN"
+    else:
+        workers = probe["workers"]
+        assert workers["state"] == "PASS" and out["workers"] == workers and workers["completion"]["tokens_predicted"]
+        assert {row["comm"] for row in workers["tree"]} >= {"llama-server"}
+        assert all(row["cpus_allowed_list"] == "4-23" and row["nvidia_fds"] == 0
+                   and row["netns"] == out["holder_netns"] for row in workers["tree"])
+        assert workers["stopped_returncode"] is not None
     assert json.loads((root / "run/probe/1.json").read_bytes()) == probe
     holder = int((root / "run/holder.pid").read_text())
     deadline = time.monotonic() + 10

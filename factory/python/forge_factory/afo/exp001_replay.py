@@ -525,7 +525,7 @@ def deadline_check(inspector_inputs: list[int], gpu_inspector_completions: list[
 
 SEAL_KEYS = {"schema", "t0", "population", "population_digest", "nonce", "nonce_derivation", "cut_points", "A6",
              "B24", "B32", "stage_a_reduced", "extras", "variant_record", "variant_record_sha256", "items",
-             "gpu_transform", "C_A", "C_I", "constants", "simulation_seed", "deadline"}
+             "gpu_transform", "C_A", "C_I", "constants", "simulation_seed", "deadline", "m0"}
 SEAL_ITEM_KEYS = {"Rp", "Rv", "capture_sha256", "note_sha256", "control", "variant", "h9", "arm_first"}
 SEAL_ARM_KEYS = {"body_b64", "body_sha256", "span", "measured_input", "max_tokens", "transformed_sha256"}
 SEAL_CONSTANTS = {"delta_ni": DELTA_NI, "ln_better": LN_BETTER, "ln_worse": LN_WORSE, "alpha": ALPHA,
@@ -555,12 +555,33 @@ def validate_seal(manifest: dict) -> None:
          and manifest["nonce_derivation"] == NONCE_DERIVATION, "nonce")
     seed = bytes.fromhex(manifest["nonce"])
     eligible = {row["capture_sha256"] for row in population if row.get("code") == "ELIGIBLE"}
-    need(isinstance(manifest["cut_points"], dict) and manifest["cut_points"], "cut_points")
+    # review D3: the cut points, strata, ranks and allocation are recomputed from the sealed population and the
+    # sealed M0 measures (`m0`: order, native measured_input and hold of every eligible capture)
+    m0 = manifest["m0"]
+    need(isinstance(m0, dict) and set(m0) == eligible and all(
+        isinstance(row, dict) and set(row) == {"order", "measured_input", "hold"} and type(row["measured_input"]) is int
+        and isinstance(row["order"], str) and type(row["hold"]) is bool for row in m0.values()), "m0")
+    cuts = terciles([row["measured_input"] for row in m0.values()])
+    need(manifest["cut_points"] == {"measured_input": list(cuts)}, "cut_points")
+    for row in population:
+        expected = None
+        if row.get("code") == "ELIGIBLE":
+            mine = m0[row["capture_sha256"]]
+            expected = stratum(mine["order"], tercile(mine["measured_input"], cuts), mine["hold"])
+        need(row.get("stratum") == expected, "stratum " + str(row.get("capture_sha256")))
     a6, b24, b32 = manifest["A6"], manifest["B24"], manifest["B32"]
     need(all(isinstance(x, list) and len(set(x)) == len(x) for x in (a6, b24, b32)), "sets")
     need(len(b24) == B_SIZE and b32[:B_SIZE] == b24 and not set(a6) & set(b32), "B24/B32/A6")
     need(manifest["extras"] == len(b32) - B_SIZE and 0 <= manifest["extras"] <= EXTRA_SIZE, "extras")
     need(manifest["stage_a_reduced"] is (len(a6) < A_MIN) and len(a6) <= A_SIZE, "stage_a_reduced")
+    try:
+        allocation = allocate([{"capture_sha256": row["capture_sha256"], "stratum": row["stratum"],
+                                "rank": rank_key(seed, row["capture_sha256"])}
+                               for row in population if row.get("code") == "ELIGIBLE"])
+    except Refused as exc:
+        raise Refused("SAMPLE_SEAL_INVALID", "allocation " + exc.code) from None
+    need(all(manifest[key] == allocation[key] for key in ("B24", "A6", "B32", "extras", "stage_a_reduced")),
+         "allocation")
     need(isinstance(manifest["variant_record"], dict)
          and manifest["variant_record_sha256"] == digest(manifest["variant_record"]), "variant_record")
     items = manifest["items"]
@@ -788,6 +809,8 @@ def verify_variant(repo, baseline: str, candidate: str) -> dict:
 async def transform(workers, client, body: bytes, cap: int, *, measure=None, max_tokens: int | None = None):
     """R5: sanitize with the CPU policy, the replay overrides, then a two-pass `max_tokens`; returns
     (transformed body, final measurement, transformed_sha256)."""
+    if measure is not None and _STAGE_ACTIVE:
+        raise Refused("REPLAY_INJECTION_REFUSED", "measure")  # review D1: the sealed M0 digests use the real one
     if measure is None:
         from ..lrtx.request_measurement import measure
     b1, b2 = replay_body(workers, body, cap)
@@ -856,12 +879,16 @@ def select_row(seed: bytes, rendered: list[dict]) -> dict | None:
 
 
 def item_block(content: str, spec: str) -> str:
-    """H9: the unique `SOURCE E<nn> (sha256 ...):` block whose text starts with `<spec>\\n`; its remainder."""
-    blocks = re.split(r"(?m)^SOURCE (E\d+) \(sha256 [0-9a-f]{64}\):\n", content)
+    """H9: the unique `SOURCE E<nn> (sha256 <12 hex>):` block whose text starts with `<spec>\\n`; its remainder.
+    The label carries the first 12 hex digits of the source digest (`lrtx/structured.py:379`, `sha256[:12]`); the
+    first real r24 Inspector capture showed it (the 64-digit pattern found 0 blocks)."""
+    # Every SOURCE label ends the previous block, including a guided packet's non-E menu source
+    # (`exact-excerpt-menu-by-criterion`, `lrtx/swe3_review.py:389`), which follows the E sources.
+    blocks = re.split(r"(?m)^SOURCE (\S+) \(sha256 [0-9a-f]{12}\):\n", content)
     found = []
     for index in range(1, len(blocks) - 1, 2):
         text = blocks[index + 1]
-        if text.startswith(spec + "\n"):
+        if re.fullmatch(r"E\d+", blocks[index]) and text.startswith(spec + "\n"):
             found.append(text[len(spec) + 1:])
     if len(found) != 1:
         raise Refused("INSPECTION_UNREBUILDABLE", f"{len(found)} blocks")
@@ -1120,6 +1147,20 @@ class SendContext:
             raise Refused("REPLAY_INJECTION_REFUSED")
         if _STAGE_ACTIVE and self.guard is None:
             raise Refused("REPLAY_GUARD_REQUIRED")
+        if _STAGE_ACTIVE and not (isinstance(self.guard, PreSendGuard) and self.guard.monitor is not None
+                                  and self.guard.cgroup is not None):
+            # review D2: under a stage the guard is the real one, with the section 5.6 monitor and the unit cgroup
+            raise Refused("REPLAY_GUARD_INCOMPLETE")
+        object.__setattr__(self, "_frozen", True)
+
+    def __setattr__(self, name, value):
+        # review D1: once constructed under a stage, the hooks and the guard cannot be replaced by assignment
+        if name in HOOK_FIELDS and _STAGE_ACTIVE and getattr(self, "_frozen", False):
+            raise Refused("REPLAY_INJECTION_REFUSED", name)
+        object.__setattr__(self, name, value)
+
+
+HOOK_FIELDS = frozenset({"measure", "authority", "post", "guard", "client", "workers", "current_instance"})
 
 
 def replay_body(workers, body: bytes, cap: int | None, *, overrides: bool = True) -> tuple[dict, dict]:
@@ -1195,8 +1236,9 @@ async def send(ctx: SendContext, *, item: str, arm: str, role: str, body: bytes,
         if digest(ctx.current_instance()) != d1:
             return refuse("NATIVE_MEASUREMENT_PROVIDER_CHANGED")
         if measured.get("sha256") != digest(transformed):
-            # the final measurement must be of the body sent, as in `transform` (R5)
-            return refuse("RECONSTRUCTION_FAILED")
+            # the final measurement must be of the body sent, as in `transform` (R5); review N1: its own code,
+            # so RECONSTRUCTION_FAILED stays the Author sealed-digest outcome
+            return refuse("NATIVE_MEASUREMENT_BODY_CHANGED")
         if role == "inspector" and not inspector_fits(measured["input_tokens"]):
             return refuse("INSPECTOR_CONTEXT_DOES_NOT_FIT")
         if sealed_sha256 is not None and digest(transformed) != sealed_sha256:
@@ -1670,6 +1712,28 @@ def _inside(target):
     return any(target == w or target.startswith(w + os.sep) for w in writable)
 
 
+# audit event -> argument positions of the changed paths and of any dir_fd (sys audit events table)
+MUTATIONS = {
+    "os.rename": {"paths": (0, 1), "dir_fd": (2, 3)},  # also os.replace
+    "os.link": {"paths": (0, 1), "dir_fd": (2, 3)},
+    "os.symlink": {"paths": (1,), "dir_fd": (2,)},  # args[0] is the link's target text, args[1] the new link
+    "os.remove": {"paths": (0,), "dir_fd": (1,)},
+    "os.rmdir": {"paths": (0,), "dir_fd": (1,)},
+    "os.mkdir": {"paths": (0,), "dir_fd": (2,)},
+    "os.chmod": {"paths": (0,), "dir_fd": (2,)},
+    "os.chown": {"paths": (0,), "dir_fd": (3,)},
+    "os.utime": {"paths": (0,), "dir_fd": (3,)},
+    "os.mkfifo": {"paths": (0,), "dir_fd": (2,)},
+    "os.mknod": {"paths": (0,), "dir_fd": (3,)},
+    "os.truncate": {"paths": (0,), "dir_fd": ()},
+    "os.setxattr": {"paths": (0,), "dir_fd": ()},
+    "os.removexattr": {"paths": (0,), "dir_fd": ()},
+    "os.chflags": {"paths": (0,), "dir_fd": ()},
+    "os.lchflags": {"paths": (0,), "dir_fd": ()},
+    "shutil.rmtree": {"paths": (0,), "dir_fd": (1,)},
+}
+
+
 def _guard(event, args):
     # B5: no network, no process other than the harness's own git checks, no database outside `writable`
     if event in ("socket.connect", "socket.bind", "socket.sendto", "socket.sendmsg"):
@@ -1692,15 +1756,23 @@ def _guard(event, args):
         writing = (isinstance(mode, str) and any(c in mode for c in "wax+")) or (
             isinstance(flags, int) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND))
         if writing:
+            # review R1: the `open` event carries no dir_fd, so a relative path could name any directory
+            if not os.path.isabs(os.fsdecode(args[0])):
+                raise PermissionError("EXP001_HARNESS_WRITE_REFUSED:relative path")
             target = os.path.realpath(os.fsdecode(args[0]))
-            if not any(target == w or target.startswith(w + os.sep) for w in writable):
+            if not _inside(target):
                 raise PermissionError("EXP001_HARNESS_WRITE_REFUSED:" + target)
-    elif event in ("os.remove", "os.rename", "os.mkdir", "os.rmdir", "os.chmod", "os.symlink", "os.link",
-                   "os.truncate", "shutil.rmtree", "os.utime", "os.chown", "os.setxattr", "os.removexattr",
-                   "os.chflags", "os.lchflags", "os.mkfifo", "os.mknod"):
-        target = os.path.realpath(os.fsdecode(args[0])) if args and isinstance(args[0], (str, bytes, os.PathLike)) else ""
-        if not any(target == w or target.startswith(w + os.sep) for w in writable):
-            raise PermissionError("EXP001_HARNESS_MUTATION_REFUSED:" + event)
+    elif event in MUTATIONS:
+        # review R1: every path the call changes (rename/replace and link: source and destination; symlink: the
+        # link path), and no dir_fd, which would make a relative path name another directory
+        for index in MUTATIONS[event]["dir_fd"]:
+            if len(args) > index and args[index] is not None:
+                raise PermissionError("EXP001_HARNESS_MUTATION_REFUSED:" + event + ":dir_fd")
+        for index in MUTATIONS[event]["paths"]:
+            path = args[index] if len(args) > index else None
+            if not isinstance(path, (str, bytes, os.PathLike)) or not os.path.isabs(os.fsdecode(path)) \
+                    or not _inside(os.path.realpath(os.fsdecode(path))):
+                raise PermissionError("EXP001_HARNESS_MUTATION_REFUSED:" + event)
 
 
 sys.addaudithook(_guard)
@@ -1825,7 +1897,16 @@ def rebuild_inspector(job):
     from forge_factory.lrtx import structured, swe3_review, swe3_tasks
 
     order, bundle, profile = _load_order(job)
-    operation = json.loads(Path(job["operation"]).read_bytes())
+    unit = job["unit"]
+    if "operation" in job:  # a recorded operation record (fixture Rp)
+        operation = json.loads(Path(job["operation"]).read_bytes())
+    else:
+        # production: `records[op] = operation_record(bundle, unit, row, unit_designs[op])` (lrtx/swe3_phase.py)
+        from forge_factory.lrtx.swe3_workproducts import operation_record
+
+        design = json.loads(Path(job["design_receipt"]).read_bytes())
+        row = next(row for row in unit["operations"] if row["operation"] == job["op"])
+        operation = operation_record(bundle, unit, row, design)
     runner = swe3_tasks.TaskRunner(Path(job["workspace"]), Path(job["run"]), order["profile"], order["criteria_sha256"])
     seen = {}
     original = runner.perform
@@ -1842,7 +1923,7 @@ def rebuild_inspector(job):
     runner.perform = perform
     structured.call = recorder
     try:
-        swe3_review.inspect_operation_items(runner, job["unit"], job["op"], operation, {job["spec"]: job["item"]},
+        swe3_review.inspect_operation_items(runner, unit, job["op"], operation, {job["spec"]: job["item"]},
                                             bundle, profile, guided=job["guided"])
     except _Captured:
         pass
@@ -2079,11 +2160,486 @@ def dry_run_root(root: Path, *, production: Path = PRODUCTION_ROOT) -> Path:
     return resolved
 
 
+# ---------------------------------------------------------------------------------------------------------------
+# The stage runner (review D1, D2, D4): exit codes, the section 5.6 pacing and the lifetime start
+
+EXIT_RETIRE = 75  # EX_TEMPFAIL: the launcher proves the instance quiet and starts the next lifetime
+EXIT_STOP = 3  # the stage stopped (StageStop); the launcher reports INCOMPLETE
+MONITOR_INTERVAL_S = 600  # section 5.6: every 10 minutes
+RESUME_QUIET_S = 1800  # section 5.6: resume after 30 minutes below the thresholds
+
+
+def run_stage(stage: str, root: Path, lifetime: int | None, body) -> int:
+    """Run one stage body with `_STAGE_ACTIVE` held throughout (D1). A first confinement violation
+    (`RetireLifetime`) exits 75; `StageStop` writes `run/stopped/<stage>.json` and exits 3; completion exits 0.
+    Any other exception propagates (non-zero exit, INCOMPLETE): it fails closed."""
+    global _STAGE_ACTIVE
+    _STAGE_ACTIVE = True
+    try:
+        body(root, lifetime)
+        return 0
+    except RetireLifetime as exc:
+        immutable_json(root / "run/retired" / f"{stage}-{lifetime or 0}.json",
+                       {"stage": stage, "lifetime": lifetime, "code": exc.code, "at": _utc()})
+        return EXIT_RETIRE
+    except StageStop as exc:
+        immutable_json(root / "run/stopped" / f"{stage}.json",
+                       {"stage": stage, "lifetime": lifetime, "code": exc.code, "at": _utc()})
+        return EXIT_STOP
+    finally:
+        _STAGE_ACTIVE = False
+
+
+async def start_lifetime(root: Path, k: int, workers, instance: dict, guard: PreSendGuard) -> dict:
+    """D4: once the workers run, the lifetime's contract record (`record_lifetime`), then the start guards."""
+    record = await record_lifetime(root, k, workers, instance)
+    guard.start()
+    return record
+
+
+def production_monitor(order_dir: Path, start: str, *, window_s: int = 7200):
+    """Section 5.6: () -> (baseline, recent) for `PreSendGuard.monitor`. The baseline is the median wall_ms per
+    (role, kind) over the production order's visit notes in the 2 h before `start` (kinds with >= 5 notes); recent
+    are the notes after `start`, oldest first. Notes are read through the bounded reader, read-only."""
+    from datetime import datetime, timedelta
+
+    begin = (datetime.strptime(start, "%Y-%m-%dT%H:%M:%SZ") - timedelta(seconds=window_s)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cutoff = datetime.strptime(begin, "%Y-%m-%dT%H:%M:%SZ").timestamp() - 3600
+
+    def notes(since: str) -> list[dict]:
+        out = []
+        for path in Path(order_dir).glob("tasks/*/*.visit-*.json"):
+            try:
+                if path.lstat().st_mtime < cutoff:
+                    continue
+                note = json.loads(_read_production(path))
+            except (OSError, Refused, ValueError):
+                continue
+            if isinstance(note, dict) and str(note.get("at", "")) >= since:
+                out.append(note)
+        return sorted(out, key=lambda note: str(note.get("at", "")))
+
+    base = baseline([note for note in notes(begin) if str(note.get("at", "")) < start], begin)
+
+    def monitor():
+        recent: dict = {}
+        for note in notes(start):
+            if type(note.get("wall_ms")) in (int, float):
+                recent.setdefault((note.get("role"), task_kind(note.get("task", ""))), []).append(note["wall_ms"])
+        return base, recent
+
+    return monitor
+
+
+@dataclass
+class Pacer:
+    """Section 5.6 around `PreSendGuard` (D2): a monitor sample every 10 minutes (cgroup `memory.events` and
+    `cpu.stat`, `/proc/pressure/{cpu,memory,io}`), and after any pause, sends resume only once every check has been
+    below the thresholds for 30 minutes. `wait()` blocks until a send may go; confinement violations raise."""
+    guard: PreSendGuard
+    clock: object = time.monotonic
+    sleep: object = time.sleep
+    paused_since: float | None = None
+    clear_since: float | None = None
+    last_sample: float | None = None
+
+    def sample(self) -> None:
+        record = {"memory_events": self.guard.memory_events()}
+        for name in ("cpu", "memory", "io"):
+            try:
+                record["pressure_" + name] = (self.guard.proc / "pressure" / name).read_text()
+            except OSError:
+                record["pressure_" + name] = None
+        if self.guard.cgroup is not None:
+            try:
+                record["cpu_stat"] = (Path(self.guard.cgroup) / "cpu.stat").read_text()
+            except OSError:
+                record["cpu_stat"] = None
+        self.guard._record("sample", record)
+
+    def tick(self) -> None:
+        now = self.clock()
+        if self.last_sample is None or now - self.last_sample >= MONITOR_INTERVAL_S:
+            self.sample()
+            self.last_sample = now
+
+    def ready(self) -> bool:
+        reasons = self.guard.check()
+        now = self.clock()
+        if reasons:
+            self.paused_since = self.paused_since if self.paused_since is not None else now
+            self.clear_since = None
+            return False
+        if self.paused_since is not None:
+            self.clear_since = self.clear_since if self.clear_since is not None else now
+            if now - self.clear_since < RESUME_QUIET_S:
+                return False
+            self.guard._record("resume", {"paused_s": round(now - self.paused_since, 1)})
+            self.paused_since = self.clear_since = None
+        return True
+
+    def wait(self) -> None:
+        self.tick()
+        while not self.ready():
+            self.sleep(MONITOR_INTERVAL_S)
+            self.tick()
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# M0 (section 1 rules 6-10, section 2 R1/R3/R4, section 3 R6/H9): one record per population capture
+
+M0_SCHEMA = "forge-c/exp001-replay-m0-item/1"
+
+
+def h9_targets(captures: list[tuple[str, bytes | None]]) -> dict[str, list[tuple[str, str, dict, dict]]]:
+    """H9 target candidates by operation: first-visit `inspect-<spec>-1` Inspector captures without retry or
+    recovery context, whose item block parses; sorted (spec, at, file name)."""
+    by: dict = {}
+    for name, raw in captures:
+        if raw is None:
+            continue
+        try:
+            doc = json.loads(raw)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(doc, dict):
+            continue
+        task = str(doc.get("task", ""))
+        if doc.get("role") != "swe3-inspector" or not (task.startswith("inspect-USPEC-") and task.endswith("-1")):
+            continue
+        spec = task.removeprefix("inspect-").removesuffix("-1")
+        text = user_content(doc.get("request"))
+        if any(marker in text for marker in RETRY_MARKERS) or RECOVERY_MARKER in text:
+            continue
+        try:
+            item = json.loads(item_block(text, spec))
+        except (Refused, ValueError):
+            continue
+        if isinstance(item, dict) and isinstance(item.get("operation"), str):
+            by.setdefault(item["operation"], []).append((spec, str(doc.get("at", "")), name, doc, item,
+                                                          hashlib.sha256(raw).hexdigest()))
+    return {op: sorted(rows, key=lambda row: (row[0], row[1], row[2])) for op, rows in by.items()}
+
+
+def m0_item(row: dict, capture: dict, note: dict, *, harness, job: dict, rv=None, targets=(), fit=None) -> dict:
+    """Rules 6-10 for one rule-1-5-eligible capture; the first that fails gives the code. `harness(revision_key,
+    job)` runs the Rp harness (`rp` or `rv`); `fit(body, role)` measures a body on the running CPU worker and returns
+    its native `measured_input` (rule 9 and the Inspector fit) or raises Refused."""
+    out = {"schema": M0_SCHEMA, "capture_sha256": row["capture_sha256"], "file": row["file"], "op": row["op"]}
+
+    def done(code, **extra):
+        return {**out, **extra, "code": code}
+
+    try:
+        rebuilt = harness("rp", {**job, "kind": "rebuild_author"})
+    except Refused as exc:
+        return done("BUNDLE_UNREBUILDABLE", reason=exc.detail or exc.code)
+    if not r1_holds(rebuilt, capture):  # rule 6
+        return done("BUNDLE_UNREBUILDABLE", reason="R1")
+    reply = capture.get("reply") or {}
+    try:
+        scored = harness("rp", {**job, "kind": "rebuild_author", "reply_text": reply.get("text", ""),
+                                "finish_reason": reply.get("finish_reason")})
+    except Refused as exc:
+        return done("BUNDLE_UNREBUILDABLE", reason=exc.detail or exc.code)
+    if scored.get("input_hash") != rebuilt["input_hash"] or not g_calibrated(scored, note):  # rule 7 (R6)
+        return done("BUNDLE_UNREBUILDABLE", reason="R6", g=scored.get("g"), issues=scored.get("issues"))
+    control = json.dumps(capture["request"]).encode()
+    try:  # rule 8 (R3)
+        span = instruction_span(control, row["op"], rebuilt["instructions"])
+    except Refused as exc:
+        return done("INSTRUCTION_SPAN_INVALID", reason=exc.detail or exc.code)
+    out.update(span_c=list(span), note_sha256=digest(note), rendered=scored.get("rendered", []),
+               answer_only_text_sha256=hashlib.sha256(reply.get("text", "").encode()).hexdigest())
+    if rv is not None:  # R4 at Rv: the rebuilt variant packet equals the spliced control (wording-only)
+        try:
+            variant = harness("rv", {**job, "kind": "rebuild_author"})
+            spliced, span_v = variant_body(control, span, variant["instructions"])
+        except Refused as exc:
+            return done("INSTRUCTION_SPAN_INVALID", reason="R4:" + (exc.detail or exc.code))
+        if variant["body"].encode() != spliced:
+            return done("INSTRUCTION_SPAN_INVALID", reason="R4")
+        out.update(span_v=list(span_v), variant_body_sha256=hashlib.sha256(spliced).hexdigest())
+    if fit is not None:  # rule 9
+        try:
+            measured = fit(control, "author")
+        except Refused as exc:
+            return done("CONTEXT_DOES_NOT_FIT", reason=exc.detail or exc.code)
+        if measured + C_FLOOR > CONTEXT:
+            return done("CONTEXT_DOES_NOT_FIT", measured_input=measured)
+        out["measured_input"] = measured
+    candidates = list(targets)
+    if not candidates:  # rule 10
+        return done("INSPECTION_TARGET_ABSENT")
+    spec, at, name, target, item, target_sha256 = candidates[0]
+    try:
+        rebuilt_i = harness("rp", {**job, "kind": "rebuild_inspector", "spec": spec, "item": item, "guided": True})
+    except Refused as exc:
+        return done("INSPECTION_UNREBUILDABLE", reason=exc.detail or exc.code)
+    if not r1_holds(rebuilt_i, target):
+        return done("INSPECTION_UNREBUILDABLE", reason="H9")
+    out["h9"] = {"spec": spec, "capture_sha256": target_sha256, "file": name, "at": at}
+    if fit is not None:
+        try:
+            out["h9"]["measured_input"] = fit(json.dumps(target["request"]).encode(), "inspector")
+        except Refused as exc:
+            return done("INSPECTION_UNREBUILDABLE", reason="fit:" + (exc.detail or exc.code))
+    return done("ELIGIBLE")
+
+
+def run_m0(root: Path, order: str, *, lane: Path, state: Path, rp_py: str, variant_repo: Path | None = None,
+           variant_revision: str | None = None, fit=None, t0: str = "9999-12-31T23:59:59Z", limit: int | None = None,
+           harness=None) -> dict:
+    """M0 for one order (section 1 rules 1-10, EXP-D28): resolve Rp, clone it (and Rv) into ROOT/rp, build the
+    workspace stub, read the population (rules 1-5), run the pre-seal R1 check on the earliest eligible capture, then
+    rules 6-10 per capture. Writes `ROOT/m0/<order>/<capture_sha256>.json` per eligible-by-content capture and
+    `ROOT/m0/<order>.json` (codes for every population capture). Production is read through the bounded reader only;
+    the harness may write only below ROOT. `fit` is required for rules 9/10's measurements on a real stage."""
+    root = Path(root)
+    try:
+        chain = resolve_revision(order, lane=lane, state=state)
+    except Refused as exc:
+        chain = {"code": exc.code, "detail": exc.detail}
+    order_dir = Path(state) / "workorders" / order / "detailed-design"
+    captures = read_captures(Path(state) / "model-exchanges/structured" / order / "SWE.3")
+    notes: dict = {}
+    for path in sorted((order_dir / "tasks").glob("propose-uspec-*/*.visit-*.json")):
+        notes.setdefault(path.parent.name, []).append(_read_json(path))
+    rows = population(captures, notes, t0)
+    record = {"order": order, "chain": {k: chain.get(k) for k in ("revision", "case", "source", "kind", "code", "detail")},
+              "codes": {}, "items": []}
+    if chain.get("code"):  # EXP-D28: any break in the chain gives BUNDLE_UNREBUILDABLE; never guess
+        for row in rows:
+            row["code"] = row["code"] if row["code"] != "ELIGIBLE" else "BUNDLE_UNREBUILDABLE"
+        for row in rows:
+            record["codes"][row["code"]] = record["codes"].get(row["code"], 0) + 1
+        record["population"] = [{key: row[key] for key in ("capture_sha256", "file", "code")} for row in rows]
+        immutable_json(root / "m0" / f"{order}.json", record)
+        return record
+    clones = {}
+    git = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GIT_CONFIG_NOSYSTEM": "1", "LC_ALL": "C"}
+    for key, source, revision in (("rp", Path(chain["repo"]), chain["revision"]),
+                                  ("rv", variant_repo, variant_revision)):
+        if source is None:
+            continue
+        target = root / "rp" / revision[:12]
+        if not target.exists():
+            subprocess.run(["git", "clone", "-q", "--no-local", "--no-checkout", str(source), str(target)], env=git,
+                           check=True, timeout=600)
+            subprocess.run(["git", "checkout", "-q", "--detach", revision], cwd=target, env=git, check=True, timeout=600)
+        clones[key] = (target, revision)
+    workspace_stub(root, order, Path(state) / "workorders" / order / "workspace", Path(state) / "lrtx/capabilities")
+    order_record = _read_json(order_dir / "order.json")
+    by_capture = dict(captures)
+    targets = h9_targets(captures)
+    count = [0]
+
+    def run(key, job):
+        count[0] += 1
+        job = {**job, "run": f"{job['run']}/h{count[0]}"}  # one fresh run folder per harness call
+        clone, revision = clones[key]
+        return (harness or run_harness)(rp_py, clone, revision, job, pycache=root / f"pycache/m0-{count[0]}",
+                                        state=root / "rp-state", protected=[str(lane), str(state)],
+                                        writable=[str(root)])
+
+    first = True
+    for row in rows:
+        if row["code"] != "ELIGIBLE":
+            continue
+        if limit is not None and len(record["items"]) >= limit:
+            row["code"] = "M0_NOT_RUN"  # a bounded run (qualification only); never sealed
+            continue
+        capture = json.loads(by_capture[row["file"]])
+        note = next(n for n in notes[capture["task"]] if n.get("packet") == capture["input_hash"])
+        unit = next(u for u in order_record["units"] if any(r["operation"] == row["op"] for r in u["operations"]))
+        contracts = _read_json(order_dir / "stages" / f"unit-{unit['id']}-contracts.json", 64 * 1024 * 1024)
+        design_file = root / "m0/inputs" / order / f"design-{row['op']}.json"
+        immutable_json(design_file, contracts["evidence"][row["op"]])
+        job = {"order_dir": str(order_dir), "design_receipt": str(design_file), "unit": unit, "op": row["op"],
+               "workspace": str(root / "rp-ws" / order), "run": str(root / "rp-runs/m0" / row["capture_sha256"][:16])}
+        item = m0_item(row, capture, note, harness=run, job=job, rv="rv" if "rv" in clones else None,
+                       targets=targets.get(row["op"], ()), fit=fit)
+        if first and item["code"] != "ELIGIBLE" and item.get("reason") in ("R1", "R6"):
+            # section 2 R1 step 7: the pre-seal check on the earliest eligible capture
+            record["preseal"] = {"code": "R1_PRESEAL_FAILED", "capture_sha256": row["capture_sha256"]}
+        first = False
+        row["code"] = item["code"]
+        immutable_json(root / "m0" / order / f"{row['capture_sha256']}.json", item)
+        record["items"].append({"capture_sha256": row["capture_sha256"], "code": item["code"]})
+    for row in rows:
+        record["codes"][row["code"]] = record["codes"].get(row["code"], 0) + 1
+    record["population"] = [{key: row[key] for key in ("capture_sha256", "file", "code")} for row in rows]
+    immutable_json(root / "m0" / f"{order}.json", record)
+    return record
+
+
+def unit_cgroup(proc: Path = Path("/proc")) -> Path:
+    """The driver's own cgroup v2 directory (the launcher's `forge-exp001-replay-<stage>` unit)."""
+    line = next((line for line in (proc / "self/cgroup").read_text().splitlines() if line.startswith("0::")), None)
+    if not line:
+        raise Refused("REPLAY_CGROUP_UNKNOWN")
+    return Path("/sys/fs/cgroup") / line[3:].lstrip("/")
+
+
+def replay_workers(root: Path):
+    """The real CPU workers of the replay root, as `lrtx/compute_service.py` builds them: the `cpu` profile (it must
+    be the section 5.3 replay copy: this root and the three keys), the private runtime copy and its digest."""
+    from ..lrtx import profile as profiles
+    from ..lrtx.compute_profile import LocalComputeRuntime
+    from ..lrtx.compute_workers import ComputeWorkers
+    from .fault_observer import bound_json
+
+    selected = profiles.load("cpu")
+    managed = selected.get("managed_compute") or {}
+    if Path(managed.get("default_root", "")) != Path(root) or managed.get("context_tokens") != CONTEXT \
+            or managed.get("job_deadline_s") != JOB_DEADLINE_S:
+        raise Refused("REPLAY_PROFILE_NOT_APPLIED")  # the CRE change CHANGE-EXP001-REPLAY-PROFILE comes first
+    runtime_path = Path(root) / "run/compute-runtime.json"
+    sha = hashlib.sha256(_read_production(runtime_path)).hexdigest()
+    runtime = LocalComputeRuntime.model_validate(bound_json({"path": str(runtime_path), "sha256": sha}))
+    return ComputeWorkers(selected, runtime, Path(root), runtime_sha256=sha)
+
+
+def m0_stage(root: Path, lifetime: int | None) -> None:
+    """The `m0` stage body (not enabled). `ROOT/run/m0.json` names the orders, the lane, the state root and each
+    order's Rv clone. The CPU workers run for rule 9 and the H9 Inspector fit; the lifetime record and the start
+    guards come first (D4); every measurement waits for the section 5.6 pacer (D2). NOT_RUN: needs the CRE replay
+    profile and the reference GGUFs on the 4-23 set."""
+    config = _read_json(Path(root) / "run/m0.json")
+    asyncio.run(_m0_async(Path(root), lifetime or 1, config))
+
+
+async def _m0_async(root: Path, k: int, config: dict) -> None:
+    workers = replay_workers(root)
+    clients = replay_clients(workers)
+    order_dir = Path(config["state"]) / "workorders" / config["orders"][-1] / "detailed-design"
+    guard = PreSendGuard(root, pids=lambda: [os.getpid(), *(proc.pid for proc in workers.processes.values())],
+                         cgroup=unit_cgroup(), monitor=production_monitor(order_dir, _utc()))
+    pacer = Pacer(guard)
+    loop = asyncio.get_running_loop()
+    async with workers.running():
+        await start_lifetime(root, k, workers, workers.instance, guard)
+
+        def fit(body: bytes, role: str) -> int:
+            pacer.wait()
+            cap = C_A_MIN if role == "author" else C_I
+            _, measured, _ = asyncio.run_coroutine_threadsafe(transform(workers, clients, body, cap), loop).result()
+            return measured["input_tokens"]
+
+        for order in config["orders"]:
+            variant = config.get("variants", {}).get(order) or [None, None]
+            await asyncio.to_thread(run_m0, root, order, lane=Path(config["lane"]), state=Path(config["state"]),
+                                    rp_py=config["rp_py"], variant_repo=Path(variant[0]) if variant[0] else None,
+                                    variant_revision=variant[1], fit=fit, t0=config.get("t0", "9999-12-31T23:59:59Z"))
+
+
+STAGE_RUNNERS = {"m0": m0_stage}
+
+
+PROBE_WORKER_PROMPT = "Once upon a time"
+
+
+def sha256_file(path: Path) -> str:
+    hasher = hashlib.sha256()
+    with Path(path).open("rb") as raw:
+        for chunk in iter(lambda: raw.read(1 << 20), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def probe_worker(root: Path, spec: dict, proc: Path = Path("/proc"), *, deadline_s: float = 300) -> dict:
+    """Section 8.8 worker part: one CPU worker started as `ComputeWorkers` starts one (bwrap, `--unshare-pid`, the
+    pinned CPU llama-server of `run/compute-runtime.json`, `--device none -ngl 0`, CUDA hidden), on loopback, with a
+    tiny pinned GGUF (`spec`: gguf, sha256). It serves one 8-token completion; then every process of its tree must
+    have `Cpus_allowed_list: 4-23` and hold no `/dev/nvidia*` descriptor, and it is stopped. Production is not read;
+    the reference weights are not loaded."""
+    import shutil
+    import signal
+    import socket
+
+    import httpx
+
+    runtime = json.loads(_read_production(Path(root) / "run/compute-runtime.json"))
+    build = runtime["builds"]["cpu"]
+    server = Path(build["server"]).resolve(strict=True)
+    if sha256_file(server) != build["sha256"]:
+        raise Refused("PROBE_WORKER_BINARY_PIN_MISMATCH")
+    model = Path(spec["gguf"]).resolve(strict=True)
+    with model.open("rb") as raw:
+        if raw.read(4) != b"GGUF":
+            raise Refused("PROBE_WORKER_GGUF_INVALID")
+    if sha256_file(model) != spec["sha256"]:
+        raise Refused("PROBE_WORKER_GGUF_PIN_MISMATCH")
+    bwrap = shutil.which("bwrap")
+    if not bwrap:
+        raise Refused("PROBE_WORKER_BWRAP_MISSING")
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    argv = [bwrap, "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            "--bind", str(root), str(root), "--", str(server), "--host", "127.0.0.1", "--port", str(port),
+            "-m", str(model), "-np", "1", "-c", "256", "-t", "2", "-tb", "2", "--no-webui", "--offline",
+            "--device", "none", "-ngl", "0", "--no-kv-offload"]
+    env = {"PATH": os.defpath, "HOME": str(root), "LC_ALL": "C.UTF-8", "OMP_NUM_THREADS": "1",
+           "CUDA_VISIBLE_DEVICES": "-1", "NVIDIA_VISIBLE_DEVICES": "void"}
+    log = Path(root) / "logs/probe-worker.log"
+    log.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    started = time.monotonic()
+    with log.open("ab", buffering=0) as out:
+        worker = subprocess.Popen(argv, env=env, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                                  start_new_session=True)
+    record = {"gguf": {"name": model.name, "sha256": spec["sha256"], "bytes": model.stat().st_size},
+              "binary": {"revision": build.get("revision"), "sha256": build["sha256"]}, "port": port,
+              "argv_flags": [part for part in argv[argv.index("--") + 2:] if part.startswith("-")]}
+    try:
+        url = f"http://127.0.0.1:{port}"
+        while True:
+            if worker.poll() is not None:
+                raise Refused("PROBE_WORKER_START_FAILED", str(worker.returncode))
+            if time.monotonic() - started > deadline_s:
+                raise Refused("PROBE_WORKER_START_TIMEOUT")
+            try:
+                if httpx.get(url + "/health", timeout=5).status_code == 200:
+                    break
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.5)
+        record["load_ms"] = round((time.monotonic() - started) * 1000, 1)
+        answer = httpx.post(url + "/completion", timeout=120, json={
+            "prompt": PROBE_WORKER_PROMPT, "n_predict": 8, "temperature": 0, "seed": 1}).raise_for_status().json()
+        record["completion"] = {"tokens_predicted": answer.get("tokens_predicted"),
+                                "content_sha256": hashlib.sha256(str(answer.get("content", "")).encode()).hexdigest()}
+        tree = affinity_guard([worker.pid], proc)  # raises CPU_CONFINEMENT_VIOLATED
+        nvidia_fd_guard([worker.pid], proc)  # raises GPU_DEVICE_OPEN
+        record["tree"] = []
+        for pid in tree:
+            status = (proc / str(pid) / "status").read_text()
+            record["tree"].append({
+                "comm": (proc / str(pid) / "comm").read_text().strip(),
+                "cpus_allowed_list": re.search(r"(?m)^Cpus_allowed_list:\s*(\S+)$", status)[1],
+                "netns": os.readlink(proc / str(pid) / "ns/net"),
+                "nvidia_fds": sum(1 for fd in (proc / str(pid) / "fd").glob("*")
+                                  if os.readlink(fd).startswith("/dev/nvidia"))})
+        record["state"] = "PASS"
+    finally:
+        try:
+            os.killpg(worker.pid, signal.SIGTERM)
+            worker.wait(timeout=20)
+        except ProcessLookupError:
+            pass
+        except subprocess.TimeoutExpired:
+            os.killpg(worker.pid, signal.SIGKILL)
+            worker.wait(timeout=10)
+        record["stopped_returncode"] = worker.returncode
+    return record
+
+
 def probe(root: Path, lifetime: int | None, checkout=None) -> dict:
     """B7 (section 8.8, host integration): the model-free `probe` stage. It is not a model stage and is not gated:
-    it reads no production record, starts no worker and sends nothing. Inside the launcher's instance it runs the
+    it reads no production record and sends no replay request. Inside the launcher's instance it runs the
     driver's first action, `_checkout(REPO_ROOT, R_code)` (B3), then records its own `Cpus_allowed_list` (EXP-D21)
-    and network namespace in `ROOT/run/probe/<lifetime>.json` (mode 0400)."""
+    and network namespace in `ROOT/run/probe/<lifetime>.json` (mode 0400). With `run/probe-worker.json` (a tiny
+    pinned GGUF) it also runs one CPU worker there (`probe_worker`)."""
     commit = driver_checkout(root, checkout)
     status = Path("/proc/self/status").read_text()
     cpus = next((line.split(":", 1)[1].strip() for line in status.splitlines()
@@ -2091,6 +2647,9 @@ def probe(root: Path, lifetime: int | None, checkout=None) -> dict:
     record = {"commit": commit, "cpus_allowed_list": cpus, "netns": os.readlink("/proc/self/ns/net"),
               "pid": os.getpid(), "python": sys.executable, "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
               "workers": "NOT_RUN"}
+    spec_path = root / "run/probe-worker.json"
+    if spec_path.is_file():  # section 8.8 worker part, when the launcher was given a tiny pinned GGUF
+        record["workers"] = probe_worker(root, json.loads(_read_production(spec_path)))
     immutable_json(root / "run/probe" / f"{lifetime or 1}.json", record)
     return record
 
@@ -2140,11 +2699,14 @@ def main(argv=None, *, checkout=None) -> int:
     try:
         driver_checkout(args.root.resolve(), checkout)
         stage_gate(args.stage)
+        body = STAGE_RUNNERS.get(args.stage)
+        if body is None:
+            raise Refused("EXP001_STAGE_NOT_IMPLEMENTED", args.stage)
     except Refused as exc:
-        raise SystemExit(f"{exc.code}:{args.stage}") from None
-    finally:
         _STAGE_ACTIVE = False
-    raise SystemExit(f"EXP001_STAGE_NOT_ENABLED:{args.stage}")  # unreachable while ENABLED_STAGES is empty
+        raise SystemExit(f"{exc.code}:{args.stage}") from None
+    # D1/D4: `run_stage` keeps `_STAGE_ACTIVE` for the whole body and maps RetireLifetime/StageStop to exit codes
+    return run_stage(args.stage, args.root.resolve(), args.lifetime, body)
 
 
 if __name__ == "__main__":

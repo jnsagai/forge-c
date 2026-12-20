@@ -38,7 +38,10 @@ def preconditions(root: Path, code: Path, *, base: Path = QUALIFICATION_BASE, pr
     from ..lrtx.profile import _overlap
 
     root = Path(root)
-    info = os.lstat(root)
+    try:
+        info = os.lstat(root)
+    except OSError:
+        raise Refused("REPLAY_ROOT_NOT_PRIVATE", "absent") from None
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o700:
         raise Refused("REPLAY_ROOT_NOT_PRIVATE")
     if root.resolve() != root or not root.is_relative_to(base) or root == base:
@@ -135,12 +138,14 @@ def stack_sha256() -> str:
 
 
 def lifetime_record(k: int, instance: dict, *, previous: dict | None = None, quiet: dict | None = None,
-                    cause: str | None = None) -> dict:
+                    cause: str | None = None, stage: str | None = None) -> dict:
     """The launcher's half of a lifetime (`ROOT/run/lifetimes/<k>.json`). The workers start inside the driver, so
     the driver completes the contract record `ROOT/ledger/lifetimes/<k>.json` with the worker receipt digests
     (`exp001_replay.record_lifetime`)."""
     record = {"k": k, "provider_instance_sha256": digest(instance),
               "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    if stage is not None:
+        record["stage"] = stage  # review R3: the EXP-D16 budget of 8 lifetimes is counted per stage
     if k > 1:
         if previous is None or quiet is None or not cause:
             raise Refused("REPLAY_LIFETIME_PROOF_REQUIRED")
@@ -211,6 +216,16 @@ def private_holder(pid: int, prim: Primitives, seconds: float | None = None) -> 
     return pid
 
 
+def stage_lifetimes(root: Path, stage: str) -> int:
+    """Review R3 (EXP-D16: at most 8 lifetimes per stage): the lifetimes this stage already used in this root.
+    k stays unique across the root (pycache, ledger and quiet-proof records); only the budget is per stage."""
+    folder = root / "run/lifetimes"
+    if not folder.is_dir():
+        return 0
+    return sum(1 for path in folder.glob("*.json")
+               if path.stem.isdigit() and json.loads(path.read_bytes()).get("stage") == stage)
+
+
 def next_lifetime(root: Path) -> int:
     """Lifetimes are numbered across launcher invocations: the next k follows every launch and ledger record."""
     taken = [int(path.stem) for folder in (root / "run/lifetimes", root / "ledger/lifetimes")
@@ -260,6 +275,9 @@ def launch(root: Path, code: Path, stage: str, profile: dict, *, prim: Primitive
                        stderr=subprocess.DEVNULL, env=env)
             holder = private_holder(_wait_pid(stale), prim)
         first = next_lifetime(root)
+        budget = lifetimes - stage_lifetimes(root, stage)
+        if budget <= 0:
+            return {"state": "INCOMPLETE", "lifetimes": [], "reason": "LIFETIMES_EXHAUSTED"}
         history, previous, quiet, cause = [], None, None, None
         if first > 1:
             # A relaunch: the previous lifetime's instance must be proven quiet before a new one starts.
@@ -269,7 +287,7 @@ def launch(root: Path, code: Path, stage: str, profile: dict, *, prim: Primitive
             quiet, cause = prim.stop(previous, fenced_effect=lambda: None), "RELAUNCHED"
             if not quiet:
                 return {"state": "INCOMPLETE", "lifetimes": history, "reason": "QUIET_PROOF_MISSING"}
-        for k in range(first, lifetimes + 1):
+        for k in range(first, first + budget):
             proc = prim.in_ns(holder, PROVIDER_HOLDER_ARGV, env, root / "logs/provider-holder.log", root)
             serving_holder = {"pid": proc.pid, "identity": prim.ns_identity(proc.pid, holder)}
             prim.save_services(root, {"holder": {"pid": holder}, "holder_identity": prim.process_identity(holder),
@@ -291,7 +309,7 @@ def launch(root: Path, code: Path, stage: str, profile: dict, *, prim: Primitive
                                       "serving_instance": instance, "serving_holder": serving_holder, "processes": {}})
             if prim.serving_instance() != instance:
                 raise Refused("REPLAY_SERVING_INSTANCE_MISMATCH")
-            record = lifetime_record(k, instance, previous=previous, quiet=quiet, cause=cause)
+            record = lifetime_record(k, instance, previous=previous, quiet=quiet, cause=cause, stage=stage)
             immutable_json(root / "run/lifetimes" / f"{k}.json", record)
             history.append(record)
             pycache = root / f"pycache/driver-{k}"
@@ -317,11 +335,12 @@ def launch(root: Path, code: Path, stage: str, profile: dict, *, prim: Primitive
 
 def probe(root: Path, code: Path, profile: dict, *, prim: Primitives | None = None, python: str = DRIVER_PY,
           base: Path = QUALIFICATION_BASE, production: Path = PRODUCTION_ROOT,
-          runtime_source: Path = RUNTIME_SOURCE) -> dict:
+          runtime_source: Path = RUNTIME_SOURCE, worker: dict | None = None) -> dict:
     """B7 (section 8.8 host integration, model-free part): step 1 (preconditions and `run/code.json`), step 2 (the
     environment), step 3 (the outer holder in a private network namespace), then the driver's `probe` stage in that
-    holder: `_checkout(REPO_ROOT, R_code)` and its own `Cpus_allowed_list`. No provider holder, capture or worker
-    starts (the worker part is NOT_RUN: no tiny pinned GGUF is qualified), so `stage_gate` is not involved. The
+    holder: `_checkout(REPO_ROOT, R_code)` and its own `Cpus_allowed_list`. No provider holder or capture starts, so
+    `stage_gate` is not involved. With `worker` (a tiny pinned GGUF, never the reference weights) the driver also
+    runs the section 8.8 worker part (`exp001_replay.probe_worker`); without it the worker part is NOT_RUN. The
     holder is stopped before returning. A probe root is used once."""
     for word in FORBIDDEN_ARGV:
         if any(word in part for part in driver_argv(root, "probe", 1, python)):
@@ -330,6 +349,8 @@ def probe(root: Path, code: Path, profile: dict, *, prim: Primitives | None = No
     if (root / "run/lifetimes").exists() or (root / "run/probe").exists():
         raise Refused("REPLAY_PROBE_ROOT_USED")
     immutable_json(root / "run/code.json", {"commit": checked["code_commit"]})
+    if worker is not None:  # the section 8.8 worker part: a tiny pinned GGUF, never the reference weights
+        immutable_json(root / "run/probe-worker.json", {"gguf": str(worker["gguf"]), "sha256": worker["sha256"]})
     managed = profile.get("managed_compute") or {}
     if any(managed.get(key) != value for key, value in PROFILE_KEYS.items()):
         raise Refused("REPLAY_PROFILE_KEYS_INVALID")
@@ -353,7 +374,8 @@ def probe(root: Path, code: Path, profile: dict, *, prim: Primitives | None = No
         record = json.loads(path.read_bytes()) if status == 0 and path.is_file() else None
         return {"state": "COMPLETE" if record else "INCOMPLETE", "driver_status": status, "probe": record,
                 "holder_netns": prim.netns(holder), "launcher_netns": prim.netns("self"),
-                "code_commit": checked["code_commit"], "workers": "NOT_RUN"}
+                "code_commit": checked["code_commit"],
+                "workers": (record or {}).get("workers", "NOT_RUN") if worker is not None else "NOT_RUN"}
     finally:
         if outer is not None and hasattr(outer, "pid"):
             import signal
@@ -382,15 +404,27 @@ def main(argv=None) -> int:
     cli.add_argument("command", choices=("probe",))
     cli.add_argument("--root", type=Path, required=True)
     cli.add_argument("--code", type=Path, required=True)
+    cli.add_argument("--worker-gguf", type=Path, help="section 8.8 worker part: a tiny GGUF (never the reference)")
+    cli.add_argument("--worker-sha256")
     args = cli.parse_args(argv)
+    if bool(args.worker_gguf) != bool(args.worker_sha256):
+        raise SystemExit("REPLAY_PROBE_WORKER_PIN_REQUIRED:probe")
     root, code = args.root.resolve(), args.code.resolve()
+    try:
+        # review R2: the root is checked before anything is written under it
+        preconditions(root, code)
+        if (root / "run/lifetimes").exists() or (root / "run/probe").exists():
+            raise Refused("REPLAY_PROBE_ROOT_USED")
+    except Refused as exc:
+        raise SystemExit(f"{exc.code}:probe") from None
     text = profile_patch((code / "config/factory/profiles/cpu.yaml").read_text(), root)
     from .durable import immutable_bytes
 
     immutable_bytes(root / "run/profile.yaml", text.encode())
     profile = {**yaml.safe_load(text), "_sha256": hashlib.sha256(text.encode()).hexdigest()}
     try:
-        out = probe(root, code, profile)
+        out = probe(root, code, profile, worker=None if args.worker_gguf is None else
+                    {"gguf": args.worker_gguf.resolve(), "sha256": args.worker_sha256})
     except Refused as exc:
         raise SystemExit(f"{exc.code}:probe") from None
     print(json.dumps(out, sort_keys=True))

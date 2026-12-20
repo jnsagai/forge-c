@@ -39,14 +39,15 @@ def _ctx(tmp_path, **kw):
 def test_b2_a_real_stage_cannot_inject_hooks_and_needs_the_guard(tmp_path, monkeypatch):
     _ctx(tmp_path, authority=lambda: None, post=object(), measure=object())  # tests and the dry run may
     monkeypatch.setattr(X, "_STAGE_ACTIVE", True)
+    guard = X.PreSendGuard(root=tmp_path, pids=lambda: [], cgroup=tmp_path, monitor=lambda: ({}, {}))
     for hook in ("authority", "post", "measure"):
         with pytest.raises(Refused) as exc:
-            _ctx(tmp_path, guard=object(), **{hook: object()})
+            _ctx(tmp_path, guard=guard, **{hook: object()})
         assert exc.value.code == "REPLAY_INJECTION_REFUSED"
     with pytest.raises(Refused) as exc:
         _ctx(tmp_path)
     assert exc.value.code == "REPLAY_GUARD_REQUIRED"
-    assert _ctx(tmp_path, guard=object()).authority is None
+    assert _ctx(tmp_path, guard=guard).authority is None
 
 
 def test_b2_the_stage_flag_is_set_while_a_model_stage_runs_and_cleared_after(tmp_path):
@@ -230,7 +231,8 @@ def test_send_refuses_a_final_measurement_of_another_body(tmp_path):
         out = await honest(client, body_)
         return {**out, "sha256": "0" * 64} if len(calls) == 2 else out
 
-    assert send(tmp_path / "a", stale) == {"state": "REFUSED", "code": "RECONSTRUCTION_FAILED"}
+    # review N1: its own code; RECONSTRUCTION_FAILED stays the Author sealed-digest outcome
+    assert send(tmp_path / "a", stale) == {"state": "REFUSED", "code": "NATIVE_MEASUREMENT_BODY_CHANGED"}
     assert posts == [] and not list((tmp_path / "a/ledger").rglob("*RESERVED*"))
     assert send(tmp_path / "b", honest)["state"] == "QUIESCENT" and len(posts) == 1
 

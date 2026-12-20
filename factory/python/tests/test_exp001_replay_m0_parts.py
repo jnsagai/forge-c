@@ -128,11 +128,17 @@ def test_b6_workspace_stub_refusals(tmp_path):
 
 def sealed_manifest(n_b=24, n_a=6):
     shas = [hashlib.sha256(f"capture-{i}".encode()).hexdigest() for i in range(n_b + n_a)]
-    population = sorted(({"capture_sha256": sha, "code": "ELIGIBLE", "stratum": "r24|T1|CLEAR"} for sha in shas),
-                        key=lambda row: row["capture_sha256"])
+    # review D3: the strata, cut points and allocation are those recomputed from the sealed M0 measures
+    m0 = {sha: {"order": "r24", "measured_input": 6000 + 97 * i, "hold": i % 7 == 0} for i, sha in enumerate(shas)}
+    cuts = X.terciles([row["measured_input"] for row in m0.values()])
+    population = sorted(({"capture_sha256": sha, "code": "ELIGIBLE",
+                          "stratum": X.stratum("r24", X.tercile(m0[sha]["measured_input"], cuts), m0[sha]["hold"])}
+                         for sha in shas), key=lambda row: row["capture_sha256"])
     population_digest = digest(population)
     seed = X.nonce(population_digest)
-    b24, a6 = shas[:n_b], shas[n_b:]
+    allocation = X.allocate([{"capture_sha256": row["capture_sha256"], "stratum": row["stratum"],
+                              "rank": X.rank_key(seed, row["capture_sha256"])} for row in population])
+    b24, a6 = allocation["B24"], allocation["A6"]
 
     def arm(text):
         body = json.dumps({"messages": [{"role": "user", "content": text}]}).encode()
@@ -146,8 +152,8 @@ def sealed_manifest(n_b=24, n_a=6):
     variant = {"text_sha256": "5" * 64}
     return {"schema": X.SAMPLE_SCHEMA, "t0": "2026-12-20T00:00:00Z", "population": population,
             "population_digest": population_digest, "nonce": seed.hex(), "nonce_derivation": X.NONCE_DERIVATION,
-            "cut_points": {"r24": [1.0, 2.0]}, "A6": a6, "B24": b24, "B32": list(b24), "stage_a_reduced": False,
-            "extras": 0, "variant_record": variant, "variant_record_sha256": digest(variant), "items": items,
+            "cut_points": {"measured_input": list(cuts)}, "A6": a6, "B24": b24, "B32": allocation["B32"],
+            "stage_a_reduced": allocation["stage_a_reduced"], "extras": allocation["extras"], "m0": m0, "variant_record": variant, "variant_record_sha256": digest(variant), "items": items,
             "gpu_transform": {"r24": {}}, "C_A": X.C_A_MIN, "C_I": X.C_I, "constants": dict(X.SEAL_CONSTANTS),
             "simulation_seed": 7, "deadline": {"ok": True, "t_i_p90_s": 6620}}
 

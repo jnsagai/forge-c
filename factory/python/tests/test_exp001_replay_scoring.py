@@ -40,7 +40,7 @@ def test_selected_row_and_combination():
 
 
 def test_h9_item_block_locator():
-    sha = "0" * 64
+    sha = "0" * 12  # the packet label carries sha256[:12] (lrtx/structured.py:379)
     one = f"TASK\nSOURCE E01 (sha256 {sha}):\npath/a\ntext\nSOURCE E02 (sha256 {sha}):\nUSPEC-1\n{{\"x\": 1}}\n"
     assert X.item_block(one, "USPEC-1") == '{"x": 1}'
     for content, count in ((f"SOURCE E01 (sha256 {sha}):\nother\n", 0),
@@ -48,3 +48,7 @@ def test_h9_item_block_locator():
         with pytest.raises(Refused) as exc:
             X.item_block(content, "USPEC-1")
         assert exc.value.code == "INSPECTION_UNREBUILDABLE" and exc.value.detail == f"{count} blocks"
+    menu = one + 'SOURCE exact-excerpt-menu-by-criterion (sha256 ' + sha + '):\n{"IQ-01": {}}\n'
+    assert X.item_block(menu, "USPEC-1") == '{"x": 1}'  # a guided packet's menu source ends the item block
+    with pytest.raises(Refused):  # a full 64-digit label is not the packet format
+        X.item_block(one.replace(sha, "0" * 64), "USPEC-1")
